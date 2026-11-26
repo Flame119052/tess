@@ -1,0 +1,188 @@
+name: Daily Upstream Sync
+
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Test merge and checks without pushing to main"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync from pingdotgg/t3code
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      UPSTREAM_URL: https://github.com/pingdotgg/t3code.git
+      UPSTREAM_BRANCH: main
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Configure git identity
+        run: |
+          git config user.name "tess-upstream-sync[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Fetch upstream and attempt merge
+        id: merge
+        run: |
+          git remote add upstream "$UPSTREAM_URL"
+          git fetch --no-tags upstream "$UPSTREAM_BRANCH"
+
+          pre_merge_sha="$(git rev-parse HEAD)"
+          upstream_sha="$(git rev-parse "upstream/$UPSTREAM_BRANCH")"
+          commit_count="$(git rev-list --count "${pre_merge_sha}..${upstream_sha}")"
+          sync_branch="sync/upstream-$(date -u +%Y-%m-%d)"
+
+          {
+            echo "pre_merge_sha=$pre_merge_sha"
+            echo "upstream_sha=$upstream_sha"
+            echo "commit_count=$commit_count"
+            echo "sync_branch=$sync_branch"
+          } >> "$GITHUB_OUTPUT"
+
+          if [ "$commit_count" -eq 0 ]; then
+            echo "status=up_to_date" >> "$GITHUB_OUTPUT"
+            echo "Already up to date with upstream/$UPSTREAM_BRANCH ($upstream_sha)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          git log --oneline -n 50 "${pre_merge_sha}..${upstream_sha}" > /tmp/upstream-commits.txt
+          git checkout -B "$sync_branch"
+
+          if git merge --no-edit "upstream/$UPSTREAM_BRANCH"; then
+            echo "status=merged" >> "$GITHUB_OUTPUT"
+          else
+            git diff --name-only --diff-filter=U | sort > /tmp/upstream-conflicts.txt
+            git merge --abort
+            echo "status=conflict" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Vite+ and install dependencies
+        if: steps.merge.outputs.status == 'merged'
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Run check:changed on merged tree
+        if: steps.merge.outputs.status == 'merged'
+        id: verify
+        continue-on-error: true
+        run: vp run check:changed "${{ steps.merge.outputs.pre_merge_sha }}"
+
+      - name: Push clean merge to main
+        if: >-
+          steps.merge.outputs.status == 'merged' &&
+          steps.verify.outcome == 'success' &&
+          inputs.dry_run != true
+        run: |
+          git push origin "HEAD:main"
+          {
+            echo "## Merged ${{ steps.merge.outputs.commit_count }} upstream commit(s) into \`main\`"
+            echo ""
+            echo "Upstream HEAD: \`${{ steps.merge.outputs.upstream_sha }}\`"
+            echo ""
+            echo '```text'
+            cat /tmp/upstream-commits.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open PR when checks fail or dry run is enabled
+        if: >-
+          steps.merge.outputs.status == 'merged' &&
+          (steps.verify.outcome != 'success' || inputs.dry_run == true)
+        env:
+          SYNC_BRANCH: ${{ steps.merge.outputs.sync_branch }}
+          COMMIT_COUNT: ${{ steps.merge.outputs.commit_count }}
+          UPSTREAM_SHA: ${{ steps.merge.outputs.upstream_sha }}
+          CHECK_OUTCOME: ${{ steps.verify.outcome }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          git push --force-with-lease origin "HEAD:$SYNC_BRANCH"
+          gh label create upstream-sync --color 1d76db --description "Automated sync from pingdotgg/t3code" --force
+
+          body_file="/tmp/pr-body.md"
+          {
+            if [ "$CHECK_OUTCOME" != "success" ]; then
+              echo "Merged **${COMMIT_COUNT}** commit(s) from \`pingdotgg/t3code@main\` (\`${UPSTREAM_SHA}\`) cleanly, but \`vp run check:changed\` failed — left on \`${SYNC_BRANCH}\` instead of pushing to \`main\`."
+            else
+              echo "Dry run: merged **${COMMIT_COUNT}** commit(s) from \`pingdotgg/t3code@main\` (\`${UPSTREAM_SHA}\`) cleanly and \`vp run check:changed\` passed."
+            fi
+            echo ""
+            echo "### Upstream commits (latest 50)"
+            echo '```text'
+            cat /tmp/upstream-commits.txt
+            echo '```'
+            echo ""
+            echo "Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          } > "$body_file"
+
+          existing_pr="$(gh pr list --state open --head "$SYNC_BRANCH" --json number --jq '.[0].number // empty')"
+          if [ -n "$existing_pr" ]; then
+            gh pr edit "$existing_pr" --body-file "$body_file"
+          else
+            gh pr create \
+              --base main \
+              --head "$SYNC_BRANCH" \
+              --label upstream-sync \
+              --title "chore(sync): upstream merge (${SYNC_BRANCH#sync/upstream-})" \
+              --body-file "$body_file"
+          fi
+
+      - name: Report merge conflicts via GitHub Issue
+        if: steps.merge.outputs.status == 'conflict'
+        env:
+          COMMIT_COUNT: ${{ steps.merge.outputs.commit_count }}
+          UPSTREAM_SHA: ${{ steps.merge.outputs.upstream_sha }}
+          SYNC_BRANCH: ${{ steps.merge.outputs.sync_branch }}
+        run: |
+          gh label create upstream-sync --color 1d76db --description "Automated sync from pingdotgg/t3code" --force
+          date_tag="${SYNC_BRANCH#sync/upstream-}"
+          title="chore(sync): upstream merge conflicts (${date_tag})"
+
+          body_file="/tmp/conflict-issue.md"
+          {
+            echo "Daily sync from \`pingdotgg/t3code@main\` (\`${UPSTREAM_SHA}\`, **${COMMIT_COUNT}** commit(s)) hit merge conflicts. \`main\` was not modified."
+            echo ""
+            echo "### Conflicting files"
+            echo '```text'
+            cat /tmp/upstream-conflicts.txt
+            echo '```'
+            echo ""
+            echo "### Upstream commits (latest 50)"
+            echo '```text'
+            cat /tmp/upstream-commits.txt
+            echo '```'
+            echo ""
+            echo "### Local merge command"
+            echo '```sh'
+            echo "git fetch upstream main && git checkout -b ${SYNC_BRANCH} && git merge upstream/main"
+            echo '```'
+            echo ""
+            echo "Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          } > "$body_file"
+
+          existing_issue="$(gh issue list --state open --label upstream-sync --search "$title in:title" --json number --jq '.[0].number // empty')"
+          if [ -n "$existing_issue" ]; then
+            gh issue edit "$existing_issue" --body-file "$body_file"
+          else
+            gh issue create \
+              --label upstream-sync \
+              --title "$title" \
+              --body-file "$body_file"
+          fi
