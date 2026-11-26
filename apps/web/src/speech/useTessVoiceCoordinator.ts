@@ -10,7 +10,9 @@ import {
   DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
   EnvironmentId,
   type EnvironmentTtsStatus,
+  type ModelSelection,
   type ScopedThreadRef,
+  type ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
 import {
@@ -195,6 +197,69 @@ async function captureSpokenCommand(input: {
   };
 }
 
+function resolveTessCoordinatorModelSelection(
+  providers: readonly ServerProvider[],
+  projectDefault: ModelSelection | null | undefined,
+): ModelSelection | null {
+  const readyProviders = providers.filter(
+    (provider) => provider.enabled && provider.status === "ready" && provider.models.length > 0,
+  );
+  const candidates =
+    readyProviders.length > 0
+      ? readyProviders
+      : providers.filter((provider) => provider.enabled && provider.models.length > 0);
+
+  // Prefer fast, low-latency Claude Haiku 5.5 (medium effort) for voice turns when available.
+  const haikuPreferences: readonly {
+    readonly matchProvider: (provider: ServerProvider) => boolean;
+    readonly matchModel: (slug: string) => boolean;
+    readonly effortOptionId: string;
+  }[] = [
+    {
+      matchProvider: (provider) => provider.driver === "claudeAgent",
+      matchModel: (slug) => slug === "claude-haiku-5-5",
+      effortOptionId: "effort",
+    },
+    {
+      matchProvider: (provider) => provider.driver === "cursor",
+      matchModel: (slug) => slug === "claude-haiku-5-5",
+      effortOptionId: "reasoning_effort",
+    },
+    {
+      matchProvider: (provider) => provider.driver === "opencode",
+      matchModel: (slug) => slug.endsWith("/claude-haiku-5-5") || slug === "claude-haiku-5-5",
+      effortOptionId: "variant",
+    },
+    {
+      matchProvider: () => true,
+      matchModel: (slug) => slug === "claude-haiku-5-5" || slug === "claude-haiku-5-5-medium",
+      effortOptionId: "thought_level",
+    },
+  ];
+
+  for (const preference of haikuPreferences) {
+    for (const provider of candidates) {
+      if (!preference.matchProvider(provider)) continue;
+      const matched = provider.models.find((model) => preference.matchModel(model.slug));
+      if (!matched) continue;
+      return {
+        instanceId: provider.instanceId,
+        model: matched.slug,
+        options: [{ id: preference.effortOptionId, value: "medium" }],
+      };
+    }
+  }
+
+  if (projectDefault) return projectDefault;
+  const fallbackProvider = candidates[0] ?? providers[0];
+  const fallbackModelSlug =
+    fallbackProvider?.models.find((model) => model.isDefault)?.slug ??
+    fallbackProvider?.models[0]?.slug;
+  return fallbackProvider && fallbackModelSlug
+    ? { instanceId: fallbackProvider.instanceId, model: fallbackModelSlug }
+    : null;
+}
+
 /** Coordinates Tess's voice loop: local Parakeet STT, Silero wake word, pinned thread, and local TTS. */
 export function useTessVoiceCoordinator() {
   const navigate = useNavigate();
@@ -360,20 +425,10 @@ export function useTessVoiceCoordinator() {
     }
 
     const providers = readEnvironmentProviders(environmentId) ?? [];
-    const availableProvider =
-      providers.find(
-        (provider) => provider.enabled && provider.status === "ready" && provider.models.length > 0,
-      ) ??
-      providers.find((provider) => provider.enabled && provider.models.length > 0) ??
-      providers[0];
-    const fallbackModelSlug =
-      availableProvider?.models.find((model) => model.isDefault)?.slug ??
-      availableProvider?.models[0]?.slug;
-    const bootstrapModelSelection =
-      project?.defaultModelSelection ??
-      (availableProvider && fallbackModelSlug
-        ? { instanceId: availableProvider.instanceId, model: fallbackModelSlug }
-        : null);
+    const bootstrapModelSelection = resolveTessCoordinatorModelSelection(
+      providers,
+      project?.defaultModelSelection,
+    );
     if (!hasExistingShell && !bootstrapModelSelection) {
       dispatch({
         type: "ERROR",
