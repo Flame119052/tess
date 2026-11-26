@@ -30,6 +30,8 @@ import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import type * as NetAddress from "effect/net/NetAddress";
 import * as SpeechService from "./SpeechService.ts";
+import * as TtsService from "./TtsService.ts";
+import * as VoiceMemoryCoordinator from "./VoiceMemoryCoordinator.ts";
 import * as CloudSpeech from "./CloudSpeech.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -56,6 +58,18 @@ const dependencies = Layer.mergeAll(
   Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
   Layer.mock(ServerSettings.ServerSettingsService)({
     getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+  }),
+  VoiceMemoryCoordinator.layer,
+  Layer.mock(TtsService.TtsService)({
+    status: Effect.succeed({ supported: false as const, reason: "test" }),
+    models: Effect.succeed({ models: [] }),
+    downloadModel: () => Effect.succeed({ models: [], cancelled: false }),
+    selectModel: () => Effect.succeed({ models: [] }),
+    cancelDownload: () => Effect.succeed({ models: [] }),
+    removeModel: () => Effect.succeed({ models: [] }),
+    updateSettings: () => Effect.succeed({ supported: false as const, reason: "test" }),
+    synthesize: () => Effect.succeed(new Uint8Array(0)),
+    unload: Effect.void,
   }),
   Layer.succeed(
     TextGeneration.TextGeneration,
@@ -93,6 +107,13 @@ effectIt.live("rejects oversized chunked audio without invoking transcription", 
           transcribe,
           startStream: () => Effect.die("not used"),
           removeModel: () => Effect.succeed({ models: [] }),
+          detectSpeech: () =>
+            Effect.succeed({
+              hasSpeech: false,
+              maxProbability: 0,
+              speechFrames: 0,
+              totalFrames: 0,
+            }),
         }),
       ),
     );

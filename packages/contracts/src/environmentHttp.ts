@@ -71,6 +71,16 @@ import {
   EnvironmentSpeechStatus,
   EnvironmentSpeechTranscriptionResult,
 } from "./speech.ts";
+import {
+  EnvironmentSpeechVadResult,
+  EnvironmentTtsModelDownload,
+  EnvironmentTtsModelRequest,
+  EnvironmentTtsModels,
+  EnvironmentTtsSettingsUpdateRequest,
+  EnvironmentTtsStatus,
+  EnvironmentTtsSynthesizeRequest,
+  VoiceMemoryTelemetry,
+} from "./tts.ts";
 import { PeerLinkClientPairingCredential, PeerLinkClientPairingRequest } from "./peerLink.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
@@ -990,6 +1000,85 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
       payload: EnvironmentSpeechPostProcessingRequest,
       success: EnvironmentSpeechPostProcessingResult,
       error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("detectSpeech", "/api/voice/vad", {
+      headers: OptionalBearerHeaders,
+      payload: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+      success: EnvironmentSpeechVadResult,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    })
+      .middleware(EnvironmentVoiceBodyLimit)
+      .middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("ttsStatus", "/api/voice/tts/status", {
+      headers: OptionalBearerHeaders,
+      success: EnvironmentTtsStatus,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("ttsModels", "/api/voice/tts/models", {
+      headers: OptionalBearerHeaders,
+      success: EnvironmentTtsModels,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("downloadTtsModel", "/api/voice/tts/models/download", {
+      headers: OptionalBearerHeaders,
+      payload: EnvironmentTtsModelRequest,
+      success: EnvironmentTtsModelDownload,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("selectTtsModel", "/api/voice/tts/models/select", {
+      headers: OptionalBearerHeaders,
+      payload: EnvironmentTtsModelRequest,
+      success: EnvironmentTtsModels,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("cancelTtsModelDownload", "/api/voice/tts/models/cancel", {
+      headers: OptionalBearerHeaders,
+      payload: EnvironmentTtsModelRequest,
+      success: EnvironmentTtsModels,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("removeTtsModel", "/api/voice/tts/models/remove", {
+      headers: OptionalBearerHeaders,
+      payload: EnvironmentTtsModelRequest,
+      success: EnvironmentTtsModels,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("updateTtsSettings", "/api/voice/tts/settings", {
+      headers: OptionalBearerHeaders,
+      payload: EnvironmentTtsSettingsUpdateRequest,
+      success: EnvironmentTtsStatus,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("unloadVoiceModels", "/api/voice/tts/unload", {
+      headers: OptionalBearerHeaders,
+      success: VoiceMemoryTelemetry,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("synthesizeTts", "/api/voice/tts/synthesize", {
+      headers: OptionalBearerHeaders,
+      payload: EnvironmentTtsSynthesizeRequest,
+      success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}
 

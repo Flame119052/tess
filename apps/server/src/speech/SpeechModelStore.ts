@@ -99,7 +99,7 @@ const make = Effect.gen(function* () {
       : platform === "win32"
         ? [path.join(home, "AppData", "Roaming")]
         : [path.join(home, ".local", "share"), path.join(home, ".config")];
-  // Where the Hugging Face cache and Handy keep these same pinned files.
+  // Where the Hugging Face cache, Handy, and Hex keep these same pinned files.
   const knownCopies = (model: ModelFile) => [
     path.join(
       home,
@@ -111,12 +111,15 @@ const make = Effect.gen(function* () {
       model.revision,
       model.filename,
     ),
+    ...appDataDirectories.map((appData) => path.join(appData, "hex", "models", model.filename)),
     ...appDataDirectories.map((appData) =>
       path.join(appData, "com.pais.handy", "models", model.filename),
     ),
   ];
   // Files whose digest failed, by identity, so status polls stop calling them ready.
   const corrupt = new Map<string, string>();
+  // Models the user explicitly unlinked/removed in this session stay unlinked until downloaded/linked again.
+  const suppressedAutoLink = new Set<string>();
 
   const identity = (model: ModelFile, info: FileSystem.File.Info) =>
     [
@@ -280,15 +283,35 @@ const make = Effect.gen(function* () {
             .writeFileString(`${finalPath}.verified`, marker, { mode: 0o600 })
             .pipe(Effect.ignore);
           linked.push(model.id);
+          suppressedAutoLink.delete(model.id);
         }
       }
       return linked;
     },
   );
 
+  // Auto-links a verified local copy (e.g. from Hex, Handy, or HF cache) when nothing is installed yet.
+  const autoLinkKnownCopy = Effect.fn("SpeechModelStore.autoLinkKnownCopy")(function* (
+    model: ModelFile,
+  ) {
+    if (suppressedAutoLink.has(model.id)) return;
+    const finalPath = modelPath(model);
+    if (yield* statFile(finalPath)) return;
+    for (const copy of knownCopies(model)) {
+      const info = yield* expectedFile(model, copy);
+      if (!info) continue;
+      const marker = identity(model, info);
+      if (corrupt.get(copy) === marker) continue;
+      const linked = yield* link([model], copy).pipe(Effect.orElseSucceed(() => []));
+      if (linked.length > 0) return;
+      corrupt.set(copy, marker);
+    }
+  });
+
   const download: SpeechModelStore["Service"]["download"] = Effect.fn("SpeechModelStore.download")(
     function* (model, progress = {}) {
       yield* Effect.annotateCurrentSpan({ modelId: model.id });
+      suppressedAutoLink.delete(model.id);
       const finalPath = modelPath(model);
       yield* fs.makeDirectory(directory, { recursive: true });
       if (yield* verifiedPath(model, finalPath, progress.onVerificationStart)) return finalPath;
@@ -347,18 +370,18 @@ const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => undefined),
       ),
     ),
-    isReady: Effect.fn("SpeechModelStore.isReady")((model) =>
-      expectedFile(model, modelPath(model)).pipe(
-        Effect.map(
-          (info) => info !== undefined && corrupt.get(modelPath(model)) !== identity(model, info),
-        ),
-      ),
-    ),
-    installedPath: Effect.fn("SpeechModelStore.installedPath")((model) =>
-      verifiedPath(model, modelPath(model)),
-    ),
+    isReady: Effect.fn("SpeechModelStore.isReady")(function* (model) {
+      yield* autoLinkKnownCopy(model);
+      const info = yield* expectedFile(model, modelPath(model));
+      return info !== undefined && corrupt.get(modelPath(model)) !== identity(model, info);
+    }),
+    installedPath: Effect.fn("SpeechModelStore.installedPath")(function* (model) {
+      yield* autoLinkKnownCopy(model);
+      return yield* verifiedPath(model, modelPath(model));
+    }),
     download,
     remove: Effect.fn("SpeechModelStore.remove")(function* (model) {
+      suppressedAutoLink.add(model.id);
       const file = modelPath(model);
       yield* fs.remove(file, { force: true });
       yield* fs.remove(`${file}.verified`, { force: true });

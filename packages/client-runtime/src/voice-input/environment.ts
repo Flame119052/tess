@@ -7,6 +7,8 @@ import type {
   CloudSpeechModelId,
   CloudSpeechProvider,
   EnvironmentSpeechModelDownload,
+  EnvironmentTtsSettingsUpdateRequest,
+  EnvironmentTtsSynthesizeRequest,
   SettingsSecretValue,
   SpeechAcceleration,
   SpeechModelUnloadTimeout,
@@ -330,4 +332,110 @@ export const removeEnvironmentSpeechModel = (prepared: PreparedConnection, model
     method: "POST",
     path: (urls) => urls.removeModel(),
     run: ({ client, headers }) => client.removeModel({ headers, payload: { modelId } }),
+  });
+
+export const detectEnvironmentSpeechVad = (
+  prepared: PreparedConnection,
+  pcm: Uint8Array,
+  canSend?: () => boolean,
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.detectSpeech(),
+    ...(canSend ? { canSend } : {}),
+    timeoutMs: 15_000,
+    run: ({ client, headers }) => client.detectSpeech({ headers, payload: pcm }),
+  });
+
+export const getEnvironmentTtsStatus = (prepared: PreparedConnection) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "GET",
+    path: (urls) => urls.ttsStatus(),
+    run: ({ client, headers }) => client.ttsStatus({ headers }),
+  });
+
+export const getEnvironmentTtsModels = (prepared: PreparedConnection) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "GET",
+    path: (urls) => urls.ttsModels(),
+    run: ({ client, headers }) => client.ttsModels({ headers }),
+  });
+
+export const downloadEnvironmentTtsModel = (prepared: PreparedConnection, modelId: string) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.downloadTtsModel(),
+    timeoutMs: INFERENCE_OR_DOWNLOAD_TIMEOUT_MS,
+    run: ({ client, headers }) => client.downloadTtsModel({ headers, payload: { modelId } }),
+  });
+
+export const selectEnvironmentTtsModel = (prepared: PreparedConnection, modelId: string) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.selectTtsModel(),
+    run: ({ client, headers }) => client.selectTtsModel({ headers, payload: { modelId } }),
+  });
+
+export const cancelEnvironmentTtsModelDownload = (prepared: PreparedConnection, modelId: string) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.cancelTtsModelDownload(),
+    run: ({ client, headers }) => client.cancelTtsModelDownload({ headers, payload: { modelId } }),
+  });
+
+export const removeEnvironmentTtsModel = (prepared: PreparedConnection, modelId: string) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.removeTtsModel(),
+    run: ({ client, headers }) => client.removeTtsModel({ headers, payload: { modelId } }),
+  });
+
+export const updateEnvironmentTtsSettings = (
+  prepared: PreparedConnection,
+  patch: EnvironmentTtsSettingsUpdateRequest,
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.updateTtsSettings(),
+    run: ({ client, headers }) => client.updateTtsSettings({ headers, payload: patch }),
+  });
+
+export const unloadEnvironmentVoiceModels = (prepared: PreparedConnection) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.unloadVoiceModels(),
+    run: ({ client, headers }) => client.unloadVoiceModels({ headers }),
+  });
+
+export const synthesizeEnvironmentTts = (
+  prepared: PreparedConnection,
+  payload: EnvironmentTtsSynthesizeRequest,
+  canSend?: () => boolean,
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.synthesizeTts(),
+    ...(canSend ? { canSend } : {}),
+    timeoutMs: 60_000,
+    run: ({ client, headers }) => client.synthesizeTts({ headers, payload }),
   });

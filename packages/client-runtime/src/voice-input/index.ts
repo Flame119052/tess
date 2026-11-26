@@ -13,8 +13,13 @@ export {
 } from "./controller.ts";
 export {
   cancelEnvironmentSpeechModelDownload,
+  cancelEnvironmentTtsModelDownload,
+  detectEnvironmentSpeechVad,
   downloadEnvironmentSpeechModel,
+  downloadEnvironmentTtsModel,
   getEnvironmentSpeechModels,
+  getEnvironmentTtsModels,
+  getEnvironmentTtsStatus,
   getCloudSpeechKeys,
   getCloudSpeechModels,
   requireCloudSpeechKey,
@@ -27,10 +32,15 @@ export {
   linkEnvironmentSpeechModels,
   postProcessEnvironmentTranscript,
   removeEnvironmentSpeechModel,
+  removeEnvironmentTtsModel,
   selectEnvironmentSpeechModel,
+  selectEnvironmentTtsModel,
+  synthesizeEnvironmentTts,
   transcribeEnvironmentPcm,
+  unloadEnvironmentVoiceModels,
   updateEnvironmentSpeechAcceleration,
   updateEnvironmentSpeechModelUnloadTimeout,
+  updateEnvironmentTtsSettings,
 } from "./environment.ts";
 export { openSpeechStream } from "./stream.ts";
 export {

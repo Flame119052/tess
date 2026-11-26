@@ -147,6 +147,7 @@ process.on("message", async (message) => {
         throw new Error("The selected speech GPU is unavailable.");
       model = await TranscribeModel.load(message.path, device ? { device } : { backend: message.acceleration });
       process.send({ type: "t3-speech-reply", ok: true, backend: model.backend,
+        rssBytes: process.memoryUsage().rss,
         languages: model.capabilities.languages,
         supportsStreaming: model.capabilities.supportsStreaming,
         supportsLongForm: model.supports("long_form"),
@@ -154,28 +155,28 @@ process.on("message", async (message) => {
         supportsVocabulary: model.supports("vocabulary") });
     } else if (message.kind === "begin") {
       await begin(message, true);
-      process.send({ type: "t3-speech-reply", ok: true });
+      process.send({ type: "t3-speech-reply", ok: true, rssBytes: process.memoryUsage().rss });
     } else if (message.kind === "feed") {
       const preview = await feed(message.pcm);
-      process.send({ type: "t3-speech-reply", ok: true, revision: ++revision, preview });
+      process.send({ type: "t3-speech-reply", ok: true, revision: ++revision, preview, rssBytes: process.memoryUsage().rss });
     } else if (message.kind === "finish") {
       await feed(undefined, true);
       if (nativeStreaming && heardAudio) await stream.finalize();
       const text = nativeStreaming ? (heardAudio ? stream.text.full : "") : texts.join(" ").trim();
       resetAsr();
       audio = undefined;
-      process.send({ type: "t3-speech-reply", ok: true, text });
+      process.send({ type: "t3-speech-reply", ok: true, text, rssBytes: process.memoryUsage().rss });
     } else if (message.kind === "reset") {
       resetAsr();
       if (vad) await vad.streamReset();
       audio = undefined;
-      process.send({ type: "t3-speech-reply", ok: true });
+      process.send({ type: "t3-speech-reply", ok: true, rssBytes: process.memoryUsage().rss });
     } else if (message.kind === "transcribe") {
       await begin(message, false);
       await feed(message.pcm, true);
       const text = texts.join(" ").trim();
       audio = undefined;
-      process.send({ type: "t3-speech-reply", ok: true, text });
+      process.send({ type: "t3-speech-reply", ok: true, text, rssBytes: process.memoryUsage().rss });
     }
   } catch (error) {
     process.send({ type: "t3-speech-reply", ok: false,
@@ -199,6 +200,7 @@ type Reply = {
   readonly languages?: unknown;
   readonly revision?: number;
   readonly preview?: SpeechStreamText | null;
+  readonly rssBytes?: number;
 };
 
 // transcribe-cpp has an import-only export. Load its disk entry with require so
@@ -331,6 +333,7 @@ async function loadNativeSpeechModelOnce(
     },
   });
   let stopped = false;
+  let lastRssBytes = 0;
   let pending: ReturnType<typeof Promise.withResolvers<Reply>> | undefined;
   const exited = Promise.withResolvers<void>();
   const fail = (error: Error) => {
@@ -356,6 +359,7 @@ async function loadNativeSpeechModelOnce(
     )
       return;
     const reply = message as Reply;
+    if (typeof reply.rssBytes === "number") lastRssBytes = reply.rssBytes;
     const request = pending;
     pending = undefined;
     if (reply.ok) request?.resolve(reply);
@@ -401,6 +405,7 @@ async function loadNativeSpeechModelOnce(
     supportsLongForm: loaded.supportsLongForm === true,
     supportsTranslation: loaded.supportsTranslation === true,
     supportsVocabulary: loaded.supportsVocabulary === true,
+    rssBytes: () => lastRssBytes,
     begin: async (options: NativeSpeechOptions, filterSilence: boolean, vadPath?: string) => {
       await send({ kind: "begin", options, filterSilence, vadPath });
     },

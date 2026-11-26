@@ -3,6 +3,7 @@ import {
   type EnvironmentSpeechModel,
   type EnvironmentSpeechModelDownload,
   type EnvironmentSpeechStatus,
+  type EnvironmentSpeechVadResult,
   type SpeechAcceleration,
   type SpeechModelUnloadTimeout,
   type SpeechTranscriptionOptions,
@@ -17,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -41,6 +43,8 @@ import { nativeSpeechLanguage } from "./nativeLanguage.ts";
 import { SILERO_VAD } from "./silero.ts";
 import { isSpeechPlatformSupported } from "./platform.ts";
 import * as SpeechModelStore from "./SpeechModelStore.ts";
+import { loadNativeVadWorker, type LoadedVadWorker } from "./vadWorker.ts";
+import * as VoiceMemoryCoordinator from "./VoiceMemoryCoordinator.ts";
 
 const SAMPLE_RATE = 16_000;
 const MAX_SPEECH_DURATION_SECONDS = 5 * 60;
@@ -161,6 +165,9 @@ export class SpeechService extends Context.Service<
     readonly updateModelUnloadTimeout: (
       timeout: SpeechModelUnloadTimeout,
     ) => Effect.Effect<EnvironmentSpeechStatus, SpeechError>;
+    readonly detectSpeech: (
+      pcmBytes: Uint8Array,
+    ) => Effect.Effect<EnvironmentSpeechVadResult, SpeechError>;
   }
 >()("t3/speech/SpeechService") {}
 
@@ -178,6 +185,9 @@ const make = Effect.gen(function* () {
   const architecture = yield* HostProcess.Architecture;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const store = yield* SpeechModelStore.SpeechModelStore;
+  const memory = Option.getOrUndefined(
+    yield* Effect.serviceOption(VoiceMemoryCoordinator.VoiceMemoryCoordinator),
+  );
   const scope = yield* Effect.scope;
   const clock = yield* Clock.Clock;
   const now = () => clock.currentTimeMillisUnsafe();
@@ -191,6 +201,9 @@ const make = Effect.gen(function* () {
   let loadedAcceleration: string | undefined;
   let autoCpuModel: string | undefined;
   let loading: Promise<LoadedModel> | undefined;
+  let vadWorker: LoadedVadWorker | undefined;
+  let vadLoading: Promise<LoadedVadWorker> | undefined;
+  let vadActive = false;
   const discoverGpuDevices = yield* Effect.tryPromise({
     try: () => listNativeSpeechGpuDevices(),
     catch: (cause) => new SpeechOperationError({ operation: "discover GPU devices", cause }),
@@ -224,11 +237,39 @@ const make = Effect.gen(function* () {
     });
   };
 
+  const syncSttMemory = (loaded: boolean, rssBytes = 0) => {
+    if (!memory) return;
+    memory.reportSync("stt", {
+      loaded,
+      active: activeTranscriptions > 0,
+      rssBytes,
+      unload: () =>
+        Effect.promise(() => disposeModel().catch(() => undefined)).pipe(Effect.uninterruptible),
+    });
+  };
+  const syncVadMemory = (loaded: boolean, rssBytes = 0) => {
+    if (!memory) return;
+    memory.reportSync("vad", {
+      loaded,
+      active: vadActive,
+      rssBytes,
+      unload: () =>
+        Effect.promise(() => disposeVad().catch(() => undefined)).pipe(Effect.uninterruptible),
+    });
+  };
+  const disposeVad = async () => {
+    const target = vadWorker;
+    if (!target) return;
+    vadWorker = undefined;
+    await target.dispose().catch(() => undefined);
+    syncVadMemory(false, 0);
+  };
   const forgetModel = (target: LoadedModel) => {
     if (model !== target) return;
     model = undefined;
     loadedModelId = undefined;
     loadedAcceleration = undefined;
+    syncSttMemory(false, 0);
   };
   const disposeModel = async () => {
     const target = model;
@@ -255,6 +296,7 @@ const make = Effect.gen(function* () {
       clearUnloadTimer();
       lifetime.abort();
       await disposeModel();
+      await disposeVad();
     }),
   );
 
@@ -387,6 +429,7 @@ const make = Effect.gen(function* () {
         model = loaded;
         loadedModelId = definition.id;
         loadedAcceleration = acceleration;
+        syncSttMemory(true, loaded.rssBytes?.() ?? definition.size);
         scheduleUnload();
         return loaded;
       },
@@ -609,8 +652,12 @@ const make = Effect.gen(function* () {
           });
           if (pcm.length === 0) return "";
           activeTranscriptions += 1;
+          if (memory) yield* memory.setActive("stt", true);
           return yield* Effect.gen(function* () {
             const definition = selectedModel(settings);
+            if (memory && (!model || loadedModelId !== definition.id)) {
+              yield* memory.reserveBudget("stt", definition.size + 64 * 1_024 * 1_024);
+            }
             const language = effectiveSpeechLanguage(definition, options.speechLanguage);
             const translateToEnglish =
               options.speechTranslateToEnglish &&
@@ -696,6 +743,8 @@ const make = Effect.gen(function* () {
             Effect.ensuring(
               Effect.sync(() => {
                 activeTranscriptions -= 1;
+                if (model) syncSttMemory(true, model.rssBytes?.() ?? 0);
+                else if (memory) memory.setActiveSync("stt", activeTranscriptions > 0);
               }),
             ),
           );
@@ -763,6 +812,9 @@ const make = Effect.gen(function* () {
     const recognitionWords = speechRecognitionWords(options.speechHints, customWords);
     let correct = makeSpeechTextCorrector(customWords, dictionary);
     const modelPath = yield* installedModelPath(definition);
+    if (memory && (!model || loadedModelId !== definition.id)) {
+      yield* memory.reserveBudget("stt", definition.size + 64 * 1_024 * 1_024);
+    }
     let streamModel = yield* attempt(operation, () =>
       loadModel(modelPath, definition, signal, settings.speechAcceleration),
     );
@@ -983,6 +1035,63 @@ const make = Effect.gen(function* () {
         Effect.andThen(freshStatus("model unload timeout update")),
       ),
     ),
+    detectSpeech: Effect.fn("SpeechService.detectSpeech")(function* (pcmBytes) {
+      yield* requireSupported;
+      const pcm = yield* Effect.try({
+        try: () => decodeSpeechPcm(pcmBytes),
+        catch: (cause) => speechError("vad", cause),
+      });
+      if (pcm.length === 0) {
+        return { hasSpeech: false, maxProbability: 0, speechFrames: 0, totalFrames: 0 };
+      }
+      const vadPath = yield* acquireSilenceModel("recording");
+      if (!vadPath) {
+        // Fallback energy check when Silero weights cannot be downloaded.
+        let peak = 0;
+        for (const sample of pcm) {
+          const abs = Math.abs(sample);
+          if (abs > peak) peak = abs;
+        }
+        return {
+          hasSpeech: peak > 0.04,
+          maxProbability: Math.min(1, peak * 4),
+          speechFrames: peak > 0.04 ? 1 : 0,
+          totalFrames: Math.max(1, Math.ceil(pcm.length / 512)),
+        };
+      }
+      vadActive = true;
+      if (memory) yield* memory.setActive("vad", true);
+      return yield* Effect.tryPromise({
+        try: async (signal) => {
+          let active = vadWorker;
+          if (!active) {
+            if (!vadLoading) {
+              vadLoading = loadNativeVadWorker(vadPath, AbortSignal.any([signal, lifetime.signal]));
+            }
+            try {
+              active = await vadLoading;
+              vadWorker = active;
+            } finally {
+              vadLoading = undefined;
+            }
+          }
+          const result = await active.detect(pcm);
+          syncVadMemory(true, active.rssBytes());
+          return result;
+        },
+        catch: (cause) => {
+          void disposeVad();
+          return speechError("vad", cause);
+        },
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            vadActive = false;
+            if (memory) memory.setActiveSync("vad", false);
+          }),
+        ),
+      );
+    }),
   });
 });
 
