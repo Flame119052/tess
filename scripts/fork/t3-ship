@@ -19,7 +19,7 @@ export PATH="/Users/krishay/.nvm/versions/node/v24.11.0/bin:/opt/homebrew/bin:/u
 SHIP=/Volumes/DellSSD/t3code/ship
 BUILD=/Volumes/DellSSD/t3-build
 STAGED="$BUILD/staged"
-STATE="$HOME/.t3-ship"
+STATE="${T3_SHIP_STATE:-$HOME/.t3-ship}"
 APP_NAME="T3 Code (Nightly).app"
 APP="/Applications/$APP_NAME"
 APP_EXEC="$APP/Contents/MacOS/T3 Code (Nightly)"
@@ -56,8 +56,20 @@ take_lock() {
     fi
   done
   print $$ >"$lock/pid"
-  trap 'rm -rf "$STATE/lock"' EXIT
+  OWN_LOCK=1
 }
+
+# zsh runs a trap set inside a function when that function returns, so the one EXIT trap lives at top level.
+OWN_LOCK=0 REOPEN=0
+on_exit() {
+  if (( OWN_LOCK )); then rm -rf "$STATE/lock"; fi
+  if (( REOPEN )); then
+    # Krish quit expecting T3 Code to come back, whatever went wrong.
+    rm -f "$STATE/waiter.pid"
+    app_running || /usr/bin/open "$APP" 2>/dev/null || /usr/bin/open "$STATE/previous/$APP_NAME" 2>/dev/null || true
+  fi
+}
+trap on_exit EXIT
 
 ship_clean() {
   [[ -z "$(git -C "$SHIP" status --porcelain --untracked-files=no)" ]] ||
@@ -181,10 +193,8 @@ cmd_wait_and_install() {
     fi
     sleep 5
   done
-  # Whatever happens from here, Krish quit expecting T3 Code to come back.
-  trap 'rm -f "$STATE/waiter.pid"; rm -rf "$STATE/lock"; app_running || /usr/bin/open "$APP" || /usr/bin/open "$STATE/previous/$APP_NAME"' EXIT
+  REOPEN=1
   take_lock wait
-  trap 'rm -f "$STATE/waiter.pid"; rm -rf "$STATE/lock"; app_running || /usr/bin/open "$APP" || /usr/bin/open "$STATE/previous/$APP_NAME"' EXIT
   [[ -f "$STAGED/info" ]] || exit 0
   local version commit; version=$(kv "$STAGED/info" version); commit=$(kv "$STAGED/info" commit)
   say "$(date '+%F %T') installing $version"
@@ -211,7 +221,8 @@ cmd_wait_and_install() {
   for i in {1..120}; do
     sleep 5
     if server_healthy "$version" "$since"; then ok=1; break; fi
-    app_running || break
+    # Give it 30 seconds to appear before treating "not running" as a failed start.
+    (( i > 6 )) && ! app_running && break
   done
   if (( ok )); then
     sleep 20
