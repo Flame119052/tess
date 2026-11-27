@@ -1,5 +1,7 @@
 # T3 Code
 
+> **Krish's fork.** Before any change, read [docs/fork/README.md](docs/fork/README.md): a ticket is done only when the fix runs in his app.
+
 T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity, Kiro, Pi, Muse Code, fx) and serves web, desktop, and mobile clients.
 
 You can think of T3 Code as an open source "bring-your-own-subscription" alternative to apps like Claude Desktop, Codex App, Cursor Glass and Conductor.
