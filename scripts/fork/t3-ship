@@ -1,0 +1,294 @@
+#!/bin/zsh
+# t3-ship: get a finished fix into Krish's T3 Code app. See docs/fork/README.md.
+#
+#   t3-ship merge <branch>   merge a finished branch into main, typecheck, build, stage
+#   t3-ship build            build main as it is and stage it
+#   t3-ship sync             merge Theo's latest (origin/main, kept current by the sync bot) into main
+#   t3-ship status           what the app runs, what is staged, what is on main but not shipped
+#   t3-ship rollback         put the previous app back (T3 Code must be closed)
+#
+# A staged build is installed by a small waiter the moment T3 Code quits, then T3 Code reopens.
+# Agents run inside that app, so nothing here ever quits or kills it.
+
+setopt err_exit pipe_fail no_unset
+
+SELF=${0:A}
+
+export PATH="/Users/krishay/.nvm/versions/node/v24.11.0/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+
+SHIP=/Volumes/DellSSD/t3code/ship
+BUILD=/Volumes/DellSSD/t3-build
+STAGED="$BUILD/staged"
+STATE="$HOME/.t3-ship"
+APP_NAME="T3 Code (Nightly).app"
+APP="/Applications/$APP_NAME"
+APP_EXEC="$APP/Contents/MacOS/T3 Code (Nightly)"
+BUNDLE_ID=com.t3tools.t3code
+USERDATA="$HOME/.t3/userdata"
+LOG="$STATE/ship.log"
+
+say() { print -r -- "t3-ship: $*"; }
+die() { print -ru2 -- "t3-ship: $*"; exit 1; }
+notify() { /usr/bin/osascript -e "display notification \"$1\" with title \"T3 Code\"" >/dev/null 2>&1 || true; }
+plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null || true; }
+kv() { [[ -f "$1" ]] && /usr/bin/sed -n "s/^$2=//p" "$1" | head -1 || true; }
+
+# The app's own processes start with its executable path; anything that merely mentions it does not.
+app_pids() {
+  /bin/ps -Ao pid=,command= | /usr/bin/awk -v e="$APP_EXEC" '{
+    pid = $1; sub(/^ *[0-9]+ /, "")
+    if (index($0, e) == 1 && (length($0) == length(e) || substr($0, length(e) + 1, 1) == " ")) print pid
+  }'
+}
+app_running() { [[ -n "$(app_pids)" ]]; }
+
+# One ship at a time; a lock whose owner died is taken over. $1=wait blocks instead of refusing.
+take_lock() {
+  mkdir -p "$STATE"
+  local lock="$STATE/lock"
+  while ! mkdir "$lock" 2>/dev/null; do
+    local owner; owner=$(cat "$lock/pid" 2>/dev/null || true)
+    if [[ -n "$owner" ]] && kill -0 "$owner" 2>/dev/null; then
+      [[ "${1:-}" == wait ]] || die "another ship is running (pid $owner). Wait for it, then run this again."
+      sleep 5
+    else
+      rm -rf "$lock"
+    fi
+  done
+  print $$ >"$lock/pid"
+  trap 'rm -rf "$STATE/lock"' EXIT
+}
+
+ship_clean() {
+  [[ -z "$(git -C "$SHIP" status --porcelain --untracked-files=no)" ]] ||
+    die "$SHIP has uncommitted changes; nothing is done there by hand. Ask Krish before touching it."
+  [[ "$(git -C "$SHIP" rev-parse --abbrev-ref HEAD)" == main ]] || die "$SHIP is not on main."
+}
+
+typecheck_main() {
+  say "typechecking main..."
+  (cd "$SHIP" && vp run typecheck >>"$LOG" 2>&1)
+}
+
+cmd_merge() {
+  local branch="${1:-}"
+  [[ -n "$branch" ]] || die "usage: t3-ship merge <branch>"
+  take_lock; ship_clean
+  git -C "$SHIP" rev-parse --verify --quiet "refs/heads/$branch" >/dev/null || die "no local branch '$branch'."
+  if git -C "$SHIP" merge-base --is-ancestor "$branch" main; then
+    say "'$branch' is already in main."
+  else
+    local before; before=$(git -C "$SHIP" rev-parse HEAD)
+    if ! git -C "$SHIP" merge --no-ff --no-edit "$branch" >>"$LOG" 2>&1; then
+      git -C "$SHIP" merge --abort 2>/dev/null || true
+      die "'$branch' conflicts with main. Run 'git rebase main' on your branch, fix the conflicts there, then run this again."
+    fi
+    if ! (cd "$SHIP" && vp i >>"$LOG" 2>&1) || ! typecheck_main; then
+      git -C "$SHIP" reset --hard "$before" >>"$LOG" 2>&1
+      die "main does not typecheck with '$branch' merged, so the merge was undone. Details: $LOG"
+    fi
+    say "merged '$branch' into main ($(git -C "$SHIP" rev-parse --short HEAD))."
+  fi
+  build_and_stage
+}
+
+cmd_sync() {
+  take_lock; ship_clean
+  git -C "$SHIP" fetch --no-tags origin main >>"$LOG" 2>&1
+  if git -C "$SHIP" merge-base --is-ancestor origin/main main; then
+    say "main already has everything on origin/main."; return 0
+  fi
+  local before; before=$(git -C "$SHIP" rev-parse HEAD)
+  if ! git -C "$SHIP" merge --no-edit origin/main >>"$LOG" 2>&1; then
+    git -C "$SHIP" merge --abort 2>/dev/null || true
+    die "Theo's latest conflicts with your changes on main. Resolve it as a ticket: branch from main, merge origin/main there, fix, then 't3-ship merge' that branch."
+  fi
+  if ! (cd "$SHIP" && vp i >>"$LOG" 2>&1) || ! typecheck_main; then
+    git -C "$SHIP" reset --hard "$before" >>"$LOG" 2>&1
+    die "main does not typecheck with Theo's latest, so the sync was undone. Details: $LOG"
+  fi
+  say "main now has Theo's latest. Run 't3-ship build' to ship it."
+}
+
+cmd_build() { take_lock; ship_clean; build_and_stage; }
+
+build_and_stage() {
+  local commit base stamp version
+  commit=$(git -C "$SHIP" rev-parse HEAD)
+  base=$(/usr/bin/sed -n 's/^  "version": "\(.*\)",$/\1/p' "$SHIP/apps/desktop/package.json" | head -1)
+  # Semver forbids leading zeros in numeric pre-release parts, so 09:05 becomes 905.
+  stamp=$(( 10#$(date +%H%M) ))
+  version="${base}-nightly.$(date +%Y%m%d).${stamp}"
+
+  # No Rust toolchain on this Mac: reuse the resource monitor from the installed app.
+  local mon="$SHIP/native/resource-monitor/target/aarch64-apple-darwin/release"
+  mkdir -p "$mon"
+  [[ -x "$mon/t3-resource-monitor" ]] || cp "$APP/Contents/Resources/resource-monitor/t3-resource-monitor" "$mon/"
+
+  say "building $version from $(git -C "$SHIP" rev-parse --short HEAD) (about 5 minutes)..."
+  rm -rf "$BUILD/out" "$BUILD/tmp"; mkdir -p "$BUILD/out" "$BUILD/tmp"
+  (cd "$SHIP" && vp i >>"$LOG" 2>&1)
+  if ! (cd "$SHIP" && TMPDIR="$BUILD/tmp" T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR=1 \
+        T3CODE_DESKTOP_VERSION="$version" T3CODE_DESKTOP_OUTPUT_DIR="$BUILD/out" \
+        vp run dist:desktop:dmg:arm64 >>"$LOG" 2>&1); then
+    die "the build failed; nothing was staged. Details: $LOG"
+  fi
+
+  local zip; zip=$(ls "$BUILD"/out/*-arm64.zip 2>/dev/null | head -1)
+  [[ -n "$zip" ]] || die "the build made no .zip; nothing was staged. Details: $LOG"
+  rm -rf "$STAGED.new"; mkdir -p "$STAGED.new"
+  /usr/bin/ditto -x -k "$zip" "$STAGED.new"
+  local app="$STAGED.new/$APP_NAME"
+  [[ -d "$app" ]] || die "the build is not named '$APP_NAME'; nothing was staged."
+  [[ "$(plist "$app" CFBundleIdentifier)" == "$BUNDLE_ID" ]] || die "the build has the wrong bundle id; nothing was staged."
+  [[ "$(plist "$app" CFBundleShortVersionString)" == "$version" ]] || die "the build has the wrong version; nothing was staged."
+  print -r -- "commit=$commit
+version=$version
+built=$(date '+%Y-%m-%d %H:%M')" >"$STAGED.new/info"
+  rm -rf "$STAGED"; mv "$STAGED.new" "$STAGED"
+  say "staged $version."
+  start_waiter
+  if app_running; then
+    say "ready: quit T3 Code (Cmd+Q) and it reopens on the new version by itself."
+    notify "Update ready. Quit T3 Code (Cmd+Q) and it reopens updated."
+  fi
+}
+
+start_waiter() {
+  local pid; pid=$(cat "$STATE/waiter.pid" 2>/dev/null || true)
+  if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then return 0; fi
+  # Its own session so it outlives the agent turn that shipped; it exits once the update is in.
+  /usr/bin/python3 -c 'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' \
+    /bin/zsh "$SELF" _wait-and-install </dev/null >>"$LOG" 2>&1 &
+  print $! >"$STATE/waiter.pid"
+}
+
+server_healthy() {
+  local version="$1" since="$2" runtime="$USERDATA/server-runtime.json"
+  [[ -f "$runtime" ]] || return 1
+  local info; info=$(/usr/bin/python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("serverVersion",""), d.get("origin",""))' "$runtime" 2>/dev/null) || return 1
+  [[ "${info%% *}" == "$version" ]] || return 1
+  [[ $(stat -f %m "$runtime") -ge $since ]] || return 1
+  /usr/bin/curl -s -o /dev/null --max-time 3 "${info#* }/"
+}
+
+cmd_wait_and_install() {
+  # Wait for Krish to quit T3 Code; it must stay closed for a few seconds (not a relaunch).
+  while true; do
+    if ! app_running; then
+      sleep 3
+      app_running || break
+    fi
+    sleep 5
+  done
+  # Whatever happens from here, Krish quit expecting T3 Code to come back.
+  trap 'rm -f "$STATE/waiter.pid"; rm -rf "$STATE/lock"; app_running || /usr/bin/open "$APP" || /usr/bin/open "$STATE/previous/$APP_NAME"' EXIT
+  take_lock wait
+  trap 'rm -f "$STATE/waiter.pid"; rm -rf "$STATE/lock"; app_running || /usr/bin/open "$APP" || /usr/bin/open "$STATE/previous/$APP_NAME"' EXIT
+  [[ -f "$STAGED/info" ]] || exit 0
+  local version commit; version=$(kv "$STAGED/info" version); commit=$(kv "$STAGED/info" commit)
+  say "$(date '+%F %T') installing $version"
+
+  # Instant copy-on-write backups on the same disk; the database copy is dropped once the new app starts.
+  rm -rf "$STATE/previous" "$STATE/db-before"; mkdir -p "$STATE/previous" "$STATE/db-before"
+  local f
+  for f in statev2.sqlite statev2.sqlite-wal statev2.sqlite-shm; do
+    [[ -f "$USERDATA/$f" ]] && /bin/cp -c "$USERDATA/$f" "$STATE/db-before/$f"
+  done
+  [[ -f "$STATE/installed" ]] && cp "$STATE/installed" "$STATE/previous/installed"
+  mv "$APP" "$STATE/previous/$APP_NAME"
+  if ! /usr/bin/ditto "$STAGED/$APP_NAME" "$APP"; then
+    rm -rf "$APP"; mv "$STATE/previous/$APP_NAME" "$APP"
+    rm -rf "$STATE/db-before"
+    notify "The update could not be copied in (disk full?); you are still on the previous version."
+    die "copying the new app failed; the previous app is back."
+  fi
+
+  local since; since=$(date +%s)
+  /usr/bin/open "$APP"
+  # A first start can run long database migrations, so allow ten minutes.
+  local ok=0 i
+  for i in {1..120}; do
+    sleep 5
+    if server_healthy "$version" "$since"; then ok=1; break; fi
+    app_running || break
+  done
+  if (( ok )); then
+    sleep 20
+    { app_running && server_healthy "$version" "$since"; } || ok=0
+  fi
+
+  if (( ok )); then
+    print -r -- "commit=$commit
+version=$version
+installed=$(date '+%Y-%m-%d %H:%M')" >"$STATE/installed"
+    rm -rf "$STATE/db-before" "$STAGED"
+    print -r -- "$(date '+%F %T') $version $commit" >>"$STATE/history"
+    say "installed $version"
+    notify "Updated to $version."
+  else
+    say "$version did not start properly; putting the previous app back"
+    notify "The update did not start properly, so the previous version was put back."
+    restore_previous 1
+  fi
+}
+
+# Called only while T3 Code is closed (or after a failed start). $1=1 also restores the threads database.
+restore_previous() {
+  local with_db="$1"
+  [[ -d "$STATE/previous/$APP_NAME" ]] || die "no previous app is kept."
+  if app_running; then
+    /usr/bin/osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
+    local i; for i in {1..20}; do app_running || break; sleep 1; done
+    app_running && die "the new app did not quit; the previous one is kept at $STATE/previous."
+  fi
+  rm -rf "$APP"
+  mv "$STATE/previous/$APP_NAME" "$APP"
+  if [[ "$with_db" == 1 && -f "$STATE/db-before/statev2.sqlite" ]]; then
+    rm -f "$USERDATA"/statev2.sqlite "$USERDATA"/statev2.sqlite-wal "$USERDATA"/statev2.sqlite-shm
+    local f; for f in "$STATE"/db-before/*; do /bin/cp -c "$f" "$USERDATA/${f:t}"; done
+    rm -rf "$STATE/db-before"
+  fi
+  if [[ -f "$STATE/previous/installed" ]]; then mv "$STATE/previous/installed" "$STATE/installed"; else rm -f "$STATE/installed"; fi
+  /usr/bin/open "$APP"
+}
+
+cmd_rollback() {
+  app_running && die "quit T3 Code (Cmd+Q) first, then run 't3-ship rollback' from Terminal."
+  take_lock
+  restore_previous 0
+  say "the previous app is back."
+}
+
+cmd_status() {
+  local installed_v installed_c
+  installed_v=$(plist "$APP" CFBundleShortVersionString)
+  installed_c=$(kv "$STATE/installed" commit)
+  say "app:    $installed_v${installed_c:+ (main at ${installed_c[1,9]})}"
+  if [[ -f "$STAGED/info" ]]; then
+    say "staged: $(kv "$STAGED/info" version), waiting for T3 Code to quit"
+  fi
+  say "main:   $(git -C "$SHIP" log -1 --format='%h %s')"
+  if [[ -n "$installed_c" ]]; then
+    local pending; pending=$(git -C "$SHIP" log --format='  %h %s' "$installed_c..main" 2>/dev/null || true)
+    [[ -n "$pending" ]] && { say "on main, not in the app yet:"; print -r -- "$pending"; }
+  fi
+  local behind; behind=$(git -C "$SHIP" rev-list --count main..origin/main 2>/dev/null || print 0)
+  (( behind > 0 )) && say "Theo's side has $behind commits main doesn't (t3-ship sync)."
+  return 0
+}
+
+main() {
+  local cmd="${1:-status}"; (( $# )) && shift
+  case "$cmd" in
+    merge) cmd_merge "$@" ;;
+    build) cmd_build ;;
+    sync) cmd_sync ;;
+    status) cmd_status ;;
+    rollback) cmd_rollback ;;
+    _wait-and-install) cmd_wait_and_install ;;
+    *) die "unknown command '$cmd'. Commands: merge <branch>, build, sync, status, rollback" ;;
+  esac
+}
+
+main "$@"
