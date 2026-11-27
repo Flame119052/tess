@@ -28,6 +28,19 @@ export type TtsRate = typeof TtsRate.Type;
 export const WakeWordSensitivity = Schema.Literals(["low", "balanced", "high"]);
 export type WakeWordSensitivity = typeof WakeWordSensitivity.Type;
 
+/** What calibration learned about one person's voice: how STT hears "Tess" and their mic gate. */
+export const TessVoiceProfile = Schema.Struct({
+  wakeAliases: Schema.Array(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(40)),
+  ).check(Schema.isMaxLength(12)),
+  speechGate: Schema.Number.check(
+    Schema.isFinite(),
+    Schema.isBetween({ minimum: 0.005, maximum: 0.5 }),
+  ),
+  calibratedAt: Schema.String,
+});
+export type TessVoiceProfile = typeof TessVoiceProfile.Type;
+
 export const TtsVoicePreset = Schema.Struct({
   id: TtsVoiceId,
   name: Schema.String,

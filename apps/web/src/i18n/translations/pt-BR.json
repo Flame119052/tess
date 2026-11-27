@@ -5416,7 +5416,7 @@
   "b1687c7b2b91e569": "Abrir {name}",
   "4b4ef3f2e2ed2c56": "Iniciar {name}",
   "08098a6fb84e8a34": "Abrir",
-  "c71a5080b2026870": "Iniciar",
+  "c71a5080b2026870": "Começar",
   "a34247bae083cebf": "Dispensar erro do dispositivo",
   "191353bd8f033118": "As listas de {first} e {second} em {host} podem estar incompletas.",
   "b17bcd4cbf80442e": "A lista de {platform} em {host} pode estar incompleta.",
@@ -11324,6 +11324,82 @@
     }
   ],
   "97585565390197f6": "Descartar",
+  "34d1e2652ce97913": "A Tess não ouviu nenhuma fala. Tente de novo mais perto do microfone.",
+  "fa08ee80e79aeb82": "{count, plural, one {Ajustado à sua voz. Limiar do microfone {gate}, {count} grafia aceita.} other {Ajustado à sua voz. Limiar do microfone {gate}, {count} grafias aceitas.}}",
+  "720796e4e6bca10d": "Meça seu ambiente e sua voz para que a Tess acorde para você e ignore o ruído de fundo.",
+  "97621bf71c98c9d3": "Treinar com minha voz",
+  "6d49999f19231b80": "Reset",
+  "db9dc5b475f68417": "Recalibrar",
+  "7a4e5e17bc86fd03": "Start",
+  "b65d8bbb011ce271": "Fique em silêncio por alguns segundos…",
+  "bd472119fe6fd2a6": [
+    "Diga “Tess” com uma pausa curta depois de cada vez (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " de",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    ")"
+  ],
+  "615edcaf01487e02": [
+    "Ouvido: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "4187b5d611c3eed5": [
+    "Acordou em ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " tentativas. Novo limiar do microfone:",
+    " ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    "."
+  ],
+  "c3ee5d8dd35040db": [
+    "Também acordar com ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " de",
+    " ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    "). Dizer essas palavras sozinhas também vai acordar a Tess."
+  ],
   "9e30de9e207e8488": "Low (strict)",
   "e1e438eb42093aa3": "High (tolerant)",
   "9d03b286763dd6a8": "Tess Voice & Wake Word",
@@ -12617,12 +12693,17 @@
   "2cddd6095abc734a": "7 dias",
   "53493056306708cf": "30 dias",
   "c719359d18d37ad3": "90 dias",
+  "fa837256e501f57b": "Não foi possível mudar o modelo da Tess",
+  "e4709a7ce1a570d7": "Modelo da Tess",
+  "faab153ac9e631a3": "Tess",
   "2192545f75291642": "Listening…",
   "8e8acc9ecbd591fc": "Tess is thinking…",
   "0380b4636705b2b2": "Speaking…",
   "9b52822f105059a9": "Mic muted",
   "c7fbaedac991ec5e": "Listening for “Tess”",
   "a7d95684f195caff": "Tess Voice",
+  "a25c6df09cdeca1d": "Encaixar a Tess de volta no app",
+  "70f52d51727e79d9": "Destacar a Tess em uma janela flutuante",
   "f0f6dcc63e903bea": "Collapse Tess Voice panel",
   "ea79871a9bf06f3a": "Dismiss voice error",
   "cf53aa106278e2e4": "Cancel listening",
@@ -12635,6 +12716,7 @@
   "a424da704bff2411": "Privacy mute microphone",
   "23e8540520d0055a": "Collapse Tess Voice",
   "7cfb230e77964db6": "Expand Tess Voice",
+  "d495131b0b6d3bb1": "Encaixar",
   "2fcce0c7d3dd7e53": "Stop speaking",
   "4fcc7241ab90d2cd": "Interrupt",
   "5855aa541006982c": [

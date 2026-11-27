@@ -3,8 +3,8 @@ import {
   transcribeEnvironmentPcm,
 } from "@t3tools/client-runtime/voice-input";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
-import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, type WakeWordSensitivity } from "@t3tools/contracts";
-import { matchWakeWord, TESS_WAKE_WORD_HINTS, type WakeWordMatch } from "@t3tools/shared/wakeWord";
+import type { SpeechTranscriptionOptions, WakeWordSensitivity } from "@t3tools/contracts";
+import { matchWakeWord, type WakeWordMatch } from "@t3tools/shared/wakeWord";
 import { msg } from "gt-react";
 import { m } from "~/i18n/messages";
 import { chooseRecordingMicrophone } from "./browserMicrophones";
@@ -13,26 +13,24 @@ import { requestMicrophone } from "./requestMicrophone";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
 
 const SAMPLE_RATE = 16_000;
-const SPEECH_START_LEVEL = 0.08;
 const SILENCE_HOLD_MS = 650;
 const MAX_UTTERANCE_SAMPLES = SAMPLE_RATE * 5;
 const MIN_UTTERANCE_SAMPLES = SAMPLE_RATE * 0.35;
+// The worklet posts half-second chunks, so two chunks keep the "T" that opened the gate.
 const PREROLL_CHUNKS = 2;
 
-export type WakeWordListenerHandle = {
-  readonly stop: () => void;
-};
+export type Utterance = { readonly pcm: Float32Array; readonly peakLevel: number };
 
-/** Low-CPU wake-word loop: RMS gate -> Silero VAD -> Parakeet ASR -> wake-word matcher. */
-export async function startWakeWordListener(input: {
-  readonly prepared: PreparedConnection;
-  readonly getSensitivity: () => WakeWordSensitivity;
-  readonly getLanguage: () => string;
+export type UtteranceCaptureHandle = { readonly stop: () => void };
+
+/** Opens the microphone and emits each spoken segment the level gate brackets. */
+export async function startUtteranceCapture(input: {
+  readonly getGate: () => number;
   readonly isPaused: () => boolean;
   readonly onLevel: (level: number) => void;
-  readonly onWake: (match: Extract<WakeWordMatch, { readonly matched: true }>) => void;
+  readonly onUtterance: (utterance: Utterance) => void;
   readonly onError: (message: string) => void;
-}): Promise<WakeWordListenerHandle> {
+}): Promise<UtteranceCaptureHandle> {
   const controller = new AbortController();
   const signal = controller.signal;
 
@@ -40,11 +38,6 @@ export async function startWakeWordListener(input: {
   const stream = await requestMicrophone(microphoneId, signal);
   const context = new AudioContext();
   await context.audioWorklet.addModule(workletUrl);
-  if (signal.aborted) {
-    stream.getTracks().forEach((track) => track.stop());
-    void context.close();
-    throw new Error("Wake word listener cancelled.");
-  }
 
   const node = new AudioWorkletNode(context, "t3-pcm-capture", { channelCount: 1 });
   const preRoll: Float32Array[] = [];
@@ -52,62 +45,29 @@ export async function startWakeWordListener(input: {
   let utteranceSamples = 0;
   let speaking = false;
   let silenceSince = 0;
-  let evaluating = false;
+  let peakLevel = 0;
 
-  const evaluateUtterance = async (pcm: Float32Array) => {
-    if (signal.aborted || input.isPaused() || evaluating) return;
-    evaluating = true;
-    try {
-      const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-      const vad = await runEnvironmentSpeech(
-        detectEnvironmentSpeechVad(input.prepared, bytes, () => !signal.aborted),
-        { signal },
-      );
-      if (!vad.hasSpeech || signal.aborted || input.isPaused()) return;
-
-      const transcription = await runEnvironmentSpeech(
-        transcribeEnvironmentPcm(
-          input.prepared,
-          bytes,
-          {
-            ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
-            speechLanguage: input.getLanguage(),
-            speechHints: [...TESS_WAKE_WORD_HINTS],
-            speechSilenceFiltering: true,
-          },
-          () => !signal.aborted,
-        ),
-        { signal },
-      );
-      if (signal.aborted || input.isPaused()) return;
-      const match = matchWakeWord(transcription.text, { sensitivity: input.getSensitivity() });
-      if (match.matched) {
-        input.onWake(match);
-      }
-    } catch {
-      // Transient network/busy errors during standby silently resume listening.
-    } finally {
-      evaluating = false;
-    }
+  const reset = () => {
+    utteranceChunks = [];
+    utteranceSamples = 0;
+    speaking = false;
+    peakLevel = 0;
   };
 
   const flushUtterance = () => {
     if (utteranceSamples < MIN_UTTERANCE_SAMPLES) {
-      utteranceChunks = [];
-      utteranceSamples = 0;
-      speaking = false;
+      reset();
       return;
     }
-    const merged = new Float32Array(utteranceSamples);
+    const pcm = new Float32Array(utteranceSamples);
     let offset = 0;
     for (const chunk of utteranceChunks) {
-      merged.set(chunk, offset);
+      pcm.set(chunk, offset);
       offset += chunk.length;
     }
-    utteranceChunks = [];
-    utteranceSamples = 0;
-    speaking = false;
-    void evaluateUtterance(merged);
+    const utterance = { pcm, peakLevel };
+    reset();
+    input.onUtterance(utterance);
   };
 
   node.port.onmessage = ({
@@ -115,26 +75,24 @@ export async function startWakeWordListener(input: {
   }: MessageEvent<Float32Array<ArrayBuffer> | number | "stopped" | "limit">) => {
     if (signal.aborted) return;
     if (typeof data === "number") {
-      input.onLevel(input.isPaused() ? 0 : data);
-      if (input.isPaused()) {
-        speaking = false;
-        utteranceChunks = [];
-        utteranceSamples = 0;
+      const paused = input.isPaused();
+      input.onLevel(paused ? 0 : data);
+      if (paused) {
+        reset();
         return;
       }
-      const now = Date.now();
-      if (data >= SPEECH_START_LEVEL) {
+      if (data >= input.getGate()) {
         if (!speaking) {
           speaking = true;
           utteranceChunks = [...preRoll];
-          utteranceSamples = preRoll.reduce((sum, c) => sum + c.length, 0);
+          utteranceSamples = preRoll.reduce((sum, chunk) => sum + chunk.length, 0);
         }
+        peakLevel = Math.max(peakLevel, data);
         silenceSince = 0;
       } else if (speaking) {
+        const now = Date.now();
         if (silenceSince === 0) silenceSince = now;
-        else if (now - silenceSince >= SILENCE_HOLD_MS) {
-          flushUtterance();
-        }
+        else if (now - silenceSince >= SILENCE_HOLD_MS) flushUtterance();
       }
       return;
     }
@@ -143,9 +101,7 @@ export async function startWakeWordListener(input: {
       if (speaking) {
         utteranceChunks.push(data);
         utteranceSamples += data.length;
-        if (utteranceSamples >= MAX_UTTERANCE_SAMPLES) {
-          flushUtterance();
-        }
+        if (utteranceSamples >= MAX_UTTERANCE_SAMPLES) flushUtterance();
       } else {
         preRoll.push(data);
         if (preRoll.length > PREROLL_CHUNKS) preRoll.shift();
@@ -171,6 +127,97 @@ export async function startWakeWordListener(input: {
       stream.getTracks().forEach((track) => track.stop());
       void context.close().catch(() => undefined);
       input.onLevel(0);
+    },
+  };
+}
+
+/** Runs one captured segment through Silero VAD and Parakeet; null when it held no speech. */
+export async function transcribeUtterance(input: {
+  readonly prepared: PreparedConnection;
+  readonly pcm: Float32Array;
+  readonly options: SpeechTranscriptionOptions;
+  readonly signal: AbortSignal;
+}): Promise<string | null> {
+  const bytes = new Uint8Array(input.pcm.buffer, input.pcm.byteOffset, input.pcm.byteLength);
+  const live = () => !input.signal.aborted;
+  const vad = await runEnvironmentSpeech(detectEnvironmentSpeechVad(input.prepared, bytes, live), {
+    signal: input.signal,
+  });
+  if (!vad.hasSpeech || input.signal.aborted) return null;
+  const transcription = await runEnvironmentSpeech(
+    transcribeEnvironmentPcm(input.prepared, bytes, input.options, live),
+    { signal: input.signal },
+  );
+  return transcription.text;
+}
+
+export type WakeWordListenerHandle = {
+  readonly stop: () => void;
+};
+
+/** Low-CPU wake-word loop: RMS gate -> Silero VAD -> Parakeet ASR -> wake-word matcher. */
+export async function startWakeWordListener(input: {
+  readonly prepared: PreparedConnection;
+  readonly getSensitivity: () => WakeWordSensitivity;
+  readonly getAliases: () => readonly string[];
+  readonly getGate: () => number;
+  readonly getTranscriptionOptions: () => SpeechTranscriptionOptions;
+  readonly isPaused: () => boolean;
+  readonly onLevel: (level: number) => void;
+  readonly onWake: (match: Extract<WakeWordMatch, { readonly matched: true }>) => void;
+  readonly onError: (message: string) => void;
+}): Promise<WakeWordListenerHandle> {
+  const controller = new AbortController();
+  const signal = controller.signal;
+  let evaluating = false;
+  // A segment that ends while the last one is still transcribing waits here instead of being lost.
+  let pending: Float32Array | null = null;
+
+  const evaluate = async (pcm: Float32Array) => {
+    evaluating = true;
+    try {
+      const text = await transcribeUtterance({
+        prepared: input.prepared,
+        pcm,
+        options: input.getTranscriptionOptions(),
+        signal,
+      });
+      if (text === null || signal.aborted || input.isPaused()) return;
+      const match = matchWakeWord(text, {
+        sensitivity: input.getSensitivity(),
+        aliases: input.getAliases(),
+      });
+      if (match.matched) {
+        pending = null;
+        input.onWake(match);
+      }
+    } catch {
+      // Transient network/busy errors during standby silently resume listening.
+    } finally {
+      evaluating = false;
+      const next = pending;
+      pending = null;
+      if (next && !signal.aborted && !input.isPaused()) void evaluate(next);
+    }
+  };
+
+  const capture = await startUtteranceCapture({
+    getGate: input.getGate,
+    isPaused: input.isPaused,
+    onLevel: input.onLevel,
+    onError: input.onError,
+    onUtterance: ({ pcm }) => {
+      if (signal.aborted || input.isPaused()) return;
+      if (evaluating) pending = pcm;
+      else void evaluate(pcm);
+    },
+  });
+
+  return {
+    stop: () => {
+      controller.abort();
+      pending = null;
+      capture.stop();
     },
   };
 }

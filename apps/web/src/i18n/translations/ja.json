@@ -5400,7 +5400,7 @@
   "b1687c7b2b91e569": "{name} を開く",
   "4b4ef3f2e2ed2c56": "{name} を起動",
   "08098a6fb84e8a34": "開く",
-  "c71a5080b2026870": "起動",
+  "c71a5080b2026870": "開始",
   "a34247bae083cebf": "デバイスのエラーを閉じる",
   "191353bd8f033118": "{host} の {first} と {second} の一覧は不完全な可能性があります。",
   "b17bcd4cbf80442e": "{host} の {platform} の一覧は不完全な可能性があります。",
@@ -11276,6 +11276,82 @@
     ")"
   ],
   "97585565390197f6": "破棄",
+  "34d1e2652ce97913": "Tess は音声を聞き取れませんでした。マイクに近づいてもう一度お試しください。",
+  "fa08ee80e79aeb82": "{count, plural, other {あなたの声に調整済み。マイクのしきい値 {gate}、受け入れる表記 {count} 件。}}",
+  "720796e4e6bca10d": "部屋とあなたの声を測定し、Tess があなたに反応して背景ノイズを無視するようにします。",
+  "97621bf71c98c9d3": "自分の声で学習",
+  "6d49999f19231b80": "Reset",
+  "db9dc5b475f68417": "再調整",
+  "7a4e5e17bc86fd03": "Start",
+  "b65d8bbb011ce271": "数秒間静かにしてください…",
+  "bd472119fe6fd2a6": [
+    "「Tess」と言い、毎回少し間を空けてください（",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " /",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "）"
+  ],
+  "615edcaf01487e02": [
+    "聞き取り: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "4187b5d611c3eed5": [
+    "",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " / ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " 回で起動しました。新しいマイクのしきい値:",
+    " ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    "。"
+  ],
+  "c3ee5d8dd35040db": [
+    "",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " でも起動する（",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " /",
+    " ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    "）。これらの単語を単独で言っても Tess が起動します。"
+  ],
   "9e30de9e207e8488": "Low (strict)",
   "e1e438eb42093aa3": "High (tolerant)",
   "9d03b286763dd6a8": "Tess Voice & Wake Word",
@@ -12567,12 +12643,17 @@
   "2cddd6095abc734a": "7 日間",
   "53493056306708cf": "30 日間",
   "c719359d18d37ad3": "90 日間",
+  "fa837256e501f57b": "Tess のモデルを変更できませんでした",
+  "e4709a7ce1a570d7": "Tess のモデル",
+  "faab153ac9e631a3": "Tess",
   "2192545f75291642": "Listening…",
   "8e8acc9ecbd591fc": "Tess is thinking…",
   "0380b4636705b2b2": "Speaking…",
   "9b52822f105059a9": "Mic muted",
   "c7fbaedac991ec5e": "Listening for “Tess”",
   "a7d95684f195caff": "Tess Voice",
+  "a25c6df09cdeca1d": "Tess をアプリに戻す",
+  "70f52d51727e79d9": "Tess をフローティングウィンドウに切り離す",
   "f0f6dcc63e903bea": "Collapse Tess Voice panel",
   "ea79871a9bf06f3a": "Dismiss voice error",
   "cf53aa106278e2e4": "Cancel listening",
@@ -12585,6 +12666,7 @@
   "a424da704bff2411": "Privacy mute microphone",
   "23e8540520d0055a": "Collapse Tess Voice",
   "7cfb230e77964db6": "Expand Tess Voice",
+  "d495131b0b6d3bb1": "戻す",
   "2fcce0c7d3dd7e53": "Stop speaking",
   "4fcc7241ab90d2cd": "Interrupt",
   "5855aa541006982c": [

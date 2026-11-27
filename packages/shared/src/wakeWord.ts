@@ -82,19 +82,47 @@ function patternsFor(sensitivity: WakeWordSensitivity): readonly RegExp[] {
   }
 }
 
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const aliasPatternCache = new Map<string, readonly RegExp[]>();
+
+// A learned alias can be an ordinary word ("chess", "test"), so it only wakes Tess when said
+// alone, after a greeting, or followed by a pause, never as the first word of a sentence.
+function aliasPatterns(aliases: readonly string[]): readonly RegExp[] {
+  const key = aliases.join("\u0000");
+  const cached = aliasPatternCache.get(key);
+  if (cached) return cached;
+  const names = aliases.map((alias) => escapeRegExp(alias).replace(/\s+/g, "\\s+")).join("|");
+  const patterns: readonly RegExp[] =
+    names.length === 0
+      ? []
+      : [
+          new RegExp(`^(${GREETING_PREFIX}[\\s,]+(?:${names}))(?=$|${BOUNDARY_AFTER})`, "i"),
+          new RegExp(`^(${names})(?=[\\s,.:;!?"'”’)\\]}]*$)`, "i"),
+          new RegExp(`^(${names})(?=[,.:;!?]\\s+\\S)`, "i"),
+        ];
+  if (aliasPatternCache.size > 8) aliasPatternCache.clear();
+  aliasPatternCache.set(key, patterns);
+  return patterns;
+}
+
 /**
  * Matches the "Tess" wake word in a transcript and strips the wake phrase from any
- * trailing spoken command.
+ * trailing spoken command. `aliases` are the spellings STT produced for this user's voice.
  */
 export function matchWakeWord(
   transcript: string,
-  options?: { readonly sensitivity?: WakeWordSensitivity },
+  options?: {
+    readonly sensitivity?: WakeWordSensitivity;
+    readonly aliases?: readonly string[];
+  },
 ): WakeWordMatch {
   const cleaned = transcript.trim().replace(LEADING_NOISE, "");
   if (cleaned.length === 0) return NO_MATCH;
 
   const sensitivity = options?.sensitivity ?? "balanced";
-  for (const pattern of patternsFor(sensitivity)) {
+  const patterns = [...patternsFor(sensitivity), ...aliasPatterns(options?.aliases ?? [])];
+  for (const pattern of patterns) {
     const match = pattern.exec(cleaned);
     if (!match || match[1] === undefined) continue;
     const matchEnd = match.index + match[0].length;
@@ -108,6 +136,69 @@ export function matchWakeWord(
   }
 
   return NO_MATCH;
+}
+
+const MAX_WAKE_ALIASES = 12;
+// Words people say on their own all the time; as aliases they would wake Tess constantly.
+const UNSAFE_ALIASES = new Set([
+  "a",
+  "and",
+  "hey",
+  "hi",
+  "is",
+  "it",
+  "no",
+  "ok",
+  "okay",
+  "so",
+  "that",
+  "the",
+  "this",
+  "uh",
+  "um",
+  "yeah",
+  "yes",
+]);
+const GREETING_WORD = new RegExp(`^${GREETING_PREFIX}[\\s,]+`, "i");
+
+/** The leading word STT wrote for one spoken "Tess", lowercased, or "" when there was none. */
+function heardWakeWord(transcript: string): string {
+  const cleaned = transcript.trim().replace(LEADING_NOISE, "").replace(GREETING_WORD, "");
+  const first = /^[\p{L}\p{N}'’]+/u.exec(cleaned)?.[0] ?? "";
+  return first.replace(/[’]/g, "'").toLocaleLowerCase();
+}
+
+/**
+ * Turns transcripts of the user saying "Tess" into aliases the matcher should accept.
+ * Keeps earlier aliases first so recalibrating only adds what is new.
+ */
+export function learnWakeAliases(
+  transcripts: readonly string[],
+  existing: readonly string[] = [],
+): string[] {
+  const aliases: string[] = [];
+  const seen = new Set<string>(["tess", "tessa"]);
+  for (const candidate of [...existing, ...transcripts.map(heardWakeWord)]) {
+    const alias = candidate.trim().toLocaleLowerCase();
+    if (alias.length < 2 || alias.length > 40 || seen.has(alias) || UNSAFE_ALIASES.has(alias)) {
+      continue;
+    }
+    seen.add(alias);
+    aliases.push(alias);
+  }
+  return aliases.slice(0, MAX_WAKE_ALIASES);
+}
+
+/** How many calibration transcripts wake Tess, with and without the learned aliases. */
+export function scoreWakeSamples(
+  transcripts: readonly string[],
+  input: { readonly sensitivity: WakeWordSensitivity; readonly aliases: readonly string[] },
+): { readonly before: number; readonly after: number; readonly total: number } {
+  const hits = (aliases: readonly string[]) =>
+    transcripts.filter(
+      (text) => matchWakeWord(text, { sensitivity: input.sensitivity, aliases }).matched,
+    ).length;
+  return { before: hits([]), after: hits(input.aliases), total: transcripts.length };
 }
 
 /**

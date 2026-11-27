@@ -41,6 +41,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
+import { TessVoiceCalibrationRow } from "./TessVoiceCalibration";
 import { useSearchableSetting } from "./settingsSearch";
 
 const formatMb = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MB`;
@@ -226,6 +227,7 @@ export function TessVoiceSettingsSection({
             </Select>
           }
         />
+        <TessVoiceCalibrationRow prepared={prepared} />
         <SettingsRow
           title={gt("Speak Tess replies aloud")}
           description={gt("Automatically read responses from your pinned Tess coordinator thread.")}

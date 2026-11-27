@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
-import { formatTessVoicePrompt, matchWakeWord } from "./wakeWord.ts";
+import {
+  formatTessVoicePrompt,
+  learnWakeAliases,
+  matchWakeWord,
+  scoreWakeSamples,
+} from "./wakeWord.ts";
 
 describe("matchWakeWord", () => {
   it("matches leading wake word variants and strips the wake phrase cleanly", () => {
@@ -103,11 +108,41 @@ describe("matchWakeWord", () => {
     const firstTurn = formatTessVoicePrompt("What threads are active?", {
       includeSystemPreamble: true,
     });
-    expect(firstTurn).toContain("[Voice Coordinator Mode — Tess]");
+    expect(firstTurn).toContain("[Voice Coordinator Mode: Tess]");
     expect(firstTurn).toContain("t3_thread_list");
     expect(firstTurn).toContain("User voice request: What threads are active?");
 
     expect(formatTessVoicePrompt("  Check the diff  ")).toBe("Check the diff");
     expect(formatTessVoicePrompt("   ")).toBe("");
+  });
+
+  it("accepts learned aliases only when they stand alone, follow a greeting, or a pause", () => {
+    const aliases = ["chess", "tez"];
+    expect(matchWakeWord("Chess.", { aliases })).toMatchObject({ matched: true, command: "" });
+    expect(matchWakeWord("Hey chess open the build", { aliases })).toMatchObject({
+      matched: true,
+      wakePhrase: "Hey chess",
+      command: "open the build",
+    });
+    expect(matchWakeWord("Tez, check the logs", { aliases })).toMatchObject({
+      matched: true,
+      command: "check the logs",
+    });
+    expect(matchWakeWord("Chess is a fun game", { aliases }).matched).toBe(false);
+    expect(matchWakeWord("Chessboard.", { aliases }).matched).toBe(false);
+    expect(matchWakeWord("Chess.", {}).matched).toBe(false);
+  });
+
+  it("learns aliases from what STT heard and skips common words", () => {
+    expect(
+      learnWakeAliases(["Tess.", "Chess.", "Hey, tez!", "Yes.", "chess", "", "Tessa"], ["test"]),
+    ).toEqual(["test", "chess", "tez"]);
+  });
+
+  it("scores calibration samples before and after aliases", () => {
+    const samples = ["Tess.", "Chess.", "Tez.", "Tess."];
+    expect(
+      scoreWakeSamples(samples, { sensitivity: "balanced", aliases: ["chess", "tez"] }),
+    ).toEqual({ before: 2, after: 4, total: 4 });
   });
 });

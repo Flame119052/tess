@@ -5422,7 +5422,7 @@
   "b1687c7b2b91e569": "打开 {name}",
   "4b4ef3f2e2ed2c56": "启动 {name}",
   "08098a6fb84e8a34": "打开",
-  "c71a5080b2026870": "启动",
+  "c71a5080b2026870": "开始",
   "a34247bae083cebf": "关闭设备错误提示",
   "191353bd8f033118": "{host} 上的 {first} 和 {second} 列表可能不完整。",
   "b17bcd4cbf80442e": "{host} 上的 {platform} 列表可能不完整。",
@@ -11345,6 +11345,82 @@
     }
   ],
   "97585565390197f6": "放弃",
+  "34d1e2652ce97913": "Tess 没有听到任何语音。请靠近麦克风再试一次。",
+  "fa08ee80e79aeb82": "{count, plural, other {已按你的声音调整。麦克风阈值 {gate}，已接受 {count} 种拼写。}}",
+  "720796e4e6bca10d": "测量你的房间和声音，让 Tess 只为你唤醒并忽略背景噪音。",
+  "97621bf71c98c9d3": "用我的声音训练",
+  "6d49999f19231b80": "Reset",
+  "db9dc5b475f68417": "重新校准",
+  "7a4e5e17bc86fd03": "Start",
+  "b65d8bbb011ce271": "请保持安静几秒钟…",
+  "bd472119fe6fd2a6": [
+    "说“Tess”，每次之后稍作停顿（",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " /",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "）"
+  ],
+  "615edcaf01487e02": [
+    "听到：",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "4187b5d611c3eed5": [
+    "",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " / ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " 次尝试中唤醒。新的麦克风阈值：",
+    " ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    "。"
+  ],
+  "c3ee5d8dd35040db": [
+    "也在听到 ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " 时唤醒（",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " /",
+    " ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    "）。单独说出这些词也会唤醒 Tess。"
+  ],
   "9e30de9e207e8488": "Low (strict)",
   "e1e438eb42093aa3": "High (tolerant)",
   "9d03b286763dd6a8": "Tess Voice & Wake Word",
@@ -12642,12 +12718,17 @@
   "2cddd6095abc734a": "7 天",
   "53493056306708cf": "30 天",
   "c719359d18d37ad3": "90 天",
+  "fa837256e501f57b": "无法更改 Tess 的模型",
+  "e4709a7ce1a570d7": "Tess 模型",
+  "faab153ac9e631a3": "Tess",
   "2192545f75291642": "Listening…",
   "8e8acc9ecbd591fc": "Tess is thinking…",
   "0380b4636705b2b2": "Speaking…",
   "9b52822f105059a9": "Mic muted",
   "c7fbaedac991ec5e": "Listening for “Tess”",
   "a7d95684f195caff": "Tess Voice",
+  "a25c6df09cdeca1d": "将 Tess 停靠回应用",
+  "70f52d51727e79d9": "将 Tess 弹出为浮动窗口",
   "f0f6dcc63e903bea": "Collapse Tess Voice panel",
   "ea79871a9bf06f3a": "Dismiss voice error",
   "cf53aa106278e2e4": "Cancel listening",
@@ -12660,6 +12741,7 @@
   "a424da704bff2411": "Privacy mute microphone",
   "23e8540520d0055a": "Collapse Tess Voice",
   "7cfb230e77964db6": "Expand Tess Voice",
+  "d495131b0b6d3bb1": "停靠",
   "2fcce0c7d3dd7e53": "Stop speaking",
   "4fcc7241ab90d2cd": "Interrupt",
   "5855aa541006982c": [

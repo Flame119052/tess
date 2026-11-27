@@ -70,6 +70,7 @@ import {
   DEFAULT_TTS_VOICE_ID,
   TtsModelId,
   TtsRate,
+  TessVoiceProfile,
   TtsVoiceId,
   WakeWordSensitivity,
 } from "./tts.ts";
@@ -614,6 +615,13 @@ export const ClientSettingsSchema = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("balanced" as const)),
   ),
   tessAutoSpeakResponses: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  tessVoiceProfile: Schema.NullOr(TessVoiceProfile).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  // Used when the Tess thread is (re)created; the thread itself owns the model after that.
+  tessModelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   ttsRate: TtsRate.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_RATE))),
   // A locale code or "system". Open string so new locales and downgrades need no migration.
   language: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("en"))),
@@ -2233,6 +2241,8 @@ export const ClientSettingsPatch = Schema.Struct({
   tessWakeWordEnabled: Schema.optionalKey(Schema.Boolean),
   tessWakeWordSensitivity: Schema.optionalKey(WakeWordSensitivity),
   tessAutoSpeakResponses: Schema.optionalKey(Schema.Boolean),
+  tessVoiceProfile: Schema.optionalKey(Schema.NullOr(TessVoiceProfile)),
+  tessModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   ttsRate: Schema.optionalKey(TtsRate),
   language: Schema.optionalKey(Schema.String),
   snapShotEnabled: Schema.optionalKey(Schema.Boolean),

@@ -7,19 +7,19 @@ import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   AuthOrchestrationOperateScope,
-  DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
   EnvironmentId,
   type EnvironmentTtsStatus,
   type ModelSelection,
   type ScopedThreadRef,
   type ServerProvider,
+  type SpeechTranscriptionOptions,
   ThreadId,
+  type WakeWordSensitivity,
 } from "@t3tools/contracts";
 import {
   formatTessVoicePrompt,
   matchWakeWord,
   TESS_COORDINATOR_THREAD_TITLE,
-  TESS_WAKE_WORD_HINTS,
 } from "@t3tools/shared/wakeWord";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
@@ -51,6 +51,12 @@ import { chooseRecordingMicrophone } from "./browserMicrophones";
 import workletUrl from "./pcmWorklet.ts?worker&url";
 import { requestMicrophone } from "./requestMicrophone";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
+import {
+  isTessCalibrating,
+  tessSpeechGate,
+  tessTranscriptionOptions,
+  tessWakeAliases,
+} from "./tessVoiceProfile";
 import { INITIAL_TESS_HUD_STATE, transitionTessHudState } from "./tessVoiceState";
 import { playWakeChime, TtsPlaybackController } from "./ttsPlayback";
 import { useVoiceTranscriptionDestination } from "./useEnvironmentSpeechInput";
@@ -68,7 +74,8 @@ const StoredTessThreadRef = Schema.NullOr(
 
 const COMMAND_SILENCE_STOP_MS = 1_300;
 const COMMAND_MAX_MS = 20_000;
-const COMMAND_SPEECH_LEVEL = 0.07;
+// Command speech may trail off quieter than the wake word that opened it.
+const COMMAND_GATE_RATIO = 0.85;
 
 type CommandCaptureHandle = {
   readonly stop: () => void;
@@ -77,7 +84,10 @@ type CommandCaptureHandle = {
 
 async function captureSpokenCommand(input: {
   readonly prepared: PreparedConnection;
-  readonly language: string;
+  readonly options: SpeechTranscriptionOptions;
+  readonly gate: number;
+  readonly sensitivity: WakeWordSensitivity;
+  readonly aliases: readonly string[];
   readonly onLevel: (level: number) => void;
   readonly onResult: (text: string) => void;
   readonly onError: (message: string) => void;
@@ -127,17 +137,7 @@ async function captureSpokenCommand(input: {
     }
     const bytes = new Uint8Array(merged.buffer, merged.byteOffset, merged.byteLength);
     const result = await runEnvironmentSpeech(
-      transcribeEnvironmentPcm(
-        input.prepared,
-        bytes,
-        {
-          ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
-          speechLanguage: input.language,
-          speechHints: [...TESS_WAKE_WORD_HINTS],
-          speechSilenceFiltering: true,
-        },
-        () => !signal.aborted,
-      ),
+      transcribeEnvironmentPcm(input.prepared, bytes, input.options, () => !signal.aborted),
       { signal },
     ).catch((error: unknown) => {
       if (!cancelled) {
@@ -146,7 +146,10 @@ async function captureSpokenCommand(input: {
       return null;
     });
     if (result && !cancelled) {
-      const stripped = matchWakeWord(result.text);
+      const stripped = matchWakeWord(result.text, {
+        sensitivity: input.sensitivity,
+        aliases: input.aliases,
+      });
       input.onResult(stripped.matched ? stripped.command : result.text.trim());
     }
   };
@@ -162,7 +165,7 @@ async function captureSpokenCommand(input: {
     if (typeof data === "number") {
       input.onLevel(data);
       const now = Date.now();
-      if (data >= COMMAND_SPEECH_LEVEL) {
+      if (data >= input.gate * COMMAND_GATE_RATIO) {
         heardSpeech = true;
         silenceSince = 0;
       } else if (heardSpeech) {
@@ -197,7 +200,7 @@ async function captureSpokenCommand(input: {
   };
 }
 
-function resolveTessCoordinatorModelSelection(
+export function resolveTessCoordinatorModelSelection(
   providers: readonly ServerProvider[],
   projectDefault: ModelSelection | null | undefined,
 ): ModelSelection | null {
@@ -424,11 +427,17 @@ export function useTessVoiceCoordinator() {
       return;
     }
 
-    const providers = readEnvironmentProviders(environmentId) ?? [];
-    const bootstrapModelSelection = resolveTessCoordinatorModelSelection(
-      providers,
-      project?.defaultModelSelection,
-    );
+    const bootstrapModelSelection = hasExistingShell
+      ? null
+      : (settings.tessModelSelection ??
+        resolveTessCoordinatorModelSelection(
+          readEnvironmentProviders(environmentId) ?? [],
+          project?.defaultModelSelection,
+        ));
+    // An existing thread keeps whatever model the user picked for it.
+    const turnModelSelection = hasExistingShell
+      ? coordinatorShell.modelSelection
+      : bootstrapModelSelection;
     if (!hasExistingShell && !bootstrapModelSelection) {
       dispatch({
         type: "ERROR",
@@ -452,7 +461,7 @@ export function useTessVoiceCoordinator() {
           text,
           attachments: [],
         },
-        ...(bootstrapModelSelection ? { modelSelection: bootstrapModelSelection } : {}),
+        ...(turnModelSelection ? { modelSelection: turnModelSelection } : {}),
         runtimeMode: "auto-accept-edits",
         interactionMode: "default",
         ...(!hasExistingShell && project && bootstrapModelSelection
@@ -512,9 +521,13 @@ export function useTessVoiceCoordinator() {
     commandCaptureRef.current = null;
     dispatch({ type: "START_LISTENING" });
 
+    const current = settingsRef.current;
     const handle = await captureSpokenCommand({
       prepared,
-      language: settingsRef.current.speechLanguage,
+      options: tessTranscriptionOptions(current),
+      gate: tessSpeechGate(current),
+      sensitivity: current.tessWakeWordSensitivity,
+      aliases: tessWakeAliases(current),
       onLevel: setLevel,
       onResult: (command) => {
         commandCaptureRef.current = null;
@@ -561,8 +574,11 @@ export function useTessVoiceCoordinator() {
     void startWakeWordListener({
       prepared,
       getSensitivity: () => settingsRef.current.tessWakeWordSensitivity,
-      getLanguage: () => settingsRef.current.speechLanguage,
+      getAliases: () => tessWakeAliases(settingsRef.current),
+      getGate: () => tessSpeechGate(settingsRef.current),
+      getTranscriptionOptions: () => tessTranscriptionOptions(settingsRef.current),
       isPaused: () =>
+        isTessCalibrating() ||
         stateRef.current.muted ||
         stateRef.current.phase === "listening" ||
         stateRef.current.phase === "thinking",
@@ -700,6 +716,14 @@ export function useTessVoiceCoordinator() {
     await sendCommandToTess("Hello Tess, introduce yourself in one short sentence.");
   });
 
+  // Where a new Tess thread would be created, so its model can be picked before the first turn.
+  const bootstrapProject =
+    projects.find((candidate) => candidate.environmentId === targetEnvironmentId) ?? projects[0];
+  const bootstrapTarget =
+    targetEnvironmentId && bootstrapProject
+      ? { environmentId: targetEnvironmentId, project: bootstrapProject }
+      : null;
+
   return {
     state: hudState,
     level,
@@ -707,6 +731,7 @@ export function useTessVoiceCoordinator() {
     ttsStatus,
     coordinatorThreadRef,
     coordinatorShell,
+    bootstrapTarget,
     threadShells,
     startCommandCapture,
     stopCommandCapture,
