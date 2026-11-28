@@ -15,8 +15,9 @@ to avoid: the agent found the causes, wrote the fix and passed every check, then
 When Krish tells you about a problem, that is permission to fix it and ship it to his iMac. Do not ask whether to
 merge, open a PR or ship. Ask first only for:
 
-- pushing anything to GitHub (the fork is public)
-- his other machines (omarchy, paperclip-vps)
+- pushing anything to GitHub yourself (the fork is public). `t3-ship` pushes `main` and publishes its release; nothing
+  else goes up, and `tess/local-voice-pipeline` never does
+- changing omarchy or paperclip-vps by hand (they update themselves, below)
 - deleting data, `sudo`, or touching his real threads (`~/.t3/userdata`)
 - a problem too big for one change: ship the first slice, then ask about the rest
 
@@ -64,18 +65,33 @@ merge, open a PR or ship. Ask first only for:
 | `t3-ship sync`           | Merge Theo's latest (`origin/main`, kept current by the daily sync bot) into `main`. A conflict becomes its own ticket. |
 | `t3-ship status`         | What the app runs, what is staged, what is on `main` but not in the app yet                                             |
 | `t3-ship rollback`       | Put the previous app back (T3 Code closed, run from Terminal)                                                           |
+| `t3-ship release`        | Publish the last build on the fork again, for omarchy and paperclip-vps                                                 |
 
 When T3 Code quits, a small waiter installs the staged build and reopens the app. It keeps the previous app and an
 instant copy of the threads database until the new version's server answers. If the new version does not start, it
 puts both back by itself. The log is `~/.t3-ship/ship.log`, and every ship is listed in `~/.t3-ship/history`. The
 script is `scripts/fork/t3-ship`, which `~/.local/bin/t3-ship` points to.
 
+## Krish's other machines
+
+Every `t3-ship` build also pushes `main` to the fork and starts `.github/workflows/fork-release.yml`, which publishes a
+release at the same version as the Mac app (Linux server archive and AppImage, about 30 minutes). The machines follow
+it:
+
+- **paperclip-vps** runs the `t3` server (`systemctl --user` unit `t3code.service`, as root). Its drop-in
+  `t3code.service.d/fork-releases.conf` sets `T3CODE_RELEASE_BASE_URL` to the fork's releases, so "Update everything"
+  on the Mac updates it to the Mac's version.
+- **omarchy** runs the desktop app unpacked under `~/.local/share/t3code/current/` (never the AppImage itself: its
+  FUSE mount can vanish and kill the app). The `t3-omarchy-update.timer` user timer runs `scripts/fork/omarchy-update`
+  every 15 minutes: it unpacks a new release beside the old one and points `current` at it. The new version runs the
+  next time T3 Code starts there.
+
 ## Branches
 
-- `main` (local): what the app runs. It is Theo's code plus Krish's shipped changes. It stays on this Mac unless Krish
-  says to push.
+- `main`: what the app runs. It is Theo's code plus Krish's shipped changes.
 - `tess/local-voice-pipeline`: the Tess voice work. It is not in the app until Krish says to ship it.
-- `origin/main`: the fork on GitHub, kept equal to Theo's `main` by `.github/workflows/upstream-sync.yml`.
+- `origin/main`: the fork on GitHub. `t3-ship` pushes `main` there, and `.github/workflows/upstream-sync.yml` merges
+  Theo's `main` into it daily; `t3-ship sync` brings that back.
 
 ## Trying a change live
 
