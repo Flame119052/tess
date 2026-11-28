@@ -6,6 +6,7 @@
 #   t3-ship sync             merge Theo's latest (origin/main, kept current by the sync bot) into main
 #   t3-ship status           what the app runs, what is staged, what is on main but not shipped
 #   t3-ship rollback         put the previous app back (T3 Code must be closed)
+#   t3-ship release          publish main's last build on the fork again (omarchy, paperclip-vps)
 #
 # A staged build is installed by a small waiter the moment T3 Code quits, then T3 Code reopens.
 # Agents run inside that app, so nothing here ever quits or kills it.
@@ -24,6 +25,7 @@ APP_NAME="T3 Code (Nightly).app"
 APP="/Applications/$APP_NAME"
 APP_EXEC="$APP/Contents/MacOS/T3 Code (Nightly)"
 BUNDLE_ID=com.t3tools.t3code
+REPO=Flame119052/t3code
 USERDATA="$HOME/.t3/userdata"
 LOG="$STATE/ship.log"
 
@@ -159,6 +161,7 @@ version=$version
 built=$(date '+%Y-%m-%d %H:%M')" >"$STAGED.new/info"
   rm -rf "$STAGED"; mv "$STAGED.new" "$STAGED"
   say "staged $version."
+  publish_release "$version"
   start_waiter
   if app_running; then
     say "ready: quit T3 Code (Cmd+Q) and it reopens on the new version by itself."
@@ -173,6 +176,28 @@ start_waiter() {
   /usr/bin/python3 -c 'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' \
     /bin/zsh "$SELF" _wait-and-install </dev/null >>"$LOG" 2>&1 &
   print $! >"$STATE/waiter.pid"
+}
+
+# omarchy and paperclip-vps update from fork releases, so every Mac build gets one at the same version.
+publish_release() {
+  local version="$1"
+  if ! git -C "$SHIP" push origin main >>"$LOG" 2>&1; then
+    say "could not push main to GitHub (the sync bot may have moved it): run 't3-ship sync', then 't3-ship release'. The Mac update is staged either way."
+    return 0
+  fi
+  if gh workflow run fork-release.yml -R "$REPO" --ref main -f version="$version" >>"$LOG" 2>&1; then
+    say "publishing $version for omarchy and paperclip-vps (about 30 minutes): https://github.com/$REPO/actions/workflows/fork-release.yml"
+  else
+    say "could not start the fork release; run 't3-ship release' to retry."
+  fi
+}
+
+cmd_release() {
+  take_lock; ship_clean
+  local version; version=$(kv "$STAGED/info" version)
+  [[ -n "$version" ]] || version=$(kv "$STATE/installed" version)
+  [[ -n "$version" ]] || die "nothing has been built yet; run 't3-ship build'."
+  publish_release "$version"
 }
 
 server_healthy() {
@@ -286,6 +311,8 @@ cmd_status() {
   fi
   local behind; behind=$(git -C "$SHIP" rev-list --count main..origin/main 2>/dev/null || print 0)
   (( behind > 0 )) && say "Theo's side has $behind commits main doesn't (t3-ship sync)."
+  local rel; rel=$(gh release list -R "$REPO" -L 1 --json tagName,isLatest -q '.[0].tagName' 2>/dev/null || true)
+  say "fork release (omarchy, paperclip-vps): ${rel:-none yet}"
   return 0
 }
 
@@ -297,8 +324,9 @@ main() {
     sync) cmd_sync ;;
     status) cmd_status ;;
     rollback) cmd_rollback ;;
+    release) cmd_release ;;
     _wait-and-install) cmd_wait_and_install ;;
-    *) die "unknown command '$cmd'. Commands: merge <branch>, build, sync, status, rollback" ;;
+    *) die "unknown command '$cmd'. Commands: merge <branch>, build, sync, status, rollback, release" ;;
   esac
 }
 
