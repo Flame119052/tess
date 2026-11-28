@@ -128,7 +128,9 @@ function UpdateEverythingDialogContent({
   const running = stopped + continuing;
   const restarting = new Set(restarts.map((machine) => machine.environmentId));
   const updating = rows.filter((row) => row.app !== null || row.providers.length > 0);
-  const skipped = rows.filter((row) => row.skipped !== null);
+  const skipped = rows.filter(
+    (row) => row.skipped !== null || (row.manualProviders?.length ?? 0) > 0,
+  );
 
   return (
     <>
@@ -222,7 +224,7 @@ function UpdateEverythingDialogContent({
             ))}
           </div>
           {skipped.length > 0 ? (
-            <Collapsible>
+            <Collapsible defaultOpen>
               <CollapsibleTrigger className="flex items-center gap-1 text-muted-foreground text-xs hover:text-foreground data-panel-open:[&_svg]:rotate-90">
                 <ChevronRightIcon className="size-3.5 transition-transform" aria-hidden />
                 {gt("{count, plural, one {{count} skipped} other {{count} skipped}}", {
@@ -231,14 +233,31 @@ function UpdateEverythingDialogContent({
               </CollapsibleTrigger>
               <CollapsiblePanel>
                 <div className="grid grid-cols-[minmax(0,max-content)_1fr] gap-x-3 gap-y-0.5 pt-1.5 ps-4.5 text-muted-foreground text-xs">
-                  {skipped.map((row) => (
-                    <Fragment key={row.environmentId ?? "this-app"}>
-                      <span className="max-w-32 min-w-0">
-                        <MiddleTruncate value={row.label} />
-                      </span>
-                      <span className="wrap-anywhere">{row.skipped}</span>
-                    </Fragment>
-                  ))}
+                  {skipped.map((row) => {
+                    const manualProviders = row.manualProviders ?? [];
+                    const reasons = [
+                      ...(row.skipped !== null ? [row.skipped] : []),
+                      ...(manualProviders.length > 0
+                        ? [
+                            gt(
+                              "{count, plural, one {{providers} needs a manual update} other {{providers} need a manual update}}",
+                              {
+                                count: manualProviders.length,
+                                providers: manualProviders.join(", "),
+                              },
+                            ),
+                          ]
+                        : []),
+                    ].join(" · ");
+                    return (
+                      <Fragment key={row.environmentId ?? "this-app"}>
+                        <span className="max-w-32 min-w-0">
+                          <MiddleTruncate value={row.label} />
+                        </span>
+                        <span className="wrap-anywhere">{reasons}</span>
+                      </Fragment>
+                    );
+                  })}
                 </div>
               </CollapsiblePanel>
             </Collapsible>

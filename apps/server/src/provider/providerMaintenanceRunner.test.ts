@@ -1709,3 +1709,70 @@ it.effect("refuses incompatible latest versions and unapproved or unpinnable tar
     ),
   );
 });
+
+it.effect("refuses an unattended update when the latest version lookup fails", () => {
+  const calls: string[] = [];
+  return Effect.gen(function* () {
+    const { registry } = yield* makeRegistry({ ...baseProvider, version: "1.0.0" });
+    const capabilities = makeProviderMaintenanceCapabilities({
+      provider: CODEX_DRIVER,
+      packageName: "@openai/codex",
+      updateExecutable: "/opt/homebrew/bin/brew",
+      updateArgs: ["upgrade", "--cask", "codex"],
+      updateLockKey: "homebrew",
+      latestVersion: null,
+      lookupLatestVersion: Effect.succeed(null),
+    });
+    const updater = yield* makeTestRunner({
+      ...registry,
+      getProviderMaintenanceCapabilitiesForInstance: () => Effect.succeed(capabilities),
+    });
+
+    const result = yield* updater.updateProvider({
+      provider: CODEX_DRIVER,
+      requireSupportedLatest: true,
+    });
+
+    assert.strictEqual(result.providers[0]?.updateState?.status, "failed");
+    assert.match(result.providers[0]?.updateState?.message ?? "", /Could not check the latest/);
+    assert.deepStrictEqual(calls, []);
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        layerNonWindowsPlatform,
+        layerLatestVersionHttpClient("2.0.0"),
+        layerMockSpawner((_command, args) => {
+          calls.push(args.join(" "));
+          return { stdout: "unexpected install" };
+        }),
+      ),
+    ),
+  );
+});
+
+it.effect("skips npm warn lines when extracting the update failure reason", () =>
+  Effect.gen(function* () {
+    const { registry } = yield* makeRegistry();
+    const updater = yield* makeTestRunner(registry);
+    const result = yield* updater.updateProvider({ provider: CODEX_DRIVER });
+    assert.strictEqual(result.providers[0]?.updateState?.status, "failed");
+    assert.strictEqual(
+      result.providers[0]?.updateState?.message,
+      "Update command exited with code 1: EACCES: permission denied, rename '/usr/local/lib/node_modules/@openai/codex'",
+    );
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        layerNonWindowsPlatform,
+        layerLatestVersionHttpClient("3.0.0"),
+        layerMockSpawner(() => ({
+          code: 1,
+          stderr: [
+            "EACCES: permission denied, rename '/usr/local/lib/node_modules/@openai/codex'",
+            "npm warn cleanup error: unable to remove temporary install directory",
+          ].join("\n"),
+        })),
+      ),
+    ),
+  ),
+);

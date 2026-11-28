@@ -10,6 +10,7 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -17,14 +18,20 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { HttpClient } from "effect/http";
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import {
   CLI_RELEASE_BASE_URL_ENV,
+  CLI_RELEASE_REPOSITORY,
   cliReleaseChannelOf,
+  cliReleaseIndexPageUrl,
   crossesReleaseTrack,
+  newestCliReleaseVersion,
+  type CliReleaseChannel,
 } from "@t3tools/shared/cliRelease";
+import { compareSemverVersions } from "@t3tools/shared/semver";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerConfig from "../config.ts";
@@ -39,6 +46,8 @@ import {
   isUnpublishedRelease,
   pinnedRuntimePaths,
   prunePinnedRuntimes,
+  type PinnedRuntimeInstallError,
+  type PinnedRuntimePreflightBlockedError,
 } from "./pinnedRuntime.ts";
 import { bootServiceProgramOf, bootServiceUnitPath } from "./bootService.ts";
 import { runStagedServicePreflight } from "./servicePreflight.ts";
@@ -133,6 +142,51 @@ export function trackSwitchBlockReason(input: {
     : null;
 }
 
+const ReleaseIndex = Schema.Array(
+  Schema.Struct({
+    tag_name: Schema.String,
+    draft: Schema.optional(Schema.Boolean),
+  }),
+);
+const decodeReleaseIndex = Schema.decodeUnknownEffect(Schema.fromJsonString(ReleaseIndex));
+
+const FALLBACK_RELEASE_INDEX_TIMEOUT = Duration.seconds(15);
+const FALLBACK_RELEASE_INDEX_MAX_PAGES = 3;
+
+const resolveLatestPublishedChannelRelease = Effect.fn(
+  "cloud.server_self_update.resolve_latest_published_channel_release",
+)(function* (
+  httpClient: HttpClient.HttpClient,
+  channel: CliReleaseChannel,
+  maximumVersion: string,
+) {
+  const environment = yield* Effect.serviceOption(HostProcess.Environment);
+  const githubToken = Option.isSome(environment)
+    ? environment.value.GH_TOKEN?.trim() || environment.value.GITHUB_TOKEN?.trim() || undefined
+    : undefined;
+  for (let page = 1; page <= FALLBACK_RELEASE_INDEX_MAX_PAGES; page += 1) {
+    const request = HttpClientRequest.get(cliReleaseIndexPageUrl(page)).pipe(
+      HttpClientRequest.setHeader("Accept", "application/vnd.github+json"),
+    );
+    const authenticatedRequest =
+      githubToken === undefined
+        ? request
+        : HttpClientRequest.setHeader(request, "Authorization", `Bearer ${githubToken}`);
+    const releases = yield* httpClient.execute(authenticatedRequest).pipe(
+      Effect.flatMap(HttpClientResponse.filterStatusOk),
+      Effect.flatMap((response) => response.text),
+      Effect.flatMap((body) => decodeReleaseIndex(body)),
+      Effect.timeout(FALLBACK_RELEASE_INDEX_TIMEOUT),
+      Effect.option,
+    );
+    if (Option.isNone(releases)) return undefined;
+    const version = newestCliReleaseVersion(releases.value, channel, maximumVersion);
+    if (version !== undefined) return version;
+    if (releases.value.length === 0) break;
+  }
+  return undefined;
+});
+
 export const make = Effect.fn("cloud.server_self_update.make")(function* () {
   const serverConfig = yield* ServerConfig.ServerConfig;
   const desktopAppUpdate = yield* DesktopAppUpdate.DesktopAppUpdate;
@@ -145,9 +199,13 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
   const arch = yield* HostProcess.Architecture;
   const httpClient = yield* HttpClient.HttpClient;
   const mirror = managedUpdateMirror(policy.document);
-  const releaseBaseUrl =
-    mirror?.feedUrl ??
-    Option.getOrUndefined(yield* Config.String(CLI_RELEASE_BASE_URL_ENV).pipe(Config.option));
+  const configuredReleaseBaseUrl = Option.getOrUndefined(
+    yield* Config.String(CLI_RELEASE_BASE_URL_ENV).pipe(Config.option),
+  );
+  const releaseBaseUrl = mirror?.feedUrl ?? (configuredReleaseBaseUrl?.trim() || undefined);
+  const defaultReleaseBaseUrl = `https://github.com/${CLI_RELEASE_REPOSITORY}/releases/download`;
+  const usesDefaultReleaseRepository =
+    releaseBaseUrl === undefined || releaseBaseUrl.replace(/\/+$/, "") === defaultReleaseBaseUrl;
   const inFlight = yield* Ref.make(false);
 
   yield* pruneRuntimesOnStart({ baseDir: serverConfig.baseDir, managed: launcher.managed }).pipe(
@@ -214,81 +272,146 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
 
     return yield* Effect.gen(function* () {
       yield* reportProgress("downloading");
-      const paths = yield* ensurePinnedRuntimeInstalled({
-        baseDir: serverConfig.baseDir,
-        version: targetVersion,
-        fs,
-        path,
-        runner,
-        httpClient,
-        platform,
-        arch,
-        releaseBaseUrl,
-        requirePublishedRelease: mirror !== undefined,
-        validate: (runtime) =>
-          runStagedServicePreflight({
-            runner,
-            runtime,
-            targetVersion,
-            databasePath: serverConfig.dbPath,
-            launcherProtocol,
-          }),
-      }).pipe(
-        Effect.mapError((error) => {
-          if (error._tag === "PinnedRuntimePreflightBlockedError") {
-            return failWith(error.reason, error);
-          }
-          if (mirror !== undefined && isUnpublishedRelease(error)) {
-            return failWith(
-              `${mirror.organization}'s update mirror has no t3@${targetVersion} for this machine.`,
-              error,
-            );
-          }
-          const downloadFailure = [
-            error.httpStatus === undefined ? undefined : `HTTP ${error.httpStatus}`,
-            error.downloadHost === undefined ? undefined : `from ${error.downloadHost}`,
-          ]
-            .filter((part) => part !== undefined)
-            .join(" ");
+      const prepareRuntime = (version: string) =>
+        ensurePinnedRuntimeInstalled({
+          baseDir: serverConfig.baseDir,
+          version,
+          fs,
+          path,
+          runner,
+          httpClient,
+          platform,
+          arch,
+          releaseBaseUrl,
+          requirePublishedRelease: mirror !== undefined,
+          validate: (runtime) =>
+            runStagedServicePreflight({
+              runner,
+              runtime,
+              targetVersion: version,
+              databasePath: serverConfig.dbPath,
+              launcherProtocol,
+            }),
+        });
+
+      const formatPrepareError = (
+        version: string,
+        error: PinnedRuntimeInstallError | PinnedRuntimePreflightBlockedError,
+      ) => {
+        if (error._tag === "PinnedRuntimePreflightBlockedError") {
+          return failWith(error.reason, error);
+        }
+        if (mirror !== undefined && isUnpublishedRelease(error)) {
           return failWith(
-            `Could not prepare t3@${targetVersion} while ${error.step}${downloadFailure ? ` (${downloadFailure})` : ""}.`,
+            `${mirror.organization}'s update mirror has no t3@${version} for this machine.`,
             error,
           );
+        }
+        const downloadFailure = [
+          error.httpStatus === undefined ? undefined : `HTTP ${error.httpStatus}`,
+          error.downloadHost === undefined ? undefined : `from ${error.downloadHost}`,
+        ]
+          .filter((part) => part !== undefined)
+          .join(" ");
+        return failWith(
+          `Could not prepare t3@${version} while ${error.step}${downloadFailure ? ` (${downloadFailure})` : ""}.`,
+          error,
+        );
+      };
+
+      const { paths, resolvedTargetVersion } = yield* prepareRuntime(targetVersion).pipe(
+        Effect.map((installedPaths) => ({
+          paths: installedPaths,
+          resolvedTargetVersion: targetVersion,
+        })),
+        Effect.catch((error) => {
+          // Local or fork desktop builds may advertise an unpublished version; fall back to the
+          // newest published release on the same track from CLI_RELEASE_REPOSITORY.
+          if (
+            mirror === undefined &&
+            usesDefaultReleaseRepository &&
+            !crossesReleaseTrack(packageJson.version, targetVersion) &&
+            isUnpublishedRelease(error)
+          ) {
+            return Effect.gen(function* () {
+              const channel = cliReleaseChannelOf(targetVersion);
+              const latestPublished = yield* resolveLatestPublishedChannelRelease(
+                httpClient,
+                channel,
+                targetVersion,
+              );
+              if (latestPublished === undefined) {
+                return yield* failWith(
+                  `No ${channel} release is published on ${CLI_RELEASE_REPOSITORY} yet (requested t3@${targetVersion}).`,
+                  error,
+                );
+              }
+              if (compareSemverVersions(latestPublished, packageJson.version) <= 0) {
+                return yield* failWith(
+                  `t3@${targetVersion} is not published on ${CLI_RELEASE_REPOSITORY}, and this server is already on the latest ${channel} release (${packageJson.version}).`,
+                  error,
+                );
+              }
+              if (latestPublished === targetVersion) {
+                return yield* failWith(formatPrepareError(targetVersion, error).reason, error);
+              }
+              yield* Effect.logInfo(
+                "Requested server release is unpublished; falling back to latest published release.",
+                {
+                  requestedVersion: targetVersion,
+                  fallbackVersion: latestPublished,
+                  repository: CLI_RELEASE_REPOSITORY,
+                },
+              );
+              const fallbackPaths = yield* prepareRuntime(latestPublished).pipe(
+                Effect.mapError((fallbackError) =>
+                  formatPrepareError(latestPublished, fallbackError),
+                ),
+              );
+              return { paths: fallbackPaths, resolvedTargetVersion: latestPublished };
+            });
+          }
+          return Effect.fail(formatPrepareError(targetVersion, error));
         }),
       );
 
       if (input.stageOnly === true) {
         yield* Ref.set(inFlight, false);
-        return { targetVersion, method: "boot-service" as const };
+        return { targetVersion: resolvedTargetVersion, method: "boot-service" as const };
       }
       yield* reportProgress("installing");
       const updateId = yield* Effect.uninterruptible(
-        launcher.requestUpdate({ targetVersion, dbPath: serverConfig.dbPath }).pipe(
-          Effect.mapError((error) =>
-            failWith(
-              error._tag === "ServiceLauncherRejectedError"
-                ? error.reason
-                : "Could not ask the service launcher to activate the prepared update.",
-              error,
+        launcher
+          .requestUpdate({ targetVersion: resolvedTargetVersion, dbPath: serverConfig.dbPath })
+          .pipe(
+            Effect.mapError((error) =>
+              failWith(
+                error._tag === "ServiceLauncherRejectedError"
+                  ? error.reason
+                  : "Could not ask the service launcher to activate the prepared update.",
+                error,
+              ),
             ),
+            // The launcher stops this server next; one from before its serving lock holds nothing
+            // until the new server starts, so this marker is what an SSH launch waits on.
+            Effect.tap(() =>
+              DesktopUpdateMarker.publish(
+                path.join(serverConfig.baseDir, "runtime", DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE),
+              ).pipe(
+                Effect.provideService(FileSystem.FileSystem, fs),
+                Effect.ignore({ log: true }),
+              ),
+            ),
+            Effect.tap(() => onHandoffAccepted()),
           ),
-          // The launcher stops this server next; one from before its serving lock holds nothing
-          // until the new server starts, so this marker is what an SSH launch waits on.
-          Effect.tap(() =>
-            DesktopUpdateMarker.publish(
-              path.join(serverConfig.baseDir, "runtime", DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE),
-            ).pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.ignore({ log: true })),
-          ),
-          Effect.tap(() => onHandoffAccepted()),
-        ),
       );
 
       yield* Effect.logInfo("Server update prepared; handing off to the service launcher.", {
         updateId,
-        targetVersion,
+        targetVersion: resolvedTargetVersion,
         runtimePath: paths.entryPath,
       });
-      return { targetVersion, method: "boot-service" as const, updateId };
+      return { targetVersion: resolvedTargetVersion, method: "boot-service" as const, updateId };
     }).pipe(Effect.onError(() => Ref.set(inFlight, false)));
   });
 

@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 import { compareSemverVersions } from "./semver.ts";
 
 // Krish's fork: servers update from the releases `t3-ship` publishes there (docs/fork/README.md).
-const CLI_RELEASE_REPOSITORY = "Flame119052/t3code";
+export const CLI_RELEASE_REPOSITORY = "Flame119052/t3code";
 export const CLI_RELEASES_PAGE_URL = `https://github.com/${CLI_RELEASE_REPOSITORY}/releases`;
 export const CLI_RELEASE_CHECKSUMS_FILE = "SHA256SUMS";
 export const CLI_RELEASE_BASE_URL_ENV = "T3CODE_RELEASE_BASE_URL";
@@ -144,11 +144,14 @@ export function newestCliReleaseVersion(
     readonly draft?: boolean | undefined;
   }>,
   channel: CliReleaseChannel,
+  maximumVersion?: string,
 ): string | undefined {
   for (const release of releases) {
     if (release.draft) continue;
     const version = /^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(release.tag_name)?.[1];
     if (version === undefined) continue;
+    if (maximumVersion !== undefined && compareSemverVersions(version, maximumVersion) > 0)
+      continue;
     if (cliReleaseChannelOf(version) === channel) return version;
   }
   return undefined;

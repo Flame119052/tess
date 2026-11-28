@@ -13015,5 +13015,10 @@
       "v": "v"
     },
     " weitere unter Verknüpfte Elemente"
-  ]
+  ],
+  "a0501551e89b91e3": "Provider automatisch aktualisieren",
+  "b6567df306a2039b": "Aktualisiert installierte Provider-CLIs im Hintergrund automatisch auf die neueste kompatible Version, wenn sie inaktiv sind.",
+  "70ea316916bc439a": "Automatische Provider-Updates auf Standard zurücksetzen",
+  "8d43ee74f418fc62": "anbieter provider cli automatisch aktualisieren upgrade hintergrund codex claude cursor grok fx kiro opencode antigravity",
+  "373b9e2970cd5a5d": "{count, plural, one {{providers} muss manuell aktualisiert werden} other {{providers} müssen manuell aktualisiert werden}}"
 }

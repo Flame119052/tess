@@ -861,6 +861,17 @@ export const SETTINGS_SEARCH_ITEMS = [
     scope: "environment-defaults",
   },
   {
+    id: "auto-update-providers",
+    title: msg("Auto-update providers"),
+    to: "/settings/maintenance",
+    searchTerms: [
+      msg(
+        "automatically upgrade update provider cli background codex claude cursor grok fx kiro opencode antigravity",
+      ),
+    ],
+    scope: "environment-defaults",
+  },
+  {
     id: "continue-threads-after-server-update",
     title: msg("Continue threads after restarts"),
     to: "/settings/maintenance",

@@ -484,6 +484,35 @@ describe("describeUpdateEverything", () => {
       ["TheoRoom", null, "not connected", []],
     ]);
   });
+
+  it("includes manual-only outdated providers without marking T3 Code as skipped", () => {
+    const id = EnvironmentId.make;
+    const { rows } = describeUpdateEverything({
+      localVersion: null,
+      localMachines: [],
+      servers: [],
+      providerMachines: [{ environmentId: id("imac"), label: "iMac", providers: ["Codex"] }],
+      manualProviderMachines: [
+        { environmentId: id("imac"), label: "iMac", providers: ["OpenCode"] },
+        { environmentId: id("vps"), label: "paperclip-vps", providers: ["Claude"] },
+      ],
+      skipped: [{ environmentId: id("omarchy"), label: "omarchy", reason: "not connected" }],
+    });
+
+    expect(
+      rows.map(({ label, app, skipped, providers, manualProviders }) => [
+        label,
+        app,
+        skipped,
+        providers,
+        manualProviders ?? [],
+      ]),
+    ).toEqual([
+      ["iMac", null, null, ["Codex"], ["OpenCode"]],
+      ["paperclip-vps", null, null, [], ["Claude"]],
+      ["omarchy", null, "not connected", [], []],
+    ]);
+  });
 });
 
 describe("describeUpdateCapsule", () => {

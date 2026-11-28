@@ -17,6 +17,8 @@ import {
   canOneClickUpdateProviderCandidate,
   collectProviderUpdateCandidates,
   getProviderUpdateRunToastView,
+  hasOneClickUpdateProviderCandidate,
+  isProviderUpdateActive,
   type ProviderUpdateRun,
 } from "./ProviderUpdateLaunchNotification.logic";
 import { Button } from "./ui/button";
@@ -93,6 +95,23 @@ export function useProviderUpdates() {
       ? [{ environmentId: environment.environmentId, label: environment.label, candidates }]
       : [];
   });
+  const manualMachines = environments.flatMap((environment) => {
+    const providers = providersByEnvironment.get(environment.environmentId) ?? [];
+    if (
+      environment.connection.phase !== "connected" ||
+      !manageableIds.has(environment.environmentId)
+    ) {
+      return [];
+    }
+    const candidates = collectProviderUpdateCandidates(providers).filter(
+      (candidate) =>
+        !isProviderUpdateActive(candidate) &&
+        !hasOneClickUpdateProviderCandidate(candidate, providers),
+    );
+    return candidates.length > 0
+      ? [{ environmentId: environment.environmentId, label: environment.label, candidates }]
+      : [];
+  });
 
   const updateAll = async ({ quiet = false }: { readonly quiet?: boolean } = {}) => {
     const runs = await Promise.all(
@@ -121,7 +140,7 @@ export function useProviderUpdates() {
     return runs;
   };
 
-  return { machines, updateAll };
+  return { machines, manualMachines, updateAll };
 }
 
 export function ProviderUpdatesAction() {

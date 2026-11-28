@@ -5707,5 +5707,7 @@
   "99451a5d2d40440f": "Återkallad av {by}.",
   "3ee30a50b70fffab": "Återkallad av {by}: {reason}",
   "201490988858b511": "återkallad av {by}",
-  "46d614fa7b4bf1e5": "Arbetsflödeskörningar"
+  "46d614fa7b4bf1e5": "Arbetsflödeskörningar",
+  "a0501551e89b91e3": "Uppdatera providers automatiskt",
+  "b6567df306a2039b": "Uppdaterar installerade provider-CLI:er automatiskt till den senaste kompatibla versionen i bakgrunden när de är inaktiva."
 }

@@ -13029,5 +13029,10 @@
       "v": "v"
     },
     " 项"
-  ]
+  ],
+  "a0501551e89b91e3": "自动更新提供商",
+  "b6567df306a2039b": "在空闲时自动在后台将已安装的提供商 CLI 更新到最新兼容版本。",
+  "70ea316916bc439a": "将自动更新提供商重置为默认值",
+  "8d43ee74f418fc62": "自动 更新 提供商 cli 后台 codex claude cursor grok fx kiro opencode antigravity",
+  "373b9e2970cd5a5d": "{count, plural, one {{providers} 需要手动更新} other {{providers} 需要手动更新}}"
 }

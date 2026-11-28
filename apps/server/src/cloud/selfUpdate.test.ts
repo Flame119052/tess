@@ -1,7 +1,9 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import type { ManagedPolicyDocument } from "@t3tools/contracts";
+import { CLI_RELEASE_BASE_URL_ENV, CLI_RELEASE_REPOSITORY } from "@t3tools/shared/cliRelease";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -35,6 +37,7 @@ interface HarnessOptions {
   readonly requestUpdate?: ServiceLauncherClient.ServiceLauncherClient["Service"]["requestUpdate"];
   readonly desktopAppUpdate?: DesktopAppUpdate.DesktopAppUpdate["Service"];
   readonly policy?: ManagedPolicyDocument;
+  readonly env?: Readonly<Record<string, string>>;
 }
 
 const archiveBytes = new TextEncoder().encode("not really a tarball");
@@ -167,9 +170,10 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
     Effect.provideService(HostProcess.Platform, "linux"),
     Effect.provideService(HostProcess.Architecture, "x64"),
     Effect.provide(
-      Layer.merge(
+      Layer.mergeAll(
         ServerConfig.layer({ ...config, mode: options.mode ?? "web" }),
         ManagedPolicy.layerTest(options.policy),
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: options.env ?? {} })),
       ),
     ),
   );
@@ -218,6 +222,99 @@ it.layer(NodeServices.layer)("server self update", (it) => {
       expect((yield* selfUpdate.update({ targetVersion: "1.1.0" })).updateId).toBe("launcher-id");
       expect(order).toEqual(["extract", "preflight", "accept"]);
     }),
+  );
+
+  it.effect.each([
+    { label: "without a release base URL", env: undefined },
+    {
+      label: "with the default fork release base URL",
+      env: {
+        [CLI_RELEASE_BASE_URL_ENV]: `https://github.com/${CLI_RELEASE_REPOSITORY}/releases/download`,
+      },
+    },
+  ])(
+    "falls back to the newest published release on CLI_RELEASE_REPOSITORY when requested version is 404 ($label)",
+    ({ env }) =>
+      Effect.gen(function* () {
+        const requestedTarget = "1.1.2";
+        const publishedFallback = "1.1.0";
+        const urls: string[] = [];
+        const order: string[] = [];
+        const { selfUpdate } = yield* makeHarness({
+          ...(env === undefined ? {} : { env }),
+          httpClient: HttpClient.make((request) =>
+            Effect.gen(function* () {
+              urls.push(request.url);
+              if (request.url.includes(`/v${requestedTarget}/`)) {
+                return HttpClientResponse.fromWeb(
+                  request,
+                  new Response("Not Found", { status: 404 }),
+                );
+              }
+              if (
+                request.url.startsWith(
+                  `https://api.github.com/repos/${CLI_RELEASE_REPOSITORY}/releases`,
+                )
+              ) {
+                return HttpClientResponse.fromWeb(
+                  request,
+                  Response.json([{ tag_name: "v1.1.3" }, { tag_name: `v${publishedFallback}` }]),
+                );
+              }
+              if (request.url.endsWith("/SHA256SUMS")) {
+                const digest = yield* Effect.promise(() =>
+                  crypto.subtle.digest("SHA-256", archiveBytes),
+                );
+                const hex = Array.from(new Uint8Array(digest), (byte) =>
+                  byte.toString(16).padStart(2, "0"),
+                ).join("");
+                return HttpClientResponse.fromWeb(
+                  request,
+                  new Response(`${hex}  t3-${publishedFallback}-linux-x64.tar.gz\n`),
+                );
+              }
+              order.push("download");
+              return HttpClientResponse.fromWeb(request, new Response(archiveBytes));
+            }),
+          ),
+        });
+
+        const result = yield* selfUpdate.update({ targetVersion: requestedTarget });
+        expect(result).toEqual({
+          targetVersion: publishedFallback,
+          method: "boot-service",
+          updateId: "launcher-id",
+        });
+        expect(urls.some((url) => url.includes(`/repos/${CLI_RELEASE_REPOSITORY}/releases`))).toBe(
+          true,
+        );
+        expect(order).toEqual(["download"]);
+      }),
+  );
+
+  it.effect(
+    "reports a clear message when an unpublished release has no published fallback on the repository",
+    () =>
+      Effect.gen(function* () {
+        const { selfUpdate } = yield* makeHarness({
+          httpClient: HttpClient.make((request) => {
+            if (
+              request.url.startsWith(
+                `https://api.github.com/repos/${CLI_RELEASE_REPOSITORY}/releases`,
+              )
+            ) {
+              return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json([])));
+            }
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(request, new Response("Not Found", { status: 404 })),
+            );
+          }),
+        });
+        const error = yield* selfUpdate.update({ targetVersion: "9.9.9" }).pipe(Effect.flip);
+        expect(error.reason).toBe(
+          `No stable release is published on ${CLI_RELEASE_REPOSITORY} yet (requested t3@9.9.9).`,
+        );
+      }),
   );
 
   // regression: #34502 a remote update never replaces the launcher, so it can be older than the server

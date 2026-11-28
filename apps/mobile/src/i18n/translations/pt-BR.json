@@ -5701,5 +5701,7 @@
   "99451a5d2d40440f": "Retirada por {by}.",
   "3ee30a50b70fffab": "Retirada por {by}: {reason}",
   "201490988858b511": "retirada por {by}",
-  "46d614fa7b4bf1e5": "Execuções de workflow"
+  "46d614fa7b4bf1e5": "Execuções de workflow",
+  "a0501551e89b91e3": "Atualizar provedores automaticamente",
+  "b6567df306a2039b": "Atualiza automaticamente as CLIs de provedores instaladas para a versão compatível mais recente em segundo plano quando estiverem ociosas."
 }

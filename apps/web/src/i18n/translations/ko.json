@@ -12948,5 +12948,10 @@
       "v": "v"
     },
     "개 더 보기"
-  ]
+  ],
+  "a0501551e89b91e3": "공급자 자동 업데이트",
+  "b6567df306a2039b": "유휴 상태일 때 설치된 공급자 CLI를 최신 호환 버전으로 백그라운드에서 자동 업데이트합니다.",
+  "70ea316916bc439a": "공급자 자동 업데이트를 기본값으로 재설정",
+  "8d43ee74f418fc62": "자동 업데이트 공급자 cli 백그라운드 codex claude cursor grok fx kiro opencode antigravity",
+  "373b9e2970cd5a5d": "{count, plural, one {{providers} 수동 업데이트가 필요합니다} other {{providers} 수동 업데이트가 필요합니다}}"
 }

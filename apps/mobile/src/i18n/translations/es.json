@@ -5701,5 +5701,7 @@
   "99451a5d2d40440f": "Retirada por {by}.",
   "3ee30a50b70fffab": "Retirada por {by}: {reason}",
   "201490988858b511": "retirada por {by}",
-  "46d614fa7b4bf1e5": "Ejecuciones de flujos de trabajo"
+  "46d614fa7b4bf1e5": "Ejecuciones de flujos de trabajo",
+  "a0501551e89b91e3": "Actualizar proveedores automáticamente",
+  "b6567df306a2039b": "Actualiza automáticamente las CLI de proveedores instaladas a la versión compatible más reciente en segundo plano cuando están inactivas."
 }
