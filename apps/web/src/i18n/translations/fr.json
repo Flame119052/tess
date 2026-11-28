@@ -13015,5 +13015,10 @@
       "v": "v"
     },
     " de plus dans Éléments associés"
-  ]
+  ],
+  "a0501551e89b91e3": "Mettre à jour automatiquement les fournisseurs",
+  "b6567df306a2039b": "Met à jour automatiquement les CLI des fournisseurs installés vers la dernière version compatible en arrière-plan lorsqu’ils sont inactifs.",
+  "70ea316916bc439a": "Rétablir la valeur par défaut de la mise à jour automatique des fournisseurs",
+  "8d43ee74f418fc62": "mettre à jour automatiquement fournisseur cli arrière-plan codex claude cursor grok fx kiro opencode antigravity",
+  "373b9e2970cd5a5d": "{count, plural, one {{providers} nécessite une mise à jour manuelle} other {{providers} nécessitent une mise à jour manuelle}}"
 }

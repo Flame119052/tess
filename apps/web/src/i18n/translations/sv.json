@@ -13022,5 +13022,10 @@
       "v": "v"
     },
     " till i Länkade objekt"
-  ]
+  ],
+  "a0501551e89b91e3": "Uppdatera providers automatiskt",
+  "b6567df306a2039b": "Uppdaterar installerade provider-CLI:er automatiskt till den senaste kompatibla versionen i bakgrunden när de är inaktiva.",
+  "70ea316916bc439a": "Återställ automatisk provideruppdatering till standard",
+  "8d43ee74f418fc62": "automatiskt uppdatera provider cli bakgrund codex claude cursor grok fx kiro opencode antigravity",
+  "373b9e2970cd5a5d": "{count, plural, one {{providers} behöver en manuell uppdatering} other {{providers} behöver en manuell uppdatering}}"
 }

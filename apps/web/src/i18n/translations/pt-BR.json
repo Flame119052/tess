@@ -13015,5 +13015,10 @@
       "v": "v"
     },
     " mais em Itens vinculados"
-  ]
+  ],
+  "a0501551e89b91e3": "Atualizar provedores automaticamente",
+  "b6567df306a2039b": "Atualiza automaticamente as CLIs de provedores instaladas para a versão compatível mais recente em segundo plano quando estiverem ociosas.",
+  "70ea316916bc439a": "Redefinir a atualização automática de provedores para o padrão",
+  "8d43ee74f418fc62": "atualizar automaticamente provedor cli segundo plano codex claude cursor grok fx kiro opencode antigravity",
+  "373b9e2970cd5a5d": "{count, plural, one {{providers} precisa de uma atualização manual} other {{providers} precisam de uma atualização manual}}"
 }

@@ -167,4 +167,33 @@ describe("SidebarUpdatePill update everything", () => {
     await expect.element(row.getByRole("cell", { name: label, exact: true })).toBeVisible();
     await expect.element(row.getByRole("cell", { name: "Claude", exact: true })).toBeVisible();
   });
+
+  it("shows skipped machines and manual-only provider updates expanded by default", async () => {
+    setup(null, {
+      hasUpdates: true,
+      rows: [
+        {
+          environmentId: null,
+          label: "Krish's iMac",
+          app: "this-app",
+          skipped: null,
+          providers: ["Codex"],
+          manualProviders: ["OpenCode"],
+        },
+        {
+          environmentId: "omarchy" as never,
+          label: "omarchy",
+          app: null,
+          skipped: "update T3 Code on that machine",
+          providers: [],
+        },
+      ],
+    });
+    await using screen = await render(<SidebarUpdatePill />);
+    await userEvent.click(screen.getByRole("button", { name: "Update everything" }));
+
+    await expect.element(page.getByText("omarchy", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("update T3 Code on that machine")).toBeVisible();
+    await expect.element(page.getByText("OpenCode needs a manual update")).toBeVisible();
+  });
 });

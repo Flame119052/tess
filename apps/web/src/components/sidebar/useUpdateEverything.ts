@@ -80,7 +80,9 @@ export function useUpdateEverything(
   const restarts = collectRestartingMachines(machines, moving, localUpdateVersion !== null);
   const providerUpdates = useProviderUpdates();
   // A track switch moves app and servers only; provider updates stay a separate choice.
-  const providers = channelSwitch ? { machines: [], updateAll: async () => [] } : providerUpdates;
+  const providers = channelSwitch
+    ? { machines: [], manualMachines: [], updateAll: async () => [] }
+    : providerUpdates;
   const updateServer = useServerUpdate();
   const stageServerUpdate = useAtomCommand(serverEnvironment.stageServerUpdate, {
     reportFailure: false,
@@ -99,12 +101,28 @@ export function useUpdateEverything(
           (candidate) => PROVIDER_DISPLAY_NAMES[candidate.driver] ?? candidate.driver,
         ),
       })),
+      manualProviderMachines: providers.manualMachines.map((machine) => ({
+        environmentId: machine.environmentId,
+        label: machine.label,
+        providers: machine.candidates.map(
+          (candidate) => PROVIDER_DISPLAY_NAMES[candidate.driver] ?? candidate.driver,
+        ),
+      })),
     },
     resolve,
   );
 
+  const skippedUpdatesVisible = skipped.some((skip) => {
+    const machine = machines.find((candidate) => candidate.environmentId === skip.environmentId);
+    return machine?.serverConfig != null || localUpdateVersion !== null;
+  });
+
   return {
-    hasUpdates: servers.length > 0 || providers.machines.length > 0,
+    hasUpdates:
+      servers.length > 0 ||
+      providers.machines.length > 0 ||
+      providers.manualMachines.length > 0 ||
+      skippedUpdatesVisible,
     machines,
     ...view,
     restarts,

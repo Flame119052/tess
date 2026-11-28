@@ -780,6 +780,11 @@ export interface UpdateEverythingPlan {
     readonly label: string;
     readonly providers: ReadonlyArray<string>;
   }>;
+  readonly manualProviderMachines?: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly label: string;
+    readonly providers: ReadonlyArray<string>;
+  }>;
   readonly skipped: ReadonlyArray<SkippedMachine>;
 }
 
@@ -789,6 +794,7 @@ export interface UpdateEverythingRow {
   readonly app: "this-app" | "server" | "desktop-app" | null;
   readonly skipped: string | null;
   readonly providers: ReadonlyArray<string>;
+  readonly manualProviders?: ReadonlyArray<string>;
 }
 
 /** "Update this app, 2 servers, and 3 providers" as one sentence per combination; null when nothing. */
@@ -956,6 +962,10 @@ export function describeUpdateEverything(
   }
   for (const machine of plan.providerMachines) {
     update(machine.environmentId, machine.label, { providers: machine.providers });
+  }
+  for (const machine of plan.manualProviderMachines ?? []) {
+    if (machine.providers.length === 0) continue;
+    update(machine.environmentId, machine.label, { manualProviders: machine.providers });
   }
   for (const machine of plan.skipped) {
     update(machine.environmentId, machine.label, { skipped: machine.reason });

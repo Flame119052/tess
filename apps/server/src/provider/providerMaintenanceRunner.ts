@@ -63,6 +63,8 @@ export interface ProviderMaintenanceRunnerShape {
           readonly provider: ProviderDriverKind;
           readonly instanceId?: ProviderInstanceId | undefined;
           readonly targetVersion?: string | undefined;
+          /** Unattended updates install only a freshly checked, explicitly supported latest version. */
+          readonly requireSupportedLatest?: boolean | undefined;
         },
   ) => Effect.Effect<ServerProviderUpdatedPayload, ServerProviderUpdateError>;
 }
@@ -244,7 +246,8 @@ function commandOutput(result: ProviderMaintenanceCommandResult): string | null 
 }
 
 // Updaters report on stderr, but may follow their error with hints (`claude update`
-// ends with "Try running claude doctor"), so prefer the last line naming an error.
+// ends with "Try running claude doctor") or emit npm warnings (`npm warn ...`), so prefer the
+// last line naming an error and skip warning noise when falling back.
 function failureReason(result: ProviderMaintenanceCommandResult): string | null {
   const streams = [result.stderr, result.stdout].map((output) =>
     output
@@ -252,8 +255,14 @@ function failureReason(result: ProviderMaintenanceCommandResult): string | null 
       .map(toProgressLine)
       .filter((line) => line !== null),
   );
+  const withoutNpmWarnings = streams.map((lines) =>
+    lines.filter((line) => !/^npm\s+warn\b/i.test(line)),
+  );
   return (
-    streams.map((lines) => lines.findLast((line) => /error|fail/i.test(line))).find(Boolean) ??
+    withoutNpmWarnings
+      .map((lines) => lines.findLast((line) => /error|fail/i.test(line)))
+      .find(Boolean) ??
+    withoutNpmWarnings.map((lines) => lines.at(-1)).find(Boolean) ??
     streams.map((lines) => lines.at(-1)).find(Boolean) ??
     null
   );
@@ -406,6 +415,8 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
         ? defaultInstanceIdForDriver(provider)
         : (target.instanceId ?? defaultInstanceIdForDriver(provider));
     const targetVersion = typeof target === "string" ? undefined : target.targetVersion;
+    const requireSupportedLatest =
+      typeof target === "string" ? false : target.requireSupportedLatest === true;
     const targetKey = `instance:${instanceId}`;
     const capabilities = yield* providerRegistry.getProviderMaintenanceCapabilitiesForInstance(
       instanceId,
@@ -441,7 +452,13 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
       function* () {
         // Uninterruptible, so a dropped request cannot leave settled set without the state.
         const finish = (state: ServerProviderUpdateState) =>
-          Ref.set(settled, true).pipe(
+          Effect.annotateCurrentSpan({
+            "provider.update.provider": provider,
+            "provider.update.instanceId": instanceId,
+            "provider.update.status": state.status,
+            ...(state.message ? { "provider.update.message": state.message } : {}),
+          }).pipe(
+            Effect.andThen(Ref.set(settled, true)),
             Effect.andThen(setUpdateState(state)),
             Effect.map((providers) => ({ providers })),
             Effect.uninterruptible,
@@ -500,12 +517,18 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
               targetVersion !== undefined
                 ? makeTargetedProviderUpdateAction(fresh, targetVersion)
                 : resolveLatestProviderUpdateAction(fresh, candidateVersion);
+            const latestNotProvenSupported =
+              targetVersion === undefined &&
+              requireSupportedLatest &&
+              (candidateVersion === null || advisory?.status !== "supported");
             const rejected =
               targetVersion !== undefined
                 ? !command ||
                   advisory?.recommendedVersion !== targetVersion ||
                   advisory.status !== "supported"
-                : advisory?.status === "broken" || advisory?.status === "unsupported";
+                : latestNotProvenSupported ||
+                  advisory?.status === "broken" ||
+                  advisory?.status === "unsupported";
             if (rejected || !command) {
               return yield* finish(
                 makeUpdateState({
@@ -515,7 +538,11 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                   message:
                     targetVersion !== undefined
                       ? "This version is no longer recommended or this installer cannot install a specific version. Refresh provider settings."
-                      : "The latest provider version is incompatible with this T3 Code release. Review provider settings.",
+                      : latestNotProvenSupported
+                        ? candidateVersion === null
+                          ? "Could not check the latest provider version. Try the update again when the provider version lookup works."
+                          : "The latest provider version is not confirmed compatible with this T3 Code release. Review provider settings."
+                        : "The latest provider version is incompatible with this T3 Code release. Review provider settings.",
                 }),
               );
             }

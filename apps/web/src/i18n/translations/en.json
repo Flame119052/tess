@@ -13024,5 +13024,10 @@
       "v": "v"
     },
     " more in Linked items"
-  ]
+  ],
+  "a0501551e89b91e3": "Auto-update providers",
+  "b6567df306a2039b": "Automatically update installed provider CLIs to the latest compatible version in the background when idle.",
+  "70ea316916bc439a": "Reset auto-update providers to default",
+  "8d43ee74f418fc62": "automatically upgrade update provider cli background codex claude cursor grok fx kiro opencode antigravity",
+  "373b9e2970cd5a5d": "{count, plural, one {{providers} needs a manual update} other {{providers} need a manual update}}"
 }
