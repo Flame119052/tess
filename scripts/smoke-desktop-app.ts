@@ -2,6 +2,7 @@
 // Launches a packaged desktop app against a seeded T3 home, opens a thread, and checks its
 // messages render. Release jobs run it so a build whose backend or bundle cannot start fails
 // before it is published.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -39,6 +40,31 @@ NodeFS.copyFileSync(FIXTURE_DB, NodePath.join(t3Home, "userdata/statev2.sqlite")
 
 let step = "launching the app";
 let app: ElectronApplication | undefined;
+
+// Leaves evidence for a launch that hangs: what is on screen, which processes run, and the T3 logs.
+const captureEvidence = (label: string) => {
+  NodeFS.mkdirSync(artifactsDir, { recursive: true });
+  const run = (command: string, args: Array<string>, file: string) => {
+    const result = NodeChildProcess.spawnSync(command, args, { encoding: "utf8", timeout: 20_000 });
+    NodeFS.writeFileSync(NodePath.join(artifactsDir, file), `${result.stdout ?? ""}${result.stderr ?? ""}`);
+  };
+  if (process.platform === "darwin") {
+    run("screencapture", ["-x", NodePath.join(artifactsDir, `screen-${label}.png`)], `screencapture-${label}.txt`);
+  }
+  run("ps", ["-Ao", "pid,ppid,etime,pcpu,command"], `processes-${label}.txt`);
+  const logs = NodePath.join(t3Home, "userdata/logs");
+  if (NodeFS.existsSync(logs)) NodeFS.cpSync(logs, NodePath.join(artifactsDir, `logs-${label}`), { recursive: true });
+  console.error(`Saved launch evidence (${label}) while ${step}.`);
+};
+const evidenceTimer = setTimeout(() => captureEvidence("60s"), 60_000);
+evidenceTimer.unref();
+// Playwright can reject outside the awaited call; record where it was instead of dying silently.
+process.on("unhandledRejection", (error) => {
+  console.error(`Desktop launch check failed while ${step} (unhandled).`);
+  console.error(error instanceof Error ? error.message : error);
+  captureEvidence("failure");
+  process.exit(1);
+});
 try {
   app = await _electron.launch({
     executablePath: executable,
@@ -77,7 +103,7 @@ try {
   console.log("Desktop launch check passed: the app opened and showed the seeded thread.");
 } catch (error) {
   console.error(`Desktop launch check failed while ${step}.`);
-  NodeFS.mkdirSync(artifactsDir, { recursive: true });
+  captureEvidence("failure");
   console.error(error instanceof Error ? error.message : error);
   const logs = NodePath.join(t3Home, "userdata/logs");
   if (NodeFS.existsSync(logs)) {

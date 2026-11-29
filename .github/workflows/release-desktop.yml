@@ -765,6 +765,8 @@ jobs:
         shell: bash
         env:
           T3CODE_SMOKE_STEP_TIMEOUT_MS: ${{ inputs.platform == 'mac' && '180000' || '' }}
+          # Prints the app's own stdout/stderr into the job log.
+          DEBUG: ${{ inputs.platform == 'mac' && 'pw:browser' || '' }}
         run: |
           set -euo pipefail
           check=(node scripts/smoke-desktop-app.ts --artifacts-dir "$RUNNER_TEMP/desktop-launch-check")
