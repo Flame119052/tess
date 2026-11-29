@@ -22,8 +22,7 @@ merge, open a PR or ship. Ask first only for:
 
 ## The path
 
-1. **Your own checkout, made from local `main`.** Never edit `~/Developer/t3code`: other agents commit there and the
-   Dev app runs from it. `t3-ship` itself reads and writes only that repo's `main` ref, never its files.
+1. **Your own checkout, made from local `main`.** Never edit `~/Developer/t3code`: other agents commit there. `t3-ship` itself reads and writes only that repo's `main` ref, never its files.
    - If T3 already put you in a worktree, check it is on `main`: `git merge-base --is-ancestor main HEAD`, or rebase it
      onto `main`.
    - Otherwise make one:
@@ -120,14 +119,14 @@ The fork release also includes the Linux server archive and AppImage.
 - `origin/main`: the fork on GitHub. `t3-ship` pushes `main` there, and `.github/workflows/upstream-sync.yml` merges
   Theo's `main` into it daily; `t3-ship sync` brings that back.
 
-## Use Dev to test changes
+## Testing a fix
 
-**T3 Code (Dev)** runs code straight from `~/Developer/t3code`. On this Mac it currently runs the
-local voice development branch. Its threads live at `~/.t3-tess/userdata`, a copy made for testing.
-The two apps write to different databases. A conversation started or continued in one app stays
-in that app.
+Krish uses one app: **T3 Code (Nightly)**. His real threads live only there, in `~/.t3/userdata`.
+There is no standing Dev app and no copy of his threads.
 
-Use Nightly when you want to keep the conversation. Use Dev when a change needs a test. The
-`t3-tess-refresh` command replaces Dev's threads with a fresh Nightly snapshot while Nightly is
-closed. Before a refresh, save any Dev-only threads you want to keep. If Nightly cannot start, use
-Terminal and the rollback steps above.
+- Test in your own worktree with throwaway data: unit tests, `vp run dev` against an empty
+  `--home-dir` under `/private/tmp`, or `test-t3-app`. Start it yourself and stop it when done.
+- Never copy `~/.t3/userdata` into a test app. A test needs a thread, so create one there.
+- When Krish should see a change before it ships (a visual change, say), start the dev app from your
+  worktree with a fresh `--home-dir`, tell him it is open, and stop it after he looks.
+- Then ship with `t3-ship merge`. If something is in Nightly, it shipped; if not, it hasn't.
