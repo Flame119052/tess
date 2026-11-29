@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalTimers:off
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalTimers:off globalDate:off
 // Launches a packaged desktop app against a seeded T3 home, opens a thread, and checks its
 // messages render. Release jobs run it so a build whose backend or bundle cannot start fails
 // before it is published.
@@ -161,7 +161,7 @@ try {
   await browser?.close().catch(() => {});
   if (child && child.exitCode === null) {
     child.kill("SIGTERM");
-    await NodeTimersPromises.setTimeout(5000, undefined, { ref: false });
+    await NodeTimersPromises.setTimeout(5000);
     // A hung app never finishes closing; kill it so the job does not wait for its timeout.
     if (child.exitCode === null) child.kill("SIGKILL");
   }
