@@ -1,0 +1,429 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Effect's symlink has no type argument, and Windows needs a junction to link without elevation.
+import * as NodeFSP from "node:fs/promises";
+
+import type {
+  AntigravitySettings,
+  ServerProviderUsageLimits,
+  ServerProviderUsageWindow,
+} from "@t3tools/contracts";
+import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
+import {
+  makeUnavailableUsageLimits,
+  makeUsageLimits,
+} from "@t3tools/provider-core/server/usageLimits";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
+import * as Digest from "effect/crypto/Digest";
+import * as DateTime from "effect/DateTime";
+import type * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+
+const QUOTA_COMMAND_TIMEOUT = "20 seconds";
+const MAX_STDOUT_BYTES = 1_048_576;
+const MAX_STDERR_BYTES = 65_536;
+const SUMMARY_WINDOW_MINS = new Map([
+  ["5h", 5 * 60],
+  ["weekly", 7 * 24 * 60],
+]);
+
+const REMOVED_ENV_KEYS = new Set([
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GOOGLE_CLOUD_PROJECT",
+  "GOOGLE_CLOUD_LOCATION",
+  "GOOGLE_CLOUD_QUOTA_PROJECT",
+  "GOOGLE_GENAI_USE_VERTEXAI",
+  "GCLOUD_PROJECT",
+  "CLOUDSDK_CORE_PROJECT",
+  "AGY_ACP_CCPA_PROJECT",
+  "AGY_ACP_ENABLE_OAUTH",
+  "GEMINI_HOME",
+  "AGY_ACP_FORCE_FILE_STORAGE",
+  "AGY_CLI_DISABLE_AUTO_UPDATE",
+  "BROWSER",
+  "ELECTRON_RUN_AS_NODE",
+  "CHROME_CRASHPAD_PIPE_NAME",
+]);
+
+const QuotaBucket = Schema.Struct({
+  id: Schema.NonEmptyString,
+  name: Schema.optional(Schema.String),
+  window: Schema.optional(Schema.String),
+  remaining_fraction: Schema.optional(Schema.Number),
+  reset_time: Schema.optional(Schema.String),
+  disabled: Schema.optional(Schema.Boolean),
+  description: Schema.optional(Schema.String),
+});
+
+const QuotaGroup = Schema.Struct({
+  name: Schema.optional(Schema.String),
+  buckets: Schema.optional(Schema.Array(QuotaBucket)),
+});
+
+const QuotaCommandPayload = Schema.Struct({
+  status: Schema.optional(Schema.String),
+  command: Schema.optional(
+    Schema.Struct({
+      name: Schema.optional(Schema.String),
+      data: Schema.optional(
+        Schema.Struct({
+          groups: Schema.optional(Schema.Array(QuotaGroup)),
+          buckets: Schema.optional(Schema.Array(QuotaBucket)),
+        }),
+      ),
+    }),
+  ),
+});
+
+const decodeQuotaPayload = Schema.decodeUnknownOption(QuotaCommandPayload);
+
+class AntigravityQuotaProbeError extends Schema.TaggedError<AntigravityQuotaProbeError>()(
+  "AntigravityQuotaProbeError",
+  { detail: Schema.String, cause: Schema.optional(Schema.Defect()) },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+const sha256 = Effect.fnUntraced(function* (text: string) {
+  const digest = yield* (yield* Digest.Digest).digest(
+    Digest.sha256,
+    new TextEncoder().encode(text),
+  );
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+});
+
+function iso(value: string | undefined): string | undefined {
+  const parsed = value ? DateTime.make(value) : Option.none();
+  return Option.isSome(parsed) ? DateTime.formatIso(parsed.value) : undefined;
+}
+
+function summaryResetTime(
+  bucket: typeof QuotaBucket.Type,
+  windowDurationMins: number | undefined,
+  requestedAt: number | undefined,
+): string | undefined {
+  if (requestedAt === undefined) return bucket.reset_time;
+  const untouched =
+    bucket.remaining_fraction === 1 &&
+    bucket.description === undefined &&
+    windowDurationMins !== undefined &&
+    Math.abs(Date.parse(bucket.reset_time ?? "") - requestedAt - windowDurationMins * 60_000) <=
+      60_000;
+  return untouched ? undefined : bucket.reset_time;
+}
+
+function bucketFamily(bucketId: string, groupName: string | undefined): string {
+  const trimmedGroup = groupName?.trim();
+  if (bucketId.startsWith("gemini-argon-")) {
+    return trimmedGroup && /argon/i.test(trimmedGroup) ? trimmedGroup : "Gemini 4 Argon";
+  }
+  if (bucketId.startsWith("gemini-carbon-")) {
+    return trimmedGroup && /carbon/i.test(trimmedGroup) ? trimmedGroup : "Gemini 4 Carbon";
+  }
+  if (bucketId.startsWith("gemini-")) {
+    return "Gemini";
+  }
+  if (bucketId.startsWith("3p-")) {
+    return "Claude & GPT";
+  }
+  return trimmedGroup || bucketId;
+}
+
+function bucketToWindow(
+  bucket: typeof QuotaBucket.Type,
+  groupName: string | undefined,
+  requestedAt: number | undefined,
+): ServerProviderUsageWindow | undefined {
+  if (bucket.disabled === true) return undefined;
+  if (bucket.remaining_fraction === undefined || !Number.isFinite(bucket.remaining_fraction)) {
+    return undefined;
+  }
+  const weekly = bucket.window === "weekly";
+  const session = bucket.window === "5h";
+  const windowDurationMins = SUMMARY_WINDOW_MINS.get(bucket.window ?? "");
+  const resetsAt = iso(summaryResetTime(bucket, windowDurationMins, requestedAt));
+  const clampedRemaining = Math.max(0, Math.min(1, bucket.remaining_fraction));
+  const usedPercent = Number(((1 - clampedRemaining) * 100).toFixed(2));
+  const family = bucketFamily(bucket.id, groupName);
+  const windowLabel = weekly ? "Weekly" : session ? "5-hour" : bucket.name?.trim() || "Quota";
+  return {
+    id: bucket.id,
+    kind: weekly ? "weekly" : session ? "session" : "other",
+    label: `${family} · ${windowLabel}`,
+    usedPercent,
+    ...(resetsAt ? { resetsAt } : {}),
+    ...(windowDurationMins === undefined ? {} : { windowDurationMins }),
+  };
+}
+
+export function antigravityQuotaWindows(
+  payload: unknown,
+  requestedAt?: number,
+): ReadonlyArray<ServerProviderUsageWindow> | undefined {
+  const decoded = Option.getOrUndefined(decodeQuotaPayload(payload));
+  if (decoded === undefined) return undefined;
+  if (decoded.status !== undefined && decoded.status.toUpperCase() !== "SUCCESS") {
+    return undefined;
+  }
+  const data = decoded.command?.data;
+  if (data === undefined) return undefined;
+  const groups = data.groups?.some((group) => (group.buckets?.length ?? 0) > 0)
+    ? data.groups
+    : data.buckets
+      ? [{ name: undefined, buckets: data.buckets }]
+      : [];
+  const windows = new Map<string, ServerProviderUsageWindow>();
+  for (const group of groups) {
+    for (const bucket of group.buckets ?? []) {
+      const window = bucketToWindow(bucket, group.name, requestedAt);
+      if (window && !windows.has(window.id)) {
+        windows.set(window.id, window);
+      }
+    }
+  }
+  return [...windows.values()];
+}
+
+export function parseAntigravityQuotaCommandOutput(
+  stdout: string,
+  requestedAt?: number,
+): ReadonlyArray<ServerProviderUsageWindow> | undefined {
+  const trimmed = stdout.trim();
+  if (!trimmed) return undefined;
+  const parseCandidate = (candidate: string) => {
+    try {
+      return antigravityQuotaWindows(JSON.parse(candidate), requestedAt);
+    } catch {
+      return undefined;
+    }
+  };
+  const direct = parseCandidate(trimmed);
+  if (direct !== undefined) return direct;
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (lastBrace === -1) return undefined;
+  let searchFrom = 0;
+  for (let attempts = 0; attempts < 20; attempts += 1) {
+    const start = trimmed.indexOf("{", searchFrom);
+    if (start === -1 || start >= lastBrace) break;
+    const parsed = parseCandidate(trimmed.slice(start, lastBrace + 1));
+    if (parsed !== undefined) return parsed;
+    searchFrom = start + 1;
+  }
+  return undefined;
+}
+
+function buildQuotaProbeEnvironment(input: {
+  readonly baseEnv: NodeJS.ProcessEnv;
+  readonly platform: NodeJS.Platform;
+  readonly authMethod: AntigravitySettings["authMethod"];
+  readonly scopedHome: string | undefined;
+  readonly userHome: string | undefined;
+  readonly runTemp: string;
+}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(input.baseEnv)) {
+    const upper = key.toUpperCase();
+    if (REMOVED_ENV_KEYS.has(upper)) continue;
+    if (upper === "TMPDIR" || upper === "TEMP" || upper === "TMP") continue;
+    if (input.scopedHome !== undefined && (upper === "HOME" || upper === "USERPROFILE")) continue;
+    if (input.authMethod === "oauth-personal" && upper === "SSH_CONNECTION") continue;
+    env[key] = value;
+  }
+  if (input.scopedHome !== undefined) {
+    env.HOME = input.scopedHome;
+    if (input.platform === "win32") {
+      env.USERPROFILE = input.scopedHome;
+    }
+  } else if (input.userHome !== undefined) {
+    if (!env.HOME) env.HOME = input.userHome;
+    if (input.platform === "win32" && !env.USERPROFILE) env.USERPROFILE = input.userHome;
+  }
+  if (input.authMethod === "oauth-personal") {
+    env.SSH_CONNECTION = input.baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0";
+  }
+  env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
+  if (input.platform === "win32") {
+    env.TEMP = input.runTemp;
+    env.TMP = input.runTemp;
+  } else {
+    env.TMPDIR = input.runTemp;
+  }
+  return env;
+}
+
+export interface AntigravityUsageProbeInput {
+  readonly profileDirectory: string;
+  readonly authMethod: AntigravitySettings["authMethod"];
+  readonly resolveExecutable: Effect.Effect<
+    { readonly executablePath: string },
+    unknown,
+    Scope.Scope
+  >;
+  readonly baseEnv?: NodeJS.ProcessEnv;
+  readonly userHome?: string;
+  readonly tempDirectory?: string;
+  readonly timeout?: Duration.Input;
+}
+
+export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(function* (
+  input: AntigravityUsageProbeInput,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const crypto = yield* Digest.Digest;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const platform = yield* HostProcess.Platform;
+  const resolvedProfileDir = path.resolve(input.profileDirectory);
+  const acpDirectory = path.join(resolvedProfileDir, "antigravity-acp");
+  const cliTokenPath = path.join(acpDirectory, "antigravity-oauth-token");
+  const acpTokenPath = path.join(acpDirectory, "acp_token.json");
+  const readOptionalFile = (filePath: string) =>
+    fs.readFileString(filePath).pipe(Effect.orElseSucceed((): string | undefined => undefined));
+
+  const read: Effect.Effect<ServerProviderUsageLimits> = Effect.gen(function* () {
+    const checkedAt = DateTime.formatIso(yield* DateTime.now);
+    if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business") {
+      return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
+    }
+    const [cliTokenContent, acpTokenContent] = yield* Effect.all([
+      readOptionalFile(cliTokenPath),
+      readOptionalFile(acpTokenPath),
+    ]);
+    const hasProfileToken = cliTokenContent !== undefined || acpTokenContent !== undefined;
+    if (input.authMethod === "oauth-personal" && !hasProfileToken) {
+      return makeUnavailableUsageLimits({
+        checkedAt,
+        reason: "unsupported",
+        message: "Sign in with Google to see Antigravity limits.",
+      });
+    }
+    const credentialFingerprint = yield* sha256(
+      `antigravity-quota\0${input.authMethod}\0${resolvedProfileDir}\0${cliTokenContent ?? ""}\0${acpTokenContent ?? ""}`,
+    );
+
+    const runCliProbe = Effect.scoped(
+      Effect.gen(function* () {
+        const executable = yield* input.resolveExecutable.pipe(
+          Effect.mapError(
+            (cause) =>
+              new AntigravityQuotaProbeError({
+                detail: "Could not resolve Antigravity executable for quota probe.",
+                cause,
+              }),
+          ),
+        );
+        if (input.tempDirectory) {
+          yield* fs
+            .makeDirectory(input.tempDirectory, { recursive: true, mode: 0o700 })
+            .pipe(Effect.ignore);
+        }
+        const scopedRoot = yield* Effect.acquireRelease(
+          fs.makeTempDirectory({
+            ...(input.tempDirectory ? { directory: input.tempDirectory } : {}),
+            prefix: "t3-agy-quota-",
+          }),
+          (dir) =>
+            fs
+              .remove(dir, { recursive: true, force: true })
+              .pipe(
+                Effect.catch(() =>
+                  Effect.logWarning("Could not remove Antigravity quota temp directory."),
+                ),
+              ),
+        );
+        const runTemp = path.join(scopedRoot, "tmp");
+        yield* fs.makeDirectory(runTemp, { recursive: true, mode: 0o700 });
+        let scopedHome: string | undefined;
+        if (hasProfileToken) {
+          scopedHome = path.join(scopedRoot, "home");
+          const geminiDir = path.join(scopedHome, ".gemini");
+          yield* fs.makeDirectory(geminiDir, { recursive: true, mode: 0o700 });
+          const linkPath = path.join(geminiDir, "antigravity-cli");
+          yield* Effect.tryPromise({
+            try: () =>
+              NodeFSP.symlink(acpDirectory, linkPath, platform === "win32" ? "junction" : "dir"),
+            catch: (cause) =>
+              new AntigravityQuotaProbeError({
+                detail: "Could not link Antigravity profile for quota probe.",
+                cause,
+              }),
+          });
+        }
+        const env = buildQuotaProbeEnvironment({
+          baseEnv: input.baseEnv ?? process.env,
+          platform,
+          authMethod: input.authMethod,
+          scopedHome,
+          userHome: input.userHome,
+          runTemp,
+        });
+        const requestedAt = yield* Clock.currentTimeMillis;
+        const child = yield* spawner.spawn(
+          ChildProcess.make(
+            executable.executablePath,
+            ["-p", "/quota", "--output-format", "json"],
+            {
+              cwd: runTemp,
+              env,
+              extendEnv: false,
+              shell: false,
+            },
+          ),
+        );
+        const [stdout, _stderr, exitCode] = yield* Effect.all(
+          [
+            collectUint8StreamText({ stream: child.stdout, maxBytes: MAX_STDOUT_BYTES }),
+            collectUint8StreamText({ stream: child.stderr, maxBytes: MAX_STDERR_BYTES }),
+            child.exitCode,
+          ],
+          { concurrency: "unbounded" },
+        );
+        if (Number(exitCode) !== 0 || stdout.truncated) {
+          return makeUnavailableUsageLimits({
+            checkedAt,
+            reason: "probeFailed",
+            message: "Could not read Antigravity limits. Refresh provider status to retry.",
+          });
+        }
+        const windows = parseAntigravityQuotaCommandOutput(stdout.text, requestedAt);
+        if (windows === undefined || windows.length === 0) {
+          return makeUnavailableUsageLimits({
+            checkedAt,
+            reason: "probeFailed",
+            message: "Antigravity did not return usable quota information.",
+          });
+        }
+        return makeUsageLimits({ checkedAt, windows });
+      }),
+    );
+
+    const limits = yield* runCliProbe.pipe(
+      Effect.timeout(input.timeout ?? QUOTA_COMMAND_TIMEOUT),
+      Effect.catch(() =>
+        Effect.gen(function* () {
+          return makeUnavailableUsageLimits({
+            checkedAt: DateTime.formatIso(yield* DateTime.now),
+            reason: "probeFailed",
+            message: "Could not read Antigravity limits. Refresh provider status to retry.",
+          });
+        }),
+      ),
+    );
+    return { ...limits, credentialFingerprint };
+  }).pipe(Effect.provideService(Digest.Digest, crypto));
+
+  return {
+    probe: read,
+    clear: Effect.void,
+  };
+});

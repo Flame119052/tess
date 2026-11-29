@@ -18,11 +18,14 @@ import {
 import * as Predicate from "effect/Predicate";
 import { acpRegistryClient } from "@t3tools/provider-acp-registry/client";
 import { cursorClient } from "@t3tools/provider-cursor/client";
+import { devinClient } from "@t3tools/provider-devin/client";
 import { grokClient } from "@t3tools/provider-grok/client";
 import { kiroClient } from "@t3tools/provider-kiro/client";
+import { mistralClient } from "@t3tools/provider-mistral/client";
 import { museClient } from "@t3tools/provider-muse/client";
 import { openCodeClient } from "@t3tools/provider-opencode/client";
 import { piClient } from "@t3tools/provider-pi/client";
+import { zcodeClient } from "@t3tools/provider-zcode/client";
 import {
   readSecretFieldValues,
   SOURCE_CONTROL_HOST_SECRET_FIELDS,
@@ -38,11 +41,14 @@ const providerSecretFields = new Map([
   ["antigravity", secretSettingsFields(AntigravitySettings)],
   ...[
     cursorClient,
+    devinClient,
     grokClient,
     kiroClient,
+    mistralClient,
     museClient,
     openCodeClient,
     piClient,
+    zcodeClient,
     acpRegistryClient,
   ].map(
     (definition) =>

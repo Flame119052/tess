@@ -1,0 +1,462 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it, live } from "@effect/vitest";
+import { resolveUsageLimitsAfterProbe } from "@t3tools/provider-core/server/usageLimits";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as Redacted from "effect/Redacted";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+
+import {
+  antigravityQuotaWindows,
+  makeAntigravityUsageProbe,
+  parseAntigravityQuotaCommandOutput,
+} from "./antigravityUsageLimits.ts";
+
+const layerTest = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+const windowsHost = HostProcess.Platform.defaultValue() === "win32";
+const hostPath = process.env.PATH;
+
+const LIVE_QUOTA_PAYLOAD = {
+  conversation_id: "",
+  status: "SUCCESS",
+  num_turns: 0,
+  command: {
+    name: "usage",
+    data: {
+      groups: [
+        {
+          name: "Gemini Models",
+          buckets: [
+            {
+              id: "gemini-weekly",
+              name: "Weekly Limit Remaining",
+              window: "weekly",
+              remaining_fraction: 0,
+              reset_time: "2026-12-03T10:00:11Z",
+            },
+            {
+              id: "gemini-5h",
+              name: "Five Hour Limit Remaining",
+              window: "5h",
+              disabled: true,
+              remaining_fraction: 1,
+            },
+          ],
+        },
+        {
+          name: "Claude and GPT models",
+          buckets: [
+            {
+              id: "3p-weekly",
+              name: "Weekly Limit Remaining",
+              window: "weekly",
+              remaining_fraction: 0,
+              reset_time: "2026-12-01T12:49:09Z",
+            },
+            {
+              id: "3p-5h",
+              name: "Five Hour Limit Remaining",
+              window: "5h",
+              disabled: true,
+              remaining_fraction: 1,
+            },
+          ],
+        },
+      ],
+    },
+  },
+};
+
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", `'"'"'`)}'`;
+}
+
+describe("antigravityQuotaWindows", () => {
+  it("parses the live agy /quota payload, emits 0% remaining as 100% used, and skips disabled buckets", () => {
+    const windows = antigravityQuotaWindows(LIVE_QUOTA_PAYLOAD);
+    expect(windows).toEqual([
+      {
+        id: "gemini-weekly",
+        kind: "weekly",
+        label: "Gemini · Weekly",
+        usedPercent: 100,
+        resetsAt: "2026-12-03T10:00:11.000Z",
+        windowDurationMins: 7 * 24 * 60,
+      },
+      {
+        id: "3p-weekly",
+        kind: "weekly",
+        label: "Claude & GPT · Weekly",
+        usedPercent: 100,
+        resetsAt: "2026-12-01T12:49:09.000Z",
+        windowDurationMins: 7 * 24 * 60,
+      },
+    ]);
+  });
+
+  it("separates Argon, Carbon, Gemini, Claude & GPT, and custom buckets cleanly", () => {
+    const requestedAt = Date.parse("2026-12-01T10:00:00.000Z");
+    const windows = antigravityQuotaWindows(
+      {
+        status: "SUCCESS",
+        command: {
+          name: "usage",
+          data: {
+            groups: [
+              {
+                name: "Gemini 4 Argon",
+                buckets: [
+                  {
+                    id: "gemini-argon-weekly",
+                    window: "weekly",
+                    remaining_fraction: 0.25,
+                    reset_time: "2026-12-08T10:00:00Z",
+                  },
+                ],
+              },
+              {
+                name: "Gemini Models",
+                buckets: [
+                  {
+                    id: "gemini-carbon-5h",
+                    window: "5h",
+                    remaining_fraction: 0.7,
+                    reset_time: "2026-12-01T15:00:00Z",
+                  },
+                  {
+                    id: "gemini-5h",
+                    window: "5h",
+                    remaining_fraction: 1,
+                    // Untouched full rolling 5h window: reset_time should be omitted.
+                    reset_time: "2026-12-01T15:00:00Z",
+                  },
+                ],
+              },
+              {
+                name: "Claude and GPT models",
+                buckets: [
+                  {
+                    id: "3p-5h",
+                    window: "5h",
+                    remaining_fraction: 0.6,
+                    reset_time: "2026-12-01T14:30:00Z",
+                  },
+                ],
+              },
+              {
+                name: "Experimental Pool",
+                buckets: [
+                  {
+                    id: "exp-daily",
+                    name: "Daily Limit",
+                    window: "daily",
+                    remaining_fraction: 0.5,
+                    reset_time: "2026-12-02T00:00:00Z",
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      },
+      requestedAt,
+    );
+    expect(windows).toEqual([
+      {
+        id: "gemini-argon-weekly",
+        kind: "weekly",
+        label: "Gemini 4 Argon · Weekly",
+        usedPercent: 75,
+        resetsAt: "2026-12-08T10:00:00.000Z",
+        windowDurationMins: 7 * 24 * 60,
+      },
+      {
+        id: "gemini-carbon-5h",
+        kind: "session",
+        label: "Gemini 4 Carbon · 5-hour",
+        usedPercent: 30,
+        resetsAt: "2026-12-01T15:00:00.000Z",
+        windowDurationMins: 5 * 60,
+      },
+      {
+        id: "gemini-5h",
+        kind: "session",
+        label: "Gemini · 5-hour",
+        usedPercent: 0,
+        windowDurationMins: 5 * 60,
+      },
+      {
+        id: "3p-5h",
+        kind: "session",
+        label: "Claude & GPT · 5-hour",
+        usedPercent: 40,
+        resetsAt: "2026-12-01T14:30:00.000Z",
+        windowDurationMins: 5 * 60,
+      },
+      {
+        id: "exp-daily",
+        kind: "other",
+        label: "Experimental Pool · Daily Limit",
+        usedPercent: 50,
+        resetsAt: "2026-12-02T00:00:00.000Z",
+      },
+    ]);
+  });
+
+  it("extracts JSON even when agy prints leading diagnostic lines and rejects non-SUCCESS status", () => {
+    const withLogs = `Notice: checking quota {info}\n${JSON.stringify(LIVE_QUOTA_PAYLOAD)}\n`;
+    expect(parseAntigravityQuotaCommandOutput(withLogs)).toHaveLength(2);
+    expect(
+      parseAntigravityQuotaCommandOutput(
+        JSON.stringify({ ...LIVE_QUOTA_PAYLOAD, status: "ERROR" }),
+      ),
+    ).toBeUndefined();
+    expect(parseAntigravityQuotaCommandOutput("not json")).toBeUndefined();
+  });
+});
+
+it.layer(layerTest)("makeAntigravityUsageProbe", (it) => {
+  it.effect(
+    "returns unsupported without spawning for API key, Agent Platform, or signed-out personal OAuth",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const profileDirectory = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-agy-quota-unauth-",
+        });
+        let resolved = 0;
+        const resolveExecutable = Effect.sync(() => {
+          resolved += 1;
+          return { executablePath: "/should-not-run" };
+        });
+        for (const authMethod of ["gemini-api-key", "agent-platform"] as const) {
+          const usage = yield* makeAntigravityUsageProbe({
+            profileDirectory,
+            authMethod,
+            resolveExecutable,
+          });
+          const limits = yield* usage.probe;
+          expect(limits.windows).toEqual([]);
+          expect(limits.unavailable).toEqual({ reason: "unsupported" });
+        }
+        const personal = yield* makeAntigravityUsageProbe({
+          profileDirectory,
+          authMethod: "oauth-personal",
+          resolveExecutable,
+        });
+        const signedOutLimits = yield* personal.probe;
+        expect(signedOutLimits.windows).toEqual([]);
+        expect(signedOutLimits.unavailable).toEqual({
+          reason: "unsupported",
+          message: "Sign in with Google to see Antigravity limits.",
+        });
+        expect(resolved).toBe(0);
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "spawns agy -p /quota with a scoped linked HOME, cleans it up, and fingerprints account switches safely",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-quota-live-" });
+        const profileDirectory = path.join(root, "profile");
+        const acpDir = path.join(profileDirectory, "antigravity-acp");
+        const runtimeTemp = path.join(root, "runtime-temp");
+        yield* fs.makeDirectory(acpDir, { recursive: true });
+        const tokenPath = path.join(acpDir, "antigravity-oauth-token");
+        const rawSecretToken = "secret-oauth-token-account-a";
+        yield* fs.writeFileString(
+          tokenPath,
+          JSON.stringify({ token: { access_token: rawSecretToken } }),
+        );
+
+        const scriptPath = path.join(root, "mock-agy.sh");
+        const observedLinkTargetFile = path.join(root, "observed-link-target.txt");
+        yield* fs.writeFileString(
+          scriptPath,
+          [
+            "#!/bin/sh",
+            `readlink "$HOME/.gemini/antigravity-cli" > ${shellQuote(observedLinkTargetFile)}`,
+            `printf '%s\\n' ${shellQuote(JSON.stringify(LIVE_QUOTA_PAYLOAD))}`,
+            "",
+          ].join("\n"),
+        );
+        yield* fs.chmod(scriptPath, 0o755);
+
+        const launches: Array<{
+          args: ReadonlyArray<string>;
+          env: Record<string, string | undefined>;
+          extendEnv: boolean | undefined;
+        }> = [];
+        const observedSpawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            if (command._tag !== "StandardCommand") return yield* Effect.die("unexpected command");
+            const rawEnv = command.options.env ?? {};
+            const env = Object.fromEntries(
+              Object.entries(rawEnv).map(([k, v]) => [
+                k,
+                Redacted.isRedacted(v) ? Redacted.value(v) : v,
+              ]),
+            );
+            launches.push({
+              args: command.args.map(String),
+              env,
+              extendEnv: command.options.extendEnv,
+            });
+            return yield* baseSpawner.spawn(command);
+          }),
+        );
+
+        const usage = yield* makeAntigravityUsageProbe({
+          profileDirectory,
+          authMethod: "oauth-personal",
+          resolveExecutable: Effect.succeed({ executablePath: scriptPath }),
+          baseEnv: {
+            PATH: hostPath,
+            GEMINI_API_KEY: "must-be-stripped",
+            GOOGLE_API_KEY: "must-be-stripped",
+          },
+          tempDirectory: runtimeTemp,
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, observedSpawner));
+
+        const first = yield* usage.probe;
+        expect(first.unavailable).toBeUndefined();
+        expect(first.windows).toEqual([
+          {
+            id: "3p-weekly",
+            kind: "weekly",
+            label: "Claude & GPT · Weekly",
+            usedPercent: 100,
+            resetsAt: "2026-12-01T12:49:09.000Z",
+            windowDurationMins: 7 * 24 * 60,
+          },
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Gemini · Weekly",
+            usedPercent: 100,
+            resetsAt: "2026-12-03T10:00:11.000Z",
+            windowDurationMins: 7 * 24 * 60,
+          },
+        ]);
+        expect(first.credentialFingerprint).toMatch(/^[0-9a-f]{64}$/);
+        expect(JSON.stringify(first)).not.toContain(rawSecretToken);
+
+        expect(launches).toHaveLength(1);
+        const launch = launches[0]!;
+        expect(launch.args).toEqual(["-p", "/quota", "--output-format", "json"]);
+        expect(launch.extendEnv).toBe(false);
+        expect(launch.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+        expect(launch.env.SSH_CONNECTION).toBe("127.0.0.1 0 127.0.0.1 0");
+        expect(launch.env.GEMINI_API_KEY).toBeUndefined();
+        expect(launch.env.GOOGLE_API_KEY).toBeUndefined();
+        expect(launch.env.HOME).toBeDefined();
+        expect(launch.env.TMPDIR).toBeDefined();
+        expect((yield* fs.readFileString(observedLinkTargetFile)).trim()).toBe(acpDir);
+        // Scoped temp HOME and runtime temp dir must be cleaned up after the probe completes.
+        expect(yield* fs.exists(launch.env.HOME!)).toBe(false);
+        expect(yield* fs.exists(launch.env.TMPDIR!)).toBe(false);
+
+        // Transient failure for the SAME account preserves last-good windows via resolveUsageLimitsAfterProbe.
+        yield* fs.writeFileString(scriptPath, "#!/bin/sh\nexit 1\n");
+        const sameAccountFailed = yield* usage.probe;
+        expect(sameAccountFailed.unavailable?.reason).toBe("probeFailed");
+        expect(sameAccountFailed.credentialFingerprint).toBe(first.credentialFingerprint);
+        expect(resolveUsageLimitsAfterProbe({ published: first, probed: sameAccountFailed })).toBe(
+          first,
+        );
+
+        // Switching the profile token changes credentialFingerprint so old limits are dropped even on probeFailed.
+        yield* fs.writeFileString(
+          tokenPath,
+          JSON.stringify({ token: { access_token: "secret-oauth-token-account-b" } }),
+        );
+        const switchedAccountFailed = yield* usage.probe;
+        expect(switchedAccountFailed.unavailable?.reason).toBe("probeFailed");
+        expect(switchedAccountFailed.credentialFingerprint).not.toBe(first.credentialFingerprint);
+        expect(
+          resolveUsageLimitsAfterProbe({ published: first, probed: switchedAccountFailed }),
+        ).toBe(switchedAccountFailed);
+      }),
+  );
+
+  live.skipIf(windowsHost)(
+    "falls back to the user's normal HOME for oauth-business without a profile token and enforces timeout cleanup",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-quota-business-" });
+        const profileDirectory = path.join(root, "profile");
+        const userHome = path.join(root, "real-home");
+        yield* fs.makeDirectory(userHome, { recursive: true });
+
+        const okScript = path.join(root, "ok-agy.sh");
+        yield* fs.writeFileString(
+          okScript,
+          `#!/bin/sh\nprintf '%s\\n' ${shellQuote(JSON.stringify(LIVE_QUOTA_PAYLOAD))}\n`,
+        );
+        yield* fs.chmod(okScript, 0o755);
+
+        let seenHome: string | undefined;
+        let seenSsh: string | undefined;
+        let seenTmp: string | undefined;
+        const observedSpawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            if (command._tag !== "StandardCommand") return yield* Effect.die("unexpected command");
+            const rawEnv = command.options.env ?? {};
+            const read = (k: string) => {
+              const v = rawEnv[k];
+              return Redacted.isRedacted(v) ? Redacted.value(v) : v;
+            };
+            seenHome = read("HOME");
+            seenSsh = read("SSH_CONNECTION");
+            seenTmp = read("TMPDIR");
+            return yield* baseSpawner.spawn(command);
+          }),
+        );
+
+        const businessUsage = yield* makeAntigravityUsageProbe({
+          profileDirectory,
+          authMethod: "oauth-business",
+          resolveExecutable: Effect.succeed({ executablePath: okScript }),
+          baseEnv: { PATH: hostPath, HOME: userHome },
+          userHome,
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, observedSpawner));
+
+        const result = yield* businessUsage.probe;
+        expect(result.unavailable).toBeUndefined();
+        expect(result.windows).toHaveLength(2);
+        expect(seenHome).toBe(userHome);
+        expect(seenSsh).toBeUndefined();
+        expect(seenTmp).toBeDefined();
+        expect(yield* fs.exists(seenTmp!)).toBe(false);
+
+        // Timeout interrupts the hanging child and still removes the scoped temp directory.
+        const slowScript = path.join(root, "slow-agy.sh");
+        yield* fs.writeFileString(slowScript, "#!/bin/sh\nsleep 10\n");
+        yield* fs.chmod(slowScript, 0o755);
+        const slowUsage = yield* makeAntigravityUsageProbe({
+          profileDirectory,
+          authMethod: "oauth-business",
+          resolveExecutable: Effect.succeed({ executablePath: slowScript }),
+          baseEnv: { PATH: hostPath, HOME: userHome },
+          userHome,
+          timeout: "150 millis",
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, observedSpawner));
+
+        const timedOut = yield* slowUsage.probe;
+        expect(timedOut.unavailable?.reason).toBe("probeFailed");
+        expect(seenTmp).toBeDefined();
+        expect(yield* fs.exists(seenTmp!)).toBe(false);
+      }).pipe(Effect.provide(layerTest)),
+  );
+});

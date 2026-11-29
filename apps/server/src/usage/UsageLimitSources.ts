@@ -14,10 +14,12 @@ import {
 import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
 import { hubRoutes } from "@t3tools/shared/usageLimits";
 import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
+import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
@@ -89,36 +91,28 @@ function sourceLabel(id: string, config: UsageLimitSourceConfig): string {
  * (see ServerProviderUsageLimits); a reading with none to keep stays listed as unreadable.
  */
 function keepLastGoodReadings(
-  previous: ReadonlyArray<UsageLimitSourceSnapshot>,
-  next: ReadonlyArray<UsageLimitSourceSnapshot>,
-): ReadonlyArray<UsageLimitSourceSnapshot> {
-  return next.map((source) => {
-    // Auth file names can be reused, so only the same hub and login may lend a reading.
-    const before = previous.find(
-      (candidate) => candidate.id === source.id && candidate.endpoint === source.endpoint,
-    );
-    if (!before) return source;
-    return {
-      ...source,
-      accounts: source.accounts.map((account) => {
-        if (account.usageLimits.unavailable?.reason !== "probeFailed") return account;
-        // Without a listed login, a reused auth file name cannot be told apart from the old one.
-        if (account.email === undefined && account.workspaceId === undefined) return account;
-        const last = before.accounts.find(
-          (candidate) =>
-            candidate.id === account.id &&
-            candidate.driver === account.driver &&
-            // Fingerprinted Antigravity readings omit the listed identity, so they are never lent.
-            candidate.usageLimits.credentialFingerprint === undefined &&
-            candidate.email === account.email &&
-            candidate.workspaceId === account.workspaceId,
-        );
-        if (!last || last.usageLimits.unavailable) return account;
-        // Only the reading is lent; an unread model list stays unknown.
-        return { ...last, models: account.models };
-      }),
-    };
-  });
+  previous: UsageLimitSourceSnapshot | undefined,
+  next: UsageLimitSourceSnapshot,
+): UsageLimitSourceSnapshot {
+  if (!previous) return next;
+  return {
+    ...next,
+    accounts: next.accounts.map((account) => {
+      if (account.usageLimits.unavailable?.reason !== "probeFailed") return account;
+      // Without a listed login, a reused auth file name cannot be told apart from the old one.
+      if (account.email === undefined && account.workspaceId === undefined) return account;
+      const last = previous.accounts.find(
+        (candidate) =>
+          candidate.id === account.id &&
+          candidate.driver === account.driver &&
+          candidate.email === account.email &&
+          candidate.workspaceId === account.workspaceId,
+      );
+      if (!last || last.usageLimits.unavailable) return account;
+      // Only the reading is lent; an unread model list stays unknown.
+      return { ...account, usageLimits: last.usageLimits };
+    }),
+  };
 }
 
 function missingManagementKey(config: UsageLimitSourceConfig): string {
@@ -130,6 +124,8 @@ function missingManagementKey(config: UsageLimitSourceConfig): string {
 /** @public */
 export const make = Effect.gen(function* () {
   const api = yield* makeCliproxyApi;
+  const digest = yield* Digest.Digest;
+  const hubKeys = new Map<UsageLimitSourceId, string>();
   const http = yield* HttpClient.HttpClient;
   const settingsService = yield* Settings.ServerSettingsService;
   const secrets = yield* SecretResolver.SecretResolver;
@@ -195,14 +191,29 @@ export const make = Effect.gen(function* () {
     if (managementKey.length === 0) {
       return { ...base, accounts: [], error: missingManagementKey(config) };
     }
+    const keyFingerprint = yield* digest
+      .digest(Digest.sha256, new TextEncoder().encode(managementKey))
+      .pipe(Effect.map(Hex.encode), Effect.option);
+    const previous =
+      keyFingerprint._tag === "Some" && hubKeys.get(id) === keyFingerprint.value
+        ? (yield* Ref.get(stateRef)).find(
+            (source) =>
+              source.id === id &&
+              source.kind === "cliproxy" &&
+              source.endpoint !== undefined &&
+              source.endpoint === base.endpoint,
+          )
+        : undefined;
     const accounts = yield* api
       .readAccounts({ url: config.url, managementKey })
       .pipe(Effect.result);
     if (accounts._tag === "Failure") {
       yield* Effect.logDebug("usage limit source read failed", { id, cause: accounts.failure });
-      return { ...base, accounts: [], error: accounts.failure.detail };
+      return { ...base, accounts: previous?.accounts ?? [], error: accounts.failure.detail };
     }
-    return { ...base, accounts: accounts.success };
+    if (keyFingerprint._tag === "Some") hubKeys.set(id, keyFingerprint.value);
+    else hubKeys.delete(id);
+    return keepLastGoodReadings(previous, { ...base, accounts: accounts.success });
   });
 
   const publish = Effect.fn("UsageLimitSources.publish")(function* (
@@ -228,7 +239,12 @@ export const make = Effect.gen(function* () {
       ([id, config]) => readSource(id as UsageLimitSourceId, config),
       { concurrency: 4 },
     );
-    yield* publish(keepLastGoodReadings(yield* Ref.get(stateRef), snapshots));
+    for (const id of hubKeys.keys()) {
+      if (!snapshots.some((source) => source.id === id && source.kind === "cliproxy")) {
+        hubKeys.delete(id);
+      }
+    }
+    yield* publish(snapshots);
   }).pipe(refreshLock.withPermits(1), Effect.ignoreCause({ log: true }));
 
   // Shares the refresh lock so a stale in-flight read cannot overwrite a redemption.

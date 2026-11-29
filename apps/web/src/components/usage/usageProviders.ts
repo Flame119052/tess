@@ -47,6 +47,21 @@ export const PROVIDER_PRESENTATION = {
     color: "#0866ff",
     driverKind: ProviderDriverKind.make("muse"),
   },
+  devin: {
+    label: "Devin",
+    color: "#12b886",
+    driverKind: ProviderDriverKind.make("devin"),
+  },
+  mistral: {
+    label: "Mistral",
+    color: "#f26a21",
+    driverKind: ProviderDriverKind.make("mistral"),
+  },
+  zcode: {
+    label: "ZCode",
+    color: "#3b82f6",
+    driverKind: ProviderDriverKind.make("zcode"),
+  },
 } satisfies Record<UsageProviderKind, UsageProviderPresentation>;
 
 export const PROVIDER_ORDER = Object.keys(PROVIDER_PRESENTATION) as UsageProviderKind[];

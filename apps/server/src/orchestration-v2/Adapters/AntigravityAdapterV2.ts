@@ -3,6 +3,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type OrchestrationV2ProviderCapabilities,
+  type OrchestrationV2ProviderFailure,
   type ProviderSetupError,
 } from "@t3tools/contracts";
 import type { SelfInvocation } from "@t3tools/shared/nodeRuntime";
@@ -13,6 +14,7 @@ import * as Path from "effect/Path";
 import * as Exit from "effect/Exit";
 import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
+import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
@@ -37,7 +39,10 @@ import {
   readAntigravityPendingReply,
 } from "../../provider/acp/AntigravityChildWork.ts";
 import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
-import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
+import {
+  antigravityRefusalOutcome,
+  watchAntigravityPromptOutcome,
+} from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
   antigravitySwarmAddChildSessionId,
@@ -105,6 +110,11 @@ export interface AntigravityAdapterV2Options {
     session?: { readonly resumed: boolean },
   ) => Effect.Effect<void>;
   readonly onSessionEvent?: AcpAdapterV2Flavor["onSessionEvent"];
+  readonly onTurnOutcome?: (input: {
+    readonly model: string | undefined;
+    readonly generated: boolean;
+    readonly failure: OrchestrationV2ProviderFailure | undefined;
+  }) => Effect.Effect<void>;
   readonly nativeLogging?: Parameters<typeof makeAcpAdapterV2>[0]["nativeLogging"];
   readonly continuationRequests?: Parameters<typeof makeAcpAdapterV2>[0]["continuationRequests"];
   /** The agent's GEMINI_HOME. Its session logs show turns that ended on an upstream error. */
@@ -148,10 +158,35 @@ interface AntigravityFlavorServices {
   readonly host: ProviderHost.ProviderHost["Service"];
 }
 
+function modelFromConfigOptions(
+  configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption> | null | undefined,
+): string | undefined {
+  const config = configOptions?.find(
+    (option) => option.id === "model" || option.category === "model",
+  );
+  return config?.type === "select" && config.currentValue ? config.currentValue : undefined;
+}
+
+function modelFromSessionSetup(
+  setup: AcpSessionRuntime.AcpSessionRuntimeStartResult["sessionSetupResult"],
+): string | undefined {
+  return modelFromConfigOptions(setup.configOptions) ?? setup.models?.currentModelId ?? undefined;
+}
+
 export function makeAntigravityAcpAdapterFlavor(
   options: AntigravityAdapterV2Options & AntigravityFlavorServices,
 ): AcpAdapterV2Flavor {
   const { profileDirectory } = options;
+  const sessionModels = new Map<string, string>();
+  const rememberSessionModel = (sessionId: string | undefined, model: string | undefined) => {
+    if (!sessionId || !model) return;
+    sessionModels.delete(sessionId);
+    sessionModels.set(sessionId, model);
+    if (sessionModels.size > 256) {
+      const oldest = sessionModels.keys().next().value;
+      if (oldest !== undefined) sessionModels.delete(oldest);
+    }
+  };
   const antigravityClientFileRoots = (cwd: string | null) =>
     cwd === null ? [options.host.paths.attachmentsDir] : [cwd, options.host.paths.attachmentsDir];
   const makeRuntime = Effect.fn("AntigravityAdapterV2.makeRuntime")(
@@ -173,6 +208,7 @@ export function makeAntigravityAcpAdapterFlavor(
       // Served reads are reported from the read handler, so they take turns with agent updates.
       const updates = yield* Semaphore.make(1);
       let projectUpdate: Parameters<typeof runtime.handleSessionUpdate>[0] | undefined;
+      let activeSessionId: string | undefined;
       return {
         ...runtime,
         handleReadTextFile: (handler) =>
@@ -198,23 +234,53 @@ export function makeAntigravityAcpAdapterFlavor(
           ),
         prompt: (payload, promptOptions) =>
           Effect.sync(reads.reset).pipe(Effect.andThen(runtime.prompt(payload, promptOptions))),
+        setModel: (model) =>
+          runtime.setModel(model).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                rememberSessionModel(activeSessionId, model);
+              }),
+            ),
+          ),
+        setConfigOption: (configId, value, configOptions) =>
+          runtime.setConfigOption(configId, value, configOptions).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                if (configId === "model" && typeof value === "string") {
+                  rememberSessionModel(activeSessionId, value);
+                }
+              }),
+            ),
+          ),
         handleSessionUpdate: (handler) => {
           projectUpdate = handler;
           return runtime.handleSessionUpdate((notification) => {
+            if (notification.update.sessionUpdate === "config_option_update") {
+              rememberSessionModel(
+                notification.sessionId,
+                modelFromConfigOptions(notification.update.configOptions),
+              );
+            }
             const update = plans(reads.repair(notification));
             return update === undefined ? Effect.void : updates.withPermit(handler(update));
           });
         },
         start: () =>
           runtime.start().pipe(
-            Effect.tap(
-              (started) =>
+            Effect.tap((started) => {
+              activeSessionId = started.sessionId;
+              rememberSessionModel(
+                started.sessionId,
+                modelFromSessionSetup(started.sessionSetupResult),
+              );
+              return (
                 options.onSessionStarted?.(started, input.cwd, {
                   resumed:
                     input.resumeSessionId !== undefined &&
                     started.sessionId === input.resumeSessionId,
-                }) ?? Effect.void,
-            ),
+                }) ?? Effect.void
+              );
+            }),
           ),
       } satisfies typeof runtime;
     },
@@ -312,11 +378,41 @@ export function makeAntigravityAcpAdapterFlavor(
     promptInactivityTimeout: "15 minutes",
     reportsPerTurnPromptUsage: true,
     geminiPromptUsage: true,
-    ...(profileDirectory === undefined
+    ...(profileDirectory === undefined && options.onTurnOutcome === undefined
       ? {}
       : {
           watchPromptOutcome: (sessionId: string) =>
-            watchAntigravityPromptOutcome(profileDirectory, sessionId),
+            (profileDirectory === undefined
+              ? Effect.succeed(antigravityRefusalOutcome)
+              : watchAntigravityPromptOutcome(profileDirectory, sessionId)
+            ).pipe(
+              Effect.map(
+                (check) =>
+                  (
+                    result: EffectAcpSchema.PromptResponse,
+                    checkOptions?: { readonly retired?: boolean },
+                  ) =>
+                    check(result, checkOptions).pipe(
+                      Effect.tap((outcome) =>
+                        options.onTurnOutcome
+                          ? options.onTurnOutcome({
+                              model: sessionModels.get(sessionId),
+                              failure: outcome?.failure,
+                              generated:
+                                outcome === undefined &&
+                                result.stopReason !== "cancelled" &&
+                                result.stopReason !== "refusal" &&
+                                result.stopReason !== "error",
+                            })
+                          : Effect.void,
+                      ),
+                    ),
+              ),
+            ),
+        }),
+    ...(profileDirectory === undefined
+      ? {}
+      : {
           subagentsOutlivingPrompt: ({ sessionId, nativeTaskIds }) =>
             readAntigravityChildrenAtWork({
               profileDirectory,

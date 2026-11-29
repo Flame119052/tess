@@ -8,7 +8,12 @@ import * as Path from "effect/Path";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts";
 
-import { watchAntigravityPromptOutcome } from "./AntigravityTurnOutcome.ts";
+import {
+  ANTIGRAVITY_QUOTA_EXHAUSTED_MESSAGE,
+  antigravityRefusalOutcome,
+  isAntigravityQuotaExhaustedFailure,
+  watchAntigravityPromptOutcome,
+} from "./AntigravityTurnOutcome.ts";
 
 const USER_INPUT = 14;
 const PLANNER_RESPONSE = 15;
@@ -377,11 +382,46 @@ describe("watchAntigravityPromptOutcome", () => {
         yield* corrupt({ stopReason: "refusal" }),
         reusable({
           class: "usage_limit",
-          message: "You have reached your Antigravity quota for this period.",
+          message: ANTIGRAVITY_QUOTA_EXHAUSTED_MESSAGE,
           code: "QUOTA_EXHAUSTED",
           retryable: true,
         }),
       );
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("distinguishes confirmed quota exhaustion from transient rate limits", () =>
+    Effect.gen(function* () {
+      const refusal = yield* antigravityRefusalOutcome({ stopReason: "refusal" });
+      assert.isTrue(isAntigravityQuotaExhaustedFailure(refusal?.failure));
+      assert.isTrue(
+        isAntigravityQuotaExhaustedFailure({
+          class: "usage_limit",
+          message:
+            "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4m42s.",
+          code: "RESOURCE_EXHAUSTED",
+          retryable: true,
+          resetAt: "2026-12-03T10:00:11.000Z",
+        }),
+      );
+      assert.isFalse(
+        isAntigravityQuotaExhaustedFailure({
+          class: "usage_limit",
+          message: "Resource has been exhausted (e.g. check quota).",
+          code: "RESOURCE_EXHAUSTED",
+          retryable: true,
+          resetAt: "2026-12-03T10:00:11.000Z",
+        }),
+      );
+      assert.isFalse(
+        isAntigravityQuotaExhaustedFailure({
+          class: "provider_error",
+          message: "Request contains an invalid argument.",
+          code: "INVALID_ARGUMENT",
+          retryable: false,
+        }),
+      );
+      assert.isFalse(isAntigravityQuotaExhaustedFailure(undefined));
+    }),
   );
 });

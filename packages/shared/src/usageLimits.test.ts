@@ -4,6 +4,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
+  type ServerProviderUsageLimits,
   type UsageLimitSourceAccount,
   UsageLimitSourceId,
 } from "@t3tools/contracts";
@@ -54,6 +55,77 @@ function provider(overrides: Partial<ServerProvider>): ServerProvider {
     skills: [],
     ...overrides,
   };
+}
+
+const devinDriver = ProviderDriverKind.make("devin");
+const devinCheckedAt = "2026-09-03T11:00:00.000Z";
+
+function devinPooledUsageLimits(input: {
+  readonly adaDaily: number;
+  readonly adaWeekly: number;
+  readonly bobDaily: number;
+  readonly bobWeekly: number;
+}): ServerProviderUsageLimits {
+  return {
+    checkedAt: devinCheckedAt,
+    usageDriver: devinDriver,
+    windows: [
+      {
+        id: "devin-ada-daily",
+        kind: "session",
+        label: "Ada · Daily",
+        usedPercent: input.adaDaily,
+        windowDurationMins: 1440,
+        resetsAt: "2026-09-04T00:00:00.000Z",
+      },
+      {
+        id: "devin-ada-weekly",
+        kind: "weekly",
+        label: "Ada · Weekly",
+        usedPercent: input.adaWeekly,
+        windowDurationMins: 10_080,
+        resetsAt: "2026-09-06T12:00:00.000Z",
+      },
+      {
+        id: "devin-bob-daily",
+        kind: "session",
+        label: "Devin 2 · Daily",
+        usedPercent: input.bobDaily,
+        windowDurationMins: 1440,
+        resetsAt: "2026-09-04T00:00:00.000Z",
+      },
+      {
+        id: "devin-bob-weekly",
+        kind: "weekly",
+        label: "Devin 2 · Weekly",
+        usedPercent: input.bobWeekly,
+        windowDurationMins: 10_080,
+        resetsAt: "2026-09-06T12:00:00.000Z",
+      },
+    ],
+    pooledAccounts: [
+      {
+        id: "ada",
+        label: "Ada",
+        checkedAt: devinCheckedAt,
+        windowIds: ["devin-ada-daily", "devin-ada-weekly"],
+      },
+      {
+        id: "bob",
+        label: "Devin 2",
+        checkedAt: devinCheckedAt,
+        windowIds: ["devin-bob-daily", "devin-bob-weekly"],
+      },
+    ],
+  };
+}
+
+function devinPoolProvider(usageLimits: ServerProviderUsageLimits): ServerProvider {
+  return provider({
+    instanceId: ProviderInstanceId.make("devin"),
+    driver: devinDriver,
+    usageLimits,
+  });
 }
 
 describe("new thread model fallback", () => {
@@ -113,6 +185,45 @@ describe("new thread model fallback", () => {
       }).selection,
     ).toEqual(selection);
   });
+
+  it("falls back from pooled Devin only when every pooled account is exhausted", () => {
+    const devinSelection = { instanceId: ProviderInstanceId.make("devin"), model: "devin-model" };
+    const input = {
+      defaultSelection: devinSelection,
+      fallbackSelection: fallback,
+      providers: [
+        devinPoolProvider(
+          devinPooledUsageLimits({
+            adaDaily: 100,
+            adaWeekly: 100,
+            bobDaily: 50,
+            bobWeekly: 20,
+          }),
+        ),
+        available,
+      ],
+      now,
+    };
+    expect(resolveNewThreadModelSelection(input).selection).toEqual(devinSelection);
+
+    expect(
+      resolveNewThreadModelSelection({
+        ...input,
+        providers: [
+          devinPoolProvider(
+            devinPooledUsageLimits({
+              adaDaily: 100,
+              adaWeekly: 100,
+              bobDaily: 100,
+              bobWeekly: 100,
+            }),
+          ),
+          available,
+        ],
+      }).selection,
+    ).toEqual(fallback);
+  });
+
   it.each([undefined, "invalid"])("treats an unknown reset as exhausted: %s", (resetsAt) => {
     expect(
       exhaustedUsageWindow(
@@ -969,6 +1080,144 @@ describe("pools", () => {
       ),
     ).toEqual(["weekly", "weekly:secondary"]);
   });
+
+  it("keeps pooled Devin accounts visible at zero remaining and pools their Daily and Weekly bars", () => {
+    const input = new Map([
+      [
+        EnvironmentId.make("env-a"),
+        {
+          ...laptop,
+          serverConfig: {
+            providers: [
+              devinPoolProvider(
+                devinPooledUsageLimits({
+                  adaDaily: 100,
+                  adaWeekly: 100,
+                  bobDaily: 50,
+                  bobWeekly: 20,
+                }),
+              ),
+            ],
+          },
+        },
+      ],
+    ]);
+
+    const accounts = collectLimitAccounts(input);
+    expect(
+      accounts.map((account) => ({
+        displayName: account.displayName,
+        windows: account.limits.windows.map(({ id, usedPercent }) => [id, usedPercent]),
+      })),
+    ).toEqual([
+      {
+        displayName: "Ada",
+        windows: [
+          ["devin-ada-daily", 100],
+          ["devin-ada-weekly", 100],
+        ],
+      },
+      {
+        displayName: "Devin 2",
+        windows: [
+          ["devin-bob-daily", 50],
+          ["devin-bob-weekly", 20],
+        ],
+      },
+    ]);
+
+    const [pool] = collectLimitPools(accounts, now);
+    expect(
+      pool?.windows.map(({ id, label, kind, members, usedPercent, remainingPercent }) => ({
+        id,
+        label,
+        kind,
+        members: members.length,
+        usedPercent,
+        remainingPercent,
+      })),
+    ).toEqual([
+      {
+        id: "session",
+        label: "Daily",
+        kind: "session",
+        members: 2,
+        usedPercent: 75,
+        remainingPercent: 25,
+      },
+      {
+        id: "weekly",
+        label: "Weekly",
+        kind: "weekly",
+        members: 2,
+        usedPercent: 60,
+        remainingPercent: 40,
+      },
+    ]);
+  });
+
+  it.each([
+    [
+      "antigravity",
+      {
+        id: "gemini-weekly",
+        kind: "weekly",
+        label: "Gemini · Weekly",
+        usedPercent: 100,
+        windowDurationMins: 10_080,
+        resetsAt: "2026-09-06T12:00:00.000Z",
+      },
+    ],
+    [
+      "mistral",
+      {
+        id: "vibe-monthly",
+        kind: "monthly",
+        label: "Vibe monthly budget",
+        usedPercent: 100,
+        resetsAt: "2026-10-01T00:00:00.000Z",
+      },
+    ],
+    [
+      "zcode",
+      {
+        id: "zcode-plan",
+        kind: "weekly",
+        label: "Start Plan",
+        usedPercent: 100,
+        windowDurationMins: 10_080,
+        resetsAt: "2026-09-06T12:00:00.000Z",
+      },
+    ],
+  ] as const)(
+    "keeps a saturated %s window visible in accounts and pools",
+    (driverName, saturated) => {
+      const driver = ProviderDriverKind.make(driverName);
+      const native = provider({
+        instanceId: ProviderInstanceId.make(driverName),
+        driver,
+        usageLimits: { checkedAt, windows: [saturated] },
+      });
+      const input = new Map([
+        [EnvironmentId.make("env-a"), { ...laptop, serverConfig: { providers: [native] } }],
+      ]);
+
+      const accounts = collectLimitAccounts(input);
+      expect(accounts).toHaveLength(1);
+      expect(accounts[0]?.driver).toBe(driver);
+      expect(accounts[0]?.limits.windows).toEqual([saturated]);
+
+      const [pool] = collectLimitPools(accounts, now);
+      expect(
+        pool?.windows.map(({ id, members, usedPercent, remainingPercent }) => ({
+          id,
+          members: members.length,
+          usedPercent,
+          remainingPercent,
+        })),
+      ).toEqual([{ id: saturated.id, members: 1, usedPercent: 100, remainingPercent: 0 }]);
+    },
+  );
 
   it("weights pooled Codex quota and resets by each account's plan capacity", () => {
     const [pool] = collectLimitPools(

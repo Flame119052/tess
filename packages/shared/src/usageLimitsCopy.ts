@@ -12,6 +12,7 @@ import {
   cursorUsageWindowDetails as cursorUsageWindowDetailsBase,
   type LimitPool,
   type LimitPresentations,
+  providerPoolAccounts,
   providersWithLimits,
   type ResetCreditChoice,
   resetCountdown,
@@ -93,15 +94,25 @@ export function collectLimitNotices(
     const environmentLabel = presentation.entry.target.label;
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
       const limits = provider.usageLimits;
+      if (!limits) continue;
+      const name = provider.displayName?.trim() || String(provider.driver);
+      const pool = providerPoolAccounts(limits);
+      if (pool.length > 0) {
+        for (const account of pool) {
+          const notice = limitsNotice(account.limits, resolve);
+          if (notice)
+            notices.add(`${label(environmentLabel, `${name} · ${account.label}`)}: ${notice}`);
+        }
+        continue;
+      }
       // A bare unsupported means the account has no limits; an external usage link shows its message.
       if (
-        limits?.unavailable?.reason === "unsupported" &&
+        limits.unavailable?.reason === "unsupported" &&
         (!limits.unavailable.message || limits.externalUsage)
       ) {
         continue;
       }
-      const notice = limits ? limitsNotice(limits, resolve) : null;
-      const name = provider.displayName?.trim() || String(provider.driver);
+      const notice = limitsNotice(limits, resolve);
       if (notice) notices.add(`${label(environmentLabel, name)}: ${notice}`);
     }
     for (const source of presentation.serverConfig?.usageLimitSources ?? []) {

@@ -19,6 +19,8 @@ export const ServerProviderUsageWindow = Schema.Struct({
   providerIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   usedPercent: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
   resetsAt: Schema.optional(IsoDateTime),
+  /** Last successful reading when this window refreshes independently of its siblings. */
+  checkedAt: Schema.optional(IsoDateTime),
   windowDurationMins: Schema.optional(NonNegativeInt),
 });
 export type ServerProviderUsageWindow = typeof ServerProviderUsageWindow.Type;
@@ -47,6 +49,20 @@ export type ServerProviderResetCredits = typeof ServerProviderResetCredits.Type;
 export const ServerProviderUsageLimits = Schema.Struct({
   checkedAt: IsoDateTime,
   windows: ForwardCompatibleArray(ServerProviderUsageWindow),
+  pooledAccounts: Schema.optional(
+    ForwardCompatibleArray(
+      Schema.Struct({
+        id: TrimmedNonEmptyString,
+        label: TrimmedNonEmptyString,
+        checkedAt: IsoDateTime,
+        windowIds: Schema.Array(TrimmedNonEmptyString),
+      }),
+    ),
+  ),
+  /** Subscription display name when the provider reports one. */
+  plan: Schema.optional(TrimmedNonEmptyString),
+  /** Quota identity when it differs from the implementing driver, such as an ACP-hosted agent. */
+  usageDriver: Schema.optional(ProviderDriverKind),
   /** A $0 monthly spend cap has no percentage, so it cannot be a window. */
   zeroSpendCap: Schema.optional(Schema.Boolean),
   credentialFingerprint: Schema.optional(TrimmedNonEmptyString),

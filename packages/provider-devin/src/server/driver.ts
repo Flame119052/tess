@@ -1,0 +1,251 @@
+import { ProviderDriverKind, type ServerProvider, TextGenerationError } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import * as PubSub from "effect/PubSub";
+import * as Stream from "effect/Stream";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+
+import {
+  defaultProviderContinuationIdentity,
+  type ProviderDriver,
+  type ProviderInstance,
+} from "@t3tools/provider-core/server/driver";
+import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
+import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
+import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
+import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import {
+  haveProviderSnapshotSettingsChanged,
+  makeProviderSnapshotSettingsSource,
+  type ProviderSnapshotSettings,
+} from "@t3tools/provider-core/server/snapshotSettings";
+import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
+
+import { DevinSettings } from "../settings.ts";
+import { type DevinAdapterV2DriverEnv, makeDevinAdapterV2Driver } from "./adapter.ts";
+import { DEVIN_POOL_ACCOUNTS_ENV, makeDevinUsageLimitsReader } from "./devinUsageLimits.ts";
+import { devinUsageReader } from "./devinUsageScan.ts";
+import { makeDevinModelCatalogStore, withDevinModelCatalog } from "./devinModelDiscovery.ts";
+import { probeDevinLiveConfiguration } from "./devinProbe.ts";
+import { buildInitialDevinProviderSnapshot, checkDevinProviderStatus } from "./status.ts";
+
+const DRIVER_KIND = ProviderDriverKind.make("devin");
+const decodeDevinSettings = Schema.decodeSync(DevinSettings);
+// Devin updates itself (`devin update`), so T3 offers no one-click update.
+const MAINTENANCE = makeManualOnlyProviderMaintenanceCapabilities({
+  provider: DRIVER_KIND,
+  packageName: null,
+  manualCommand: "devin update",
+});
+
+const unsupportedTextGeneration: ProviderTextGeneration = (() => {
+  const unsupported = (operation: string) =>
+    Effect.fail(
+      new TextGenerationError({
+        operation,
+        detail: "Devin does not provide application text generation.",
+      }),
+    );
+  return {
+    generateCommitMessage: () => unsupported("generateCommitMessage"),
+    generatePrContent: () => unsupported("generatePrContent"),
+    generateBranchName: () => unsupported("generateBranchName"),
+    generateThreadTitle: () => unsupported("generateThreadTitle"),
+    generateReviewGuide: () => unsupported("generateReviewGuide"),
+    generateTranscriptionPostProcessing: () => unsupported("generateTranscriptionPostProcessing"),
+  };
+})();
+
+export type DevinDriverEnv =
+  | DevinAdapterV2DriverEnv
+  | ChildProcessSpawner.ChildProcessSpawner
+  | FileSystem.FileSystem
+  | Path.Path
+  | ProviderHost.ProviderHost;
+
+export const DevinDriver: ProviderDriver<DevinSettings, DevinDriverEnv> = {
+  driverKind: DRIVER_KIND,
+  metadata: {
+    displayName: "Devin",
+    supportsMultipleInstances: true,
+  },
+  configSchema: DevinSettings,
+  defaultConfig: (): DevinSettings => decodeDevinSettings({}),
+  usage: devinUsageReader,
+  create: Effect.fn("DevinDriver.create")(function* ({
+    instanceId,
+    displayName,
+    accentColor,
+    environment,
+    enabled,
+    config,
+  }) {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const random = yield* SecureRandom.SecureRandom;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const processEnv = yield* mergeProviderInstanceEnvironment(
+      environment,
+      yield* HostProcess.Environment,
+    );
+    const home = yield* HostProcess.HomeDirectory;
+    const host = yield* ProviderHost.ProviderHost;
+    const continuationIdentity = defaultProviderContinuationIdentity({
+      driverKind: DRIVER_KIND,
+      instanceId,
+    });
+    const stampIdentity = withInstanceIdentity({
+      instanceId,
+      driverKind: DRIVER_KIND,
+      displayName,
+      accentColor,
+      continuationGroupKey: continuationIdentity.continuationKey,
+    });
+    const effectiveConfig = {
+      ...config,
+      enabled,
+      binaryPath: expandHomePath(config.binaryPath, home),
+      accountsDirectory: expandHomePath(config.accountsDirectory, home),
+    } satisfies DevinSettings;
+
+    const usageLimits = yield* makeDevinUsageLimitsReader(
+      {
+        ...processEnv,
+        // Only an instance's own variable selects a pool; an inherited one would leak across instances.
+        [DEVIN_POOL_ACCOUNTS_ENV]: environment.some(
+          (variable) => variable.name.toUpperCase() === DEVIN_POOL_ACCOUNTS_ENV,
+        )
+          ? processEnv[DEVIN_POOL_ACCOUNTS_ENV]
+          : undefined,
+      },
+      { accountsDirectory: effectiveConfig.accountsDirectory },
+    ).pipe(Effect.provide(FetchHttpClient.layer));
+    const checkUsageLimits = effectiveConfig.enabled ? usageLimits.read : Effect.undefined;
+    const modelCatalog = yield* makeDevinModelCatalogStore({
+      cacheDir: host.paths.providerStatusCacheDir,
+      instanceId,
+      settings: effectiveConfig,
+    });
+    const catalogChanges = yield* Effect.acquireRelease(PubSub.sliding<void>(1), PubSub.shutdown);
+    const publishCatalogChange = PubSub.publish(catalogChanges, undefined).pipe(Effect.asVoid);
+    const applyModelCatalog = Effect.fnUntraced(function* (provider: ServerProvider) {
+      return withDevinModelCatalog(provider, yield* modelCatalog.get, effectiveConfig.customModels);
+    });
+    const checkProvider = checkDevinProviderStatus(effectiveConfig, processEnv).pipe(
+      // Usage is read only once the CLI runs and a sign-in may exist.
+      Effect.filterOrElse(
+        (provider) =>
+          !provider.enabled || !provider.installed || provider.auth.status === "unauthenticated",
+        (provider) =>
+          Effect.map(usageLimits.read, (limits) => ({ ...provider, usageLimits: limits })),
+      ),
+      Effect.map(stampIdentity),
+      Effect.flatMap(applyModelCatalog),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
+
+    const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
+    const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<DevinSettings>>({
+      resolveMaintenance: () => Effect.succeed(MAINTENANCE),
+      getSettings: snapshotSettings.getSettings,
+      streamSettings: snapshotSettings.streamSettings,
+      haveSettingsChanged: haveProviderSnapshotSettingsChanged,
+      initialSnapshot: (settings) =>
+        buildInitialDevinProviderSnapshot(settings.provider).pipe(Effect.map(stampIdentity)),
+      checkProvider,
+      checkUsageLimits,
+      invalidateUsageCache: usageLimits.invalidate,
+      enrichSnapshot: Effect.fn("DevinDriver.enrichSnapshot")(function* ({
+        snapshot,
+        getSnapshot,
+        publishSnapshot,
+      }) {
+        const publishCurrent = Effect.gen(function* () {
+          yield* publishSnapshot(yield* applyModelCatalog(yield* getSnapshot));
+        });
+        const publishLiveUpdates = Stream.fromPubSub(catalogChanges).pipe(
+          Stream.mapEffect(() => publishCurrent),
+          Stream.runDrain,
+        );
+        const probe =
+          snapshot.installed && snapshot.auth.status !== "unauthenticated"
+            ? probeDevinLiveConfiguration({
+                settings: effectiveConfig,
+                cwd: host.paths.cwd,
+                environment: processEnv,
+              }).pipe(
+                Effect.tap((configuration) => modelCatalog.learn(configuration)),
+                Effect.andThen(publishCurrent),
+                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                Effect.provideService(SecureRandom.SecureRandom, random),
+                Effect.provideService(FileSystem.FileSystem, fileSystem),
+                Effect.provideService(Path.Path, path),
+                Effect.ignoreCause({ log: true }),
+              )
+            : Effect.void;
+        yield* Effect.all([probe, publishLiveUpdates], {
+          concurrency: "unbounded",
+          discard: true,
+        });
+      }),
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProviderDriverError({
+            driver: DRIVER_KIND,
+            instanceId,
+            // The cause keeps the failure; the detail reaches the snapshot, so it stays fixed.
+            detail: "Failed to build Devin snapshot.",
+            cause,
+          }),
+      ),
+    );
+
+    const orchestrationAdapter = yield* makeDevinAdapterV2Driver({
+      onSessionConfigurationUpdate: (configuration) =>
+        modelCatalog.learn(configuration).pipe(Effect.andThen(publishCatalogChange)),
+    })
+      .create({
+        instanceId,
+        displayName,
+        accentColor,
+        environment,
+        enabled,
+        config: effectiveConfig,
+      })
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProviderDriverError({
+              driver: DRIVER_KIND,
+              instanceId,
+              detail: "Failed to build Devin orchestration adapter.",
+              cause,
+            }),
+        ),
+      );
+
+    return {
+      instanceId,
+      driverKind: DRIVER_KIND,
+      continuationIdentity,
+      displayName,
+      accentColor,
+      enabled,
+      snapshot,
+      invalidateCaches: modelCatalog.clear,
+      orchestrationAdapter,
+      textGeneration: unsupportedTextGeneration,
+    } satisfies ProviderInstance;
+  }),
+};

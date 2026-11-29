@@ -38,11 +38,14 @@ export function resolveThreadDetailsLimits(
   const own =
     report?.accounts.find((entry) => entry.instanceId === provider.instanceId)?.limits ??
     provider.usageLimits;
-  if (!own) return null;
   const hubs = instanceHubs(provider, sources);
-  if (limitsNotice(own) === null || hubs.length === 0) return { kind: "instance", limits: own };
+  if (own && (limitsNotice(own) === null || hubs.length === 0)) {
+    return { kind: "instance", limits: own };
+  }
   // An instance sent to a hub reads no limits of its own; its hub pools the accounts it spends.
-  return hubPool(provider.driver, model, providers, hubs, now) ?? { kind: "instance", limits: own };
+  const driver = provider.usageLimits?.usageDriver ?? provider.driver;
+  const pooled = hubs.length > 0 ? hubPool(driver, model, providers, hubs, now) : null;
+  return pooled ?? (own ? { kind: "instance", limits: own } : null);
 }
 
 export function resolveThreadHttpQuotas(
