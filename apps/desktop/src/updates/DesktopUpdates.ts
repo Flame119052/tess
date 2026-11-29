@@ -33,11 +33,13 @@ import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopState from "../app/DesktopState.ts";
+import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronUpdater from "../electron/ElectronUpdater.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as IpcChannels from "../ipc/channels.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
+import * as DesktopShipHandoff from "./DesktopShipHandoff.ts";
 import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
 import {
   normalizeDesktopUpdateReleaseNotes,
@@ -391,6 +393,8 @@ export const make = Effect.gen(function* () {
   const sshEnvironment = yield* DesktopSshEnvironment.DesktopSshEnvironment;
   const desktopState = yield* DesktopState.DesktopState;
   const electronUpdater = yield* ElectronUpdater.ElectronUpdater;
+  const electronApp = yield* ElectronApp.ElectronApp;
+  const shipHandoff = yield* DesktopShipHandoff.DesktopShipHandoff;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -709,6 +713,19 @@ export const make = Effect.gen(function* () {
       if (state.status !== "available") {
         return { accepted: true, completed: false };
       }
+      // A build Electron cannot install - the ad-hoc-signed Mac app - is staged by t3-ship, which
+      // reports no percentage, so this download is indeterminate in the UI.
+      if (shipHandoff.available && state.availableVersion !== null) {
+        const version = state.availableVersion;
+        yield* setState(reduceDesktopUpdateStateOnDownloadStart(state, null));
+        yield* logUpdaterInfo("staging update with t3-ship", { version });
+        yield* shipHandoff.stage(version);
+        yield* setState(
+          reduceDesktopUpdateStateOnDownloadComplete(yield* Ref.get(updateStateRef), version),
+        );
+        yield* logUpdaterInfo("update staged", { version });
+        return { accepted: true, completed: true };
+      }
       yield* setState(reduceDesktopUpdateStateOnDownloadStart(state));
       yield* electronUpdater.setDisableDifferentialDownload(
         isArm64HostRunningIntelBuild(environment.runtimeInfo),
@@ -729,6 +746,15 @@ export const make = Effect.gen(function* () {
               cause,
               channel: error.channel,
             });
+            return { accepted: true, completed: false };
+          },
+        ),
+        DesktopShipHandoffError: Effect.fn("desktop.updates.handleShipHandoffDownloadFailure")(
+          function* (error) {
+            yield* updateState((current) =>
+              reduceDesktopUpdateStateOnDownloadFailure(current, error.message),
+            );
+            yield* logUpdaterError(error.message, { errorTag: error._tag, step: error.step });
             return { accepted: true, completed: false };
           },
         ),
@@ -941,6 +967,16 @@ export const make = Effect.gen(function* () {
           yield* writeUpdateInProgressMarker;
           const { downloadedVersion } = yield* Ref.get(updateStateRef);
           if (downloadedVersion !== null) yield* writeInstallRecord(downloadedVersion);
+          // t3-ship installs the staged build the moment this app quits, and reopens it. Quitting
+          // through the app's own path stops backends and tunnels before the swap.
+          if (shipHandoff.available) {
+            yield* shipHandoff.ensureInstallWaiter;
+            yield* logUpdaterInfo("quitting so t3-ship can install the staged update", {
+              version: downloadedVersion,
+            });
+            yield* electronApp.quit;
+            return { accepted: true, completed: false, failed: false };
+          }
           // Stop pooled backends and SSH tunnels before quitAndInstall can outrun their scope finalizers.
           const instances = yield* pool.list;
           // stop clears desiredRunning, so retain the recovery set beforehand.
@@ -977,6 +1013,13 @@ export const make = Effect.gen(function* () {
                   isSilent: error.isSilent,
                   isForceRunAfter: error.isForceRunAfter,
                 });
+                return { accepted: true, completed: false, failed: true };
+              },
+            ),
+            DesktopShipHandoffError: Effect.fn("desktop.updates.handleShipHandoffInstallFailure")(
+              function* (error) {
+                yield* recoverFailedInstall(error.message);
+                yield* logUpdaterError(error.message, { errorTag: error._tag, step: error.step });
                 return { accepted: true, completed: false, failed: true };
               },
             ),
