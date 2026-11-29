@@ -23,6 +23,7 @@ import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
+import * as DesktopShipHandoff from "./DesktopShipHandoff.ts";
 import * as DesktopUpdates from "./DesktopUpdates.ts";
 import { flushCallbacks, makeHarness } from "./updatesTestHarness.ts";
 
@@ -1353,6 +1354,153 @@ describe("DesktopUpdates", () => {
       ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
     }),
   );
+});
+
+describe("DesktopUpdates with the t3-ship handoff", () => {
+  // The fork's Mac app is ad-hoc signed, so electron-updater checks the feed and t3-ship installs.
+  it.effect("stages the download through t3-ship without asking electron-updater to", () => {
+    const staging = Deferred.makeUnsafe<void>();
+    const releaseStaging = Deferred.makeUnsafe<void>();
+    const harness = makeHarness({
+      shipHandoff: {
+        stage: () =>
+          Deferred.succeed(staging, undefined).pipe(Effect.andThen(Deferred.await(releaseStaging))),
+      },
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        harness.emit("update-available", { version: "1.2.4" });
+        yield* flushCallbacks;
+
+        const downloadFiber = yield* updates.download.pipe(Effect.forkScoped);
+        yield* Deferred.await(staging);
+        // t3-ship reports no percentage, so the download is indeterminate.
+        const downloading = yield* updates.getState;
+        assert.equal(downloading.status, "downloading");
+        assert.isNull(downloading.downloadPercent);
+
+        yield* Deferred.succeed(releaseStaging, undefined);
+        const result = yield* Fiber.join(downloadFiber);
+
+        assert.isTrue(result.accepted);
+        assert.isTrue(result.completed);
+        assert.equal(harness.downloadCount(), 0);
+        assert.deepEqual(harness.shipSteps, ["stage 1.2.4"]);
+        const state = yield* updates.getState;
+        assert.equal(state.status, "downloaded");
+        assert.equal(state.downloadedVersion, "1.2.4");
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("starts a waiter and quits the app instead of quitting to install", () => {
+    const harness = makeHarness({ shipHandoff: {} });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        harness.emit("update-downloaded", { version: "1.2.4" });
+        yield* flushCallbacks;
+
+        const result = yield* updates.install;
+
+        assert.isTrue(result.accepted);
+        assert.equal(harness.quitAndInstalls(), 0);
+        assert.deepEqual(harness.shipSteps, ["ensureInstallWaiter"]);
+        assert.include(harness.installSteps, "appQuit");
+      }),
+    ).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("reports a failed download when t3-ship cannot stage the version", () => {
+    const harness = makeHarness({
+      shipHandoff: {
+        stage: () =>
+          Effect.fail(
+            new DesktopShipHandoff.DesktopShipHandoffError({
+              step: "download",
+              detail: "t3-ship did not stage 1.2.4 within 10 minutes.",
+            }),
+          ),
+      },
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        harness.emit("update-available", { version: "1.2.4" });
+        yield* flushCallbacks;
+
+        const result = yield* updates.download;
+
+        assert.isFalse(result.completed);
+        assert.equal(harness.downloadCount(), 0);
+        const state = yield* updates.getState;
+        assert.equal(state.status, "available");
+        assert.equal(state.errorContext, "download");
+        assert.include(state.message ?? "", "t3-ship did not stage 1.2.4 within 10 minutes.");
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("reports a failed install when no waiter starts", () => {
+    const harness = makeHarness({
+      shipHandoff: {
+        ensureInstallWaiter: Effect.fail(
+          new DesktopShipHandoff.DesktopShipHandoffError({
+            step: "install",
+            detail: "t3-ship install exited 1.",
+          }),
+        ),
+      },
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        harness.emit("update-downloaded", { version: "1.2.4" });
+        yield* flushCallbacks;
+
+        const result = yield* updates.install;
+
+        assert.isFalse(result.completed);
+        assert.equal(harness.quitAndInstalls(), 0);
+        assert.notInclude(harness.installSteps, "appQuit");
+        assert.equal(result.state.errorContext, "install");
+        assert.include(result.state.message ?? "", "t3-ship install exited 1.");
+      }),
+    ).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("keeps electron-updater's download and quit-and-install without t3-ship", () => {
+    const harness = makeHarness();
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        harness.emit("update-available", { version: "1.2.4" });
+        yield* flushCallbacks;
+
+        const download = yield* updates.download;
+        assert.isTrue(download.completed);
+        assert.equal(harness.downloadCount(), 1);
+        assert.deepEqual(harness.shipSteps, []);
+
+        harness.emit("update-downloaded", { version: "1.2.4" });
+        yield* flushCallbacks;
+        yield* updates.install;
+        assert.equal(harness.quitAndInstalls(), 1);
+        assert.notInclude(harness.installSteps, "appQuit");
+      }),
+    ).pipe(Effect.provide(harness.layer));
+  });
 });
 
 describe("describeUpdateErrorCause", () => {

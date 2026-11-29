@@ -10,11 +10,13 @@ import * as Option from "effect/Option";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronUpdater from "../electron/ElectronUpdater.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
 import * as DesktopState from "../app/DesktopState.ts";
+import * as DesktopShipHandoff from "./DesktopShipHandoff.ts";
 import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
 import * as DesktopUpdates from "./DesktopUpdates.ts";
 
@@ -44,6 +46,18 @@ export interface UpdatesHarnessOptions {
   readonly savedChannel?: DesktopAppSettings.DesktopSettings["updateChannel"];
   /** Adds a WSL backend beside the primary, as on a Windows host with WSL enabled. */
   readonly wslBackend?: boolean;
+  /**
+   * The t3-ship handoff a Mac build updates through. Absent means the app updates through
+   * electron-updater, as every other build does.
+   */
+  readonly shipHandoff?: {
+    /** What the tool has already staged; defaults to nothing. */
+    readonly stagedVersion?: string;
+    readonly stage?: (
+      version: string,
+    ) => Effect.Effect<void, DesktopShipHandoff.DesktopShipHandoffError>;
+    readonly ensureInstallWaiter?: Effect.Effect<void, DesktopShipHandoff.DesktopShipHandoffError>;
+  };
 }
 
 export function makeHarness(options: UpdatesHarnessOptions = {}) {
@@ -57,6 +71,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
   const listeners = new Map<string, Set<(...args: readonly unknown[]) => void>>();
   const sentStates: DesktopUpdateState[] = [];
   const installSteps: string[] = [];
+  const shipSteps: string[] = [];
 
   const addListener = (eventName: string, listener: (...args: readonly unknown[]) => void) => {
     const eventListeners = listeners.get(eventName) ?? new Set();
@@ -142,6 +157,39 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
       installSteps.push("closeSshTunnels");
     }),
   });
+
+  const layerElectronApp = Layer.mock(ElectronApp.ElectronApp, {
+    quit: Effect.sync(() => {
+      installSteps.push("appQuit");
+    }),
+  });
+
+  let stagedVersion = Option.fromNullishOr(options.shipHandoff?.stagedVersion);
+  const layerShipHandoff = options.shipHandoff
+    ? Layer.succeed(DesktopShipHandoff.DesktopShipHandoff, {
+        available: true,
+        stagedVersion: Effect.sync(() => stagedVersion),
+        stage: (version) =>
+          Effect.sync(() => {
+            shipSteps.push(`stage ${version}`);
+          }).pipe(
+            Effect.andThen(options.shipHandoff?.stage?.(version) ?? Effect.void),
+            Effect.tap(() =>
+              Effect.sync(() => {
+                stagedVersion = Option.some(version);
+              }),
+            ),
+          ),
+        ensureInstallWaiter: Effect.sync(() => {
+          shipSteps.push("ensureInstallWaiter");
+        }).pipe(Effect.andThen(options.shipHandoff?.ensureInstallWaiter ?? Effect.void)),
+      } satisfies DesktopShipHandoff.DesktopShipHandoff["Service"])
+    : Layer.succeed(DesktopShipHandoff.DesktopShipHandoff, {
+        available: false,
+        stagedVersion: Effect.succeedNone,
+        stage: () => Effect.die("unexpected t3-ship download"),
+        ensureInstallWaiter: Effect.die("unexpected t3-ship install"),
+      } satisfies DesktopShipHandoff.DesktopShipHandoff["Service"]);
 
   let backendDesiredRunning = options.backendDesiredRunning ?? true;
   const stubBackendInstance: DesktopBackendPool.DesktopBackendInstance = {
@@ -299,6 +347,8 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     Layer.provideMerge(layerWindow),
     Layer.provideMerge(layerBackend),
     Layer.provideMerge(layerSshEnvironment),
+    Layer.provideMerge(layerElectronApp),
+    Layer.provideMerge(layerShipHandoff),
     Layer.provideMerge(DesktopState.layer),
     Layer.provideMerge(layerSettings),
     Layer.provideMerge(
@@ -318,6 +368,8 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     checkCount: () => checkCount,
     quitAndInstalls: () => quitAndInstallCount,
     installSteps,
+    /** Calls the app made into t3-ship, in order. */
+    shipSteps,
     updateRestartMarkers,
     updateInProgressMarker: () =>
       [...updateMarkerContents].find(([path]) => path.endsWith("/desktop-update-in-progress"))?.[1],

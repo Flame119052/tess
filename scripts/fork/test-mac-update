@@ -22,7 +22,7 @@ cmd_release() { :; }
 fixtures="$tmp/fixtures"
 mkdir -p "$fixtures"
 
-make_bundle() { # $1=bundle path, $2=version
+make_bundle() { # $1=bundle path, $2=version, $3=extra resource file name, $4=its contents
   local bundle="$1"
   mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
   cp /usr/bin/true "$bundle/Contents/MacOS/${APP_NAME:r}"
@@ -36,15 +36,16 @@ make_bundle() { # $1=bundle path, $2=version
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>
 PLIST
+  # Inside the seal: a resource added after codesign fails verification.
+  if [[ -n "${3:-}" ]]; then print -r -- "${4:-feed}" >"$bundle/Contents/Resources/$3"; fi
   /usr/bin/codesign --force --sign - "$bundle" >/dev/null 2>&1
 }
 
-make_zip() { # $1=version, $2=extra resource file name ("" for none)
+make_zip() { # $1=version, $2=extra resource file name ("" for none), $3=its contents
   local source="$tmp/source-$1"
   rm -rf "$source"
   mkdir -p "$source"
-  make_bundle "$source/$APP_NAME" "$1"
-  if [[ -n "$2" ]]; then print -r -- feed >"$source/$APP_NAME/Contents/Resources/$2"; fi
+  make_bundle "$source/$APP_NAME" "$1" "${2:-}" "${3:-}"
   (cd "$source" && /usr/bin/ditto -c -k --keepParent "$APP_NAME" "$fixtures/T3-Code-$1-arm64.zip")
   (cd "$fixtures" && /usr/bin/shasum -a 256 "T3-Code-$1-arm64.zip" >"T3-Code-$1-arm64.zip.sha256")
   rm -rf "$source"
@@ -71,7 +72,7 @@ for version in \
   0.1.12-nightly.20261125.1 0.1.12-nightly.20261126.1 0.1.12-nightly.20261127.1 \
   0.1.12-nightly.20261128.2115 0.1.12-nightly.20261129.905 0.1.12-nightly.20261129.2115 \
   0.1.12-nightly.20261120.1 0.1.12-nightly.20261202.1 0.1.12-nightly.20261203.1 \
-  0.1.12-nightly.20261204.1 0.1.12-nightly.20261205.1; do
+  0.1.12-nightly.20261204.1 0.1.12-nightly.20261205.1 0.1.12-nightly.20261206.1; do
   make_zip "$version" ""
 done
 
@@ -135,15 +136,29 @@ api_releases() { releases_json "$bad"; }
 [[ -z "$(downloads)" ]] || die "a bad checksum left a download directory"
 print 'PASS a checksum mismatch stages nothing'
 
-# A build that still carries Electron's feed is refused.
+# The app updates itself through the feed it carries, so that feed must be this fork's.
 rm -rf "$STAGED"
-fed=0.1.12-nightly.20261205.1
-make_zip "$fed" app-update.yml
-api_releases() { releases_json "$fed"; }
-(cmd_check >>"$tmp/check.log" 2>&1) && die "a build with an update feed was staged"
-[[ ! -e "$STAGED" ]] || die "a build with an update feed was staged"
+own=0.1.12-nightly.20261205.1
+make_zip "$own" app-update.yml "provider: github
+owner: Flame119052
+repo: t3code
+releaseType: prerelease
+channel: nightly"
+api_releases() { releases_json "$own"; }
+cmd_check >>"$tmp/check.log" 2>&1
+[[ "$(staged_version)" == "$own" ]] || die "the fork's own update feed was refused"
+print "PASS a build carrying the fork's own update feed is staged"
+
+rm -rf "$STAGED"
+foreign=0.1.12-nightly.20261206.1
+make_zip "$foreign" app-update.yml "provider: github
+owner: pingdotgg
+repo: t3code"
+api_releases() { releases_json "$foreign"; }
+(cmd_check >>"$tmp/check.log" 2>&1) && die "a build with another repository's update feed was staged"
+[[ ! -e "$STAGED" ]] || die "a build with another repository's update feed was staged"
 [[ ! -e "$STAGED.new" ]] || die "a refused build left a partial staging directory"
-print 'PASS a build carrying app-update.yml is refused'
+print "PASS a build carrying another repository's update feed is refused"
 
 # hold blocks staging.
 rm -rf "$STAGED"

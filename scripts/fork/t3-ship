@@ -45,6 +45,13 @@ notify() { /usr/bin/osascript -e "display notification \"$1\" with title \"T3 Co
 # PlistBuddy creates the file it cannot find, so never ask it about a bundle that is not there.
 plist() { [[ -f "$1/Contents/Info.plist" ]] && /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null || true; }
 kv() { [[ -f "$1" ]] && /usr/bin/sed -n "s/^$2=//p" "$1" | head -1 || true; }
+# app-update.yml is `key: value` YAML; a value may be quoted.
+yaml_value() {
+  local value
+  value=$(/usr/bin/sed -n "s/^$2: *//p" "$1" 2>/dev/null | head -1)
+  value=${value//\"/}
+  print -r -- "${value//\'/}"
+}
 
 # The app's own processes start with its executable path; anything that merely mentions it does not.
 app_pids() {
@@ -361,9 +368,12 @@ stage_zip() {
     { rm -rf "$STAGED.new"; say "the download has the wrong bundle id."; return 1; }
   [[ "$(plist "$app" CFBundleShortVersionString)" == "$version" ]] ||
     { rm -rf "$STAGED.new"; say "the download is not version $version."; return 1; }
-  # The fork updates itself, so a build that carries Electron's own feed would fight it.
-  [[ ! -e "$app/Contents/Resources/app-update.yml" ]] ||
-    { rm -rf "$STAGED.new"; say "the download carries an update feed."; return 1; }
+  # The app updates itself through the feed it carries, so that feed must be this fork's.
+  local feed="$app/Contents/Resources/app-update.yml"
+  if [[ -e "$feed" ]]; then
+    [[ "$(yaml_value "$feed" owner)/$(yaml_value "$feed" repo)" == "$GH_REPO" ]] ||
+      { rm -rf "$STAGED.new"; say "the download carries an update feed for another repository."; return 1; }
+  fi
   /usr/bin/codesign --verify --deep --strict "$app" ||
     { rm -rf "$STAGED.new"; say "the download is not a signed app."; return 1; }
   print -r -- "commit=$commit

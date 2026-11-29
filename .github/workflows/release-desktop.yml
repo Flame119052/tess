@@ -70,9 +70,9 @@ on:
         required: false
         default: false
         type: boolean
-      # Whether the build carries an electron-builder GitHub update feed. With
-      # it off, no app-update.yml is written, so Electron's own updater cannot
-      # follow a feed that was never signed for it.
+      # Whether the build carries a GitHub update feed for this repository. With it off, no
+      # app-update.yml is written and the app cannot update itself. A build that Electron's own
+      # installer cannot update still carries one when something else installs what it offers.
       update_feed:
         required: false
         default: true
@@ -689,9 +689,9 @@ jobs:
 
           vp run dist:desktop:artifact "${args[@]}"
 
-      # Electron's updater trusts a feed, not the app. A build with an
-      # app-update.yml hands users' updates to whatever the feed publishes, so
-      # a fork that ships its own updater must not carry one.
+      # Electron's updater trusts a feed, not the app. A build with an app-update.yml offers
+      # updates from whatever repository that feed names, so it must name the one publishing this
+      # release; a build without one cannot update itself at all.
       - name: Check the app carries no update feed
         if: inputs.platform == 'mac' && !inputs.update_feed
         shell: bash
@@ -704,6 +704,37 @@ jobs:
           feeds=("$unpacked"/*.app/Contents/Resources/app-update.yml)
           if (( ${#feeds} > 0 )); then
             echo "::error::The app carries ${feeds[0]}, so Electron's updater would follow a feed this build cannot serve."
+            exit 1
+          fi
+
+      - name: Check the app's update feed names this repository
+        if: inputs.platform == 'mac' && inputs.update_feed
+        shell: bash
+        env:
+          EXPECTED_REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          unpacked=$(mktemp -d "$RUNNER_TEMP/update-feed.XXXXXXXX")
+          trap 'rm -rf "$unpacked"' EXIT
+          ditto -x -k "$GITHUB_WORKSPACE"/release/*-arm64.zip "$unpacked"
+          feeds=("$unpacked"/*.app/Contents/Resources/app-update.yml)
+          if (( ${#feeds[@]} != 1 )); then
+            echo "::error::Expected one app-update.yml in the app, found ${#feeds[@]}."
+            exit 1
+          fi
+          value() { /usr/bin/sed -n "s/^$1: *//p" "${feeds[0]}" | head -1 | tr -d "\"'"; }
+          cat "${feeds[0]}"
+          [[ "$(value provider)" == "github" ]] ||
+            { echo "::error::The update feed is not a GitHub feed."; exit 1; }
+          [[ "$(value owner)/$(value repo)" == "$EXPECTED_REPOSITORY" ]] ||
+            {
+              echo "::error::The update feed names $(value owner)/$(value repo), not $EXPECTED_REPOSITORY."
+              exit 1
+            }
+          if [[ "$VERSION" == *-nightly.* && "$(value channel)" != "nightly" ]]; then
+            echo "::error::The nightly build's update feed is not on the nightly channel."
             exit 1
           fi
 
