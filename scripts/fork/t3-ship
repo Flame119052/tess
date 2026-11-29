@@ -6,6 +6,8 @@
 #   t3-ship sync             merge Theo's latest (origin/main, kept current by the sync bot) into main
 #   t3-ship status           what the app runs, what is staged, what is on main but not shipped
 #   t3-ship rollback         put the previous app back (T3 Code must be closed)
+#   t3-ship install          wait for Nightly to quit and install the staged build
+#   t3-ship recover          record an interrupted update after Nightly starts
 #   t3-ship release          publish main's last build on the fork again (omarchy, paperclip-vps)
 #
 # A staged build is installed by a small waiter the moment T3 Code quits, then T3 Code reopens.
@@ -28,6 +30,7 @@ BUNDLE_ID=com.t3tools.t3code
 REPO=Flame119052/t3code
 USERDATA="$HOME/.t3/userdata"
 LOG="$STATE/ship.log"
+PENDING="$STATE/pending"
 
 say() { print -r -- "t3-ship: $*"; }
 die() { print -ru2 -- "t3-ship: $*"; exit 1; }
@@ -68,7 +71,7 @@ on_exit() {
   if (( REOPEN )); then
     # Krish quit expecting T3 Code to come back, whatever went wrong.
     rm -f "$STATE/waiter.pid"
-    app_running || /usr/bin/open "$APP" 2>/dev/null || /usr/bin/open "$STATE/previous/$APP_NAME" 2>/dev/null || true
+    app_running || /usr/bin/open "$APP" 2>/dev/null || true
   fi
 }
 trap on_exit EXIT
@@ -85,10 +88,20 @@ typecheck_main() {
 }
 
 cmd_merge() {
-  local branch="${1:-}"
+  local branch="${1:-}" installer_only="${2:-}"
   [[ -n "$branch" ]] || die "usage: t3-ship merge <branch>"
-  take_lock; ship_clean
+  [[ -z "$installer_only" || "$installer_only" == --installer-only ]] || die "unknown option: $installer_only"
+  take_lock; recover_pending; ship_clean
   git -C "$SHIP" rev-parse --verify --quiet "refs/heads/$branch" >/dev/null || die "no local branch '$branch'."
+  if [[ -n "$installer_only" ]]; then
+    local file files; files=$(git -C "$SHIP" diff --name-only "main...$branch")
+    for file in "${(@f)files}"; do
+      case "$file" in
+        ""|scripts/fork/t3-ship|scripts/fork/test-mac-install) ;;
+        *) die "$file requires a normal ship." ;;
+      esac
+    done
+  fi
   if git -C "$SHIP" merge-base --is-ancestor "$branch" main; then
     say "'$branch' is already in main."
   else
@@ -97,13 +110,17 @@ cmd_merge() {
       git -C "$SHIP" merge --abort 2>/dev/null || true
       die "'$branch' conflicts with main. Run 'git rebase main' on your branch, fix the conflicts there, then run this again."
     fi
+    if [[ -n "$installer_only" ]]; then
+      say "updated the installer on main ($(git -C "$SHIP" rev-parse --short HEAD))."
+      return 0
+    fi
     if ! (cd "$SHIP" && vp i >>"$LOG" 2>&1) || ! typecheck_main; then
       git -C "$SHIP" reset --hard "$before" >>"$LOG" 2>&1
       die "main does not typecheck with '$branch' merged, so the merge was undone. Details: $LOG"
     fi
     say "merged '$branch' into main ($(git -C "$SHIP" rev-parse --short HEAD))."
   fi
-  build_and_stage
+  if [[ -z "$installer_only" ]]; then build_and_stage; fi
 }
 
 cmd_sync() {
@@ -124,7 +141,7 @@ cmd_sync() {
   say "main now has Theo's latest. Run 't3-ship build' to ship it."
 }
 
-cmd_build() { take_lock; ship_clean; build_and_stage; }
+cmd_build() { take_lock; recover_pending; ship_clean; build_and_stage; }
 
 build_and_stage() {
   local commit base stamp version
@@ -161,7 +178,7 @@ version=$version
 built=$(date '+%Y-%m-%d %H:%M')" >"$STAGED.new/info"
   rm -rf "$STAGED"; mv "$STAGED.new" "$STAGED"
   say "staged $version."
-  publish_release "$version"
+  if [[ "${T3_SHIP_LOCAL_ONLY:-0}" != 1 ]]; then publish_release "$version"; fi
   start_waiter
   if app_running; then
     say "ready: quit T3 Code (Cmd+Q) and it reopens on the new version by itself."
@@ -206,11 +223,80 @@ server_healthy() {
   local info; info=$(/usr/bin/python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("serverVersion",""), d.get("origin",""))' "$runtime" 2>/dev/null) || return 1
   [[ "${info%% *}" == "$version" ]] || return 1
   [[ $(stat -f %m "$runtime") -ge $since ]] || return 1
-  /usr/bin/curl -s -o /dev/null --max-time 3 "${info#* }/"
+  /usr/bin/curl -fs -o /dev/null --max-time 3 "${info#* }/"
+}
+
+bundle_inode() { /usr/bin/stat -f %i "$1" 2>/dev/null || true; }
+
+verify_bundle() {
+  [[ -d "$1" && ! -L "$1" &&
+     "$(plist "$1" CFBundleIdentifier)" == "$BUNDLE_ID" &&
+     "$(plist "$1" CFBundleShortVersionString)" == "$2" &&
+     -x "$1/Contents/MacOS/${APP_NAME:r}" ]] &&
+    /usr/bin/codesign --verify --deep --strict "$1"
+}
+
+swap_bundles() {
+  /usr/bin/python3 - "$1" "$2" <<'SWAP'
+import ctypes
+import os
+import sys
+
+rename = ctypes.CDLL(None, use_errno=True).renamex_np
+rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+rename.restype = ctypes.c_int
+if rename(os.fsencode(sys.argv[1]), os.fsencode(sys.argv[2]), 0x00000002):  # RENAME_SWAP
+    error = ctypes.get_errno()
+    raise OSError(error, os.strerror(error))
+SWAP
+}
+
+record_install() {
+  local now; now=$(date '+%F %T')
+  print -r -- "commit=$2
+version=$1
+installed=$now" >"$STATE/installed.new"
+  mv -f "$STATE/installed.new" "$STATE/installed"
+}
+
+finish_install() {
+  local version="$1" commit="$2" displaced=""
+  record_install "$version" "$commit"
+  # The rollback bundle lives in pending from the swap until this rename.
+  if [[ -d "$STATE/previous" ]]; then
+    displaced=$(mktemp -d "$STATE/previous.XXXXXXXX")
+    mv "$STATE/previous" "$displaced/bundle"
+  fi
+  mv "$PENDING" "$STATE/previous"
+  if [[ -n "$displaced" ]]; then rm -rf "$displaced"; fi
+  rm -rf "$STATE/previous/db-before"
+  if [[ "$(kv "$STAGED/info" version)" == "$version" ]]; then rm -rf "$STAGED"; fi
+  print -r -- "$(date '+%F %T') $version $commit" >>"$STATE/history"
+  say "installed $version"
+  notify "Updated to $version."
+}
+
+recover_pending() {
+  [[ -d "$PENDING" ]] || return 0
+  local candidate; candidate=$(kv "$PENDING/info" inode)
+  if [[ -z "$candidate" || "$(bundle_inode "$PENDING/$APP_NAME")" == "$candidate" ]]; then
+    if [[ -f "$PENDING/rolling-back" ]]; then
+      archive_failed_install
+    else
+      rm -rf "$PENDING"
+    fi
+    return 0
+  fi
+  [[ "$(bundle_inode "$APP")" == "$candidate" ]] || die "install state is ambiguous; kept both bundles at $APP and $PENDING."
+  local version since; version=$(kv "$PENDING/info" version); since=$(kv "$PENDING/info" since)
+  if app_running && server_healthy "$version" "$since"; then
+    finish_install "$version" "$(kv "$PENDING/info" commit)"
+    return 0
+  fi
+  die "update to $version is awaiting a healthy start. Launch Nightly, then run 't3-ship recover', or use 't3-ship rollback' while Nightly is closed."
 }
 
 cmd_wait_and_install() {
-  # Wait for Krish to quit T3 Code; it must stay closed for a few seconds (not a relaunch).
   while true; do
     if ! app_running; then
       sleep 3
@@ -220,87 +306,108 @@ cmd_wait_and_install() {
   done
   REOPEN=1
   take_lock wait
-  [[ -f "$STAGED/info" ]] || exit 0
-  local version commit; version=$(kv "$STAGED/info" version); commit=$(kv "$STAGED/info" commit)
-  say "$(date '+%F %T') installing $version"
+  recover_pending
+  [[ -f "$STAGED/info" ]] || return 0
+  local version commit previous; version=$(kv "$STAGED/info" version); commit=$(kv "$STAGED/info" commit)
+  previous=$(plist "$APP" CFBundleShortVersionString)
+  if [[ "$previous" == "$version" ]]; then
+    say "$version is already installed."
+    return 0
+  fi
+  [[ -n "$previous" ]] || die "cannot identify the installed app at $APP."
+  say "$(date '+%F %T') preparing $version on the internal disk"
 
-  # Instant copy-on-write backups on the same disk; the database copy is dropped once the new app starts.
-  rm -rf "$STATE/previous" "$STATE/db-before"; mkdir -p "$STATE/previous" "$STATE/db-before"
+  mkdir -m 700 "$PENDING"
+  /usr/bin/ditto "$STAGED/$APP_NAME" "$PENDING/$APP_NAME"
+  verify_bundle "$PENDING/$APP_NAME" "$version" || die "the copied app failed verification; the previous app is still installed."
+  if app_running; then die "Nightly was reopened during preparation; run 't3-ship install' to retry on the next quit."; fi
+
+  mkdir "$PENDING/db-before"
   local f
   for f in statev2.sqlite statev2.sqlite-wal statev2.sqlite-shm; do
-    [[ -f "$USERDATA/$f" ]] && /bin/cp -c "$USERDATA/$f" "$STATE/db-before/$f"
+    if [[ -f "$USERDATA/$f" ]]; then /bin/cp -c "$USERDATA/$f" "$PENDING/db-before/$f"; fi
   done
-  [[ -f "$STATE/installed" ]] && cp "$STATE/installed" "$STATE/previous/installed"
-  mv "$APP" "$STATE/previous/$APP_NAME"
-  if ! /usr/bin/ditto "$STAGED/$APP_NAME" "$APP"; then
-    rm -rf "$APP"; mv "$STATE/previous/$APP_NAME" "$APP"
-    rm -rf "$STATE/db-before"
-    notify "The update could not be copied in (disk full?); you are still on the previous version."
-    die "copying the new app failed; the previous app is back."
+  if [[ "$(kv "$STATE/installed" version)" == "$previous" ]]; then
+    cp "$STATE/installed" "$PENDING/installed"
   fi
 
-  local since; since=$(date +%s)
+  local since inode; since=$(date +%s); inode=$(bundle_inode "$PENDING/$APP_NAME")
+  [[ -n "$inode" ]] || die "cannot identify the replacement bundle."
+  print -r -- "commit=$commit
+version=$version
+since=$since
+inode=$inode" >"$PENDING/info.new"
+  mv "$PENDING/info.new" "$PENDING/info"
+  if app_running; then die "Nightly was reopened during preparation; run 't3-ship install' to retry on the next quit."; fi
+  swap_bundles "$APP" "$PENDING/$APP_NAME"
+
   /usr/bin/open "$APP"
-  # A first start can run long database migrations, so allow ten minutes.
-  local ok=0 i
+  local i
   for i in {1..120}; do
     sleep 5
-    if server_healthy "$version" "$since"; then ok=1; break; fi
-    # Give it 30 seconds to appear before treating "not running" as a failed start.
-    (( i > 6 )) && ! app_running && break
+    if app_running && server_healthy "$version" "$since"; then
+      sleep 20
+      if app_running && server_healthy "$version" "$since"; then
+        finish_install "$version" "$commit"
+        return 0
+      fi
+    fi
+    if (( i > 6 )) && ! app_running; then break; fi
   done
-  if (( ok )); then
-    sleep 20
-    { app_running && server_healthy "$version" "$since"; } || ok=0
-  fi
-
-  if (( ok )); then
-    print -r -- "commit=$commit
-version=$version
-installed=$(date '+%Y-%m-%d %H:%M')" >"$STATE/installed"
-    rm -rf "$STATE/db-before" "$STAGED"
-    print -r -- "$(date '+%F %T') $version $commit" >>"$STATE/history"
-    say "installed $version"
-    notify "Updated to $version."
-  else
-    say "$version did not start properly; putting the previous app back"
-    notify "The update did not start properly, so the previous version was put back."
-    restore_previous 1
+  say "$version did not pass its launch check. The rollback app and database backup are at $PENDING."
+  notify "Nightly did not pass its launch check. Run t3-ship status for recovery."
+  if ! app_running; then
+    restore_previous "$PENDING"
   fi
 }
 
-# Called only while T3 Code is closed (or after a failed start). $1=1 also restores the threads database.
+archive_failed_install() {
+  local recovery; recovery=$(mktemp -d "$STATE/failed.XXXXXXXX")
+  mv "$PENDING" "$recovery/bundle"
+  say "kept the failed app and pre-update database backup at $recovery/bundle"
+  if [[ "$(kv "$STAGED/info" version)" == "$(kv "$recovery/bundle/info" version)" ]]; then
+    mv "$STAGED" "$BUILD/failed-${recovery:t}"
+  fi
+}
+
 restore_previous() {
-  local with_db="$1"
-  [[ -d "$STATE/previous/$APP_NAME" ]] || die "no previous app is kept."
-  if app_running; then
-    /usr/bin/osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
-    local i; for i in {1..20}; do app_running || break; sleep 1; done
-    app_running && die "the new app did not quit; the previous one is kept at $STATE/previous."
+  local source="$1" version
+  version=$(plist "$source/$APP_NAME" CFBundleShortVersionString)
+  [[ -n "$version" ]] && verify_bundle "$source/$APP_NAME" "$version" || die "no verified rollback app at $source."
+  app_running && die "quit T3 Code (Nightly) before rolling back."
+  if [[ "$source" == "$PENDING" ]]; then touch "$PENDING/rolling-back"; fi
+  swap_bundles "$APP" "$source/$APP_NAME"
+  if [[ "$(kv "$source/installed" version)" == "$version" ]]; then
+    record_install "$version" "$(kv "$source/installed" commit)"
+  else
+    record_install "$version" ""
   fi
-  rm -rf "$APP"
-  mv "$STATE/previous/$APP_NAME" "$APP"
-  if [[ "$with_db" == 1 && -f "$STATE/db-before/statev2.sqlite" ]]; then
-    rm -f "$USERDATA"/statev2.sqlite "$USERDATA"/statev2.sqlite-wal "$USERDATA"/statev2.sqlite-shm
-    local f; for f in "$STATE"/db-before/*; do /bin/cp -c "$f" "$USERDATA/${f:t}"; done
-    rm -rf "$STATE/db-before"
-  fi
-  if [[ -f "$STATE/previous/installed" ]]; then mv "$STATE/previous/installed" "$STATE/installed"; else rm -f "$STATE/installed"; fi
+  if [[ "$source" == "$PENDING" ]]; then archive_failed_install; fi
   /usr/bin/open "$APP"
+  say "restored $version"
 }
 
 cmd_rollback() {
-  app_running && die "quit T3 Code (Cmd+Q) first, then run 't3-ship rollback' from Terminal."
+  app_running && die "quit T3 Code (Nightly) (Cmd+Q) first, then run 't3-ship rollback' from Terminal."
   take_lock
-  restore_previous 0
-  say "the previous app is back."
+  local inode; inode=$(kv "$PENDING/info" inode)
+  if [[ -n "$inode" && "$(bundle_inode "$APP")" == "$inode" ]]; then
+    restore_previous "$PENDING"
+  else
+    recover_pending
+    restore_previous "$STATE/previous"
+  fi
 }
 
 cmd_status() {
   local installed_v installed_c
   installed_v=$(plist "$APP" CFBundleShortVersionString)
   installed_c=$(kv "$STATE/installed" commit)
+  if [[ "$installed_v" != "$(kv "$STATE/installed" version)" ]]; then installed_c=""; fi
   say "app:    $installed_v${installed_c:+ (main at ${installed_c[1,9]})}"
+  if [[ -f "$PENDING/info" ]]; then
+    say "pending installation: $(kv "$PENDING/info" version) (t3-ship recover after a healthy start, or t3-ship rollback while closed)"
+  fi
   if [[ -f "$STAGED/info" ]]; then
     say "staged: $(kv "$STAGED/info" version), waiting for T3 Code to quit"
   fi
@@ -323,11 +430,13 @@ main() {
     build) cmd_build ;;
     sync) cmd_sync ;;
     status) cmd_status ;;
+    install) take_lock; [[ -f "$STAGED/info" ]] || die "no staged update."; start_waiter ;;
+    recover) take_lock; recover_pending ;;
     rollback) cmd_rollback ;;
     release) cmd_release ;;
     _wait-and-install) cmd_wait_and_install ;;
-    *) die "unknown command '$cmd'. Commands: merge <branch>, build, sync, status, rollback, release" ;;
+    *) die "unknown command '$cmd'. Commands: merge <branch>, build, sync, status, install, recover, rollback, release" ;;
   esac
 }
 
-main "$@"
+if [[ "$ZSH_EVAL_CONTEXT" == toplevel ]]; then main "$@"; fi
