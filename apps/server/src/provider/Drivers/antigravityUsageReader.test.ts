@@ -745,4 +745,193 @@ describe("readAntigravityUsage", () => {
       );
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "counts every token channel accurately, maintains reasoningTokens <= outputTokens, deduplicates retries, and marks missing rates unpriced",
+    () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const dir = yield* tempDir;
+        const stamp = protoNumber(1, 1780000000);
+        // 1. All 5 channels where field 3 equals field 9 + field 10 (must NOT double-count reasoning).
+        const fullChannels = [
+          ...protoNumber(1, 1417), // gemini-4-argon
+          ...protoNumber(2, 1_000), // uncachedInputTokens
+          ...protoNumber(3, 500), // outputTokens (includes 200 reasoning + 300 visible)
+          ...protoNumber(4, 250), // cacheCreationTokens
+          ...protoNumber(5, 4_000), // cachedInputTokens
+          ...protoNumber(9, 200), // reasoningTokens
+          ...protoNumber(10, 300), // visible output
+          ...protoText(11, "resp-full"),
+        ];
+        // 2. Split output channels where field 3 is omitted: outputTokens = field 9 + field 10.
+        const splitOutput = [
+          ...protoNumber(1, 1427), // gemini-4-carbon
+          ...protoNumber(2, 100),
+          ...protoNumber(9, 120),
+          ...protoNumber(10, 80),
+          ...protoText(11, "resp-split"),
+        ];
+        // 3. Field 9 exceeds field 3 with field 10 omitted: reasoningTokens <= outputTokens must still hold.
+        const reasoningDominates = [
+          ...protoNumber(1, 1417),
+          ...protoNumber(2, 50),
+          ...protoNumber(3, 30),
+          ...protoNumber(9, 75),
+          ...protoText(11, "resp-reasoning"),
+        ];
+        // 4. Cache-read-only record must not be dropped.
+        const cacheOnly = [
+          ...protoNumber(1, 1417),
+          ...protoNumber(5, 600),
+          ...protoText(11, "resp-cache-only"),
+        ];
+        // 5. Retry present in BOTH gen_metadata (field 17) and steps (field 28) with same responseId: must deduplicate.
+        const sharedRetry = [
+          ...protoNumber(1, 1026), // claude-opus-4-6
+          ...protoNumber(2, 300),
+          ...protoNumber(3, 90),
+          ...protoNumber(4, 40),
+          ...protoNumber(5, 1_200),
+          ...protoNumber(9, 30),
+          ...protoText(11, "resp-retry-shared"),
+        ];
+        // 6. Distinct second retry with an unknown numeric model ID (no rate in table -> unpriced).
+        const unpricedRetry = [
+          ...protoNumber(1, 9999),
+          ...protoNumber(2, 400),
+          ...protoNumber(3, 100),
+          ...protoNumber(4, 25),
+          ...protoNumber(5, 50),
+          ...protoNumber(9, 40),
+          ...protoText(11, "resp-retry-unpriced"),
+        ];
+
+        yield* seedDatabase(path.join(dir, "channels.db"), (db) =>
+          Effect.gen(function* () {
+            yield* createTables(db);
+            yield* db.run("INSERT INTO gen_metadata VALUES (?, ?)", [
+              0,
+              new Uint8Array(
+                protoBytes(1, [
+                  ...protoBytes(4, fullChannels),
+                  ...protoBytes(17, protoBytes(2, sharedRetry)),
+                  ...protoBytes(17, protoBytes(2, unpricedRetry)),
+                  ...protoBytes(9, protoBytes(4, stamp)),
+                ]),
+              ),
+            ]);
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+              0,
+              new Uint8Array([
+                ...protoBytes(9, fullChannels),
+                ...protoBytes(28, protoBytes(2, sharedRetry)),
+                ...protoBytes(8, stamp),
+              ]),
+            ]);
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+              1,
+              new Uint8Array([...protoBytes(9, splitOutput), ...protoBytes(8, stamp)]),
+            ]);
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+              2,
+              new Uint8Array([...protoBytes(9, reasoningDominates), ...protoBytes(8, stamp)]),
+            ]);
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+              3,
+              new Uint8Array([...protoBytes(9, cacheOnly), ...protoBytes(8, stamp)]),
+            ]);
+          }),
+        );
+
+        const result = yield* readAntigravityUsage(dir, 0);
+        assert.deepStrictEqual(result.errors, []);
+        const byKey = new Map(records(result).map((record) => [record.dedupeKey, record]));
+        assert.strictEqual(byKey.size, 6);
+        assert.strictEqual(records(result).length, 6);
+
+        // Every record must obey reasoningTokens <= outputTokens.
+        for (const record of records(result)) {
+          assert.isAtMost(record.totals.reasoningTokens, record.totals.outputTokens);
+        }
+
+        const full = byKey.get("antigravity:11:resp-full")!;
+        assert.deepStrictEqual(full.totals, {
+          uncachedInputTokens: 1_000,
+          cachedInputTokens: 4_000,
+          cacheCreationTokens: 250,
+          outputTokens: 500,
+          reasoningTokens: 200,
+        });
+
+        const split = byKey.get("antigravity:11:resp-split")!;
+        assert.deepStrictEqual(split.totals, {
+          uncachedInputTokens: 100,
+          cachedInputTokens: 0,
+          cacheCreationTokens: 0,
+          outputTokens: 200,
+          reasoningTokens: 120,
+        });
+
+        const reasoning = byKey.get("antigravity:11:resp-reasoning")!;
+        assert.deepStrictEqual(reasoning.totals, {
+          uncachedInputTokens: 50,
+          cachedInputTokens: 0,
+          cacheCreationTokens: 0,
+          outputTokens: 75,
+          reasoningTokens: 75,
+        });
+
+        const cacheRec = byKey.get("antigravity:11:resp-cache-only")!;
+        assert.deepStrictEqual(cacheRec.totals, {
+          uncachedInputTokens: 0,
+          cachedInputTokens: 600,
+          cacheCreationTokens: 0,
+          outputTokens: 0,
+          reasoningTokens: 0,
+        });
+
+        const retry = byKey.get("antigravity:11:resp-retry-shared")!;
+        assert.strictEqual(retry.model, "claude-opus-4-6");
+        assert.deepStrictEqual(retry.totals, {
+          uncachedInputTokens: 300,
+          cachedInputTokens: 1_200,
+          cacheCreationTokens: 40,
+          outputTokens: 90,
+          reasoningTokens: 30,
+        });
+
+        const unpricedRec = byKey.get("antigravity:11:resp-retry-unpriced")!;
+        assert.strictEqual(unpricedRec.model, "antigravity-model-9999");
+        assert.deepStrictEqual(unpricedRec.totals, {
+          uncachedInputTokens: 400,
+          cachedInputTokens: 50,
+          cacheCreationTokens: 25,
+          outputTokens: 100,
+          reasoningTokens: 40,
+        });
+
+        const table = parseRateTable({
+          "gemini-4-argon": {
+            input_cost_per_token: 2e-6,
+            output_cost_per_token: 10e-6,
+            cache_read_input_token_cost: 0.2e-6,
+            cache_creation_input_token_cost: 2.5e-6,
+          },
+        });
+        const pricedFull = priceUsage(table, full);
+        assert.strictEqual(pricedFull.costSource, "modelPriced");
+        // input (1000*2e-6) + cacheRead (4000*0.2e-6) + cacheWrite (250*2.5e-6) + output (500*10e-6)
+        // reasoningTokens (200) is already included in outputTokens (500), never double-charged.
+        assert.closeTo(pricedFull.costUsd, 0.002 + 0.0008 + 0.000625 + 0.005, 1e-12);
+
+        const pricedMissing = priceUsage(table, unpricedRec);
+        assert.deepStrictEqual(pricedMissing, {
+          costUsd: 0,
+          costSource: "unpriced",
+          categoryCostUsd: null,
+          speedPremiumUsd: 0,
+        });
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

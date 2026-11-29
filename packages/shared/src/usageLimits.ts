@@ -29,10 +29,14 @@ export function exhaustedUsageWindow(
   now: number,
   model?: string,
 ) {
-  const windows = provider?.usageLimits?.windows ?? [];
+  const limits = provider?.usageLimits;
+  const windows = limits?.windows ?? [];
+  const driver = provider ? usageLimitDriver(provider) : undefined;
   const exhausted = windows.filter(
     (window) =>
       (window.usedPercent ?? 0) >= 100 &&
+      // An exhausted observation without a reset clock can only be rechecked by retrying.
+      ((driver !== "antigravity" && driver !== "mistral") || window.resetsAt !== undefined) &&
       (model === undefined || window.modelIds === undefined || window.modelIds.includes(model)) &&
       (model === undefined ||
         window.providerIds === undefined ||
@@ -41,8 +45,24 @@ export function exhaustedUsageWindow(
         !Number.isFinite(Date.parse(window.resetsAt)) ||
         Date.parse(window.resetsAt) > now),
   );
+  if (driver === "devin" && (limits?.pooledAccounts?.length ?? 0) > 1) {
+    // A multi-account Devin pool is only exhausted when every pooled account is exhausted.
+    const pool = providerPoolAccounts(limits!);
+    const everyAccountExhausted =
+      pool.length > 0 &&
+      pool.every((account) =>
+        account.limits.windows.some(
+          (window) =>
+            (window.usedPercent ?? 0) >= 100 &&
+            (!window.resetsAt ||
+              !Number.isFinite(Date.parse(window.resetsAt)) ||
+              Date.parse(window.resetsAt) > now),
+        ),
+      );
+    if (!everyAccountExhausted) return undefined;
+  }
   if (model === undefined) return exhausted[0];
-  switch (provider?.driver) {
+  switch (driver) {
     case "cursor": {
       const api = exhausted.find((window) => window.id === "apiPercentUsed");
       const auto = exhausted.find((window) => window.id === "autoPercentUsed");
@@ -221,8 +241,29 @@ interface AccountReport {
   readonly usageLimits?: ServerProviderUsageLimits | undefined;
 }
 
+const usageLimitDriver = (provider: ServerProvider): ServerProvider["driver"] =>
+  provider.usageLimits?.usageDriver ?? provider.driver;
+
+/** @public */
+export function providerPoolAccounts(limits: ServerProviderUsageLimits) {
+  return (limits.pooledAccounts ?? []).map(({ id, label, checkedAt, windowIds }) => {
+    const windows = limits.windows.filter((window) => windowIds.includes(window.id));
+    return {
+      id,
+      label,
+      limits: {
+        windows,
+        checkedAt,
+        ...(limits.plan ? { plan: limits.plan } : {}),
+        ...(limits.usageDriver ? { usageDriver: limits.usageDriver } : {}),
+        ...(windows.length === 0 ? { unavailable: { reason: "probeFailed" as const } } : {}),
+      } satisfies ServerProviderUsageLimits,
+    };
+  });
+}
+
 const nativeReport = (provider: ServerProvider): AccountReport => ({
-  driver: provider.driver,
+  driver: usageLimitDriver(provider),
   email: provider.auth.email,
   workspaceId: provider.auth.workspaceId,
   usageLimits: provider.usageLimits,
@@ -404,13 +445,34 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
   for (const [environmentId, presentation] of presentations) {
     const label = presentation.entry.target.label;
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
-      if (!provider.usageLimits || limitsNotice(provider.usageLimits) !== null) continue;
+      if (!provider.usageLimits) continue;
+      const pool = providerPoolAccounts(provider.usageLimits);
+      if (pool.length > 0) {
+        const readablePool = pool.filter((account) => limitsNotice(account.limits) === null);
+        for (const account of readablePool) {
+          const key = `${environmentId}:${provider.instanceId}:${account.id}`;
+          merge(key, {
+            key,
+            driver: usageLimitDriver(provider),
+            displayName: account.label,
+            email: undefined,
+            plan: account.limits.plan ?? provider.auth.label,
+            accentColor: provider.accentColor,
+            environments: [{ environmentId, label }],
+            sourceLabel: null,
+            redeem: null,
+            limits: account.limits,
+          });
+        }
+        continue;
+      }
+      if (limitsNotice(provider.usageLimits) !== null) continue;
       merge(nativeRowKey(resolveKey, environmentId, provider), {
         key: `${environmentId}:${provider.instanceId}`,
-        driver: provider.driver,
+        driver: usageLimitDriver(provider),
         displayName: provider.displayName?.trim() || null,
         email: provider.auth.email,
-        plan: provider.auth.label,
+        plan: provider.usageLimits.plan ?? provider.auth.label,
         accentColor: provider.accentColor,
         environments: [{ environmentId, label }],
         sourceLabel: null,
@@ -614,9 +676,12 @@ function planCapacity(account: LimitAccount, kind: ServerProviderUsageWindow["ki
   return undefined;
 }
 
-// Codex ids name slots, so pool by kind; other drivers' ids identify distinct allowances.
+// Codex and Devin ids name per-account slots, so pool session/weekly by kind; other drivers' ids identify distinct allowances.
 function poolKey(driver: ServerProvider["driver"], window: ServerProviderUsageWindow): string {
-  return driver === "codex" ? window.kind : `${window.kind}:${window.id}`;
+  return driver === "codex" ||
+    (driver === "devin" && (window.kind === "session" || window.kind === "weekly"))
+    ? window.kind
+    : `${window.kind}:${window.id}`;
 }
 
 function poolMember(account: LimitAccount, reported: ServerProviderUsageWindow, now: number) {
@@ -693,7 +758,17 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
   const pools = [...byKey].map(([key, members]): LimitPoolWindow => {
     const memberByAccount = new Map(members.map((member) => [member.account.key, member]));
     const first = members[0]!.window;
-    const id = members[0]!.account.driver === "codex" ? key : first.id;
+    const driver = members[0]!.account.driver;
+    const pooledByKind = key === first.kind;
+    const id = driver === "codex" || (driver === "devin" && pooledByKind) ? key : first.id;
+    const label =
+      driver === "devin" && pooledByKind
+        ? first.kind === "session"
+          ? "Daily"
+          : first.kind === "weekly"
+            ? "Weekly"
+            : first.label
+        : first.label;
     // One unknown plan makes the pool incomparable by plan, so every member then counts once.
     const capacities = members.map((m) => planCapacity(m.account, first.kind));
     const weights = capacities.every((capacity) => capacity !== undefined)
@@ -738,7 +813,7 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
     return {
       id,
       kind: first.kind,
-      label: first.label,
+      label,
       members,
       columns: accounts.map(
         (account) => memberByAccount.get(account.key) ?? { account, window: null },
@@ -844,7 +919,9 @@ export function hasProviderUsageLimits(
   sources: UsageLimitSourceSnapshots,
 ): boolean {
   return (
-    providersWithLimits(providers).some((provider) => provider.driver === driver) ||
+    providersWithLimits(providers).some(
+      (provider) => provider.driver === driver || usageLimitDriver(provider) === driver,
+    ) ||
     sources.some(
       (source) =>
         source.accounts.some((account) => account.driver === driver) ||
@@ -876,14 +953,14 @@ export function withUsageLimitsCommands(
   sources: UsageLimitSourceSnapshots,
 ): ServerProvider[] {
   const supportedDrivers = new Set([
-    ...providersWithLimits(providers).map((provider) => provider.driver),
+    ...providersWithLimits(providers).map(usageLimitDriver),
     ...sources.flatMap((source) => source.accounts.map((account) => account.driver)),
   ]);
   const unreadableSource = sources.some(
     (source) => source.error !== undefined && source.accounts.length === 0,
   );
   return providers.map((provider) => {
-    if (!unreadableSource && !supportedDrivers.has(provider.driver)) return provider;
+    if (!unreadableSource && !supportedDrivers.has(usageLimitDriver(provider))) return provider;
     const commands = (items: readonly ServerProviderSlashCommand[]) => [
       ...items.filter((command) => command.name !== USAGE_LIMITS_COMMAND.name),
       USAGE_LIMITS_COMMAND,
@@ -949,15 +1026,16 @@ export function collectProviderUsageLimits(
   if (!selected) return null;
   // Only an instance sent to a hub is known to reach the accounts that hub routes its model to.
   const hubs = instanceHubs(selected, sources);
+  const selectedUsageDriver = usageLimitDriver(selected);
   const routes =
     hubs.length > 0
-      ? hubRoutes(hubs, selected.driver, model)
-      : (account: UsageLimitSourceAccount) => account.driver === selected.driver;
+      ? hubRoutes(hubs, selectedUsageDriver, model)
+      : (account: UsageLimitSourceAccount) => account.driver === selectedUsageDriver;
   const shownHubs = hubs.length > 0 ? hubs : sources;
   const drivers = new Set(
     shownHubs.flatMap((source) => source.accounts.filter(routes).map((account) => account.driver)),
   );
-  if (drivers.size === 0) drivers.add(selected.driver);
+  if (drivers.size === 0) drivers.add(selectedUsageDriver);
   if (![...drivers].some((driver) => hasProviderUsageLimits(driver, providers, sources))) {
     return null;
   }
@@ -976,7 +1054,7 @@ export function collectProviderUsageLimits(
     { usage: NativeSnapshot; credits: NativeSnapshot | null }
   >();
   for (const provider of providersWithLimits(providers)) {
-    if (!drivers.has(provider.driver) || !provider.usageLimits) continue;
+    if (!drivers.has(usageLimitDriver(provider)) || !provider.usageLimits) continue;
     const accountKey = resolveKey(nativeReport(provider));
     if (routedKeys && (accountKey === null || !routedKeys.has(accountKey))) continue;
     const snapshot = { provider, limits: provider.usageLimits };
@@ -1038,11 +1116,28 @@ export function collectProviderUsageLimits(
     const shownCredits = showHubCredits
       ? hubCredits.account.usageLimits.resetCredits
       : credits?.limits.resetCredits;
+    const plan = limits.plan ?? provider.auth.label;
+    const pool = providerPoolAccounts(limits);
+    if (pool.length > 0) {
+      for (const pooledAccount of pool) {
+        accounts.push({
+          id: `${provider.instanceId}:${pooledAccount.id}`,
+          driver: usageLimitDriver(provider),
+          label: `${provider.displayName?.trim() || String(usageLimitDriver(provider))} · ${pooledAccount.label}`,
+          ...(plan ? { plan } : {}),
+          instanceId: provider.instanceId,
+          displayName: pooledAccount.label,
+          ...(provider.accentColor ? { accentColor: provider.accentColor } : {}),
+          limits: pooledAccount.limits,
+        });
+      }
+      continue;
+    }
     accounts.push({
       id: provider.instanceId,
-      driver: provider.driver,
-      label: `${provider.displayName?.trim() || String(provider.driver)} [${provider.instanceId}]`,
-      ...(provider.auth.label ? { plan: provider.auth.label } : {}),
+      driver: usageLimitDriver(provider),
+      label: `${provider.displayName?.trim() || String(usageLimitDriver(provider))} [${provider.instanceId}]`,
+      ...(plan ? { plan } : {}),
       instanceId: provider.instanceId,
       resetCreditInput:
         hubCreditId && hubCredits

@@ -3,16 +3,21 @@ import {
   ANTIGRAVITY_DEFAULT_MODEL,
   ProviderDriverKind,
   type AntigravitySettings,
+  type OrchestrationV2ProviderFailure,
   type ProviderSetupError,
   type RuntimeMode,
   type ServerProvider,
   type ServerProviderModel,
   type ServerProviderSlashCommand,
+  type ServerProviderUsageLimits,
 } from "@t3tools/contracts";
 import { createModelCapabilities } from "@t3tools/shared/model";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
+import * as FiberHandle from "effect/FiberHandle";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
@@ -37,8 +42,13 @@ import {
   isCommandMissingCause,
   type ServerProviderDraft,
 } from "@t3tools/provider-core/server/snapshotProbe";
+import {
+  makeUsageLimits,
+  resolveUsageLimitsAfterProbe,
+} from "@t3tools/provider-core/server/usageLimits";
 
 import { antigravityThinkingConfig } from "./acp/AntigravityAcpSupport.ts";
+import { isAntigravityQuotaExhaustedFailure } from "./acp/AntigravityTurnOutcome.ts";
 
 const EMPTY_MODEL_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
 const MAX_WORKSPACE_SNAPSHOTS = 32;
@@ -46,6 +56,10 @@ const HEALTH_CHECK_TIMEOUT_MS = 90_000;
 const SIGN_IN_MESSAGE = "Sign in with Google to use Antigravity.";
 const AUTH_UNCHECKED_MESSAGE =
   "Antigravity is installed. Google account access is not checked yet.";
+// Set while a finished quota read republishes, so that health check does not read again.
+const PublishingUsage = Context.Reference<boolean>("t3/provider/AntigravityPublishingUsage", {
+  defaultValue: () => false,
+});
 
 type SessionSetupResult = Pick<
   AcpSessionRuntime.AcpSessionRuntimeStartResult["sessionSetupResult"],
@@ -196,6 +210,8 @@ interface AntigravityProviderOptions {
     EffectAcpErrors.AcpError | ProviderSetupError
   >;
   readonly supportsTextGeneration: Effect.Effect<boolean>;
+  readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits>;
+  readonly clearUsage?: Effect.Effect<void>;
   readonly maintenanceCapabilities?: ProviderMaintenanceCapabilities;
   readonly auth?: { readonly type: string; readonly label: string };
   /** Modes the last session advertised, saved because initialize alone does not report them. */
@@ -226,6 +242,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
 ) {
   const usesCredentials =
     options.auth?.type === "gemini-api-key" || options.auth?.type === "agent-platform";
+  const usesSubscription = !usesCredentials;
   const signInMessage = usesCredentials
     ? `Connect with ${options.auth.label} to use Antigravity and load models.`
     : SIGN_IN_MESSAGE;
@@ -298,6 +315,65 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     Effect.flatMap((state) => options.stampIdentity(state.draft)),
   );
 
+  // The quota read runs outside readiness and session start so it never blocks them.
+  // One read runs at a time; sign-in and sign-out interrupt it so a stale account never lands.
+  const usageRead = yield* FiberHandle.make();
+  const republish = yield* Deferred.make<Effect.Effect<ServerProvider>>();
+  const scope = yield* Effect.scope;
+  const forkRepublishUsage = Deferred.await(republish).pipe(
+    Effect.flatten,
+    Effect.provideService(PublishingUsage, true),
+    Effect.ignoreCause({ log: true }),
+    Effect.forkIn(scope),
+  );
+  const refreshUsage = Effect.fn("AntigravityProvider.refreshUsage")(function* () {
+    if (!options.probeUsage || (yield* PublishingUsage)) return;
+    yield* FiberHandle.run(
+      usageRead,
+      options.probeUsage.pipe(
+        Effect.flatMap((probed) =>
+          SubscriptionRef.update(metadata, (state) => ({
+            ...state,
+            draft: {
+              ...state.draft,
+              usageLimits: resolveUsageLimitsAfterProbe({
+                published: state.draft.usageLimits,
+                probed,
+              }),
+            },
+          })),
+        ),
+        // Enrichment cannot change published limits; a health check publishes them.
+        Effect.andThen(forkRepublishUsage),
+      ),
+      // Store the fiber before it runs, so a sign-out during the read can interrupt it.
+      { onlyIfMissing: true, startImmediately: false },
+    );
+  });
+  const resetUsage = Effect.gen(function* () {
+    yield* FiberHandle.clear(usageRead);
+    if (options.clearUsage) yield* options.clearUsage;
+  });
+
+  const isTurnExhaustionWindow = (id: string) =>
+    id === "quota-exhausted" || id.startsWith("quota-model:");
+
+  const pruneExpiredTurnExhaustionWindows = (
+    limits: ServerProviderUsageLimits | undefined,
+    nowIso: string,
+  ): ServerProviderUsageLimits | undefined => {
+    if (!limits || limits.windows.length === 0) return limits;
+    const nowMs = Date.parse(nowIso);
+    const remaining = limits.windows.filter(
+      (window) =>
+        !isTurnExhaustionWindow(window.id) ||
+        !window.resetsAt ||
+        Date.parse(window.resetsAt) > nowMs,
+    );
+    if (remaining.length === limits.windows.length) return limits;
+    return remaining.length > 0 ? { ...limits, windows: remaining } : undefined;
+  };
+
   const checkProvider = Effect.fn("checkAntigravityProvider")(function* () {
     if (!settings.enabled) return yield* getSnapshot;
     const before = yield* SubscriptionRef.get(metadata);
@@ -345,6 +421,9 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
           version: version === "unknown" ? draft.version : version || draft.version,
           status: errorMessage ? "error" : authenticated ? "ready" : "warning",
           checkedAt: updatedAt,
+          usageLimits: missingInstallation
+            ? undefined
+            : pruneExpiredTurnExhaustionWindows(draft.usageLimits, updatedAt),
           ...(missingInstallation
             ? {
                 models: [],
@@ -371,6 +450,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       const stored = deferFailure && state.draft.status === "ready" ? state : checked;
       return [checked, stored === state ? Option.none() : Option.some(stored)];
     });
+    if (initialized !== undefined) yield* refreshUsage();
     return yield* options.stampIdentity(next.draft);
   });
 
@@ -394,6 +474,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         ),
       ),
   });
+  yield* Deferred.succeed(republish, managed.refresh);
 
   const onSessionStarted = Effect.fn("AntigravityProvider.onSessionStarted")(function* (
     started: AcpSessionRuntime.AcpSessionRuntimeStartResult,
@@ -461,6 +542,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       return [draft.supportedRuntimeModes, next] as const;
     });
     yield* rememberRuntimeModes(previousModes, supportedRuntimeModes);
+    if (!before.draft.usageLimits || before.draft.usageLimits.unavailable) yield* refreshUsage();
   });
 
   const onConfigOptionsUpdated = Effect.fn("AntigravityProvider.onConfigOptionsUpdated")(function* (
@@ -519,7 +601,74 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     });
   });
 
+  const onTurnOutcome = Effect.fn("AntigravityProvider.onTurnOutcome")(function* (input: {
+    readonly model: string | undefined;
+    readonly generated: boolean;
+    readonly failure: OrchestrationV2ProviderFailure | undefined;
+  }) {
+    if (!settings.enabled || !usesSubscription) return;
+    const exhausted = isAntigravityQuotaExhaustedFailure(input.failure);
+    if (!exhausted && !input.generated) return;
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const model = input.model?.trim() || defaultModelSlug?.trim() || undefined;
+    const id = model ? `quota-model:${model}` : "quota-exhausted";
+    const changed = yield* SubscriptionRef.modify(metadata, (state) => {
+      const draft = state.draft;
+      if (draft.auth.status !== "authenticated") return [false, state] as const;
+      const existing = draft.usageLimits;
+      const last = existing?.windows ?? [];
+      const windows = last.filter((window) => window.id !== id);
+      if (!exhausted && windows.length === last.length) return [false, state] as const;
+      const checkedAt =
+        existing?.checkedAt && Date.parse(existing.checkedAt) > Date.parse(nowIso)
+          ? existing.checkedAt
+          : nowIso;
+      if (exhausted) {
+        const candidateReset =
+          input.failure?.resetAt ?? last.find((window) => window.id === id)?.resetsAt;
+        const parsedReset = candidateReset ? DateTime.make(candidateReset) : Option.none();
+        const resetIso = Option.isSome(parsedReset)
+          ? DateTime.formatIso(parsedReset.value)
+          : undefined;
+        const resetsAt =
+          resetIso && Date.parse(resetIso) > Date.parse(nowIso) ? resetIso : undefined;
+        windows.push({
+          id,
+          kind: "other",
+          label: model ?? "Antigravity quota",
+          ...(model ? { modelIds: [model] } : {}),
+          usedPercent: 100,
+          ...(resetsAt ? { resetsAt } : {}),
+        });
+      }
+      const nextUsageLimits =
+        windows.length > 0
+          ? {
+              ...makeUsageLimits({ checkedAt, windows }),
+              ...(existing?.credentialFingerprint !== undefined
+                ? { credentialFingerprint: existing.credentialFingerprint }
+                : {}),
+              ...(existing?.plan !== undefined ? { plan: existing.plan } : {}),
+            }
+          : undefined;
+      return [
+        true,
+        {
+          ...state,
+          draft: {
+            ...draft,
+            usageLimits: nextUsageLimits,
+          },
+        } satisfies AntigravityProviderState,
+      ] as const;
+    });
+    if (changed) {
+      yield* forkRepublishUsage;
+    }
+  });
+
   const clearAccountMetadata = Effect.fn("AntigravityProvider.clearAccountMetadata")(function* () {
+    yield* resetUsage;
     if (!settings.enabled) return;
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
     const previousModes = yield* SubscriptionRef.modify(metadata, (state) => [
@@ -541,6 +690,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
           workspaceSnapshots: [],
           supportedRuntimeModes: RUNTIME_MODES_WITHOUT_AUTO,
           supportsTextGeneration: false,
+          usageLimits: undefined,
         },
       } satisfies AntigravityProviderState,
     ]);
@@ -587,6 +737,24 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     onSessionStarted,
     onConfigOptionsUpdated,
     onAvailableCommands,
+    onTurnOutcome,
+    // The new sign-in may be another account. Clear and republish its limits so a failed read
+    // cannot fall back to them; the session start then reads the new account's limits.
+    onSignedIn: resetUsage.pipe(
+      Effect.andThen(
+        SubscriptionRef.update(metadata, (state) => {
+          const { usageLimits: _previousAccount, ...draft } = state.draft;
+          return { ...state, draft };
+        }),
+      ),
+      Effect.andThen(
+        Deferred.await(republish).pipe(
+          Effect.flatten,
+          Effect.provideService(PublishingUsage, true),
+        ),
+      ),
+      Effect.asVoid,
+    ),
     onSignedOut: clearAccountMetadata(),
     onAuthRequired: clearAccountMetadata(),
     snapshotForCwd,

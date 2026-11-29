@@ -861,4 +861,124 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         yield* h.assertClosed;
       }),
   );
+
+  it.effect.skipIf(windowsHost)(
+    "probes live CLI usage limits through agy -p /quota with isolated HOME and cleans up temp dirs",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        const quotaPayload = {
+          conversation_id: "",
+          status: "SUCCESS",
+          num_turns: 0,
+          command: {
+            name: "usage",
+            data: {
+              groups: [
+                {
+                  name: "Gemini Models",
+                  buckets: [
+                    {
+                      id: "gemini-weekly",
+                      name: "Weekly Limit Remaining",
+                      window: "weekly",
+                      remaining_fraction: 0,
+                      reset_time: "2026-12-03T10:00:11Z",
+                    },
+                    {
+                      id: "gemini-5h",
+                      name: "Five Hour Limit Remaining",
+                      window: "5h",
+                      disabled: true,
+                      remaining_fraction: 1,
+                    },
+                  ],
+                },
+                {
+                  name: "Claude and GPT models",
+                  buckets: [
+                    {
+                      id: "3p-weekly",
+                      name: "Weekly Limit Remaining",
+                      window: "weekly",
+                      remaining_fraction: 0.4,
+                      reset_time: "2026-12-01T12:49:09Z",
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        };
+        const quotaExecDir = h.path.join(h.directories.runtimeTemp, "quota-mock-bin");
+        const quotaExecPath = h.path.join(quotaExecDir, "agy");
+        yield* h.fs.makeDirectory(quotaExecDir, { recursive: true });
+        yield* h.fs.writeFileString(
+          quotaExecPath,
+          [
+            "#!/bin/sh",
+            'if [ "$1" = "-p" ] && [ "$2" = "/quota" ]; then',
+            `  printf '%s\\n' ${shellQuote(JSON.stringify(quotaPayload))}`,
+            "  exit 0",
+            "fi",
+            "exit 1",
+            "",
+          ].join("\n"),
+        );
+        yield* h.fs.chmod(quotaExecPath, 0o755);
+        h.controls.selected = {
+          executablePath: quotaExecPath,
+          source: "managed",
+          version: "1.5.14",
+          managedVersionDirectory: quotaExecDir,
+        };
+
+        const acpDir = h.path.join(h.profileDirectory, "antigravity-acp");
+        yield* h.fs.makeDirectory(acpDir, { recursive: true });
+        yield* h.fs.writeFileString(
+          h.path.join(acpDir, "antigravity-oauth-token"),
+          JSON.stringify({ token: { access_token: "driver-test-secret-token" } }),
+        );
+
+        const nextLimits = yield* Stream.toPull(
+          h.instance.snapshot.streamChanges.pipe(
+            Stream.filter((snapshot) => (snapshot.usageLimits?.windows.length ?? 0) > 0),
+          ),
+        );
+        yield* h.instance.snapshot.refresh;
+        const [published] = yield* nextLimits;
+        expect(published?.usageLimits?.unavailable).toBeUndefined();
+        expect(published?.usageLimits?.windows).toEqual([
+          {
+            id: "3p-weekly",
+            kind: "weekly",
+            label: "Claude & GPT · Weekly",
+            usedPercent: 60,
+            resetsAt: "2026-12-01T12:49:09.000Z",
+            windowDurationMins: 7 * 24 * 60,
+          },
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Gemini · Weekly",
+            usedPercent: 100,
+            resetsAt: "2026-12-03T10:00:11.000Z",
+            windowDurationMins: 7 * 24 * 60,
+          },
+        ]);
+        expect(published?.usageLimits?.credentialFingerprint).toMatch(/^[0-9a-f]{64}$/);
+        expect(JSON.stringify(published)).not.toContain("driver-test-secret-token");
+
+        const quotaLaunch = h.launches.find(
+          (launch) => launch.command === quotaExecPath && launch.args[0] === "-p",
+        );
+        expect(quotaLaunch).toBeDefined();
+        expect(quotaLaunch?.args).toEqual(["-p", "/quota", "--output-format", "json"]);
+        expect(quotaLaunch?.credentialKeys).toEqual([]);
+        expect(quotaLaunch?.environment.SSH_CONNECTION).toBe("127.0.0.1 0 127.0.0.1 0");
+        expect(quotaLaunch?.environment.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+        expect(yield* h.fs.exists(quotaLaunch!.environment.HOME!)).toBe(false);
+        expect(yield* h.fs.exists(quotaLaunch!.environment.TMPDIR!)).toBe(false);
+      }),
+  );
 });

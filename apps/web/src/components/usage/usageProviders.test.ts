@@ -1,6 +1,27 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { rankProvidersByMetric } from "./usageProviders";
+import {
+  PROVIDER_ORDER,
+  PROVIDER_PRESENTATION,
+  providersWithUsage,
+  rankProvidersByMetric,
+} from "./usageProviders";
+
+describe("first-party usage providers", () => {
+  it("presents and orders Devin, Mistral, and ZCode", () => {
+    expect(PROVIDER_PRESENTATION.devin.label).toBe("Devin");
+    expect(PROVIDER_PRESENTATION.mistral.label).toBe("Mistral");
+    expect(PROVIDER_PRESENTATION.zcode.label).toBe("ZCode");
+    expect(PROVIDER_ORDER).toEqual(expect.arrayContaining(["devin", "mistral", "zcode"]));
+    expect(
+      providersWithUsage([
+        { provider: "zcode", costUsd: 0, totalTokens: 1 },
+        { provider: "devin", costUsd: 0, totalTokens: 1 },
+        { provider: "mistral", costUsd: 0, totalTokens: 1 },
+      ]),
+    ).toEqual(["devin", "mistral", "zcode"]);
+  });
+});
 
 describe("rankProvidersByMetric", () => {
   it("ranks by the selected metric, highest first", () => {

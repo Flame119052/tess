@@ -1,0 +1,176 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Temporary cache fixtures use host paths.
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, describe, it } from "@effect/vitest";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import type * as EffectAcpSchema from "effect-acp/compat";
+
+import { DevinDriver } from "./driver.ts";
+import { devinUsageReader } from "./devinUsageScan.ts";
+import { devinQuotaWindows } from "./devinUsageLimits.ts";
+import {
+  emptyDevinModelCatalogState,
+  makeDevinModelCatalogStore,
+  normalizeDevinLiveConfiguration,
+  withDevinModelCatalog,
+} from "./devinModelDiscovery.ts";
+import { buildInitialDevinProviderSnapshot } from "./status.ts";
+
+const configOptions = [
+  {
+    id: "model",
+    name: "Model",
+    category: "model",
+    type: "select",
+    currentValue: "swe-2-1",
+    options: [
+      { value: "swe-2-1", name: "SWE 2.1", description: "Default coding model" },
+      { value: "claude-opus-5-5-high", name: "Claude Opus 5.5 High" },
+    ],
+  },
+  {
+    id: "thought_level",
+    name: "Thinking Level",
+    category: "thought_level",
+    type: "select",
+    currentValue: "high",
+    options: [
+      { value: "medium", name: "Medium" },
+      { value: "high", name: "High" },
+    ],
+  },
+  {
+    id: "speed",
+    name: "Speed",
+    category: "speed",
+    type: "select",
+    currentValue: "standard",
+    options: [
+      { value: "standard", name: "Standard" },
+      { value: "lightning", name: "Lightning" },
+    ],
+  },
+] satisfies ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
+
+const modeState = {
+  currentModeId: "accept-edits",
+  availableModes: [
+    { id: "accept-edits", name: "Code" },
+    { id: "plan", name: "Plan" },
+  ],
+} satisfies EffectAcpSchema.SessionModeState;
+
+describe("Devin driver", () => {
+  it("owns Devin metadata, settings defaults, and the scan usage reader", () => {
+    assert.equal(DevinDriver.driverKind, "devin");
+    assert.deepEqual(DevinDriver.metadata, {
+      displayName: "Devin",
+      supportsMultipleInstances: true,
+    });
+    assert.deepEqual(DevinDriver.defaultConfig(), {
+      enabled: false,
+      binaryPath: "",
+      accountsDirectory: "",
+      customModels: [],
+    });
+    assert.strictEqual(DevinDriver.usage, devinUsageReader);
+    assert.equal(devinUsageReader.kind, "scan");
+    assert.equal(devinUsageReader.provider, "devin");
+  });
+
+  it("builds a passive initial snapshot with only the fallback model", () => {
+    const snapshot = buildInitialDevinProviderSnapshot(DevinDriver.defaultConfig()).pipe(
+      Effect.runSync,
+    );
+    assert.equal(snapshot.enabled, false);
+    assert.equal(snapshot.status, "disabled");
+    assert.deepEqual(
+      snapshot.models.map((model) => model.slug),
+      ["default"],
+    );
+  });
+
+  it("keeps pooled usage windows labeled Daily and Weekly while account labels stay separate", () => {
+    const windows = devinQuotaWindows(
+      {
+        dailyQuotaRemainingPercent: 25,
+        dailyQuotaResetAtUnix: Date.parse("2099-01-01T00:00:00Z") / 1000,
+        weeklyQuotaRemainingPercent: 50,
+        weeklyQuotaResetAtUnix: Date.parse("2099-01-08T00:00:00Z") / 1000,
+      },
+      { id: "account-1", label: "Ada" },
+      Date.parse("2026-01-01T00:00:00Z"),
+      "2026-01-01T00:00:00.000Z",
+    );
+    assert.deepEqual(
+      windows.map((window) => window.label),
+      ["Daily", "Weekly"],
+    );
+  });
+
+  it.effect("learns live model and option configuration and persists it across refresh", () =>
+    Effect.gen(function* () {
+      const cacheDir = yield* Effect.acquireRelease(
+        Effect.promise(() => NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "devin-catalog-"))),
+        (dir) => Effect.promise(() => NodeFSP.rm(dir, { recursive: true, force: true })),
+      );
+      const instanceId = ProviderInstanceId.make("devin-test");
+      const settings = DevinDriver.defaultConfig();
+      const store = yield* makeDevinModelCatalogStore({ cacheDir, instanceId, settings });
+      const live = normalizeDevinLiveConfiguration(configOptions, modeState, null);
+
+      assert.deepEqual(
+        live.models.map((model) => model.id),
+        ["swe-2-1", "claude-opus-5-5-high"],
+      );
+      assert.equal(live.currentModelId, "swe-2-1");
+      assert.deepEqual(live.modelOptionIds, ["thought_level", "speed"]);
+      yield* store.learn(live);
+
+      const restarted = yield* makeDevinModelCatalogStore({ cacheDir, instanceId, settings });
+      const persisted = yield* restarted.get;
+      assert.notDeepEqual(persisted, emptyDevinModelCatalogState);
+      const base = yield* buildInitialDevinProviderSnapshot({
+        ...settings,
+        enabled: true,
+      });
+      const enriched = withDevinModelCatalog(
+        {
+          ...base,
+          instanceId,
+          driver: ProviderDriverKind.make("devin"),
+          displayName: "Devin",
+        },
+        persisted,
+        [],
+      );
+      const swe = enriched.models.find((model) => model.slug === "swe-2-1");
+      const opus = enriched.models.find((model) => model.slug === "claude-opus-5-5-high");
+      assert.equal(swe?.isDefault, true);
+      assert.deepEqual(
+        swe?.capabilities?.optionDescriptors?.map((descriptor) => descriptor.id),
+        ["_t3/session-mode", "thought_level", "speed"],
+      );
+      assert.equal(
+        swe?.capabilities?.optionDescriptors?.find(
+          (descriptor) => descriptor.id === "thought_level",
+        )?.role,
+        "reasoning",
+      );
+      assert.equal(
+        swe?.capabilities?.optionDescriptors?.find(
+          (descriptor) => descriptor.id === "_t3/session-mode",
+        )?.role,
+        "mode",
+      );
+      assert.deepEqual(
+        opus?.capabilities?.optionDescriptors?.map((descriptor) => descriptor.id),
+        ["_t3/session-mode"],
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});

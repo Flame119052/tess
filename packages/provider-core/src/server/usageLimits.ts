@@ -83,6 +83,13 @@ export function applyUsageLimitsUpdate(input: {
     previous === undefined ? { reason: "probeFailed" as const } : previous.unavailable;
   return {
     ...makeUsageLimits({ checkedAt: input.checkedAt, windows: merged.values() }),
+    ...(previous?.pooledAccounts !== undefined ? { pooledAccounts: previous.pooledAccounts } : {}),
+    ...(previous?.plan !== undefined ? { plan: previous.plan } : {}),
+    ...(previous?.usageDriver !== undefined ? { usageDriver: previous.usageDriver } : {}),
+    ...(previous?.credentialFingerprint !== undefined
+      ? { credentialFingerprint: previous.credentialFingerprint }
+      : {}),
+    ...(previous?.externalUsage !== undefined ? { externalUsage: previous.externalUsage } : {}),
     ...(previous?.resetCredits !== undefined ? { resetCredits: previous.resetCredits } : {}),
     ...(previous?.zeroSpendCap ? { zeroSpendCap: true } : {}),
     ...(unavailable !== undefined ? { unavailable } : {}),
@@ -106,6 +113,7 @@ function usageWindowEquals(a: ServerProviderUsageWindow, b: ServerProviderUsageW
         a.providerIds.length === b.providerIds.length &&
         a.providerIds.every((id, index) => id === b.providerIds?.[index]))) &&
     a.resetsAt === b.resetsAt &&
+    a.checkedAt === b.checkedAt &&
     a.windowDurationMins === b.windowDurationMins
   );
 }
@@ -115,6 +123,13 @@ export function resolveUsageLimitsAfterProbe(input: {
   readonly probed: ServerProviderUsageLimits | undefined;
 }): ServerProviderUsageLimits | undefined {
   const { published, probed } = input;
+  if (
+    probed?.credentialFingerprint !== undefined &&
+    published?.credentialFingerprint !== undefined &&
+    probed.credentialFingerprint !== published.credentialFingerprint
+  ) {
+    return probed;
+  }
   if (probed?.unavailable?.reason === "probeFailed" && published && !published.unavailable) {
     return published;
   }

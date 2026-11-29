@@ -48,6 +48,9 @@ const VENDOR_CATALOG_DRIVERS: ReadonlySet<string> = new Set([
   "antigravity",
   "kiro",
   "muse",
+  "devin",
+  "mistral",
+  "zcode",
 ]);
 
 // A custom endpoint, gateway, or Bedrock serves whatever names its owner chose.

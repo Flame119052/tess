@@ -42,7 +42,7 @@ const unsupported: ServerProviderUsageLimits = {
   unavailable: { reason: "unsupported" },
 };
 
-function claudeInstance(usageLimits: ServerProviderUsageLimits): ServerProvider {
+function claudeInstance(usageLimits?: ServerProviderUsageLimits): ServerProvider {
   return {
     instanceId,
     driver: claude,
@@ -60,7 +60,7 @@ function claudeInstance(usageLimits: ServerProviderUsageLimits): ServerProvider 
     models: [],
     slashCommands: [],
     skills: [],
-    usageLimits,
+    ...(usageLimits === undefined ? {} : { usageLimits }),
   };
 }
 
@@ -91,18 +91,12 @@ function hub(
   };
 }
 
-function shown(
-  own: ServerProviderUsageLimits,
+function shownProvider(
+  provider: ServerProvider,
   sources: readonly UsageLimitSourceSnapshot[],
   model: string | null,
 ) {
-  const resolved = resolveThreadDetailsLimits(
-    instanceId,
-    model,
-    [claudeInstance(own)],
-    sources,
-    now,
-  );
+  const resolved = resolveThreadDetailsLimits(instanceId, model, [provider], sources, now);
   if (resolved?.kind !== "pool") return resolved;
   return {
     kind: resolved.kind,
@@ -113,6 +107,14 @@ function shown(
       from: poolSources(window),
     })),
   };
+}
+
+function shown(
+  own: ServerProviderUsageLimits,
+  sources: readonly UsageLimitSourceSnapshot[],
+  model: string | null,
+) {
+  return shownProvider(claudeInstance(own), sources, model);
 }
 
 describe("resolveThreadDetailsLimits", () => {
@@ -146,6 +148,14 @@ describe("resolveThreadDetailsLimits", () => {
     expect(shown(unsupported, sources, "gpt-5.6-sol[1m]")).toEqual({
       kind: "pool",
       rows: [{ label: "Session", left: 70, accounts: 1, from: { hubs: ["Hub"], signedIn: false } }],
+    });
+  });
+
+  it("pools the hub when the native provider has no usage limits snapshot", () => {
+    const sources = [hub("Hub", [{ id: "a.json", limits: limitsAt(25) }])];
+    expect(shownProvider(claudeInstance(), sources, null)).toEqual({
+      kind: "pool",
+      rows: [{ label: "Session", left: 75, accounts: 1, from: { hubs: ["Hub"], signedIn: false } }],
     });
   });
 });

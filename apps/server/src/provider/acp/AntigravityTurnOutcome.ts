@@ -49,6 +49,20 @@ const decodeVerificationErrorInfo = Schema.decodeUnknownOption(
     ),
   }),
 );
+export const ANTIGRAVITY_QUOTA_EXHAUSTED_MESSAGE =
+  "You have reached your Antigravity quota for this period.";
+const CONFIRMED_QUOTA_EXHAUSTION_MESSAGE = /\bquota (?:reached|exhausted)\b/i;
+
+export function isAntigravityQuotaExhaustedFailure(
+  failure: OrchestrationV2ProviderFailure | undefined,
+): boolean {
+  return (
+    failure?.class === "usage_limit" &&
+    (failure.message === ANTIGRAVITY_QUOTA_EXHAUSTED_MESSAGE ||
+      CONFIRMED_QUOTA_EXHAUSTION_MESSAGE.test(failure.message))
+  );
+}
+
 const QUOTA_EXHAUSTED = /\breason:QUOTA_EXHAUSTED\b/;
 // Claude rejects a saved thinking block without a valid signature. It sits in the native
 // history, so every later prompt to that session fails the same way.
@@ -221,7 +235,7 @@ function turnFailure(
     return reusable(
       makeProviderFailure({
         class: "usage_limit",
-        message: "You have reached your Antigravity quota for this period.",
+        message: ANTIGRAVITY_QUOTA_EXHAUSTED_MESSAGE,
         code: apiError?.[3] ?? "QUOTA_EXHAUSTED",
         retryable: true,
         resetAt: resetAtFrom(text, now) ?? null,
@@ -278,6 +292,9 @@ function turnFailure(
 
 const conversationSegments = ["antigravity-acp", "conversations"];
 
+export const antigravityRefusalOutcome = (result: EffectAcpSchema.PromptResponse) =>
+  DateTime.now.pipe(Effect.map((now) => turnFailure(result.stopReason, undefined, now)));
+
 /**
  * Antigravity reports an upstream API failure as a chat message and `end_turn`. Its
  * session log ends that turn with an error step, so the check reads only steps the
@@ -288,8 +305,7 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
   profileDirectory: string,
   sessionId: string,
 ) {
-  const typedOnly = (result: EffectAcpSchema.PromptResponse) =>
-    DateTime.now.pipe(Effect.map((now) => turnFailure(result.stopReason, undefined, now)));
+  const typedOnly = antigravityRefusalOutcome;
   if (!NATIVE_SESSION_ID.test(sessionId)) return typedOnly;
   const segments = [...conversationSegments, `${sessionId}.db`];
   const before = yield* Effect.tryPromise({
