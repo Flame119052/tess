@@ -3,12 +3,18 @@ import {
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
   TESS_RUNTIME_RESET_PATH,
+  TESS_RUNTIME_SESSION_EVENTS_PATH,
+  TESS_RUNTIME_SESSION_MAINTAIN_PATH,
+  TESS_RUNTIME_SESSION_RESPOND_PATH,
   TESS_RUNTIME_STATUS_PATH,
   TESS_RUNTIME_TRACES_PATH,
   TESS_RUNTIME_TURN_PATH,
   TessRuntimeAbortRequest,
   TessRuntimeConfirmRequest,
   TessRuntimeResetRequest,
+  TessRuntimeSessionEvent,
+  TessRuntimeSessionMaintainRequest,
+  TessRuntimeSessionRespondRequest,
   TessRuntimeStreamEvent,
   TessRuntimeTurnRequest,
 } from "@t3tools/contracts";
@@ -33,8 +39,13 @@ const decodeTurn = Schema.decodeUnknownEffect(TessRuntimeTurnRequest);
 const decodeConfirm = Schema.decodeUnknownEffect(TessRuntimeConfirmRequest);
 const decodeAbort = Schema.decodeUnknownEffect(TessRuntimeAbortRequest);
 const decodeReset = Schema.decodeUnknownEffect(TessRuntimeResetRequest);
+const decodeMaintain = Schema.decodeUnknownEffect(TessRuntimeSessionMaintainRequest);
+const decodeRespond = Schema.decodeUnknownEffect(TessRuntimeSessionRespondRequest);
 const encodeStreamEvent = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(TessRuntimeStreamEvent)),
+);
+const encodeSessionEvent = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.toCodecJson(TessRuntimeSessionEvent)),
 );
 const decodeLimit = Schema.decodeUnknownOption(
   Schema.NumberFromString.check(Schema.isBetween({ minimum: 1, maximum: 500 })),
@@ -180,6 +191,54 @@ const tracesRoute = HttpRouter.add(
   }),
 );
 
+// "keep this session open" / "you can wrap up when idle" arrive here, as does the end prompt answer.
+const maintainRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_SESSION_MAINTAIN_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeMaintain);
+    if (body === undefined) return invalidBody("invalid_request");
+    const runtime = yield* TessRuntimeService.TessRuntimeService;
+    const maintained = yield* runtime.maintainSession(body);
+    return HttpServerResponse.jsonUnsafe(maintained, { headers: NO_STORE });
+  }),
+);
+
+const respondRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_SESSION_RESPOND_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeRespond);
+    if (body === undefined) return invalidBody("invalid_request");
+    // Neither a decision nor something said: there is no answer to act on.
+    if (body.action === undefined && body.utterance === undefined) {
+      return invalidBody("invalid_request");
+    }
+    const runtime = yield* TessRuntimeService.TessRuntimeService;
+    const answered = yield* runtime.respondToSession(body);
+    return HttpServerResponse.jsonUnsafe(answered, { headers: NO_STORE });
+  }),
+);
+
+/**
+ * Session lifecycle events as server-sent events: the end-of-session prompt while the owner is
+ * idle, and the close that follows. A voice client holds this open between turns.
+ */
+const sessionEventsRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_SESSION_EVENTS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const runtime = yield* TessRuntimeService.TessRuntimeService;
+    return eventStreamResponse(runtime.sessionEvents, encodeSessionEvent);
+  }),
+);
+
 /** Tess's fast server-side agent runtime: status, turns as server-sent events, confirmations. */
 export const layer = Layer.mergeAll(
   statusRoute,
@@ -188,4 +247,7 @@ export const layer = Layer.mergeAll(
   abortRoute,
   resetRoute,
   tracesRoute,
+  maintainRoute,
+  respondRoute,
+  sessionEventsRoute,
 );

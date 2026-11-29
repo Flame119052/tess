@@ -1,4 +1,4 @@
-import { TessTurnTrace } from "@t3tools/contracts";
+import { TessSessionCloseTrace, TessTurnTrace } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -27,7 +27,12 @@ export class TessTraceRecorder extends Context.Service<
   TessTraceRecorder,
   {
     readonly tracesPath: string;
+    /** Session closes live beside the turn traces, so a long-lived session is visible as one row. */
+    readonly sessionsPath: string;
     readonly record: (trace: TessTurnTrace) => Effect.Effect<void, TessTraceRecorderError>;
+    readonly recordSessionClose: (
+      trace: TessSessionCloseTrace,
+    ) => Effect.Effect<void, TessTraceRecorderError>;
     readonly listRecent: (
       limit?: number,
     ) => Effect.Effect<ReadonlyArray<TessTurnTrace>, TessTraceRecorderError>;
@@ -38,6 +43,9 @@ const DEFAULT_RECENT_LIMIT = 50;
 const MAX_RECENT_LIMIT = 500;
 const decodeTraceJsonLine = Schema.decodeUnknownOption(Schema.fromJsonString(TessTurnTrace));
 const encodeTraceJsonLine = Schema.encodeEffect(Schema.fromJsonString(TessTurnTrace));
+const encodeSessionCloseJsonLine = Schema.encodeEffect(
+  Schema.fromJsonString(TessSessionCloseTrace),
+);
 
 const makeWithPath = (tracesPath: string) =>
   Effect.fn("TessTraceRecorder.makeWithPath")(function* () {
@@ -45,6 +53,7 @@ const makeWithPath = (tracesPath: string) =>
     const path = yield* Path.Path;
     const writeLock = yield* Semaphore.make(1);
     const parentDir = path.dirname(tracesPath);
+    const sessionsPath = path.join(parentDir, "sessions.jsonl");
 
     const record: TessTraceRecorder["Service"]["record"] = Effect.fn("TessTraceRecorder.record")(
       function* (trace) {
@@ -75,6 +84,36 @@ const makeWithPath = (tracesPath: string) =>
         );
       },
     );
+
+    const recordSessionClose: TessTraceRecorder["Service"]["recordSessionClose"] = Effect.fn(
+      "TessTraceRecorder.recordSessionClose",
+    )(function* (trace) {
+      const line = yield* encodeSessionCloseJsonLine(trace).pipe(
+        Effect.mapError(
+          (cause) =>
+            new TessTraceRecorderError({
+              operation: "record",
+              path: sessionsPath,
+              cause,
+            }),
+        ),
+      );
+      yield* writeLock.withPermits(1)(
+        Effect.gen(function* () {
+          yield* fs.makeDirectory(parentDir, { recursive: true });
+          yield* fs.writeFileString(sessionsPath, `${line}\n`, { flag: "a" });
+        }).pipe(
+          Effect.mapError(
+            (cause) =>
+              new TessTraceRecorderError({
+                operation: "record",
+                path: sessionsPath,
+                cause,
+              }),
+          ),
+        ),
+      );
+    });
 
     const listRecent: TessTraceRecorder["Service"]["listRecent"] = Effect.fn(
       "TessTraceRecorder.listRecent",
@@ -111,7 +150,9 @@ const makeWithPath = (tracesPath: string) =>
 
     return TessTraceRecorder.of({
       tracesPath,
+      sessionsPath,
       record,
+      recordSessionClose,
       listRecent,
     });
   })();

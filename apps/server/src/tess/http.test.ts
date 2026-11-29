@@ -9,6 +9,9 @@ import {
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
   TESS_RUNTIME_RESET_PATH,
+  TESS_RUNTIME_SESSION_EVENTS_PATH,
+  TESS_RUNTIME_SESSION_MAINTAIN_PATH,
+  TESS_RUNTIME_SESSION_RESPOND_PATH,
   TESS_RUNTIME_STATUS_PATH,
   TESS_RUNTIME_TRACES_PATH,
   TESS_RUNTIME_TURN_PATH,
@@ -25,6 +28,8 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TessHttp from "./http.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
+import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
+import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
 import * as TessTraceRecorder from "./TessTraceRecorder.ts";
 
@@ -165,6 +170,30 @@ const withServer = <A, E>(
         ]),
       ),
       Layer.provide(TessTraceRecorder.layerWithPath(tracesPath)),
+      // The idle window the session routes drive, and a driver that never opens a CLI here.
+      Layer.provide(
+        TessSessionLifecycle.layerWithConfig(
+          Effect.succeed({ inactivityTimeoutMs: 900_000, endPromptGraceMs: 25_000 }),
+        ),
+      ),
+      Layer.provide(
+        TessSubscriptionAdapter.layerWithDriver({
+          describe: () =>
+            Effect.fail(
+              new TessSubscriptionAdapter.TessSubscriptionError({
+                code: "not_configured",
+                detail: "no provider instance is connected",
+              }),
+            ),
+          openSession: () =>
+            Effect.fail(
+              new TessSubscriptionAdapter.TessSubscriptionError({
+                code: "not_configured",
+                detail: "no provider instance is connected",
+              }),
+            ),
+        }),
+      ),
       Layer.provide(
         ServerSettings.layerTest({
           tessRuntime: {
@@ -235,6 +264,21 @@ describe("Tess runtime routes", () => {
           activeTurnId: null,
           messageCount: 0,
           pendingConfirmations: [],
+          subscription: {
+            providerInstanceId: "",
+            model: "test-model",
+            ready: false,
+            warmSessionCount: 0,
+          },
+          session: {
+            sessionId: "default",
+            state: "active",
+            maintainSession: false,
+            idleMs: 0,
+            inactivityTimeoutMs: 900_000,
+            endPromptGraceMs: 25_000,
+            promptExpiresAt: null,
+          },
         });
         expect(status.toolNames).toContain("get_current_time");
       }),
@@ -455,6 +499,104 @@ describe("Tess runtime routes", () => {
           );
           expect(status).toMatchObject({ messageCount: 0 });
         }),
+    ),
+  );
+
+  it.effect("pins and releases the session through the maintain route", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const pinned = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_SESSION_MAINTAIN_PATH, { maintainSession: true }, call),
+        );
+        expect(pinned.status).toBe(200);
+        expect(yield* Effect.promise(() => pinned.json())).toMatchObject({
+          sessionId: "default",
+          maintainSession: true,
+          session: { maintainSession: true, state: "active" },
+        });
+
+        const released = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_SESSION_MAINTAIN_PATH, { maintainSession: false }, call),
+        );
+        expect(yield* Effect.promise(() => released.json())).toMatchObject({
+          maintainSession: false,
+        });
+      }),
+    ),
+  );
+
+  it.effect("answers the end-of-session prompt by action or by what was said", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const kept = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_SESSION_RESPOND_PATH, { action: "keep" }, call),
+        );
+        expect(kept.status).toBe(200);
+        expect(yield* Effect.promise(() => kept.json())).toMatchObject({
+          sessionId: "default",
+          action: "keep",
+          state: "active",
+          ended: false,
+        });
+
+        const spoken = yield* Effect.promise(() =>
+          postJson(
+            TESS_RUNTIME_SESSION_RESPOND_PATH,
+            { utterance: "You can wrap up when idle." },
+            call,
+          ),
+        );
+        expect(yield* Effect.promise(() => spoken.json())).toMatchObject({
+          action: "end",
+          state: "ended",
+          ended: true,
+        });
+
+        // Neither a decision nor a reply: nothing to act on.
+        const empty = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_SESSION_RESPOND_PATH, {}, call),
+        );
+        expect(empty.status).toBe(400);
+        expect(yield* Effect.promise(() => empty.json())).toEqual({ error: "invalid_request" });
+
+        const malformed = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_SESSION_RESPOND_PATH, { action: "maybe" }, call),
+        );
+        expect(malformed.status).toBe(400);
+
+        const status = yield* Effect.promise(() =>
+          call(TESS_RUNTIME_STATUS_PATH).then((response) => response.json()),
+        );
+        expect(status).toMatchObject({ session: { state: "ended" } });
+      }),
+    ),
+  );
+
+  it.effect("holds the session lifecycle open as server-sent events", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() => call(TESS_RUNTIME_SESSION_EVENTS_PATH));
+        expect(response.status).toBe(200);
+        expect(response.headers.get("content-type")).toContain("text/event-stream");
+        yield* Effect.promise(() => response.body!.cancel());
+      }),
+    ),
+  );
+
+  it.effect("refuses the session routes to a client without the orchestrate scope", () =>
+    withServer({ replies: [], scopes: [AuthOrchestrationReadScope] }, ({ call }) =>
+      Effect.gen(function* () {
+        const maintain = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_SESSION_MAINTAIN_PATH, { maintainSession: true }, call),
+        );
+        expect(maintain.status).toBe(403);
+        const respond = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_SESSION_RESPOND_PATH, { action: "keep" }, call),
+        );
+        expect(respond.status).toBe(403);
+        const events = yield* Effect.promise(() => call(TESS_RUNTIME_SESSION_EVENTS_PATH));
+        expect(events.status).toBe(403);
+      }),
     ),
   );
 });

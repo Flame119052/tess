@@ -17,7 +17,9 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import type { ActiveThreadListEntry } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -25,6 +27,8 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
+import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
+import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
 import * as TessTraceRecorder from "./TessTraceRecorder.ts";
 
@@ -68,6 +72,56 @@ const layerModel = (steps: ReadonlyArray<Step>, requests: Requests) =>
       });
     }),
   );
+
+interface FakeCli {
+  readonly driver: TessSubscriptionAdapter.TessSubscriptionDriver;
+  readonly opened: Ref.Ref<ReadonlyArray<TessSubscriptionAdapter.TessSubscriptionSessionRequest>>;
+  readonly spoken: Ref.Ref<ReadonlyArray<string>>;
+  readonly closed: Ref.Ref<number>;
+}
+
+/** The owner's connected CLI, faked: it records what it was told and streams a scripted reply. */
+const makeFakeCli = (options?: {
+  readonly chunks?: ReadonlyArray<Chunk>;
+}): Effect.Effect<FakeCli> =>
+  Effect.gen(function* () {
+    const opened = yield* Ref.make<
+      ReadonlyArray<TessSubscriptionAdapter.TessSubscriptionSessionRequest>
+    >([]);
+    const spoken = yield* Ref.make<ReadonlyArray<string>>([]);
+    const closed = yield* Ref.make(0);
+    const chunks = options?.chunks ?? [text("It's "), text("quarter past three."), finish];
+    const driver: TessSubscriptionAdapter.TessSubscriptionDriver = {
+      describe: ({ providerInstanceId }) =>
+        Effect.succeed({
+          instanceId: providerInstanceId,
+          driverKind: "claude",
+          enabled: true,
+          modelIds: ["claude-sonnet-4"],
+        }),
+      openSession: (request) =>
+        Effect.gen(function* () {
+          yield* Ref.update(opened, (seen) => [...seen, request]);
+          return {
+            stream: ({ text: said }) =>
+              Stream.unwrap(
+                Effect.gen(function* () {
+                  yield* Ref.update(spoken, (seen) => [...seen, said]);
+                  return Stream.fromIterable(chunks);
+                }),
+              ),
+            close: Ref.update(closed, (count) => count + 1),
+          };
+        }),
+    };
+    return { driver, opened, spoken, closed };
+  });
+
+const subscriptionSettings = {
+  providerMode: "subscription-cli",
+  subscriptionProviderInstanceId: "claude-main",
+  subscriptionModel: "claude-sonnet-4",
+};
 
 const destructiveTool: TessToolRegistry.TessToolDefinition = {
   name: "delete_thread",
@@ -125,13 +179,43 @@ const layerThreadTools = TessToolRegistry.layer.pipe(
   ),
 );
 
+const FIFTEEN_MINUTES = 900_000;
+const GRACE = 25_000;
+
+const lifecycleConfig = {
+  inactivityTimeoutMs: FIFTEEN_MINUTES,
+  endPromptGraceMs: GRACE,
+};
+
 interface RuntimeOptions {
   readonly steps: ReadonlyArray<Step>;
   readonly tracesPath: string;
   readonly tools?: ReadonlyArray<TessToolRegistry.TessToolDefinition>;
   readonly enabled?: boolean;
   readonly registryLayer?: Layer.Layer<TessToolRegistry.TessToolRegistry>;
+  /** Settings beyond the model and base URL a test needs, such as subscription mode. */
+  readonly settings?: Record<string, unknown>;
+  /** The official-CLI driver subscription mode runs through; a fake in every test. */
+  readonly driver?: TessSubscriptionAdapter.TessSubscriptionDriver;
 }
+
+/** A driver that would reach a real CLI; tests that do not name one must never call it. */
+const unavailableDriver: TessSubscriptionAdapter.TessSubscriptionDriver = {
+  describe: () =>
+    Effect.fail(
+      new TessSubscriptionAdapter.TessSubscriptionError({
+        code: "not_configured",
+        detail: "no provider instance is connected",
+      }),
+    ),
+  openSession: () =>
+    Effect.fail(
+      new TessSubscriptionAdapter.TessSubscriptionError({
+        code: "not_configured",
+        detail: "no provider instance is connected",
+      }),
+    ),
+};
 
 const layerRuntime = (options: RuntimeOptions, requests: Requests) =>
   TessRuntimeService.layer.pipe(
@@ -143,13 +227,16 @@ const layerRuntime = (options: RuntimeOptions, requests: Requests) =>
         ),
     ),
     Layer.provide(TessTraceRecorder.layerWithPath(options.tracesPath)),
+    Layer.provide(TessSessionLifecycle.layerWithConfig(Effect.succeed(lifecycleConfig))),
+    Layer.provide(TessSubscriptionAdapter.layerWithDriver(options.driver ?? unavailableDriver)),
     Layer.provide(
       ServerSettings.layerTest({
         tessRuntime: {
           enabled: options.enabled ?? true,
           baseUrl: "https://api.test/v1",
           model: "test-model",
-        },
+          ...options.settings,
+        } as never,
       }),
     ),
     Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
@@ -158,6 +245,8 @@ const layerRuntime = (options: RuntimeOptions, requests: Requests) =>
 interface RuntimeFixture {
   readonly runtime: TessRuntimeService.TessRuntimeService["Service"];
   readonly tracesPath: string;
+  /** Session closes are logged beside the turn traces. */
+  readonly sessionsPath: string;
   readonly requests: Requests;
   readonly fs: FileSystem.FileSystem;
 }
@@ -174,7 +263,10 @@ const withRuntime = <A, E>(
     const requests = yield* Ref.make<ReadonlyArray<TessModelClient.TessModelChatRequest>>([]);
     const context = yield* Layer.build(layerRuntime({ ...options, tracesPath }, requests));
     const runtime = Context.get(context, TessRuntimeService.TessRuntimeService);
-    return yield* body({ runtime, tracesPath, requests, fs }).pipe(Effect.provide(context));
+    const sessionsPath = `${directory}/sessions.jsonl`;
+    return yield* body({ runtime, tracesPath, sessionsPath, requests, fs }).pipe(
+      Effect.provide(context),
+    );
   }).pipe(
     Effect.scoped,
     // The trace log and the temporary folder are the only host services a turn needs.
@@ -197,6 +289,20 @@ const eventsOfType = <T extends TessRuntimeStreamEvent["type"]>(
   events.filter(
     (event): event is Extract<TessRuntimeStreamEvent, { readonly type: T }> => event.type === type,
   );
+
+/** Gives forked effects (a subscription, a warm session, an idle timer) a chance to start. */
+const awaitSettled = Effect.forEach([1, 2, 3, 4, 5, 6], () => Effect.yieldNow, { discard: true });
+
+/** Drains the runtime's session lifecycle into a queue the test reads in order. */
+const collectSessionEvents = (runtime: TessRuntimeService.TessRuntimeService["Service"]) =>
+  Effect.gen(function* () {
+    const events = yield* Queue.unbounded<TessRuntimeSessionEvent>();
+    yield* Stream.runForEach(runtime.sessionEvents, (event) => Queue.offer(events, event)).pipe(
+      Effect.forkScoped,
+    );
+    yield* awaitSettled;
+    return events;
+  });
 
 const collect = (events: TessRuntimeStreamEvent[]) => (event: TessRuntimeStreamEvent) =>
   Effect.sync(() => {
@@ -486,5 +592,215 @@ describe("TessRuntimeService", () => {
         expect(status).toBe(false);
       }),
     ),
+  );
+
+  it.effect("runs a subscription turn on the warm CLI session and speaks it in sentences", () =>
+    Effect.gen(function* () {
+      const cli = yield* makeFakeCli();
+      yield* withRuntime(
+        { steps: [], settings: subscriptionSettings, driver: cli.driver },
+        ({ runtime }) =>
+          Effect.gen(function* () {
+            // Warmed at startup, before the first word is spoken.
+            yield* awaitSettled;
+            expect(yield* Ref.get(cli.opened)).toHaveLength(1);
+
+            const events: TessRuntimeStreamEvent[] = [];
+            yield* runtime
+              .runTurn({ input: "What time is it?" })
+              .pipe(Stream.runForEach(collect(events)));
+
+            expect(sentencesOf(events)).toEqual(["It's quarter past three."]);
+            expect(doneOf(events)).toMatchObject({
+              model: "claude-sonnet-4",
+              outcome: "completed",
+            });
+            expect(yield* Ref.get(cli.spoken)).toEqual(["What time is it?"]);
+            // The turn reused the warm session instead of starting another CLI.
+            expect(yield* Ref.get(cli.opened)).toHaveLength(1);
+
+            const [opened] = yield* Ref.get(cli.opened);
+            expect(opened?.providerInstanceId).toBe("claude-main");
+            expect(opened?.model).toBe("claude-sonnet-4");
+            // Only the voice-first constitution and Tess's own manifest reach the CLI.
+            expect(opened?.systemPrompt).toContain(
+              "You are Tess, Krishay's fast, voice-first personal assistant inside T3 Code.",
+            );
+            expect(opened?.systemPrompt).toContain("Tools you may call:");
+            expect(opened?.systemPrompt).toContain("- get_current_time:");
+            expect(opened?.tools.map((tool) => tool.name)).toEqual(["get_current_time"]);
+            for (const boilerplate of ["apply_patch", "bash", "write_file", "cwd"]) {
+              expect(opened?.systemPrompt).not.toContain(boilerplate);
+            }
+
+            // Repeating the turn costs no new CLI process.
+            yield* runtime.runTurn({ input: "Thanks." }).pipe(Stream.runDrain);
+            expect(yield* Ref.get(cli.opened)).toHaveLength(1);
+            expect(yield* Ref.get(cli.closed)).toBe(0);
+          }),
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("reports the subscription instance and its warm sessions in status", () =>
+    Effect.gen(function* () {
+      const cli = yield* makeFakeCli();
+      yield* withRuntime(
+        { steps: [], settings: subscriptionSettings, driver: cli.driver },
+        ({ runtime }) =>
+          Effect.gen(function* () {
+            yield* awaitSettled;
+            const status = yield* runtime.status;
+            expect(status.configured).toBe(true);
+            expect(status.providerMode).toBe("subscription-cli");
+            expect(status.subscription).toMatchObject({
+              providerInstanceId: "claude-main",
+              model: "claude-sonnet-4",
+              ready: true,
+              detail: null,
+            });
+            expect(status.subscription.warmSessionCount).toBeGreaterThanOrEqual(1);
+          }),
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "ends a session after fifteen quiet minutes, clears its history, and warms the next one",
+    () =>
+      Effect.gen(function* () {
+        const cli = yield* makeFakeCli();
+        yield* withRuntime(
+          { steps: [], settings: subscriptionSettings, driver: cli.driver },
+          ({ runtime, sessionsPath, fs }) =>
+            Effect.gen(function* () {
+              const events: TessRuntimeStreamEvent[] = [];
+              yield* runtime
+                .runTurn({ input: "What time is it?" })
+                .pipe(Stream.runForEach(collect(events)));
+              expect(
+                yield* runtime.status.pipe(Effect.map((status) => status.messageCount)),
+              ).toBeGreaterThan(0);
+
+              const sessionEvents = yield* collectSessionEvents(runtime);
+              yield* awaitSettled;
+
+              // A turn counts as activity, so the fifteen minutes start from its end.
+              yield* TestClock.adjust("15 minutes");
+              yield* awaitSettled;
+              const prompt = yield* Queue.take(sessionEvents);
+              expect(prompt).toMatchObject({
+                type: "session_end_prompt",
+                sessionId: "default",
+                prompt:
+                  "We've been quiet for 15 minutes. Alright if I end this session and start fresh next time?",
+              });
+              expect(yield* runtime.status.pipe(Effect.map((status) => status.session.state))).toBe(
+                "awaiting_end_decision",
+              );
+
+              const answered = yield* runtime.respondToSession({ action: "end" });
+              expect(answered).toMatchObject({
+                sessionId: "default",
+                action: "end",
+                state: "ended",
+                ended: true,
+              });
+              expect(yield* Queue.take(sessionEvents)).toMatchObject({
+                type: "session_ended",
+                reason: "user",
+              });
+
+              // The history is gone and a fresh session was warmed in its place.
+              expect(yield* runtime.status.pipe(Effect.map((status) => status.messageCount))).toBe(
+                0,
+              );
+              expect(yield* Ref.get(cli.closed)).toBe(1);
+              expect(yield* Ref.get(cli.opened)).toHaveLength(2);
+
+              const closes = (yield* fs.readFileString(sessionsPath))
+                .split("\n")
+                .filter(Boolean)
+                .map((line) => JSON.parse(line) as Record<string, unknown>);
+              expect(closes).toHaveLength(1);
+              expect(closes[0]).toMatchObject({
+                kind: "session_close",
+                session_id: "default",
+                reason: "user",
+                prewarmed: true,
+                cleared_messages: 2,
+              });
+              expect(closes[0]!.duration_ms).toBeGreaterThanOrEqual(FIFTEEN_MINUTES);
+            }),
+        );
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "a pinned session outlives the idle window, and releasing it lets the prompt return",
+    () =>
+      Effect.gen(function* () {
+        const cli = yield* makeFakeCli();
+        yield* withRuntime(
+          { steps: [], settings: subscriptionSettings, driver: cli.driver },
+          ({ runtime }) =>
+            Effect.gen(function* () {
+              const sessionEvents = yield* collectSessionEvents(runtime);
+
+              const pinned = yield* runtime.maintainSession({ maintainSession: true });
+              expect(pinned).toMatchObject({ maintainSession: true, session: { state: "active" } });
+
+              yield* TestClock.adjust("45 minutes");
+              yield* awaitSettled;
+              expect(yield* Queue.size(sessionEvents)).toBe(0);
+
+              const released = yield* runtime.maintainSession({ maintainSession: false });
+              expect(released.session).toMatchObject({ maintainSession: false, state: "active" });
+              yield* TestClock.adjust("15 minutes");
+              yield* awaitSettled;
+              expect(yield* Queue.take(sessionEvents)).toMatchObject({
+                type: "session_end_prompt",
+              });
+
+              // The spoken answer keeps it without ending it.
+              const kept = yield* runtime.respondToSession({ utterance: "Keep it open please." });
+              expect(kept).toMatchObject({ action: "keep", ended: false, state: "active" });
+            }),
+        );
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("ends the session on its own when the grace window passes unanswered", () =>
+    Effect.gen(function* () {
+      const cli = yield* makeFakeCli();
+      yield* withRuntime(
+        { steps: [], settings: subscriptionSettings, driver: cli.driver },
+        ({ runtime, sessionsPath, fs }) =>
+          Effect.gen(function* () {
+            const sessionEvents = yield* collectSessionEvents(runtime);
+            // An unpinned window counts from now, so the timer exists before the clock moves.
+            yield* runtime.maintainSession({ maintainSession: false });
+            yield* awaitSettled;
+
+            yield* TestClock.adjust("15 minutes");
+            yield* awaitSettled;
+            yield* Queue.take(sessionEvents);
+            yield* TestClock.adjust("25 seconds");
+            yield* awaitSettled;
+            expect(yield* Queue.take(sessionEvents)).toMatchObject({
+              type: "session_ended",
+              reason: "grace_expired",
+            });
+
+            const status = yield* runtime.status;
+            expect(status.session).toMatchObject({ state: "ended", promptExpiresAt: null });
+            const closes = (yield* fs.readFileString(sessionsPath))
+              .split("\n")
+              .filter(Boolean)
+              .map((line) => JSON.parse(line) as Record<string, unknown>);
+            expect(closes[0]).toMatchObject({ reason: "grace_expired", prewarmed: true });
+          }),
+      );
+    }).pipe(Effect.scoped),
   );
 });

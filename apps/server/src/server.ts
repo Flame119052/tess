@@ -65,6 +65,8 @@ import { speechStreamRouteLayer } from "./speech/stream.ts";
 import * as TessHttp from "./tess/http.ts";
 import * as TessModelClient from "./tess/TessModelClient.ts";
 import * as TessRuntimeService from "./tess/TessRuntimeService.ts";
+import * as TessSessionLifecycle from "./tess/TessSessionLifecycle.ts";
+import * as TessSubscriptionAdapter from "./tess/TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./tess/TessToolRegistry.ts";
 import * as TessTraceRecorder from "./tess/TessTraceRecorder.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
@@ -908,11 +910,14 @@ const layerCommandReadiness = HttpRouter.middleware(
   { global: true },
 );
 
-// tess: the fast runtime with its model client, tools, and trace log, built once for its routes.
+// tess: the fast runtime with its model client, tools, trace log, idle-session lifecycle, and the
+// subscription adapter that runs turns through an already-connected provider CLI.
 const layerTessRuntime = TessRuntimeService.layer.pipe(
   Layer.provide(TessModelClient.layer),
   Layer.provide(TessToolRegistry.layer),
   Layer.provide(TessTraceRecorder.layer),
+  Layer.provide(TessSessionLifecycle.layer),
+  Layer.provide(TessSubscriptionAdapter.layerFromProviderInstanceRegistry),
 );
 
 const layerMakeRoutes = Layer.mergeAll(

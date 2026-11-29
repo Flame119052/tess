@@ -2,12 +2,20 @@ import {
   DEFAULT_TESS_SESSION_ID,
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
+  TESS_RUNTIME_SESSION_EVENTS_PATH,
+  TESS_RUNTIME_SESSION_MAINTAIN_PATH,
+  TESS_RUNTIME_SESSION_RESPOND_PATH,
   TESS_RUNTIME_STATUS_PATH,
   TESS_RUNTIME_TURN_PATH,
+  TessRuntimeSessionEvent,
   TessRuntimeStreamEvent,
   type TessRuntimeAbortResponse,
   type TessRuntimeConfirmRequest,
   type TessRuntimeConfirmResponse,
+  type TessRuntimeSessionMaintainRequest,
+  type TessRuntimeSessionMaintainResponse,
+  type TessRuntimeSessionRespondRequest,
+  type TessRuntimeSessionRespondResponse,
   type TessRuntimeStatus,
   type TessRuntimeTurnRequest,
 } from "@t3tools/contracts";
@@ -44,6 +52,9 @@ export class TessRuntimeClientError extends Schema.TaggedError<TessRuntimeClient
 export type TessRuntimeClientErrorCode = TessRuntimeClientError["code"];
 
 const decodeEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessRuntimeStreamEvent));
+const decodeSessionEvent = Schema.decodeUnknownOption(
+  Schema.fromJsonString(TessRuntimeSessionEvent),
+);
 
 type Fetch = typeof globalThis.fetch;
 
@@ -121,7 +132,8 @@ const postJson = (
     path,
     {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      // Merged, not replaced: a POST still carries the session's authorization.
+      headers: { ...requestInitFor(prepared).headers, "content-type": "application/json" },
       body: JSON.stringify(body),
     },
     fetchFn,
@@ -168,10 +180,11 @@ export interface TessRuntimeTurnStream {
   readonly abort: () => void;
 }
 
-async function* readEvents(
+async function* readEvents<Event>(
   body: ReadableStream<Uint8Array>,
   signal: AbortSignal,
-): AsyncGenerator<TessRuntimeStreamEvent> {
+  decode: (payload: string) => Option.Option<Event>,
+): AsyncGenerator<Event> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   const parser = createTessSseParser();
@@ -186,12 +199,12 @@ async function* readEvents(
       const payloads =
         value === undefined ? [] : parser.push(decoder.decode(value, { stream: true }));
       for (const payload of payloads) {
-        const event = decodeEvent(payload);
+        const event = decode(payload);
         if (Option.isSome(event)) yield event.value;
       }
     }
     for (const payload of parser.flush()) {
-      const event = decodeEvent(payload);
+      const event = decode(payload);
       if (Option.isSome(event)) yield event.value;
     }
   } catch (cause) {
@@ -255,7 +268,7 @@ export const streamTessRuntimeTurn = async (input: {
   return {
     events: (async function* () {
       try {
-        yield* readEvents(response.body!, controller.signal);
+        yield* readEvents(response.body!, controller.signal, decodeEvent);
       } finally {
         input.signal?.removeEventListener("abort", onAbort);
       }
@@ -265,3 +278,96 @@ export const streamTessRuntimeTurn = async (input: {
 };
 
 async function* emptyEvents(): AsyncGenerator<TessRuntimeStreamEvent> {}
+
+/**
+ * "keep this session open" and "you can wrap up when idle": the owner pinning a session, or
+ * releasing it back to the fifteen-minute idle window.
+ */
+export const maintainTessRuntimeSession = (
+  prepared: PreparedConnection,
+  request: TessRuntimeSessionMaintainRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessRuntimeSessionMaintainResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_SESSION_MAINTAIN_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessRuntimeSessionMaintainResponse>;
+
+/**
+ * Answers the end-of-session prompt. The voice client may post the decision outright or the words
+ * it heard; the server reads a spoken answer with the same interpreter this package exports.
+ */
+export const respondToTessRuntimeSession = (
+  prepared: PreparedConnection,
+  request: TessRuntimeSessionRespondRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessRuntimeSessionRespondResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_SESSION_RESPOND_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessRuntimeSessionRespondResponse>;
+
+export interface TessRuntimeSessionEventStream {
+  readonly events: AsyncIterable<TessRuntimeSessionEvent>;
+  readonly abort: () => void;
+}
+
+/**
+ * Holds the session lifecycle open between turns: the end-of-session prompt arrives here while the
+ * owner is idle, and the close follows if the grace window passes with no answer.
+ */
+export const streamTessRuntimeSessionEvents = async (input: {
+  readonly prepared: PreparedConnection;
+  readonly signal?: AbortSignal;
+  readonly fetch?: Fetch;
+}): Promise<TessRuntimeSessionEventStream> => {
+  const fetchFn = input.fetch ?? globalThis.fetch;
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (input.signal?.aborted) controller.abort();
+  input.signal?.addEventListener("abort", onAbort, { once: true });
+
+  const requestInit = requestInitFor(input.prepared);
+  let response: Response;
+  try {
+    response = await fetchFn(urlFor(input.prepared, TESS_RUNTIME_SESSION_EVENTS_PATH), {
+      ...requestInit,
+      method: "GET",
+      signal: controller.signal,
+    });
+  } catch (cause) {
+    input.signal?.removeEventListener("abort", onAbort);
+    if (controller.signal.aborted) return { events: emptySessionEvents(), abort: () => {} };
+    throw new TessRuntimeClientError({
+      code: "unreachable",
+      detail: "Could not reach the Tess fast runtime.",
+      cause,
+    });
+  }
+
+  if (!response.ok || response.body === null) {
+    input.signal?.removeEventListener("abort", onAbort);
+    throw new TessRuntimeClientError({
+      code: "rejected",
+      detail: `The Tess fast runtime answered ${response.status}.`,
+      status: response.status,
+    });
+  }
+
+  return {
+    events: (async function* () {
+      try {
+        yield* readEvents(response.body!, controller.signal, decodeSessionEvent);
+      } finally {
+        input.signal?.removeEventListener("abort", onAbort);
+      }
+    })(),
+    abort: () => controller.abort(),
+  };
+};
+
+async function* emptySessionEvents(): AsyncGenerator<TessRuntimeSessionEvent> {}

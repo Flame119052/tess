@@ -2,7 +2,15 @@ import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { BearerConnectionTarget } from "../connection/model.ts";
 import type { PreparedConnection } from "../connection/model.ts";
-import { getTessRuntimeStatus, streamTessRuntimeTurn, TessRuntimeClientError } from "./runtime.ts";
+import {
+  getTessRuntimeStatus,
+  interpretTessSessionReply,
+  maintainTessRuntimeSession,
+  respondToTessRuntimeSession,
+  streamTessRuntimeSessionEvents,
+  streamTessRuntimeTurn,
+  TessRuntimeClientError,
+} from "./index.ts";
 
 type Fetch = typeof globalThis.fetch;
 
@@ -156,10 +164,125 @@ describe("Tess runtime client", () => {
       messageCount: 0,
       toolNames: [],
       pendingConfirmations: [],
+      subscription: {
+        providerInstanceId: "",
+        model: "test-model",
+        ready: false,
+        detail: "Subscription mode needs a connected provider instance in Tess settings.",
+        warmSessionCount: 0,
+      },
+      session: {
+        sessionId: "default",
+        state: "active",
+        maintainSession: false,
+        idleMs: 0,
+        inactivityTimeoutMs: 900_000,
+        endPromptGraceMs: 25_000,
+        promptExpiresAt: null,
+      },
     };
     const fetchMock = vi.fn<Fetch>(async () => Response.json(status));
 
     await expect(getTessRuntimeStatus(prepared(bearer), fetchMock)).resolves.toEqual(status);
     expect(fetchMock.mock.calls[0]![0]).toBe("https://tess.example.test/api/tess/runtime/status");
+  });
+
+  it("pins a session open through the maintain route", async () => {
+    const answer = {
+      sessionId: "default",
+      maintainSession: true,
+      session: {
+        sessionId: "default",
+        state: "active" as const,
+        maintainSession: true,
+        idleMs: 0,
+        inactivityTimeoutMs: 900_000,
+        endPromptGraceMs: 25_000,
+        promptExpiresAt: null,
+      },
+    };
+    const fetchMock = vi.fn<Fetch>(async () => Response.json(answer));
+
+    await expect(
+      maintainTessRuntimeSession(
+        prepared(bearer),
+        { maintainSession: true, sessionId: "default" },
+        fetchMock,
+      ),
+    ).resolves.toEqual(answer);
+
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("https://tess.example.test/api/tess/runtime/session/maintain");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      maintainSession: true,
+      sessionId: "default",
+    });
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer session-token");
+  });
+
+  it("answers the end-of-session prompt with words or a decision", async () => {
+    const fetchMock = vi.fn<Fetch>(async () =>
+      Response.json({
+        sessionId: "default",
+        action: "keep",
+        state: "active",
+        ended: false,
+        maintainSession: false,
+      }),
+    );
+
+    const answer = await respondToTessRuntimeSession(
+      prepared(bearer),
+      { utterance: "Keep it open please." },
+      fetchMock,
+    );
+    expect(answer).toMatchObject({ action: "keep", ended: false });
+    expect(fetchMock.mock.calls[0]![0]).toBe(
+      "https://tess.example.test/api/tess/runtime/session/respond",
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[0]![1]?.body))).toEqual({
+      utterance: "Keep it open please.",
+    });
+  });
+
+  it("reads session lifecycle events as they arrive", async () => {
+    const fetchMock = vi.fn<Fetch>(async () =>
+      sseResponse([
+        {
+          type: "session_end_prompt",
+          sessionId: "default",
+          prompt:
+            "We've been quiet for 15 minutes. Alright if I end this session and start fresh next time?",
+          inactivityTimeoutMs: 900_000,
+          endPromptGraceMs: 25_000,
+          expiresAt: "2026-05-01T10:15:25.000Z",
+        },
+        { type: "session_ended", sessionId: "default", reason: "grace_expired" },
+      ]),
+    );
+
+    const stream = await streamTessRuntimeSessionEvents({
+      prepared: prepared(null),
+      fetch: fetchMock,
+    });
+    expect(await collect(stream.events)).toEqual([
+      expect.objectContaining({ type: "session_end_prompt", sessionId: "default" }),
+      { type: "session_ended", sessionId: "default", reason: "grace_expired" },
+    ]);
+
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("https://tess.example.test/api/tess/runtime/session/events");
+    expect(init?.method).toBe("GET");
+    // The cookie client sends no authorization header; the desktop path holds the cookie.
+    expect(new Headers(init?.headers).get("authorization")).toBeNull();
+  });
+
+  it("reads a spoken answer the same way the server does", () => {
+    expect(interpretTessSessionReply("Yes, keep this session open.")).toBe("keep");
+    expect(interpretTessSessionReply("Don't end it yet.")).toBe("keep");
+    expect(interpretTessSessionReply("You can wrap up when idle.")).toBe("end");
+    expect(interpretTessSessionReply("Yes, go ahead.")).toBe("end");
+    expect(interpretTessSessionReply("What's the weather like?")).toBeNull();
   });
 });

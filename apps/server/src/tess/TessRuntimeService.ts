@@ -9,9 +9,15 @@ import {
   type TessRuntimeConfirmResponse,
   type TessRuntimeResetRequest,
   type TessRuntimeResetResponse,
+  type TessRuntimeSessionEvent,
+  type TessRuntimeSessionMaintainRequest,
+  type TessRuntimeSessionMaintainResponse,
+  type TessRuntimeSessionRespondRequest,
+  type TessRuntimeSessionRespondResponse,
   type TessRuntimeStatus,
   type TessRuntimeStreamEvent,
   type TessRuntimeTurnRequest,
+  type TessSessionStatus,
   type TessTraceMessage,
   type TessTraceToolCall,
   type TessTurnOutcome,
@@ -37,6 +43,8 @@ import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { buildTessSystemPrompt } from "./TessConstitution.ts";
 import * as TessModelClient from "./TessModelClient.ts";
+import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
+import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
 import * as TessTraceRecorder from "./TessTraceRecorder.ts";
 
@@ -70,6 +78,21 @@ export class TessRuntimeService extends Context.Service<
     readonly listTraces: (
       limit?: number,
     ) => Effect.Effect<ReadonlyArray<TessTurnTrace>, TessRuntimeError>;
+    /** The idle window and any open end-of-session prompt for a session. */
+    readonly sessionStatus: (sessionId?: string) => Effect.Effect<TessSessionStatus>;
+    /** Pins a session open ("keep this session open") or lets it idle out again. */
+    readonly maintainSession: (
+      request: TessRuntimeSessionMaintainRequest,
+    ) => Effect.Effect<TessRuntimeSessionMaintainResponse>;
+    /** Answers an open end prompt, ending the session now or keeping it. */
+    readonly respondToSession: (
+      request: TessRuntimeSessionRespondRequest,
+    ) => Effect.Effect<TessRuntimeSessionRespondResponse>;
+    /**
+     * `session_end_prompt` and `session_ended`, for a client that stays connected between turns.
+     * Subscribe before forking, or the first event can be missed.
+     */
+    readonly sessionEvents: Stream.Stream<TessRuntimeSessionEvent>;
   }
 >()("t3/tess/TessRuntimeService") {}
 
@@ -107,10 +130,22 @@ function parseToolArgs(raw: string): Readonly<Record<string, unknown>> {
 }
 
 function isRuntimeConfigured(config: TessRuntimeConfig): boolean {
+  // Subscription mode borrows the owner's connected CLI, so it needs an instance, not a base URL.
+  if (config.providerMode === "subscription-cli") {
+    return (
+      config.subscriptionProviderInstanceId.trim().length > 0 &&
+      subscriptionModel(config).length > 0
+    );
+  }
   return (
     config.baseUrl.trim().length > 0 &&
     (config.model.trim().length > 0 || config.fastModel.trim().length > 0)
   );
+}
+
+/** The model subscription turns run on: the CLI instance's own pick, else the primary model. */
+function subscriptionModel(config: TessRuntimeConfig): string {
+  return config.subscriptionModel.trim() || config.model.trim() || config.fastModel.trim();
 }
 
 const make = Effect.gen(function* () {
@@ -119,6 +154,8 @@ const make = Effect.gen(function* () {
   const modelClient = yield* TessModelClient.TessModelClient;
   const toolRegistry = yield* TessToolRegistry.TessToolRegistry;
   const traceRecorder = yield* TessTraceRecorder.TessTraceRecorder;
+  const lifecycle = yield* TessSessionLifecycle.TessSessionLifecycle;
+  const subscription = yield* TessSubscriptionAdapter.TessSubscriptionAdapter;
   const clock = yield* Clock.Clock;
 
   const sessionsRef = yield* Ref.make(new Map<string, SessionHistory>());
@@ -161,6 +198,103 @@ const make = Effect.gen(function* () {
     );
   });
 
+  /**
+   * What a subscription CLI session is given: Tess's short constitution and its own tool manifest,
+   * with coding-agent tooling stripped, so the CLI answers as Tess rather than as a coding agent.
+   */
+  const subscriptionSessionRequest = Effect.fn("TessRuntimeService.subscriptionSessionRequest")(
+    function* (sessionId: string, config: TessRuntimeConfig) {
+      const descriptors = yield* toolRegistry.descriptors;
+      const tools = TessSubscriptionAdapter.selectTessSubscriptionTools(descriptors);
+      const systemPrompt = buildTessSystemPrompt({
+        override: config.systemPromptOverride,
+        toolNames: descriptors.map((descriptor) => descriptor.name),
+      });
+      // The adapter adds the manifest to this, so only the constitution is passed here.
+      return {
+        sessionId,
+        providerInstanceId: config.subscriptionProviderInstanceId.trim(),
+        model: subscriptionModel(config),
+        systemPrompt,
+        tools,
+      };
+    },
+  );
+
+  /** Warms (or reuses) the persistent CLI session behind a Tess session id. */
+  const warmSubscriptionSession = (sessionId: string, config: TessRuntimeConfig) =>
+    config.providerMode !== "subscription-cli" || !isRuntimeConfigured(config)
+      ? Effect.succeed(false)
+      : subscriptionSessionRequest(sessionId, config).pipe(
+          Effect.flatMap((request) => subscription.prewarm(request)),
+          Effect.as(true),
+          Effect.catch((error) =>
+            Effect.logWarning("Could not warm the Tess subscription session.", {
+              cause: error,
+              sessionId,
+            }).pipe(Effect.as(false)),
+          ),
+        );
+
+  /**
+   * A session that ends takes its CLI session with it: the warm process is closed and a fresh one
+   * is started, so the next conversation does not inherit the closed one's context.
+   */
+  const resetSubscriptionSession = (sessionId: string, config: TessRuntimeConfig) =>
+    config.providerMode !== "subscription-cli" || !isRuntimeConfigured(config)
+      ? Effect.succeed(false)
+      : subscription
+          .closeSession(sessionId)
+          .pipe(Effect.andThen(warmSubscriptionSession(sessionId, config)));
+
+  const clearSessionHistory = (sessionId: string) =>
+    Ref.modify(sessionsRef, (current) => {
+      const existing = current.get(sessionId);
+      if (existing === undefined) return [0, current] as const;
+      const next = new Map(current);
+      next.delete(sessionId);
+      return [existing.messages.length, next] as const;
+    });
+
+  // A closed session is forgotten and, in subscription mode, a fresh one is warmed in its place.
+  yield* lifecycle.registerEndedHandler(
+    Effect.fn("TessRuntimeService.sessionEnded")(function* (outcome) {
+      const clearedMessages = yield* clearSessionHistory(outcome.sessionId);
+      const config = yield* readConfig().pipe(Effect.option);
+      const prewarmed = Option.isSome(config)
+        ? yield* resetSubscriptionSession(outcome.sessionId, config.value)
+        : false;
+      yield* traceRecorder
+        .recordSessionClose({
+          kind: "session_close",
+          thread_id: `tess-runtime:${outcome.sessionId}`,
+          run_id: nextId("tess_session"),
+          session_id: outcome.sessionId,
+          reason: outcome.reason,
+          closed_at: new Date(outcome.endedAtMs).toISOString(),
+          duration_ms: outcome.durationMs,
+          cleared_messages: clearedMessages,
+          prewarmed,
+        })
+        .pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Failed to write the Tess session-close trace.", {
+              cause,
+              sessionId: outcome.sessionId,
+            }),
+          ),
+        );
+    }),
+  );
+
+  // Warm once at startup so the first spoken turn after a restart is not the one that pays for it.
+  yield* Effect.forkScoped(
+    Effect.gen(function* () {
+      const config = yield* readConfig();
+      yield* warmSubscriptionSession(DEFAULT_TESS_SESSION_ID, config);
+    }).pipe(Effect.ignore({ log: true })),
+  );
+
   // `Effect.fn` returns the effect of its body for a generator with no parameters only when called.
   const status: TessRuntimeService["Service"]["status"] = Effect.fn("TessRuntimeService.status")(
     function* () {
@@ -173,6 +307,34 @@ const make = Effect.gen(function* () {
       ]);
       const defaultSession = sessions.get(DEFAULT_TESS_SESSION_ID);
       const activeDefaultTurn = activeTurns.get(DEFAULT_TESS_SESSION_ID);
+      const warmSessions = yield* subscription.warmSessions;
+      const subscriptionInstance = config.subscriptionProviderInstanceId.trim();
+      const subscriptionTurnModel =
+        config.providerMode === "subscription-cli" ? subscriptionModel(config) : config.model;
+      const subscriptionStatus = yield* subscription
+        .describe({ providerInstanceId: subscriptionInstance, model: subscriptionTurnModel })
+        .pipe(
+          Effect.map((described) =>
+            TessSubscriptionAdapter.toSubscriptionStatus({
+              providerInstanceId: subscriptionInstance,
+              model: subscriptionTurnModel,
+              warmSessionCount: warmSessions.length,
+              described,
+              error: undefined,
+            }),
+          ),
+          Effect.catch((error) =>
+            Effect.succeed(
+              TessSubscriptionAdapter.toSubscriptionStatus({
+                providerInstanceId: subscriptionInstance,
+                model: subscriptionTurnModel,
+                warmSessionCount: warmSessions.length,
+                described: undefined,
+                error,
+              }),
+            ),
+          ),
+        );
       return {
         enabled: config.enabled,
         configured: isRuntimeConfigured(config),
@@ -183,6 +345,8 @@ const make = Effect.gen(function* () {
         messageCount: defaultSession?.messages.length ?? 0,
         toolNames: tools.map((tool) => tool.name),
         pendingConfirmations: [...pending.values()].map((entry) => entry.details),
+        subscription: subscriptionStatus,
+        session: yield* lifecycle.status(DEFAULT_TESS_SESSION_ID),
       } satisfies TessRuntimeStatus;
     },
   )();
@@ -235,6 +399,11 @@ const make = Effect.gen(function* () {
       next.delete(sessionId);
       return [true, next] as const;
     });
+    // A reset starts the conversation over, so the warm CLI session starts over with it.
+    const config = yield* readConfig().pipe(Effect.option);
+    if (Option.isSome(config)) {
+      yield* resetSubscriptionSession(sessionId, config.value);
+    }
     return { cleared };
   });
 
@@ -266,6 +435,39 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const sessionStatus: TessRuntimeService["Service"]["sessionStatus"] = (sessionId) =>
+    lifecycle.status(sessionId);
+
+  const maintainSession: TessRuntimeService["Service"]["maintainSession"] = Effect.fn(
+    "TessRuntimeService.maintainSession",
+  )(function* (request) {
+    const sessionId = request.sessionId ?? DEFAULT_TESS_SESSION_ID;
+    const session = yield* lifecycle.setMaintainSession({
+      sessionId,
+      maintainSession: request.maintainSession,
+    });
+    return { sessionId, maintainSession: session.maintainSession, session };
+  });
+
+  const respondToSession: TessRuntimeService["Service"]["respondToSession"] = Effect.fn(
+    "TessRuntimeService.respondToSession",
+  )(function* (request) {
+    const sessionId = request.sessionId ?? DEFAULT_TESS_SESSION_ID;
+    // The lifecycle's close handler clears the history and warms the next session in place.
+    const result = yield* lifecycle.respond({
+      sessionId,
+      ...(request.action !== undefined ? { action: request.action } : {}),
+      ...(request.utterance !== undefined ? { utterance: request.utterance } : {}),
+    });
+    return {
+      sessionId,
+      action: result.action,
+      state: result.state,
+      ended: result.ended,
+      maintainSession: result.maintainSession,
+    };
+  });
+
   const runTurn: TessRuntimeService["Service"]["runTurn"] = (request) =>
     Stream.unwrap(
       Effect.gen(function* () {
@@ -279,23 +481,32 @@ const make = Effect.gen(function* () {
         if (!isRuntimeConfigured(config)) {
           return yield* new TessRuntimeError({
             code: "not_configured",
-            detail: "Tess fast runtime needs a base URL and model configured in server settings.",
+            detail:
+              config.providerMode === "subscription-cli"
+                ? "Tess subscription mode needs a connected provider instance and model in server settings."
+                : "Tess fast runtime needs a base URL and model configured in server settings.",
           });
         }
-        const apiKey = yield* resolveApiKey(config);
         const sessionId = request.sessionId ?? DEFAULT_TESS_SESSION_ID;
+        const apiKey = yield* resolveApiKey(config);
         const turnId = nextId("tess_turn");
-        const routed = TessModelClient.selectModelForTurn(
-          {
-            input: request.input,
-            ...(request.modelOverride !== undefined
-              ? { modelOverride: request.modelOverride }
-              : {}),
-            ...(request.preferFast !== undefined ? { preferFast: request.preferFast } : {}),
-          },
-          config,
-        );
+        // A subscription turn runs on the CLI instance's own model; a warm session is not re-routed.
+        const routed =
+          config.providerMode === "subscription-cli"
+            ? { model: subscriptionModel(config), route: "primary" as const }
+            : TessModelClient.selectModelForTurn(
+                {
+                  input: request.input,
+                  ...(request.modelOverride !== undefined
+                    ? { modelOverride: request.modelOverride }
+                    : {}),
+                  ...(request.preferFast !== undefined ? { preferFast: request.preferFast } : {}),
+                },
+                config,
+              );
 
+        // A turn proves the owner is here, so it restarts the idle window.
+        yield* lifecycle.noteActivity(sessionId);
         // Instant barge-in: abort any in-flight turn on the same session before starting a new one.
         yield* abortTurn({ sessionId });
 
@@ -352,6 +563,23 @@ const make = Effect.gen(function* () {
                 }),
               );
 
+              const mode = config.providerMode;
+              // The warm session is keyed by this prompt, so it must be identical between turns.
+              const subscriptionWarmRequest = yield* subscriptionSessionRequest(sessionId, config);
+              // Subscription turns reuse the running CLI session, so only new text is sent each step.
+              const stepSource = (text: string) =>
+                mode === "subscription-cli"
+                  ? subscription.streamTurn({ ...subscriptionWarmRequest, text })
+                  : modelClient.streamChat({
+                      providerMode: mode,
+                      baseUrl: config.baseUrl,
+                      apiKey,
+                      model: routed.model,
+                      systemPrompt,
+                      messages: workingMessages,
+                      tools: modelTools,
+                    });
+
               const sentenceStream = createTessSentenceStream();
               const emitSentences = (sentences: ReadonlyArray<string>) =>
                 Effect.forEach(
@@ -368,6 +596,8 @@ const make = Effect.gen(function* () {
                   { discard: true },
                 );
 
+              // Step one speaks the owner's words; later steps hand back what the tools answered.
+              let stepInput = request.input;
               let completedSteps = 0;
               while (completedSteps < config.maxToolSteps) {
                 completedSteps += 1;
@@ -378,15 +608,7 @@ const make = Effect.gen(function* () {
                   { id: string; name: string; arguments: string }
                 >();
 
-                const chunkStream = modelClient.streamChat({
-                  providerMode: config.providerMode,
-                  baseUrl: config.baseUrl,
-                  apiKey,
-                  model: routed.model,
-                  systemPrompt,
-                  messages: workingMessages,
-                  tools: modelTools,
-                });
+                const chunkStream = stepSource(stepInput);
 
                 yield* Stream.runForEach(chunkStream, (chunk) =>
                   Effect.gen(function* () {
@@ -450,6 +672,7 @@ const make = Effect.gen(function* () {
                   break;
                 }
 
+                const stepToolResults: string[] = [];
                 for (const call of assembledCalls) {
                   const toolName = call.function.name;
                   const argumentsJson = call.function.arguments;
@@ -581,6 +804,11 @@ const make = Effect.gen(function* () {
                   };
                   workingMessages.push(toolMessage);
                   turnMessages.push(toolMessage);
+                  stepToolResults.push(`Tool ${toolName} returned: ${toolOutput}`);
+                }
+                // The next model step sees these results in its own conversation turn.
+                if (stepToolResults.length > 0) {
+                  stepInput = stepToolResults.join("\n\n");
                 }
               }
 
@@ -659,7 +887,10 @@ const make = Effect.gen(function* () {
                         thread_id: `tess-runtime:${sessionId}`,
                         title: "Tess",
                         run_id: turnId,
-                        provider_instance: `tess-runtime:${config.providerMode}`,
+                        provider_instance:
+                          config.providerMode === "subscription-cli"
+                            ? `tess-runtime:subscription-cli:${config.subscriptionProviderInstanceId.trim()}`
+                            : `tess-runtime:${config.providerMode}`,
                         label: null,
                         model: routed.model,
                         outcome,
@@ -670,6 +901,8 @@ const make = Effect.gen(function* () {
                       },
                     };
                     yield* clearOwnedConfirmations;
+                    // The turn itself is proof the owner is still here.
+                    yield* lifecycle.noteActivity(sessionId).pipe(Effect.ignore);
                     yield* Ref.update(activeTurnsRef, (current) => {
                       if (current.get(sessionId)?.turnId !== turnId) return current;
                       const next = new Map(current);
@@ -712,7 +945,14 @@ const make = Effect.gen(function* () {
     resetConversation,
     getConversation,
     listTraces,
+    sessionStatus,
+    maintainSession,
+    respondToSession,
+    get sessionEvents() {
+      return lifecycle.events;
+    },
   });
 });
 
+// The startup pre-warm and the lifecycle timers live as long as the runtime does.
 export const layer = Layer.effect(TessRuntimeService, make);
