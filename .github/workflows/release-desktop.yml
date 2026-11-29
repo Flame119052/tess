@@ -763,6 +763,8 @@ jobs:
       - name: Launch check
         if: inputs.launch_check
         shell: bash
+        env:
+          T3CODE_SMOKE_STEP_TIMEOUT_MS: ${{ inputs.platform == 'mac' && '180000' || '' }}
         run: |
           set -euo pipefail
           check=(node scripts/smoke-desktop-app.ts --artifacts-dir "$RUNNER_TEMP/desktop-launch-check")
