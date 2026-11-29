@@ -1,0 +1,129 @@
+import { TessTurnTrace } from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+
+import * as ServerConfig from "../config.ts";
+
+export class TessTraceRecorderError extends Schema.TaggedError<TessTraceRecorderError>()(
+  "TessTraceRecorderError",
+  {
+    operation: Schema.Literals(["record", "list"]),
+    path: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return `Tess trace recorder ${this.operation} failed.`;
+  }
+}
+
+export class TessTraceRecorder extends Context.Service<
+  TessTraceRecorder,
+  {
+    readonly tracesPath: string;
+    readonly record: (trace: TessTurnTrace) => Effect.Effect<void, TessTraceRecorderError>;
+    readonly listRecent: (
+      limit?: number,
+    ) => Effect.Effect<ReadonlyArray<TessTurnTrace>, TessTraceRecorderError>;
+  }
+>()("t3/tess/TessTraceRecorder") {}
+
+const DEFAULT_RECENT_LIMIT = 50;
+const MAX_RECENT_LIMIT = 500;
+const decodeTraceJsonLine = Schema.decodeUnknownOption(Schema.fromJsonString(TessTurnTrace));
+const encodeTraceJsonLine = Schema.encodeEffect(Schema.fromJsonString(TessTurnTrace));
+
+const makeWithPath = (tracesPath: string) =>
+  Effect.fn("TessTraceRecorder.makeWithPath")(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const writeLock = yield* Semaphore.make(1);
+    const parentDir = path.dirname(tracesPath);
+
+    const record: TessTraceRecorder["Service"]["record"] = Effect.fn("TessTraceRecorder.record")(
+      function* (trace) {
+        const line = yield* encodeTraceJsonLine(trace).pipe(
+          Effect.mapError(
+            (cause) =>
+              new TessTraceRecorderError({
+                operation: "record",
+                path: tracesPath,
+                cause,
+              }),
+          ),
+        );
+        yield* writeLock.withPermits(1)(
+          Effect.gen(function* () {
+            yield* fs.makeDirectory(parentDir, { recursive: true });
+            yield* fs.writeFileString(tracesPath, `${line}\n`, { flag: "a" });
+          }).pipe(
+            Effect.mapError(
+              (cause) =>
+                new TessTraceRecorderError({
+                  operation: "record",
+                  path: tracesPath,
+                  cause,
+                }),
+            ),
+          ),
+        );
+      },
+    );
+
+    const listRecent: TessTraceRecorder["Service"]["listRecent"] = Effect.fn(
+      "TessTraceRecorder.listRecent",
+    )(function* (requestedLimit) {
+      const limit = Math.max(
+        1,
+        Math.min(MAX_RECENT_LIMIT, Math.trunc(requestedLimit ?? DEFAULT_RECENT_LIMIT)),
+      );
+      const exists = yield* fs.exists(tracesPath).pipe(Effect.orElseSucceed(() => false));
+      if (!exists) return [];
+
+      const content = yield* fs.readFileString(tracesPath).pipe(
+        Effect.mapError(
+          (cause) =>
+            new TessTraceRecorderError({
+              operation: "list",
+              path: tracesPath,
+              cause,
+            }),
+        ),
+      );
+      const lines = content.split(/\r?\n/);
+      const traces: TessTurnTrace[] = [];
+      for (let i = lines.length - 1; i >= 0 && traces.length < limit; i -= 1) {
+        const line = lines[i]?.trim();
+        if (!line) continue;
+        const decoded = decodeTraceJsonLine(line);
+        if (Option.isSome(decoded)) {
+          traces.push(decoded.value);
+        }
+      }
+      return traces;
+    });
+
+    return TessTraceRecorder.of({
+      tracesPath,
+      record,
+      listRecent,
+    });
+  })();
+
+export const layer = Layer.effect(
+  TessTraceRecorder,
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const path = yield* Path.Path;
+    return yield* makeWithPath(path.join(config.stateDir, "tess", "traces.jsonl"));
+  }),
+);
+
+export const layerWithPath = (tracesPath: string) =>
+  Layer.effect(TessTraceRecorder, makeWithPath(tracesPath));

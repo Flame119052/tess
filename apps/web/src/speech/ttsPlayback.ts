@@ -15,6 +15,13 @@ const IDLE_STATE: TtsPlaybackState = {
   pendingSentences: 0,
 };
 
+/** One streaming reply's speech: sentences go in as they arrive, and it ends when `finish` does. */
+export interface TtsSentenceStream {
+  readonly push: (sentence: string) => void;
+  readonly finish: () => Promise<void>;
+  readonly cancel: () => void;
+}
+
 /**
  * Plays a crisp, subtle two-tone rising chime when "Tess" wakes up, using Web Audio API
  * so no audio assets need to be bundled.
@@ -181,6 +188,101 @@ export class TtsPlaybackController {
         this.publish(IDLE_STATE);
       }
     }
+  }
+
+  /**
+   * Streams sentences into one playback run, so a reply can start speaking while the rest of it is
+   * still arriving. A new stream, or `cancel`, ends the one before it.
+   */
+  openStream(options: {
+    readonly prepared: PreparedConnection | null;
+    readonly voiceId?: string;
+    readonly rate?: number;
+  }): TtsSentenceStream {
+    this.cancel();
+    const runId = this.generation;
+    const controller = new AbortController();
+    this.activeAbort = controller;
+    const queue: string[] = [];
+    let running: Promise<void> | null = null;
+    let closed = false;
+
+    const live = () => runId === this.generation && !controller.signal.aborted;
+    const synthesize = (sentence: string): Promise<Uint8Array | null> => {
+      if (!options.prepared || !live()) return Promise.resolve(null);
+      return runEnvironmentSpeech(
+        synthesizeEnvironmentTts(
+          options.prepared,
+          {
+            text: sentence,
+            ...(options.voiceId ? { voiceId: options.voiceId } : {}),
+            ...(options.rate !== undefined ? { rate: options.rate } : {}),
+          },
+          () => !controller.signal.aborted,
+        ),
+        { signal: controller.signal },
+      ).catch(() => null);
+    };
+
+    const play = async (sentence: string): Promise<void> => {
+      const wavBytes = await synthesize(sentence);
+      if (!live()) return;
+      if (
+        wavBytes &&
+        wavBytes.byteLength > 44 &&
+        (await this.playWav(wavBytes, controller.signal))
+      ) {
+        return;
+      }
+      if (!live()) return;
+      await this.speakWithBrowserFallback(sentence, options.rate ?? 1.0, controller.signal);
+    };
+
+    const drain = (): Promise<void> => {
+      running ??= (async () => {
+        try {
+          while (queue.length > 0) {
+            if (!live()) return;
+            const sentence = queue.shift()!;
+            this.publish({
+              speaking: true,
+              currentSentence: sentence,
+              pendingSentences: queue.length,
+            });
+            await play(sentence);
+          }
+        } finally {
+          running = null;
+          // A sentence pushed during the last await keeps the run alive instead of ending it.
+          if (queue.length > 0 && live()) void drain();
+          else if (live()) {
+            if (this.activeAbort === controller) this.activeAbort = null;
+            this.publish(IDLE_STATE);
+          }
+        }
+      })();
+      return running;
+    };
+
+    return {
+      push: (sentence) => {
+        if (closed || !live()) return;
+        const parts = splitTtsSentences(sentence.trim());
+        if (parts.length === 0) return;
+        queue.push(...parts);
+        void drain();
+      },
+      finish: async () => {
+        closed = true;
+        // Await the whole run, including anything queued while it played.
+        for (let pending = running; pending !== null; pending = running) await pending;
+      },
+      cancel: () => {
+        closed = true;
+        queue.length = 0;
+        this.cancel();
+      },
+    };
   }
 
   private async playWav(wavBytes: Uint8Array, signal: AbortSignal): Promise<boolean> {

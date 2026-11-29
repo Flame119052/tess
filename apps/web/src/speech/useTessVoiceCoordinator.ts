@@ -3,16 +3,25 @@ import {
   getEnvironmentTtsStatus,
   transcribeEnvironmentPcm,
 } from "@t3tools/client-runtime/voice-input";
+import {
+  abortTessRuntimeTurn,
+  confirmTessRuntimeAction,
+  getTessRuntimeStatus,
+  streamTessRuntimeTurn,
+} from "@t3tools/client-runtime/tess-runtime";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   AuthOrchestrationOperateScope,
+  DEFAULT_TESS_SESSION_ID,
   EnvironmentId,
   type EnvironmentTtsStatus,
   type ModelSelection,
   type ScopedThreadRef,
   type ServerProvider,
   type SpeechTranscriptionOptions,
+  type TessRuntimeStatus,
+  type TessRuntimeStreamEvent,
   ThreadId,
   type WakeWordSensitivity,
 } from "@t3tools/contracts";
@@ -57,8 +66,9 @@ import {
   tessTranscriptionOptions,
   tessWakeAliases,
 } from "./tessVoiceProfile";
+import { matchTessConfirmation } from "./tessConfirmation";
 import { INITIAL_TESS_HUD_STATE, transitionTessHudState } from "./tessVoiceState";
-import { playWakeChime, TtsPlaybackController } from "./ttsPlayback";
+import { playWakeChime, TtsPlaybackController, type TtsSentenceStream } from "./ttsPlayback";
 import { useVoiceTranscriptionDestination } from "./useEnvironmentSpeechInput";
 import { chooseAudioDestination, useAudioChoice } from "./voiceConsent";
 import { startWakeWordListener, type WakeWordListenerHandle } from "./wakeWordListener";
@@ -263,6 +273,46 @@ export function resolveTessCoordinatorModelSelection(
     : null;
 }
 
+interface TessTurnSpeech {
+  /** The runtime answered, so the thread below has nothing left to say. */
+  readonly handled: boolean;
+  /** At least one sentence reached the speaker. */
+  readonly spoke: boolean;
+  /** The stream broke before it finished. */
+  readonly failed: boolean;
+}
+
+/** Speaks a fast turn's sentences as they arrive and notes the action it pauses on. */
+async function speakTessTurn(
+  events: AsyncIterable<TessRuntimeStreamEvent>,
+  handlers: {
+    readonly push: (sentence: string) => void;
+    readonly confirmation: (confirmationId: string) => void;
+  },
+): Promise<TessTurnSpeech> {
+  let handled = false;
+  let spoke = false;
+  try {
+    for await (const event of events) {
+      if (event.type === "sentence") {
+        handled = true;
+        spoke = true;
+        handlers.push(event.text);
+      } else if (event.type === "confirmation_required") {
+        handled = true;
+        spoke = true;
+        handlers.confirmation(event.confirmationId);
+        handlers.push(event.summary);
+      } else if (event.type === "done" || event.type === "error") {
+        handled = true;
+      }
+    }
+  } catch {
+    return { handled, spoke, failed: true };
+  }
+  return { handled, spoke, failed: false };
+}
+
 /** Coordinates Tess's voice loop: local Parakeet STT, Silero wake word, pinned thread, and local TTS. */
 export function useTessVoiceCoordinator() {
   const navigate = useNavigate();
@@ -289,6 +339,14 @@ export function useTessVoiceCoordinator() {
     (!voiceDestination.cloudProvider && voiceDestination.prepared) ||
     (primaryVoiceCapable ? primaryConnection : null);
   const targetEnvironmentId = prepared?.environmentId ?? primaryEnvironmentId;
+
+  // The fast runtime answers for the environment that owns the coordinator thread, and only when
+  // this client already holds that environment's session.
+  const runtimeConnection =
+    primaryConnection !== null &&
+    (targetEnvironmentId === null || primaryConnection.environmentId === targetEnvironmentId)
+      ? primaryConnection
+      : null;
 
   const [storedThreadRef, setStoredThreadRef] = useLocalStorage(
     TESS_THREAD_STORAGE_KEY,
@@ -325,6 +383,12 @@ export function useTessVoiceCoordinator() {
   const seededHistoryRef = useRef<string | null>(null);
   const stateRef = useRef(hudState);
   const settingsRef = useRef(settings);
+  // The fast runtime's reply while it streams, so the next command can barge in on it.
+  const fastTurnRef = useRef<{ readonly abort: () => void } | null>(null);
+  const fastSpeechRef = useRef<TtsSentenceStream | null>(null);
+  const fastStatusRef = useRef<TessRuntimeStatus | null>(null);
+  // A destructive action Tess asked about; the next yes or no answers it.
+  const fastConfirmationRef = useRef<{ readonly confirmationId: string } | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes latest HUD state and settings to async voice callbacks
   useLayoutEffect(() => {
     stateRef.current = hudState;
@@ -397,6 +461,71 @@ export function useTessVoiceCoordinator() {
     }
   }, [settings.tessWakeWordEnabled]);
 
+  /** Ends a streaming fast turn: its speech, its events, and the server's generation behind them. */
+  const abortFastTurn = useStableCallback(() => {
+    fastSpeechRef.current?.cancel();
+    fastSpeechRef.current = null;
+    const turn = fastTurnRef.current;
+    fastTurnRef.current = null;
+    if (turn === null) return;
+    turn.abort();
+    const connection = runtimeConnection;
+    if (connection !== null) {
+      void abortTessRuntimeTurn(connection, DEFAULT_TESS_SESSION_ID).catch(() => undefined);
+    }
+  });
+
+  /**
+   * One turn on Tess's own agent loop: each sentence is spoken as it streams, and a destructive
+   * action pauses here for the spoken answer that arrives with the next command. False means the
+   * runtime could not answer, so the caller falls back to the coordinator thread.
+   */
+  const runFastTessTurn = useStableCallback(
+    async (command: string, connection: PreparedConnection): Promise<boolean> => {
+      const status =
+        fastStatusRef.current ?? (await getTessRuntimeStatus(connection).catch(() => null));
+      fastStatusRef.current = status;
+      if (status === null || !status.enabled || !status.configured) return false;
+
+      const voiceId = ttsStatus?.supported ? ttsStatus.voiceId : undefined;
+      const speech = getTtsController().openStream({
+        prepared: connection,
+        ...(voiceId ? { voiceId } : {}),
+        rate: settingsRef.current.ttsRate,
+      });
+      fastSpeechRef.current = speech;
+
+      let stream;
+      try {
+        stream = await streamTessRuntimeTurn({
+          prepared: connection,
+          request: { input: command, sessionId: DEFAULT_TESS_SESSION_ID, preferFast: true },
+        });
+      } catch {
+        // The runtime could not start, so the thread below still answers the command.
+        speech.cancel();
+        return false;
+      }
+
+      fastTurnRef.current = { abort: stream.abort };
+      const turn = await speakTessTurn(stream.events, {
+        push: (sentence) => speech.push(sentence),
+        confirmation: (confirmationId) => {
+          fastConfirmationRef.current = { confirmationId };
+        },
+      });
+      fastTurnRef.current = null;
+
+      if (turn.failed && !turn.spoke) {
+        speech.cancel();
+        return false;
+      }
+      if (turn.spoke) await speech.finish();
+      else speech.cancel();
+      return turn.handled;
+    },
+  );
+
   const sendCommandToTess = useStableCallback(async (rawCommand: string) => {
     const command = rawCommand.trim();
     if (!command) {
@@ -411,7 +540,34 @@ export function useTessVoiceCoordinator() {
       return;
     }
 
+    // A spoken yes or no answers the destructive action Tess paused on.
+    const awaitingConfirmation = fastConfirmationRef.current;
+    if (awaitingConfirmation !== null) {
+      const decision = matchTessConfirmation(command);
+      if (decision !== null && runtimeConnection !== null) {
+        fastConfirmationRef.current = null;
+        dispatch({ type: "COMMAND_CAPTURED", command });
+        void confirmTessRuntimeAction(runtimeConnection, {
+          confirmationId: awaitingConfirmation.confirmationId,
+          approved: decision === "approve",
+        }).catch(() => undefined);
+        return;
+      }
+    }
+
+    // Instant barge-in: a new command ends the turn that was still speaking.
+    abortFastTurn();
+
     dispatch({ type: "COMMAND_CAPTURED", command });
+
+    if (
+      settings.tessFastRuntimeEnabled &&
+      settings.tessAutoSpeakResponses &&
+      runtimeConnection !== null
+    ) {
+      const answered = await runFastTessTurn(command, runtimeConnection);
+      if (answered) return;
+    }
 
     const existingRef = coordinatorThreadRef;
     const hasExistingShell = existingRef !== null && coordinatorShell !== null;
@@ -503,6 +659,7 @@ export function useTessVoiceCoordinator() {
   });
 
   const stopSpeaking = useStableCallback(() => {
+    abortFastTurn();
     getTtsController().cancel();
     dispatch({ type: "SPEAKING_FINISHED" });
   });
@@ -687,6 +844,7 @@ export function useTessVoiceCoordinator() {
     } else {
       commandCaptureRef.current?.cancel();
       commandCaptureRef.current = null;
+      abortFastTurn();
       getTtsController().cancel();
       dispatch({ type: "MUTE" });
     }

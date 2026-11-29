@@ -61,6 +61,12 @@ import * as VoiceMemoryCoordinator from "./speech/VoiceMemoryCoordinator.ts";
 import * as CloudSpeech from "./speech/CloudSpeech.ts";
 import { speechHttpApiLayer } from "./speech/http.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
+// tess: Tess's fast server-side agent runtime
+import * as TessHttp from "./tess/http.ts";
+import * as TessModelClient from "./tess/TessModelClient.ts";
+import * as TessRuntimeService from "./tess/TessRuntimeService.ts";
+import * as TessToolRegistry from "./tess/TessToolRegistry.ts";
+import * as TessTraceRecorder from "./tess/TessTraceRecorder.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
@@ -902,6 +908,13 @@ const layerCommandReadiness = HttpRouter.middleware(
   { global: true },
 );
 
+// tess: the fast runtime with its model client, tools, and trace log, built once for its routes.
+const layerTessRuntime = TessRuntimeService.layer.pipe(
+  Layer.provide(TessModelClient.layer),
+  Layer.provide(TessToolRegistry.layer),
+  Layer.provide(TessTraceRecorder.layer),
+);
+
 const layerMakeRoutes = Layer.mergeAll(
   Layer.mergeAll(
     HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
@@ -930,6 +943,8 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
     speechStreamRouteLayer,
+    // tess: Tess's fast agent runtime routes
+    TessHttp.layer,
   ),
   McpHttpServer.layer.pipe(
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
@@ -976,6 +991,8 @@ const layerMakeRoutes = Layer.mergeAll(
     ).pipe(Layer.provideMerge(VoiceMemoryCoordinator.layer)),
   ),
   Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
+  // tess: one fast runtime whose tools read the same thread and project services as the rest.
+  Layer.provide(layerTessRuntime),
   Layer.provide(layerServerSettings),
   Layer.provide(PreviewAutomationBroker.layer),
   Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),

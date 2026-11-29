@@ -635,6 +635,10 @@
       "types": "./src/tts.ts",
       "import": "./src/tts.ts"
     },
+    "./tessSentenceStream": {
+      "types": "./src/tessSentenceStream.ts",
+      "import": "./src/tessSentenceStream.ts"
+    },
     "./wakeWord": {
       "types": "./src/wakeWord.ts",
       "import": "./src/wakeWord.ts"

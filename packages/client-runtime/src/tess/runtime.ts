@@ -1,0 +1,267 @@
+import {
+  DEFAULT_TESS_SESSION_ID,
+  TESS_RUNTIME_ABORT_PATH,
+  TESS_RUNTIME_CONFIRM_PATH,
+  TESS_RUNTIME_STATUS_PATH,
+  TESS_RUNTIME_TURN_PATH,
+  TessRuntimeStreamEvent,
+  type TessRuntimeAbortResponse,
+  type TessRuntimeConfirmRequest,
+  type TessRuntimeConfirmResponse,
+  type TessRuntimeStatus,
+  type TessRuntimeTurnRequest,
+} from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+import type { PreparedConnection } from "../connection/model.ts";
+import { createTessSseParser } from "./sse.ts";
+
+/**
+ * A fast-runtime call that did not produce a turn. Callers treat every one of these as a reason to
+ * fall back to the thread path, so they stay quiet rather than reaching the user.
+ */
+export class TessRuntimeClientError extends Schema.TaggedError<TessRuntimeClientError>()(
+  "TessRuntimeClientError",
+  {
+    code: Schema.Literals([
+      "unsupported_authorization",
+      "unreachable",
+      "rejected",
+      "stream_unavailable",
+      "invalid_response",
+    ]),
+    detail: Schema.String,
+    status: Schema.optional(Schema.Int),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+export type TessRuntimeClientErrorCode = TessRuntimeClientError["code"];
+
+const decodeEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessRuntimeStreamEvent));
+
+type Fetch = typeof globalThis.fetch;
+
+const urlFor = (prepared: PreparedConnection, path: string): string =>
+  new URL(path, prepared.httpBaseUrl).toString();
+
+/**
+ * The runtime route authenticates the way the rest of `/api` does. A DPoP session would need a
+ * signed URL, so it declines here and the caller keeps using its thread.
+ */
+const requestInitFor = (prepared: PreparedConnection): RequestInit => {
+  const authorization = prepared.httpAuthorization;
+  if (authorization === null) {
+    // The desktop and local web clients sign in with a cookie on the same site.
+    return { credentials: "include" };
+  }
+  if (authorization._tag === "Bearer") {
+    return {
+      credentials: "same-origin",
+      headers: { authorization: `Bearer ${authorization.token}` },
+    };
+  }
+  throw new TessRuntimeClientError({
+    code: "unsupported_authorization",
+    detail: "The Tess fast runtime needs a bearer session.",
+  });
+};
+
+const call = async (
+  prepared: PreparedConnection,
+  path: string,
+  init: RequestInit,
+  fetchFn: Fetch,
+): Promise<unknown> => {
+  const requestInit = { ...requestInitFor(prepared), ...init };
+  let response: Response;
+  try {
+    response = await fetchFn(urlFor(prepared, path), requestInit);
+  } catch (cause) {
+    throw new TessRuntimeClientError({
+      code: "unreachable",
+      detail: "Could not reach the Tess fast runtime.",
+      cause,
+    });
+  }
+  if (!response.ok) {
+    throw new TessRuntimeClientError({
+      code: "rejected",
+      detail: `The Tess fast runtime answered ${response.status}.`,
+      status: response.status,
+    });
+  }
+  const text = await response.text();
+  if (text.trim().length === 0) return {};
+  try {
+    return JSON.parse(text) as unknown;
+  } catch (cause) {
+    throw new TessRuntimeClientError({
+      code: "invalid_response",
+      detail: "The Tess fast runtime sent invalid JSON.",
+      status: response.status,
+      cause,
+    });
+  }
+};
+
+const postJson = (
+  prepared: PreparedConnection,
+  path: string,
+  body: unknown,
+  fetchFn: Fetch,
+): Promise<unknown> =>
+  call(
+    prepared,
+    path,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    },
+    fetchFn,
+  );
+
+export const getTessRuntimeStatus = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessRuntimeStatus> =>
+  call(
+    prepared,
+    TESS_RUNTIME_STATUS_PATH,
+    { method: "GET" },
+    fetchFn,
+  ) as Promise<TessRuntimeStatus>;
+
+export const confirmTessRuntimeAction = (
+  prepared: PreparedConnection,
+  request: TessRuntimeConfirmRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessRuntimeConfirmResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_CONFIRM_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessRuntimeConfirmResponse>;
+
+export const abortTessRuntimeTurn = (
+  prepared: PreparedConnection,
+  sessionId: string = DEFAULT_TESS_SESSION_ID,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessRuntimeAbortResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_ABORT_PATH,
+    { sessionId },
+    fetchFn,
+  ) as Promise<TessRuntimeAbortResponse>;
+
+export interface TessRuntimeTurnStream {
+  readonly events: AsyncIterable<TessRuntimeStreamEvent>;
+  /** Barge-in: stops reading and asks the server to end the turn. */
+  readonly abort: () => void;
+}
+
+async function* readEvents(
+  body: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+): AsyncGenerator<TessRuntimeStreamEvent> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  const parser = createTessSseParser();
+  // An abort must release the pending read, or the turn's generator would wait on a dead socket.
+  const onAbort = () => void reader.cancel().catch(() => undefined);
+  signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    for (;;) {
+      if (signal.aborted) return;
+      const { done, value } = await reader.read();
+      if (done) break;
+      const payloads =
+        value === undefined ? [] : parser.push(decoder.decode(value, { stream: true }));
+      for (const payload of payloads) {
+        const event = decodeEvent(payload);
+        if (Option.isSome(event)) yield event.value;
+      }
+    }
+    for (const payload of parser.flush()) {
+      const event = decodeEvent(payload);
+      if (Option.isSome(event)) yield event.value;
+    }
+  } catch (cause) {
+    if (signal.aborted) return;
+    throw new TessRuntimeClientError({
+      code: "stream_unavailable",
+      detail: "The Tess turn stream ended early.",
+      cause,
+    });
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    reader.releaseLock();
+  }
+}
+
+/**
+ * Starts one fast-runtime turn and hands back its events as they arrive: sentences for speech,
+ * tool calls for the HUD, and the confirmation pause a destructive action needs.
+ */
+export const streamTessRuntimeTurn = async (input: {
+  readonly prepared: PreparedConnection;
+  readonly request: TessRuntimeTurnRequest;
+  readonly signal?: AbortSignal;
+  readonly fetch?: Fetch;
+}): Promise<TessRuntimeTurnStream> => {
+  const fetchFn = input.fetch ?? globalThis.fetch;
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (input.signal?.aborted) controller.abort();
+  input.signal?.addEventListener("abort", onAbort, { once: true });
+
+  const requestInit = requestInitFor(input.prepared);
+  let response: Response;
+  try {
+    response = await fetchFn(urlFor(input.prepared, TESS_RUNTIME_TURN_PATH), {
+      ...requestInit,
+      method: "POST",
+      headers: { ...requestInit.headers, "content-type": "application/json" },
+      body: JSON.stringify(input.request),
+      signal: controller.signal,
+    });
+  } catch (cause) {
+    input.signal?.removeEventListener("abort", onAbort);
+    if (controller.signal.aborted) return { events: emptyEvents(), abort: () => {} };
+    throw new TessRuntimeClientError({
+      code: "unreachable",
+      detail: "Could not reach the Tess fast runtime.",
+      cause,
+    });
+  }
+
+  if (!response.ok || response.body === null) {
+    input.signal?.removeEventListener("abort", onAbort);
+    throw new TessRuntimeClientError({
+      code: "rejected",
+      detail: `The Tess fast runtime answered ${response.status}.`,
+      status: response.status,
+    });
+  }
+
+  return {
+    events: (async function* () {
+      try {
+        yield* readEvents(response.body!, controller.signal);
+      } finally {
+        input.signal?.removeEventListener("abort", onAbort);
+      }
+    })(),
+    abort: () => controller.abort(),
+  };
+};
+
+async function* emptyEvents(): AsyncGenerator<TessRuntimeStreamEvent> {}

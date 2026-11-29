@@ -74,6 +74,12 @@ import {
   TtsVoiceId,
   WakeWordSensitivity,
 } from "./tts.ts";
+// tess: fast agent runtime settings
+import {
+  DEFAULT_TESS_RUNTIME_CONFIG,
+  TessRuntimeConfig,
+  TessRuntimeConfigPatch,
+} from "./tessRuntime.ts";
 
 export const TimestampFormat = Schema.Literals(["locale", "12-hour", "24-hour"]);
 export type TimestampFormat = typeof TimestampFormat.Type;
@@ -615,6 +621,8 @@ export const ClientSettingsSchema = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("balanced" as const)),
   ),
   tessAutoSpeakResponses: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  // tess: opt-in direct server-side agent runtime for low-latency voice turns
+  tessFastRuntimeEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   tessVoiceProfile: Schema.NullOr(TessVoiceProfile).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -1486,6 +1494,10 @@ export const ServerSettings = Schema.Struct({
   ttsModelUnloadTimeout: SpeechModelUnloadTimeout.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_UNLOAD_TIMEOUT)),
   ),
+  // tess: server-side fast agent runtime configuration
+  tessRuntime: TessRuntimeConfig.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_RUNTIME_CONFIG)),
+  ),
   // Vocabulary shared by everyone who dictates in a project; it lives with the project's environment.
   speechProjectCustomWords: SpeechCustomWords.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   // Null follows textGenerationModelSelection; a selection pins transcript cleanup to its own model.
@@ -1960,6 +1972,8 @@ export const ServerSettingsPatch = Schema.Struct({
   ttsVoiceId: Schema.optionalKey(TtsVoiceId),
   ttsRate: Schema.optionalKey(TtsRate),
   ttsModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
+  // tess: server-side fast agent runtime patch
+  tessRuntime: Schema.optionalKey(TessRuntimeConfigPatch),
   speechProjectCustomWords: Schema.optionalKey(SpeechCustomWords),
   speechPostProcessingModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   projectAgentBrowserAccessOverrides: Schema.optionalKey(
@@ -2241,6 +2255,8 @@ export const ClientSettingsPatch = Schema.Struct({
   tessWakeWordEnabled: Schema.optionalKey(Schema.Boolean),
   tessWakeWordSensitivity: Schema.optionalKey(WakeWordSensitivity),
   tessAutoSpeakResponses: Schema.optionalKey(Schema.Boolean),
+  // tess: opt-in direct server-side agent runtime toggle
+  tessFastRuntimeEnabled: Schema.optionalKey(Schema.Boolean),
   tessVoiceProfile: Schema.optionalKey(Schema.NullOr(TessVoiceProfile)),
   tessModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   ttsRate: Schema.optionalKey(TtsRate),
