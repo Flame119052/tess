@@ -1,0 +1,134 @@
+import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { fleetDigest } from "@t3tools/tess-kernel";
+import * as Effect from "effect/Effect";
+import { TessKernelService } from "../../../tess/TessKernelService.ts";
+import * as McpToolAccess from "../../McpToolAccess.ts";
+import { assertLiveCaller, readCaller, unavailable } from "../../threadAccess.ts";
+import { TessToolkit } from "./tools.ts";
+
+const access = Effect.gen(function* () {
+  const context = yield* readCaller();
+  yield* assertLiveCaller(context);
+  const { caller, scope } = context;
+  const service = yield* TessKernelService;
+  if (
+    !caller ||
+    !scope.thread ||
+    scope.thread.subagent ||
+    caller.linkOrigin ||
+    caller.delegatedFrom ||
+    caller.lineage.relationshipToParent === "subagent" ||
+    caller.modelSelection.instanceId !== scope.thread.providerInstanceId ||
+    !service.retentionOk(scope.thread.providerInstanceId, caller.modelSelection.model)
+  ) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "Tess requires a local thread on an owner-approved retention policy.",
+    });
+  }
+  return {
+    service,
+    projectId: caller.projectId,
+    thread: scope.thread,
+    threads: context.threads,
+    host: scope.environmentId,
+  };
+});
+const failed = () =>
+  new OrchestratorMcpFailure({
+    code: "invalid_request",
+    message:
+      "Tess could not complete this request. For deletion, preview the current matches again.",
+  });
+export const layer = McpToolAccess.toLayer(TessToolkit, {
+  tess_recall: McpToolAccess.readsAsCaller((p) =>
+    Effect.gen(function* () {
+      const { service, projectId } = yield* access;
+      return yield* service
+        .run(({ memory }) => ({
+          memories: memory.recall({
+            scope: projectId,
+            query: p.query,
+            ...(p.limit !== undefined ? { limit: p.limit } : {}),
+            ...(p.embedding ? { embedding: new Float32Array(p.embedding) } : {}),
+          }),
+        }))
+        .pipe(Effect.mapError(failed));
+    }),
+  ),
+  tess_remember: McpToolAccess.writesOwnerWork("add a Tess memory", (p) =>
+    Effect.gen(function* () {
+      const { service, projectId, thread } = yield* access;
+      const { embedding, ...fields } = p;
+      return yield* service
+        .run(({ memory }) => ({
+          id: memory.remember({
+            ...fields,
+            scope: projectId,
+            provenance: thread.threadId,
+            ...(embedding ? { embedding: new Float32Array(embedding) } : {}),
+          }),
+        }))
+        .pipe(Effect.mapError(failed));
+    }),
+  ),
+  tess_memory_list: McpToolAccess.readsAsCaller((p) =>
+    Effect.gen(function* () {
+      const { service, projectId } = yield* access;
+      return yield* service
+        .run(({ memory }) => ({ memories: memory.list(projectId, p.limit, p.includeSuperseded) }))
+        .pipe(Effect.mapError(failed));
+    }),
+  ),
+  tess_memory_pin: McpToolAccess.writesOwnerWork("pin a Tess memory", (p) =>
+    Effect.gen(function* () {
+      const { service, projectId } = yield* access;
+      return yield* service
+        .run(({ memory }) => {
+          memory.pin(projectId, p.id, p.pinned);
+          return p;
+        })
+        .pipe(Effect.mapError(failed));
+    }),
+  ),
+  tess_memory_forget: McpToolAccess.writesOwnerWork("erase Tess memories", (p) =>
+    Effect.gen(function* () {
+      const { service, projectId, thread } = yield* access;
+      return yield* service
+        .run(({ memory }) => memory.forget(projectId, p.selector, p.step, thread.providerSessionId))
+        .pipe(Effect.mapError(failed));
+    }),
+  ),
+  tess_inbox: McpToolAccess.readsAsCaller(() =>
+    Effect.gen(function* () {
+      const { service, projectId } = yield* access;
+      return yield* service
+        .run(({ genome }) => ({ proposals: genome.inbox(projectId) }))
+        .pipe(Effect.mapError(failed));
+    }),
+  ),
+  tess_fleet_digest: McpToolAccess.readsAsCaller(() =>
+    Effect.gen(function* () {
+      const { projectId, threads, host } = yield* access;
+      const snapshot = yield* threads
+        .getShellSnapshot({ projectId, unsettledOnly: true })
+        .pipe(Effect.mapError(unavailable));
+      return {
+        digest: fleetDigest(
+          snapshot.threads
+            .filter((t) => t.activeRunId !== null && t.projectId === projectId)
+            .map((t) => ({
+              threadId: t.id,
+              host,
+              branch: t.branch ?? "-",
+              repository: projectId,
+              worktree: t.worktreePath ?? "",
+              status: t.status,
+              files: [],
+            }))
+            .slice(0, 10),
+        ),
+      };
+    }),
+  ),
+});

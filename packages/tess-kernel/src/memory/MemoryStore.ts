@@ -1,0 +1,231 @@
+import * as NodeCrypto from "node:crypto";
+import type * as NodeSqlite from "node:sqlite";
+import { HashChainLedger } from "../ledger/HashChainLedger.ts";
+import type { TessDatabase } from "../storage/TessDatabase.ts";
+import { redact } from "./redact.ts";
+
+type Row = Record<string, NodeSqlite.SQLOutputValue>;
+export interface RememberInput {
+  text: string;
+  kind: "semantic" | "episodic";
+  scope: string;
+  provenance: string;
+  confidence?: number;
+  supersedes?: string;
+  embedding?: Float32Array;
+}
+export type ForgetSelector = { id: string } | { query: string };
+const columns =
+  "m.id,m.kind,m.text,m.scope,m.provenance,m.confidence,m.pinned,m.created,m.supersededBy,m.revision";
+const record = (r: Row) => ({
+  id: String(r.id),
+  text: String(r.text),
+  kind: r.kind === "semantic" ? ("semantic" as const) : ("episodic" as const),
+  scope: String(r.scope),
+  provenance: String(r.provenance),
+  confidence: Number(r.confidence),
+  pinned: r.pinned === 1,
+  created: Number(r.created),
+  supersededBy: r.supersededBy === null ? null : String(r.supersededBy),
+});
+const limitOf = (n = 20) => (Number.isSafeInteger(n) ? Math.max(1, Math.min(n, 100)) : 20);
+const match = (q: string) =>
+  (q.match(/[\p{L}\p{N}_]+/gu) ?? [])
+    .slice(0, 32)
+    .map((s) => `"${s}"`)
+    .join(" OR ");
+const clean = (s: string) => {
+  const text = redact(s).trim();
+  if (!text || text.length > 65_536) throw new Error("Invalid memory field.");
+  return text;
+};
+function vectorBytes(v: Float32Array) {
+  if (!v.length || v.length > 4096 || !v.every(Number.isFinite))
+    throw new Error("Invalid embedding.");
+  return Buffer.from(v.buffer, v.byteOffset, v.byteLength);
+}
+function cosine(query: Float32Array, bytes: Uint8Array) {
+  if (query.byteLength !== bytes.byteLength) return 0;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let dot = 0,
+    a = 0,
+    b = 0;
+  for (const [i, q] of query.entries()) {
+    const v = view.getFloat32(i * 4, true);
+    dot += q * v;
+    a += q * q;
+    b += v * v;
+  }
+  return a && b ? dot / Math.sqrt(a * b) : 0;
+}
+
+export class MemoryStore {
+  readonly #db: TessDatabase;
+  readonly #ledger: HashChainLedger;
+  readonly #key = NodeCrypto.randomBytes(32);
+  constructor(db: TessDatabase) {
+    this.#db = db;
+    this.#ledger = new HashChainLedger(db);
+  }
+
+  remember(input: RememberInput) {
+    const scope = clean(input.scope);
+    const text = clean(input.text);
+    const id = NodeCrypto.randomUUID();
+    this.#db.transaction(() => {
+      if (input.supersedes) {
+        const result = this.#db.sql
+          .prepare(
+            "UPDATE memories SET supersededBy=?,revision=revision+1 WHERE id=? AND scope=? AND supersededBy IS NULL",
+          )
+          .run(id, input.supersedes, scope);
+        if (!result.changes) throw new Error("No current memory to supersede.");
+      }
+      this.#db.sql
+        .prepare(
+          "INSERT INTO memories(id,kind,text,scope,provenance,confidence,created,embedding) VALUES(?,?,?,?,?,?,?,?)",
+        )
+        .run(
+          id,
+          input.kind,
+          text,
+          scope,
+          clean(input.provenance),
+          input.confidence ?? 1,
+          this.#db.now(),
+          input.embedding && text === input.text ? vectorBytes(input.embedding) : null,
+        );
+      this.#ledger.append("remember", id);
+    });
+    return id;
+  }
+
+  list(scope: string, limit?: number, includeSuperseded = false) {
+    return this.#db.sql
+      .prepare(`SELECT ${columns} FROM memories m WHERE scope=? AND (? OR supersededBy IS NULL)
+      ORDER BY pinned DESC, created DESC, id LIMIT ?`)
+      .all(scope, Number(includeSuperseded), limitOf(limit))
+      .map(record);
+  }
+
+  recall(input: {
+    scope: string;
+    query: string;
+    embedding?: Float32Array;
+    limit?: number;
+    includeSuperseded?: boolean;
+  }) {
+    const where = `m.scope=? ${input.includeSuperseded ? "" : "AND m.supersededBy IS NULL"}`;
+    const query = match(input.query);
+    const scores = new Map<string, number>();
+    const fuse = (ids: string[]) =>
+      ids.forEach((id, i) => scores.set(id, (scores.get(id) ?? 0) + 1 / (61 + i)));
+    if (query) {
+      fuse(
+        this.#db.sql
+          .prepare(`SELECT m.id FROM memory_fts JOIN memories m ON m.rowid=memory_fts.rowid
+        WHERE memory_fts MATCH ? AND ${where} ORDER BY rank,m.id LIMIT 250`)
+          .all(query, input.scope)
+          .map((r) => String(r.id)),
+      );
+    }
+    if (input.embedding) {
+      vectorBytes(input.embedding);
+      const candidates: { id: string; score: number }[] = [];
+      for (const r of this.#db.sql
+        .prepare(`SELECT m.id,embedding FROM memories m WHERE ${where} AND embedding IS NOT NULL`)
+        .iterate(input.scope)) {
+        if (!(r.embedding instanceof Uint8Array)) continue;
+        const score = cosine(input.embedding, r.embedding);
+        if (score > 0) candidates.push({ id: String(r.id), score });
+      }
+      fuse(
+        candidates
+          .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
+          .slice(0, 250)
+          .map((r) => r.id),
+      );
+    }
+    const now = this.#db.now();
+    return this.#db.sql
+      .prepare(`SELECT ${columns} FROM memories m WHERE id IN (SELECT value FROM json_each(?))`)
+      .all(JSON.stringify([...scores.keys()]))
+      .map(record)
+      .map((memory) => {
+        const ageDays = Math.max(0, now - memory.created) / 86_400_000;
+        const weight =
+          1 + Number(memory.pinned) * 0.2 + 0.1 / (1 + ageDays / 30) + memory.confidence * 0.05;
+        return { memory, score: (scores.get(memory.id) ?? 0) * weight };
+      })
+      .sort((a, b) => b.score - a.score || a.memory.id.localeCompare(b.memory.id))
+      .slice(0, limitOf(input.limit))
+      .map((r) => r.memory);
+  }
+
+  edit(scope: string, id: string, text: string) {
+    this.#db.transaction(() => {
+      if (
+        !this.#db.sql
+          .prepare(
+            "UPDATE memories SET text=?,embedding=NULL,revision=revision+1 WHERE id=? AND scope=?",
+          )
+          .run(clean(text), id, scope).changes
+      )
+        throw new Error("Unknown memory.");
+      this.#ledger.append("edit", id);
+    });
+  }
+
+  pin(scope: string, id: string, pinned: boolean) {
+    this.#db.transaction(() => {
+      if (
+        !this.#db.sql
+          .prepare("UPDATE memories SET pinned=?,revision=revision+1 WHERE id=? AND scope=?")
+          .run(Number(pinned), id, scope).changes
+      )
+        throw new Error("Unknown memory.");
+      this.#ledger.append("pin", id);
+    });
+  }
+
+  forget(
+    scope: string,
+    selector: ForgetSelector,
+    phase: { phase: "preview" } | { phase: "confirm"; token: string },
+    principal = "",
+  ) {
+    const result = this.#db.transaction(() => {
+      const rows =
+        "id" in selector
+          ? this.#db.sql
+              .prepare("SELECT id,text,revision FROM memories WHERE id=? AND scope=?")
+              .all(selector.id, scope)
+          : match(selector.query)
+            ? this.#db.sql
+                .prepare(`SELECT m.id,m.text,m.revision FROM memory_fts JOIN memories m ON memory_fts.rowid=m.rowid
+          WHERE memory_fts MATCH ? AND m.scope=? ORDER BY m.id LIMIT 101`)
+                .all(match(selector.query), scope)
+            : [];
+      if (rows.length > 100) throw new Error("Narrow the forget query to 100 memories.");
+      const ids = rows.map((r) => String(r.id));
+      const token = NodeCrypto.createHmac("sha256", this.#key)
+        .update(JSON.stringify([scope, principal, selector, rows.map((r) => [r.id, r.revision])]))
+        .digest("hex");
+      if (phase.phase === "preview") {
+        return {
+          phase: "preview" as const,
+          token,
+          matches: rows.map((r) => ({ id: String(r.id), snippet: String(r.text).slice(0, 160) })),
+        };
+      }
+      if (!ids.length || phase.token !== token) throw new Error("Preview again before confirming.");
+      this.#db.sql
+        .prepare("DELETE FROM memories WHERE id IN (SELECT value FROM json_each(?))")
+        .run(JSON.stringify(ids));
+      this.#ledger.append("forget", JSON.stringify(ids), ids.length);
+      return { phase: "confirm" as const, deleted: ids.length };
+    });
+    if (result.phase === "confirm") this.#db.checkpoint();
+    return result;
+  }
+}

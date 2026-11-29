@@ -1,0 +1,86 @@
+// @effect-diagnostics nodeBuiltinImport:off - this standalone node:sqlite package has no Effect runtime.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
+
+const schema = `
+  CREATE TABLE IF NOT EXISTS memories (
+    id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK(kind IN ('episodic','semantic')),
+    text TEXT NOT NULL, scope TEXT NOT NULL, provenance TEXT NOT NULL,
+    confidence REAL NOT NULL CHECK(confidence BETWEEN 0 AND 1), pinned INTEGER NOT NULL DEFAULT 0,
+    created INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 1, supersededBy TEXT, embedding BLOB
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS memory_scope ON memories(scope, supersededBy);
+  CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(text, content='memories', content_rowid='rowid');
+  INSERT INTO memory_fts(memory_fts, rank) VALUES('secure-delete',1);
+  CREATE TRIGGER IF NOT EXISTS memory_insert AFTER INSERT ON memories BEGIN
+    INSERT INTO memory_fts(rowid,text) VALUES(new.rowid,new.text);
+  END;
+  CREATE TRIGGER IF NOT EXISTS memory_delete AFTER DELETE ON memories BEGIN
+    INSERT INTO memory_fts(memory_fts,rowid,text) VALUES('delete',old.rowid,old.text);
+  END;
+  CREATE TRIGGER IF NOT EXISTS memory_edit AFTER UPDATE OF text ON memories BEGIN
+    INSERT INTO memory_fts(memory_fts,rowid,text) VALUES('delete',old.rowid,old.text);
+    INSERT INTO memory_fts(rowid,text) VALUES(new.rowid,new.text);
+  END;
+  CREATE TABLE IF NOT EXISTS observations (
+    id TEXT PRIMARY KEY, scope TEXT NOT NULL, preference TEXT NOT NULL, thread TEXT NOT NULL, created INTEGER NOT NULL, consumed INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS observation_candidate ON observations(scope, preference);
+  CREATE TABLE IF NOT EXISTS proposals (
+    id TEXT PRIMARY KEY, scope TEXT NOT NULL, preference TEXT NOT NULL, expires INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('open','expired','ratified','dismissed'))
+  ) STRICT;
+  CREATE UNIQUE INDEX IF NOT EXISTS one_candidate ON proposals(scope, preference) WHERE status='open';
+  CREATE TABLE IF NOT EXISTS genomes (hash TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
+  CREATE TABLE IF NOT EXISTS genome_head (singleton INTEGER PRIMARY KEY CHECK(singleton=1), hash TEXT NOT NULL REFERENCES genomes(hash)) STRICT;
+  CREATE TABLE IF NOT EXISTS audit_ledger (
+    seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, at INTEGER NOT NULL, action TEXT NOT NULL,
+    subjectHash TEXT NOT NULL, count INTEGER NOT NULL, previous TEXT NOT NULL, hash TEXT NOT NULL
+  ) STRICT;
+  CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit_ledger BEGIN SELECT RAISE(ABORT,'append only'); END;
+  CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit_ledger BEGIN SELECT RAISE(ABORT,'append only'); END;
+`;
+
+export class TessDatabase {
+  readonly sql: NodeSqlite.DatabaseSync;
+  readonly path: string;
+  readonly now: () => number;
+
+  constructor(stateDir: string, now = Date.now) {
+    this.now = now;
+    const directory = NodePath.join(stateDir, "tess");
+    NodeFS.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    this.path = NodePath.join(directory, "tess.sqlite");
+    this.sql = new NodeSqlite.DatabaseSync(this.path);
+    try {
+      this.sql.exec("PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON;");
+      this.transaction(() => this.sql.exec(schema));
+    } catch (error) {
+      this.close();
+      throw error;
+    }
+  }
+
+  transaction<T>(operation: () => T): T {
+    this.sql.exec("BEGIN IMMEDIATE");
+    try {
+      const result = operation();
+      this.sql.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.sql.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  checkpoint() {
+    if (this.sql.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()?.busy !== 0) {
+      throw new Error("Tess checkpoint blocked by another reader.");
+    }
+  }
+
+  close() {
+    this.sql.close();
+  }
+}

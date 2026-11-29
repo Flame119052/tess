@@ -77,6 +77,9 @@ import * as ProjectHandlers from "./toolkits/project/handlers.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
 import * as AttachmentHandlers from "./toolkits/attachment/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
+import { TessToolkit } from "./toolkits/tess/tools.ts";
+import * as TessHandlers from "./toolkits/tess/handlers.ts";
+import { TessKernelService } from "../tess/TessKernelService.ts";
 import { WorkflowToolkit } from "./toolkits/workflow/tools.ts";
 import * as WorkflowHandlers from "./toolkits/workflow/handlers.ts";
 import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
@@ -1242,7 +1245,7 @@ const withToolResultCapture = Effect.fn("McpHttpServer.withToolResultCapture")(f
     addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
       const toolName = options.tool.name;
       // html_render tracks its own path/hash recovery with publish cleanup in HtmlRender.
-      if (toolName === HTML_RENDER_TOOL_NAME) {
+      if (toolName === HTML_RENDER_TOOL_NAME || toolName.startsWith("tess_")) {
         return server.addTool(options);
       }
       return server.addTool({
@@ -1545,6 +1548,18 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
 
 /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
 export const layerTools = Layer.mergeAll(
+  // tess: keep private tools out of unconfigured environments and their prompt budgets.
+  Layer.unwrap(
+    Effect.serviceOption(TessKernelService).pipe(
+      Effect.map((service) =>
+        Option.isSome(service) && service.value.enabled
+          ? toolkitRegistration(TessToolkit, TessHandlers.layer).pipe(
+              Layer.provide(Layer.succeed(TessKernelService, service.value)),
+            )
+          : Layer.empty,
+      ),
+    ),
+  ),
   layerPreviewToolkit,
   layerOrchestratorToolkit,
   layerThreadToolkit,

@@ -1,0 +1,122 @@
+import { clampedPositiveInt, OrchestratorMcpFailure } from "@t3tools/contracts";
+import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as Schema from "effect/Schema";
+import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
+import { TessKernelService } from "../../../tess/TessKernelService.ts";
+import { hiddenFromOutsideClients, McpInvocationContext } from "../../McpInvocationContext.ts";
+
+const common = {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [McpInvocationContext, ThreadManagementService, TessKernelService],
+};
+const kind = Schema.Literals(["episodic", "semantic"]);
+const text = Schema.NonEmptyString.check(Schema.isMaxLength(65_536));
+const limit = Schema.optionalKey(clampedPositiveInt(100));
+const id = Schema.String.check(Schema.isUUID());
+const embedding = Schema.optionalKey(Schema.Array(Schema.Finite).check(Schema.isMaxLength(4096)));
+const memory = Schema.Struct({
+  id,
+  text: Schema.String,
+  kind,
+  scope: Schema.String,
+  provenance: Schema.String,
+  confidence: Schema.Number,
+  pinned: Schema.Boolean,
+  created: Schema.Number,
+  supersededBy: Schema.NullOr(id),
+});
+const memoryResults = Schema.Struct({ memories: Schema.Array(memory) });
+// Schema.Struct({}) advertises {"not":{"type":"null"}}, which MCP rejects as an input schema.
+const noArguments = Schema.Record(Schema.String, Schema.Never);
+
+export const TessToolkit = Toolkit.make(
+  Tool.make("tess_recall", {
+    ...common,
+    description:
+      "Find relevant memories in this project by text and optional local embedding. Superseded memories are excluded.",
+    parameters: Schema.Struct({ query: text, embedding, limit }),
+    success: memoryResults,
+  })
+    .annotate(Tool.Readonly, true)
+    .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
+  Tool.make("tess_remember", {
+    ...common,
+    description:
+      "Save a project fact or event when asked. Never submit secrets. To correct a fact, pass its ID in supersedes.",
+    parameters: Schema.Struct({
+      text,
+      kind,
+      supersedes: Schema.optionalKey(id),
+      embedding,
+      confidence: Schema.optionalKey(
+        Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+      ),
+    }),
+    success: Schema.Struct({ id }),
+  }).annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
+  Tool.make("tess_memory_list", {
+    ...common,
+    description:
+      "List memories in this project, pinned first. Include superseded records only for inspection.",
+    parameters: Schema.Struct({ limit, includeSuperseded: Schema.optionalKey(Schema.Boolean) }),
+    success: memoryResults,
+  })
+    .annotate(Tool.Readonly, true)
+    .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
+  Tool.make("tess_memory_pin", {
+    ...common,
+    description: "Pin or unpin a project memory by ID.",
+    parameters: Schema.Struct({ id, pinned: Schema.Boolean }),
+    success: Schema.Struct({ id, pinned: Schema.Boolean }),
+  }).annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
+  Tool.make("tess_memory_forget", {
+    ...common,
+    description:
+      "Preview the project memories to erase by id or query. Show the matches to the owner. Only after confirmation, repeat the selector with the preview token.",
+    parameters: Schema.Struct({
+      selector: Schema.Union([Schema.Struct({ id }), Schema.Struct({ query: text })]),
+      step: Schema.Union([
+        Schema.Struct({ phase: Schema.Literal("preview") }),
+        Schema.Struct({ phase: Schema.Literal("confirm"), token: Schema.String }),
+      ]),
+    }),
+    success: Schema.Union([
+      Schema.Struct({
+        phase: Schema.Literal("preview"),
+        token: Schema.String,
+        matches: Schema.Array(Schema.Struct({ id, snippet: Schema.String })),
+      }),
+      Schema.Struct({ phase: Schema.Literal("confirm"), deleted: Schema.Int }),
+    ]),
+  })
+    .annotate(Tool.Destructive, true)
+    .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
+  Tool.make("tess_inbox", {
+    ...common,
+    description:
+      "Read open project preference proposals. Only the owner can ratify or dismiss a proposal.",
+    parameters: noArguments,
+    success: Schema.Struct({
+      proposals: Schema.Array(
+        Schema.Struct({
+          id,
+          scope: Schema.String,
+          key: Schema.String,
+          value: Schema.String,
+          expires: Schema.Int,
+        }),
+      ),
+    }),
+  })
+    .annotate(Tool.Readonly, true)
+    .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
+  Tool.make("tess_fleet_digest", {
+    ...common,
+    description: "Get a compact digest of active project threads on this host.",
+    parameters: noArguments,
+    success: Schema.Struct({ digest: Schema.String }),
+  })
+    .annotate(Tool.Readonly, true)
+    .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
+);
