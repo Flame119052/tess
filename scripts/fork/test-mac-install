@@ -1,0 +1,66 @@
+#!/bin/zsh
+source "${0:A:h}/t3-ship"
+tmp=$(mktemp -d /private/tmp/t3-ship-test.XXXXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+STATE="$tmp/state"
+PENDING="$STATE/pending"
+BUILD="$tmp/build"
+STAGED="$BUILD/staged"
+APP="$tmp/$APP_NAME"
+previous=0.1.12-nightly.20261128.1
+version=0.1.12-nightly.20261128.2
+
+make_bundle() {
+  local bundle="$1"
+  mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+  cp /usr/bin/true "$bundle/Contents/MacOS/${APP_NAME:r}"
+  touch "$bundle/Contents/Resources/framework-fixture"
+  cat > "$bundle/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
+<key>CFBundleShortVersionString</key><string>$2</string>
+<key>CFBundleExecutable</key><string>${APP_NAME:r}</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>
+PLIST
+  /usr/bin/codesign --force --sign - "$bundle"
+}
+
+mkdir -p "$PENDING"
+make_bundle "$APP" "$previous"
+make_bundle "$PENDING/$APP_NAME" "$version"
+rm "$PENDING/$APP_NAME/Contents/Resources/framework-fixture"
+if verify_bundle "$PENDING/$APP_NAME" "$version" 2>/dev/null; then
+  die "partial bundle passed verification"
+fi
+recover_pending
+[[ ! -e "$PENDING" ]]
+verify_bundle "$APP" "$previous"
+print 'PASS interrupted copy leaves the previous app installed'
+
+mkdir "$PENDING"
+make_bundle "$PENDING/$APP_NAME" "$version"
+verify_bundle "$PENDING/$APP_NAME" "$version"
+cat > "$PENDING/info" <<INFO
+commit=fixture
+version=$version
+since=0
+inode=$(bundle_inode "$PENDING/$APP_NAME")
+INFO
+swap_bundles "$APP" "$PENDING/$APP_NAME"
+verify_bundle "$APP" "$version"
+verify_bundle "$PENDING/$APP_NAME" "$previous"
+
+app_running() { return 0; }
+server_healthy() { [[ "$1" == "$version" && "$2" == 0 ]]; }
+notify() { :; }
+recover_pending
+[[ "$(kv "$STATE/installed" version)" == "$version" ]]
+verify_bundle "$STATE/previous/$APP_NAME" "$previous"
+print 'PASS recovery after the swap records a healthy install and keeps rollback'
+
+swap_bundles "$APP" "$STATE/previous/$APP_NAME"
+verify_bundle "$APP" "$previous"
+print 'PASS rollback restores the previous complete app'
