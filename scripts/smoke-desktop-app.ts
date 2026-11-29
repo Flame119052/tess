@@ -161,7 +161,7 @@ try {
   await browser?.close().catch(() => {});
   if (child && child.exitCode === null) {
     child.kill("SIGTERM");
-    await NodeTimersPromises.setTimeout(5000, undefined, { ref: false });
+    await NodeTimersPromises.setTimeout(5000);
     // A hung app never finishes closing; kill it so the job does not wait for its timeout.
     if (child.exitCode === null) child.kill("SIGKILL");
   }
