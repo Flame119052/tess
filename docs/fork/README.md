@@ -39,7 +39,8 @@ merge, open a PR or ship. Ask first only for:
    - for anything a user sees, one pass in a real client with the `test-t3-app` skill
 6. **Get a review.** Ask an agent from a different provider than yours (`delegate_task`) to review the diff, and fix
    what is real.
-7. **Commit on your branch.** Use a conventional title such as `fix(web): ...`.
+7. **Commit on your branch.** Every commit title becomes one line of the changelog Krish reads when he hovers the
+   Update button, so write it for him (see "Shipping rules" below), e.g. `fix(web): new threads no longer spike CPU`.
 8. **Ship it.** `t3-ship merge fix/<slug>`. It lands the branch on `main` as one merge commit, installs the tooling,
    pushes `main`, and asks GitHub to build it.
    - If it refuses, it says why. A branch that does not contain `main` needs `git rebase main` first; a conflicting
@@ -47,16 +48,55 @@ merge, open a PR or ship. Ask first only for:
    - GitHub builds and publishes in about 15 minutes. The Mac notices on its own: a launchd check runs
      `t3-ship check` every 5 minutes, which downloads the release, checks its SHA-256 and its signature, and stages it.
    - Never run `t3-ship` from inside `~/Developer/t3code`, and never edit `/Volumes/DellSSD/t3code/ship` by hand.
-9. **Tell Krish:**
-   - what was wrong
-   - what changed
-   - the proof
-   - How to apply it: quit Nightly (Cmd+Q) and it reopens on the new version by itself. It never installs while the
-     app is open.
+9. **Confirm it built.** `gh run list -R Flame119052/t3code --workflow fork-release.yml -L 1` until it finishes, then
+   `t3-ship status` must show the new version as staged (or installed). If the run failed, read
+   `gh run view <id> --log-failed`, fix it on a new branch and ship again: a failed release reached nobody.
+10. **Tell Krish:**
 
-   You run inside that app, so never quit or kill it yourself.
+- what was wrong
+- what changed
+- the proof
+- How to apply it: quit Nightly (Cmd+Q) and it reopens on the new version by itself. It never installs while the
+  app is open.
 
-10. **Clean up.** Remove your worktree (`git worktree remove`). Keep the branch.
+You run inside that app, so never quit or kill it yourself.
+
+11. **Clean up.** Remove your worktree (`git worktree remove`). Keep the branch.
+
+## Shipping rules
+
+Every agent that ships follows these. `t3-ship` enforces the ones it can; the rest are on you.
+
+**Changelog (commit titles)**
+
+- Conventional prefix, then plain words about what changes for Krish: `fix(desktop): Nightly says "still starting"
+  instead of "could not start" on a slow boot`. Not how you did it, not file names, no jargon.
+- One commit per real change. Squash "wip", "fix typo", "address review" commits before shipping: every non-merge
+  commit since the last release is listed. `git rebase -i` is unavailable to agents, so use
+  `git reset --soft main && git commit` to rewrite your branch into clean commits.
+- Fork-only tooling uses `(fork)` as the scope; product changes use the area (`web`, `desktop`, `server`, `mobile`).
+
+**Before `t3-ship merge`**
+
+- The branch contains local `main` (`git rebase main`), and your checks passed after the rebase.
+- A different-provider review is done and real findings are fixed.
+- One problem per ship. Never ship `tess/local-voice-pipeline` or someone else's branch.
+
+**Never**
+
+- Build the app on the iMac or DellSSD, or copy an app into `/Applications` yourself. Only `t3-ship` installs.
+- Quit, kill or restart Nightly. Krish quits it, or uses the Update button.
+- Disable, delete or rename the `Fork Release` workflow, or push to GitHub other than through `t3-ship`.
+- Edit `fork-release.yml`, `release-desktop.yml` or `scripts/fork/t3-ship` as a side effect of another fix. Changing
+  how shipping works is its own ticket, and its tests (`scripts/fork/test-mac-install`,
+  `scripts/fork/test-mac-update`) must pass.
+- Run `t3-ship hold`, `rollback` or `setup` unless that is the task. If you `hold`, say so and `resume` when done.
+- Touch `~/.t3/userdata`, `~/.t3-ship`, or the launchd agent by hand.
+
+**When you report**
+
+- What was wrong, what changed, the proof, the version that carries it (`t3-ship status`), and: "Click Update in
+  Nightly, or quit it (Cmd+Q); it reopens on the new version."
 
 ## `t3-ship`
 
