@@ -90,15 +90,29 @@ runners, so the iMac builds nothing and needs no Apple Developer ID.
 - `typecheck` runs `vp run typecheck` on that commit.
 - `desktop_linux_x64` builds the AppImage and the `t3` server archive for omarchy and paperclip-vps.
 - `desktop_mac_arm64` builds the Mac app on `macos-26` with no Apple credentials. It is ad-hoc signed, so Electron's
-  own updater rejects it by design: the release carries no `app-update.yml`, and `t3-ship` installs the app instead.
-- `publish` writes `T3-Code-<version>-arm64.zip.sha256` beside the zip, then creates the prerelease. It runs only if
-  all three jobs pass.
+  own installer rejects it by design: the release carries `app-update.yml` naming this repository so the app's
+  **Update** button works, but `t3-ship` installs what the feed offers instead of Electron.
+- `publish` writes `T3-Code-<version>-arm64.zip.sha256` beside the zip, writes the release notes from the commits
+  since the previous Nightly tag, checks that `nightly-mac.yml` (the feed the app reads) came out of the Mac build,
+  then creates the prerelease. It runs only if all three jobs pass.
 
 `t3-ship check` takes the newest non-draft release that has both `T3-Code-<version>-arm64.zip` and its `.sha256`,
 compares it with the installed `CFBundleShortVersionString`, and stages it only when it is newer, the internal disk has
 2 GB free, the checksum matches, and the app inside has the right bundle id, the right version, a valid signature and
-no update feed. Run `t3-ship setup` once per machine: it installs the tool to `~/.local/bin/t3-ship` and loads
-`~/Library/LaunchAgents/com.krish.t3-ship.plist`.
+no update feed except this fork's own. Run `t3-ship setup` once per machine: it installs the tool to
+`~/.local/bin/t3-ship` and loads `~/Library/LaunchAgents/com.krish.t3-ship.plist`.
+
+## The Update button in Nightly
+
+Nightly shows the update button and the changelog on hover, like any T3 Code build. The version and notes come from
+`Flame119052/t3code`'s releases; the hover lists the commits since the Nightly release before the offered one.
+
+- **Update** runs `t3-ship check` and waits for it to stage the offered version - the same work the 5-minute check
+  does. It shows "Downloading update" with no percentage, because t3-ship reports none. If t3-ship cannot stage it
+  within ten minutes, the button says so and offers a retry.
+- **Restart and install** starts the waiter if none is running, then quits the app the way Cmd+Q does, so backends
+  and tunnels stop cleanly; the waiter swaps the staged build in and reopens Nightly. Electron's macOS installer
+  never runs: it cannot install an ad-hoc-signed app.
 
 ## Krish's other machines
 
