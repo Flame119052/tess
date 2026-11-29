@@ -1,7 +1,7 @@
 name: Fork Release
 
-# Publish Nightly from the source commit selected by t3-ship. The Mac build is
-# unsigned, so Electron's updater cannot follow it; t3-ship installs it instead.
+# Publish Nightly from the source commit selected by t3-ship. The Mac build is unsigned, so its
+# update button reads this repository's release feed and t3-ship installs what it offers.
 
 on:
   workflow_dispatch:
@@ -145,7 +145,9 @@ jobs:
       rust_target: aarch64-apple-darwin
       resource_key: darwin-arm64
       launch_check: true
-      update_feed: false
+      # electron-updater reads the feed to offer the version and its notes; the app hands the
+      # download and install to t3-ship, which can replace an ad-hoc-signed bundle.
+      update_feed: true
 
   publish:
     name: Publish GitHub release
@@ -158,6 +160,19 @@ jobs:
     permissions:
       contents: write
     steps:
+      # First: its checkout cleans untracked files, which would delete the downloaded assets.
+      # Full history and tags, so the notes can find the Nightly tag before this one.
+      - name: Checkout source history
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 0
+          fetch-tags: true
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
       - name: Download desktop assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -175,6 +190,17 @@ jobs:
           sha256sum "${zips[0]}" >"${zips[0]}.sha256"
           cat "${zips[0]}.sha256"
 
+      # The Mac app reads this manifest from the release to learn which version is on offer.
+      - name: Check the Mac update feed is published
+        working-directory: release-assets
+        run: |
+          [[ -f nightly-mac.yml ]] || {
+            echo "The Mac build produced no nightly-mac.yml, so its update button would find nothing." >&2
+            exit 1
+          }
+          grep -qx 'version: .*' nightly-mac.yml
+          cat nightly-mac.yml
+
       - name: Download CLI archives
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -191,6 +217,40 @@ jobs:
           sha256sum "${archives[@]}" > SHA256SUMS
           cat SHA256SUMS
           ls -la
+
+      # The app's update hover shows these bullets, so the release carries the commits it adds.
+      - name: Write release notes
+        env:
+          VERSION: ${{ inputs.version }}
+          SOURCE_COMMIT: ${{ inputs.commit }}
+        run: |
+          tag="v$VERSION"
+          # The newest Nightly tag this commit contains, which is the release before this one.
+          previous=""
+          while read -r candidate; do
+            [[ -n "$candidate" ]] || continue
+            [[ "$candidate" == "$tag" ]] && continue
+            if git merge-base --is-ancestor "$candidate^{commit}" "$SOURCE_COMMIT" 2>/dev/null; then
+              previous="$candidate"
+              break
+            fi
+          done < <(git tag --list 'v*-nightly.*' --sort=-v:refname)
+
+          if [[ -n "$previous" ]]; then
+            echo "Notes cover $previous..$SOURCE_COMMIT."
+            mapfile -t subjects < <(git log --no-merges -n 50 --reverse --format='%s' "${previous}..${SOURCE_COMMIT}")
+          else
+            echo "No earlier Nightly tag; notes cover the last 20 commits."
+            mapfile -t subjects < <(git log --no-merges -n 20 --reverse --format='%s' "$SOURCE_COMMIT")
+          fi
+          # Release notes reach the app as a markdown list; one bullet per commit subject.
+          if (( ${#subjects[@]} == 0 )); then
+            subjects=("Built from $SOURCE_COMMIT.")
+          fi
+          for subject in "${subjects[@]}"; do
+            printf -- '- %s\n' "$subject"
+          done > notes.md
+          cat notes.md
 
       - name: Create release
         env:
@@ -211,5 +271,5 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "T3 Code $VERSION" \
-            --notes "Built from $SOURCE_COMMIT." \
-            --prerelease
+            --prerelease \
+            --notes-file notes.md
