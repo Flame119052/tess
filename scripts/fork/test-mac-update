@@ -1,0 +1,234 @@
+#!/bin/zsh
+# Proves release selection, staging and the merge plumbing without touching GitHub.
+source "${0:A:h}/t3-ship"
+tmp=$(mktemp -d /private/tmp/t3-ship-update.XXXXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+
+STATE="$tmp/state"
+STAGED="$STATE/staged"
+PENDING="$STATE/pending"
+APP="$tmp/$APP_NAME"
+LOG="$STATE/ship.log"
+mkdir -p "$STATE"
+APP_IS_RUNNING=0
+
+# Every network call and side effect is stubbed, so nothing here reaches GitHub or Nightly.
+app_running() { (( APP_IS_RUNNING )); }
+start_waiter() { print -r -- "WAITER" >>"$tmp/waiters"; }
+notify() { :; }
+install_self() { :; }
+cmd_release() { :; }
+
+fixtures="$tmp/fixtures"
+mkdir -p "$fixtures"
+
+make_bundle() { # $1=bundle path, $2=version
+  local bundle="$1"
+  mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+  cp /usr/bin/true "$bundle/Contents/MacOS/${APP_NAME:r}"
+  cat >"$bundle/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
+<key>CFBundleShortVersionString</key><string>$2</string>
+<key>CFBundleExecutable</key><string>${APP_NAME:r}</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>
+PLIST
+  /usr/bin/codesign --force --sign - "$bundle" >/dev/null 2>&1
+}
+
+make_zip() { # $1=version, $2=extra resource file name ("" for none)
+  local source="$tmp/source-$1"
+  rm -rf "$source"
+  mkdir -p "$source"
+  make_bundle "$source/$APP_NAME" "$1"
+  if [[ -n "$2" ]]; then print -r -- feed >"$source/$APP_NAME/Contents/Resources/$2"; fi
+  (cd "$source" && /usr/bin/ditto -c -k --keepParent "$APP_NAME" "$fixtures/T3-Code-$1-arm64.zip")
+  (cd "$fixtures" && /usr/bin/shasum -a 256 "T3-Code-$1-arm64.zip" >"T3-Code-$1-arm64.zip.sha256")
+  rm -rf "$source"
+}
+
+download_release() { cp "$fixtures/T3-Code-$1-arm64.zip" "$fixtures/T3-Code-$1-arm64.zip.sha256" "$2/"; }
+staged_version() { kv "$STAGED/info" version; }
+downloads() { print -rl -- "$STATE"/download.*(N); }
+
+releases_json() { # $@=version,version,...
+  local entry first=1
+  print -r -- '['
+  for entry in "$@"; do
+    (( first )) || print -r -- ','
+    first=0
+    print -r -- "{\"draft\":false,\"prerelease\":true,\"tag_name\":\"v$entry\",\"assets\":[{\"name\":\"T3-Code-$entry-arm64.zip\"},{\"name\":\"T3-Code-$entry-arm64.zip.sha256\"}]}"
+  done
+  print -r -- ']'
+}
+
+api_tag() { print -r -- '{"object":{"type":"commit","sha":"fixture-commit"}}'; }
+
+for version in \
+  0.1.12-nightly.20261125.1 0.1.12-nightly.20261126.1 0.1.12-nightly.20261127.1 \
+  0.1.12-nightly.20261128.2115 0.1.12-nightly.20261129.905 0.1.12-nightly.20261129.2115 \
+  0.1.12-nightly.20261120.1 0.1.12-nightly.20261202.1 0.1.12-nightly.20261203.1 \
+  0.1.12-nightly.20261204.1 0.1.12-nightly.20261205.1; do
+  make_zip "$version" ""
+done
+
+installed=0.1.12-nightly.20261125.1
+make_bundle "$APP" "$installed"
+
+# A newer build is staged.
+newest=0.1.12-nightly.20261129.905
+rm -rf "$STAGED"
+api_releases() { releases_json 0.1.12-nightly.20261127.1 "$newest" 0.1.12-nightly.20261128.2115; }
+cmd_check >>"$tmp/check.log" 2>&1
+[[ "$(staged_version)" == "$newest" ]] || die "expected $newest, staged $(staged_version)"
+[[ "$(kv "$STAGED/info" commit)" == fixture-commit ]] || die "the staged commit was not recorded"
+print 'PASS the newest nightly wins, 20261129.905 over 20261128.2115'
+
+# Within one date the release number is compared as a number, so 2115 beats 905.
+rm -rf "$STAGED"
+late=0.1.12-nightly.20261129.2115
+api_releases() { releases_json "$newest" "$late"; }
+cmd_check >>"$tmp/check.log" 2>&1
+[[ "$(staged_version)" == "$late" ]] || die "2115 did not beat 905 on the same date"
+print 'PASS release numbers are compared as numbers'
+
+# Drafts, releases without both assets, and versions the app already runs are ignored.
+rm -rf "$STAGED"
+api_releases() {
+  print -r -- '[{"draft":true,"tag_name":"v0.1.12-nightly.20261201.1","assets":[{"name":"T3-Code-0.1.12-nightly.20261201.1-arm64.zip"},{"name":"T3-Code-0.1.12-nightly.20261201.1-arm64.zip.sha256"}]},
+{"draft":false,"tag_name":"v0.1.12-nightly.20261202.1","assets":[{"name":"T3-Code-0.1.12-nightly.20261202.1-arm64.zip"}]},
+{"draft":false,"tag_name":"v0.1.12-nightly.20261126.1","assets":[{"name":"T3-Code-0.1.12-nightly.20261126.1-arm64.zip"},{"name":"T3-Code-0.1.12-nightly.20261126.1-arm64.zip.sha256"}]}]'
+}
+cmd_check >>"$tmp/check.log" 2>&1
+[[ "$(staged_version)" == 0.1.12-nightly.20261126.1 ]] ||
+  die "drafts and asset-less releases were not skipped, staged $(staged_version)"
+print 'PASS drafts, missing assets and older versions are skipped'
+
+rm -rf "$STAGED"
+make_bundle "$APP" 0.1.12-nightly.20261202.1
+api_releases() { releases_json 0.1.12-nightly.20261202.1; }
+cmd_check >>"$tmp/check.log" 2>&1
+[[ ! -e "$STAGED" ]] || die "an installed version was staged again"
+print 'PASS an already-installed version is left alone'
+
+# A real bundle zip stages and leaves no download directory.
+make_bundle "$APP" "$installed"
+good=0.1.12-nightly.20261203.1
+rm -rf "$STAGED"
+api_releases() { releases_json "$good"; }
+cmd_check >>"$tmp/check.log" 2>&1
+[[ "$(staged_version)" == "$good" ]] || die "the fixture zip was not staged"
+[[ -d "$STAGED/$APP_NAME" ]] || die "the staged bundle is missing"
+[[ -z "$(downloads)" ]] || die "a download directory was left behind"
+print 'PASS a verified zip stages and leaves no download directory'
+
+# A checksum that does not match the zip stages nothing.
+rm -rf "$STAGED"
+bad=0.1.12-nightly.20261204.1
+print -r -- 'tampered' >>"$fixtures/T3-Code-$bad-arm64.zip"
+api_releases() { releases_json "$bad"; }
+(cmd_check >>"$tmp/check.log" 2>&1) && die "a bad checksum was accepted"
+[[ ! -e "$STAGED" ]] || die "a bad checksum staged a build"
+[[ -z "$(downloads)" ]] || die "a bad checksum left a download directory"
+print 'PASS a checksum mismatch stages nothing'
+
+# A build that still carries Electron's feed is refused.
+rm -rf "$STAGED"
+fed=0.1.12-nightly.20261205.1
+make_zip "$fed" app-update.yml
+api_releases() { releases_json "$fed"; }
+(cmd_check >>"$tmp/check.log" 2>&1) && die "a build with an update feed was staged"
+[[ ! -e "$STAGED" ]] || die "a build with an update feed was staged"
+[[ ! -e "$STAGED.new" ]] || die "a refused build left a partial staging directory"
+print 'PASS a build carrying app-update.yml is refused'
+
+# hold blocks staging.
+rm -rf "$STAGED"
+: >"$STATE/hold"
+api_releases() { releases_json "$good"; }
+cmd_check >>"$tmp/check.log" 2>&1
+[[ ! -e "$STAGED" ]] || die "a hold still staged a build"
+rm -f "$STATE/hold"
+print 'PASS hold blocks staging'
+
+# offer_install does nothing while the app is closed.
+rm -f "$tmp/waiters" "$STATE/waiter.pid"
+APP_IS_RUNNING=0
+offer_install
+[[ ! -e "$tmp/waiters" && ! -e "$STATE/waiter.pid" ]] || die "a waiter started with the app closed"
+APP_IS_RUNNING=1
+rm -f "$tmp/waiters"
+offer_install
+[[ -f "$tmp/waiters" ]] || die "no waiter started with the app running"
+print 'PASS offer_install starts no waiter when the app is not running'
+APP_IS_RUNNING=0
+
+# The plist launchd runs.
+BIN="$tmp/bin/t3-ship"
+render_plist "$tmp/agent.plist"
+/usr/bin/plutil -lint "$tmp/agent.plist" >/dev/null || die "the rendered plist does not lint"
+grep -Fq "<string>$BIN</string>" "$tmp/agent.plist" || die "the plist does not run the installed tool"
+grep -Fq "$STATE/check.log" "$tmp/agent.plist" || die "the plist does not log to the state directory"
+print 'PASS the rendered launchd plist lints'
+
+# --- merge plumbing, in a scratch repo with a bare scratch origin ------------
+origin="$tmp/origin.git"
+repo="$tmp/repo"
+REPO_DIR="$repo"
+git init --quiet --bare "$origin"
+git init --quiet "$repo"
+git -C "$repo" config user.name fixture
+git -C "$repo" config user.email fixture@example.com
+git -C "$repo" symbolic-ref HEAD refs/heads/main
+git -C "$repo" remote add origin "$origin"
+mkdir -p "$repo/scripts/fork"
+print -r -- 'old tool' >"$repo/scripts/fork/t3-ship"
+print -r -- 'base' >"$repo/base"
+git -C "$repo" add -A
+git -C "$repo" commit --quiet -m base
+git -C "$repo" push --quiet origin main
+
+git -C "$repo" checkout --quiet -b feature
+print -r -- 'fixed' >"$repo/fix"
+git -C "$repo" add -A
+git -C "$repo" commit --quiet -m fix
+git -C "$repo" checkout --quiet main
+before=$(git -C "$repo" rev-parse main)
+cmd_merge feature >>"$tmp/merge.log" 2>&1
+merged=$(git -C "$repo" rev-parse main)
+[[ "$merged" != "$before" ]] || die "merge did not move main"
+parents=$(git -C "$repo" rev-list --parents -n 1 "$merged" | wc -w | tr -d ' ')
+[[ "$parents" == 3 ]] || die "the merge commit does not have two parents"
+merged_tree=$(git -C "$repo" rev-parse "$merged^{tree}")
+branch_tree=$(git -C "$repo" rev-parse feature^{tree})
+[[ "$merged_tree" == "$branch_tree" ]] || die "the merge commit does not carry the branch content"
+print 'PASS merge creates a two-parent commit with the branch content'
+
+git -C "$repo" checkout --quiet --orphan orphan
+rm -f "$repo/base" "$repo/fix" "$repo/scripts/fork/t3-ship"
+print -r -- 'elsewhere' >"$repo/elsewhere"
+git -C "$repo" add -A
+git -C "$repo" commit --quiet -m 'unrelated work'
+git -C "$repo" checkout --quiet main
+kept=$(git -C "$repo" rev-parse main)
+(cmd_merge orphan >>"$tmp/merge.log" 2>&1) && die "a branch without main was merged"
+[[ "$(git -C "$repo" rev-parse main)" == "$kept" ]] || die "a refused merge moved main"
+print 'PASS a branch without main is refused and main is unchanged'
+
+# sync brings origin/main into main without a checkout.
+git -C "$repo" checkout --quiet -b theo main
+print -r -- 'upstream' >"$repo/theo"
+git -C "$repo" add -A
+git -C "$repo" commit --quiet -m 'theo work'
+git -C "$repo" checkout --quiet main
+git -C "$repo" push --quiet origin theo:main
+synced=$(git -C "$repo" rev-parse origin/main)
+cmd_sync >>"$tmp/sync.log" 2>&1
+[[ "$(git -C "$repo" rev-parse main)" != "$synced" ]] || die "sync did not create a merge commit"
+git -C "$repo" cat-file -e main:theo 2>/dev/null || die "sync did not bring Theo work into main"
+print 'PASS sync merges origin/main into main'
+
+print 'test-mac-update: all checks passed'
