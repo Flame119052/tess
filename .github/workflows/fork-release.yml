@@ -201,11 +201,11 @@ jobs:
           shopt -s nullglob extglob
           files=(release-assets/*.AppImage release-assets/*.dmg release-assets/*.zip release-assets/*.zip.sha256 release-assets/*.tar.gz release-assets/SHA256SUMS release-assets/*.blockmap release-assets/!(builder-debug).yml)
           tag="v$VERSION"
-          target=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object | select(.type == "commit") | .sha' 2>/dev/null || true)
-          if [[ -z "$target" ]]; then
-            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$SOURCE_COMMIT" --silent
-          else
+          # gh prints the 404 body on stdout, so test its exit status, not its output.
+          if target=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha' 2>/dev/null); then
             [[ "$target" == "$SOURCE_COMMIT" ]] || { echo "Tag $tag already points to a different commit." >&2; exit 1; }
+          else
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$SOURCE_COMMIT" --silent
           fi
           gh release create "$tag" "${files[@]}" \
             --repo "$GITHUB_REPOSITORY" \
