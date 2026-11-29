@@ -183,6 +183,11 @@ cmd_sync() {
 
 # $1=version $2=commit
 dispatch_release() {
+  # Something has switched this workflow off by hand twice; a release needs it on.
+  if [[ "$(gh api "repos/$GH_REPO/actions/workflows/fork-release.yml" --jq .state 2>/dev/null || true)" == disabled_manually ]]; then
+    gh workflow enable fork-release.yml -R "$GH_REPO" >>"$LOG" 2>&1 || true
+    say "turned the fork release workflow back on."
+  fi
   if gh workflow run fork-release.yml -R "$GH_REPO" --ref main -f version="$1" -f commit="$2" >>"$LOG" 2>&1; then
     say "building $1 on GitHub. The Mac stages it by itself once it is published."
   else
