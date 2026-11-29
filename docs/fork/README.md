@@ -165,6 +165,11 @@ The fork release also includes the Linux server archive and AppImage.
   FUSE mount can vanish and kill the app). The `t3-omarchy-update.timer` user timer runs `scripts/fork/omarchy-update`
   every 15 minutes: it unpacks a new release beside the old one and points `current` at it. The new version runs the
   next time T3 Code starts there.
+  The same run installs the only launcher, `~/.local/bin/t3-omarchy-run` plus the `t3code.desktop` entry that calls
+  it, so no menu entry pins a version the cleanup then deletes. The launcher starts the app under the
+  `t3code.service` user unit with `Restart=on-failure`, so an OOM kill or a crash brings it back within seconds and
+  the machine does not sit unreachable; quitting the app (exit 0) stays quit. `t3-omarchy-update` is not inside the
+  release, so it is installed by hand: copy it to `~/.local/bin/` after changing it here.
 
 ## Branches
 
