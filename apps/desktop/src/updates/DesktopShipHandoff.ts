@@ -81,6 +81,7 @@ const make = Effect.gen(function* () {
   const shipStateDir = environment.path.join(environment.homeDirectory, ".t3-ship");
   const stagedInfoPath = environment.path.join(shipStateDir, "staged", "info");
   const waiterPidPath = environment.path.join(shipStateDir, "waiter.pid");
+  const shipLockPath = environment.path.join(shipStateDir, "lock");
 
   const available =
     environment.platform === "darwin" &&
@@ -124,7 +125,12 @@ const make = Effect.gen(function* () {
     const settled = yield* Effect.gen(function* () {
       while (true) {
         if (Option.contains(yield* stagedVersion, version)) return true;
-        if (!(yield* handle.isRunning.pipe(Effect.orElseSucceed(() => true)))) {
+        // A check that found the lock held (the 5-minute launchd one is downloading) exits at
+        // once, so keep waiting while any t3-ship run holds the lock.
+        if (
+          !(yield* handle.isRunning.pipe(Effect.orElseSucceed(() => true))) &&
+          !(yield* fileSystem.exists(shipLockPath).pipe(Effect.orElseSucceed(() => false)))
+        ) {
           // It may have staged between the two reads; one grace read settles that.
           yield* Effect.sleep(Duration.millis(500));
           return Option.contains(yield* stagedVersion, version);
