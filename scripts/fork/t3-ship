@@ -8,7 +8,9 @@
 #   t3-ship rollback         put the previous app back (T3 Code must be closed)
 #   t3-ship install          wait for Nightly to quit and install the staged build
 #   t3-ship recover          record an interrupted update after Nightly starts
-#   t3-ship release          publish main's last build on the fork again (omarchy, paperclip-vps)
+#   t3-ship release          retry publishing the staged or installed version
+#   t3-ship install-release <version> <team-id>
+#                           stage the first Developer ID-signed Mac release
 #
 # A staged build is installed by a small waiter the moment T3 Code quits, then T3 Code reopens.
 # Agents run inside that app, so nothing here ever quits or kills it.
@@ -65,8 +67,9 @@ take_lock() {
 }
 
 # zsh runs a trap set inside a function when that function returns, so the one EXIT trap lives at top level.
-OWN_LOCK=0 REOPEN=0
+OWN_LOCK=0 REOPEN=0 RELEASE_DIR=""
 on_exit() {
+  if [[ -n "$RELEASE_DIR" ]]; then rm -rf "$RELEASE_DIR"; fi
   if (( OWN_LOCK )); then rm -rf "$STATE/lock"; fi
   if (( REOPEN )); then
     # Krish quit expecting T3 Code to come back, whatever went wrong.
@@ -88,16 +91,21 @@ typecheck_main() {
 }
 
 cmd_merge() {
-  local branch="${1:-}" installer_only="${2:-}"
+  local branch="${1:-}" merge_mode="${2:-}"
   [[ -n "$branch" ]] || die "usage: t3-ship merge <branch>"
-  [[ -z "$installer_only" || "$installer_only" == --installer-only ]] || die "unknown option: $installer_only"
+  case "$merge_mode" in
+    ""|--installer-only|--release-config-only) ;;
+    *) die "unknown option: $merge_mode" ;;
+  esac
   take_lock; recover_pending; ship_clean
   git -C "$SHIP" rev-parse --verify --quiet "refs/heads/$branch" >/dev/null || die "no local branch '$branch'."
-  if [[ -n "$installer_only" ]]; then
+  if [[ -n "$merge_mode" ]]; then
     local file files; files=$(git -C "$SHIP" diff --name-only "main...$branch")
     for file in "${(@f)files}"; do
       case "$file" in
         ""|scripts/fork/t3-ship|scripts/fork/test-mac-install) ;;
+        .github/workflows/fork-release.yml|.github/workflows/release-desktop.yml|docs/fork/README.md|scripts/build-desktop-artifact.ts)
+          [[ "$merge_mode" == --release-config-only ]] || die "$file requires a normal ship." ;;
         *) die "$file requires a normal ship." ;;
       esac
     done
@@ -110,8 +118,12 @@ cmd_merge() {
       git -C "$SHIP" merge --abort 2>/dev/null || true
       die "'$branch' conflicts with main. Run 'git rebase main' on your branch, fix the conflicts there, then run this again."
     fi
-    if [[ -n "$installer_only" ]]; then
-      say "updated the installer on main ($(git -C "$SHIP" rev-parse --short HEAD))."
+    if [[ "$merge_mode" == --release-config-only ]] && ! (cd "$SHIP" && vp run check:changed "$before" >>"$LOG" 2>&1); then
+      git -C "$SHIP" reset --hard "$before" >>"$LOG" 2>&1
+      die "release configuration checks failed. Details: $LOG"
+    fi
+    if [[ -n "$merge_mode" ]]; then
+      say "updated the ship tooling on main ($(git -C "$SHIP" rev-parse --short HEAD))."
       return 0
     fi
     if ! (cd "$SHIP" && vp i >>"$LOG" 2>&1) || ! typecheck_main; then
@@ -120,7 +132,7 @@ cmd_merge() {
     fi
     say "merged '$branch' into main ($(git -C "$SHIP" rev-parse --short HEAD))."
   fi
-  if [[ -z "$installer_only" ]]; then build_and_stage; fi
+  if [[ -z "$merge_mode" ]]; then build_and_stage; fi
 }
 
 cmd_sync() {
@@ -150,6 +162,16 @@ build_and_stage() {
   # Semver forbids leading zeros in numeric pre-release parts, so 09:05 becomes 905.
   stamp=$(( 10#$(date +%H%M) ))
   version="${base}-nightly.$(date +%Y%m%d).${stamp}"
+  if [[ -f "$APP/Contents/Resources/app-update.yml" ]]; then
+    [[ "${T3_SHIP_LOCAL_ONLY:-0}" != 1 ]] || die "the signed app uses the fork release channel."
+    publish_release "$version" "$commit"
+    return
+  fi
+  if [[ "${T3_SHIP_LOCAL_ONLY:-0}" != 1 ]] &&
+     [[ "$(gh variable get FORK_MAC_UPDATES --repo "$REPO" 2>/dev/null || true)" == true ]]; then
+    publish_release "$version" "$commit"
+    return
+  fi
 
   # No Rust toolchain on this Mac: reuse the resource monitor from the installed app.
   local mon="$SHIP/native/resource-monitor/target/aarch64-apple-darwin/release"
@@ -167,18 +189,35 @@ build_and_stage() {
 
   local zip; zip=$(ls "$BUILD"/out/*-arm64.zip 2>/dev/null | head -1)
   [[ -n "$zip" ]] || die "the build made no .zip; nothing was staged. Details: $LOG"
+  stage_zip "$zip" "$version" "$commit"
+  if [[ "${T3_SHIP_LOCAL_ONLY:-0}" != 1 ]]; then publish_release "$version" "$commit" || true; fi
+  offer_install
+}
+
+stage_zip() {
+  local zip="$1" version="$2" commit="$3" team="${4:-}"
   rm -rf "$STAGED.new"; mkdir -p "$STAGED.new"
   /usr/bin/ditto -x -k "$zip" "$STAGED.new"
   local app="$STAGED.new/$APP_NAME"
   [[ -d "$app" ]] || die "the build is not named '$APP_NAME'; nothing was staged."
   [[ "$(plist "$app" CFBundleIdentifier)" == "$BUNDLE_ID" ]] || die "the build has the wrong bundle id; nothing was staged."
   [[ "$(plist "$app" CFBundleShortVersionString)" == "$version" ]] || die "the build has the wrong version; nothing was staged."
+  if [[ -n "$team" ]]; then
+    local requirement="anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$team\""
+    /usr/bin/codesign --verify --deep --strict -R "$requirement" "$app"
+    /usr/bin/xcrun stapler validate "$app"
+    /usr/bin/grep -Fxq "owner: ${REPO%/*}" "$app/Contents/Resources/app-update.yml"
+    /usr/bin/grep -Fxq "repo: ${REPO#*/}" "$app/Contents/Resources/app-update.yml"
+    /usr/bin/grep -Fxq 'channel: nightly' "$app/Contents/Resources/app-update.yml"
+  fi
   print -r -- "commit=$commit
 version=$version
 built=$(date '+%Y-%m-%d %H:%M')" >"$STAGED.new/info"
   rm -rf "$STAGED"; mv "$STAGED.new" "$STAGED"
   say "staged $version."
-  if [[ "${T3_SHIP_LOCAL_ONLY:-0}" != 1 ]]; then publish_release "$version"; fi
+}
+
+offer_install() {
   start_waiter
   if app_running; then
     say "ready: quit T3 Code (Cmd+Q) and it reopens on the new version by itself."
@@ -195,26 +234,47 @@ start_waiter() {
   print $! >"$STATE/waiter.pid"
 }
 
-# omarchy and paperclip-vps update from fork releases, so every Mac build gets one at the same version.
 publish_release() {
-  local version="$1"
+  local version="$1" commit="$2"
+  print -r -- "version=$version
+commit=$commit" >"$STATE/last-release.new"
+  mv "$STATE/last-release.new" "$STATE/last-release"
   if ! git -C "$SHIP" push origin main >>"$LOG" 2>&1; then
-    say "could not push main to GitHub (the sync bot may have moved it): run 't3-ship sync', then 't3-ship release'. The Mac update is staged either way."
-    return 0
+    say "could not push main to GitHub. Run 't3-ship sync', then 't3-ship release'. Details: $LOG"
+    return 1
   fi
-  if gh workflow run fork-release.yml -R "$REPO" --ref main -f version="$version" >>"$LOG" 2>&1; then
-    say "publishing $version for omarchy and paperclip-vps (about 30 minutes): https://github.com/$REPO/actions/workflows/fork-release.yml"
+  if gh workflow run fork-release.yml -R "$REPO" --ref main -f version="$version" -f commit="$commit" >>"$LOG" 2>&1; then
+    say "building fork release $version: https://github.com/$REPO/actions/workflows/fork-release.yml"
   else
-    say "could not start the fork release; run 't3-ship release' to retry."
+    say "could not start the fork release. Details: $LOG"
+    return 1
   fi
 }
 
 cmd_release() {
   take_lock; ship_clean
-  local version; version=$(kv "$STAGED/info" version)
-  [[ -n "$version" ]] || version=$(kv "$STATE/installed" version)
-  [[ -n "$version" ]] || die "nothing has been built yet; run 't3-ship build'."
-  publish_release "$version"
+  local info="$STATE/last-release"
+  if [[ ! -f "$info" ]]; then info="$STAGED/info"; fi
+  if [[ ! -f "$info" ]]; then info="$STATE/installed"; fi
+  local version commit; version=$(kv "$info" version); commit=$(kv "$info" commit)
+  [[ -n "$version" && -n "$commit" ]] || die "no recorded source commit for a release; run 't3-ship build'."
+  publish_release "$version" "$commit"
+}
+
+cmd_install_release() {
+  local version="${1:-}" team="${2:-}"
+  [[ "$version" =~ '^[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+$' &&
+     "$team" =~ '^[A-Z0-9]{10}$' ]] || die "usage: t3-ship install-release <nightly-version> <Apple-team-id>"
+  take_lock; recover_pending
+  local commit
+  commit=$(gh api "repos/$REPO/git/ref/tags/v$version" --jq '.object | select(.type == "commit") | .sha')
+  [[ -n "$commit" ]] || die "could not identify the release commit."
+  mkdir -p "$BUILD"
+  RELEASE_DIR=$(mktemp -d "$BUILD/download.XXXXXXXX")
+  local asset="T3-Code-$version-arm64.zip"
+  gh release download "v$version" --repo "$REPO" --pattern "$asset" --dir "$RELEASE_DIR"
+  stage_zip "$RELEASE_DIR/$asset" "$version" "$commit" "$team"
+  offer_install
 }
 
 server_healthy() {
@@ -409,7 +469,12 @@ cmd_status() {
     say "pending installation: $(kv "$PENDING/info" version) (t3-ship recover after a healthy start, or t3-ship rollback while closed)"
   fi
   if [[ -f "$STAGED/info" ]]; then
-    say "staged: $(kv "$STAGED/info" version), waiting for T3 Code to quit"
+    local staged_v; staged_v=$(kv "$STAGED/info" version)
+    if [[ "$staged_v" == "$installed_v" ]]; then
+      say "staged: $staged_v is already installed"
+    else
+      say "staged: $staged_v (run 't3-ship install' if no waiter is running)"
+    fi
   fi
   say "main:   $(git -C "$SHIP" log -1 --format='%h %s')"
   if [[ -n "$installed_c" ]]; then
@@ -419,7 +484,7 @@ cmd_status() {
   local behind; behind=$(git -C "$SHIP" rev-list --count main..origin/main 2>/dev/null || print 0)
   (( behind > 0 )) && say "Theo's side has $behind commits main doesn't (t3-ship sync)."
   local rel; rel=$(gh release list -R "$REPO" -L 1 --json tagName,isLatest -q '.[0].tagName' 2>/dev/null || true)
-  say "fork release (omarchy, paperclip-vps): ${rel:-none yet}"
+  say "fork release: ${rel:-none yet}"
   return 0
 }
 
@@ -430,12 +495,13 @@ main() {
     build) cmd_build ;;
     sync) cmd_sync ;;
     status) cmd_status ;;
+    install-release) cmd_install_release "$@" ;;
     install) take_lock; [[ -f "$STAGED/info" ]] || die "no staged update."; start_waiter ;;
     recover) take_lock; recover_pending ;;
     rollback) cmd_rollback ;;
     release) cmd_release ;;
     _wait-and-install) cmd_wait_and_install ;;
-    *) die "unknown command '$cmd'. Commands: merge <branch>, build, sync, status, install, recover, rollback, release" ;;
+    *) die "unknown command '$cmd'. Commands: merge <branch>, build, sync, status, install, install-release, recover, rollback, release" ;;
   esac
 }
 

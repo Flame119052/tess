@@ -1,15 +1,16 @@
 name: Fork Release
 
-# Krish's fork: publishes the Linux server archive and AppImage for the exact
-# version `t3-ship` just built on his Mac, so omarchy and paperclip-vps update to
-# the same version the Mac runs. Started only by `t3-ship` (docs/fork/README.md).
-# GitHub-hosted runners: the fork has no Blacksmith runners or signing secrets.
+# Publish Nightly from the source commit selected by t3-ship.
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version the Mac app was built as (X.Y.Z-nightly.YYYYMMDD.N)"
+        description: "Nightly version (X.Y.Z-nightly.YYYYMMDD.N)"
+        required: true
+        type: string
+      commit:
+        description: "Exact source commit on the fork's main branch"
         required: true
         type: string
 
@@ -24,19 +25,26 @@ concurrency:
 jobs:
   build_bundle:
     name: Build JS bundle
-    if: github.repository == 'Flame119052/t3code'
+    if: github.repository == 'Flame119052/t3code' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
-      - name: Check version
+      - name: Check version and release source
         env:
           VERSION: ${{ inputs.version }}
+          SOURCE_COMMIT: ${{ inputs.commit }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+$ ]] || { echo "Not a nightly version: $VERSION" >&2; exit 1; }
+
+          [[ "$SOURCE_COMMIT" =~ ^[a-f0-9]{40}$ ]] || { echo "Expected a full source commit SHA." >&2; exit 1; }
+          ancestry=$(gh api "repos/$GITHUB_REPOSITORY/compare/$SOURCE_COMMIT...$GITHUB_SHA" --jq .status)
+          [[ "$ancestry" == identical || "$ancestry" == ahead ]] || { echo "Source commit is outside main." >&2; exit 1; }
 
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          ref: ${{ inputs.commit }}
           sparse-checkout: |
             /*
             !/.repos/
@@ -77,7 +85,7 @@ jobs:
     uses: ./.github/workflows/release-desktop.yml
     with:
       version: ${{ inputs.version }}
-      ref: ${{ github.sha }}
+      ref: ${{ inputs.commit }}
       release_channel: nightly
       relay_client_tracing: false
       clerk_publishable_key: ""
@@ -94,9 +102,43 @@ jobs:
       cli_archive: true
       launch_check: false
 
+  desktop_mac_arm64:
+    name: Desktop macOS arm64
+    needs: [build_bundle]
+    if: vars.FORK_MAC_UPDATES == 'true'
+    uses: ./.github/workflows/release-desktop.yml
+    secrets:
+      CSC_LINK: ${{ secrets.CSC_LINK }}
+      CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+    with:
+      version: ${{ inputs.version }}
+      ref: ${{ inputs.commit }}
+      release_channel: nightly
+      relay_client_tracing: false
+      clerk_publishable_key: ""
+      clerk_jwt_template: ""
+      clerk_cli_oauth_client_id: ""
+      relay_url: ""
+      label: macOS arm64
+      runner: macos-26
+      platform: mac
+      target: dmg
+      arch: arm64
+      rust_target: aarch64-apple-darwin
+      resource_key: darwin-arm64
+      launch_check: true
+      require_mac_signing: true
+
   publish:
     name: Publish GitHub release
-    needs: [desktop_linux_x64]
+    needs: [desktop_linux_x64, desktop_mac_arm64]
+    if: >-
+      ${{ !cancelled() && needs.desktop_linux_x64.result == 'success' &&
+          (vars.FORK_MAC_UPDATES == 'true' && needs.desktop_mac_arm64.result == 'success' ||
+           vars.FORK_MAC_UPDATES != 'true' && needs.desktop_mac_arm64.result == 'skipped') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -129,12 +171,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
+          SOURCE_COMMIT: ${{ inputs.commit }}
         run: |
           shopt -s nullglob extglob
-          files=(release-assets/*.AppImage release-assets/*.tar.gz release-assets/SHA256SUMS release-assets/*.blockmap release-assets/!(builder-debug).yml)
-          gh release create "v$VERSION" "${files[@]}" \
+          files=(release-assets/*.AppImage release-assets/*.dmg release-assets/*.zip release-assets/*.tar.gz release-assets/SHA256SUMS release-assets/*.blockmap release-assets/!(builder-debug).yml)
+          tag="v$VERSION"
+          target=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object | select(.type == "commit") | .sha' 2>/dev/null || true)
+          if [[ -z "$target" ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$SOURCE_COMMIT" --silent
+          else
+            [[ "$target" == "$SOURCE_COMMIT" ]] || { echo "Tag $tag already points to a different commit." >&2; exit 1; }
+          fi
+          gh release create "$tag" "${files[@]}" \
             --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
+            --verify-tag \
             --title "T3 Code $VERSION" \
-            --notes "Built from $GITHUB_SHA by t3-ship, the same version as Krish's Mac app." \
+            --notes "Built from $SOURCE_COMMIT." \
             --prerelease
