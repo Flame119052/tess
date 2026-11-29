@@ -1,16 +1,19 @@
 #!/bin/zsh
 # t3-ship: get a finished fix into Krish's T3 Code app. See docs/fork/README.md.
+# GitHub builds the app; this stages the download and swaps it in on the next quit.
 #
-#   t3-ship merge <branch>   merge a finished branch into main, typecheck, build, stage
-#   t3-ship build            build main as it is and stage it
+#   t3-ship merge <branch>   merge a finished branch into main and release it
 #   t3-ship sync             merge Theo's latest (origin/main, kept current by the sync bot) into main
+#   t3-ship release          push main and ask GitHub to build it
+#   t3-ship release --retry  ask GitHub again for the recorded version, if it never published
+#   t3-ship check            download, verify and stage a newer release (launchd runs this every 5 minutes)
 #   t3-ship status           what the app runs, what is staged, what is on main but not shipped
-#   t3-ship rollback         put the previous app back (T3 Code must be closed)
 #   t3-ship install          wait for Nightly to quit and install the staged build
 #   t3-ship recover          record an interrupted update after Nightly starts
-#   t3-ship release          retry publishing the staged or installed version
-#   t3-ship install-release <version> <team-id>
-#                           stage the first Developer ID-signed Mac release
+#   t3-ship rollback         put the previous app back (T3 Code must be closed)
+#   t3-ship hold             stop checking for and installing updates
+#   t3-ship resume           allow them again
+#   t3-ship setup            install this tool and its 5-minute launchd check
 #
 # A staged build is installed by a small waiter the moment T3 Code quits, then T3 Code reopens.
 # Agents run inside that app, so nothing here ever quits or kills it.
@@ -19,17 +22,19 @@ setopt err_exit pipe_fail no_unset
 
 SELF=${0:A}
 
-export PATH="/Users/krishay/.nvm/versions/node/v24.11.0/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+# launchd starts `check` with a bare PATH, and git and gh live in Homebrew.
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
-SHIP=/Volumes/DellSSD/t3code/ship
-BUILD=/Volumes/DellSSD/t3-build
-STAGED="$BUILD/staged"
+REPO_DIR=/Users/krishay/Developer/t3code
+GH_REPO=Flame119052/t3code
 STATE="${T3_SHIP_STATE:-$HOME/.t3-ship}"
+STAGED="$STATE/staged"
+BIN="$HOME/.local/bin/t3-ship"
+PLIST="$HOME/Library/LaunchAgents/com.krish.t3-ship.plist"
 APP_NAME="T3 Code (Nightly).app"
 APP="/Applications/$APP_NAME"
 APP_EXEC="$APP/Contents/MacOS/T3 Code (Nightly)"
 BUNDLE_ID=com.t3tools.t3code
-REPO=Flame119052/t3code
 USERDATA="$HOME/.t3/userdata"
 LOG="$STATE/ship.log"
 PENDING="$STATE/pending"
@@ -37,7 +42,8 @@ PENDING="$STATE/pending"
 say() { print -r -- "t3-ship: $*"; }
 die() { print -ru2 -- "t3-ship: $*"; exit 1; }
 notify() { /usr/bin/osascript -e "display notification \"$1\" with title \"T3 Code\"" >/dev/null 2>&1 || true; }
-plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null || true; }
+# PlistBuddy creates the file it cannot find, so never ask it about a bundle that is not there.
+plist() { [[ -f "$1/Contents/Info.plist" ]] && /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null || true; }
 kv() { [[ -f "$1" ]] && /usr/bin/sed -n "s/^$2=//p" "$1" | head -1 || true; }
 
 # The app's own processes start with its executable path; anything that merely mentions it does not.
@@ -49,21 +55,26 @@ app_pids() {
 }
 app_running() { [[ -n "$(app_pids)" ]]; }
 
-# One ship at a time; a lock whose owner died is taken over. $1=wait blocks instead of refusing.
+# One ship at a time; a lock whose owner died is taken over. $1=wait blocks, $1=quiet gives up.
 take_lock() {
+  (( OWN_LOCK )) && return 0
   mkdir -p "$STATE"
   local lock="$STATE/lock"
   while ! mkdir "$lock" 2>/dev/null; do
     local owner; owner=$(cat "$lock/pid" 2>/dev/null || true)
     if [[ -n "$owner" ]] && kill -0 "$owner" 2>/dev/null; then
-      [[ "${1:-}" == wait ]] || die "another ship is running (pid $owner). Wait for it, then run this again."
-      sleep 5
+      case "${1:-}" in
+        wait) sleep 5 ;;
+        quiet) return 1 ;;
+        *) die "another ship is running (pid $owner). Wait for it, then run this again." ;;
+      esac
     else
       rm -rf "$lock"
     fi
   done
   print $$ >"$lock/pid"
   OWN_LOCK=1
+  return 0
 }
 
 # zsh runs a trap set inside a function when that function returns, so the one EXIT trap lives at top level.
@@ -79,202 +90,296 @@ on_exit() {
 }
 trap on_exit EXIT
 
-ship_clean() {
-  [[ -z "$(git -C "$SHIP" status --porcelain --untracked-files=no)" ]] ||
-    die "$SHIP has uncommitted changes; nothing is done there by hand. Ask Krish before touching it."
-  [[ "$(git -C "$SHIP" rev-parse --abbrev-ref HEAD)" == main ]] || die "$SHIP is not on main."
+git_main() { git -C "$REPO_DIR" "$@"; }
+
+# Every ship git operation is plumbing on refs/heads/main; the working tree and index are never read or written.
+fetch_origin() { # $1=branch, which lands in refs/remotes/origin/$1
+  # Braced so "${1}:refs" is not read as a zsh :r modifier.
+  git_main fetch --quiet --no-tags origin "+refs/heads/${1}:refs/remotes/origin/${1}" >>"$LOG" 2>&1 ||
+    die "cannot reach GitHub for '$1'. Details: $LOG"
 }
 
-typecheck_main() {
-  say "typechecking main..."
-  (cd "$SHIP" && vp run typecheck >>"$LOG" 2>&1)
+# Installs the t3-ship on main as this machine's copy, so the launchd check runs current code.
+install_self() {
+  local new="$BIN.new"
+  /bin/mkdir -p "${BIN:h}"
+  git_main show refs/heads/main:scripts/fork/t3-ship >"$new" ||
+    { rm -f "$new"; die "cannot read scripts/fork/t3-ship from main."; }
+  if [[ -f "$BIN" ]] && /usr/bin/cmp -s "$new" "$BIN"; then
+    rm -f "$new"
+    return 0
+  fi
+  /bin/chmod 755 "$new"
+  /bin/mv -f "$new" "$BIN"
+  say "installed $BIN."
+}
+
+# Merges origin/main into main. Dies if the two conflict; leaves main alone otherwise.
+merge_theo() {
+  local old tree new
+  old=$(git_main rev-parse refs/heads/main)
+  if ! tree=$(git_main merge-tree --write-tree refs/heads/main refs/remotes/origin/main 2>>"$LOG"); then
+    die "Theo's latest conflicts with your changes on main. Resolve it as a ticket: branch from main, merge origin/main there, fix, then 't3-ship merge' that branch."
+  fi
+  new=$(git_main commit-tree "$tree" -p "$old" -p refs/remotes/origin/main -m "Merge origin/main into main")
+  git_main update-ref refs/heads/main "$new" "$old"
+}
+
+# Brings main up to origin/main when it is behind, so a merge lands on top of Theo's latest.
+sync_main() {
+  fetch_origin main
+  git_main merge-base --is-ancestor refs/remotes/origin/main refs/heads/main && return 0
+  merge_theo
 }
 
 cmd_merge() {
-  local branch="${1:-}" merge_mode="${2:-}"
+  local branch="${1:-}"
   [[ -n "$branch" ]] || die "usage: t3-ship merge <branch>"
-  case "$merge_mode" in
-    ""|--installer-only|--release-config-only) ;;
-    *) die "unknown option: $merge_mode" ;;
-  esac
-  take_lock; recover_pending; ship_clean
-  git -C "$SHIP" rev-parse --verify --quiet "refs/heads/$branch" >/dev/null || die "no local branch '$branch'."
-  if [[ -n "$merge_mode" ]]; then
-    local file files; files=$(git -C "$SHIP" diff --name-only "main...$branch")
-    for file in "${(@f)files}"; do
-      case "$file" in
-        ""|scripts/fork/t3-ship|scripts/fork/test-mac-install) ;;
-        .github/workflows/fork-release.yml|.github/workflows/release-desktop.yml|docs/fork/README.md|scripts/build-desktop-artifact.ts)
-          [[ "$merge_mode" == --release-config-only ]] || die "$file requires a normal ship." ;;
-        *) die "$file requires a normal ship." ;;
-      esac
-    done
+  take_lock; recover_pending
+  local ref="refs/heads/$branch"
+  if ! git_main rev-parse --verify --quiet "$ref" >/dev/null; then
+    fetch_origin "$branch"
+    ref="refs/remotes/origin/$branch"
+    git_main rev-parse --verify --quiet "$ref" >/dev/null || die "no branch '$branch' here or on origin."
   fi
-  if git -C "$SHIP" merge-base --is-ancestor "$branch" main; then
+  # main moves under the branch, so land Theo's latest first and check again.
+  sync_main
+  if ! git_main merge-base --is-ancestor refs/heads/main "$ref"; then
+    die "'$branch' does not contain main. In your worktree run 'git rebase main', rerun your checks, commit, then run this again."
+  fi
+  if git_main merge-base --is-ancestor "$ref" refs/heads/main; then
     say "'$branch' is already in main."
   else
-    local before; before=$(git -C "$SHIP" rev-parse HEAD)
-    if ! git -C "$SHIP" merge --no-ff --no-edit "$branch" >>"$LOG" 2>&1; then
-      git -C "$SHIP" merge --abort 2>/dev/null || true
-      die "'$branch' conflicts with main. Run 'git rebase main' on your branch, fix the conflicts there, then run this again."
-    fi
-    if [[ "$merge_mode" == --release-config-only ]] && ! (cd "$SHIP" && vp run check:changed "$before" >>"$LOG" 2>&1); then
-      git -C "$SHIP" reset --hard "$before" >>"$LOG" 2>&1
-      die "release configuration checks failed. Details: $LOG"
-    fi
-    if [[ -n "$merge_mode" ]]; then
-      say "updated the ship tooling on main ($(git -C "$SHIP" rev-parse --short HEAD))."
-      return 0
-    fi
-    if ! (cd "$SHIP" && vp i >>"$LOG" 2>&1) || ! typecheck_main; then
-      git -C "$SHIP" reset --hard "$before" >>"$LOG" 2>&1
-      die "main does not typecheck with '$branch' merged, so the merge was undone. Details: $LOG"
-    fi
-    say "merged '$branch' into main ($(git -C "$SHIP" rev-parse --short HEAD))."
+    local old tree new
+    old=$(git_main rev-parse refs/heads/main)
+    # The branch is main plus its own commits, so its tree is the merged tree.
+    tree=$(git_main rev-parse "$ref^{tree}")
+    new=$(git_main commit-tree "$tree" -p "$old" -p "$ref" -m "Merge branch '$branch'")
+    git_main update-ref refs/heads/main "$new" "$old"
+    say "merged '$branch' into main ($(git_main rev-parse --short "$new"))."
   fi
-  if [[ -z "$merge_mode" ]]; then build_and_stage; fi
+  install_self
+  cmd_release
 }
 
 cmd_sync() {
-  take_lock; ship_clean
-  git -C "$SHIP" fetch --no-tags origin main >>"$LOG" 2>&1
-  if git -C "$SHIP" merge-base --is-ancestor origin/main main; then
-    say "main already has everything on origin/main."; return 0
+  take_lock; recover_pending
+  fetch_origin main
+  if git_main merge-base --is-ancestor refs/remotes/origin/main refs/heads/main; then
+    say "main already has everything on origin/main."
+    return 0
   fi
-  local before; before=$(git -C "$SHIP" rev-parse HEAD)
-  if ! git -C "$SHIP" merge --no-edit origin/main >>"$LOG" 2>&1; then
-    git -C "$SHIP" merge --abort 2>/dev/null || true
-    die "Theo's latest conflicts with your changes on main. Resolve it as a ticket: branch from main, merge origin/main there, fix, then 't3-ship merge' that branch."
-  fi
-  if ! (cd "$SHIP" && vp i >>"$LOG" 2>&1) || ! typecheck_main; then
-    git -C "$SHIP" reset --hard "$before" >>"$LOG" 2>&1
-    die "main does not typecheck with Theo's latest, so the sync was undone. Details: $LOG"
-  fi
-  say "main now has Theo's latest. Run 't3-ship build' to ship it."
+  merge_theo
+  install_self
+  say "main now has Theo's latest. Run 't3-ship release' to ship it."
 }
 
-cmd_build() { take_lock; recover_pending; ship_clean; build_and_stage; }
-
-build_and_stage() {
-  local commit base stamp version
-  commit=$(git -C "$SHIP" rev-parse HEAD)
-  base=$(/usr/bin/sed -n 's/^  "version": "\(.*\)",$/\1/p' "$SHIP/apps/desktop/package.json" | head -1)
-  # Semver forbids leading zeros in numeric pre-release parts, so 09:05 becomes 905.
-  stamp=$(( 10#$(date +%H%M) ))
-  version="${base}-nightly.$(date +%Y%m%d).${stamp}"
-  if [[ -f "$APP/Contents/Resources/app-update.yml" ]]; then
-    [[ "${T3_SHIP_LOCAL_ONLY:-0}" != 1 ]] || die "the signed app uses the fork release channel."
-    publish_release "$version" "$commit"
-    return
-  fi
-  if [[ "${T3_SHIP_LOCAL_ONLY:-0}" != 1 ]] &&
-     [[ "$(gh variable get FORK_MAC_UPDATES --repo "$REPO" 2>/dev/null || true)" == true ]]; then
-    publish_release "$version" "$commit"
-    return
-  fi
-
-  # No Rust toolchain on this Mac: reuse the resource monitor from the installed app.
-  local mon="$SHIP/native/resource-monitor/target/aarch64-apple-darwin/release"
-  mkdir -p "$mon"
-  [[ -x "$mon/t3-resource-monitor" ]] || cp "$APP/Contents/Resources/resource-monitor/t3-resource-monitor" "$mon/"
-
-  say "building $version from $(git -C "$SHIP" rev-parse --short HEAD) (about 5 minutes)..."
-  rm -rf "$BUILD/out" "$BUILD/tmp"; mkdir -p "$BUILD/out" "$BUILD/tmp"
-  (cd "$SHIP" && vp i >>"$LOG" 2>&1)
-  if ! (cd "$SHIP" && TMPDIR="$BUILD/tmp" T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR=1 \
-        T3CODE_DESKTOP_VERSION="$version" T3CODE_DESKTOP_OUTPUT_DIR="$BUILD/out" \
-        vp run dist:desktop:dmg:arm64 >>"$LOG" 2>&1); then
-    die "the build failed; nothing was staged. Details: $LOG"
-  fi
-
-  local zip; zip=$(ls "$BUILD"/out/*-arm64.zip 2>/dev/null | head -1)
-  [[ -n "$zip" ]] || die "the build made no .zip; nothing was staged. Details: $LOG"
-  stage_zip "$zip" "$version" "$commit"
-  if [[ "${T3_SHIP_LOCAL_ONLY:-0}" != 1 ]]; then publish_release "$version" "$commit" || true; fi
-  offer_install
-}
-
-stage_zip() {
-  local zip="$1" version="$2" commit="$3" team="${4:-}"
-  rm -rf "$STAGED.new"; mkdir -p "$STAGED.new"
-  /usr/bin/ditto -x -k "$zip" "$STAGED.new"
-  local app="$STAGED.new/$APP_NAME"
-  [[ -d "$app" ]] || die "the build is not named '$APP_NAME'; nothing was staged."
-  [[ "$(plist "$app" CFBundleIdentifier)" == "$BUNDLE_ID" ]] || die "the build has the wrong bundle id; nothing was staged."
-  [[ "$(plist "$app" CFBundleShortVersionString)" == "$version" ]] || die "the build has the wrong version; nothing was staged."
-  if [[ -n "$team" ]]; then
-    local requirement="anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$team\""
-    /usr/bin/codesign --verify --deep --strict -R "$requirement" "$app"
-    /usr/bin/xcrun stapler validate "$app"
-    /usr/bin/grep -Fxq "owner: ${REPO%/*}" "$app/Contents/Resources/app-update.yml"
-    /usr/bin/grep -Fxq "repo: ${REPO#*/}" "$app/Contents/Resources/app-update.yml"
-    /usr/bin/grep -Fxq 'channel: nightly' "$app/Contents/Resources/app-update.yml"
-  fi
-  print -r -- "commit=$commit
-version=$version
-built=$(date '+%Y-%m-%d %H:%M')" >"$STAGED.new/info"
-  rm -rf "$STAGED"; mv "$STAGED.new" "$STAGED"
-  say "staged $version."
-}
-
-offer_install() {
-  start_waiter
-  if app_running; then
-    say "ready: quit T3 Code (Cmd+Q) and it reopens on the new version by itself."
-    notify "Update ready. Quit T3 Code (Cmd+Q) and it reopens updated."
-  fi
-}
-
-start_waiter() {
-  local pid; pid=$(cat "$STATE/waiter.pid" 2>/dev/null || true)
-  if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then return 0; fi
-  # Its own session so it outlives the agent turn that shipped; it exits once the update is in.
-  /usr/bin/python3 -c 'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' \
-    /bin/zsh "$SELF" _wait-and-install </dev/null >>"$LOG" 2>&1 &
-  print $! >"$STATE/waiter.pid"
-}
-
-publish_release() {
-  local version="$1" commit="$2"
-  print -r -- "version=$version
-commit=$commit" >"$STATE/last-release.new"
-  mv "$STATE/last-release.new" "$STATE/last-release"
-  if ! git -C "$SHIP" push origin main >>"$LOG" 2>&1; then
-    say "could not push main to GitHub. Run 't3-ship sync', then 't3-ship release'. Details: $LOG"
-    return 1
-  fi
-  if gh workflow run fork-release.yml -R "$REPO" --ref main -f version="$version" -f commit="$commit" >>"$LOG" 2>&1; then
-    say "building fork release $version: https://github.com/$REPO/actions/workflows/fork-release.yml"
+# $1=version $2=commit
+dispatch_release() {
+  if gh workflow run fork-release.yml -R "$GH_REPO" --ref main -f version="$1" -f commit="$2" >>"$LOG" 2>&1; then
+    say "building $1 on GitHub. The Mac stages it by itself once it is published."
   else
-    say "could not start the fork release. Details: $LOG"
-    return 1
+    die "could not start the fork release. Details: $LOG"
   fi
 }
 
 cmd_release() {
-  take_lock; ship_clean
-  local info="$STATE/last-release"
-  if [[ ! -f "$info" ]]; then info="$STAGED/info"; fi
-  if [[ ! -f "$info" ]]; then info="$STATE/installed"; fi
-  local version commit; version=$(kv "$info" version); commit=$(kv "$info" commit)
-  [[ -n "$version" && -n "$commit" ]] || die "no recorded source commit for a release; run 't3-ship build'."
-  publish_release "$version" "$commit"
+  local retry="${1:-}"
+  take_lock
+  if [[ "$retry" == --retry ]]; then
+    local version commit
+    version=$(kv "$STATE/last-release" version)
+    commit=$(kv "$STATE/last-release" commit)
+    [[ -n "$version" && -n "$commit" ]] || die "nothing to retry; run 't3-ship release'."
+    if gh api "repos/$GH_REPO/git/ref/tags/v$version" >/dev/null 2>&1; then
+      say "v$version is already published; nothing to retry."
+      return 0
+    fi
+    dispatch_release "$version" "$commit"
+    return 0
+  fi
+  [[ -z "$retry" ]] || die "unknown option: $retry"
+
+  local base
+  base=$(git_main show refs/heads/main:apps/desktop/package.json |
+    /usr/bin/sed -n 's/^  "version": "\(.*\)",$/\1/p' | head -1)
+  [[ -n "$base" ]] || die "cannot read the version from apps/desktop/package.json on main."
+  # Semver forbids leading zeros in numeric pre-release parts, so 09:05 becomes 905.
+  local version="${base}-nightly.$(date +%Y%m%d).$(( 10#$(date +%H%M) ))"
+  local commit; commit=$(git_main rev-parse refs/heads/main)
+  print -r -- "version=$version
+commit=$commit" >"$STATE/last-release.new"
+  mv -f "$STATE/last-release.new" "$STATE/last-release"
+  if ! git_main push origin main >>"$LOG" 2>&1; then
+    die "could not push main to GitHub. Run 't3-ship sync', then 't3-ship release'. Details: $LOG"
+  fi
+  dispatch_release "$version" "$commit"
 }
 
-cmd_install_release() {
-  local version="${1:-}" team="${2:-}"
-  [[ "$version" =~ '^[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+$' &&
-     "$team" =~ '^[A-Z0-9]{10}$' ]] || die "usage: t3-ship install-release <nightly-version> <Apple-team-id>"
-  take_lock; recover_pending
-  local commit
-  commit=$(gh api "repos/$REPO/git/ref/tags/v$version" --jq '.object | select(.type == "commit") | .sha')
-  [[ -n "$commit" ]] || die "could not identify the release commit."
-  mkdir -p "$BUILD"
-  RELEASE_DIR=$(mktemp -d "$BUILD/download.XXXXXXXX")
-  local asset="T3-Code-$version-arm64.zip"
-  gh release download "v$version" --repo "$REPO" --pattern "$asset" --dir "$RELEASE_DIR"
-  stage_zip "$RELEASE_DIR/$asset" "$version" "$commit" "$team"
+# Network calls live in their own functions so tests can stub them.
+api_releases() {
+  /usr/bin/curl -fsSL --max-time 30 "https://api.github.com/repos/$GH_REPO/releases?per_page=30"
+}
+api_tag() {
+  /usr/bin/curl -fsSL --max-time 30 "https://api.github.com/repos/$GH_REPO/git/ref/tags/v$1"
+}
+download_release() { # $1=version $2=dir
+  local asset="T3-Code-$1-arm64.zip"
+  /usr/bin/curl -fsSL --max-time 900 -o "$2/$asset" "https://github.com/$GH_REPO/releases/download/v$1/$asset" &&
+    /usr/bin/curl -fsSL --max-time 30 -o "$2/$asset.sha256" "https://github.com/$GH_REPO/releases/download/v$1/$asset.sha256"
+}
+
+# $1 newer than $2, compared as numbers so 20261129.905 beats 20261128.2115.
+newer() {
+  /usr/bin/python3 - "$1" "$2" <<'PY'
+import re, sys
+
+def key(value):
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)-nightly\.(\d{8})\.(\d+)", value)
+    return tuple(int(part) for part in match.groups()) if match else None
+
+a, b = key(sys.argv[1]), key(sys.argv[2])
+sys.exit(0 if a is not None and b is not None and a > b else 1)
+PY
+}
+
+# Newest published release that a Mac can install, or nothing. The JSON comes on
+# stdin, so the program is passed with -c; "python3 -" would take stdin itself.
+NEWEST_RELEASE='
+import json, re, sys
+
+pattern = re.compile(r"(\d+)\.(\d+)\.(\d+)-nightly\.(\d{8})\.(\d+)")
+best = None
+for release in json.load(sys.stdin):
+    if release.get("draft"):
+        continue
+    tag = release.get("tag_name") or ""
+    if not tag.startswith("v"):
+        continue
+    version = tag[1:]
+    match = pattern.fullmatch(version)
+    if not match:
+        continue
+    names = {asset.get("name") for asset in release.get("assets") or []}
+    if f"T3-Code-{version}-arm64.zip" not in names:
+        continue
+    if f"T3-Code-{version}-arm64.zip.sha256" not in names:
+        continue
+    key = tuple(int(part) for part in match.groups())
+    if best is None or key > best[0]:
+        best = (key, version)
+if best:
+    print(best[1])
+'
+newest_release() { /usr/bin/python3 -c "$NEWEST_RELEASE"; }
+
+release_commit() { # $1=version
+  api_tag "$1" | /usr/bin/python3 -c 'import json, sys; print(json.load(sys.stdin)["object"]["sha"])'
+}
+
+waiter_alive() {
+  local pid; pid=$(cat "$STATE/waiter.pid" 2>/dev/null || true)
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+}
+
+# Nothing is offered to an app that is not running: the next quit would not happen.
+offer_install() {
+  app_running || return 0
+  waiter_alive && return 0
+  start_waiter
+  say "ready: quit T3 Code (Cmd+Q) and it reopens on the new version by itself."
+  notify "Update ready. Quit T3 Code (Cmd+Q) and it reopens updated."
+}
+
+check_for_update() {
+  local installed; installed=$(plist "$APP" CFBundleShortVersionString)
+  [[ -n "$installed" ]] || return 0
+  local candidate
+  candidate=$(api_releases | newest_release) || return 0
+  [[ -n "$candidate" ]] || return 0
+  newer "$candidate" "$installed" || return 0
+  if [[ "$(kv "$STAGED/info" version)" == "$candidate" ]]; then
+    offer_install
+    return 0
+  fi
+  local free
+  free=$(/bin/df -k "$STATE" | /usr/bin/awk 'NR == 2 { print $4 }')
+  [[ -n "$free" && "$free" -ge 2097152 ]] ||
+    { say "only $(( ${free:-0} / 1024 )) MB free on the internal disk; 2 GB is needed to stage $candidate."; return 0; }
+
+  local dir; dir=$(mktemp -d "$STATE/download.XXXXXXXX")
+  RELEASE_DIR="$dir"
+  local asset="T3-Code-$candidate-arm64.zip" commit=""
+  # Every failure removes the download: a refused update leaves nothing behind.
+  if ! download_release "$candidate" "$dir"; then
+    rm -rf "$dir"; RELEASE_DIR=""
+    die "could not download $candidate; nothing was staged."
+  fi
+  if ! (cd "$dir" && /usr/bin/shasum -a 256 -c "$asset.sha256") >>"$LOG" 2>&1; then
+    rm -rf "$dir"; RELEASE_DIR=""
+    die "$candidate does not match its checksum; nothing was staged."
+  fi
+  commit=$(release_commit "$candidate" 2>/dev/null || true)
+  if [[ -z "$commit" ]]; then
+    rm -rf "$dir"; RELEASE_DIR=""
+    die "could not read the commit for $candidate; nothing was staged."
+  fi
+  if ! stage_zip "$dir/$asset" "$candidate" "$commit"; then
+    rm -rf "$dir"; RELEASE_DIR=""
+    die "refused $candidate; nothing was staged."
+  fi
+  rm -rf "$dir"
+  RELEASE_DIR=""
   offer_install
+}
+
+cmd_check() {
+  take_lock quiet || return 0
+  recover_pending
+  [[ -f "$STATE/hold" ]] && { say "updates are on hold; nothing was staged."; return 0; }
+  check_for_update
+}
+
+cmd_hold() { mkdir -p "$STATE"; : >"$STATE/hold"; say "updates are on hold. Run 't3-ship resume' to allow them again."; }
+
+cmd_resume() {
+  rm -f "$STATE/hold"
+  say "updates are allowed again."
+  [[ -f "$STAGED/info" ]] && offer_install
+  return 0
+}
+
+# $1=zip $2=version $3=commit. Refuses anything it cannot verify, and leaves nothing staged.
+stage_zip() {
+  local zip="$1" version="$2" commit="$3"
+  rm -rf "$STAGED.new"
+  mkdir -p "$STAGED.new"
+  /usr/bin/ditto -x -k "$zip" "$STAGED.new"
+  local app="$STAGED.new/$APP_NAME"
+  [[ -d "$app" ]] || { rm -rf "$STAGED.new"; say "the download is not named '$APP_NAME'."; return 1; }
+  [[ "$(plist "$app" CFBundleIdentifier)" == "$BUNDLE_ID" ]] ||
+    { rm -rf "$STAGED.new"; say "the download has the wrong bundle id."; return 1; }
+  [[ "$(plist "$app" CFBundleShortVersionString)" == "$version" ]] ||
+    { rm -rf "$STAGED.new"; say "the download is not version $version."; return 1; }
+  # The fork updates itself, so a build that carries Electron's own feed would fight it.
+  [[ ! -e "$app/Contents/Resources/app-update.yml" ]] ||
+    { rm -rf "$STAGED.new"; say "the download carries an update feed."; return 1; }
+  /usr/bin/codesign --verify --deep --strict "$app" ||
+    { rm -rf "$STAGED.new"; say "the download is not a signed app."; return 1; }
+  print -r -- "commit=$commit
+version=$version
+built=$(date '+%Y-%m-%d %H:%M')" >"$STAGED.new/info"
+  rm -rf "$STAGED"
+  mv "$STAGED.new" "$STAGED"
+  say "staged $version."
+}
+
+start_waiter() {
+  waiter_alive && return 0
+  # Its own session so it outlives the agent turn that shipped; it exits once the update is in.
+  /usr/bin/python3 -c 'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' \
+    /bin/zsh "$SELF" _wait-and-install </dev/null >>"$LOG" 2>&1 &
+  print $! >"$STATE/waiter.pid"
 }
 
 server_healthy() {
@@ -357,6 +462,8 @@ recover_pending() {
 }
 
 cmd_wait_and_install() {
+  # A hold leaves the staged copy for Krish to install by hand once he resumes.
+  [[ -f "$STATE/hold" ]] && { say "updates are on hold; left the staged copy alone."; return 0; }
   while true; do
     if ! app_running; then
       sleep 3
@@ -368,6 +475,7 @@ cmd_wait_and_install() {
   take_lock wait
   recover_pending
   [[ -f "$STAGED/info" ]] || return 0
+  [[ -f "$STATE/hold" ]] && { say "updates are on hold; left the staged copy alone."; return 0; }
   local version commit previous; version=$(kv "$STAGED/info" version); commit=$(kv "$STAGED/info" commit)
   previous=$(plist "$APP" CFBundleShortVersionString)
   if [[ "$previous" == "$version" ]]; then
@@ -426,7 +534,7 @@ archive_failed_install() {
   mv "$PENDING" "$recovery/bundle"
   say "kept the failed app and pre-update database backup at $recovery/bundle"
   if [[ "$(kv "$STAGED/info" version)" == "$(kv "$recovery/bundle/info" version)" ]]; then
-    mv "$STAGED" "$BUILD/failed-${recovery:t}"
+    rm -rf "$STAGED"
   fi
 }
 
@@ -464,10 +572,11 @@ cmd_status() {
   installed_v=$(plist "$APP" CFBundleShortVersionString)
   installed_c=$(kv "$STATE/installed" commit)
   if [[ "$installed_v" != "$(kv "$STATE/installed" version)" ]]; then installed_c=""; fi
-  say "app:    $installed_v${installed_c:+ (main at ${installed_c[1,9]})}"
+  say "app:    ${installed_v:-not installed}${installed_c:+ (main at ${installed_c[1,9]})}"
   if [[ -f "$PENDING/info" ]]; then
     say "pending installation: $(kv "$PENDING/info" version) (t3-ship recover after a healthy start, or t3-ship rollback while closed)"
   fi
+  if [[ -f "$STATE/hold" ]]; then say "hold:   updates are on hold (t3-ship resume)"; fi
   if [[ -f "$STAGED/info" ]]; then
     local staged_v; staged_v=$(kv "$STAGED/info" version)
     if [[ "$staged_v" == "$installed_v" ]]; then
@@ -476,32 +585,82 @@ cmd_status() {
       say "staged: $staged_v (run 't3-ship install' if no waiter is running)"
     fi
   fi
-  say "main:   $(git -C "$SHIP" log -1 --format='%h %s')"
+  say "main:   $(git_main log -1 --format='%h %s' refs/heads/main 2>/dev/null || print 'unknown')"
+  local behind ahead
+  behind=$(git_main rev-list --count refs/heads/main..refs/remotes/origin/main 2>/dev/null || print 0)
+  ahead=$(git_main rev-list --count refs/remotes/origin/main..refs/heads/main 2>/dev/null || print 0)
+  (( behind > 0 )) && say "Theo's side has $behind commits main doesn't (t3-ship sync)."
+  (( ahead > 0 )) && say "main has $ahead commits GitHub doesn't (t3-ship release)."
   if [[ -n "$installed_c" ]]; then
-    local pending; pending=$(git -C "$SHIP" log --format='  %h %s' "$installed_c..main" 2>/dev/null || true)
+    local pending; pending=$(git_main log --format='  %h %s' "$installed_c..refs/heads/main" 2>/dev/null || true)
     [[ -n "$pending" ]] && { say "on main, not in the app yet:"; print -r -- "$pending"; }
   fi
-  local behind; behind=$(git -C "$SHIP" rev-list --count main..origin/main 2>/dev/null || print 0)
-  (( behind > 0 )) && say "Theo's side has $behind commits main doesn't (t3-ship sync)."
-  local rel; rel=$(gh release list -R "$REPO" -L 1 --json tagName,isLatest -q '.[0].tagName' 2>/dev/null || true)
-  say "fork release: ${rel:-none yet}"
+  local run; run=$(gh run list -R "$GH_REPO" --workflow fork-release.yml -L 1 \
+    --json status,conclusion,createdAt -q '.[0] | "\(.status) \(.conclusion // "-") \(.createdAt)"' 2>/dev/null || true)
+  say "last release: ${run:-none yet}"
+  local newest; newest=$(api_releases | newest_release 2>/dev/null || true)
+  say "newest Mac build: ${newest:-none yet}"
   return 0
+}
+
+render_plist() { # $1=path to write
+  cat >"$1" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.krish.t3-ship</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/zsh</string>
+    <string>$BIN</string>
+    <string>check</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>300</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>AbandonProcessGroup</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>$STATE/check.log</string>
+  <key>StandardErrorPath</key>
+  <string>$STATE/check.log</string>
+</dict>
+</plist>
+PLIST
+}
+
+cmd_setup() {
+  mkdir -p "$STATE" "${PLIST:h}"
+  install_self
+  render_plist "$PLIST"
+  /bin/launchctl bootout "gui/$(id -u)/com.krish.t3-ship" 2>/dev/null || true
+  /bin/launchctl bootstrap "gui/$(id -u)" "$PLIST"
+  say "checks GitHub for a newer build every 5 minutes."
 }
 
 main() {
   local cmd="${1:-status}"; (( $# )) && shift
   case "$cmd" in
     merge) cmd_merge "$@" ;;
-    build) cmd_build ;;
     sync) cmd_sync ;;
+    release) cmd_release "$@" ;;
+    check) cmd_check ;;
     status) cmd_status ;;
-    install-release) cmd_install_release "$@" ;;
     install) take_lock; [[ -f "$STAGED/info" ]] || die "no staged update."; start_waiter ;;
     recover) take_lock; recover_pending ;;
     rollback) cmd_rollback ;;
-    release) cmd_release ;;
+    hold) cmd_hold ;;
+    resume) cmd_resume ;;
+    setup) cmd_setup ;;
     _wait-and-install) cmd_wait_and_install ;;
-    *) die "unknown command '$cmd'. Commands: merge <branch>, build, sync, status, install, install-release, recover, rollback, release" ;;
+    *) die "unknown command '$cmd'. Commands: merge <branch>, sync, release [--retry], check, status, install, recover, rollback, hold, resume, setup" ;;
   esac
 }
 

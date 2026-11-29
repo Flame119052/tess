@@ -23,11 +23,13 @@ jobs:
   sync:
     name: Sync from pingdotgg/t3code
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 60
     env:
       UPSTREAM_URL: https://github.com/pingdotgg/t3code.git
       UPSTREAM_BRANCH: main
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # gh would otherwise resolve the upstream remote and 403 on Theo's repo.
+      GH_REPO: ${{ github.repository }}
     steps:
       - name: Checkout main
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -79,10 +81,16 @@ jobs:
         if: steps.merge.outputs.status == 'merged'
         uses: ./.github/actions/setup-ci-deps
 
+      - name: Install Playwright Chromium
+        if: steps.merge.outputs.status == 'merged'
+        run: node apps/web/node_modules/playwright/cli.js install --with-deps --only-shell chromium
+
       - name: Run check:changed on merged tree
         if: steps.merge.outputs.status == 'merged'
         id: verify
         continue-on-error: true
+        env:
+          CHECK_CHANGED_TIMEOUT: "2400"
         run: vp run check:changed "${{ steps.merge.outputs.pre_merge_sha }}"
 
       - name: Push clean merge to main

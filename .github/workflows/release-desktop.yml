@@ -70,9 +70,12 @@ on:
         required: false
         default: false
         type: boolean
-      require_mac_signing:
+      # Whether the build carries an electron-builder GitHub update feed. With
+      # it off, no app-update.yml is written, so Electron's own updater cannot
+      # follow a feed that was never signed for it.
+      update_feed:
         required: false
-        default: false
+        default: true
         type: boolean
       # Whether the JS bundle came from a pull request. This job holds the
       # signing secrets, so packaging then skips every step that runs the bundle.
@@ -601,7 +604,9 @@ jobs:
           T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: true
           T3CODE_DESKTOP_REUSE_LINUX_CAPTURE_HELPERS: ${{ steps.capture_helper_cache.outputs.cache-hit == 'true' }}
           T3CODE_DESKTOP_UNTRUSTED_BUNDLE: ${{ inputs.untrusted_bundle }}
-          REQUIRE_MAC_SIGNING: ${{ inputs.require_mac_signing }}
+          # A value without owner/repo resolves to no publish config. Empty is
+          # ignored, so the repository env var still names the feed.
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ !inputs.update_feed && 'none' || '' }}
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
@@ -641,8 +646,7 @@ jobs:
 
           if [[ "${{ inputs.platform }}" == "mac" ]]; then
             if has_all "$CSC_LINK" "$CSC_KEY_PASSWORD" "$APPLE_API_KEY" "$APPLE_API_KEY_ID" "$APPLE_API_ISSUER"; then
-              if [[ "$REQUIRE_MAC_SIGNING" != true ]] &&
-                 ! has_all "$APPLE_TEAM_ID" "$MACOS_PROVISIONING_PROFILE"; then
+              if ! has_all "$APPLE_TEAM_ID" "$MACOS_PROVISIONING_PROFILE"; then
                 echo "macOS signing is configured, but APPLE_TEAM_ID or MACOS_PROVISIONING_PROFILE is missing." >&2
                 exit 1
               fi
@@ -651,19 +655,14 @@ jobs:
               printf '%s' "$APPLE_API_KEY" > "$key_path"
               export APPLE_API_KEY="$key_path"
 
-              if [[ -n "$MACOS_PROVISIONING_PROFILE" ]]; then
-                profile_path="$RUNNER_TEMP/t3code.provisionprofile"
-                printf '%s' "$MACOS_PROVISIONING_PROFILE" | base64 -D > "$profile_path"
-                security cms -D -i "$profile_path" >/dev/null
-                export T3CODE_APPLE_TEAM_ID="$APPLE_TEAM_ID"
-                export T3CODE_MACOS_PROVISIONING_PROFILE="$profile_path"
-              fi
+              profile_path="$RUNNER_TEMP/t3code.provisionprofile"
+              printf '%s' "$MACOS_PROVISIONING_PROFILE" | base64 -D > "$profile_path"
+              security cms -D -i "$profile_path" >/dev/null
+              export T3CODE_APPLE_TEAM_ID="$APPLE_TEAM_ID"
+              export T3CODE_MACOS_PROVISIONING_PROFILE="$profile_path"
 
               echo "macOS signing enabled."
               args+=(--signed)
-            elif [[ "$REQUIRE_MAC_SIGNING" == true ]]; then
-              echo "::error::Developer ID and Apple notarization secrets are required for this Mac release."
-              exit 1
             else
               echo "macOS signing disabled (missing one or more Apple signing secrets)."
             fi
@@ -689,6 +688,24 @@ jobs:
           fi
 
           vp run dist:desktop:artifact "${args[@]}"
+
+      # Electron's updater trusts a feed, not the app. A build with an
+      # app-update.yml hands users' updates to whatever the feed publishes, so
+      # a fork that ships its own updater must not carry one.
+      - name: Check the app carries no update feed
+        if: inputs.platform == 'mac' && !inputs.update_feed
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          unpacked=$(mktemp -d "$RUNNER_TEMP/no-update-feed.XXXXXXXX")
+          trap 'rm -rf "$unpacked"' EXIT
+          ditto -x -k "$GITHUB_WORKSPACE"/release/*-arm64.zip "$unpacked"
+          feeds=("$unpacked"/*.app/Contents/Resources/app-update.yml)
+          if (( ${#feeds} > 0 )); then
+            echo "::error::The app carries ${feeds[0]}, so Electron's updater would follow a feed this build cannot serve."
+            exit 1
+          fi
 
       # The CLI was submitted without waiting so Apple reviews it while the
       # desktop builds. Notarization does not change the archive bytes, but
@@ -743,32 +760,6 @@ jobs:
       # A build can package fine and still not open (a missing module in the
       # backend or the bundle). This launches the app from the shipped
       # AppImage or DMG.
-      - name: Verify signed Mac update
-        if: inputs.require_mac_signing && inputs.platform == 'mac'
-        shell: bash
-        env:
-          VERSION: ${{ inputs.version }}
-          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
-        run: |
-          set -euo pipefail
-          [[ "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || { echo "::error::Set the APPLE_TEAM_ID repository variable."; exit 1; }
-          zip="release/T3-Code-$VERSION-arm64.zip"
-          manifest="release/nightly-mac.yml"
-          grep -Fx "version: $VERSION" "$manifest"
-          digest=$(openssl dgst -sha512 -binary "$zip" | openssl base64 -A)
-          grep -F "sha512: $digest" "$manifest"
-          unpacked=$(mktemp -d "$RUNNER_TEMP/mac-update.XXXXXXXX")
-          trap 'rm -rf "$unpacked"' EXIT
-          ditto -x -k "$zip" "$unpacked"
-          app="$unpacked/T3 Code (Nightly).app"
-          requirement="anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\""
-          codesign --verify --deep --strict -R "$requirement" "$app"
-          xcrun stapler validate "$app"
-          feed="$app/Contents/Resources/app-update.yml"
-          grep -Fx "owner: ${GITHUB_REPOSITORY%/*}" "$feed"
-          grep -Fx "repo: ${GITHUB_REPOSITORY#*/}" "$feed"
-          grep -Fx 'channel: nightly' "$feed"
-
       - name: Launch check
         if: inputs.launch_check
         shell: bash
