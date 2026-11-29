@@ -70,6 +70,13 @@ on:
         required: false
         default: false
         type: boolean
+      # Whether the build carries an electron-builder GitHub update feed. With
+      # it off, no app-update.yml is written, so Electron's own updater cannot
+      # follow a feed that was never signed for it.
+      update_feed:
+        required: false
+        default: true
+        type: boolean
       # Whether the JS bundle came from a pull request. This job holds the
       # signing secrets, so packaging then skips every step that runs the bundle.
       untrusted_bundle:
@@ -597,6 +604,9 @@ jobs:
           T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: true
           T3CODE_DESKTOP_REUSE_LINUX_CAPTURE_HELPERS: ${{ steps.capture_helper_cache.outputs.cache-hit == 'true' }}
           T3CODE_DESKTOP_UNTRUSTED_BUNDLE: ${{ inputs.untrusted_bundle }}
+          # A value without owner/repo resolves to no publish config. Empty is
+          # ignored, so the repository env var still names the feed.
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ !inputs.update_feed && 'none' || '' }}
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
@@ -678,6 +688,24 @@ jobs:
           fi
 
           vp run dist:desktop:artifact "${args[@]}"
+
+      # Electron's updater trusts a feed, not the app. A build with an
+      # app-update.yml hands users' updates to whatever the feed publishes, so
+      # a fork that ships its own updater must not carry one.
+      - name: Check the app carries no update feed
+        if: inputs.platform == 'mac' && !inputs.update_feed
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          unpacked=$(mktemp -d "$RUNNER_TEMP/no-update-feed.XXXXXXXX")
+          trap 'rm -rf "$unpacked"' EXIT
+          ditto -x -k "$GITHUB_WORKSPACE"/release/*-arm64.zip "$unpacked"
+          feeds=("$unpacked"/*.app/Contents/Resources/app-update.yml)
+          if (( ${#feeds} > 0 )); then
+            echo "::error::The app carries ${feeds[0]}, so Electron's updater would follow a feed this build cannot serve."
+            exit 1
+          fi
 
       # The CLI was submitted without waiting so Apple reviews it while the
       # desktop builds. Notarization does not change the archive bytes, but
