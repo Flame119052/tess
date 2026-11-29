@@ -16,28 +16,70 @@ version=$(jq -r '.tag | ltrimstr("v")' <<<"$release")
 url=$(jq -r .url <<<"$release")
 target="app-$version"
 
-if [[ "$(readlink "$DIR/current" 2>/dev/null)" == "$target" && -x "$DIR/$target/squashfs-root/AppRun" ]]; then
-  exit 0
+if [[ "$(readlink "$DIR/current" 2>/dev/null)" != "$target" || ! -x "$DIR/$target/squashfs-root/AppRun" ]]; then
+  if [[ ! -x "$DIR/$target/squashfs-root/AppRun" ]]; then
+    work=$(mktemp -d "$DIR/.update-XXXXXX")
+    trap 'rm -rf "$work"' EXIT
+    curl -fsSL -o "$work/T3-Code.AppImage" "$url"
+    chmod +x "$work/T3-Code.AppImage"
+    (cd "$work" && ./T3-Code.AppImage --appimage-extract >/dev/null)
+    [[ -x "$work/squashfs-root/AppRun" ]] || { echo "extract failed for $version" >&2; exit 1; }
+    rm -rf "${DIR:?}/$target"
+    mkdir -p "$DIR/$target"
+    mv "$work/squashfs-root" "$DIR/$target/squashfs-root"
+  fi
+
+  ln -sfn "$target" "$DIR/current.new"
+  mv -T "$DIR/current.new" "$DIR/current"
+  echo "T3 Code $version is ready on omarchy; it runs the next time T3 Code starts."
 fi
 
-if [[ ! -x "$DIR/$target/squashfs-root/AppRun" ]]; then
-  work=$(mktemp -d "$DIR/.update-XXXXXX")
-  trap 'rm -rf "$work"' EXIT
-  curl -fsSL -o "$work/T3-Code.AppImage" "$url"
-  chmod +x "$work/T3-Code.AppImage"
-  (cd "$work" && ./T3-Code.AppImage --appimage-extract >/dev/null)
-  [[ -x "$work/squashfs-root/AppRun" ]] || { echo "extract failed for $version" >&2; exit 1; }
-  rm -rf "${DIR:?}/$target"
-  mkdir -p "$DIR/$target"
-  mv "$work/squashfs-root" "$DIR/$target/squashfs-root"
-fi
+# The launcher names no version. An entry that pinned app-<version> broke as soon as cleanup removed
+# that version, and an entry that ran the AppImage died with its FUSE mount. Both are repaired here,
+# on every run, because the timer is the only thing on this machine that knows where the app lives.
+mkdir -p "$HOME/.local/bin"
+run="$HOME/.local/bin/t3-omarchy-run"
+cat >"$run" <<'RUN'
+#!/bin/bash
+# Starts the release `current` names and keeps it alive after a crash, so this machine stays reachable.
+# A clean quit (exit 0) stays quit.
+set -euo pipefail
+app="$HOME/.local/share/t3code/current/squashfs-root/t3code"
+[[ -x "$app" ]] || { echo "t3-omarchy-run: no T3 Code at $app; run t3-omarchy-update" >&2; exit 1; }
+# A second launch is a deep link: the running app takes it and this one exits.
+if systemctl --user is-active --quiet t3code.service 2>/dev/null; then exec "$app" "$@"; fi
+systemd-run --user --unit=t3code --collect \
+  --property=Restart=on-failure --property=RestartSec=5 --property=TimeoutStopSec=15 \
+  -- "$app" "$@" 2>/dev/null || exec "$app" "$@"
+RUN
+chmod +x "$run"
 
-ln -sfn "$target" "$DIR/current.new"
-mv -T "$DIR/current.new" "$DIR/current"
-echo "T3 Code $version is ready on omarchy; it runs the next time T3 Code starts."
+icon="$HOME/.local/share/icons/com.t3tools.T3Code.desktop.png"
+[[ -f "$icon" ]] || icon=t3code
+mkdir -p "$HOME/.local/share/applications"
+cat >"$HOME/.local/share/applications/t3code.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=T3 Code (Nightly)
+Comment=T3 Code, the desktop app for coding agents
+Exec=$run %U
+TryExec=$run
+Icon=$icon
+Terminal=false
+StartupWMClass=t3code
+StartupNotify=true
+MimeType=x-scheme-handler/t3code;x-scheme-handler/t3code-dev;
+Categories=Development;
+DESKTOP
+
+# The old hidden entry named one version, so a deep link could open a build cleanup had already removed.
+rm -f "$HOME/.local/share/applications/com.t3tools.T3Code.desktop"
 
 # Keep the two newest versions besides the current one; the running app may still use an older one.
-running=$(ps -eo args= | sed -n "s|^$DIR/\(app-[^/]*\)/squashfs-root/.*|\1|p" | sort -u)
+# A running app is found by what it actually executes: launching it through `current` or the wrapper
+# leaves no app-<version> in its arguments, and a missed one is a directory deleted under a live app.
+running=$(for exe in /proc/[0-9]*/exe; do readlink "$exe" 2>/dev/null || true; done |
+  sed -n "s|^$DIR/\(app-[^/]*\)/squashfs-root/.*|\1|p" | sort -u)
 ls -1dt "$DIR"/app-* 2>/dev/null | tail -n +4 | while read -r old; do
   name=$(basename "$old")
   [[ "$name" == "$target" ]] && continue
