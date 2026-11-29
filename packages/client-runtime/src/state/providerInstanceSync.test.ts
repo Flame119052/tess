@@ -1,0 +1,219 @@
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  SecretProviderId,
+  type ProviderInstanceConfig,
+  type ProviderInstanceConfigMap,
+} from "@t3tools/contracts";
+import { describe, expect, it } from "@effect/vitest";
+
+import { planProviderInstanceSync, portableProviderInstance } from "./sharedSettings.ts";
+
+const mac = EnvironmentId.make("environment-mac");
+const vps = EnvironmentId.make("environment-vps");
+const omarchy = EnvironmentId.make("environment-omarchy");
+
+const claudeAgent = ProviderDriverKind.make("claudeAgent");
+const codex = ProviderDriverKind.make("codex");
+const grok = ProviderDriverKind.make("grok");
+const instance = (id: string) => ProviderInstanceId.make(id);
+
+const instances = (
+  entries: Readonly<Record<string, ProviderInstanceConfig>>,
+): ProviderInstanceConfigMap => {
+  const map: Record<string, ProviderInstanceConfig> = {};
+  for (const [id, config] of Object.entries(entries)) map[id] = config;
+  return map as ProviderInstanceConfigMap;
+};
+
+// What the Mac's own settings hold: a binary path, a credential only it can read, and a proxy.
+const macClaude: ProviderInstanceConfig = {
+  driver: claudeAgent,
+  displayName: "Claude (work)",
+  accentColor: "#d97757",
+  enabled: true,
+  config: { binaryPath: "/Users/krishay/.claude/local/claude", homePath: "~/.claude" },
+  environment: [
+    { name: "ANTHROPIC_API_KEY", value: "", sensitive: true, valueRedacted: true },
+    { name: "HTTPS_PROXY", value: "http://localhost:1080", sensitive: false },
+    { name: "OLLAMA_HOST", value: "box:11434", sensitive: false },
+  ],
+};
+
+describe("portableProviderInstance", () => {
+  it("keeps what names the instance and drops its paths and credentials", () => {
+    expect(portableProviderInstance(macClaude)).toEqual({
+      driver: claudeAgent,
+      displayName: "Claude (work)",
+      accentColor: "#d97757",
+      enabled: true,
+      environment: [{ name: "OLLAMA_HOST", value: "box:11434", sensitive: false }],
+    });
+  });
+
+  it("drops a secret reference a machine cannot read", () => {
+    const portable = portableProviderInstance({
+      driver: codex,
+      environment: [
+        {
+          name: "OPENAI_API_KEY",
+          value: {
+            provider: SecretProviderId.make("personal"),
+            reference: "op://Private/OpenAI/credential",
+          },
+          sensitive: true,
+        },
+      ],
+    });
+    expect(portable.environment).toBeUndefined();
+  });
+
+  it("adds the provider switched on, so a driver that defaults to off runs there too", () => {
+    expect(portableProviderInstance({ driver: grok }).enabled).toBe(true);
+  });
+});
+
+describe("planProviderInstanceSync", () => {
+  it("adds a machine's instance to the machines that lack it", () => {
+    const writes = planProviderInstanceSync([
+      { environmentId: mac, instances: instances({ claudeAgent: macClaude }) },
+      { environmentId: vps, instances: instances({}) },
+      { environmentId: omarchy, instances: instances({}) },
+    ]);
+
+    expect(writes).toEqual([
+      {
+        environmentId: vps,
+        instanceId: instance("claudeAgent"),
+        instance: portableProviderInstance(macClaude),
+      },
+      {
+        environmentId: omarchy,
+        instanceId: instance("claudeAgent"),
+        instance: portableProviderInstance(macClaude),
+      },
+    ]);
+  });
+
+  it("switches on a provider that is only off because its driver defaults to off", () => {
+    const localGrok: ProviderInstanceConfig = {
+      driver: grok,
+      config: { binaryPath: "/home/krishay/.local/bin/grok" },
+    };
+
+    expect(
+      planProviderInstanceSync([
+        { environmentId: mac, instances: instances({ grok: { driver: grok, enabled: true } }) },
+        { environmentId: omarchy, instances: instances({ grok: localGrok }) },
+      ]),
+    ).toEqual([
+      {
+        environmentId: omarchy,
+        instanceId: instance("grok"),
+        instance: { ...localGrok, enabled: true },
+      },
+    ]);
+  });
+
+  it("leaves a provider off where someone switched it off on purpose", () => {
+    expect(
+      planProviderInstanceSync([
+        { environmentId: mac, instances: instances({ claudeAgent: macClaude }) },
+        {
+          environmentId: omarchy,
+          instances: instances({ claudeAgent: { driver: claudeAgent, enabled: false } }),
+        },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("writes nothing once every machine agrees", () => {
+    const agreed = instances({ claudeAgent: macClaude, codex: { driver: codex, enabled: true } });
+
+    expect(
+      planProviderInstanceSync([
+        { environmentId: mac, instances: agreed },
+        { environmentId: vps, instances: agreed },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("leaves a provider alone when no machine has it switched on", () => {
+    expect(
+      planProviderInstanceSync([
+        { environmentId: mac, instances: instances({}) },
+        { environmentId: vps, instances: instances({}) },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("cannot be talked past a machine that has no permission to be written to", () => {
+    const writes = planProviderInstanceSync(
+      [
+        { environmentId: mac, instances: instances({ claudeAgent: macClaude }) },
+        { environmentId: vps, instances: instances({}) },
+      ],
+      new Set([mac]),
+    );
+
+    expect(writes).toEqual([]);
+  });
+
+  it("settles after one round, so machines never keep writing to each other", () => {
+    const targets = [
+      {
+        environmentId: mac,
+        instances: instances({ claudeAgent: macClaude, codex: { driver: codex } }),
+      },
+      { environmentId: vps, instances: instances({}) },
+      {
+        environmentId: omarchy,
+        instances: instances({ codex: { driver: codex, enabled: false } }),
+      },
+    ];
+    const writes = planProviderInstanceSync(targets);
+    expect(writes.length).toBeGreaterThan(0);
+    expect(planProviderInstanceSync(applyWrites(targets, writes))).toEqual([]);
+  });
+
+  it("cannot switch a provider back on after its owner switches it off", () => {
+    // The Mac switches a provider on, so the VPS receives a switched-on copy of it.
+    const before = [
+      {
+        environmentId: mac,
+        instances: instances({ claudeAgent: { driver: claudeAgent, enabled: true } }),
+      },
+      { environmentId: vps, instances: instances({}) },
+    ];
+    const copied = applyWrites(before, planProviderInstanceSync(before));
+    expect(copied[1]!.instances[instance("claudeAgent")]?.enabled).toBe(true);
+
+    // The owner then switches it off where they chose it; that copy must not switch it back on.
+    const after = [
+      {
+        environmentId: mac,
+        instances: instances({ claudeAgent: { driver: claudeAgent, enabled: false } }),
+      },
+      copied[1]!,
+    ];
+    expect(planProviderInstanceSync(after)).toEqual([]);
+  });
+});
+
+function applyWrites(
+  targets: ReadonlyArray<{ environmentId: EnvironmentId; instances: ProviderInstanceConfigMap }>,
+  writes: ReadonlyArray<{
+    environmentId: EnvironmentId;
+    instanceId: ProviderInstanceId;
+    instance: ProviderInstanceConfig;
+  }>,
+) {
+  return targets.map((target) => {
+    const next: Record<string, ProviderInstanceConfig> = { ...target.instances };
+    for (const write of writes) {
+      if (write.environmentId === target.environmentId) next[write.instanceId] = write.instance;
+    }
+    return { ...target, instances: next as ProviderInstanceConfigMap };
+  });
+}

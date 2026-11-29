@@ -1,4 +1,14 @@
-import type { ServerSettings, ServerSettingsPatch } from "@t3tools/contracts";
+import {
+  providerInstanceConfigEnabledFlag,
+  resolveProviderInstanceEnabled,
+  type EnvironmentId,
+  type ProviderInstanceConfig,
+  type ProviderInstanceConfigMap,
+  type ProviderInstanceEnvironmentVariable,
+  type ProviderInstanceId,
+  type ServerSettings,
+  type ServerSettingsPatch,
+} from "@t3tools/contracts";
 import { isModelSelectionProviderEnabled } from "@t3tools/shared/serverSettings";
 import * as Struct from "effect/Struct";
 
@@ -68,4 +78,89 @@ export function supportsSharedSettingsSync(environment: {
   readonly serverConfig: object | null;
 }): boolean {
   return environment.connection.phase === "connected" && environment.serverConfig !== null;
+}
+
+/**
+ * An instance's `config` names things that only exist on the machine that wrote it (`binaryPath`,
+ * `commandPath`), and its credentials live in that machine's secret store. Both are left behind, so
+ * a machine given an instance gets the provider itself and asks for its own sign-in.
+ */
+const isPortableEnvironmentVariable = (
+  variable: ProviderInstanceEnvironmentVariable,
+): variable is ProviderInstanceEnvironmentVariable & { readonly value: string } =>
+  !variable.sensitive &&
+  variable.valueRedacted !== true &&
+  typeof variable.value === "string" &&
+  // A plain value can still be a path this machine does not have, as `PATH` and `CODEX_HOME` are.
+  !/[/\\]/.test(variable.value);
+
+export function portableProviderInstance(instance: ProviderInstanceConfig): ProviderInstanceConfig {
+  const environment = (instance.environment ?? []).filter(isPortableEnvironmentVariable);
+  return {
+    driver: instance.driver,
+    enabled: true,
+    ...(instance.displayName === undefined ? {} : { displayName: instance.displayName }),
+    ...(instance.accentColor === undefined ? {} : { accentColor: instance.accentColor }),
+    ...(environment.length === 0 ? {} : { environment }),
+  };
+}
+
+// What is on the machine stays: only the switch changes, so its own paths and credentials survive.
+const enableInPlace = (instance: ProviderInstanceConfig): ProviderInstanceConfig => ({
+  ...instance,
+  enabled: true,
+});
+
+// An instance that is not running is only kept that way on purpose when someone said so; anything
+// else is the driver's own default, which the machines are meant to level out.
+const switchedOffOnPurpose = (instance: ProviderInstanceConfig): boolean =>
+  instance.enabled === false || providerInstanceConfigEnabledFlag(instance.config) === false;
+
+export interface ProviderInstanceSyncEnvironment {
+  readonly environmentId: EnvironmentId;
+  readonly instances: ProviderInstanceConfigMap;
+}
+
+export interface ProviderInstanceSyncWrite {
+  readonly environmentId: EnvironmentId;
+  readonly instanceId: ProviderInstanceId;
+  readonly instance: ProviderInstanceConfig;
+}
+
+/**
+ * A provider switched on anywhere is added where it is missing, and switched on where it is only
+ * off by default. Nothing is ever removed or switched off, and a machine that switched one off on
+ * purpose keeps it off, so a copy another machine received can never overrule that.
+ */
+export function planProviderInstanceSync(
+  environments: ReadonlyArray<ProviderInstanceSyncEnvironment>,
+  writable: ReadonlySet<EnvironmentId> = new Set(
+    environments.map(({ environmentId }) => environmentId),
+  ),
+): ReadonlyArray<ProviderInstanceSyncWrite> {
+  const switchedOn = new Map<ProviderInstanceId, ProviderInstanceConfig>();
+  for (const { instances } of environments) {
+    for (const [instanceId, instance] of Object.entries(instances) as Array<
+      [ProviderInstanceId, ProviderInstanceConfig]
+    >) {
+      if (resolveProviderInstanceEnabled(instance) && !switchedOn.has(instanceId)) {
+        switchedOn.set(instanceId, instance);
+      }
+    }
+  }
+
+  return environments.flatMap(({ environmentId, instances }) => {
+    if (!writable.has(environmentId)) return [];
+    return [...switchedOn].flatMap(
+      ([instanceId, source]): ReadonlyArray<ProviderInstanceSyncWrite> => {
+        const local = Object.hasOwn(instances, instanceId) ? instances[instanceId] : undefined;
+        if (local === undefined) {
+          return [{ environmentId, instanceId, instance: portableProviderInstance(source) }];
+        }
+        return resolveProviderInstanceEnabled(local) || switchedOffOnPurpose(local)
+          ? []
+          : [{ environmentId, instanceId, instance: enableInPlace(local) }];
+      },
+    );
+  });
 }
