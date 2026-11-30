@@ -42,7 +42,8 @@ jobs:
         uses: ./.github/actions/setup-ci-deps
 
       - name: Typecheck
-        run: vp run typecheck
+        # vp's one-line summary names no failing task; the details do.
+        run: vp run typecheck || { vp run --last-details || true; exit 1; }
 
   build_bundle:
     name: Build JS bundle
