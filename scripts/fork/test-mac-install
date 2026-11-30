@@ -4,6 +4,7 @@ tmp=$(mktemp -d /private/tmp/t3-ship-test.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 STATE="$tmp/state"
 PENDING="$STATE/pending"
+FAILED_ATTEMPTS="$STATE/failed-attempts"
 BUILD="$tmp/build"
 STAGED="$BUILD/staged"
 APP="$tmp/$APP_NAME"

@@ -112,7 +112,7 @@ Every agent that ships follows these. `t3-ship` enforces the ones it can; the re
 | `t3-ship recover`         | Finish recording an interrupted install after Nightly starts healthy                  |
 | `t3-ship rollback`        | Restore the previous app with Nightly closed                                          |
 | `t3-ship hold`            | Stop checking for and installing updates                                              |
-| `t3-ship resume`          | Allow them again                                                                      |
+| `t3-ship resume`          | Allow them again, and forget a version that kept failing its launch check             |
 | `t3-ship setup`           | Install this tool and its 5-minute launchd check (once per machine)                   |
 
 The installer copies and verifies the entire app on the internal disk before swapping it into
@@ -139,7 +139,9 @@ runners, so the iMac builds nothing and needs no Apple Developer ID.
 `t3-ship check` takes the newest non-draft release that has both `T3-Code-<version>-arm64.zip` and its `.sha256`,
 compares it with the installed `CFBundleShortVersionString`, and stages it only when it is newer, the internal disk has
 2 GB free, the checksum matches, and the app inside has the right bundle id, the right version, a valid signature and
-no update feed except this fork's own. Run `t3-ship setup` once per machine: it installs the tool to
+no update feed except this fork's own. A version that failed its launch check is staged one more time (a slow first
+start can be bad luck); after a second failure `check` refuses it until `t3-ship resume` or a newer release, so one
+broken build cannot be re-offered forever. Run `t3-ship setup` once per machine: it installs the tool to
 `~/.local/bin/t3-ship` and loads `~/Library/LaunchAgents/com.krish.t3-ship.plist`.
 
 ## The Update button in Nightly
@@ -149,7 +151,9 @@ Nightly shows the update button and the changelog on hover, like any T3 Code bui
 
 - **Update** runs `t3-ship check` and waits for it to stage the offered version - the same work the 5-minute check
   does. It shows "Downloading update" with no percentage, because t3-ship reports none. If t3-ship cannot stage it
-  within ten minutes, the button says so and offers a retry.
+  within ten minutes, the button says so and offers a retry. A version that has failed its launch check twice is
+  refused the moment the button is pressed, with the reason and `t3-ship resume` as the way out, instead of staging
+  a build that would roll back on the next quit.
 - **Restart and install** starts the waiter if none is running, then quits the app the way Cmd+Q does, so backends
   and tunnels stop cleanly; the waiter swaps the staged build in and reopens Nightly. Electron's macOS installer
   never runs: it cannot install an ad-hoc-signed app.

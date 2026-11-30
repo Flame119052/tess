@@ -7,6 +7,7 @@ trap 'rm -rf "$tmp"' EXIT
 STATE="$tmp/state"
 STAGED="$STATE/staged"
 PENDING="$STATE/pending"
+FAILED_ATTEMPTS="$STATE/failed-attempts"
 APP="$tmp/$APP_NAME"
 LOG="$STATE/ship.log"
 mkdir -p "$STATE"
@@ -188,6 +189,111 @@ render_plist "$tmp/agent.plist"
 grep -Fq "<string>$BIN</string>" "$tmp/agent.plist" || die "the plist does not run the installed tool"
 grep -Fq "$STATE/check.log" "$tmp/agent.plist" || die "the plist does not log to the state directory"
 print 'PASS the rendered launchd plist lints'
+
+# --- a version that keeps failing its launch check is not staged again --------
+rm -rf "$STAGED" "$STATE/failed-attempts"
+stubborn=0.1.12-nightly.20261207.1
+make_zip "$stubborn" ""
+make_bundle "$APP" "$installed"
+api_releases() { releases_json "$stubborn"; }
+record_failed_attempt "$stubborn"
+record_failed_attempt "$stubborn"
+[[ "$(refused_version)" == "$stubborn" ]] || die "two recorded failures did not refuse the version"
+cmd_check >>"$tmp/check.log" 2>&1
+[[ ! -e "$STAGED" ]] || die "a twice-failed version was staged again"
+print 'PASS a version with two failed launch checks is not staged again'
+
+# One failure is bad luck; the retry is still allowed.
+rm -rf "$STAGED" "$STATE/failed-attempts"
+record_failed_attempt "$stubborn"
+[[ -z "$(refused_version)" ]] || die "one failure already refused the version"
+cmd_check >>"$tmp/check.log" 2>&1
+[[ "$(staged_version)" == "$stubborn" ]] || die "a single failed launch check blocked the retry"
+print 'PASS one failed launch check still allows a retry'
+
+# resume forgets the failures and the version stages again.
+rm -rf "$STAGED" "$STATE/failed-attempts"
+record_failed_attempt "$stubborn"
+record_failed_attempt "$stubborn"
+cmd_resume >>"$tmp/check.log" 2>&1
+[[ ! -e "$STATE/failed-attempts" ]] || die "resume kept the failed-attempt record"
+cmd_check >>"$tmp/check.log" 2>&1
+[[ "$(staged_version)" == "$stubborn" ]] || die "resume did not unblock the version"
+print 'PASS resume forgets failed launch checks'
+
+# A different version starts a fresh count.
+rm -rf "$STAGED" "$STATE/failed-attempts"
+record_failed_attempt "$stubborn"
+record_failed_attempt "$stubborn"
+record_failed_attempt 0.1.12-nightly.20261208.1
+[[ "$(kv "$STATE/failed-attempts" attempts)" == 1 ]] || die "a new version did not reset the count"
+rm -f "$STATE/failed-attempts"
+print 'PASS a new version resets the attempt count'
+
+# A successful install forgets the failures.
+rm -rf "$STATE/failed-attempts" "$STAGED" "$PENDING" "$STATE/previous"
+record_failed_attempt "$stubborn"
+mkdir -p "$PENDING"
+make_bundle "$PENDING/$APP_NAME" "$stubborn"
+finish_install "$stubborn" fixture-commit >>"$tmp/check.log" 2>&1
+[[ ! -e "$STATE/failed-attempts" ]] || die "a successful install kept the failed-attempt record"
+print 'PASS a successful install forgets failed launch checks'
+
+# server_healthy names the condition that failed, so a launch check leaves a readable trail.
+rm -f "$STATE/failed-attempts"
+USERDATA="$tmp/userdata"
+mkdir -p "$USERDATA"
+server_healthy "$stubborn" 0 && die "a missing runtime file passed the health check"
+[[ "$HEALTH_REASON" == "no server-runtime.json yet" ]] || die "wrong reason: $HEALTH_REASON"
+print -r -- '{"serverVersion":"0.1.12-nightly.20261125.1","origin":"http://127.0.0.1:1/"}' >"$USERDATA/server-runtime.json"
+server_healthy "$stubborn" 0 && die "another version's server passed the health check"
+[[ "$HEALTH_REASON" == "the running server reports 0.1.12-nightly.20261125.1" ]] || die "wrong reason: $HEALTH_REASON"
+print -r -- "{\"serverVersion\":\"$stubborn\",\"origin\":\"http://127.0.0.1:1/\"}" >"$USERDATA/server-runtime.json"
+server_healthy "$stubborn" 0 && die "a server that cannot answer passed the health check"
+[[ "$HEALTH_REASON" == "the server did not answer at http://127.0.0.1:1/" ]] || die "wrong reason: $HEALTH_REASON"
+print 'PASS server_healthy names the failing condition'
+
+# --- status and the pending-install attempt record -----------------------------
+rm -f "$STATE/failed-attempts"
+git_main() {
+  case "$1" in
+    log) print -r -- "000000000 fixture subject" ;;
+    rev-list) print -r -- 0 ;;
+  esac
+}
+gh() { :; }
+api_releases() { releases_json "$newest"; }
+
+# status must survive when nothing was refused, and report it when something is.
+cmd_status >>"$tmp/status.log" 2>&1 || die "status exited with no refused version on record"
+print -r -- "version=$stubborn
+attempts=2
+last=2026-11-29 22:21:29" >"$STATE/failed-attempts"
+cmd_status >>"$tmp/status.log" 2>&1 || die "status exited with a refused version on record"
+grep -q "refused: $stubborn" "$tmp/status.log" || die "status did not report the refused version"
+rm -f "$STATE/failed-attempts"
+# The merge-plumbing section below needs the real git_main back.
+git_main() { git -C "$REPO_DIR" "$@"; }
+print 'PASS status reports a refused version and survives without one'
+
+# One pending install records at most one failed attempt: the waiter's timeout and the
+# rollback that follows it are the same install.
+rm -rf "$STATE/failed-attempts" "$PENDING"
+mkdir -p "$PENDING"
+record_pending_attempt "$stubborn"
+record_pending_attempt "$stubborn"
+[[ "$(kv "$STATE/failed-attempts" attempts)" == 1 ]] || die "one install recorded two attempts"
+[[ -f "$PENDING/attempt-recorded" ]] || die "the pending install was not marked recorded"
+print 'PASS one pending install records at most one failed attempt'
+
+# A pending install whose launch check never recorded records on its rollback.
+rm -rf "$STATE/failed-attempts" "$PENDING"
+mkdir -p "$PENDING"
+record_pending_attempt "$stubborn"
+[[ "$(kv "$STATE/failed-attempts" attempts)" == 1 ]] || die "a fresh pending did not record on rollback"
+[[ -f "$PENDING/attempt-recorded" ]] || die "the rollback did not mark the pending recorded"
+rm -f "$STATE/failed-attempts"
+print 'PASS an unrecorded pending install records on rollback'
 
 # --- merge plumbing, in a scratch repo with a bare scratch origin ------------
 origin="$tmp/origin.git"

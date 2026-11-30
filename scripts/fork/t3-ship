@@ -12,11 +12,13 @@
 #   t3-ship recover          record an interrupted update after Nightly starts
 #   t3-ship rollback         put the previous app back (T3 Code must be closed)
 #   t3-ship hold             stop checking for and installing updates
-#   t3-ship resume           allow them again
+#   t3-ship resume           allow them again, and forget a version that kept failing its launch check
 #   t3-ship setup            install this tool and its 5-minute launchd check
 #
 # A staged build is installed by a small waiter the moment T3 Code quits, then T3 Code reopens.
 # Agents run inside that app, so nothing here ever quits or kills it.
+# A version that fails its launch check twice is not staged again until 't3-ship resume' or a newer
+# release, so one broken build cannot be re-offered forever.
 
 setopt err_exit pipe_fail no_unset
 
@@ -38,6 +40,10 @@ BUNDLE_ID=com.t3tools.t3code
 USERDATA="$HOME/.t3/userdata"
 LOG="$STATE/ship.log"
 PENDING="$STATE/pending"
+FAILED_ATTEMPTS="$STATE/failed-attempts"
+# A failed launch check can be bad luck (a slow first start), so one retry is allowed; after that
+# the version is refused until 't3-ship resume' or a newer release.
+FAILED_ATTEMPT_LIMIT=2
 
 say() { print -r -- "t3-ship: $*"; }
 die() { print -ru2 -- "t3-ship: $*"; exit 1; }
@@ -289,6 +295,43 @@ release_commit() { # $1=version
   api_tag "$1" | /usr/bin/python3 -c 'import json, sys; print(json.load(sys.stdin)["object"]["sha"])'
 }
 
+# Records a launch-check failure for $1. The count resets when the version changes.
+record_failed_attempt() {
+  local count=1
+  if [[ "$(kv "$FAILED_ATTEMPTS" version)" == "$1" ]]; then
+    local previous; previous=$(kv "$FAILED_ATTEMPTS" attempts)
+    count=$(( ${previous:-0} + 1 ))
+  fi
+  print -r -- "version=$1
+attempts=$count
+last=$(date '+%F %T')" >"$FAILED_ATTEMPTS.new"
+  mv -f "$FAILED_ATTEMPTS.new" "$FAILED_ATTEMPTS"
+}
+
+# Prints the version the check refuses to stage again, or nothing. Never fails, so callers can
+# use its output in assignments under err_exit.
+refused_version() {
+  local version count
+  version=$(kv "$FAILED_ATTEMPTS" version)
+  count=$(kv "$FAILED_ATTEMPTS" attempts)
+  if [[ -n "$version" && "${count:-0}" -ge "$FAILED_ATTEMPT_LIMIT" ]]; then
+    print -r -- "$version"
+  fi
+}
+
+# Records one failed launch attempt for a pending install. The waiter's timeout and a later
+# manual rollback belong to the same install, so the pending carries the record once it is made.
+# A record that cannot be written is logged and skipped: the rollback must still run.
+record_pending_attempt() { # $1=version, expects $PENDING
+  [[ -f "$PENDING/attempt-recorded" ]] && return 0
+  if record_failed_attempt "$1"; then
+    mkdir -p "$PENDING"
+    : >"$PENDING/attempt-recorded"
+  else
+    say "could not record the failed launch check of $1; continuing"
+  fi
+}
+
 waiter_alive() {
   local pid; pid=$(cat "$STATE/waiter.pid" 2>/dev/null || true)
   [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
@@ -310,6 +353,10 @@ check_for_update() {
   candidate=$(api_releases | newest_release) || return 0
   [[ -n "$candidate" ]] || return 0
   newer "$candidate" "$installed" || return 0
+  if [[ "$(refused_version)" == "$candidate" ]]; then
+    say "$candidate failed its launch check $(kv "$FAILED_ATTEMPTS" attempts) times; not staging it again. Run 't3-ship resume' to try again, or wait for a newer release."
+    return 0
+  fi
   if [[ "$(kv "$STAGED/info" version)" == "$candidate" ]]; then
     offer_install
     return 0
@@ -355,8 +402,8 @@ cmd_check() {
 cmd_hold() { mkdir -p "$STATE"; : >"$STATE/hold"; say "updates are on hold. Run 't3-ship resume' to allow them again."; }
 
 cmd_resume() {
-  rm -f "$STATE/hold"
-  say "updates are allowed again."
+  rm -f "$STATE/hold" "$FAILED_ATTEMPTS"
+  say "updates are allowed again and failed launch checks are forgotten."
   [[ -f "$STAGED/info" ]] && offer_install
   return 0
 }
@@ -397,13 +444,16 @@ start_waiter() {
   print $! >"$STATE/waiter.pid"
 }
 
+# Returns 0 when the new server is up and answering; otherwise HEALTH_REASON names the failing
+# condition, so the launch check can log which of its assumptions did not hold.
 server_healthy() {
   local version="$1" since="$2" runtime="$USERDATA/server-runtime.json"
-  [[ -f "$runtime" ]] || return 1
-  local info; info=$(/usr/bin/python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("serverVersion",""), d.get("origin",""))' "$runtime" 2>/dev/null) || return 1
-  [[ "${info%% *}" == "$version" ]] || return 1
-  [[ $(stat -f %m "$runtime") -ge $since ]] || return 1
-  /usr/bin/curl -fs -o /dev/null --max-time 3 "${info#* }/"
+  HEALTH_REASON=""
+  [[ -f "$runtime" ]] || { HEALTH_REASON="no server-runtime.json yet"; return 1; }
+  local info; info=$(/usr/bin/python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("serverVersion",""), d.get("origin",""))' "$runtime" 2>/dev/null) || { HEALTH_REASON="server-runtime.json is unreadable"; return 1; }
+  [[ "${info%% *}" == "$version" ]] || { HEALTH_REASON="the running server reports ${info%% *}"; return 1; }
+  [[ $(stat -f %m "$runtime") -ge $since ]] || { HEALTH_REASON="the runtime record predates the swap"; return 1; }
+  /usr/bin/curl -fs -o /dev/null --max-time 3 "${info#* }/" || { HEALTH_REASON="the server did not answer at ${info#* }"; return 1; }
 }
 
 bundle_inode() { /usr/bin/stat -f %i "$1" 2>/dev/null || true; }
@@ -441,6 +491,7 @@ installed=$now" >"$STATE/installed.new"
 
 finish_install() {
   local version="$1" commit="$2" displaced=""
+  rm -f "$FAILED_ATTEMPTS"
   record_install "$version" "$commit"
   # The rollback bundle lives in pending from the swap until this rename.
   if [[ -d "$STATE/previous" ]]; then
@@ -492,6 +543,11 @@ cmd_wait_and_install() {
   [[ -f "$STAGED/info" ]] || return 0
   [[ -f "$STATE/hold" ]] && { say "updates are on hold; left the staged copy alone."; return 0; }
   local version commit previous; version=$(kv "$STAGED/info" version); commit=$(kv "$STAGED/info" commit)
+  if [[ "$(refused_version)" == "$version" ]]; then
+    say "$version failed its launch check $(kv "$FAILED_ATTEMPTS" attempts) times; leaving the staged copy alone. Run 't3-ship resume' to try again."
+    notify "Nightly's update is paused: it failed its launch check twice. Run 't3-ship status' in Terminal."
+    return 0
+  fi
   previous=$(plist "$APP" CFBundleShortVersionString)
   if [[ "$previous" == "$version" ]]; then
     say "$version is already installed."
@@ -525,20 +581,37 @@ inode=$inode" >"$PENDING/info.new"
   swap_bundles "$APP" "$PENDING/$APP_NAME"
 
   /usr/bin/open "$APP"
-  local i
+  local i last_state="start" started_at; started_at=$(date +%s)
   for i in {1..120}; do
     sleep 5
     if app_running && server_healthy "$version" "$since"; then
+      if [[ "$last_state" != confirming ]]; then
+        say "$(date '+%F %T') launch check of $version at $(( $(date +%s) - started_at ))s: the new server answered; confirming it stays up"
+        last_state="confirming"
+      fi
       sleep 20
       if app_running && server_healthy "$version" "$since"; then
         finish_install "$version" "$commit"
         return 0
       fi
     fi
+    # Each poll is silent until the story changes, so one install attempt leaves a readable trail.
+    local app_state; app_state=$(app_running && print running || print closed)
+    [[ "$app_state" == closed ]] && HEALTH_REASON=""
+    if [[ "${HEALTH_REASON:-}:$app_state" != "$last_state" ]]; then
+      say "$(date '+%F %T') launch check of $version at $(( $(date +%s) - started_at ))s: app $app_state${HEALTH_REASON:+, ${HEALTH_REASON}}"
+      last_state="${HEALTH_REASON:-}:$app_state"
+    fi
     if (( i > 6 )) && ! app_running; then break; fi
   done
+  record_pending_attempt "$version"
+  local attempts; attempts=$(kv "$FAILED_ATTEMPTS" attempts)
   say "$version did not pass its launch check. The rollback app and database backup are at $PENDING."
-  notify "Nightly did not pass its launch check. Run t3-ship status for recovery."
+  if (( ${attempts:-1} >= FAILED_ATTEMPT_LIMIT )); then
+    notify "Nightly failed its launch check twice. Updates are paused for this version; run 't3-ship status' in Terminal."
+  else
+    notify "Nightly did not pass its launch check. Run t3-ship status for recovery."
+  fi
   if ! app_running; then
     restore_previous "$PENDING"
   fi
@@ -575,6 +648,9 @@ cmd_rollback() {
   take_lock
   local inode; inode=$(kv "$PENDING/info" inode)
   if [[ -n "$inode" && "$(bundle_inode "$APP")" == "$inode" ]]; then
+    # The swapped-in build never proved itself healthy; if its launch check already recorded the
+    # failure, this rollback of the same install must not count as a second one.
+    record_pending_attempt "$(kv "$PENDING/info" version)"
     restore_previous "$PENDING"
   else
     recover_pending
@@ -592,10 +668,15 @@ cmd_status() {
     say "pending installation: $(kv "$PENDING/info" version) (t3-ship recover after a healthy start, or t3-ship rollback while closed)"
   fi
   if [[ -f "$STATE/hold" ]]; then say "hold:   updates are on hold (t3-ship resume)"; fi
+  local refused; refused=$(refused_version)
+  [[ -n "$refused" ]] &&
+    say "refused: $refused failed its launch check $(kv "$FAILED_ATTEMPTS" attempts) times (t3-ship resume to try again)"
   if [[ -f "$STAGED/info" ]]; then
     local staged_v; staged_v=$(kv "$STAGED/info" version)
     if [[ "$staged_v" == "$installed_v" ]]; then
       say "staged: $staged_v is already installed"
+    elif [[ "$(refused_version)" == "$staged_v" ]]; then
+      say "staged: $staged_v, but t3-ship refuses to install it ($(kv "$FAILED_ATTEMPTS" attempts) failed launch checks; 't3-ship resume' to try again)"
     else
       say "staged: $staged_v (run 't3-ship install' if no waiter is running)"
     fi
