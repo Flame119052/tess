@@ -72,6 +72,23 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
+/** t3-ship's `failed-attempts` record, written as `key=value` lines. */
+interface FailedAttempt {
+  readonly version: string;
+  readonly attempts: number;
+  readonly last: string;
+}
+
+function parseFailedAttempt(raw: string): Option.Option<FailedAttempt> {
+  const version = /^version=(.+)$/m.exec(raw)?.[1]?.trim();
+  const attempts = Number.parseInt(/^attempts=(\d+)$/m.exec(raw)?.[1] ?? "", 10);
+  if (!version || !Number.isSafeInteger(attempts) || attempts < 1) return Option.none();
+  return Option.some({ version, attempts, last: /^last=(.+)$/m.exec(raw)?.[1]?.trim() ?? "" });
+}
+
+/** t3-ship stops re-staging a version after this many failed launch checks (FAILED_ATTEMPT_LIMIT there). */
+const FAILED_ATTEMPT_LIMIT = 2;
+
 const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -80,6 +97,7 @@ const make = Effect.gen(function* () {
   const tool = environment.path.join(environment.homeDirectory, ".local", "bin", "t3-ship");
   const shipStateDir = environment.path.join(environment.homeDirectory, ".t3-ship");
   const stagedInfoPath = environment.path.join(shipStateDir, "staged", "info");
+  const failedAttemptsPath = environment.path.join(shipStateDir, "failed-attempts");
   const waiterPidPath = environment.path.join(shipStateDir, "waiter.pid");
   const shipLockPath = environment.path.join(shipStateDir, "lock");
 
@@ -94,6 +112,23 @@ const make = Effect.gen(function* () {
     Effect.map(parseStagedVersion),
     Effect.orElseSucceed(() => Option.none<string>()),
   );
+
+  const failedAttempt = fileSystem.readFileString(failedAttemptsPath).pipe(
+    Effect.map(parseFailedAttempt),
+    Effect.orElseSucceed(() => Option.none<FailedAttempt>()),
+  );
+
+  // A refused version has failed its launch check twice already, so offering it again would only
+  // fail on the next quit; t3-ship waits for 'resume' or a newer release.
+  const refusalDetail = (attempt: FailedAttempt, version: string) =>
+    `the last ${attempt.attempts} installs of ${version} did not pass their launch check` +
+    (attempt.last ? ` (most recently ${attempt.last})` : "") +
+    `. Run 't3-ship resume' in Terminal to try again.`;
+
+  const isRefused = (attempt: Option.Option<FailedAttempt>, version: string) =>
+    Option.isSome(attempt) &&
+    attempt.value.version === version &&
+    attempt.value.attempts >= FAILED_ATTEMPT_LIMIT;
 
   const waiterPid = fileSystem.readFileString(waiterPidPath).pipe(
     Effect.map(parsePid),
@@ -142,6 +177,20 @@ const make = Effect.gen(function* () {
   });
 
   const stage = Effect.fn("DesktopShipHandoff.stage")(function* (version: string) {
+    // Fail fast when t3-ship has given up on this version: staging it would hang for the
+    // ten-minute timeout only to end in the same refused state.
+    const failed = yield* failedAttempt;
+    if (Option.isSome(failed) && isRefused(failed, version)) {
+      yield* logWarning("t3-ship refuses to stage the offered version again", {
+        version,
+        attempts: failed.value.attempts,
+      });
+      return yield* new DesktopShipHandoffError({
+        step: "download",
+        detail: refusalDetail(failed.value, version),
+      });
+    }
+
     // An earlier check - the 5-minute launchd one, or a retried download - may have it already.
     if (Option.contains(yield* stagedVersion, version)) {
       yield* logInfo("update already staged", { version });
@@ -172,6 +221,20 @@ const make = Effect.gen(function* () {
   });
 
   const ensureInstallWaiter = Effect.gen(function* () {
+    // A staged copy from before the failures must not install on the next quit either.
+    const staged = yield* stagedVersion;
+    const failed = yield* failedAttempt;
+    if (Option.isSome(staged) && Option.isSome(failed) && isRefused(failed, staged.value)) {
+      yield* logWarning("t3-ship refuses to install the staged version again", {
+        version: staged.value,
+        attempts: failed.value.attempts,
+      });
+      return yield* new DesktopShipHandoffError({
+        step: "install",
+        detail: refusalDetail(failed.value, staged.value),
+      });
+    }
+
     const existing = yield* waiterPid;
     if (Option.isSome(existing) && isProcessAlive(existing.value)) {
       yield* logInfo("install waiter already running", { pid: existing.value });
