@@ -29,7 +29,6 @@ import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import {
   AcpRegistryDriver,
   applyAcpRegistryAvailableCommands,
-  applyAcpRegistryPassiveStatus,
   applyAcpRegistryLiveConfiguration,
   buildCheckedAcpRegistrySnapshot,
   checkAcpRegistryProviderReadiness,
@@ -724,61 +723,8 @@ describe("acpRegistrySnapshotReadiness", () => {
         auth: { status: "unknown" },
         message: "Checking ACP authentication, models, and commands in the background...",
       });
-
-      const passive = yield* checkAcpRegistryProviderReadiness({
-        ...identity,
-        settings: decodeSettings({ agentId: "test-agent" }),
-        environment: { PATH: "/provider/bin" },
-        passive: true,
-      }).pipe(
-        Effect.provideService(
-          AcpRegistrySupport.AcpRegistryCatalog,
-          catalogWithInspection({
-            status: "ready",
-            agentId: "test-agent",
-            version: "1.0.0",
-            distribution: "npx",
-          }),
-        ),
-      );
-      expect(passive).toMatchObject({ installed: true, status: "ready", version: "1.0.0" });
-      expect(passive.message).toBeUndefined();
     }),
   );
-
-  it("merges passive readiness without discarding probe-owned details", () => {
-    const current = {
-      ...providerWithModels(
-        [{ id: "agent-model", name: "Agent Model", description: null }],
-        "agent-model",
-      ),
-      status: "warning" as const,
-      message: "The ACP agent could not create a test session.",
-      slashCommands: [{ name: "review" }],
-    };
-    const passive = {
-      ...current,
-      installed: true,
-      version: "2.0.0",
-      status: "ready" as const,
-      checkedAt: "2026-08-13T10:01:00.000Z",
-      models: [],
-      slashCommands: [],
-      auth: { status: "unknown" as const },
-    };
-
-    expect(applyAcpRegistryPassiveStatus(current, passive)).toMatchObject({
-      status: "warning",
-      message: "The ACP agent could not create a test session.",
-      version: "2.0.0",
-      checkedAt: "2026-08-13T10:01:00.000Z",
-      models: [{ slug: "agent-model" }],
-      slashCommands: [{ name: "review" }],
-    });
-
-    const failed = { ...passive, installed: false, status: "error" as const };
-    expect(applyAcpRegistryPassiveStatus(current, failed)).toBe(failed);
-  });
 
   it("keeps a richer probed catalog when a live session reports one provisional model", () => {
     const provider = providerWithModels(

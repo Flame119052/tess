@@ -369,6 +369,8 @@ export function makeDevinUsageScanCache(options?: {
       promise,
       terminateIfUnsettled: () => {
         if (settled) return;
+        // Termination waits for SQLite's current step, so the next reader must not join this job.
+        if (inFlight.get(databasePath) === job) inFlight.delete(databasePath);
         void worker.terminate().catch(() => {});
       },
     };

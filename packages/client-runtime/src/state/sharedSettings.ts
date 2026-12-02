@@ -94,7 +94,7 @@ const isPortableEnvironmentVariable = (
   // A plain value can still be a path this machine does not have, as `PATH` and `CODEX_HOME` are.
   !/[/\\]/.test(variable.value);
 
-// An ACP registry instance is only the agent's registry id plus how the registry ships it. Without
+// An ACP registry instance is only the agent's registry id. Without
 // the id the copy cannot start anything, and a `local` command lives only on the machine that has it.
 const ACP_REGISTRY_DRIVER = "acpRegistry";
 
@@ -103,11 +103,8 @@ const portableAcpRegistryConfig = (config: unknown): Record<string, string> | un
   const { agentId, distribution, registryIconUrl, source } = config as Record<string, unknown>;
   if (typeof agentId !== "string" || agentId.trim() === "" || source === "local") return undefined;
   if (distribution === "local") return undefined;
-  return {
-    agentId,
-    ...(typeof distribution === "string" ? { distribution } : {}),
-    ...(typeof registryIconUrl === "string" ? { registryIconUrl } : {}),
-  };
+  // `distribution` is left to default to `auto`: a pinned `binary` may not exist for the other platform.
+  return { agentId, ...(typeof registryIconUrl === "string" ? { registryIconUrl } : {}) };
 };
 
 /** `undefined` when the instance cannot work anywhere but the machine that set it up. */

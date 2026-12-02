@@ -90,13 +90,12 @@ const macDevin: ProviderInstanceConfig = {
 };
 
 describe("portableProviderInstance for ACP agents", () => {
-  it("keeps the registry agent it runs and drops the machine's command path", () => {
+  it("keeps the registry agent it runs and drops this machine's command path and platform build", () => {
     expect(portableProviderInstance(macDevin)).toEqual({
       driver: acpRegistry,
       enabled: true,
       config: {
         agentId: "devin",
-        distribution: "binary",
         registryIconUrl: "https://cdn.agentclientprotocol.com/registry/v1/latest/devin.svg",
       },
     });
@@ -244,7 +243,8 @@ describe("planProviderInstanceSync", () => {
       { environmentId: mac, instances: instances({ acpRegistry_devin: macDevin }) },
       { environmentId: vps, instances: instances({}) },
     ]);
-    expect(write?.instance.config).toMatchObject({ agentId: "devin", distribution: "binary" });
+    expect(write?.instance.config).toMatchObject({ agentId: "devin" });
+    expect(write?.instance.config).not.toHaveProperty("distribution");
   });
 
   it("does not hand a machine-only agent to the others", () => {

@@ -507,4 +507,24 @@ describe("readDevinUsageDatabase", () => {
     second.cancel();
     expect(terminations).toBe(1);
   });
+
+  it("starts a fresh scan for a reader that arrives while a cancelled scan is still stopping", () => {
+    const { database, databasePath } = fixtureDatabase();
+    database.close();
+    let started = 0;
+    const cache = makeDevinUsageScanCache({
+      startWorker: () => {
+        started += 1;
+        return {
+          // A terminated worker only settles once SQLite returns from its current step.
+          result: new Promise<DevinUsageWorkerResult>(() => {}),
+          terminate: () => Promise.resolve(1),
+        };
+      },
+    });
+
+    cache.startRead(databasePath).cancel();
+    cache.startRead(databasePath);
+    expect(started).toBe(2);
+  });
 });

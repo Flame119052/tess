@@ -53,7 +53,9 @@ const LINK_REDIRECT_URI = "http://127.0.0.1/t3code-peer-link";
  * as unreachable. A tailnet or relayed route to a machine that is waking up takes longer.
  */
 export const probeTimeout = (origin: string) =>
-  isLocalLoopbackHost(new URL(origin).hostname) ? Duration.seconds(3) : Duration.seconds(10);
+  URL.canParse(origin) && isLocalLoopbackHost(new URL(origin).hostname)
+    ? Duration.seconds(3)
+    : Duration.seconds(10);
 /** How long a listing waits on a link's addresses; a real call still gives a waking peer `probeTimeout`. */
 const LIST_PROBE_TIMEOUT = Duration.seconds(3);
 
@@ -624,10 +626,9 @@ const make = Effect.gen(function* () {
         `.pipe(Effect.ignoreCause({ log: true }), Effect.as({ ...link, label }));
 
   const peerRoutes = (urls: ReadonlyArray<string>) => {
-    const remote = urls.filter(
-      (url) => !URL.canParse(url) || !isOwnLoopback(new URL(url).hostname),
-    );
-    return remote.length > 0 ? remote : urls;
+    const usable = urls.filter((url) => URL.canParse(url));
+    const remote = usable.filter((url) => !isOwnLoopback(new URL(url).hostname));
+    return remote.length > 0 ? remote : usable;
   };
 
   const healRoutes = (link: PeerLink) => {
