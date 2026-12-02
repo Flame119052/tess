@@ -6,14 +6,14 @@
 #   t3-ship sync             merge Theo's latest (origin/main, kept current by the sync bot) into main
 #   t3-ship release          push main and ask GitHub to build it
 #   t3-ship release --retry  ask GitHub again for the recorded version, if it never published
-#   t3-ship check            download, verify and stage a newer release (launchd runs this every 5 minutes)
+#   t3-ship check            download, verify, re-sign and stage a newer release (launchd, every 5 minutes)
 #   t3-ship status           what the app runs, what is staged, what is on main but not shipped
 #   t3-ship install          wait for Nightly to quit and install the staged build
 #   t3-ship recover          record an interrupted update after Nightly starts
 #   t3-ship rollback         put the previous app back (T3 Code must be closed)
 #   t3-ship hold             stop checking for and installing updates
 #   t3-ship resume           allow them again, and forget a version that kept failing its launch check
-#   t3-ship setup            install this tool and its 5-minute launchd check
+#   t3-ship setup            install this tool, its signing certificate and its 5-minute launchd check
 #
 # A staged build is installed by a small waiter the moment T3 Code quits, then T3 Code reopens.
 # Agents run inside that app, so nothing here ever quits or kills it.
@@ -44,6 +44,9 @@ FAILED_ATTEMPTS="$STATE/failed-attempts"
 # A failed launch check can be bad luck (a slow first start), so one retry is allowed; after that
 # the version is refused until 't3-ship resume' or a newer release.
 FAILED_ATTEMPT_LIMIT=2
+SIGNING="$STATE/signing"
+SIGNING_KEYCHAIN="$SIGNING/t3-ship.keychain-db"
+SIGNING_NAME="T3 Code Fork Signing"
 
 say() { print -r -- "t3-ship: $*"; }
 die() { print -ru2 -- "t3-ship: $*"; exit 1; }
@@ -428,12 +431,86 @@ stage_zip() {
   fi
   /usr/bin/codesign --verify --deep --strict "$app" ||
     { rm -rf "$STAGED.new"; say "the download is not a signed app."; return 1; }
+  if ! sign_locally "$app"; then
+    say "local signing failed; staging GitHub's ad-hoc signature, so macOS may ask for permissions again."
+    rm -rf "$STAGED.new"
+    mkdir -p "$STAGED.new"
+    /usr/bin/ditto -x -k "$zip" "$STAGED.new"
+  fi
+  /usr/bin/codesign --verify --deep --strict "$app" ||
+    { rm -rf "$STAGED.new"; say "the staged app failed its signature check."; return 1; }
   print -r -- "commit=$commit
 version=$version
 built=$(date '+%Y-%m-%d %H:%M')" >"$STAGED.new/info"
   rm -rf "$STAGED"
   mv "$STAGED.new" "$STAGED"
   say "staged $version."
+}
+
+# macOS ties granted permissions (microphone, screen recording, folders) to the code signature.
+# GitHub's builds are ad-hoc signed, so every build looked like a new app and asked again.
+# Re-signing with one local certificate keeps the identity the same across builds.
+signing_identity() {
+  [[ -f "$SIGNING_KEYCHAIN" && -f "$SIGNING/keychain-password" ]] || return 1
+  /usr/bin/security unlock-keychain -p "$(<"$SIGNING/keychain-password")" "$SIGNING_KEYCHAIN" || return 1
+  /usr/bin/security find-identity -p codesigning "$SIGNING_KEYCHAIN" |
+    /usr/bin/awk -v name="\"$SIGNING_NAME\"" 'index($0, name) { print $2; exit }'
+}
+
+sign_locally() { # $1=app
+  local app="$1" identity file
+  identity=$(signing_identity) || identity=""
+  if [[ -z "$identity" ]]; then
+    say "no local signing certificate; run 't3-ship setup' to make one."
+    return 1
+  fi
+  # The helper programs and native modules run as their own processes, so they carry it too,
+  # and they are signed first because the app's seal covers them.
+  local -a binaries
+  binaries=("${(@0)$(/usr/bin/find "$app/Contents/Resources" -type f \( -perm +111 -o -name '*.node' -o -name '*.dylib' \) -print0)}")
+  for file in "${binaries[@]}"; do
+    [[ -n "$file" ]] || continue
+    /usr/bin/file -b "$file" | /usr/bin/grep -q Mach-O || continue
+    /usr/bin/codesign --force --keychain "$SIGNING_KEYCHAIN" --sign "$identity" "$file" >>"$LOG" 2>&1 || return 1
+  done
+  /usr/bin/codesign --force --deep --keychain "$SIGNING_KEYCHAIN" --sign "$identity" "$app" >>"$LOG" 2>&1
+}
+
+# A self-signed certificate in a keychain of its own, unlocked by a stored random password, so the
+# 5-minute launchd check can sign without a keychain prompt. The key never leaves this Mac.
+ensure_signing_identity() {
+  if [[ -n "$(signing_identity 2>/dev/null)" ]]; then return 0; fi
+  mkdir -p "$SIGNING"
+  chmod 700 "$SIGNING"
+  if [[ ! -f "$SIGNING/keychain-password" ]]; then
+    (umask 077; /usr/bin/openssl rand -hex 24 >"$SIGNING/keychain-password")
+  fi
+  local password; password=$(<"$SIGNING/keychain-password")
+  local work; work=$(mktemp -d)
+  print -r -- "[req]
+distinguished_name=dn
+prompt=no
+x509_extensions=ext
+[dn]
+CN=$SIGNING_NAME
+[ext]
+basicConstraints=critical,CA:false
+keyUsage=critical,digitalSignature
+extendedKeyUsage=critical,codeSigning" >"$work/cert.cnf"
+  local p12_password; p12_password=$(/usr/bin/openssl rand -hex 16)
+  /usr/bin/openssl req -x509 -newkey rsa:3072 -nodes -days 7300 -config "$work/cert.cnf" \
+    -keyout "$work/key.pem" -out "$SIGNING/cert.pem" >/dev/null 2>&1 &&
+    /usr/bin/openssl pkcs12 -export -inkey "$work/key.pem" -in "$SIGNING/cert.pem" -name "$SIGNING_NAME" \
+      -out "$work/id.p12" -passout "pass:$p12_password" >/dev/null 2>&1 ||
+    { rm -rf "$work"; die "could not create the signing certificate."; }
+  [[ -f "$SIGNING_KEYCHAIN" ]] || /usr/bin/security create-keychain -p "$password" "$SIGNING_KEYCHAIN"
+  /usr/bin/security set-keychain-settings "$SIGNING_KEYCHAIN"
+  /usr/bin/security unlock-keychain -p "$password" "$SIGNING_KEYCHAIN"
+  /usr/bin/security import "$work/id.p12" -k "$SIGNING_KEYCHAIN" -P "$p12_password" -T /usr/bin/codesign >/dev/null
+  /usr/bin/security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$SIGNING_KEYCHAIN" >/dev/null
+  rm -rf "$work"
+  [[ -n "$(signing_identity)" ]] || die "the signing certificate did not import."
+  say "made the local signing certificate '$SIGNING_NAME'."
 }
 
 start_waiter() {
@@ -735,6 +812,7 @@ PLIST
 cmd_setup() {
   mkdir -p "$STATE" "${PLIST:h}"
   install_self
+  ensure_signing_identity
   render_plist "$PLIST"
   /bin/launchctl bootout "gui/$(id -u)/com.krish.t3-ship" 2>/dev/null || true
   /bin/launchctl bootstrap "gui/$(id -u)" "$PLIST"
