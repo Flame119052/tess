@@ -42,8 +42,9 @@ jobs:
         uses: ./.github/actions/setup-ci-deps
 
       - name: Typecheck
-        # vp's one-line summary names no failing task; the details do.
-        run: vp run typecheck || { vp run --last-details || true; exit 1; }
+        # vp's one-line summary names no failing task; the details do. One package at a time:
+        # web and mobile typechecks run side by side ran the runner out of memory (exit 137).
+        run: vp run -r --cache --concurrency-limit 1 typecheck || { vp run --last-details || true; exit 1; }
 
   build_bundle:
     name: Build JS bundle
