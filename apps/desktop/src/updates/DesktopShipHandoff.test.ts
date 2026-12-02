@@ -40,7 +40,7 @@ const layerService = (home: string) =>
 // A home with an executable t3-ship that records being run, so a test can prove the handoff
 // failed fast instead of handing the version to the tool.
 const withTempHome = <A, E>(
-  run: (home: string) => Effect.Effect<A, E, DesktopShipHandoff.DesktopShipHandoff>,
+  run: (home: string) => Effect.Effect<A, E, DesktopShipHandoff.DesktopShipHandoff | FileSystem.FileSystem | Path.Path>,
 ) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
