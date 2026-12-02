@@ -461,6 +461,62 @@ describe("makeManagedServerProvider", () => {
     ).pipe(Effect.provide(Layer.mergeAll(layerAlwaysRunTest, TestClock.layer()))),
   );
 
+  it.effect("keeps periodic refreshes passive while explicit refreshes restart enrichment", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const checkCalls = yield* Ref.make(0);
+        const enrichmentCalls = yield* Ref.make(0);
+        const firstCheckDone = yield* Deferred.make<void>();
+        const secondCheckDone = yield* Deferred.make<void>();
+        const firstEnrichmentStarted = yield* Deferred.make<void>();
+        const secondEnrichmentStarted = yield* Deferred.make<void>();
+        const provider = yield* makeManagedServerProvider<TestSettings>({
+          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+          getSettings: Effect.succeed({ enabled: true }),
+          streamSettings: Stream.empty,
+          haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+          initialSnapshot: () => Effect.succeed(initialSnapshot),
+          checkProvider: Ref.updateAndGet(checkCalls, (count) => count + 1).pipe(
+            Effect.tap((count) =>
+              count === 1
+                ? Deferred.succeed(firstCheckDone, undefined).pipe(Effect.ignore)
+                : count === 2
+                  ? Deferred.succeed(secondCheckDone, undefined).pipe(Effect.ignore)
+                  : Effect.void,
+            ),
+            Effect.as(refreshedSnapshot),
+          ),
+          enrichSnapshot: () =>
+            Ref.updateAndGet(enrichmentCalls, (count) => count + 1).pipe(
+              Effect.tap((count) =>
+                count === 1
+                  ? Deferred.succeed(firstEnrichmentStarted, undefined).pipe(Effect.ignore)
+                  : count === 2
+                    ? Deferred.succeed(secondEnrichmentStarted, undefined).pipe(Effect.ignore)
+                    : Effect.void,
+              ),
+              Effect.andThen(Effect.never),
+            ),
+          refreshInterval: "1 second",
+        });
+
+        yield* Deferred.await(firstCheckDone);
+        yield* Deferred.await(firstEnrichmentStarted);
+
+        yield* TestClock.adjust("1 second");
+        yield* Deferred.await(secondCheckDone);
+        yield* Effect.yieldNow;
+        assert.strictEqual(yield* Ref.get(checkCalls), 2);
+        assert.strictEqual(yield* Ref.get(enrichmentCalls), 1);
+
+        const explicitRefresh = yield* provider.refresh.pipe(Effect.forkChild);
+        yield* Deferred.await(secondEnrichmentStarted);
+        yield* Fiber.join(explicitRefresh);
+        assert.strictEqual(yield* Ref.get(enrichmentCalls), 2);
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(layerAlwaysRunTest, TestClock.layer()))),
+  );
+
   it.effect("reruns the provider check when streamed settings change", () =>
     Effect.scoped(
       Effect.gen(function* () {

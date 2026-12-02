@@ -40,6 +40,7 @@ import {
   acpRegistryAdvertisesModelCatalog,
   acpRegistryProbeResult,
   normalizeAcpRegistryLiveConfiguration,
+  probeAcpRegistryConfiguration,
 } from "./probe.ts";
 
 const decodeSettings = Schema.decodeSync(AcpRegistrySettings);
@@ -984,6 +985,25 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 });
 `;
 
+const failingSessionAgentSource = `
+import { createInterface } from "node:readline";
+const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) return;
+  if (method === "initialize") {
+    send({
+      id,
+      result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [], agentInfo: { name: "fake", version: "1.5.9" } },
+    });
+  } else if (method === "session/new") {
+    send({ id, error: { code: -32603, message: "Internal error", data: { details: "configured model missing" } } });
+  } else {
+    send({ id, result: {} });
+  }
+});
+`;
+
 // Reports `effort` levels for its current model only and logs each model switch.
 const perModelEffortAgentSource = `
 import { appendFileSync, readFileSync } from "node:fs";
@@ -1071,6 +1091,37 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
         installed: false,
         message: "Checking ACP Registry agent readiness...",
       });
+    }),
+  );
+
+  it.effect("reports the provider instance and session stage when session creation fails", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "acp-probe-" });
+      const agentPath = path.join(directory, "agent.mjs");
+      yield* fileSystem.writeFileString(agentPath, failingSessionAgentSource);
+
+      const failure = yield* probeAcpRegistryConfiguration({
+        instanceId: identity.instanceId,
+        settings: decodeSettings({ source: "local", commandPath: "agent" }),
+        cwd: directory,
+        environment: {},
+      }).pipe(
+        Effect.flip,
+        Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, {
+          ...catalogWithInspection({ status: "unconfigured" }),
+          resolve: () =>
+            Effect.succeed({
+              distribution: "local" as const,
+              spawn: { command: process.execPath, args: [agentPath] },
+            }),
+        }),
+      );
+
+      expect(failure).toBeInstanceOf(AcpRegistryOperationError);
+      expect(failure.instanceId).toBe(identity.instanceId);
+      expect(failure.failureStage).toBe("session/new");
     }),
   );
 
