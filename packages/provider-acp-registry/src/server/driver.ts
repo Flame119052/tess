@@ -30,7 +30,10 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { AcpRegistryAdapterV2Driver, type AcpRegistryAdapterV2DriverEnv } from "./adapter.ts";
 import { makeAcpRegistryTextGeneration } from "./textGeneration.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
-import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+import {
+  makeManagedServerProvider,
+  PassiveProviderStatusCheck,
+} from "@t3tools/provider-core/server/managedProvider";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import {
   defaultProviderContinuationIdentity,
@@ -260,6 +263,30 @@ function acpRegistrySnapshotReadiness(
         message: inspection.message,
       };
   }
+}
+
+export function applyAcpRegistryPassiveStatus(
+  current: ServerProvider,
+  passive: ServerProvider,
+): ServerProvider {
+  if (!passive.installed || passive.status === "error") return passive;
+  const version = passive.version ?? current.version;
+  if (current.status === "error") {
+    const { message: _message, ...withoutMessage } = current;
+    return {
+      ...withoutMessage,
+      installed: passive.installed,
+      version,
+      status: passive.status,
+      checkedAt: passive.checkedAt,
+    };
+  }
+  return {
+    ...current,
+    installed: passive.installed,
+    version,
+    checkedAt: passive.checkedAt,
+  };
 }
 
 interface SnapshotIdentity {
@@ -581,6 +608,7 @@ export const checkAcpRegistryProviderReadiness = Effect.fn(
   input: SnapshotIdentity & {
     readonly settings: AcpRegistrySettings;
     readonly environment: NodeJS.ProcessEnv;
+    readonly passive?: boolean;
   },
 ): Effect.fn.Return<ServerProvider, never, AcpRegistrySupport.AcpRegistryCatalog> {
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
@@ -602,7 +630,9 @@ export const checkAcpRegistryProviderReadiness = Effect.fn(
   return inspected._tag === "Success" && inspected.success.status === "ready"
     ? {
         ...snapshot,
-        message: "Checking ACP authentication, models, and commands in the background...",
+        ...(input.passive === true
+          ? {}
+          : { message: "Checking ACP authentication, models, and commands in the background..." }),
       }
     : snapshot;
 });
@@ -780,19 +810,22 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     });
     // A local executable's version comes only from probing it, so readiness checks reuse the last report.
     const reportedLocalVersion = yield* Ref.make<string | null>(null);
-    const checkProvider = checkAcpRegistryProviderReadiness(readinessInput).pipe(
-      Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog),
-      Effect.flatMap((provider) =>
-        Ref.get(reportedLocalVersion).pipe(
-          Effect.map((version) =>
-            provider.installed && provider.version === null && version !== null
-              ? { ...provider, version }
-              : provider,
+    const checkProvider = Effect.gen(function* () {
+      const passive = yield* PassiveProviderStatusCheck;
+      return yield* checkAcpRegistryProviderReadiness({ ...readinessInput, passive }).pipe(
+        Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog),
+        Effect.flatMap((provider) =>
+          Ref.get(reportedLocalVersion).pipe(
+            Effect.map((version) =>
+              provider.installed && provider.version === null && version !== null
+                ? { ...provider, version }
+                : provider,
+            ),
           ),
         ),
-      ),
-      Effect.flatMap(withLiveRuntimeState),
-    );
+        Effect.flatMap(withLiveRuntimeState),
+      );
+    });
     const modelsToDiscover = Effect.fn("AcpRegistryDriver.modelsToDiscover")(function* (
       provider: ServerProvider,
     ) {
@@ -995,6 +1028,10 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       // Inspection may fetch the registry when its disk cache is missing; creation must not wait on that.
       initialSnapshot: () => buildInitialAcpRegistrySnapshot(readinessInput),
       checkProvider,
+      checkProviderOnInterval: (snapshot) =>
+        checkProvider.pipe(
+          Effect.map((passive) => applyAcpRegistryPassiveStatus(snapshot, passive)),
+        ),
       enrichSnapshot: Effect.fn("enrichSnapshot")(function* ({
         snapshot,
         getSnapshot,

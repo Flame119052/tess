@@ -53,6 +53,11 @@ export const DeferringFailedCheck = Context.Reference<boolean>("t3/provider/Defe
   defaultValue: () => false,
 });
 
+export const PassiveProviderStatusCheck = Context.Reference<boolean>(
+  "t3/provider/PassiveProviderStatusCheck",
+  { defaultValue: () => false },
+);
+
 export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(function* <
   Settings,
 >(input: {
@@ -62,6 +67,9 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   readonly haveSettingsChanged: (previous: Settings, next: Settings) => boolean;
   readonly initialSnapshot: (settings: Settings) => Effect.Effect<ServerProvider>;
   readonly checkProvider: Effect.Effect<ServerProvider, ServerSettingsError>;
+  readonly checkProviderOnInterval?: (
+    snapshot: ServerProvider,
+  ) => Effect.Effect<ServerProvider, ServerSettingsError>;
   readonly checkUsageLimits?: Effect.Effect<ServerProvider["usageLimits"]>;
   readonly invalidateUsageCache?: Effect.Effect<void>;
   readonly enrichSnapshot?: (input: {
@@ -155,7 +163,13 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
 
   const applySnapshotBase = Effect.fn("applySnapshot")(function* (
     nextSettings: Settings,
-    options?: { readonly forceRefresh?: boolean; readonly deferFailure?: boolean },
+    options?: {
+      readonly forceRefresh?: boolean;
+      readonly deferFailure?: boolean;
+      readonly passive?: boolean;
+      readonly restartEnrichment?: boolean;
+      readonly checkProvider?: Effect.Effect<ServerProvider, ServerSettingsError>;
+    },
   ) {
     const previousSettings = yield* Ref.get(settingsRef);
     const settingsChanged =
@@ -187,8 +201,9 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
 
     // A probe without usage must not erase a report published while its I/O was in flight.
     const usageBeforeProbe = (yield* Ref.get(snapshotStateRef)).snapshot.usageLimits;
-    const probedSnapshot = yield* input.checkProvider.pipe(
+    const probedSnapshot = yield* (options?.checkProvider ?? input.checkProvider).pipe(
       Effect.provideService(DeferringFailedCheck, options?.deferFailure === true),
+      Effect.provideService(PassiveProviderStatusCheck, options?.passive === true),
     );
     // One failed periodic check over a ready provider is often transient; recheck before showing it.
     if (
@@ -205,9 +220,10 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     const { snapshot: nextSnapshot, generation: nextGeneration } = yield* Ref.modify(
       snapshotStateRef,
       (state) => {
-        const generation = input.enrichSnapshot
-          ? state.enrichmentGeneration + 1
-          : state.enrichmentGeneration;
+        const generation =
+          input.enrichSnapshot && options?.restartEnrichment !== false
+            ? state.enrichmentGeneration + 1
+            : state.enrichmentGeneration;
         // Failed reads retain limits only for the same account and original workspace.
         const previous = state.snapshot.auth;
         const differs = (a: string | undefined, b: string | undefined) =>
@@ -252,7 +268,9 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     );
     yield* Ref.set(settingsRef, nextSettings);
     yield* PubSub.publish(changesPubSub, nextSnapshot);
-    yield* restartSnapshotEnrichment(nextSettings, nextSnapshot, nextGeneration);
+    if (options?.restartEnrichment !== false) {
+      yield* restartSnapshotEnrichment(nextSettings, nextSnapshot, nextGeneration);
+    }
     return nextSnapshot;
   });
   const applySnapshot = (nextSettings: Settings, options?: { readonly forceRefresh?: boolean }) =>
@@ -352,7 +370,15 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     if (!snapshot.enabled) return;
     if (!needsUsageRecovery(snapshot) || !input.checkUsageLimits) {
       if (needsProviderRefresh(snapshot)) {
-        yield* applySnapshotBase(yield* input.getSettings, { forceRefresh: true, deferFailure });
+        yield* applySnapshotBase(yield* input.getSettings, {
+          forceRefresh: true,
+          deferFailure,
+          passive: true,
+          restartEnrichment: false,
+          ...(input.checkProviderOnInterval === undefined
+            ? {}
+            : { checkProvider: input.checkProviderOnInterval(snapshot) }),
+        });
       }
       return;
     }

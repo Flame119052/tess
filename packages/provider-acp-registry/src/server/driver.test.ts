@@ -29,6 +29,7 @@ import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import {
   AcpRegistryDriver,
   applyAcpRegistryAvailableCommands,
+  applyAcpRegistryPassiveStatus,
   applyAcpRegistryLiveConfiguration,
   buildCheckedAcpRegistrySnapshot,
   checkAcpRegistryProviderReadiness,
@@ -40,6 +41,7 @@ import {
   acpRegistryAdvertisesModelCatalog,
   acpRegistryProbeResult,
   normalizeAcpRegistryLiveConfiguration,
+  probeAcpRegistryConfiguration,
 } from "./probe.ts";
 
 const decodeSettings = Schema.decodeSync(AcpRegistrySettings);
@@ -722,8 +724,61 @@ describe("acpRegistrySnapshotReadiness", () => {
         auth: { status: "unknown" },
         message: "Checking ACP authentication, models, and commands in the background...",
       });
+
+      const passive = yield* checkAcpRegistryProviderReadiness({
+        ...identity,
+        settings: decodeSettings({ agentId: "test-agent" }),
+        environment: { PATH: "/provider/bin" },
+        passive: true,
+      }).pipe(
+        Effect.provideService(
+          AcpRegistrySupport.AcpRegistryCatalog,
+          catalogWithInspection({
+            status: "ready",
+            agentId: "test-agent",
+            version: "1.0.0",
+            distribution: "npx",
+          }),
+        ),
+      );
+      expect(passive).toMatchObject({ installed: true, status: "ready", version: "1.0.0" });
+      expect(passive.message).toBeUndefined();
     }),
   );
+
+  it("merges passive readiness without discarding probe-owned details", () => {
+    const current = {
+      ...providerWithModels(
+        [{ id: "agent-model", name: "Agent Model", description: null }],
+        "agent-model",
+      ),
+      status: "warning" as const,
+      message: "The ACP agent could not create a test session.",
+      slashCommands: [{ name: "review" }],
+    };
+    const passive = {
+      ...current,
+      installed: true,
+      version: "2.0.0",
+      status: "ready" as const,
+      checkedAt: "2026-08-13T10:01:00.000Z",
+      models: [],
+      slashCommands: [],
+      auth: { status: "unknown" as const },
+    };
+
+    expect(applyAcpRegistryPassiveStatus(current, passive)).toMatchObject({
+      status: "warning",
+      message: "The ACP agent could not create a test session.",
+      version: "2.0.0",
+      checkedAt: "2026-08-13T10:01:00.000Z",
+      models: [{ slug: "agent-model" }],
+      slashCommands: [{ name: "review" }],
+    });
+
+    const failed = { ...passive, installed: false, status: "error" as const };
+    expect(applyAcpRegistryPassiveStatus(current, failed)).toBe(failed);
+  });
 
   it("keeps a richer probed catalog when a live session reports one provisional model", () => {
     const provider = providerWithModels(
@@ -984,6 +1039,25 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 });
 `;
 
+const failingSessionAgentSource = `
+import { createInterface } from "node:readline";
+const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) return;
+  if (method === "initialize") {
+    send({
+      id,
+      result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [], agentInfo: { name: "fake", version: "1.5.9" } },
+    });
+  } else if (method === "session/new") {
+    send({ id, error: { code: -32603, message: "Internal error", data: { details: "configured model missing" } } });
+  } else {
+    send({ id, result: {} });
+  }
+});
+`;
+
 // Reports `effort` levels for its current model only and logs each model switch.
 const perModelEffortAgentSource = `
 import { appendFileSync, readFileSync } from "node:fs";
@@ -1071,6 +1145,37 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
         installed: false,
         message: "Checking ACP Registry agent readiness...",
       });
+    }),
+  );
+
+  it.effect("reports the provider instance and session stage when session creation fails", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "acp-probe-" });
+      const agentPath = path.join(directory, "agent.mjs");
+      yield* fileSystem.writeFileString(agentPath, failingSessionAgentSource);
+
+      const failure = yield* probeAcpRegistryConfiguration({
+        instanceId: identity.instanceId,
+        settings: decodeSettings({ source: "local", commandPath: "agent" }),
+        cwd: directory,
+        environment: {},
+      }).pipe(
+        Effect.flip,
+        Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, {
+          ...catalogWithInspection({ status: "unconfigured" }),
+          resolve: () =>
+            Effect.succeed({
+              distribution: "local" as const,
+              spawn: { command: process.execPath, args: [agentPath] },
+            }),
+        }),
+      );
+
+      expect(failure).toBeInstanceOf(AcpRegistryOperationError);
+      expect(failure.instanceId).toBe(identity.instanceId);
+      expect(failure.failureStage).toBe("session/new");
     }),
   );
 
