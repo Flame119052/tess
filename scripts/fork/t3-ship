@@ -67,6 +67,7 @@ app_pids() {
   }'
 }
 app_running() { [[ -n "$(app_pids)" ]]; }
+open_app() { /usr/bin/open "$APP"; }
 
 # One ship at a time; a lock whose owner died is taken over. $1=wait blocks, $1=quiet gives up.
 take_lock() {
@@ -91,15 +92,11 @@ take_lock() {
 }
 
 # zsh runs a trap set inside a function when that function returns, so the one EXIT trap lives at top level.
-OWN_LOCK=0 REOPEN=0 RELEASE_DIR=""
+OWN_LOCK=0 WAITER=0 RELEASE_DIR=""
 on_exit() {
   if [[ -n "$RELEASE_DIR" ]]; then rm -rf "$RELEASE_DIR"; fi
   if (( OWN_LOCK )); then rm -rf "$STATE/lock"; fi
-  if (( REOPEN )); then
-    # Krish quit expecting T3 Code to come back, whatever went wrong.
-    rm -f "$STATE/waiter.pid"
-    app_running || /usr/bin/open "$APP" 2>/dev/null || true
-  fi
+  if (( WAITER )); then rm -f "$STATE/waiter.pid"; fi
 }
 trap on_exit EXIT
 
@@ -537,7 +534,7 @@ cmd_wait_and_install() {
     fi
     sleep 5
   done
-  REOPEN=1
+  WAITER=1
   take_lock wait
   recover_pending
   [[ -f "$STAGED/info" ]] || return 0
@@ -580,7 +577,7 @@ inode=$inode" >"$PENDING/info.new"
   if app_running; then die "Nightly was reopened during preparation; run 't3-ship install' to retry on the next quit."; fi
   swap_bundles "$APP" "$PENDING/$APP_NAME"
 
-  /usr/bin/open "$APP"
+  open_app
   local i last_state="start" started_at; started_at=$(date +%s)
   for i in {1..120}; do
     sleep 5
@@ -613,7 +610,7 @@ inode=$inode" >"$PENDING/info.new"
     notify "Nightly did not pass its launch check. Run t3-ship status for recovery."
   fi
   if ! app_running; then
-    restore_previous "$PENDING"
+    restore_previous "$PENDING" closed
   fi
 }
 
@@ -627,7 +624,7 @@ archive_failed_install() {
 }
 
 restore_previous() {
-  local source="$1" version
+  local source="$1" after="${2:-closed}" version
   version=$(plist "$source/$APP_NAME" CFBundleShortVersionString)
   [[ -n "$version" ]] && verify_bundle "$source/$APP_NAME" "$version" || die "no verified rollback app at $source."
   app_running && die "quit T3 Code (Nightly) before rolling back."
@@ -639,7 +636,7 @@ restore_previous() {
     record_install "$version" ""
   fi
   if [[ "$source" == "$PENDING" ]]; then archive_failed_install; fi
-  /usr/bin/open "$APP"
+  if [[ "$after" == reopen ]]; then open_app; fi
   say "restored $version"
 }
 
@@ -651,10 +648,10 @@ cmd_rollback() {
     # The swapped-in build never proved itself healthy; if its launch check already recorded the
     # failure, this rollback of the same install must not count as a second one.
     record_pending_attempt "$(kv "$PENDING/info" version)"
-    restore_previous "$PENDING"
+    restore_previous "$PENDING" reopen
   else
     recover_pending
-    restore_previous "$STATE/previous"
+    restore_previous "$STATE/previous" reopen
   fi
 }
 
