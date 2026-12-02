@@ -623,6 +623,24 @@ const make = Effect.gen(function* () {
           WHERE environment_id = ${link.environmentId}
         `.pipe(Effect.ignoreCause({ log: true }), Effect.as({ ...link, label }));
 
+  const peerRoutes = (urls: ReadonlyArray<string>) => {
+    const remote = urls.filter(
+      (url) => !URL.canParse(url) || !isOwnLoopback(new URL(url).hostname),
+    );
+    return remote.length > 0 ? remote : urls;
+  };
+
+  const healRoutes = (link: PeerLink) => {
+    const urls = peerRoutes(link.urls);
+    if (urls.length === link.urls.length) return Effect.succeed(link);
+    const before = JSON.stringify(link.urls);
+    const after = JSON.stringify(urls);
+    return sql`
+      UPDATE peer_environment_links SET urls_json = ${after}
+      WHERE environment_id = ${link.environmentId} AND json(urls_json) = json(${before})
+    `.pipe(Effect.ignoreCause({ log: true }), Effect.as({ ...link, urls }));
+  };
+
   const statusOf = Effect.fn("PeerLinks.statusOf")(function* (
     link: PeerLink,
     now: DateTime.Utc,
@@ -631,12 +649,15 @@ const make = Effect.gen(function* () {
     // A race over no addresses never settles.
     if (link.urls.length === 0) return { ...link, status: "unreachable" };
     const answered = yield* Effect.raceAll(
-      link.urls.map((url) =>
+      peerRoutes(link.urls).map((url) =>
         answersAs(url, link.environmentId).pipe(Effect.flatMap(Effect.fromOption)),
       ),
     ).pipe(Effect.timeoutOption(LIST_PROBE_TIMEOUT), Effect.orElseSucceed(Option.none));
     if (Option.isNone(answered)) return { ...link, status: "unreachable" };
-    return { ...(yield* withLabel(link, answered.value.label)), status: "reachable" };
+    return {
+      ...(yield* withLabel(yield* healRoutes(link), answered.value.label)),
+      status: "reachable",
+    };
   });
 
   const list: PeerLinks["Service"]["list"] = Effect.gen(function* () {
@@ -674,7 +695,7 @@ const make = Effect.gen(function* () {
       // A race over no addresses never settles.
       if (urls.length === 0) return false;
       yield* Effect.raceAll(
-        urls.map((url) =>
+        peerRoutes(urls).map((url) =>
           // An address can change hands after linking; only the linked peer may see the token.
           answersAs(url, environmentId).pipe(
             Effect.flatMap(Effect.fromOption),
@@ -758,7 +779,7 @@ const make = Effect.gen(function* () {
         link.urls.length === 0
           ? Option.none()
           : yield* Effect.raceAll(
-              link.urls.map((url) =>
+              peerRoutes(link.urls).map((url) =>
                 answersAs(url, environmentId).pipe(
                   Effect.flatMap(Effect.fromOption),
                   Effect.map((peer) => ({ url, peer })),
@@ -781,7 +802,7 @@ const make = Effect.gen(function* () {
         });
       }
       return {
-        link: yield* withLabel(link, peer.label),
+        link: yield* withLabel(yield* healRoutes(link), peer.label),
         url,
         token: new TextDecoder().decode(stored.value),
         capabilities: peer.capabilities,
