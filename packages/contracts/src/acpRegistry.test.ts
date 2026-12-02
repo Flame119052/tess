@@ -4,12 +4,16 @@ import * as Schema from "effect/Schema";
 import {
   AcpRegistryManagedBinaryUninstallInput,
   AcpRegistryManagedBinaryUninstallResult,
+  AcpRegistryOperationError,
   officialAcpRegistryIconUrlForAgentId,
   resolveOfficialAcpRegistryIconUrl,
 } from "./acpRegistry.ts";
+import { ProviderInstanceId } from "./providerInstance.ts";
 
 const decodeUninstallInput = Schema.decodeUnknownSync(AcpRegistryManagedBinaryUninstallInput);
 const decodeUninstallResult = Schema.decodeUnknownSync(AcpRegistryManagedBinaryUninstallResult);
+const encodeOperationError = Schema.encodeUnknownSync(AcpRegistryOperationError);
+const decodeOperationError = Schema.decodeUnknownSync(AcpRegistryOperationError);
 
 describe("ACP Registry contracts", () => {
   it("accepts only official Registry icon URLs and safe agent IDs", () => {
@@ -43,5 +47,22 @@ describe("ACP Registry contracts", () => {
       removed: false,
     });
     expect(() => decodeUninstallInput({ agentId: "../example-agent" })).toThrow();
+  });
+
+  it("round-trips probe failure context for operation errors", () => {
+    const error = new AcpRegistryOperationError({
+      reason: "probe_failed",
+      message: "The ACP agent could not create a test session.",
+      instanceId: ProviderInstanceId.make("acpRegistry_deepseek"),
+      failureStage: "session/new",
+    });
+    const encoded = encodeOperationError(error);
+    const decoded = decodeOperationError(encoded);
+
+    expect(decoded).toMatchObject({
+      reason: "probe_failed",
+      instanceId: "acpRegistry_deepseek",
+      failureStage: "session/new",
+    });
   });
 });
