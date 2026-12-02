@@ -95,6 +95,14 @@ it.effect("routes shell selectors to readers while imports stay writable", () =>
     );
     assert.lengthOf(selectors, 6);
     assert.deepEqual([...new Set(selectors.map((row) => row.connection))], ["reader"]);
+    const repairQuery = selectors.find(({ query }) =>
+      query.includes("FROM orchestration_v2_legacy_imports AS legacy_import"),
+    )?.query;
+    assert.isDefined(repairQuery);
+    const repairPlan = yield* sql.unsafe<{ readonly detail: string }>(
+      `EXPLAIN QUERY PLAN ${repairQuery}`,
+    );
+    assert.isTrue(repairPlan.some(({ detail }) => detail.startsWith("SEARCH projection ")));
     assert.deepEqual(yield* importer.reconcileShells, {
       importedThreadCount: 0,
       importedMessageCount: 0,
