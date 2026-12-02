@@ -337,11 +337,26 @@ export const AcpRegistryOperationErrorReason = Schema.Literals([
 ]);
 export type AcpRegistryOperationErrorReason = typeof AcpRegistryOperationErrorReason.Type;
 
+export const AcpRegistryProbeFailureStage = Schema.Literals([
+  "catalog_resolve",
+  "probe_prepare",
+  "process_start",
+  "initialize",
+  "authenticate",
+  "session/new",
+  "session_configuration",
+  "model_discovery",
+  "timeout",
+]);
+export type AcpRegistryProbeFailureStage = typeof AcpRegistryProbeFailureStage.Type;
+
 export class AcpRegistryOperationError extends Schema.TaggedError<AcpRegistryOperationError>()(
   "AcpRegistryOperationError",
   {
     reason: AcpRegistryOperationErrorReason,
     message: Schema.String,
+    instanceId: Schema.optionalKey(ProviderInstanceId),
+    failureStage: Schema.optionalKey(AcpRegistryProbeFailureStage),
     authMethods: Schema.optionalKey(
       Schema.Array(AcpRegistryProbeAuthMethod).check(Schema.isMaxLength(32)),
     ),

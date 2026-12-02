@@ -898,6 +898,22 @@ const serveUntrusted = Layer.build(
   }),
 );
 
+it.effect("removes a stale loopback route after a peer answers elsewhere", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const pairing = yield* b.auth.issuePairingCredential();
+      yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
+      const stale = "http://localhost:3775";
+      yield* a.sql`UPDATE peer_environment_links SET urls_json = ${JSON.stringify([stale, b.url])} WHERE environment_id = ${box.environmentId}`;
+      const links = yield* a.links.list;
+      expect(links[0]?.status).toBe("reachable");
+      expect(Option.getOrThrow(yield* a.links.get(box.environmentId)).urls).toEqual([b.url]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("names an untrusted certificate instead of calling the peer something else", () =>
   Effect.scoped(
     Effect.gen(function* () {
