@@ -94,7 +94,31 @@ const isPortableEnvironmentVariable = (
   // A plain value can still be a path this machine does not have, as `PATH` and `CODEX_HOME` are.
   !/[/\\]/.test(variable.value);
 
-export function portableProviderInstance(instance: ProviderInstanceConfig): ProviderInstanceConfig {
+// An ACP registry instance is only the agent's registry id plus how the registry ships it. Without
+// the id the copy cannot start anything, and a `local` command lives only on the machine that has it.
+const ACP_REGISTRY_DRIVER = "acpRegistry";
+
+const portableAcpRegistryConfig = (config: unknown): Record<string, string> | undefined => {
+  if (config === null || typeof config !== "object" || Array.isArray(config)) return undefined;
+  const { agentId, distribution, registryIconUrl, source } = config as Record<string, unknown>;
+  if (typeof agentId !== "string" || agentId.trim() === "" || source === "local") return undefined;
+  if (distribution === "local") return undefined;
+  return {
+    agentId,
+    ...(typeof distribution === "string" ? { distribution } : {}),
+    ...(typeof registryIconUrl === "string" ? { registryIconUrl } : {}),
+  };
+};
+
+/** `undefined` when the instance cannot work anywhere but the machine that set it up. */
+export function portableProviderInstance(
+  instance: ProviderInstanceConfig,
+): ProviderInstanceConfig | undefined {
+  let config: Record<string, string> | undefined;
+  if (instance.driver === ACP_REGISTRY_DRIVER) {
+    config = portableAcpRegistryConfig(instance.config);
+    if (config === undefined) return undefined;
+  }
   const environment = (instance.environment ?? []).filter(isPortableEnvironmentVariable);
   return {
     driver: instance.driver,
@@ -102,6 +126,7 @@ export function portableProviderInstance(instance: ProviderInstanceConfig): Prov
     ...(instance.displayName === undefined ? {} : { displayName: instance.displayName }),
     ...(instance.accentColor === undefined ? {} : { accentColor: instance.accentColor }),
     ...(environment.length === 0 ? {} : { environment }),
+    ...(config === undefined ? {} : { config }),
   };
 }
 
@@ -138,14 +163,15 @@ export function planProviderInstanceSync(
     environments.map(({ environmentId }) => environmentId),
   ),
 ): ReadonlyArray<ProviderInstanceSyncWrite> {
+  // Holds the copy each machine would receive; an instance that cannot be copied is never a source.
   const switchedOn = new Map<ProviderInstanceId, ProviderInstanceConfig>();
   for (const { instances } of environments) {
     for (const [instanceId, instance] of Object.entries(instances) as Array<
       [ProviderInstanceId, ProviderInstanceConfig]
     >) {
-      if (resolveProviderInstanceEnabled(instance) && !switchedOn.has(instanceId)) {
-        switchedOn.set(instanceId, instance);
-      }
+      if (!resolveProviderInstanceEnabled(instance) || switchedOn.has(instanceId)) continue;
+      const portable = portableProviderInstance(instance);
+      if (portable !== undefined) switchedOn.set(instanceId, portable);
     }
   }
 
@@ -155,7 +181,7 @@ export function planProviderInstanceSync(
       ([instanceId, source]): ReadonlyArray<ProviderInstanceSyncWrite> => {
         const local = Object.hasOwn(instances, instanceId) ? instances[instanceId] : undefined;
         if (local === undefined) {
-          return [{ environmentId, instanceId, instance: portableProviderInstance(source) }];
+          return [{ environmentId, instanceId, instance: source }];
         }
         return resolveProviderInstanceEnabled(local) || switchedOffOnPurpose(local)
           ? []

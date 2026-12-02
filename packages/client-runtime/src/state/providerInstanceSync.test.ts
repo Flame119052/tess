@@ -17,6 +17,7 @@ const omarchy = EnvironmentId.make("environment-omarchy");
 const claudeAgent = ProviderDriverKind.make("claudeAgent");
 const codex = ProviderDriverKind.make("codex");
 const grok = ProviderDriverKind.make("grok");
+const acpRegistry = ProviderDriverKind.make("acpRegistry");
 const instance = (id: string) => ProviderInstanceId.make(id);
 
 const instances = (
@@ -66,11 +67,49 @@ describe("portableProviderInstance", () => {
         },
       ],
     });
-    expect(portable.environment).toBeUndefined();
+    expect(portable?.environment).toBeUndefined();
   });
 
   it("adds the provider switched on, so a driver that defaults to off runs there too", () => {
-    expect(portableProviderInstance({ driver: grok }).enabled).toBe(true);
+    expect(portableProviderInstance({ driver: grok })?.enabled).toBe(true);
+  });
+});
+
+// Devin from the ACP registry as the Mac set it up: its id, how the registry ships it, and a
+// command path only the Mac has.
+const macDevin: ProviderInstanceConfig = {
+  driver: acpRegistry,
+  enabled: true,
+  config: {
+    agentId: "devin",
+    distribution: "binary",
+    registryIconUrl: "https://cdn.agentclientprotocol.com/registry/v1/latest/devin.svg",
+    commandPath: "/Users/krishay/.local/bin/devin",
+    customModels: [],
+  },
+};
+
+describe("portableProviderInstance for ACP agents", () => {
+  it("keeps the registry agent it runs and drops the machine's command path", () => {
+    expect(portableProviderInstance(macDevin)).toEqual({
+      driver: acpRegistry,
+      enabled: true,
+      config: {
+        agentId: "devin",
+        distribution: "binary",
+        registryIconUrl: "https://cdn.agentclientprotocol.com/registry/v1/latest/devin.svg",
+      },
+    });
+  });
+
+  it("cannot copy an agent that is only a command on this machine", () => {
+    expect(
+      portableProviderInstance({
+        driver: acpRegistry,
+        enabled: true,
+        config: { source: "local", commandPath: "/opt/zcode/bin/zcode", agentId: "" },
+      }),
+    ).toBeUndefined();
   });
 });
 
@@ -198,6 +237,43 @@ describe("planProviderInstanceSync", () => {
       copied[1]!,
     ];
     expect(planProviderInstanceSync(after)).toEqual([]);
+  });
+
+  it("gives other machines a registry agent with the agent it runs", () => {
+    const [write] = planProviderInstanceSync([
+      { environmentId: mac, instances: instances({ acpRegistry_devin: macDevin }) },
+      { environmentId: vps, instances: instances({}) },
+    ]);
+    expect(write?.instance.config).toMatchObject({ agentId: "devin", distribution: "binary" });
+  });
+
+  it("does not hand a machine-only agent to the others", () => {
+    expect(
+      planProviderInstanceSync([
+        {
+          environmentId: mac,
+          instances: instances({
+            zcode: { driver: acpRegistry, enabled: true, config: { source: "local" } },
+          }),
+        },
+        { environmentId: vps, instances: instances({}) },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("copies from the machine that set an agent up, not from an earlier copy with no agent", () => {
+    const writes = planProviderInstanceSync([
+      // A copy an older build wrote: switched on, but missing which agent to run.
+      {
+        environmentId: vps,
+        instances: instances({ acpRegistry_devin: { driver: acpRegistry, enabled: true } }),
+      },
+      { environmentId: mac, instances: instances({ acpRegistry_devin: macDevin }) },
+      { environmentId: omarchy, instances: instances({}) },
+    ]);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.environmentId).toBe(omarchy);
+    expect(writes[0]?.instance.config).toMatchObject({ agentId: "devin" });
   });
 });
 
