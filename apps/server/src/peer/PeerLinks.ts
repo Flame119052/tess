@@ -624,7 +624,9 @@ const make = Effect.gen(function* () {
         `.pipe(Effect.ignoreCause({ log: true }), Effect.as({ ...link, label }));
 
   const peerRoutes = (urls: ReadonlyArray<string>) => {
-    const remote = urls.filter((url) => !isOwnLoopback(new URL(url).hostname));
+    const remote = urls.filter(
+      (url) => !URL.canParse(url) || !isOwnLoopback(new URL(url).hostname),
+    );
     return remote.length > 0 ? remote : urls;
   };
 
@@ -652,7 +654,10 @@ const make = Effect.gen(function* () {
       ),
     ).pipe(Effect.timeoutOption(LIST_PROBE_TIMEOUT), Effect.orElseSucceed(Option.none));
     if (Option.isNone(answered)) return { ...link, status: "unreachable" };
-    return { ...(yield* withLabel(yield* healRoutes(link), answered.value.label)), status: "reachable" };
+    return {
+      ...(yield* withLabel(yield* healRoutes(link), answered.value.label)),
+      status: "reachable",
+    };
   });
 
   const list: PeerLinks["Service"]["list"] = Effect.gen(function* () {
