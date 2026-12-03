@@ -5,15 +5,27 @@ import type {
   TessDreamSummary,
   TessDreamSettings,
   TessDreamControlState,
+  TessDreamRunResult,
 } from "@t3tools/contracts";
+import { planDream } from "@t3tools/tess-kernel";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { BackgroundPolicy } from "../background/BackgroundPolicy.ts";
+import { HostPowerMonitor } from "../background/HostPowerMonitor.ts";
 import { TessKernelService } from "./TessKernelService.ts";
 import { TessMemoryService } from "./TessMemoryService.ts";
+import { TessSessionLifecycle } from "./TessSessionLifecycle.ts";
+
+const LOCAL_DREAM_MODEL = "local-rule-based-v1";
 
 export class TessDreamError extends Schema.TaggedError<TessDreamError>()("TessDreamError", {
   code: Schema.Literals(["unavailable", "conflict_or_missing"]),
@@ -21,6 +33,12 @@ export class TessDreamError extends Schema.TaggedError<TessDreamError>()("TessDr
   override get message(): string {
     return "Tess could not complete the dream operation.";
   }
+}
+
+interface ActiveDream {
+  readonly leaseId: string;
+  readonly cancel: Deferred.Deferred<void>;
+  readonly cancelled: Ref.Ref<boolean>;
 }
 
 export class TessDreamService extends Context.Service<
@@ -33,18 +51,35 @@ export class TessDreamService extends Context.Service<
     readonly setSettings: (
       settings: TessDreamSettings,
     ) => Effect.Effect<TessDreamControlState, TessDreamError>;
+    readonly run: (input?: {
+      readonly force?: boolean;
+    }) => Effect.Effect<TessDreamRunResult, TessDreamError>;
+    readonly cancel: () => Effect.Effect<{ readonly cancelled: boolean }, TessDreamError>;
     readonly events: Stream.Stream<TessDreamEvent>;
   }
 >()("t3/tess/TessDreamService") {}
+
+const skipped = (reason: string): TessDreamRunResult => ({
+  status: "skipped",
+  reason,
+  dreamId: null,
+  proposals: 0,
+  model: null,
+});
 
 export const layer = Layer.effect(
   TessDreamService,
   Effect.gen(function* () {
     const kernel = yield* TessKernelService;
     const memory = yield* TessMemoryService;
+    const lifecycleOption = yield* Effect.serviceOption(TessSessionLifecycle);
+    const powerOption = yield* Effect.serviceOption(HostPowerMonitor);
+    const policyOption = yield* Effect.serviceOption(BackgroundPolicy);
     const events = yield* PubSub.unbounded<TessDreamEvent>();
+    const activeRef = yield* Ref.make<ActiveDream | null>(null);
     const unavailable = () => new TessDreamError({ code: "unavailable" });
     const conflict = () => new TessDreamError({ code: "conflict_or_missing" });
+    const publish = PubSub.publish(events, { type: "dream_changed" }).pipe(Effect.ignore);
     const list = kernel
       .run((stores) => stores.dreams.listRuns())
       .pipe(Effect.mapError(unavailable));
@@ -57,13 +92,168 @@ export const layer = Layer.effect(
       const state = yield* kernel
         .run((stores) => stores.dreamControl.update(settings))
         .pipe(Effect.mapError(unavailable));
-      yield* PubSub.publish(events, { type: "dream_changed" }).pipe(Effect.ignore);
+      yield* publish;
       return state;
     });
     const get = Effect.fn("TessDreamService.get")(function* (id: string) {
       return yield* kernel.run((stores) => stores.dreams.list(id)).pipe(Effect.mapError(conflict));
     });
+
+    const idleEvidence = Effect.fn("TessDreamService.idleEvidence")(function* (
+      force: boolean,
+      idleMs: number,
+    ) {
+      if (force) {
+        return { machineIdleMs: Math.max(idleMs, 60_000), sessionIdleMs: Math.max(idleMs, 60_000) };
+      }
+      const power = Option.isSome(powerOption)
+        ? yield* powerOption.value.snapshot.pipe(Effect.orElseSucceed(() => null))
+        : null;
+      const hostPolicyAllows = Option.isSome(policyOption)
+        ? yield* policyOption.value.shouldRunHostWork.pipe(Effect.orElseSucceed(() => false))
+        : power !== null;
+      const machineIdleMs = !hostPolicyAllows
+        ? 0
+        : power?.idleSeconds != null
+          ? Math.max(0, power.idleSeconds * 1000)
+          : power?.idle === true
+            ? Number.MAX_SAFE_INTEGER
+            : 0;
+      const session = Option.isSome(lifecycleOption)
+        ? yield* lifecycleOption.value.status().pipe(Effect.orElseSucceed(() => null))
+        : null;
+      return { machineIdleMs, sessionIdleMs: session?.idleMs ?? 0 };
+    });
+
+    const run = Effect.fn("TessDreamService.run")(function* (input?: { force?: boolean }) {
+      const force = input?.force ?? false;
+      const state = yield* control;
+      if (!state.settings.enabled) return skipped("disabled");
+      if (state.status === "running") return skipped("already_running");
+      const memories = yield* kernel
+        .run((stores) => stores.memory.listAll(100, false))
+        .pipe(Effect.mapError(unavailable));
+      if (memories.length === 0) return skipped("no_memories");
+      const dreamInput = memories.map((memory) => ({
+        id: memory.id,
+        text: memory.text,
+        kind: memory.kind,
+        scope: memory.scope,
+        subject: memory.subject,
+        layer: memory.layer,
+        confidence: memory.confidence,
+        pinned: memory.pinned,
+        created: memory.created,
+        supersededBy: memory.supersededBy,
+        archived: memory.archived,
+      }));
+      const inputBytes = Buffer.byteLength(JSON.stringify(dreamInput));
+      if (state.usedInputBytes + inputBytes > state.settings.dailyInputBytes)
+        return skipped("daily_input_budget_exhausted");
+      const now = yield* Clock.currentTimeMillis;
+      if (
+        state.lastStarted !== null &&
+        now - state.lastStarted < state.settings.intervalMs &&
+        !force
+      )
+        return skipped("rate_limited");
+      const idle = yield* idleEvidence(force, state.settings.idleMs);
+      if (idle.machineIdleMs < state.settings.idleMs || idle.sessionIdleMs < state.settings.idleMs)
+        return skipped("not_idle");
+
+      const reservation = yield* kernel
+        .run((stores) =>
+          stores.dreamControl.claim({
+            inputBytes,
+            model: LOCAL_DREAM_MODEL,
+            remote: false,
+            machineIdleMs: idle.machineIdleMs,
+            sessionIdleMs: idle.sessionIdleMs,
+          }),
+        )
+        .pipe(Effect.mapError(conflict));
+      const cancelDeferred = yield* Deferred.make<void>();
+      const cancelledRef = yield* Ref.make(false);
+      const active: ActiveDream = {
+        leaseId: reservation.id,
+        cancel: cancelDeferred,
+        cancelled: cancelledRef,
+      };
+      yield* Ref.set(activeRef, active);
+      const outcomeRef = yield* Ref.make<"completed" | "failed" | "cancelled">("failed");
+
+      const work = Effect.gen(function* () {
+        const proposals = planDream({ memories: dreamInput, now }).slice(
+          0,
+          Math.max(1, Math.min(20, reservation.outputTokens)),
+        );
+        const dreamId =
+          proposals.length === 0
+            ? null
+            : yield* kernel
+                .run((stores) => stores.dreams.propose(LOCAL_DREAM_MODEL, proposals))
+                .pipe(Effect.mapError(conflict));
+        yield* Ref.set(outcomeRef, "completed");
+        return {
+          status: "completed" as const,
+          reason: null,
+          dreamId,
+          proposals: dreamId === null ? 0 : proposals.length,
+          model: LOCAL_DREAM_MODEL,
+        } satisfies TessDreamRunResult;
+      });
+
+      const cancellation = Deferred.await(cancelDeferred).pipe(
+        Effect.as({
+          status: "cancelled" as const,
+          reason: "cancelled",
+          dreamId: null,
+          proposals: 0,
+          model: LOCAL_DREAM_MODEL,
+        } satisfies TessDreamRunResult),
+      );
+
+      return yield* Effect.raceFirst(work, cancellation).pipe(
+        Effect.ensuring(
+          Effect.gen(function* () {
+            yield* Ref.update(activeRef, (current) =>
+              current?.leaseId === reservation.id ? null : current,
+            );
+            const cancelled = yield* Ref.get(cancelledRef);
+            const outcome = yield* Ref.get(outcomeRef);
+            yield* kernel
+              .run((stores) =>
+                stores.dreamControl.finish(reservation.id, cancelled ? "cancelled" : outcome),
+              )
+              .pipe(Effect.ignore);
+            yield* publish;
+          }),
+        ),
+      );
+    });
+
+    const cancel = Effect.fn("TessDreamService.cancel")(function* () {
+      const leaseCancelled = yield* kernel
+        .run((stores) => stores.dreamControl.cancel())
+        .pipe(Effect.mapError(unavailable));
+      const active = yield* Ref.get(activeRef);
+      if (active !== null) {
+        yield* Ref.set(active.cancelled, true);
+        yield* Deferred.succeed(active.cancel, undefined);
+      }
+      yield* publish;
+      return { cancelled: leaseCancelled || active !== null };
+    });
+
     const act = Effect.fn("TessDreamService.act")(function* (action: TessDreamAction) {
+      if (action.type === "run") {
+        yield* run({ force: action.force });
+        return;
+      }
+      if (action.type === "cancel") {
+        yield* cancel();
+        return;
+      }
       yield* kernel
         .run((stores) => {
           if (action.type === "accept") stores.dreams.accept(action.changeId);
@@ -71,14 +261,21 @@ export const layer = Layer.effect(
           else stores.dreams.rollback(action.dreamId);
         })
         .pipe(Effect.mapError(conflict));
-      yield* PubSub.publish(events, { type: "dream_changed" }).pipe(Effect.ignore);
+      yield* publish;
     });
+
+    yield* Effect.forever(
+      Effect.sleep(Duration.seconds(30)).pipe(Effect.andThen(run().pipe(Effect.ignore))),
+    ).pipe(Effect.forkScoped);
+
     return TessDreamService.of({
       list,
       get,
       act,
       control,
       setSettings,
+      run,
+      cancel,
       events: Stream.merge(
         Stream.fromPubSub(events),
         memory.events.pipe(Stream.map(() => ({ type: "dream_changed" as const }))),

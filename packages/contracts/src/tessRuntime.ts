@@ -615,6 +615,7 @@ export const TessDreamJournal = Schema.Struct({
   changes: Schema.Array(
     Schema.Struct({
       id: Schema.String,
+      operation: Schema.String,
       subject: Schema.String,
       scope: Schema.String,
       text: Schema.String,
@@ -634,8 +635,27 @@ export const TessDreamAction = Schema.Union([
   Schema.Struct({ type: Schema.Literal("accept"), changeId: TrimmedNonEmptyString }),
   Schema.Struct({ type: Schema.Literal("reject"), changeId: TrimmedNonEmptyString }),
   Schema.Struct({ type: Schema.Literal("rollback"), dreamId: TrimmedNonEmptyString }),
+  Schema.Struct({
+    type: Schema.Literal("run"),
+    force: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  }),
+  Schema.Struct({ type: Schema.Literal("cancel") }),
 ]);
 export type TessDreamAction = typeof TessDreamAction.Type;
+export const TessDreamRunResult = Schema.Struct({
+  status: Schema.Literals(["completed", "skipped", "failed", "cancelled"]),
+  reason: Schema.NullOr(Schema.String),
+  dreamId: Schema.NullOr(Schema.String),
+  proposals: Schema.Int,
+  model: Schema.NullOr(Schema.String),
+});
+export type TessDreamRunResult = typeof TessDreamRunResult.Type;
+export const TessDreamActionResponse = Schema.Union([
+  Schema.Struct({ updated: Schema.Boolean }),
+  Schema.Struct({ cancelled: Schema.Boolean }),
+  TessDreamRunResult,
+]);
+export type TessDreamActionResponse = typeof TessDreamActionResponse.Type;
 export const TessDreamEvent = Schema.Struct({ type: Schema.Literal("dream_changed") });
 export type TessDreamEvent = typeof TessDreamEvent.Type;
 export const TessDreamSettings = Schema.Struct({

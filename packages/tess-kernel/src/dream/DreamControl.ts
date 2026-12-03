@@ -115,6 +115,17 @@ export class DreamControl {
     });
   }
 
+  cancel() {
+    return this.#db.transaction(() => {
+      const result = this.#db.sql
+        .prepare(
+          "UPDATE dream_settings SET active_id=NULL,lease_until=NULL,last_status='cancelled' WHERE singleton=1 AND active_id IS NOT NULL",
+        )
+        .run();
+      return result.changes > 0;
+    });
+  }
+
   finish(id: string, outcome: "completed" | "failed" | "cancelled") {
     this.#db.transaction(() => {
       const result = this.#db.sql

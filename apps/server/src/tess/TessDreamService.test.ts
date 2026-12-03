@@ -74,3 +74,47 @@ it.effect("reviews a sourced dream and refuses rollback after a later edit", () 
     expect((yield* service.get(dreamId)).changes[0]?.status).toBe("accepted");
   }).pipe(Effect.provide(layerTest), Effect.scoped),
 );
+
+it.effect("runs deterministic dreaming with model provenance and exposes cancellation", () =>
+  Effect.gen(function* () {
+    const kernel = yield* TessKernel.TessKernelService;
+    const service = yield* TessDream.TessDreamService;
+    const state = yield* service.control;
+    yield* service.setSettings({ ...state.settings, enabled: true, idleMs: 60_000 });
+    const older = yield* kernel.run((stores) =>
+      stores.memory.remember({
+        kind: "semantic",
+        layer: "profile",
+        text: "Krish's editor is VS Code",
+        scope: "project",
+        provenance: "session:old",
+        subject: "owner",
+      }),
+    );
+    yield* kernel.run((stores) =>
+      stores.memory.remember({
+        kind: "episodic",
+        layer: "episodic",
+        text: "Krish's editor is Cursor",
+        scope: "project",
+        provenance: "session:new",
+        subject: "owner",
+      }),
+    );
+    yield* kernel.run((stores) =>
+      stores.memory.edit("project", older, "Krish's editor is VS Code"),
+    );
+    const result = yield* service.run({ force: true });
+    expect(result.status).toBe("completed");
+    expect(result.model).toBe("local-rule-based-v1");
+    expect(result.dreamId).not.toBeNull();
+    if (result.dreamId === null) throw new Error("Expected dream");
+    const dream = yield* service.get(result.dreamId);
+    expect(dream.model).toBe("local-rule-based-v1");
+    expect(dream.changes.some((change) => change.operation === "upsert_memory")).toBe(true);
+    expect(dream.changes.every((change) => change.sources.length > 0)).toBe(true);
+    expect((yield* service.control).lastModel).toBe("local-rule-based-v1");
+
+    expect((yield* service.cancel()).cancelled).toBe(false);
+  }).pipe(Effect.provide(layerTest), Effect.scoped),
+);

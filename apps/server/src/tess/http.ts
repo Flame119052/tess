@@ -578,6 +578,24 @@ const dreamsActionRoute = HttpRouter.add(
     const body = yield* readBody(decodeDreamAction);
     if (body === undefined) return invalidBody("invalid_request");
     const service = yield* TessDreamService.TessDreamService;
+    if (body.type === "run") {
+      return yield* service.run({ force: body.force }).pipe(
+        Effect.map((result) => HttpServerResponse.jsonUnsafe(result, { headers: NO_STORE })),
+        Effect.catchTags({
+          TessDreamError: (error) =>
+            Effect.succeed(refusal(error.code === "unavailable" ? 503 : 409, error.code)),
+        }),
+      );
+    }
+    if (body.type === "cancel") {
+      return yield* service.cancel().pipe(
+        Effect.map((result) => HttpServerResponse.jsonUnsafe(result, { headers: NO_STORE })),
+        Effect.catchTags({
+          TessDreamError: (error) =>
+            Effect.succeed(refusal(error.code === "unavailable" ? 503 : 409, error.code)),
+        }),
+      );
+    }
     return yield* service.act(body).pipe(
       Effect.map(() => HttpServerResponse.jsonUnsafe({ updated: true }, { headers: NO_STORE })),
       Effect.catchTags({
