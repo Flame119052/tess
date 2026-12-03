@@ -48,7 +48,7 @@ install_test_doubles() {
   CASE_PIDS="$root/pids"
 
   sleep() { return 0; }
-  verify_bundle() { [[ -d "$1" ]]; }
+  verify_bundle() { [[ "$INSTALL_MODE" != unverified && -d "$1" ]]; }
   notify() { print -r -- "$1" >>"$CASE_ROOT/notifications"; }
   server_healthy() {
     if [[ "$INSTALL_MODE" == success ]]; then
@@ -103,6 +103,14 @@ last=2026-12-02 20:00" >"$FAILED_ATTEMPTS"
   cmd_wait_and_install >"$root/output" 2>&1
 }
 
+scenario_unverified() {
+  local root="$1"
+  setup_case "$root"
+  prepare_staged_update
+  install_test_doubles "$root" unverified
+  cmd_wait_and_install >"$root/output" 2>&1
+}
+
 scenario_manual_rollback() {
   local root="$1"
   setup_case "$root"
@@ -128,6 +136,7 @@ if [[ "${1:-}" == __scenario ]]; then
     missing-staged) scenario_missing_staged "$scenario_root" ;;
     refused) scenario_refused "$scenario_root" ;;
     manual-rollback) scenario_manual_rollback "$scenario_root" ;;
+    unverified) scenario_unverified "$scenario_root" ;;
     *) print -ru2 -- "unknown scenario: $scenario_name"; exit 1 ;;
   esac
   exit 0
@@ -238,6 +247,20 @@ validate_refused_case() {
   return 0
 }
 
+validate_unverified_case() {
+  local root="$1" name="$2" case_status="$3"
+  (( case_status != 0 )) || { case_failed "$root" "$name" "the waiter did not report its failure"; return 1; }
+
+  local notifications_text open_count
+  notifications_text=$(cat "$root/notifications" 2>/dev/null || true)
+  open_count=$(line_count "$root/opens")
+  [[ "$notifications_text" == *"did not install"* ]] ||
+    { case_failed "$root" "$name" "a failed install was not announced"; return 1; }
+  [[ "$open_count" == 0 ]] ||
+    { case_failed "$root" "$name" "a failed install opened the app"; return 1; }
+  return 0
+}
+
 validate_manual_rollback_case() {
   local root="$1" name="$2" case_status="$3"
   (( case_status == 0 )) || { case_failed "$root" "$name" "the scenario exited with status $case_status"; return 1; }
@@ -286,6 +309,7 @@ run_case "rolled-back-install-stays-closed" failure validate_failure_case || fai
 run_case "successful-install-reopens" success validate_success_case || failed=1
 run_case "aborted-install-stays-closed" missing-staged validate_missing_staged_case || failed=1
 run_case "refused-install-stays-closed" refused validate_refused_case || failed=1
+run_case "failed-install-says-so" unverified validate_unverified_case || failed=1
 run_case "manual-rollback-still-reopens" manual-rollback validate_manual_rollback_case || failed=1
 
 exit "$failed"

@@ -57,7 +57,8 @@ merge, open a PR or ship. Ask first only for:
 - what changed
 - the proof
 - How to apply it: quit Nightly (Cmd+Q) and it reopens on the new version by itself. It never installs while the
-  app is open.
+  app is open. If the install fails, the app stays closed and a notification says so; open it again to keep the
+  current version.
 
 You run inside that app, so never quit or kill it yourself.
 

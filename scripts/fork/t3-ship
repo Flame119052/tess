@@ -16,6 +16,7 @@
 #   t3-ship setup            install this tool, its signing certificate and its 5-minute launchd check
 #
 # A staged build is installed by a small waiter the moment T3 Code quits, then T3 Code reopens.
+# If the install fails, the app stays closed and a notification says so.
 # Agents run inside that app, so nothing here ever quits or kills it.
 # A version that fails its launch check twice is not staged again until 't3-ship resume' or a newer
 # release, so one broken build cannot be re-offered forever.
@@ -97,9 +98,14 @@ take_lock() {
 # zsh runs a trap set inside a function when that function returns, so the one EXIT trap lives at top level.
 OWN_LOCK=0 WAITER=0 RELEASE_DIR=""
 on_exit() {
+  local code=$?
   if [[ -n "$RELEASE_DIR" ]]; then rm -rf "$RELEASE_DIR"; fi
   if (( OWN_LOCK )); then rm -rf "$STATE/lock"; fi
-  if (( WAITER )); then rm -f "$STATE/waiter.pid"; fi
+  if (( WAITER )); then
+    rm -f "$STATE/waiter.pid"
+    # The waiter runs unseen after Krish quits, so a die there must still reach him.
+    (( code == 0 )) || app_running || notify "The update did not install, so T3 Code stayed closed. Open it to keep using the current version; run 't3-ship status' for details."
+  fi
 }
 trap on_exit EXIT
 
