@@ -37,6 +37,17 @@ const schema = `
     singleton INTEGER PRIMARY KEY CHECK(singleton=1), body TEXT NOT NULL,
     revision INTEGER NOT NULL, updated INTEGER NOT NULL
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS dream_runs (
+    id TEXT PRIMARY KEY, created INTEGER NOT NULL, model TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('ready','rolled_back'))
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS dream_changes (
+    id TEXT PRIMARY KEY, dream_id TEXT NOT NULL REFERENCES dream_runs(id),
+    subject TEXT NOT NULL, scope TEXT NOT NULL, text TEXT NOT NULL, reason TEXT NOT NULL,
+    sources TEXT NOT NULL, target_id TEXT, target_revision INTEGER,
+    status TEXT NOT NULL CHECK(status IN ('pending','accepted','rejected','rolled_back')),
+    result_id TEXT, result_revision INTEGER, previous_text TEXT
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS genomes (hash TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
   CREATE TABLE IF NOT EXISTS genome_head (singleton INTEGER PRIMARY KEY CHECK(singleton=1), hash TEXT NOT NULL REFERENCES genomes(hash)) STRICT;
   CREATE TABLE IF NOT EXISTS audit_ledger (

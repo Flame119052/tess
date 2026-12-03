@@ -4,6 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vite-plus/test";
+import { DreamJournal } from "./dream/DreamJournal.ts";
 import {
   budgetContextSources,
   ContextAssembler,
@@ -31,6 +32,61 @@ afterEach(() => {
 });
 const base = { kind: "semantic" as const, scope: "project", provenance: "thread" };
 const recall = (query: string) => store.recall({ scope: base.scope, query });
+
+it("journals sourced dream changes and rolls them back without overwriting later edits", () => {
+  const journal = new DreamJournal(db);
+  const source = store.remember({ ...base, text: "prefers tea", subject: "owner" });
+  const dream = journal.propose("synthetic-model", [
+    {
+      subject: "owner",
+      scope: base.scope,
+      text: "prefers green tea",
+      reason: "newer preference",
+      sourceIds: [source],
+      targetId: source,
+    },
+  ]);
+  const change = journal.list(dream).changes[0];
+  expect(change).toBeDefined();
+  const result = journal.accept(String(change?.id));
+  expect(store.locate(source)?.supersededBy).toBe(result);
+  expect(store.locate(result)?.text).toBe("prefers green tea");
+  journal.rollback(dream);
+  expect(store.locate(source)?.supersededBy).toBeNull();
+  expect(store.locate(result)).toBeNull();
+
+  const second = journal.propose("synthetic-model", [
+    {
+      subject: "owner",
+      scope: base.scope,
+      text: "prefers coffee",
+      reason: "new preference",
+      sourceIds: [source],
+    },
+  ]);
+  const secondChange = journal.list(second).changes[0];
+  const secondResult = journal.accept(String(secondChange?.id));
+  store.edit(base.scope, secondResult, "prefers water");
+  expect(() => journal.rollback(second)).toThrow("Dream result changed");
+  expect(store.locate(secondResult)?.text).toBe("prefers water");
+});
+
+it("refuses dream evidence belonging to a different subject or changed after proposal", () => {
+  const journal = new DreamJournal(db);
+  const guest = store.remember({ ...base, text: "prefers tea", subject: "guest:one" });
+  expect(() =>
+    journal.propose("model", [
+      { subject: "owner", scope: base.scope, text: "tea", reason: "test", sourceIds: [guest] },
+    ]),
+  ).toThrow();
+  const dream = journal.propose("model", [
+    { subject: "guest:one", scope: base.scope, text: "tea", reason: "test", sourceIds: [guest] },
+  ]);
+  store.edit(base.scope, guest, "prefers coffee");
+  expect(() => journal.accept(String(journal.list(dream).changes[0]?.id))).toThrow(
+    "Dream evidence changed",
+  );
+});
 
 it("migrates old memories to unknown and isolates subjects before ranking and supersession", () => {
   const legacyDir = NodePath.join(dir, "legacy");
