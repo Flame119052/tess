@@ -1,7 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off -- This platform boundary talks to macOS capture and OCR helpers through Node.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -13,6 +12,8 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+
+import * as ServerConfig from "../config.ts";
 
 export class TessActivityCaptureError extends Schema.TaggedError<TessActivityCaptureError>()(
   "TessActivityCaptureError",
@@ -521,6 +522,7 @@ export const layer = Layer.effect(
   TessActivityCapture,
   Effect.gen(function* () {
     const platform = yield* HostProcess.Platform;
-    return makeCapture(NodeOS.tmpdir(), platform);
+    const config = yield* ServerConfig.ServerConfig;
+    return makeCapture(config.stateDir, platform);
   }),
 );
