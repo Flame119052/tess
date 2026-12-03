@@ -139,6 +139,7 @@ export interface ContextDecision {
     | "wrong_subject"
     | "below_relevance"
     | "stale"
+    | "superseded"
     | "duplicate_of_window"
     | "duplicate_of_selected"
     | "over_item_cap"
@@ -159,6 +160,28 @@ const words = (text: string) =>
     .replace(/[^\p{L}\p{N}\s]+/gu, " ")
     .split(/\s+/)
     .filter(Boolean);
+const STOP = new Set(
+  "the and for are was were you your his her him she they them their our this that with from what when where which who whom how why does did done have has had not but can could would should will about into onto than then there here just also any all some been being its it's i'm me my mine get got let let's tell know remember please these those".split(
+    " ",
+  ),
+);
+/** Crude suffix folding so "lives"/"live" and "moved"/"move" meet; not a real stemmer. */
+const stem = (w: string) => {
+  let s = w;
+  if (s.length > 4 && s.endsWith("ing")) s = s.slice(0, -3);
+  else if (s.length > 3 && s.endsWith("ed")) s = s.slice(0, -2);
+  else if (s.length > 3 && s.endsWith("s") && !s.endsWith("ss")) s = s.slice(0, -1);
+  return s.length > 3 && s.endsWith("e") ? s.slice(0, -1) : s;
+};
+/** Distinct, stemmed lowercase words of 3+ letters that carry meaning (no stopwords). */
+export function contentWords(text: string): Set<string> {
+  return new Set(
+    words(text)
+      .filter((w) => w.length >= 3 && !STOP.has(w))
+      .map(stem),
+  );
+}
+
 const trigrams = (text: string) => {
   const w = words(text);
   const out = new Set<string>();
@@ -214,6 +237,8 @@ export function sanitizeContextPolicy(knobs: ContextPolicyKnobs): ContextPolicyK
  * floors, staleness and byte budgets, and explains every decision. Its output is handed to the
  * kernel's ContextAssembler as `sources`; it does not assemble prompts itself.
  */
+const SUPERSEDE_GAP_MS = 7 * 86_400_000;
+
 export function planContext(input: {
   readonly mode: ContextMode;
   readonly turnSubject: MemorySubject;
@@ -239,6 +264,25 @@ export function planContext(input: {
         (b.c.relevance ?? 0) - (a.c.relevance ?? 0) ||
         a.index - b.index,
     );
+  // A newer statement that mostly restates an older one on the same topic replaces it.
+  const superseded = new Set<string>();
+  const dated = input.candidates.filter(
+    (c) => knobs.slots[c.slot].trigger === "relevant" && c.observedAt !== undefined,
+  );
+  for (const older of dated) {
+    const olderWords = contentWords(older.text);
+    if (olderWords.size < 2) continue;
+    for (const newer of dated) {
+      if (newer === older || newer.slot !== older.slot) continue;
+      if (newer.observedAt! - older.observedAt! < SUPERSEDE_GAP_MS) continue;
+      const newerWords = contentWords(newer.text);
+      const shared = [...olderWords].filter((w) => newerWords.has(w)).length;
+      if (shared / olderWords.size >= 0.5) {
+        superseded.add(older.id);
+        break;
+      }
+    }
+  }
   let used = 0;
   for (const { c } of ordered) {
     const s = knobs.slots[c.slot];
@@ -274,6 +318,10 @@ export function planContext(input: {
         continue;
       }
       relevance *= 0.7 + 0.3 * decay;
+    }
+    if (superseded.has(c.id)) {
+      decide("superseded");
+      continue;
     }
     if (s.trigger === "relevant" && relevance < s.minRelevance) {
       decide("below_relevance");

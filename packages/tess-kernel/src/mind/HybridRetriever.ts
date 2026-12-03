@@ -1,3 +1,4 @@
+import { contentWords } from "./ContextPolicy.ts";
 import type { MemorySubject } from "../memory/MemoryStore.ts";
 import type { TessDatabase } from "../storage/TessDatabase.ts";
 import type { GraphFact, KnowledgeGraph } from "./KnowledgeGraph.ts";
@@ -78,6 +79,31 @@ function cosineBytes(query: Float32Array, bytes: Uint8Array) {
  * then recency-weighted for episodes, filtered by subject, supersession and archive state,
  * and expanded through the knowledge graph for entities the query names.
  */
+/**
+ * An absolute 0..1 relevance, comparable across queries (rank fusion is not). Word coverage of the
+ * query, a mentioned graph entity, and bge-small cosine rescaled from its observed range
+ * (unrelated pairs sit near 0.45, related ones near 0.7) each count; the strongest wins.
+ */
+function relevanceOf(input: {
+  readonly text: string;
+  readonly queryWords: ReadonlySet<string>;
+  readonly entityNames: readonly string[];
+  readonly cosine: number | null;
+}): number {
+  const textWords = contentWords(input.text);
+  const covered = [...input.queryWords].filter((w) => textWords.has(w)).length;
+  const coverage = input.queryWords.size ? covered / input.queryWords.size : 0;
+  const norm = (t: string) =>
+    ` ${t
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim()} `;
+  const haystack = norm(input.text);
+  const entityHit = input.entityNames.some((name) => haystack.includes(norm(name)));
+  const semantic = input.cosine === null ? 0 : Math.min(1, Math.max(0, (input.cosine - 0.5) / 0.3));
+  return Math.max(coverage > 0 ? 0.3 + 0.6 * coverage : 0, entityHit ? 0.75 : 0, semantic);
+}
+
 export class HybridRetriever {
   readonly #db: TessDatabase;
   readonly #graph: KnowledgeGraph | undefined;
@@ -186,7 +212,8 @@ export class HybridRetriever {
     }
     const ids = new Set([...ftsRanks.keys(), ...vectorRanks.keys()]);
     if (ids.size === 0) return { memories: [], facts, expandedTerms, candidates: 0 };
-    const maxBm25 = Math.max(1e-9, ...[...ftsRanks.values()].map((v) => v.bm25));
+    const queryWords = contentWords(input.query);
+    const entityNames = expandedTerms.map((t) => t.toLowerCase());
     const rows = this.#db.sql
       .prepare(
         `SELECT m.id, m.text, m.layer, m.subject, m.created, m.pinned, m.confidence, mm.event_at
@@ -208,9 +235,12 @@ export class HybridRetriever {
       }
       score *= 1 + (r.pinned === 1 ? 0.1 : 0) + Number(r.confidence) * 0.02;
       const cosine = cosines.get(id) ?? null;
-      const bm25Rel = fts ? 0.35 + 0.45 * (fts.bm25 / maxBm25) : 0;
-      const relevance =
-        cosine === null ? bm25Rel : Math.min(1, Math.max(cosine, 0) + (fts ? 0.05 : 0));
+      const relevance = relevanceOf({
+        text: String(r.text),
+        queryWords,
+        entityNames,
+        cosine,
+      });
       return {
         id,
         text: String(r.text),

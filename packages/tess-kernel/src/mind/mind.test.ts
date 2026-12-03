@@ -370,6 +370,23 @@ describe("HybridRetriever", () => {
     });
     expect(result.memories.map((m) => m.text)).toEqual(["Krish's editor is Zed"]);
   });
+
+  it("scores relevance on an absolute scale, so an off-topic query injects nothing", () => {
+    const db = fresh();
+    const memory = new MemoryStore(db);
+    const retriever = new HybridRetriever(db);
+    memory.remember({
+      text: "the router was moved on Monday",
+      kind: "episodic",
+      scope: "s",
+      provenance: "t",
+      subject: "owner",
+    });
+    const offTopic = retriever.retrieve({ query: "how many seconds in a day", subject: "owner" });
+    expect(offTopic.memories).toEqual([]);
+    const onTopic = retriever.retrieve({ query: "when was the router moved", subject: "owner" });
+    expect(onTopic.memories[0]?.relevance).toBeGreaterThanOrEqual(0.62);
+  });
 });
 
 describe("planContext", () => {
@@ -414,6 +431,42 @@ describe("planContext", () => {
       now,
     });
     expect(unknown.includedIds).toEqual(["now"]);
+  });
+
+  it("drops an older statement that a newer one restates", () => {
+    const day = 86_400_000;
+    const plan = planContext({
+      mode: "voice",
+      turnSubject: "owner",
+      isSessionStart: false,
+      windowText: "",
+      now,
+      candidates: [
+        c({
+          slot: "memories",
+          id: "old",
+          text: "Krish takes oat milk in his coffee",
+          relevance: 0.9,
+          observedAt: now - 300 * day,
+        }),
+        c({
+          slot: "memories",
+          id: "new",
+          text: "Krish switched to soy milk in his coffee",
+          relevance: 0.8,
+          observedAt: now - 5 * day,
+        }),
+        c({
+          slot: "memories",
+          id: "other",
+          text: "Maya works night shifts",
+          relevance: 0.8,
+          observedAt: now - 2 * day,
+        }),
+      ],
+    });
+    expect(plan.decisions.find((d) => d.id === "old")?.reason).toBe("superseded");
+    expect(plan.includedIds).toEqual(expect.arrayContaining(["new", "other"]));
   });
 
   it("applies relevance floors, triggers, dedup against the window, and the voice budget", () => {
