@@ -66,6 +66,23 @@ export class PersonalMemoryStore {
       }));
   }
 
+  listAliases() {
+    return this.#db.sql
+      .prepare(`SELECT a.id,a.phrase,a.entity_id,a.scope,a.subject,a.source_id,a.created
+      FROM memory_aliases a JOIN memories m ON m.id=a.source_id AND m.supersededBy IS NULL
+      ORDER BY a.created,a.id`)
+      .all()
+      .map((row) => ({
+        id: String(row.id),
+        phrase: String(row.phrase),
+        entityId: String(row.entity_id),
+        scope: String(row.scope),
+        subject: String(row.subject),
+        sourceId: String(row.source_id),
+        created: Number(row.created),
+      }));
+  }
+
   removeAlias(id: string) {
     this.#db.transaction(() => {
       if (!this.#db.sql.prepare("DELETE FROM memory_aliases WHERE id=?").run(id).changes)
@@ -127,8 +144,11 @@ export class PersonalMemoryStore {
       AND layer='profile' AND supersededBy IS NULL ORDER BY pinned DESC,created DESC,id LIMIT 100`)
       .all();
     const lines: string[] = [];
+    const forbidden = this.listNeverSay().map((rule) => rule.phrase.toLocaleLowerCase("en-US"));
     let bytes = 0;
     for (const row of rows) {
+      if (forbidden.some((phrase) => String(row.text).toLocaleLowerCase("en-US").includes(phrase)))
+        continue;
       const line = `${new Date(Number(row.created)).toISOString().slice(0, 10)}: ${String(row.text)}`;
       const size = Buffer.byteLength(line) + (lines.length ? 1 : 0);
       if (bytes + size > maxBytes) continue;

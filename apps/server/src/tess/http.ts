@@ -14,6 +14,8 @@ import {
   TESS_RUNTIME_MEMORY_FORGET_PATH,
   TESS_RUNTIME_MEMORY_PATH,
   TESS_RUNTIME_MEMORY_PIN_PATH,
+  TESS_RUNTIME_PERSONAL_MEMORY_PATH,
+  TESS_RUNTIME_PERSONAL_MEMORY_EVENTS_PATH,
   TESS_RUNTIME_PROFILE_EVENTS_PATH,
   TESS_RUNTIME_PROFILE_PATH,
   TESS_RUNTIME_PROFILE_RESET_PATH,
@@ -36,6 +38,8 @@ import {
   TessMemoryForgetRequest,
   TessMemoryPinRequest,
   TessMemorySaveRequest,
+  TessPersonalMemoryAction,
+  TessPersonalMemoryEvent,
   TessProactiveEvaluateRequest,
   TessProactiveEvent,
   TessProactiveSuggestionActionRequest,
@@ -68,6 +72,7 @@ import * as TessContextService from "./TessContextService.ts";
 import * as TessIntentDecisionService from "./TessIntentDecisionService.ts";
 import * as TessLiveAwarenessService from "./TessLiveAwarenessService.ts";
 import * as TessMemoryService from "./TessMemoryService.ts";
+import * as TessPersonalMemoryService from "./TessPersonalMemoryService.ts";
 import * as TessProactiveService from "./TessProactiveService.ts";
 import * as TessProfileService from "./TessProfileService.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
@@ -86,6 +91,7 @@ const decodeMemorySave = Schema.decodeUnknownEffect(TessMemorySaveRequest);
 const decodeMemoryEdit = Schema.decodeUnknownEffect(TessMemoryEditRequest);
 const decodeMemoryPin = Schema.decodeUnknownEffect(TessMemoryPinRequest);
 const decodeMemoryForget = Schema.decodeUnknownEffect(TessMemoryForgetRequest);
+const decodePersonalMemoryAction = Schema.decodeUnknownEffect(TessPersonalMemoryAction);
 const decodeIntent = Schema.decodeUnknownEffect(TessIntentDecisionRequest);
 const decodeProactiveEvaluate = Schema.decodeUnknownEffect(TessProactiveEvaluateRequest);
 const decodeProactiveAction = Schema.decodeUnknownEffect(TessProactiveSuggestionActionRequest);
@@ -104,6 +110,9 @@ const encodeProactiveEvent = Schema.encodeEffect(
 );
 const encodeMemoryEvent = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(TessMemoryEvent)),
+);
+const encodePersonalMemoryEvent = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.toCodecJson(TessPersonalMemoryEvent)),
 );
 const encodeProfileEvent = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(TessProfileEvent)),
@@ -432,6 +441,51 @@ const memoryEventsRoute = HttpRouter.add(
   }),
 );
 
+const personalMemoryGetRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_PERSONAL_MEMORY_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const service = yield* TessPersonalMemoryService.TessPersonalMemoryService;
+    return yield* service.state.pipe(
+      Effect.map((state) => HttpServerResponse.jsonUnsafe(state, { headers: NO_STORE })),
+      Effect.catchTags({
+        TessPersonalMemoryError: (error) => Effect.succeed(refusal(500, error.code)),
+      }),
+    );
+  }),
+);
+
+const personalMemoryActionRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_PERSONAL_MEMORY_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodePersonalMemoryAction);
+    if (body === undefined) return invalidBody("invalid_request");
+    const service = yield* TessPersonalMemoryService.TessPersonalMemoryService;
+    return yield* service.act(body).pipe(
+      Effect.map(() => HttpServerResponse.jsonUnsafe({ updated: true }, { headers: NO_STORE })),
+      Effect.catchTags({
+        TessPersonalMemoryError: (error) => Effect.succeed(refusal(409, error.code)),
+      }),
+    );
+  }),
+);
+
+const personalMemoryEventsRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_PERSONAL_MEMORY_EVENTS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const service = yield* TessPersonalMemoryService.TessPersonalMemoryService;
+    return eventStreamResponse(service.events, encodePersonalMemoryEvent);
+  }),
+);
+
 const intentRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_INTENT_PATH,
@@ -702,6 +756,9 @@ export const layer = Layer.mergeAll(
   memoryPinRoute,
   memoryForgetRoute,
   memoryEventsRoute,
+  personalMemoryGetRoute,
+  personalMemoryActionRoute,
+  personalMemoryEventsRoute,
   intentRoute,
   proactiveListRoute,
   proactiveEvaluateRoute,

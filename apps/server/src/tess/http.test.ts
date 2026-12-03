@@ -16,6 +16,7 @@ import {
   TESS_RUNTIME_LIVE_PATH,
   TESS_RUNTIME_LIVE_RESTORE_PATH,
   TESS_RUNTIME_MEMORY_PATH,
+  TESS_RUNTIME_PERSONAL_MEMORY_PATH,
   TESS_RUNTIME_PROFILE_EVENTS_PATH,
   TESS_RUNTIME_PROFILE_PATH,
   TESS_RUNTIME_PROFILE_RESET_PATH,
@@ -313,6 +314,31 @@ describe("Tess runtime routes", () => {
         );
         expect(memories.status).toBe(200);
         expect(yield* Effect.promise(() => memories.json())).toEqual({ memories: [] });
+        const personal = yield* Effect.promise(() => call(TESS_RUNTIME_PERSONAL_MEMORY_PATH));
+        expect(yield* Effect.promise(() => personal.json())).toEqual({
+          card: { text: "", bytes: 0 },
+          aliases: [],
+          neverSay: [],
+        });
+        const invalidPersonal = yield* Effect.promise(() =>
+          postJson(
+            TESS_RUNTIME_PERSONAL_MEMORY_PATH,
+            {
+              type: "alias_add",
+              phrase: "that",
+              entityId: "project:a",
+              scope: "global",
+              subject: "guest:",
+              sourceId: "one",
+            },
+            call,
+          ),
+        );
+        expect(invalidPersonal.status).toBe(400);
+        const validPersonal = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_PERSONAL_MEMORY_PATH, { type: "alias_remove", id: "one" }, call),
+        );
+        expect(validPersonal.status).toBe(200);
         const intent = yield* Effect.promise(() =>
           postJson(
             TESS_RUNTIME_INTENT_PATH,

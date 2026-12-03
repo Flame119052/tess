@@ -121,9 +121,20 @@ export const layer = Layer.effect(
       const memoryEffect = kernel
         .run((stores) => {
           const current = stores.genome.current();
+          const forbidden = stores.personal
+            .listNeverSay()
+            .map((rule) => rule.phrase.toLocaleLowerCase("en-US"));
           const memories =
             retentionOk && hasQuery
-              ? stores.memory.recallAll({ query, limit: 4, subject: "owner" })
+              ? stores.memory
+                  .recallAll({ query, limit: 100, subject: "owner" })
+                  .filter(
+                    (memory) =>
+                      !forbidden.some((phrase) =>
+                        memory.text.toLocaleLowerCase("en-US").includes(phrase),
+                      ),
+                  )
+                  .slice(0, 4)
               : [];
           const profileCard = retentionOk
             ? stores.personal.profileCard(mode === "voice" ? 180 : 600).text

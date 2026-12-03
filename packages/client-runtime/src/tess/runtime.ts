@@ -14,6 +14,8 @@ import {
   TESS_RUNTIME_MEMORY_FORGET_PATH,
   TESS_RUNTIME_MEMORY_PATH,
   TESS_RUNTIME_MEMORY_PIN_PATH,
+  TESS_RUNTIME_PERSONAL_MEMORY_PATH,
+  TESS_RUNTIME_PERSONAL_MEMORY_EVENTS_PATH,
   TESS_RUNTIME_PROFILE_EVENTS_PATH,
   TESS_RUNTIME_PROFILE_PATH,
   TESS_RUNTIME_PROFILE_RESET_PATH,
@@ -29,6 +31,7 @@ import {
   TESS_RUNTIME_TURN_PATH,
   TessLiveActivityEvent,
   TessMemoryEvent,
+  TessPersonalMemoryEvent,
   TessProactiveEvent,
   TessProfileEvent,
   TessRuntimeSessionEvent,
@@ -42,6 +45,8 @@ import {
   type TessMemoryMutationResponse,
   type TessMemoryPinRequest,
   type TessMemorySaveRequest,
+  type TessPersonalMemoryAction,
+  type TessPersonalMemoryState,
   type TessContextPreviewRequest,
   type TessContextPreviewResponse,
   type TessLiveActivityActionResponse,
@@ -102,6 +107,9 @@ const decodeSessionEvent = Schema.decodeUnknownOption(
 const decodeProactiveEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessProactiveEvent));
 const decodeMemoryEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessMemoryEvent));
 const decodeProfileEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessProfileEvent));
+const decodePersonalMemoryEvent = Schema.decodeUnknownOption(
+  Schema.fromJsonString(TessPersonalMemoryEvent),
+);
 const decodeLiveEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessLiveActivityEvent));
 
 type Fetch = typeof globalThis.fetch;
@@ -500,6 +508,29 @@ export const decideTessRuntimeIntent = (
     fetchFn,
   ) as Promise<TessIntentDecisionResponse>;
 
+export const getTessPersonalMemory = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessPersonalMemoryState> =>
+  call(
+    prepared,
+    TESS_RUNTIME_PERSONAL_MEMORY_PATH,
+    { method: "GET" },
+    fetchFn,
+  ) as Promise<TessPersonalMemoryState>;
+
+export const updateTessPersonalMemory = (
+  prepared: PreparedConnection,
+  action: TessPersonalMemoryAction,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessMemoryMutationResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_PERSONAL_MEMORY_PATH,
+    action,
+    fetchFn,
+  ) as Promise<TessMemoryMutationResponse>;
+
 export const evaluateTessRuntimeProactive = (
   prepared: PreparedConnection,
   request: TessProactiveEvaluateRequest,
@@ -802,6 +833,7 @@ const openTessEventStream = async <Event>(input: {
 };
 
 export type TessRuntimeProfileEventStream = TessRuntimeEventStream<TessProfileEvent>;
+export type TessPersonalMemoryEventStream = TessRuntimeEventStream<TessPersonalMemoryEvent>;
 export type TessRuntimeLiveActivityEventStream = TessRuntimeEventStream<TessLiveActivityEvent>;
 
 export const streamTessRuntimeProfileEvents = (input: {
@@ -814,6 +846,18 @@ export const streamTessRuntimeProfileEvents = (input: {
     path: TESS_RUNTIME_PROFILE_EVENTS_PATH,
     decode: decodeProfileEvent,
     empty: emptyTypedEvents<TessProfileEvent>,
+  });
+
+export const streamTessPersonalMemoryEvents = (input: {
+  readonly prepared: PreparedConnection;
+  readonly signal?: AbortSignal;
+  readonly fetch?: Fetch;
+}): Promise<TessPersonalMemoryEventStream> =>
+  openTessEventStream({
+    ...input,
+    path: TESS_RUNTIME_PERSONAL_MEMORY_EVENTS_PATH,
+    decode: decodePersonalMemoryEvent,
+    empty: emptyTypedEvents<TessPersonalMemoryEvent>,
   });
 
 export const streamTessRuntimeLiveActivityEvents = (input: {

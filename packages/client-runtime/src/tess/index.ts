@@ -9,6 +9,7 @@ export {
   forgetTessRuntimeMemory,
   getTessRuntimeLiveActivity,
   getTessRuntimeProfile,
+  getTessPersonalMemory,
   getTessRuntimeStatus,
   listTessRuntimeMemories,
   listTessRuntimeProactiveSuggestions,
@@ -22,12 +23,14 @@ export {
   streamTessRuntimeLiveActivityEvents,
   streamTessRuntimeMemoryEvents,
   streamTessRuntimeProfileEvents,
+  streamTessPersonalMemoryEvents,
   streamTessRuntimeProactiveEvents,
   maintainTessRuntimeSession,
   respondToTessRuntimeSession,
   streamTessRuntimeSessionEvents,
   streamTessRuntimeTurn,
   updateTessRuntimeProfile,
+  updateTessPersonalMemory,
   TessRuntimeClientError,
 } from "./runtime.ts";
 export {
@@ -40,6 +43,7 @@ export type {
   TessRuntimeLiveActivityEventStream,
   TessRuntimeProactiveEventStream,
   TessRuntimeProfileEventStream,
+  TessPersonalMemoryEventStream,
   TessRuntimeSessionEventStream,
   TessRuntimeTurnStream,
 } from "./runtime.ts";

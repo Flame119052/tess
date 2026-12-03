@@ -12,6 +12,7 @@ import {
   getTessRuntimeLiveActivity,
   getTessRuntimeProfile,
   getTessRuntimeStatus,
+  getTessPersonalMemory,
   interpretTessSessionReply,
   listTessRuntimeMemories,
   listTessRuntimeProactiveSuggestions,
@@ -28,10 +29,12 @@ import {
   streamTessRuntimeLiveActivityEvents,
   streamTessRuntimeMemoryEvents,
   streamTessRuntimeProfileEvents,
+  streamTessPersonalMemoryEvents,
   streamTessRuntimeProactiveEvents,
   streamTessRuntimeSessionEvents,
   streamTessRuntimeTurn,
   updateTessRuntimeProfile,
+  updateTessPersonalMemory,
   TessRuntimeClientError,
 } from "./index.ts";
 
@@ -79,6 +82,24 @@ const collect = async (events: AsyncIterable<{ readonly type: string }>) => {
 };
 
 describe("Tess runtime client", () => {
+  it("loads, updates, and subscribes to personal memory", async () => {
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ card: { text: "", bytes: 0 }, aliases: [], neverSay: [] }),
+      )
+      .mockResolvedValueOnce(Response.json({ updated: true }))
+      .mockResolvedValueOnce(sseResponse([{ type: "personal_memory_changed" }]));
+    const connection = prepared(bearer);
+    await expect(getTessPersonalMemory(connection, fetchMock)).resolves.toMatchObject({
+      aliases: [],
+    });
+    await expect(
+      updateTessPersonalMemory(connection, { type: "alias_remove", id: "alias-1" }, fetchMock),
+    ).resolves.toEqual({ updated: true });
+    const events = await streamTessPersonalMemoryEvents({ prepared: connection, fetch: fetchMock });
+    await expect(collect(events.events)).resolves.toEqual([{ type: "personal_memory_changed" }]);
+  });
   it("posts a turn with the session's bearer and reads its events", async () => {
     const fetchMock = vi.fn<Fetch>(async () =>
       sseResponse([

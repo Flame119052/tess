@@ -16,6 +16,8 @@ export const TESS_RUNTIME_MEMORY_PATH = "/api/tess/runtime/memory";
 export const TESS_RUNTIME_MEMORY_EVENTS_PATH = "/api/tess/runtime/memory/events";
 export const TESS_RUNTIME_MEMORY_EDIT_PATH = "/api/tess/runtime/memory/edit";
 export const TESS_RUNTIME_MEMORY_PIN_PATH = "/api/tess/runtime/memory/pin";
+export const TESS_RUNTIME_PERSONAL_MEMORY_PATH = "/api/tess/runtime/personal-memory";
+export const TESS_RUNTIME_PERSONAL_MEMORY_EVENTS_PATH = "/api/tess/runtime/personal-memory/events";
 export const TESS_RUNTIME_MEMORY_FORGET_PATH = "/api/tess/runtime/memory/forget";
 export const TESS_RUNTIME_INTENT_PATH = "/api/tess/runtime/intent";
 export const TESS_RUNTIME_PROACTIVE_EVALUATE_PATH = "/api/tess/runtime/proactive/evaluate";
@@ -538,6 +540,52 @@ export const TessMemoryForgetResponse = Schema.Union([
   Schema.Struct({ phase: Schema.Literal("confirm"), deleted: Schema.Int }),
 ]);
 export type TessMemoryForgetResponse = typeof TessMemoryForgetResponse.Type;
+
+export const TessPersonalMemoryAction = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("alias_add"),
+    phrase: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
+    entityId: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
+    scope: TrimmedNonEmptyString.check(Schema.isMaxLength(300)),
+    subject: Schema.String.check(Schema.isPattern(/^(?:owner|unknown|guest:[^\s:]+)$/)),
+    sourceId: TrimmedNonEmptyString,
+  }),
+  Schema.Struct({ type: Schema.Literal("alias_remove"), id: TrimmedNonEmptyString }),
+  Schema.Struct({
+    type: Schema.Literal("never_say_add"),
+    phrase: TrimmedNonEmptyString.check(Schema.isMaxLength(500)),
+    sourceId: TrimmedNonEmptyString,
+  }),
+  Schema.Struct({ type: Schema.Literal("never_say_remove"), id: TrimmedNonEmptyString }),
+]);
+export type TessPersonalMemoryAction = typeof TessPersonalMemoryAction.Type;
+export const TessPersonalMemoryState = Schema.Struct({
+  card: Schema.Struct({ text: Schema.String, bytes: Schema.Int }),
+  aliases: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      phrase: Schema.String,
+      entityId: Schema.String,
+      scope: Schema.String,
+      subject: Schema.String,
+      sourceId: Schema.String,
+      created: Schema.Number,
+    }),
+  ),
+  neverSay: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      phrase: Schema.String,
+      sourceId: Schema.String,
+      created: Schema.Number,
+    }),
+  ),
+});
+export type TessPersonalMemoryState = typeof TessPersonalMemoryState.Type;
+export const TessPersonalMemoryEvent = Schema.Struct({
+  type: Schema.Literal("personal_memory_changed"),
+});
+export type TessPersonalMemoryEvent = typeof TessPersonalMemoryEvent.Type;
 
 export const TessIntentDecisionKind = Schema.Literals(["act", "ignore", "ask"]);
 export type TessIntentDecisionKind = typeof TessIntentDecisionKind.Type;
