@@ -9,10 +9,11 @@ import {
   type SettingsSecretValue,
   ServerSettingsError,
 } from "@t3tools/contracts";
-import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -44,6 +45,7 @@ export class TessConnectorError extends Schema.TaggedError<TessConnectorError>()
 
 const connectorError = (code: TessConnectorError["code"], detail: string): TessConnectorError =>
   new TessConnectorError({ code, detail });
+const isTessConnectorError = Schema.is(TessConnectorError);
 
 const hasSecret = (value: SettingsSecretValue | undefined): boolean =>
   typeof value === "string" ? value.trim().length > 0 : value !== undefined;
@@ -320,9 +322,14 @@ const make = Effect.fn("TessConnectorService.make")(function* () {
   const secretResolver = yield* Effect.serviceOption(SecretResolver);
   const pubsub = yield* PubSub.unbounded<import("@t3tools/contracts").TessConnectorEvent>();
 
-  const current = Effect.map(settings.getSettings, (value) => value.tessConnectors);
+  const current = settings.getSettings.pipe(
+    Effect.map((value) => value.tessConnectors),
+    Effect.mapError((error: ServerSettingsError) =>
+      connectorError("settings_failed", error.message || "Could not read Tess connectors."),
+    ),
+  );
   const summaries = Effect.map(current, (connectors) => connectors.map(summarizeConnector));
-  const nowIso = Effect.map(Clock.currentTimeMillis, (ms) => new Date(ms).toISOString());
+  const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
   const persist = (connectors: ReadonlyArray<TessConnectorConfig>) =>
     settings.updateSettings({ tessConnectors: [...connectors] }).pipe(
@@ -364,8 +371,10 @@ const make = Effect.fn("TessConnectorService.make")(function* () {
         "A connector credential names a secret provider that is not available.",
       );
     }
-    const resolvedReferences =
-      references.length === 0 ? [] : yield* secretResolver.value.read(references);
+    let resolvedReferences: ReadonlyArray<string | undefined> = [];
+    if (references.length > 0 && Option.isSome(secretResolver)) {
+      resolvedReferences = yield* secretResolver.value.read(references);
+    }
     const byKey = new Map(
       references.map((reference, index) => [
         `${reference.provider}\u0000${reference.reference}`,
@@ -443,7 +452,7 @@ const make = Effect.fn("TessConnectorService.make")(function* () {
     return exported;
   })().pipe(
     Effect.mapError((error) =>
-      error instanceof TessConnectorError
+      isTessConnectorError(error)
         ? error
         : connectorError("credentials_unresolved", "A connector credential could not be read."),
     ),

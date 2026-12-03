@@ -1,3 +1,5 @@
+import { SecretProviderId } from "@t3tools/contracts";
+import { SecretResolver } from "@t3tools/secret-provider-core/server/SecretResolver";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -7,14 +9,14 @@ import * as Stream from "effect/Stream";
 import * as TessConnectorService from "./TessConnectorService.ts";
 import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
 
-const serviceEffect = <A>(
-  use: (service: TessConnectorService.TessConnectorService["Service"]) => Effect.Effect<A>,
+const serviceEffect = <A, E, R>(
+  use: (service: TessConnectorService.TessConnectorService["Service"]) => Effect.Effect<A, E, R>,
   connectors: Parameters<typeof TessConnectorService.layerTest>[0] = [],
 ) =>
   Effect.gen(function* () {
     const service = yield* TessConnectorService.TessConnectorService;
     return yield* use(service);
-  }).pipe(Effect.provide(TessConnectorService.layerTest(connectors)), Effect.scoped);
+  }).pipe(Effect.orDie, Effect.provide(TessConnectorService.layerTest(connectors)), Effect.scoped);
 
 describe("TessConnectorService", () => {
   it.effect("adds the filesystem preset scoped to explicit roots", () =>
@@ -229,8 +231,45 @@ describe("TessConnectorService", () => {
     ),
   );
 
+  it.effect("resolves secret-backed connector credentials at the MCP transport boundary", () => {
+    const reference = {
+      provider: SecretProviderId.make("homelab"),
+      reference: "github#token",
+    };
+    const reads: Array<string> = [];
+    const resolver = SecretResolver.of({
+      read: (references) =>
+        Effect.sync(() => {
+          reads.push(...references.map((entry) => entry.reference));
+          return references.map(() => "resolved-github-secret");
+        }),
+      invalidate: () => Effect.void,
+      label: (provider) => Effect.succeed(provider),
+    });
+    const layer = TessConnectorService.layerTest().pipe(
+      Layer.provideMerge(Layer.succeed(SecretResolver, resolver)),
+    );
+
+    return Effect.gen(function* () {
+      const connectors = yield* TessConnectorService.TessConnectorService;
+      yield* connectors.add({ presetId: "github", secrets: { token: reference } });
+      expect(yield* connectors.exportMcpServers).toEqual([
+        {
+          name: "github",
+          transport: "http",
+          url: "https://api.githubcopilot.com/mcp/",
+          headers: { Authorization: "Bearer resolved-github-secret" },
+          enabledTools: [],
+        },
+      ]);
+      expect(reads).toEqual(["github#token"]);
+      const [listed] = yield* connectors.list;
+      expect(JSON.stringify(listed)).not.toContain("resolved-github-secret");
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  });
+
   it.effect("passes exported connectors into the warm subscription session request", () => {
-    const requests: Array<Record<string, unknown>> = [];
+    const requests: Array<TessSubscriptionAdapter.TessSubscriptionSessionRequest> = [];
     const driver: TessSubscriptionAdapter.TessSubscriptionDriver = {
       describe: () =>
         Effect.succeed({
@@ -242,7 +281,7 @@ describe("TessConnectorService", () => {
         }),
       openSession: (request) =>
         Effect.sync(() => {
-          requests.push(request as Record<string, unknown>);
+          requests.push(request);
           return {
             stream: () => Stream.empty,
             close: Effect.void,
