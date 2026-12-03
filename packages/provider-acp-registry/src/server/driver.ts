@@ -24,11 +24,13 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as Scope from "effect/Scope";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { AcpRegistryAdapterV2Driver, type AcpRegistryAdapterV2DriverEnv } from "./adapter.ts";
 import { makeAcpRegistryTextGeneration } from "./textGeneration.ts";
+import { makeAcpRegistryTessCapability, makeAcpRegistryTessRuntimeFactory } from "./tess.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
@@ -645,6 +647,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     }
     const random = yield* SecureRandom.SecureRandom;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const providerScope = yield* Scope.Scope;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const hostEnvironment = yield* HostProcess.Environment;
@@ -1255,6 +1258,19 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         instanceId,
         settings: effectiveConfig,
         environment: processEnvironment,
+      }),
+      tess: makeAcpRegistryTessCapability({
+        settings: effectiveConfig,
+        cwd: host.paths.stateDir,
+        runtimeFactory: makeAcpRegistryTessRuntimeFactory({
+          instanceId,
+          settings: effectiveConfig,
+          environment: processEnvironment,
+          parentScope: providerScope,
+          catalog,
+          spawner,
+          random,
+        }),
       }),
       acpSessionManagement: {
         listSessions: ({ cwd, cursor }) =>
