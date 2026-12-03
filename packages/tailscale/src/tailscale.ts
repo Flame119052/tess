@@ -269,6 +269,7 @@ export interface TailscalePeerNode {
   readonly platform: TailscaleNodePlatform;
   readonly addresses: readonly string[];
   readonly online: boolean;
+  readonly isSelf: boolean;
   readonly tags: readonly string[];
 }
 
@@ -312,6 +313,7 @@ const peerNodesFromStatus = (parsed: TailscaleStatusJson): readonly TailscalePee
       platform: tailscaleNodePlatform(os, tags),
       addresses: strings(peer.TailscaleIPs),
       online: peer.Online === true,
+      isSelf: false,
       tags,
     });
   }

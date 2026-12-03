@@ -641,6 +641,7 @@ export type TessEntityPasskeyAssertion = typeof TessEntityPasskeyAssertion.Type;
 export const TessEntityAuthRegisterRequest = Schema.Struct({
   challengeId: TrimmedNonEmptyString,
   method: TessEntityFallbackAuthMethod,
+  relyingPartyId: Schema.optionalKey(TrimmedNonEmptyString),
   password: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
   totpSecret: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128))),
   passkeyAttestation: Schema.optionalKey(TessEntityPasskeyAttestation),
@@ -666,6 +667,7 @@ export type TessEntityAuthChallenge = typeof TessEntityAuthChallenge.Type;
 export const TessEntityAuthVerifyRequest = Schema.Struct({
   challengeId: TrimmedNonEmptyString,
   method: TessEntityFallbackAuthMethod,
+  relyingPartyId: Schema.optionalKey(TrimmedNonEmptyString),
   password: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
   totpCode: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(16))),
   passkeyAssertion: Schema.optionalKey(TessEntityPasskeyAssertion),

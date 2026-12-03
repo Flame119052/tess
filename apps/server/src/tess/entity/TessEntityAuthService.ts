@@ -5,7 +5,7 @@ import * as NodePath from "node:path";
 
 import {
   type TessEntityAuthChallengeRequest,
-  type TessEntityAuthChallengeResponse,
+  type TessEntityAuthChallenge,
   type TessEntityAuthRegisterRequest,
   type TessEntityAuthStatus,
   type TessEntityAuthVerifyRequest,
@@ -105,7 +105,7 @@ const isValidTotp = (secret: string, code: string, nowMs: number) => {
 const configured = (state: StoredAuthState) => ({
   passkeyRegistered: state.passkeys.length > 0,
   passwordConfigured: state.passwordHash !== null,
-  totpConfigured: state.totpSecret !== null,
+  totpEnabled: state.totpSecret !== null,
 });
 
 export class TessEntityAuthService extends Context.Service<
@@ -117,7 +117,7 @@ export class TessEntityAuthService extends Context.Service<
     ) => Effect.Effect<TessEntityAuthStatus, Error>;
     readonly challenge: (
       input: TessEntityAuthChallengeRequest,
-    ) => Effect.Effect<TessEntityAuthChallengeResponse, Error>;
+    ) => Effect.Effect<TessEntityAuthChallenge, Error>;
     readonly verify: (
       input: TessEntityAuthVerifyRequest,
     ) => Effect.Effect<TessEntityAuthVerifyResponse, Error>;
@@ -143,240 +143,294 @@ const prune = (state: StoredAuthState, nowMs: number): StoredAuthState => ({
   failures: state.failures.filter((failure) => nowMs - failure < 15 * 60_000),
 });
 
-const make = Effect.gen(function* () {
-  const serverConfig = yield* ServerConfig.ServerConfig;
-  const path = NodePath.join(serverConfig.stateDir, "tess", "entity", "fallback-auth.json");
+const makeWithStateDir = (stateDir: string) =>
+  Effect.sync(() => {
+    const path = NodePath.join(stateDir, "tess", "entity", "fallback-auth.json");
 
-  const mutate = <A>(
-    fn: (state: StoredAuthState, nowMs: number) => readonly [StoredAuthState, A],
-  ) =>
-    Effect.sync(() => {
-      const nowMs = Date.now();
-      const [next, value] = fn(prune(loadState(path), nowMs), nowMs);
-      writeAtomic(path, `${JSON.stringify(next, null, 2)}\n`);
-      return value;
-    });
-
-  const checkedState = Effect.fn("TessEntityAuthService.checkedState")(function* (action: string) {
-    const nowMs = Date.now();
-    const state = prune(loadState(path), nowMs);
-    if (state.lockedUntilMs !== null && state.lockedUntilMs > nowMs) {
-      return yield* Effect.fail(
-        new Error(
-          `Fallback authentication is locked for ${Math.ceil((state.lockedUntilMs - nowMs) / 1000)} more seconds.`,
-        ),
-      );
-    }
-    if (state.failures.length >= 8) {
-      const locked = { ...state, lockedUntilMs: nowMs + 15 * 60_000 };
-      writeAtomic(path, `${JSON.stringify(locked, null, 2)}\n`);
-      return yield* Effect.fail(
-        new Error(
-          `Too many failed fallback attempts while ${action}; authentication is locked for fifteen minutes.`,
-        ),
-      );
-    }
-    return state;
-  });
-
-  const consumeChallenge = (
-    state: StoredAuthState,
-    challengeId: string | undefined,
-    action: string,
-    nowMs: number,
-  ) => {
-    const challenge = state.challenges.find(
-      (entry) => entry.challengeId === challengeId && entry.action === action,
-    );
-    if (
-      challenge === undefined ||
-      challenge.usedAtMs !== null ||
-      challenge.expiresAtMs <= nowMs ||
-      challenge.action !== action
-    ) {
-      throw new Error(
-        "Fallback authentication requires a fresh single-use challenge for this exact action.",
-      );
-    }
-    return state.challenges.map((entry) =>
-      entry.challengeId === challenge.challengeId ? { ...entry, usedAtMs: nowMs } : entry,
-    );
-  };
-
-  const statusOf = (state: StoredAuthState, nowMs = Date.now()): TessEntityAuthStatus => ({
-    ...configured(state),
-    lockedUntil:
-      state.lockedUntilMs !== null && state.lockedUntilMs > nowMs
-        ? new Date(state.lockedUntilMs).toISOString()
-        : null,
-  });
-
-  const register = Effect.fn("TessEntityAuthService.register")(function* (
-    input: TessEntityAuthRegisterRequest,
-  ) {
-    const relyingPartyId = input.relyingPartyId ?? "localhost";
-    return yield* mutate((current, nowMs) => {
-      const next = {
-        ...current,
-        challenges: consumeChallenge(
-          current,
-          input.challengeId,
-          "tess-entity-auth-register",
-          nowMs,
-        ),
-      };
-      if (input.password !== undefined) {
-        if (input.password.length < 12)
-          throw new Error("Fallback passwords must be at least twelve characters.");
-        next.passwordHash = hashArgon2idPassword(input.password);
-      }
-      if (input.totpSecret !== undefined) {
-        base32Decode(input.totpSecret);
-        next.totpSecret = input.totpSecret.replace(/\s+/gu, "").toUpperCase();
-      }
-      if (input.passkeyAttestation !== undefined) {
-        const attestation = input.passkeyAttestation;
-        const challenge = current.challenges.find(
-          (entry) => entry.challengeId === input.challengeId,
-        );
-        if (challenge === undefined) throw new Error("Missing passkey registration challenge.");
-        const credential = verifyTessPasskeyRegistration({
-          ...attestation,
-          challenge: challenge.nonce,
-          relyingPartyId,
-        });
-        next.passkeys = [
-          ...next.passkeys.filter((entry) => entry.credentialId !== credential.credentialId),
-          credential,
-        ];
-      }
-      if (!configured(next).passkeyRegistered && !configured(next).passwordConfigured) {
-        throw new Error(
-          "Register a passkey or a password; empty fallback authentication is not useful.",
-        );
-      }
-      return [next, statusOf(next, nowMs)] as const;
-    }).pipe(
-      Effect.mapError((error) => (error instanceof Error ? error : new Error(String(error)))),
-    );
-  });
-
-  const challenge = Effect.fn("TessEntityAuthService.challenge")(function* (
-    input: TessEntityAuthChallengeRequest,
-  ) {
-    return yield* mutate((state, nowMs) => {
-      const nonce = NodeCrypto.randomBytes(32).toString("base64url");
-      const entry: StoredChallenge = {
-        challengeId: NodeCrypto.randomUUID(),
-        action: input.action,
-        nonce,
-        expiresAtMs: nowMs + 2 * 60_000,
-        usedAtMs: null,
-      };
-      const next = { ...state, challenges: [...state.challenges, entry] };
-      return [
-        next,
-        {
-          challengeId: entry.challengeId,
-          action: entry.action,
-          nonce,
-          expiresAt: new Date(entry.expiresAtMs).toISOString(),
-          methods: {
-            passkey: state.passkeys.length > 0,
-            password: state.passwordHash !== null,
-            totp: state.totpSecret !== null,
-          },
+    const mutate = <A>(
+      fn: (state: StoredAuthState, nowMs: number) => readonly [StoredAuthState, A],
+    ) =>
+      Effect.try({
+        try: () => {
+          const nowMs = Date.now();
+          const [next, value] = fn(prune(loadState(path), nowMs), nowMs);
+          writeAtomic(path, `${JSON.stringify(next, null, 2)}\n`);
+          return value;
         },
-      ] as const;
-    });
-  });
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      });
 
-  const verify = Effect.fn("TessEntityAuthService.verify")(function* (
-    input: TessEntityAuthVerifyRequest,
-  ) {
-    yield* checkedState(input.action);
-    const relyingPartyId = input.relyingPartyId ?? "localhost";
-    const result = mutate((current, nowMs) => {
-      const challenges = consumeChallenge(current, input.challengeId, input.action, nowMs);
-      let next: StoredAuthState = { ...current, challenges };
-      let method: TessEntityAuthVerifyResponse["method"] | null = null;
-      if (input.passkeyAssertion !== undefined) {
-        const credential = current.passkeys.find(
-          (entry) => entry.credentialId === input.passkeyAssertion?.credentialId,
+    const checkedState = Effect.fn("TessEntityAuthService.checkedState")(function* (
+      action: string,
+    ) {
+      const nowMs = Date.now();
+      const state = prune(loadState(path), nowMs);
+      if (state.lockedUntilMs !== null && state.lockedUntilMs > nowMs) {
+        return yield* Effect.fail(
+          new Error(
+            `Fallback authentication is locked for ${Math.ceil((state.lockedUntilMs - nowMs) / 1000)} more seconds.`,
+          ),
         );
-        if (credential === undefined) throw new Error("This passkey is not registered.");
-        const challenge = current.challenges.find(
-          (entry) => entry.challengeId === input.challengeId,
+      }
+      if (state.failures.length >= 8) {
+        const locked = { ...state, lockedUntilMs: nowMs + 15 * 60_000 };
+        writeAtomic(path, `${JSON.stringify(locked, null, 2)}\n`);
+        return yield* Effect.fail(
+          new Error(
+            `Too many failed fallback attempts while ${action}; authentication is locked for fifteen minutes.`,
+          ),
         );
-        if (challenge === undefined) throw new Error("Missing fallback challenge.");
-        const assertion = verifyTessPasskeyAssertion({
-          credential,
-          ...input.passkeyAssertion,
-          challenge: challenge.nonce,
-          relyingPartyId,
-        });
-        if (
-          assertion.signatureCounter > 0 &&
-          assertion.signatureCounter <= credential.signatureCounter
-        ) {
-          throw new Error(
-            "The passkey signature counter moved backwards; refusing a possibly cloned authenticator.",
-          );
-        }
-        next = {
-          ...next,
-          passkeys: next.passkeys.map((entry) =>
-            entry.credentialId === credential.credentialId
-              ? {
-                  ...entry,
-                  signatureCounter: Math.max(assertion.signatureCounter, entry.signatureCounter),
-                }
-              : entry,
+      }
+      return state;
+    });
+
+    const consumeChallenge = (
+      state: StoredAuthState,
+      challengeId: string | undefined,
+      action: string,
+      nowMs: number,
+    ) => {
+      const challenge = state.challenges.find(
+        (entry) => entry.challengeId === challengeId && entry.action === action,
+      );
+      if (
+        challenge === undefined ||
+        challenge.usedAtMs !== null ||
+        challenge.expiresAtMs <= nowMs ||
+        challenge.action !== action
+      ) {
+        throw new Error(
+          "Fallback authentication requires a fresh single-use challenge for this exact action.",
+        );
+      }
+      return state.challenges.map((entry) =>
+        entry.challengeId === challenge.challengeId ? { ...entry, usedAtMs: nowMs } : entry,
+      );
+    };
+
+    const statusOf = (state: StoredAuthState, nowMs = Date.now()): TessEntityAuthStatus => ({
+      ...configured(state),
+      rateLimitedUntil: null,
+      lockedUntil:
+        state.lockedUntilMs !== null && state.lockedUntilMs > nowMs
+          ? new Date(state.lockedUntilMs).toISOString()
+          : null,
+    });
+
+    const availableMethods = (state: StoredAuthState): TessEntityAuthChallenge["methods"] => [
+      ...(state.passkeys.length > 0 ? (["passkey"] as const) : []),
+      ...(state.passwordHash !== null
+        ? state.totpSecret !== null
+          ? (["password_totp"] as const)
+          : (["password"] as const)
+        : []),
+    ];
+
+    const register = Effect.fn("TessEntityAuthService.register")(function* (
+      input: TessEntityAuthRegisterRequest,
+    ) {
+      const relyingPartyId = input.relyingPartyId ?? "localhost";
+      return yield* mutate((current, nowMs) => {
+        const next = {
+          ...current,
+          challenges: consumeChallenge(
+            current,
+            input.challengeId,
+            "tess-entity-auth-register",
+            nowMs,
           ),
         };
-        method = "passkey";
-      } else if (input.password !== undefined) {
-        if (
-          current.passwordHash === null ||
-          !verifyArgon2idPassword(current.passwordHash, input.password)
-        ) {
-          throw new Error("The fallback password is incorrect.");
+        if (input.method === "passkey" && input.passkeyAttestation === undefined) {
+          throw new Error("Passkey registration requires the WebAuthn attestation.");
         }
         if (
-          current.totpSecret !== null &&
-          (input.totpCode === undefined || !isValidTotp(current.totpSecret, input.totpCode, nowMs))
+          (input.method === "password" || input.method === "password_totp") &&
+          input.password === undefined
         ) {
-          throw new Error("The time-based fallback code is incorrect or missing.");
+          throw new Error("Password fallback registration requires a password.");
         }
-        method = "password";
-      } else if (input.attestation !== undefined) {
-        if (!input.attestation.verified || input.attestation.action !== input.action) {
-          throw new Error("The caller-device attestation is not valid for this exact action.");
+        if (input.method === "password_totp" && input.totpSecret === undefined) {
+          throw new Error("Password plus TOTP registration requires the TOTP secret.");
         }
-        method = "caller-attestation";
-      }
-      if (method === null) throw new Error("No fallback proof was supplied.");
-      return [{ ...next, failures: [], lockedUntilMs: null }, method] as const;
+        if (input.password !== undefined) {
+          if (input.password.length < 12)
+            throw new Error("Fallback passwords must be at least twelve characters.");
+          next.passwordHash = hashArgon2idPassword(input.password);
+        }
+        if (input.totpSecret !== undefined) {
+          base32Decode(input.totpSecret);
+          next.totpSecret = input.totpSecret.replace(/\s+/gu, "").toUpperCase();
+        }
+        if (input.passkeyAttestation !== undefined) {
+          const attestation = input.passkeyAttestation;
+          const challenge = current.challenges.find(
+            (entry) => entry.challengeId === input.challengeId,
+          );
+          if (challenge === undefined) throw new Error("Missing passkey registration challenge.");
+          const credential = verifyTessPasskeyRegistration({
+            ...attestation,
+            challenge: challenge.nonce,
+            relyingPartyId,
+          });
+          next.passkeys = [
+            ...next.passkeys.filter((entry) => entry.credentialId !== credential.credentialId),
+            credential,
+          ];
+        }
+        if (!configured(next).passkeyRegistered && !configured(next).passwordConfigured) {
+          throw new Error(
+            "Register a passkey or a password; empty fallback authentication is not useful.",
+          );
+        }
+        return [next, statusOf(next, nowMs)] as const;
+      }).pipe(
+        Effect.mapError((error) => (error instanceof Error ? error : new Error(String(error)))),
+      );
     });
-    return yield* result.pipe(
-      Effect.map((method): TessEntityAuthVerifyResponse => ({ verified: true, method })),
-      Effect.mapError((error) => {
-        const state = prune(loadState(path), Date.now());
-        writeAtomic(
-          path,
-          `${JSON.stringify({ ...state, failures: [...state.failures, Date.now()] }, null, 2)}\n`,
+
+    const challenge = Effect.fn("TessEntityAuthService.challenge")(function* (
+      input: TessEntityAuthChallengeRequest,
+    ) {
+      return yield* mutate((state, nowMs) => {
+        const nonce = NodeCrypto.randomBytes(32).toString("base64url");
+        const entry: StoredChallenge = {
+          challengeId: NodeCrypto.randomUUID(),
+          action: input.action,
+          nonce,
+          expiresAtMs: nowMs + 2 * 60_000,
+          usedAtMs: null,
+        };
+        const next = { ...state, challenges: [...state.challenges, entry] };
+        return [
+          next,
+          {
+            challengeId: entry.challengeId,
+            action: entry.action,
+            actionFingerprint: NodeCrypto.createHash("sha256").update(entry.action).digest("hex"),
+            nonce,
+            expiresAt: new Date(entry.expiresAtMs).toISOString(),
+            methods: availableMethods(state),
+          },
+        ] as const;
+      });
+    });
+
+    const verify = Effect.fn("TessEntityAuthService.verify")(function* (
+      input: TessEntityAuthVerifyRequest,
+    ) {
+      yield* checkedState(`verify with ${input.method}`);
+      const relyingPartyId = input.relyingPartyId ?? "localhost";
+      const result = mutate((current, nowMs) => {
+        const storedChallenge = current.challenges.find(
+          (entry) => entry.challengeId === input.challengeId,
         );
-        return error instanceof Error ? error : new Error(String(error));
-      }),
-    );
+        if (storedChallenge === undefined) {
+          throw new Error("Missing fallback challenge.");
+        }
+        const challenges = consumeChallenge(
+          current,
+          input.challengeId,
+          storedChallenge.action,
+          nowMs,
+        );
+        let next: StoredAuthState = { ...current, challenges };
+        let method: TessEntityAuthVerifyResponse["method"] | null = null;
+        if (input.method === "passkey") {
+          if (input.passkeyAssertion === undefined) {
+            throw new Error("Passkey verification requires the WebAuthn assertion.");
+          }
+          const credential = current.passkeys.find(
+            (entry) => entry.credentialId === input.passkeyAssertion?.credentialId,
+          );
+          if (credential === undefined) throw new Error("This passkey is not registered.");
+          const challenge = current.challenges.find(
+            (entry) => entry.challengeId === input.challengeId,
+          );
+          if (challenge === undefined) throw new Error("Missing fallback challenge.");
+          const assertion = verifyTessPasskeyAssertion({
+            credential,
+            ...input.passkeyAssertion,
+            challenge: challenge.nonce,
+            relyingPartyId,
+          });
+          if (
+            assertion.signatureCounter > 0 &&
+            assertion.signatureCounter <= credential.signatureCounter
+          ) {
+            throw new Error(
+              "The passkey signature counter moved backwards; refusing a possibly cloned authenticator.",
+            );
+          }
+          next = {
+            ...next,
+            passkeys: next.passkeys.map((entry) =>
+              entry.credentialId === credential.credentialId
+                ? {
+                    ...entry,
+                    signatureCounter: Math.max(assertion.signatureCounter, entry.signatureCounter),
+                  }
+                : entry,
+            ),
+          };
+          method = "passkey";
+        } else if (input.method === "password" || input.method === "password_totp") {
+          if (input.password === undefined) {
+            throw new Error("Password verification requires a password.");
+          }
+          if (
+            current.passwordHash === null ||
+            !verifyArgon2idPassword(current.passwordHash, input.password)
+          ) {
+            throw new Error("The fallback password is incorrect.");
+          }
+          if (
+            current.totpSecret !== null &&
+            (input.totpCode === undefined ||
+              !isValidTotp(current.totpSecret, input.totpCode, nowMs))
+          ) {
+            throw new Error("The time-based fallback code is incorrect or missing.");
+          }
+          method = current.totpSecret !== null ? "password_totp" : "password";
+          if (input.method === "password_totp" && method !== "password_totp") {
+            throw new Error("TOTP is not configured for this fallback password.");
+          }
+        }
+        if (method === null || method !== input.method) {
+          throw new Error("No usable fallback proof was supplied for the requested method.");
+        }
+        return [{ ...next, failures: [], lockedUntilMs: null }, method] as const;
+      });
+      return yield* result.pipe(
+        Effect.map((method): TessEntityAuthVerifyResponse => ({
+          approved: true,
+          method,
+          refusal: null,
+        })),
+        Effect.mapError((error) => {
+          const state = prune(loadState(path), Date.now());
+          writeAtomic(
+            path,
+            `${JSON.stringify({ ...state, failures: [...state.failures, Date.now()] }, null, 2)}\n`,
+          );
+          return error instanceof Error ? error : new Error(String(error));
+        }),
+      );
+    });
+
+    return {
+      status: Effect.sync(() => statusOf(prune(loadState(path), Date.now()))),
+      register,
+      challenge,
+      verify,
+    };
   });
 
-  return {
-    status: Effect.sync(() => statusOf(prune(loadState(path), Date.now()))),
-    register,
-    challenge,
-    verify,
-  };
-});
+export const layerWithStateDir = (stateDir: string) =>
+  Layer.effect(TessEntityAuthService, makeWithStateDir(stateDir));
 
-export const layer = Layer.effect(TessEntityAuthService, make);
+export const layer = Layer.effect(
+  TessEntityAuthService,
+  Effect.flatMap(ServerConfig.ServerConfig, (serverConfig) =>
+    makeWithStateDir(serverConfig.stateDir),
+  ),
+);

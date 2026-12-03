@@ -170,7 +170,14 @@ interface Cluster {
   readonly byId: (id: string) => HostFixture;
 }
 
-const serviceConfig = (id: string, stateDir: string) => ({
+const serviceConfig = (
+  id: string,
+  stateDir: string,
+  options?: {
+    readonly resources?: Record<string, import("@t3tools/contracts").TessEntityResourceUsage>;
+    readonly activeReply?: { value: boolean };
+  },
+) => ({
   stateDir,
   localHost: {
     hostId: id,
@@ -183,9 +190,17 @@ const serviceConfig = (id: string, stateDir: string) => ({
   leaseDurationMs: 1_000,
   heartbeatIntervalMs: 100,
   clusterSize: 3,
+  ...(options?.resources === undefined ? {} : { sampleResources: () => options.resources![id]! }),
+  ...(options?.activeReply === undefined
+    ? {}
+    : { hasActiveReply: Effect.sync(() => options.activeReply!.value) }),
 });
 
-const makeCluster = (options?: { readonly holdQuiesceOn?: string }) =>
+const makeCluster = (options?: {
+  readonly holdQuiesceOn?: string;
+  readonly resources?: Record<string, import("@t3tools/contracts").TessEntityResourceUsage>;
+  readonly activeReply?: { value: boolean };
+}) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const network: Network = { services: new Map(), blocked: new Set() };
@@ -194,10 +209,9 @@ const makeCluster = (options?: { readonly holdQuiesceOn?: string }) =>
     for (const id of ["imac", "vps", "dell"]) {
       const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: `tess-entity-${id}-` });
       const provider = yield* makeMemoryProvider({ holdQuiesce: options?.holdQuiesceOn === id });
-      const layer = TessEntityServiceModule.layerWithConfig(serviceConfig(id, stateDir)).pipe(
-        Layer.provide(transportLayer),
-        Layer.provide(provider.layer),
-      );
+      const layer = TessEntityServiceModule.layerWithConfig(
+        serviceConfig(id, stateDir, options),
+      ).pipe(Layer.provide(transportLayer), Layer.provide(provider.layer));
       const context = yield* Layer.build(layer);
       const service = Context.get(context, TessEntityServiceModule.TessEntityService);
       fixtures.push({ id, stateDir, service, provider });
@@ -222,7 +236,11 @@ const makeCluster = (options?: { readonly holdQuiesceOn?: string }) =>
 
 const withCluster = <A, E, R>(
   body: (cluster: Cluster) => Effect.Effect<A, E, R>,
-  options?: { readonly holdQuiesceOn?: string },
+  options?: {
+    readonly holdQuiesceOn?: string;
+    readonly resources?: Record<string, import("@t3tools/contracts").TessEntityResourceUsage>;
+    readonly activeReply?: { value: boolean };
+  },
 ) =>
   Effect.gen(function* () {
     const cluster = yield* makeCluster(options);
@@ -615,4 +633,69 @@ describe("TessEntityService", () => {
       }),
     ),
   );
+
+  it.effect("changes voter membership through overlapping old and new quorums", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        yield* activateImac(cluster);
+        const changed = yield* imac.service.setMembership({
+          voters: ["imac", "vps"],
+          reason: "retire the Dell from voting",
+        });
+        expect(changed.membership).toMatchObject({ epoch: 1, voters: ["imac", "vps"] });
+        expect((yield* vps.service.getStatus).membership).toMatchObject({
+          epoch: 1,
+          voters: ["imac", "vps"],
+        });
+        const staleLease = (yield* imac.service.getStatus).lease;
+        if (staleLease === null) throw new Error("missing lease");
+        const rejected = yield* vps.service.peerWriteLease({
+          ...staleLease,
+          membershipEpoch: 0,
+        });
+        expect(rejected.accepted).toBe(false);
+        expect(rejected.reason).toContain("stale membership epoch");
+      }),
+    ),
+  );
+
+  it.effect("moves off sustained load only when no reply is active", () => {
+    const resources = Object.fromEntries(
+      ["imac", "vps", "dell"].map((id) => [
+        id,
+        {
+          cpuPercent: id === "imac" ? 96 : 8,
+          memoryPercent: 20,
+          load1: id === "imac" ? 12 : 0.4,
+          load5: 1,
+          load15: 1,
+          cpuCount: 4,
+          sampledAt: "2026-01-01T00:00:00.000Z",
+        },
+      ]),
+    ) as Record<string, import("@t3tools/contracts").TessEntityResourceUsage>;
+    const activeReply = { value: true };
+    return withCluster(
+      (cluster) =>
+        Effect.gen(function* () {
+          const imac = cluster.byId("imac");
+          yield* activateImac(cluster);
+          yield* cluster.byId("vps").service.heartbeatNow;
+          yield* cluster.byId("dell").service.heartbeatNow;
+          yield* imac.service.heartbeatNow;
+          yield* TestClock.adjust("400 millis");
+          yield* imac.service.heartbeatNow;
+          expect((yield* imac.service.getStatus).activeHostId).toBe("imac");
+
+          activeReply.value = false;
+          yield* imac.service.heartbeatNow;
+          yield* TestClock.adjust("400 millis");
+          yield* imac.service.heartbeatNow;
+          expect((yield* imac.service.getStatus).activeHostId).not.toBe("imac");
+        }),
+      { resources, activeReply },
+    );
+  });
 });

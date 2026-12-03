@@ -17,11 +17,9 @@ interface Host {
     load1: number;
   } | null;
   capabilities: Record<string, boolean>;
-  machine?: {
-    installState?: string;
-    tailscaleNodeId?: string;
-    voter?: boolean;
-  };
+  installState?: string;
+  tailscaleNodeId?: string;
+  voter?: boolean;
 }
 interface EntityStatus {
   activeHostId: string | null;
@@ -40,7 +38,7 @@ interface TailscaleNode {
 interface AuthStatus {
   passkeyRegistered: boolean;
   passwordConfigured: boolean;
-  totpConfigured: boolean;
+  totpEnabled: boolean;
   lockedUntil: string | null;
 }
 
@@ -122,9 +120,10 @@ export function TessMachinesSettings() {
       });
       await post("/api/tess/entity/auth/register", {
         challengeId: challenge.challengeId,
+        method: totpSecret.trim() ? "password_totp" : "password",
+        relyingPartyId: window.location.hostname,
         password,
         ...(totpSecret.trim() ? { totpSecret: totpSecret.trim() } : {}),
-        relyingPartyId: window.location.hostname,
       });
       setPassword("");
       setTotpSecret("");
@@ -158,16 +157,17 @@ export function TessMachinesSettings() {
       const response = credential.response as AuthenticatorAttestationResponse;
       await post("/api/tess/entity/auth/register", {
         challengeId: challenge.challengeId,
+        method: "passkey",
+        relyingPartyId: window.location.hostname,
         passkeyAttestation: {
           credentialId: credential.id,
           clientDataJSON: base64(response.clientDataJSON),
           attestationObject: base64(response.attestationObject),
         },
-        relyingPartyId: window.location.hostname,
       });
     });
 
-  const knownNodeIds = new Set(hosts.map((host) => host.machine?.tailscaleNodeId).filter(Boolean));
+  const knownNodeIds = new Set(hosts.map((host) => host.tailscaleNodeId).filter(Boolean));
   const capabilityNames = (host: Host) =>
     Object.entries(host.capabilities)
       .filter(([, enabled]) => enabled)
@@ -355,8 +355,8 @@ export function TessMachinesSettings() {
                   </span>
                 </div>
                 <div className="mt-1 text-xs text-muted-foreground">
-                  {host.machine?.installState ?? gt("paired")} · {gt("voter")}{" "}
-                  {host.machine?.voter === false ? gt("no") : gt("yes")} ·{" "}
+                  {host.installState ?? gt("paired")} · {gt("voter")}{" "}
+                  {host.voter === false ? gt("no") : gt("yes")} ·{" "}
                   {capabilityNames(host) || gt("no interactive devices")}
                 </div>
               </div>
@@ -377,7 +377,7 @@ export function TessMachinesSettings() {
           ) : (
             <T>No password is configured.</T>
           )}{" "}
-          {auth?.totpConfigured ? <T>TOTP is enabled.</T> : null}
+          {auth?.totpEnabled ? <T>TOTP is enabled.</T> : null}
         </p>
         <div className="grid max-w-xl gap-2">
           <input

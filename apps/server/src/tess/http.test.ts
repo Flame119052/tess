@@ -36,6 +36,9 @@ import {
   TESS_RUNTIME_TRACES_PATH,
   TESS_RUNTIME_TURN_PATH,
   TESS_ENTITY_STATUS_PATH,
+  TESS_ENTITY_AUTH_CHALLENGE_PATH,
+  TESS_ENTITY_AUTH_REGISTER_PATH,
+  TESS_ENTITY_AUTH_VERIFY_PATH,
   TESS_ENTITY_HOSTS_PATH,
   TESS_ENTITY_MOVE_PATH,
   TESS_ENTITY_PIN_PATH,
@@ -54,6 +57,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as IdentityVerification from "../identity/IdentityVerificationService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as TessEntityAuthService from "./entity/TessEntityAuthService.ts";
 import * as TessEntityService from "./entity/TessEntityService.ts";
 import * as TessEntityTransport from "./entity/TessEntityTransport.ts";
 import * as TessHttp from "./http.ts";
@@ -345,6 +349,7 @@ const withServer = <A, E, R>(
     );
     const layerRoutes = TessHttp.layer.pipe(
       Layer.provideMerge(layerEntityTest(directory)),
+      Layer.provideMerge(TessEntityAuthService.layerWithStateDir(directory)),
       Layer.provideMerge(layerRuntime),
       Layer.provideMerge(layerTessRuntimeTestSupport),
       Layer.provideMerge(
@@ -1018,6 +1023,76 @@ describe("Tess runtime routes", () => {
           accepted: false,
           highestRevision: 3,
         });
+      }),
+    ),
+  );
+
+  it.effect("registers and verifies password fallback auth with single-use challenges", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const registrationChallenge = yield* Effect.promise(() =>
+          postJson(
+            TESS_ENTITY_AUTH_CHALLENGE_PATH,
+            { action: "tess-entity-auth-register", method: "password" },
+            call,
+          ).then((response) => response.json()),
+        );
+        const registered = yield* Effect.promise(() =>
+          postJson(
+            TESS_ENTITY_AUTH_REGISTER_PATH,
+            {
+              challengeId: registrationChallenge.challengeId,
+              method: "password",
+              password: "correct horse battery staple",
+            },
+            call,
+          ),
+        );
+        expect(registered.status).toBe(200);
+        expect(yield* Effect.promise(() => registered.json())).toMatchObject({
+          passwordConfigured: true,
+          totpEnabled: false,
+        });
+
+        const actionChallenge = yield* Effect.promise(() =>
+          postJson(
+            TESS_ENTITY_AUTH_CHALLENGE_PATH,
+            { action: "tess-entity-move:vps", method: "password" },
+            call,
+          ).then((response) => response.json()),
+        );
+        expect(actionChallenge.actionFingerprint).toMatch(/^[a-f0-9]{64}$/u);
+        expect(actionChallenge.methods).toEqual(["password"]);
+        const verified = yield* Effect.promise(() =>
+          postJson(
+            TESS_ENTITY_AUTH_VERIFY_PATH,
+            {
+              challengeId: actionChallenge.challengeId,
+              method: "password",
+              password: "correct horse battery staple",
+            },
+            call,
+          ),
+        );
+        expect(verified.status).toBe(200);
+        expect(yield* Effect.promise(() => verified.json())).toEqual({
+          approved: true,
+          method: "password",
+          refusal: null,
+        });
+
+        const replayed = yield* Effect.promise(() =>
+          postJson(
+            TESS_ENTITY_AUTH_VERIFY_PATH,
+            {
+              challengeId: actionChallenge.challengeId,
+              method: "password",
+              password: "correct horse battery staple",
+            },
+            call,
+          ),
+        );
+        expect(replayed.status).toBe(403);
       }),
     ),
   );
