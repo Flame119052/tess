@@ -4,6 +4,7 @@ import {
   flushTessTextToolProtocol,
   initialTessTextToolProtocolState,
   type ProviderTessCapability,
+  type ProviderTessMcpServer,
   type ProviderTessModelStreamChunk,
   type ProviderTessSession,
   type TextProtocolState,
@@ -68,7 +69,7 @@ export interface CodexTessCapabilityInput {
 }
 
 const codexMcpServerConfig = (
-  servers: Parameters<ProviderTessCapability["openSession"]>[0]["mcpServers"],
+  servers: ReadonlyArray<ProviderTessMcpServer>,
 ): Record<string, Schema.Json> =>
   Object.fromEntries(
     servers.map((server) => [
@@ -273,12 +274,18 @@ export const makeCodexTessCapability = (
         sessionStartSource: "startup",
         config: {
           web_search: "disabled",
+          project_doc_max_bytes: 0,
+          "features.apps": false,
+          "features.hooks": false,
           "features.shell_tool": false,
           "features.view_image": false,
           "features.multi_agent": false,
           "features.goals": false,
           "features.remote_plugin": false,
+          "features.skill_mcp_dependency_install": false,
           "features.mcp_lazy_stdio_startup": true,
+          "skills.bundled.enabled": false,
+          "skills.include_instructions": false,
           mcp_servers: codexMcpServerConfig(request.mcpServers ?? []),
         },
       })

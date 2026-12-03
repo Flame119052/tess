@@ -175,12 +175,18 @@ describe("CodexTess", () => {
         sessionStartSource: "startup",
         config: {
           web_search: "disabled",
+          project_doc_max_bytes: 0,
+          "features.apps": false,
+          "features.hooks": false,
           "features.shell_tool": false,
           "features.view_image": false,
           "features.multi_agent": false,
           "features.goals": false,
           "features.remote_plugin": false,
+          "features.skill_mcp_dependency_install": false,
           "features.mcp_lazy_stdio_startup": true,
+          "skills.bundled.enabled": false,
+          "skills.include_instructions": false,
           mcp_servers: {
             files: {
               enabled: true,
