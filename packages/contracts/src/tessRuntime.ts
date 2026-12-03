@@ -13,6 +13,12 @@ export const TESS_RUNTIME_SESSION_MAINTAIN_PATH = "/api/tess/runtime/session/mai
 export const TESS_RUNTIME_SESSION_RESPOND_PATH = "/api/tess/runtime/session/respond";
 export const TESS_RUNTIME_SESSION_EVENTS_PATH = "/api/tess/runtime/session/events";
 export const TESS_RUNTIME_BRAIN_PATH = "/api/tess/runtime/brain";
+export const TESS_RUNTIME_CONNECTORS_PATH = "/api/tess/runtime/connectors";
+export const TESS_RUNTIME_CONNECTORS_EVENTS_PATH = "/api/tess/runtime/connectors/events";
+export const TESS_RUNTIME_CONNECTOR_AUTHORIZE_PATH = "/api/tess/runtime/connectors/authorize";
+export const TESS_RUNTIME_CONNECTOR_SCOPE_PATH = "/api/tess/runtime/connectors/scope";
+export const TESS_RUNTIME_CONNECTOR_ENABLED_PATH = "/api/tess/runtime/connectors/enabled";
+export const TESS_RUNTIME_CONNECTOR_REMOVE_PATH = "/api/tess/runtime/connectors/remove";
 
 export const DEFAULT_TESS_SESSION_ID = "default";
 const DEFAULT_TESS_MAX_TOOL_STEPS = 8;
@@ -131,6 +137,212 @@ export const TessRuntimeSessionRespondResponse = Schema.Struct({
   maintainSession: Schema.Boolean,
 });
 export type TessRuntimeSessionRespondResponse = typeof TessRuntimeSessionRespondResponse.Type;
+
+/** Capabilities a connector declares. `write` is reversible owner data; `destructive` is not. */
+export const TessConnectorCapability = Schema.Literals([
+  "read",
+  "write",
+  "search",
+  "execute",
+  "destructive",
+]);
+export type TessConnectorCapability = typeof TessConnectorCapability.Type;
+
+export const TessConnectorTransportKind = Schema.Literals(["stdio", "http"]);
+export type TessConnectorTransportKind = typeof TessConnectorTransportKind.Type;
+
+export const TessConnectorAuthorizationState = Schema.Literals([
+  "not_required",
+  "required",
+  "authorized",
+]);
+export type TessConnectorAuthorizationState = typeof TessConnectorAuthorizationState.Type;
+
+export const TessConnectorId = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(120),
+  Schema.isPattern(/^[a-z0-9][a-z0-9._-]*$/i),
+);
+export type TessConnectorId = typeof TessConnectorId.Type;
+
+const TessConnectorSecretMap = Schema.Record(TrimmedNonEmptyString, SettingsSecretValue);
+const TessConnectorSecretStatusMap = Schema.Record(TrimmedNonEmptyString, Schema.Boolean);
+
+/** A bearer token kept as a credential setting; only the resolved header reaches the CLI. */
+export const TessConnectorAuth = Schema.NullOr(
+  Schema.Struct({
+    type: Schema.Literal("bearer"),
+    token: SettingsSecretValue,
+  }),
+);
+export type TessConnectorAuth = typeof TessConnectorAuth.Type;
+
+/**
+ * Tess's provider-independent MCP connector record. Secret values never belong in prompts; the
+ * settings secret machinery stores literals outside settings and the runtime resolves them only
+ * into the official MCP transport configuration.
+ */
+export const TessConnectorConfig = Schema.Struct({
+  id: TessConnectorId,
+  presetId: Schema.optionalKey(TessConnectorId),
+  label: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+  transport: TessConnectorTransportKind,
+  enabled: Schema.Boolean,
+  capabilities: Schema.Array(TessConnectorCapability),
+  /** Empty means every tool the server exposes. Names are MCP tool names, not connector ids. */
+  toolAllowlist: Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
+  requiredSecrets: Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
+  command: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(2048))),
+  args: Schema.Array(Schema.String.check(Schema.isMaxLength(2048))),
+  env: TessConnectorSecretMap,
+  url: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(2048))),
+  headers: TessConnectorSecretMap,
+  auth: TessConnectorAuth,
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+});
+export type TessConnectorConfig = typeof TessConnectorConfig.Type;
+
+/** Client-safe connector state: credential presence only, never credential material. */
+export const TessConnectorSummary = Schema.Struct({
+  id: TessConnectorId,
+  presetId: Schema.optionalKey(TessConnectorId),
+  label: Schema.String,
+  transport: TessConnectorTransportKind,
+  enabled: Schema.Boolean,
+  authorization: TessConnectorAuthorizationState,
+  capabilities: Schema.Array(TessConnectorCapability),
+  toolAllowlist: Schema.Array(Schema.String),
+  requiredSecrets: Schema.Array(Schema.String),
+  command: Schema.optionalKey(Schema.String),
+  args: Schema.Array(Schema.String),
+  env: TessConnectorSecretStatusMap,
+  url: Schema.optionalKey(Schema.String),
+  headers: TessConnectorSecretStatusMap,
+  authConfigured: Schema.Boolean,
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+});
+export type TessConnectorSummary = typeof TessConnectorSummary.Type;
+
+/** A supported first-party connector recipe. Recipes are templates; adding one creates a stored connector. */
+export const TessConnectorCatalogEntry = Schema.Struct({
+  presetId: TessConnectorId,
+  label: Schema.String,
+  description: Schema.String,
+  transport: TessConnectorTransportKind,
+  capabilities: Schema.Array(TessConnectorCapability),
+  requiredSecrets: Schema.Array(Schema.String),
+  configurableRoots: Schema.Boolean,
+});
+export type TessConnectorCatalogEntry = typeof TessConnectorCatalogEntry.Type;
+
+export const TESS_CONNECTOR_CATALOG: ReadonlyArray<TessConnectorCatalogEntry> = [
+  {
+    presetId: "filesystem",
+    label: "Files",
+    description:
+      "Reads and writes only the filesystem roots the owner adds, through the reference filesystem MCP server.",
+    transport: "stdio",
+    capabilities: ["read", "write"],
+    requiredSecrets: [],
+    configurableRoots: true,
+  },
+  {
+    presetId: "github",
+    label: "GitHub",
+    description:
+      "Reads GitHub repositories, issues, and pull requests through GitHub's MCP server.",
+    transport: "http",
+    capabilities: ["read", "search"],
+    requiredSecrets: ["token"],
+    configurableRoots: false,
+  },
+  {
+    presetId: "brave-search",
+    label: "Web search",
+    description: "Searches the web through the reference Brave Search MCP server.",
+    transport: "stdio",
+    capabilities: ["read", "search"],
+    requiredSecrets: ["BRAVE_API_KEY"],
+    configurableRoots: false,
+  },
+];
+
+export const TessConnectorListResponse = Schema.Struct({
+  connectors: Schema.Array(TessConnectorSummary),
+  catalog: Schema.Array(TessConnectorCatalogEntry),
+});
+export type TessConnectorListResponse = typeof TessConnectorListResponse.Type;
+
+/** Adds either a catalog preset or a custom MCP server. Exactly one shape is accepted server-side. */
+export const TessConnectorAddRequest = Schema.Struct({
+  presetId: Schema.optionalKey(TessConnectorId),
+  id: Schema.optionalKey(TessConnectorId),
+  label: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(160))),
+  enabled: Schema.optionalKey(Schema.Boolean),
+  capabilities: Schema.optionalKey(Schema.Array(TessConnectorCapability)),
+  toolAllowlist: Schema.optionalKey(
+    Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
+  ),
+  requiredSecrets: Schema.optionalKey(
+    Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
+  ),
+  filesystemRoots: Schema.optionalKey(
+    Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(4096))),
+  ),
+  secrets: Schema.optionalKey(TessConnectorSecretMap),
+  transport: Schema.optionalKey(TessConnectorTransportKind),
+  command: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(2048))),
+  args: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMaxLength(2048)))),
+  env: Schema.optionalKey(TessConnectorSecretMap),
+  url: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(2048))),
+  headers: Schema.optionalKey(TessConnectorSecretMap),
+  auth: Schema.optionalKey(TessConnectorAuth),
+});
+export type TessConnectorAddRequest = typeof TessConnectorAddRequest.Type;
+
+export const TessConnectorAuthorizeRequest = Schema.Struct({
+  id: TessConnectorId,
+  secrets: TessConnectorSecretMap,
+});
+export type TessConnectorAuthorizeRequest = typeof TessConnectorAuthorizeRequest.Type;
+
+export const TessConnectorScopeRequest = Schema.Struct({
+  id: TessConnectorId,
+  capabilities: Schema.Array(TessConnectorCapability),
+  toolAllowlist: Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
+  /** Filesystem presets rebuild their official server arguments from these roots. */
+  filesystemRoots: Schema.optionalKey(
+    Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(4096))),
+  ),
+});
+export type TessConnectorScopeRequest = typeof TessConnectorScopeRequest.Type;
+
+export const TessConnectorEnabledRequest = Schema.Struct({
+  id: TessConnectorId,
+  enabled: Schema.Boolean,
+});
+export type TessConnectorEnabledRequest = typeof TessConnectorEnabledRequest.Type;
+
+export const TessConnectorRemoveRequest = Schema.Struct({ id: TessConnectorId });
+export type TessConnectorRemoveRequest = typeof TessConnectorRemoveRequest.Type;
+
+export const TessConnectorMutationResponse = Schema.Struct({
+  connector: TessConnectorSummary,
+  connectors: Schema.Array(TessConnectorSummary),
+});
+export type TessConnectorMutationResponse = typeof TessConnectorMutationResponse.Type;
+
+export const TessConnectorEvent = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("connector_added"), connector: TessConnectorSummary }),
+  Schema.Struct({ type: Schema.Literal("connector_updated"), connector: TessConnectorSummary }),
+  Schema.Struct({
+    type: Schema.Literal("connector_removed"),
+    id: TessConnectorId,
+    label: Schema.String,
+  }),
+]);
+export type TessConnectorEvent = typeof TessConnectorEvent.Type;
 
 export const TessRuntimeConfig = Schema.Struct({
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),

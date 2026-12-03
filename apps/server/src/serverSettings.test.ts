@@ -1621,6 +1621,67 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 
+  it.effect("stores Tess connector credentials outside settings.json", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const store = yield* ServerSecretStore.ServerSecretStore;
+      const now = "2026-01-02T03:04:05.000Z";
+      const connector = {
+        id: "github",
+        presetId: "github",
+        label: "GitHub",
+        transport: "http" as const,
+        enabled: true,
+        capabilities: ["read" as const, "search" as const],
+        toolAllowlist: [],
+        requiredSecrets: ["token"],
+        args: [],
+        env: { CONNECTOR_ENV: "connector-env-secret" },
+        url: "https://api.githubcopilot.com/mcp/",
+        headers: { "X-Connector-Secret": "connector-header-secret" },
+        auth: { type: "bearer" as const, token: "connector-token-secret" },
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      const saved = yield* service.updateSettings({ tessConnectors: [connector] });
+      const client = ServerSettingsModule.redactServerSettingsForClient(saved, {
+        secretReferences: true,
+      });
+      const disk = yield* fs.readFileString(config.settingsPath);
+      for (const secret of [
+        "connector-env-secret",
+        "connector-header-secret",
+        "connector-token-secret",
+      ]) {
+        assert.include(JSON.stringify(saved), secret);
+        assert.notInclude(JSON.stringify(client), secret);
+        assert.notInclude(disk, secret);
+      }
+
+      const echoed = yield* service.updateSettings({ tessConnectors: client.tessConnectors });
+      const [persisted] = echoed.tessConnectors;
+      assert.equal(persisted?.env.CONNECTOR_ENV, "connector-env-secret");
+      assert.equal(persisted?.headers["X-Connector-Secret"], "connector-header-secret");
+      assert.equal(
+        persisted?.auth?.type === "bearer" ? persisted.auth.token : undefined,
+        "connector-token-secret",
+      );
+
+      const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url");
+      const names = [
+        `tess-connector-${encode("github")}-env-${encode("CONNECTOR_ENV")}`,
+        `tess-connector-${encode("github")}-header-${encode("X-Connector-Secret")}`,
+        `tess-connector-${encode("github")}-bearer-token`,
+      ];
+      for (const name of names) assert.isTrue(Option.isSome(yield* store.get(name)), name);
+      yield* service.updateSettings({ tessConnectors: [] });
+      for (const name of names) assert.isTrue(Option.isNone(yield* store.get(name)), name);
+    }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
   it.effect("moves saved provider credentials to the secret store when settings load", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;
@@ -2151,6 +2212,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         "cloudSpeechCredentials.openai",
         "cloudSpeechCredentials.xai",
         "cloudSpeechCredentials.openrouter",
+        "tessRuntime.apiKey",
+        "tessConnectors.[].env.*",
+        "tessConnectors.[].auth.token",
         "easDeviceHosts.[].accessToken",
         "simlockDeviceHosts.[].agentToken",
         "usageLimitSources.*.managementKey",

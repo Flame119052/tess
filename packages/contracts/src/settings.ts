@@ -79,6 +79,7 @@ import {
   DEFAULT_TESS_RUNTIME_CONFIG,
   TessRuntimeConfig,
   TessRuntimeConfigPatch,
+  TessConnectorConfig,
 } from "./tessRuntime.ts";
 
 export const TimestampFormat = Schema.Literals(["locale", "12-hour", "24-hour"]);
@@ -1498,6 +1499,9 @@ export const ServerSettings = Schema.Struct({
   tessRuntime: TessRuntimeConfig.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_RUNTIME_CONFIG)),
   ),
+  tessConnectors: Schema.Array(TessConnectorConfig).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   // Vocabulary shared by everyone who dictates in a project; it lives with the project's environment.
   speechProjectCustomWords: SpeechCustomWords.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   // Null follows textGenerationModelSelection; a selection pins transcript cleanup to its own model.
@@ -1974,6 +1978,7 @@ export const ServerSettingsPatch = Schema.Struct({
   ttsModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
   // tess: server-side fast agent runtime patch
   tessRuntime: Schema.optionalKey(TessRuntimeConfigPatch),
+  tessConnectors: Schema.optionalKey(Schema.Array(TessConnectorConfig)),
   speechProjectCustomWords: Schema.optionalKey(SpeechCustomWords),
   speechPostProcessingModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   projectAgentBrowserAccessOverrides: Schema.optionalKey(

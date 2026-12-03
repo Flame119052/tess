@@ -6,12 +6,31 @@ export interface ProviderTessTool {
   readonly description: string;
 }
 
+/** Provider-neutral MCP server configuration Tess asks an official provider session to attach. */
+export type ProviderTessMcpServer =
+  | {
+      readonly name: string;
+      readonly transport: "stdio";
+      readonly command: string;
+      readonly args: ReadonlyArray<string>;
+      readonly env: Readonly<Record<string, string>>;
+      readonly enabledTools: ReadonlyArray<string>;
+    }
+  | {
+      readonly name: string;
+      readonly transport: "http";
+      readonly url: string;
+      readonly headers: Readonly<Record<string, string>>;
+      readonly enabledTools: ReadonlyArray<string>;
+    };
+
 export interface ProviderTessSessionRequest {
   readonly sessionId: string;
   readonly providerInstanceId: string;
   readonly model: string;
   readonly systemPrompt: string;
   readonly tools: ReadonlyArray<ProviderTessTool>;
+  readonly mcpServers?: ReadonlyArray<ProviderTessMcpServer>;
 }
 
 export type ProviderTessModelStreamChunk =
@@ -49,7 +68,7 @@ const TESS_TOOL_CALL_END = "</tess_tool_call>";
 
 export const TESS_TEXT_TOOL_PROTOCOL = `When one of the listed Tess tools is needed, output exactly one tool call in this form and nothing else around it:
 <tess_tool_call>{"name":"tool_name","arguments":{}}</tess_tool_call>
-Use a tool only when it is needed. Do not write the call in a code fence. After Tess returns the tool result as the next user message, answer in plain spoken language. Never use built-in coding, shell, file, or MCP tools for Tess.`;
+Use a tool only when it is needed. Do not write the call in a code fence. After Tess returns the tool result as the next user message, answer in plain spoken language. Never use built-in coding, shell, or file tools for Tess. Tess-owned MCP connector tools may be used when they are attached and relevant.`;
 
 export interface TextProtocolState {
   readonly pending: string;
