@@ -79,6 +79,22 @@ export type TessRuntimeProviderMode = typeof TessRuntimeProviderMode.Type;
 export const TessToolRiskLevel = Schema.Literals(["read", "reversible", "destructive"]);
 export type TessToolRiskLevel = typeof TessToolRiskLevel.Type;
 
+/** The answer Tess heard out loud. The server never treats this alone as owner presence. */
+export const TessVoiceHeard = Schema.Literals(["yes", "no"]);
+export type TessVoiceHeard = typeof TessVoiceHeard.Type;
+
+/** Speaker verification state; unavailable means the local voice-profile module cannot prove either way. */
+export const TessSpeakerMatch = Schema.Literals(["matched", "mismatched", "unavailable"]);
+export type TessSpeakerMatch = typeof TessSpeakerMatch.Type;
+
+/** Small plug-in boundary for the SpeakerIdentityPolicy module. */
+export const TessVoiceConfirmationResult = Schema.Struct({
+  heard: TessVoiceHeard,
+  speakerMatch: TessSpeakerMatch,
+  speakerProfileId: Schema.optionalKey(Schema.String),
+});
+export type TessVoiceConfirmationResult = typeof TessVoiceConfirmationResult.Type;
+
 export const TessTurnOutcome = Schema.Literals(["completed", "aborted", "denied", "error"]);
 export type TessTurnOutcome = typeof TessTurnOutcome.Type;
 
@@ -281,6 +297,7 @@ export const TessRuntimeTurnRequest = Schema.Struct({
   input: TrimmedNonEmptyString.check(Schema.isMaxLength(16_000)),
   sessionId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
   emotionCue: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(240))),
+  speakerSubject: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(180))),
   modelOverride: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
   preferFast: Schema.optionalKey(Schema.Boolean),
   speaker: Schema.optionalKey(TessSpeakerSignal),
@@ -332,6 +349,11 @@ export const TessRuntimeStreamEvent = Schema.Union([
     turnId: Schema.String,
     index: Schema.Int,
     text: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("speech_direction"),
+    turnId: Schema.String,
+    direction: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(280)),
   }),
   Schema.Struct({
     type: Schema.Literal("tool_call"),
@@ -423,6 +445,7 @@ export const TessTurnTraceMeta = Schema.Struct({
   label: Schema.NullOr(Schema.Literals(["good", "bad"])),
   model: Schema.String,
   outcome: TessTurnOutcome,
+  speaker_subject: Schema.optionalKey(Schema.String),
   started_at: Schema.String,
   first_token_ms: Schema.NullOr(Schema.Finite),
   first_sentence_ms: Schema.NullOr(Schema.Finite),

@@ -56,10 +56,7 @@ export {
   updateTessPersonalMemory,
   TessRuntimeClientError,
 } from "./runtime.ts";
-export {
-  interpretTessSessionReply,
-  requestPinsSessionOpen,
-} from "@t3tools/shared/tessSessionReply";
+export { interpretTessSessionReply } from "@t3tools/shared/tessSessionReply";
 export type {
   TessRuntimeActivityEventStream,
   TessRuntimeClientErrorCode,

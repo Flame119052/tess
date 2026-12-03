@@ -16,6 +16,7 @@ it.effect("resolves T3CODE_FEATURE_FLAGS lists", () =>
         { githubAppClientId: Option.some("Iv23=x") },
       ],
       ["tanstack_source,typo_flag", { tanstackSource: true }],
+      ["experimental_expressive_tts", { experimentalExpressiveTts: true }],
       // One bad value turns every flag off rather than failing startup.
       ["tanstack_source,secret_providers=maybe", {}],
     ];
@@ -24,6 +25,7 @@ it.effect("resolves T3CODE_FEATURE_FLAGS lists", () =>
         secretProviders: false,
         tanstackSource: false,
         githubAppClientId: Option.none(),
+        experimentalExpressiveTts: false,
         ...expected,
       });
     }

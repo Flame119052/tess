@@ -66,11 +66,34 @@ import {
   EnvironmentSpeechModelDownload,
   EnvironmentSpeechModels,
   EnvironmentSpeechModelUnloadTimeoutRequest,
+  EnvironmentPersonalSpeechModelRequest,
   EnvironmentSpeechPostProcessingRequest,
   EnvironmentSpeechPostProcessingResult,
   EnvironmentSpeechStatus,
   EnvironmentSpeechTranscriptionResult,
 } from "./speech.ts";
+import {
+  EnvironmentWakeStatus,
+  FailoverHostHeartbeat,
+  FailoverStatus,
+  ParsedExpressiveSpeech,
+  ParseExpressiveSpeechRequest,
+  SpeakerVerificationRequest,
+  SpeakerVerificationResult,
+  TessVoiceProfileSettingsPatch,
+  TessWakeModelSettingsPatch,
+  VoiceAffectResult,
+  VoiceModuleError,
+  VoiceProfileClipList,
+  VoiceProfileClipListQuery,
+  VoiceProfileLibraryState,
+  VoiceProfileMergeRequest,
+  VoiceProfileObservation,
+  VoiceProfileObserveQuery,
+  VoiceProfileRenameRequest,
+  VoiceProfileSplitRequest,
+  VoiceSpeakerMatchResult,
+} from "./voiceModules.ts";
 import {
   EnvironmentSpeechVadResult,
   EnvironmentTtsModelDownload,
@@ -1079,6 +1102,230 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
       payload: EnvironmentTtsSynthesizeRequest,
       success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
       error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("wakeStatus", "/api/voice/wake/status", {
+      headers: OptionalBearerHeaders,
+      success: EnvironmentWakeStatus,
+      error: [
+        ...EnvironmentScopedOperationErrors,
+        EnvironmentRequestInvalidError,
+        VoiceModuleError,
+      ],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("updateWakeSettings", "/api/voice/wake/settings", {
+      headers: OptionalBearerHeaders,
+      payload: TessWakeModelSettingsPatch,
+      success: EnvironmentWakeStatus,
+      error: [
+        ...EnvironmentScopedOperationErrors,
+        EnvironmentRequestInvalidError,
+        VoiceModuleError,
+      ],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("saveWakeRecording", "/api/voice/wake/recordings", {
+      headers: OptionalBearerHeaders,
+      payload: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+      success: EnvironmentWakeStatus,
+      error: [
+        ...EnvironmentScopedOperationErrors,
+        EnvironmentRequestInvalidError,
+        VoiceModuleError,
+      ],
+    })
+      .middleware(EnvironmentVoiceBodyLimit)
+      .middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("clearWakeRecordings", "/api/voice/wake/recordings/clear", {
+      headers: OptionalBearerHeaders,
+      success: EnvironmentWakeStatus,
+      error: [
+        ...EnvironmentScopedOperationErrors,
+        EnvironmentRequestInvalidError,
+        VoiceModuleError,
+      ],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("selectPersonalSpeechModel", "/api/voice/personal-model", {
+      headers: OptionalBearerHeaders,
+      payload: EnvironmentPersonalSpeechModelRequest,
+      success: EnvironmentSpeechStatus,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("analyzeProsody", "/api/voice/prosody", {
+      headers: OptionalBearerHeaders,
+      payload: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+      success: VoiceAffectResult,
+      error: [
+        ...EnvironmentScopedOperationErrors,
+        EnvironmentRequestInvalidError,
+        VoiceModuleError,
+      ],
+    })
+      .middleware(EnvironmentVoiceBodyLimit)
+      .middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("parseExpressiveSpeech", "/api/voice/expressive/parse", {
+      headers: OptionalBearerHeaders,
+      payload: ParseExpressiveSpeechRequest,
+      success: ParsedExpressiveSpeech,
+      error: [...EnvironmentScopedOperationErrors, VoiceModuleError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("verifySpeaker", "/api/voice/speaker/verify", {
+      headers: OptionalBearerHeaders,
+      query: SpeakerVerificationRequest,
+      payload: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+      success: SpeakerVerificationResult,
+      error: [
+        ...EnvironmentScopedOperationErrors,
+        EnvironmentRequestInvalidError,
+        VoiceModuleError,
+      ],
+    })
+      .middleware(EnvironmentVoiceBodyLimit)
+      .middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("voiceProfileState", "/api/voice/profiles", {
+      headers: OptionalBearerHeaders,
+      success: VoiceProfileLibraryState,
+      error: [
+        ...EnvironmentScopedOperationErrors,
+        EnvironmentRequestInvalidError,
+        VoiceModuleError,
+      ],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("updateVoiceProfileSettings", "/api/voice/profiles/settings", {
+      headers: OptionalBearerHeaders,
+      payload: TessVoiceProfileSettingsPatch,
+      success: VoiceProfileLibraryState,
+      error: [
+        ...EnvironmentScopedOperationErrors,
+        EnvironmentRequestInvalidError,
+        VoiceModuleError,
+      ],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("observeVoiceProfile", "/api/voice/profiles/observe", {
+      headers: OptionalBearerHeaders,
+      query: VoiceProfileObserveQuery,
+      payload: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+      success: VoiceProfileObservation,
+      error: [
+        ...EnvironmentScopedOperationErrors,
+        EnvironmentRequestInvalidError,
+        VoiceModuleError,
+      ],
+    })
+      .middleware(EnvironmentVoiceBodyLimit)
+      .middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("matchVoiceSpeaker", "/api/voice/profiles/match", {
+      headers: OptionalBearerHeaders,
+      payload: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+      success: VoiceSpeakerMatchResult,
+      error: [
+        ...EnvironmentScopedOperationErrors,
+        EnvironmentRequestInvalidError,
+        VoiceModuleError,
+      ],
+    })
+      .middleware(EnvironmentVoiceBodyLimit)
+      .middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("listVoiceProfileClips", "/api/voice/profiles/clips", {
+      headers: OptionalBearerHeaders,
+      query: VoiceProfileClipListQuery,
+      success: VoiceProfileClipList,
+      error: [...EnvironmentScopedOperationErrors, VoiceModuleError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("renameVoiceProfile", "/api/voice/profiles/:profileId/name", {
+      headers: OptionalBearerHeaders,
+      params: Schema.Struct({ profileId: TrimmedNonEmptyString }),
+      payload: VoiceProfileRenameRequest,
+      success: VoiceProfileLibraryState,
+      error: [...EnvironmentScopedOperationErrors, VoiceModuleError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("setVoiceProfileOwner", "/api/voice/profiles/:profileId/owner", {
+      headers: OptionalBearerHeaders,
+      params: Schema.Struct({ profileId: TrimmedNonEmptyString }),
+      success: VoiceProfileLibraryState,
+      error: [...EnvironmentScopedOperationErrors, VoiceModuleError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("mergeVoiceProfiles", "/api/voice/profiles/merge", {
+      headers: OptionalBearerHeaders,
+      payload: VoiceProfileMergeRequest,
+      success: VoiceProfileLibraryState,
+      error: [...EnvironmentScopedOperationErrors, VoiceModuleError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("splitVoiceProfile", "/api/voice/profiles/:profileId/split", {
+      headers: OptionalBearerHeaders,
+      params: Schema.Struct({ profileId: TrimmedNonEmptyString }),
+      payload: VoiceProfileSplitRequest,
+      success: VoiceProfileLibraryState,
+      error: [...EnvironmentScopedOperationErrors, VoiceModuleError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("deleteVoiceProfile", "/api/voice/profiles/:profileId/delete", {
+      headers: OptionalBearerHeaders,
+      params: Schema.Struct({ profileId: TrimmedNonEmptyString }),
+      success: VoiceProfileLibraryState,
+      error: [...EnvironmentScopedOperationErrors, VoiceModuleError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("clearVoiceProfiles", "/api/voice/profiles/clear", {
+      headers: OptionalBearerHeaders,
+      success: VoiceProfileLibraryState,
+      error: [...EnvironmentScopedOperationErrors, VoiceModuleError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("failoverStatus", "/api/voice/failover/status", {
+      headers: OptionalBearerHeaders,
+      success: FailoverStatus,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("failoverHeartbeat", "/api/voice/failover/heartbeat", {
+      headers: OptionalBearerHeaders,
+      payload: FailoverHostHeartbeat,
+      success: FailoverStatus,
+      error: [...EnvironmentScopedOperationErrors, VoiceModuleError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("resetFailover", "/api/voice/failover/reset", {
+      headers: OptionalBearerHeaders,
+      success: FailoverStatus,
+      error: EnvironmentScopedOperationErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}
 

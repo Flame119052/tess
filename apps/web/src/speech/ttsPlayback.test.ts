@@ -55,6 +55,43 @@ describe("TtsPlaybackController", () => {
     controller.dispose();
   });
 
+  it("strips expressive directives and applies their tone speed to browser fallback speech", async () => {
+    const spoken: Array<{ text: string; rate: number }> = [];
+
+    class FakeUtterance {
+      text: string;
+      rate = 1;
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(text: string) {
+        this.text = text;
+      }
+    }
+
+    vi.stubGlobal("SpeechSynthesisUtterance", FakeUtterance);
+    vi.stubGlobal("window", {
+      speechSynthesis: {
+        speak: (utterance: FakeUtterance) => {
+          spoken.push({ text: utterance.text, rate: utterance.rate });
+          queueMicrotask(() => utterance.onend?.());
+        },
+        cancel: vi.fn(),
+      },
+    });
+
+    const controller = new TtsPlaybackController();
+    await controller.speak('Hi. <tone style="dry_wit">That is <em>definitely</em> fine.</tone>', {
+      prepared: null,
+      rate: 1,
+    });
+
+    expect(spoken).toEqual([
+      { text: "Hi.", rate: 1 },
+      { text: "That is definitely fine.", rate: 0.92 },
+    ]);
+    controller.dispose();
+  });
+
   it("aborts in-flight TTS fetch and halts playback immediately on barge-in cancel", async () => {
     const cancelSpy = vi.fn();
     vi.stubGlobal("window", {

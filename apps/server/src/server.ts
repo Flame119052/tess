@@ -58,9 +58,15 @@ import * as SpeechService from "./speech/SpeechService.ts";
 import * as TtsModelStore from "./speech/TtsModelStore.ts";
 import * as TtsService from "./speech/TtsService.ts";
 import * as VoiceMemoryCoordinator from "./speech/VoiceMemoryCoordinator.ts";
+import * as VoiceModulesService from "./speech/VoiceModulesService.ts";
+import * as WakeWordService from "./speech/WakeWordService.ts";
+import * as VoiceProfileService from "./speech/VoiceProfileService.ts";
 import * as CloudSpeech from "./speech/CloudSpeech.ts";
 import { speechHttpApiLayer } from "./speech/http.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
+import { wakeWordStreamRouteLayer } from "./speech/wakeStream.ts";
+import { ttsEventsRouteLayer } from "./speech/ttsEvents.ts";
+import { voiceProfileEventsRouteLayer } from "./speech/voiceProfileEvents.ts";
 // tess: Tess's fast server-side agent runtime
 import * as TessHttp from "./tess/http.ts";
 import * as TessModelClient from "./tess/TessModelClient.ts";
@@ -76,6 +82,7 @@ import * as TessActivityAwarenessService from "./tess/TessActivityAwarenessServi
 import * as TessActivityCapture from "./tess/TessActivityCapture.ts";
 import * as TessRuntimeService from "./tess/TessRuntimeService.ts";
 import * as TessSessionArchiveService from "./tess/TessSessionArchiveService.ts";
+import * as TessSpeakerIdentityPolicy from "./tess/TessSpeakerIdentityPolicy.ts";
 import * as TessSessionLifecycle from "./tess/TessSessionLifecycle.ts";
 import * as TessSubscriptionAdapter from "./tess/TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./tess/TessToolRegistry.ts";
@@ -1019,6 +1026,9 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
     speechStreamRouteLayer,
+    wakeWordStreamRouteLayer,
+    voiceProfileEventsRouteLayer,
+    ttsEventsRouteLayer,
     // tess: Tess's fast agent runtime routes
     TessHttp.layer,
   ),
@@ -1065,6 +1075,11 @@ const layerMakeRoutes = Layer.mergeAll(
         Layer.provide(SpeechModelStore.layer),
       ),
       TtsService.layer.pipe(Layer.provide(layerServerSettings), Layer.provide(TtsModelStore.layer)),
+      VoiceModulesService.layer,
+      TessSpeakerIdentityPolicy.layerFromVoiceProfiles.pipe(
+        Layer.provideMerge(VoiceProfileService.layer.pipe(Layer.provide(layerServerSettings))),
+      ),
+      WakeWordService.layer.pipe(Layer.provide(layerServerSettings)),
     ).pipe(Layer.provideMerge(VoiceMemoryCoordinator.layer)),
   ),
   Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),

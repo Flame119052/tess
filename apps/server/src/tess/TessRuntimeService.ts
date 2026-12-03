@@ -45,6 +45,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { buildTessSystemPrompt } from "./TessConstitution.ts";
 import * as TessContextService from "./TessContextService.ts";
 import * as TessMemoryService from "./TessMemoryService.ts";
+import { TessSpeechDirectionExtractor } from "./speechDirection.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import { TessNeverSayFilter } from "./TessNeverSayFilter.ts";
 import * as TessProactiveService from "./TessProactiveService.ts";
@@ -690,6 +691,9 @@ const make = Effect.gen(function* () {
                 override: config.systemPromptOverride,
                 ...(context.text ? { memoryContext: context.text } : {}),
                 ...(request.emotionCue !== undefined ? { emotionCue: request.emotionCue } : {}),
+                ...(request.speakerSubject !== undefined
+                  ? { speakerSubject: request.speakerSubject }
+                  : {}),
                 toolNames: tools.map((tool) => tool.name),
               });
               const modelTools: ReadonlyArray<TessModelClient.TessModelToolSpec> = tools.map(
@@ -782,6 +786,14 @@ const make = Effect.gen(function* () {
                 let stepReasoning = "";
                 const speechFilter = new TessNeverSayFilter(forbiddenPhrases);
                 const reasoningFilter = new TessNeverSayFilter(forbiddenPhrases);
+                const directionExtractor = new TessSpeechDirectionExtractor();
+                const emitVisibleText = (text: string) =>
+                  Effect.gen(function* () {
+                    if (text.length === 0) return;
+                    stepText += text;
+                    yield* emit({ type: "delta", turnId, text });
+                    yield* emitSentences(sentenceStream.push(text));
+                  });
                 const toolCallsByIndex = new Map<
                   number,
                   { id: string; name: string; arguments: string }
@@ -793,10 +805,15 @@ const make = Effect.gen(function* () {
                   Effect.gen(function* () {
                     if (chunk.type === "text_delta") {
                       yield* markFirstToken;
-                      const safe = speechFilter.push(chunk.text);
-                      stepText += safe;
-                      if (safe) yield* emit({ type: "delta", turnId, text: safe });
-                      yield* emitSentences(sentenceStream.push(safe));
+                      const directed = directionExtractor.push(chunk.text);
+                      if (directed.direction !== undefined) {
+                        yield* emit({
+                          type: "speech_direction",
+                          turnId,
+                          direction: directed.direction,
+                        });
+                      }
+                      yield* emitVisibleText(speechFilter.push(directed.visibleText));
                     } else if (chunk.type === "reasoning_delta") {
                       yield* markFirstToken;
                       const safe = reasoningFilter.push(chunk.text);
@@ -823,14 +840,13 @@ const make = Effect.gen(function* () {
                   }),
                 );
 
+                // Flush withheld control text first; malformed directions become visible rather than disappearing.
+                const flushedDirection = directionExtractor.flush();
+                yield* emitVisibleText(speechFilter.push(flushedDirection.visibleText));
                 const remainingSpeech = speechFilter.flush();
                 const remainingReasoning = reasoningFilter.flush();
-                stepText += remainingSpeech;
+                yield* emitVisibleText(remainingSpeech);
                 stepReasoning += remainingReasoning;
-                if (remainingSpeech) {
-                  yield* emit({ type: "delta", turnId, text: remainingSpeech });
-                  yield* emitSentences(sentenceStream.push(remainingSpeech));
-                }
                 if (remainingReasoning)
                   yield* emit({ type: "delta", turnId, text: remainingReasoning, reasoning: true });
 
@@ -1098,6 +1114,9 @@ const make = Effect.gen(function* () {
                         label: null,
                         model: routed.model,
                         outcome,
+                        ...(request.speakerSubject !== undefined
+                          ? { speaker_subject: request.speakerSubject }
+                          : {}),
                         started_at: startedAt,
                         first_token_ms: firstTokenMs,
                         first_sentence_ms: firstSentenceMs,

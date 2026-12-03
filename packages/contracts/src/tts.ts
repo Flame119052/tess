@@ -8,7 +8,13 @@ export type TtsModelId = typeof TtsModelId.Type;
 export const TtsVoiceId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80));
 export type TtsVoiceId = typeof TtsVoiceId.Type;
 
-export const TtsEngineKind = Schema.Literals(["kokoro-onnx", "kitten-onnx", "system"]);
+export const TtsEngineKind = Schema.Literals([
+  "kokoro-onnx",
+  "kitten-onnx",
+  "system",
+  "chatterbox-nano-mlx",
+  "qwen3-tts-mlx",
+]);
 export type TtsEngineKind = typeof TtsEngineKind.Type;
 
 export const TtsModelState = Schema.Literals([
@@ -18,6 +24,14 @@ export const TtsModelState = Schema.Literals([
   "installed",
 ]);
 export type TtsModelState = typeof TtsModelState.Type;
+
+export const TtsSpeechDirection = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(280),
+);
+export type TtsSpeechDirection = typeof TtsSpeechDirection.Type;
+
+export const TTS_EVENTS_PATH = "/api/voice/tts/events";
 
 export const TtsRate = Schema.Number.check(
   Schema.isFinite(),
@@ -114,6 +128,7 @@ export const EnvironmentTtsStatus = Schema.Union([
     voiceId: TtsVoiceId,
     rate: TtsRate,
     modelUnloadTimeout: SpeechModelUnloadTimeout,
+    directionEnabled: Schema.Boolean,
     voices: Schema.Array(TtsVoicePreset),
     systemFallbackAvailable: Schema.Boolean,
     memory: VoiceMemoryTelemetry,
@@ -121,11 +136,19 @@ export const EnvironmentTtsStatus = Schema.Union([
 ]);
 export type EnvironmentTtsStatus = typeof EnvironmentTtsStatus.Type;
 
+export const EnvironmentTtsEvent = Schema.Struct({
+  type: Schema.Literal("state"),
+  reason: Schema.Literals(["snapshot", "model_selected", "settings_updated"]),
+  status: EnvironmentTtsStatus,
+});
+export type EnvironmentTtsEvent = typeof EnvironmentTtsEvent.Type;
+
 export const EnvironmentTtsSynthesizeRequest = Schema.Struct({
   text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_000)),
   voiceId: Schema.optionalKey(TtsVoiceId),
   rate: Schema.optionalKey(TtsRate),
   modelId: Schema.optionalKey(TtsModelId),
+  direction: Schema.optionalKey(TtsSpeechDirection),
 });
 export type EnvironmentTtsSynthesizeRequest = typeof EnvironmentTtsSynthesizeRequest.Type;
 
@@ -133,6 +156,7 @@ export const EnvironmentTtsSettingsUpdateRequest = Schema.Struct({
   voiceId: Schema.optionalKey(TtsVoiceId),
   rate: Schema.optionalKey(TtsRate),
   unloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
+  directionEnabled: Schema.optionalKey(Schema.Boolean),
 });
 export type EnvironmentTtsSettingsUpdateRequest = typeof EnvironmentTtsSettingsUpdateRequest.Type;
 

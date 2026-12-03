@@ -410,6 +410,31 @@ describe("TessRuntimeService", () => {
     ),
   );
 
+  it.effect("does not turn a heard-emotion cue into speech direction by itself", () =>
+    withRuntime(
+      {
+        steps: [step(text("I can check that carefully."), finish)],
+      },
+      ({ runtime, requests }) =>
+        Effect.gen(function* () {
+          const events: TessRuntimeStreamEvent[] = [];
+          yield* runtime
+            .runTurn({
+              input: "Can you check it?",
+              emotionCue: "voice sounds unusually tense",
+            })
+            .pipe(Stream.runForEach(collect(events)));
+
+          expect(eventsOfType(events, "speech_direction")).toHaveLength(0);
+          expect(sentencesOf(events)).toEqual(["I can check that carefully."]);
+          const sent = yield* Ref.get(requests);
+          expect(sent[0]?.systemPrompt).toContain("uncertain context about the speaker only");
+          expect(sent[0]?.systemPrompt).toContain("Do not mirror the speaker's mood");
+          expect(sent[0]?.systemPrompt).toContain("do not turn it into a speak-direction");
+        }),
+    ),
+  );
+
   it.effect("lists live threads through the shared tool registry", () =>
     withRuntime(
       {

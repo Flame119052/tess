@@ -154,6 +154,26 @@ const KITTEN_VOICES: readonly TtsVoicePreset[] = [
   },
 ];
 
+const CHATTERBOX_NANO_VOICES: readonly TtsVoicePreset[] = [
+  {
+    id: "chatterbox:default",
+    name: "Chatterbox Default",
+    accent: "US English",
+    gender: "neutral",
+    engine: "chatterbox-nano-mlx",
+  },
+];
+
+const QWEN3_VOICES: readonly TtsVoicePreset[] = [
+  {
+    id: "Vivian",
+    name: "Qwen Vivian",
+    accent: "US English",
+    gender: "female",
+    engine: "qwen3-tts-mlx",
+  },
+];
+
 const SYSTEM_VOICES: readonly TtsVoicePreset[] = [
   {
     id: "system:Samantha",
@@ -248,6 +268,28 @@ export const TTS_MODELS: readonly TtsModelDefinition[] = [
     voices: KITTEN_VOICES,
   },
   {
+    id: "ResembleAI/chatterbox-nano-mlx",
+    name: "Chatterbox Nano 110M (MLX)",
+    description:
+      "Expressive neural TTS driven by Tess's plain-language direction. The MLX runtime downloads about 1.94 GB of weights and measured about 2.24 GiB peak RSS, so it is an explicit opt-in rather than a small-budget default.",
+    engine: "chatterbox-nano-mlx",
+    size: 1_942_120_528,
+    estimatedRssMb: 2_294,
+    recommended: false,
+    voices: CHATTERBOX_NANO_VOICES,
+  },
+  {
+    id: "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit",
+    name: "Qwen3-TTS 0.6B CustomVoice (MLX 8-bit)",
+    description:
+      "Instruction-following neural TTS comparison candidate. The MLX runtime downloads about 1.97 GB of weights and measured about 1.36 GiB peak RSS, so it is an explicit opt-in rather than a small-budget default.",
+    engine: "qwen3-tts-mlx",
+    size: 1_973_575_388,
+    estimatedRssMb: 1_392,
+    recommended: false,
+    voices: QWEN3_VOICES,
+  },
+  {
     id: SYSTEM_TTS_MODEL_ID,
     name: "System Voice (Zero-RAM)",
     description:
@@ -269,3 +311,6 @@ export const resolveTtsVoiceId = (model: TtsModelDefinition, requestedVoiceId?: 
   }
   return model.voices[0]?.id ?? DEFAULT_TTS_VOICE_ID;
 };
+
+export const isExternalMlxTtsEngine = (engine: TtsEngineKind): boolean =>
+  engine === "chatterbox-nano-mlx" || engine === "qwen3-tts-mlx";
