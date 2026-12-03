@@ -2,45 +2,15 @@ import { useEffect, useState } from "react";
 import { T, useGT } from "gt-react";
 import { RefreshCwIcon } from "lucide-react";
 
+import type {
+  TessEntityAuthStatus,
+  TessEntityHost,
+  TessEntityStatus,
+  TessEntityTailscaleNode,
+} from "@t3tools/contracts";
+
 import { Button } from "../ui/button";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
-
-interface Host {
-  hostId: string;
-  label: string;
-  kind: string;
-  reachable: boolean;
-  stateVersion: number;
-  resources?: {
-    cpuPercent: number;
-    memoryPercent: number;
-    load1: number;
-  } | null;
-  capabilities: Record<string, boolean>;
-  installState?: string;
-  tailscaleNodeId?: string;
-  voter?: boolean;
-}
-interface EntityStatus {
-  activeHostId: string | null;
-  selfHostId: string;
-  pin: { hostId: string | null };
-  membership: { epoch: number; voters: string[] };
-  policy: { autoMoveEnabled: boolean; shutdownGuardEnabled: boolean };
-}
-interface TailscaleNode {
-  id: string;
-  hostName: string;
-  platform: string;
-  online: boolean;
-  addresses: string[];
-}
-interface AuthStatus {
-  passkeyRegistered: boolean;
-  passwordConfigured: boolean;
-  totpEnabled: boolean;
-  lockedUntil: string | null;
-}
 
 const jsonHeaders = { "content-type": "application/json" };
 const post = async (path: string, body: unknown) => {
@@ -61,11 +31,11 @@ const get = async <A,>(path: string): Promise<A> => {
 const base64 = (buffer: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(buffer)));
 
 export function TessMachinesSettings() {
-  const [status, setStatus] = useState<EntityStatus | null>(null);
-  const [hosts, setHosts] = useState<Host[]>([]);
-  const [nodes, setNodes] = useState<TailscaleNode[]>([]);
+  const [status, setStatus] = useState<TessEntityStatus | null>(null);
+  const [hosts, setHosts] = useState<TessEntityHost[]>([]);
+  const [nodes, setNodes] = useState<TessEntityTailscaleNode[]>([]);
   const [tailscaleConnected, setTailscaleConnected] = useState<boolean | null>(null);
-  const [auth, setAuth] = useState<AuthStatus | null>(null);
+  const [auth, setAuth] = useState<TessEntityAuthStatus | null>(null);
   const [password, setPassword] = useState("");
   const [totpSecret, setTotpSecret] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -75,10 +45,12 @@ export function TessMachinesSettings() {
   const refresh = async () => {
     try {
       const [nextStatus, hostResponse, tailscale, nextAuth] = await Promise.all([
-        get<EntityStatus>("/api/tess/entity/status"),
-        get<{ hosts: Host[] }>("/api/tess/entity/hosts"),
-        get<{ connected: boolean; nodes: TailscaleNode[] }>("/api/tess/entity/tailscale/status"),
-        get<AuthStatus>("/api/tess/entity/auth/status"),
+        get<TessEntityStatus>("/api/tess/entity/status"),
+        get<{ hosts: TessEntityHost[] }>("/api/tess/entity/hosts"),
+        get<{ connected: boolean; nodes: TessEntityTailscaleNode[] }>(
+          "/api/tess/entity/tailscale/status",
+        ),
+        get<TessEntityAuthStatus>("/api/tess/entity/auth/status"),
       ]);
       setStatus(nextStatus);
       setHosts(hostResponse.hosts);
@@ -168,7 +140,7 @@ export function TessMachinesSettings() {
     });
 
   const knownNodeIds = new Set(hosts.map((host) => host.tailscaleNodeId).filter(Boolean));
-  const capabilityNames = (host: Host) =>
+  const capabilityNames = (host: TessEntityHost) =>
     Object.entries(host.capabilities)
       .filter(([, enabled]) => enabled)
       .map(([name]) => name)
@@ -200,7 +172,7 @@ export function TessMachinesSettings() {
           <label className="flex items-center gap-2 text-sm">
             <input
               type="checkbox"
-              checked={status?.policy.autoMoveEnabled ?? true}
+              checked={status?.policy?.autoMoveEnabled ?? true}
               disabled={busy || status === null}
               onChange={(event) =>
                 void act(() =>
@@ -213,7 +185,7 @@ export function TessMachinesSettings() {
           <label className="flex items-center gap-2 text-sm">
             <input
               type="checkbox"
-              checked={status?.policy.shutdownGuardEnabled ?? true}
+              checked={status?.policy?.shutdownGuardEnabled ?? true}
               disabled={busy || status === null}
               onChange={(event) =>
                 void act(() =>
@@ -238,9 +210,7 @@ export function TessMachinesSettings() {
             disabled={busy}
             onClick={() =>
               void act(async () => {
-                const result = await get<{ connected: boolean; nodes: TailscaleNode[] }>(
-                  "/api/tess/entity/tailscale/connect",
-                );
+                const result = await post("/api/tess/entity/tailscale/connect", {});
                 setTailscaleConnected(result.connected);
                 setNodes(result.nodes);
               })
@@ -252,7 +222,7 @@ export function TessMachinesSettings() {
         <div className="space-y-2">
           {nodes.map((node) => (
             <div
-              key={node.id}
+              key={node.nodeId}
               className="flex items-center justify-between rounded-md border p-3 text-sm"
             >
               <div>
@@ -262,7 +232,7 @@ export function TessMachinesSettings() {
                   {node.addresses[0] ?? gt("no tailnet address")}
                 </div>
               </div>
-              {knownNodeIds.has(node.id) ? (
+              {knownNodeIds.has(node.nodeId) ? (
                 <span className="text-xs text-muted-foreground">
                   <T>Offered</T>
                 </span>
@@ -274,7 +244,7 @@ export function TessMachinesSettings() {
                   onClick={() =>
                     void act(() =>
                       post("/api/tess/entity/tailscale/pair", {
-                        tailscaleNodeId: node.id,
+                        nodeId: node.nodeId,
                         consent: true,
                       }),
                     )
