@@ -167,3 +167,51 @@ it.effect(
       expect(chat.text).toContain("Krish uses dated evidence");
     }).pipe(Effect.provide(layerTest), Effect.scoped),
 );
+
+it.effect("resolves scoped owner aliases when retrieving vague references", () =>
+  Effect.gen(function* () {
+    const kernel = yield* TessKernel.TessKernelService;
+    const target = yield* kernel.run((stores) =>
+      stores.memory.remember({
+        text: "project:study-command-center stores VERITY planner state",
+        kind: "semantic",
+        scope: "tess/owner",
+        provenance: "test",
+        subject: "owner",
+      }),
+    );
+    yield* kernel.run((stores) => {
+      const source = stores.memory.remember({
+        text: "Lira means project:study-command-center",
+        kind: "semantic",
+        scope: "tess/owner",
+        provenance: "test",
+        subject: "owner",
+      });
+      stores.personal.addAlias({
+        phrase: "lira",
+        entityId: "project:study-command-center",
+        scope: "tess/owner",
+        subject: "owner",
+        sourceId: source,
+      });
+      stores.memory.remember({
+        text: "project:other-store keeps planner state",
+        kind: "semantic",
+        scope: "tess/owner",
+        provenance: "test",
+        subject: "owner",
+      });
+    });
+    const contexts = yield* TessContextService.TessContextService;
+    const assembled = yield* contexts.assemble({
+      input: "what is happening in Lira?",
+      messages: [],
+      providerInstanceId: "codex",
+      model: "gpt-5",
+      mode: "chat",
+    });
+    expect(assembled.memoryIds).toContain(target);
+    expect(assembled.text).toContain("project:study-command-center");
+  }).pipe(Effect.provide(layerTest), Effect.scoped),
+);

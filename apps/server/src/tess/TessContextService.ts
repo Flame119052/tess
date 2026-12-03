@@ -124,10 +124,21 @@ export const layer = Layer.effect(
           const forbidden = stores.personal
             .listNeverSay()
             .map((rule) => rule.phrase.toLocaleLowerCase("en-US"));
+          const aliasEntities = stores.personal
+            .listAliases()
+            .filter(
+              (alias) =>
+                alias.subject === "owner" &&
+                alias.scope === TESS_OWNER_MEMORY_SCOPE &&
+                query.toLocaleLowerCase("en-US").includes(alias.phrase),
+            )
+            .map((alias) => alias.entityId)
+            .slice(0, 4);
+          const retrievalQuery = [query, ...aliasEntities].filter(Boolean).join(" ");
           const memories =
             retentionOk && hasQuery
               ? stores.memory
-                  .recallAll({ query, limit: 100, subject: "owner" })
+                  .recallAll({ query: retrievalQuery, limit: 100, subject: "owner" })
                   .filter(
                     (memory) =>
                       !forbidden.some((phrase) =>
