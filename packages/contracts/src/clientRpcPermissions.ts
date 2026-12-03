@@ -42,6 +42,10 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.browserExtensionStop]: AuthOrchestrationOperateScope,
   [WS_METHODS.browserExtensionStatus]: AuthOrchestrationReadScope,
   [WS_METHODS.subscribeBrowserExtensionEvents]: AuthOrchestrationReadScope,
+  [WS_METHODS.computerUseRoute]: AuthOrchestrationOperateScope,
+  [WS_METHODS.computerUseStopAll]: AuthOrchestrationOperateScope,
+  [WS_METHODS.computerUseStatus]: AuthOrchestrationReadScope,
+  [WS_METHODS.subscribeComputerUseEvents]: AuthOrchestrationReadScope,
   // Stopping a server signals its processes, as closing a terminal does.
   [WS_METHODS.previewStopLocalServer]: AuthTerminalOperateScope,
   [WS_METHODS.serverRunStorageCleanup]: AuthSettingsWriteScope,

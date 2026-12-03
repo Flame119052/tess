@@ -67,6 +67,8 @@ import * as TessBrowserHttp from "./tess/browserHttp.ts";
 import { layerTessBrowserToolRegistration } from "./tess/TessBrowserTools.ts";
 import { layerTessScreenToolRegistration } from "./tess/TessScreenTools.ts";
 import { layerTessExtensionToolRegistration } from "./tess/TessExtensionTools.ts";
+import { layerTessComputerUseToolRegistration } from "./tess/TessComputerUseTools.ts";
+import * as ComputerUseService from "./computerUse/ComputerUseService.ts";
 import * as BrowserExtensionService from "./browserExtension/BrowserExtensionService.ts";
 import * as TessBrowserService from "./tess/TessBrowserService.ts";
 import { layerTessWorkerToolRegistration } from "./tess/TessWorkerTools.ts";
@@ -934,12 +936,15 @@ const layerTessRuntime = Layer.mergeAll(
   layerTessBrowserToolRegistration,
   layerTessScreenToolRegistration,
   layerTessExtensionToolRegistration,
+  ComputerUseService.layer,
+  layerTessComputerUseToolRegistration,
 ).pipe(
   Layer.provide(TessModelClient.layer),
   Layer.provide(TessWorkerService.layer),
   Layer.provide(TessBrowserService.layer),
   Layer.provide(BrowserExtensionService.layer),
   Layer.provide(ScreenControlService.layer.pipe(Layer.provide(TessWorkspaceNative.layer))),
+  Layer.provide(BackgroundWorkspaceService.layer.pipe(Layer.provide(TessWorkspaceNative.layer))),
   Layer.provide(TessToolRegistry.layer),
   Layer.provide(TessTraceRecorder.layer),
   Layer.provide(TessSessionLifecycle.layer),

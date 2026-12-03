@@ -233,6 +233,7 @@ import * as WorkspaceFileSystem from "./workspace/WorkspaceFileSystem.ts";
 import * as BackgroundWorkspaceService from "./workspace/background/BackgroundWorkspaceService.ts";
 import * as ScreenControlService from "./screen/ScreenControlService.ts";
 import * as BrowserExtensionService from "./browserExtension/BrowserExtensionService.ts";
+import * as ComputerUseService from "./computerUse/ComputerUseService.ts";
 import { readWorkflowScript } from "./orchestration-v2/workflowScriptQuery.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
@@ -1609,6 +1610,7 @@ export const layerWsRpc = (
       const backgroundWorkspace = yield* BackgroundWorkspaceService.BackgroundWorkspaceService;
       const screenControl = yield* ScreenControlService.ScreenControlService;
       const browserExtension = yield* BrowserExtensionService.BrowserExtensionService;
+      const computerUse = yield* ComputerUseService.ComputerUseService;
       const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
@@ -3523,6 +3525,10 @@ export const layerWsRpc = (
         [WS_METHODS.browserExtensionAct]: (input) => browserExtension.act(input),
         [WS_METHODS.browserExtensionStop]: (input) => browserExtension.stop(input),
         [WS_METHODS.subscribeBrowserExtensionEvents]: (_input) => browserExtension.events,
+        [WS_METHODS.computerUseRoute]: (input) => computerUse.route(input),
+        [WS_METHODS.computerUseStatus]: (_input) => computerUse.status({}),
+        [WS_METHODS.computerUseStopAll]: (input) => computerUse.stopAll(input),
+        [WS_METHODS.subscribeComputerUseEvents]: (_input) => computerUse.events,
         [WS_METHODS.deviceConfigure]: (input) => deviceService.configure(input),
         [WS_METHODS.deviceTestHost]: (input) => deviceService.testHost(input),
         [WS_METHODS.deviceEasAccount]: (input) => deviceService.easAccount(input),

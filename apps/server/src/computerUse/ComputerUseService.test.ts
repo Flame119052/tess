@@ -1,0 +1,294 @@
+import type {
+  BackgroundWorkspaceSnapshot,
+  BrowserExtensionSession,
+  ScreenControlSnapshot,
+} from "@t3tools/contracts";
+import { BrowserExtensionError } from "@t3tools/contracts";
+import { expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+
+import { BrowserExtensionService } from "../browserExtension/BrowserExtensionService.ts";
+import { ScreenControlService } from "../screen/ScreenControlService.ts";
+import { TessBrowserService } from "../tess/TessBrowserService.ts";
+import { BackgroundWorkspaceService } from "../workspace/background/BackgroundWorkspaceService.ts";
+import { ComputerUseService, layer } from "./ComputerUseService.ts";
+
+const at = "2026-01-01T00:00:00.000Z";
+
+const extensionSession = (state: BrowserExtensionSession["state"]): BrowserExtensionSession => ({
+  sessionId: "ext-session" as BrowserExtensionSession["sessionId"],
+  browserId: "browser" as BrowserExtensionSession["browserId"],
+  state,
+  createdAt: at,
+  updatedAt: at,
+  allowedOrigins: ["github.com" as BrowserExtensionSession["allowedOrigins"][number]],
+  tabs: [
+    {
+      tabId: 1,
+      url: "https://github.com/",
+      title: "GitHub",
+      sharedByUser: false,
+    },
+  ],
+  audit: [],
+  lastError: null,
+});
+
+const workspaceSnapshot = (
+  state: BackgroundWorkspaceSnapshot["state"],
+): BackgroundWorkspaceSnapshot => ({
+  id: "workspace-session" as BackgroundWorkspaceSnapshot["id"],
+  threadId: null,
+  label: "Hidden work" as BackgroundWorkspaceSnapshot["label"],
+  state,
+  createdAt: at,
+  updatedAt: at,
+  nativeAvailable: true,
+  degraded: false,
+  diagnostics: [],
+  permissions: { screenRecording: "granted", accessibility: "granted" },
+  display: {
+    displayId: 1,
+    frame: { x: 0, y: 0, width: 1440, height: 900 },
+    width: 1440,
+    height: 900,
+  },
+  windows: [],
+  browserTabs: [],
+  audit: [],
+});
+
+const screenSnapshot = (state: ScreenControlSnapshot["state"]): ScreenControlSnapshot => ({
+  sessionId: "screen-session" as ScreenControlSnapshot["sessionId"],
+  state,
+  createdAt: at,
+  updatedAt: at,
+  available: true,
+  permissions: { screenRecording: "granted", accessibility: "granted" },
+  windows: [],
+  audit: [],
+  lastError: null,
+});
+
+const browserState = (running: boolean) => ({
+  running,
+  mode: "headless" as const,
+  pid: running ? 123 : null,
+  activeTabId: running ? "tab" : null,
+  tabs: running ? [{ id: "tab", url: "https://example.com", title: "Example" }] : [],
+  lastAction: null,
+  lastActionAt: null,
+  lastError: null,
+});
+
+const fixture = (
+  input: {
+    readonly privateRunning?: boolean;
+    readonly extensionActive?: boolean;
+    readonly workspaceActive?: boolean;
+    readonly screenActive?: boolean;
+  } = {},
+) => {
+  const calls = {
+    browserOpens: [] as Array<unknown>,
+    closeBrowser: 0,
+    extensionOpens: [] as Array<unknown>,
+    extensionStops: [] as Array<unknown>,
+    workspaceStarts: [] as Array<unknown>,
+    workspaceStops: [] as Array<unknown>,
+    screenStarts: [] as Array<unknown>,
+    screenStops: [] as Array<unknown>,
+  };
+  let privateRunning = input.privateRunning === true;
+  let extensionActive = input.extensionActive === true;
+  let workspaceActive = input.workspaceActive === true;
+  let screenActive = input.screenActive === true;
+  const privateBrowser = TessBrowserService.of({
+    browserState: Effect.sync(() => browserState(privateRunning)),
+    excalidrawState: Effect.succeed({
+      active: false,
+      target: null,
+      localUrl: null,
+      title: null,
+      theme: null,
+      nodeCount: 0,
+      linkCount: 0,
+      revision: 0,
+      fallbackReason: null,
+      lastExportPaths: null,
+      updatedAt: null,
+      lastError: null,
+    }),
+    events: Stream.empty,
+    executeBrowser: (command) => {
+      calls.browserOpens.push(command);
+      return Effect.succeed({ ok: true });
+    },
+    executeExcalidraw: () => Effect.succeed({ ok: true }),
+    closeBrowser: Effect.sync(() => {
+      calls.closeBrowser += 1;
+      privateRunning = false;
+      return { closed: true };
+    }),
+    closeExcalidraw: Effect.succeed({ closed: true }),
+  });
+  const pairedBrowser = BrowserExtensionService.of({
+    pairStart: () => Effect.dieMessage("unused"),
+    status: Effect.sync(() => ({
+      relayPort: 1,
+      browsers: [],
+      sessions: extensionActive ? [extensionSession("active")] : [],
+    })),
+    unpair: () => Effect.dieMessage("unused"),
+    open: (openInput) => {
+      calls.extensionOpens.push(openInput);
+      return Effect.succeed(extensionSession("active"));
+    },
+    act: () => Effect.dieMessage("unused"),
+    stop: (stopInput) => {
+      calls.extensionStops.push(stopInput);
+      if (input.extensionStopFails === true) {
+        return Effect.fail(
+          new BrowserExtensionError({ operation: "stop", reason: "browser did not answer" }),
+        );
+      }
+      extensionActive = false;
+      return Effect.succeed(extensionSession("stopped"));
+    },
+    events: Stream.empty,
+  });
+  const backgroundWorkspace = BackgroundWorkspaceService.of({
+    start: (startInput) => {
+      calls.workspaceStarts.push(startInput);
+      return Effect.succeed(workspaceSnapshot("running"));
+    },
+    status: () =>
+      Effect.succeed({
+        sessions: workspaceActive ? [workspaceSnapshot("running")] : [],
+      }),
+    snapshot: () => Effect.dieMessage("unused"),
+    act: () => Effect.dieMessage("unused"),
+    stop: (stopInput) => {
+      calls.workspaceStops.push(stopInput);
+      workspaceActive = false;
+      return Effect.succeed(workspaceSnapshot("stopped"));
+    },
+    events: Stream.empty,
+  });
+  const realScreen = ScreenControlService.of({
+    start: (startInput) => {
+      calls.screenStarts.push(startInput);
+      return Effect.succeed(screenSnapshot("active"));
+    },
+    status: () => Effect.sync(() => (screenActive ? screenSnapshot("active") : null)),
+    act: () => Effect.dieMessage("unused"),
+    stop: (stopInput) => {
+      calls.screenStops.push(stopInput);
+      screenActive = false;
+      return Effect.succeed(screenSnapshot("stopped"));
+    },
+    events: Stream.empty,
+  });
+  const testLayer = layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.succeed(TessBrowserService, privateBrowser),
+        Layer.succeed(BrowserExtensionService, pairedBrowser),
+        Layer.succeed(BackgroundWorkspaceService, backgroundWorkspace),
+        Layer.succeed(ScreenControlService, realScreen),
+      ),
+    ),
+  );
+  return { calls, testLayer };
+};
+
+it.effect("routes tasks to the safest matching computer-control surface", () => {
+  const { calls, testLayer } = fixture();
+  return Effect.gen(function* () {
+    const service = yield* ComputerUseService;
+    const screen = yield* service.route({ task: "Use my screen and move the mouse" });
+    expect(screen.mode).toBe("realScreen");
+    expect(calls.screenStarts).toHaveLength(1);
+
+    const paired = yield* service.route({
+      task: "Use my logged-in browser to open GitHub",
+      url: "https://github.com/notifications",
+    });
+    expect(paired.mode).toBe("pairedBrowser");
+    expect(calls.extensionOpens[0]).toMatchObject({
+      url: "https://github.com/notifications",
+      allowedOrigins: ["github.com"],
+    });
+
+    const privateRoute = yield* service.route({
+      task: "Open the public documentation",
+      url: "https://example.com/docs",
+    });
+    expect(privateRoute.mode).toBe("privateBrowser");
+    expect(calls.browserOpens[0]).toMatchObject({
+      action: "open",
+      url: "https://example.com/docs",
+    });
+
+    const hidden = yield* service.route({
+      task: "Arrange this test application in the background",
+    });
+    expect(hidden.mode).toBe("backgroundWorkspace");
+    expect(calls.workspaceStarts.length).toBeGreaterThan(0);
+  }).pipe(Effect.provide(testLayer), Effect.scoped);
+});
+
+it.effect("one kill switch stops every active computer-control surface", () => {
+  const { calls, testLayer } = fixture({
+    privateRunning: true,
+    extensionActive: true,
+    workspaceActive: true,
+    screenActive: true,
+  });
+  return Effect.gen(function* () {
+    const service = yield* ComputerUseService;
+    const result = yield* service.stopAll({ reason: "test kill switch" });
+    expect(result.errors).toEqual([]);
+    expect(result.stopped.map((item) => item.mode).sort()).toEqual([
+      "backgroundWorkspace",
+      "pairedBrowser",
+      "privateBrowser",
+      "realScreen",
+    ]);
+    expect(calls.closeBrowser).toBe(1);
+    expect(calls.extensionStops[0]).toMatchObject({
+      sessionId: "ext-session",
+      reason: "test kill switch",
+    });
+    expect(calls.workspaceStops[0]).toEqual({ sessionId: "workspace-session", panic: true });
+    expect(calls.screenStops[0]).toMatchObject({ sessionId: "screen-session", panic: true });
+    const status = yield* service.status({});
+    expect(status.targets).toEqual([]);
+  }).pipe(Effect.provide(testLayer), Effect.scoped);
+});
+
+it.effect("the kill switch keeps stopping other surfaces when one backend fails", () => {
+  const { calls, testLayer } = fixture({
+    privateRunning: true,
+    extensionActive: true,
+    workspaceActive: true,
+    screenActive: true,
+    extensionStopFails: true,
+  });
+  return Effect.gen(function* () {
+    const service = yield* ComputerUseService;
+    const result = yield* service.stopAll({ reason: "test kill switch" });
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toMatchObject({ mode: "pairedBrowser", targetId: "ext-session" });
+    expect(result.stopped.map((item) => item.mode).sort()).toEqual([
+      "backgroundWorkspace",
+      "privateBrowser",
+      "realScreen",
+    ]);
+    expect(calls.closeBrowser).toBe(1);
+    expect(calls.workspaceStops).toHaveLength(1);
+    expect(calls.screenStops).toHaveLength(1);
+  }).pipe(Effect.provide(testLayer), Effect.scoped);
+});

@@ -239,6 +239,10 @@
       "types": "./src/state/browserExtension.ts",
       "default": "./src/state/browserExtension.ts"
     },
+    "./state/computerUse": {
+      "types": "./src/state/computerUse.ts",
+      "default": "./src/state/computerUse.ts"
+    },
     "./state/attachments": {
       "types": "./src/state/attachments.ts",
       "default": "./src/state/attachments.ts"

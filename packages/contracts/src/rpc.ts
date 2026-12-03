@@ -138,6 +138,16 @@ import {
   ScreenControlStopInput,
 } from "./screenControl.ts";
 import {
+  ComputerUseError,
+  ComputerUseEvent,
+  ComputerUseRouteInput,
+  ComputerUseRouteResult,
+  ComputerUseStatusInput,
+  ComputerUseStatusResult,
+  ComputerUseStopAllInput,
+  ComputerUseStopAllResult,
+} from "./computerUse.ts";
+import {
   BrowserExtensionActInput,
   BrowserExtensionActResult,
   BrowserExtensionError,
@@ -562,6 +572,9 @@ export const WS_METHODS = {
   browserExtensionOpen: "browserExtension.open",
   browserExtensionAct: "browserExtension.act",
   browserExtensionStop: "browserExtension.stop",
+  computerUseRoute: "computerUse.route",
+  computerUseStatus: "computerUse.status",
+  computerUseStopAll: "computerUse.stopAll",
   filesystemGetMetadata: "filesystem.getMetadata",
   agentSessionsScan: "agentSessions.scan",
   agentSessionsImport: "agentSessions.import",
@@ -796,6 +809,7 @@ export const WS_METHODS = {
   subscribeBackgroundWorkspaceEvents: "subscribeBackgroundWorkspaceEvents",
   subscribeScreenControlEvents: "subscribeScreenControlEvents",
   subscribeBrowserExtensionEvents: "subscribeBrowserExtensionEvents",
+  subscribeComputerUseEvents: "subscribeComputerUseEvents",
   subscribeDiscoveredLocalServers: "subscribeDiscoveredLocalServers",
   subscribeDeviceState: "subscribeDeviceState",
   subscribeServerConfig: "subscribeServerConfig",
@@ -2168,6 +2182,31 @@ const WsSubscribeBrowserExtensionEventsRpc = Rpc.make(WS_METHODS.subscribeBrowse
   stream: true,
 });
 
+const WsComputerUseRouteRpc = Rpc.make(WS_METHODS.computerUseRoute, {
+  payload: ComputerUseRouteInput,
+  success: ComputerUseRouteResult,
+  error: Schema.Union([ComputerUseError, EnvironmentAuthorizationError]),
+});
+
+const WsComputerUseStatusRpc = Rpc.make(WS_METHODS.computerUseStatus, {
+  payload: ComputerUseStatusInput,
+  success: ComputerUseStatusResult,
+  error: Schema.Union([ComputerUseError, EnvironmentAuthorizationError]),
+});
+
+const WsComputerUseStopAllRpc = Rpc.make(WS_METHODS.computerUseStopAll, {
+  payload: ComputerUseStopAllInput,
+  success: ComputerUseStopAllResult,
+  error: Schema.Union([ComputerUseError, EnvironmentAuthorizationError]),
+});
+
+const WsSubscribeComputerUseEventsRpc = Rpc.make(WS_METHODS.subscribeComputerUseEvents, {
+  payload: Schema.Struct({}),
+  success: ComputerUseEvent,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
 const WsPreviewOpenRpc = Rpc.make(WS_METHODS.previewOpen, {
   payload: PreviewOpenInput,
   success: PreviewSessionSnapshot,
@@ -2895,6 +2934,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsBrowserExtensionActRpc,
   WsBrowserExtensionStopRpc,
   WsSubscribeBrowserExtensionEventsRpc,
+  WsComputerUseRouteRpc,
+  WsComputerUseStatusRpc,
+  WsComputerUseStopAllRpc,
+  WsSubscribeComputerUseEventsRpc,
   WsPreviewOpenRpc,
   WsPreviewResizeRpc,
   WsPreviewAdjustRpc,
