@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off -- a stable hash for per-role session ids; no Effect API is needed for it.
 import * as NodeCrypto from "node:crypto";
 
 import type { TessMindRole, TessMindRoleConfig, TessMindRoles } from "@t3tools/contracts";
@@ -65,7 +66,7 @@ export const makeRoleCaller = Effect.gen(function* () {
     maxTokens: number,
   ) {
     if (Option.isNone(clientOption) || !isLoopback(config.localBaseUrl)) return null;
-    const started = Date.now();
+    const started = performance.now();
     const text = yield* collectText(
       clientOption.value.streamChat({
         providerMode: "openai-compatible",
@@ -85,7 +86,7 @@ export const makeRoleCaller = Effect.gen(function* () {
       backend: "local",
       inputTokens: estimateTokens(system + user),
       outputTokens: estimateTokens(text.value),
-      ms: Date.now() - started,
+      ms: performance.now() - started,
     } satisfies RoleCompletion;
   });
 
@@ -99,7 +100,7 @@ export const makeRoleCaller = Effect.gen(function* () {
     const settings = yield* settingsOption.value.getSettings.pipe(Effect.option);
     if (Option.isNone(settings)) return null;
     const config = settings.value.tessRuntime;
-    const started = Date.now();
+    const started = performance.now();
     if (config.providerMode === "subscription-cli") {
       const model = config.subscriptionModel.trim() || config.model.trim();
       if (Option.isNone(subscriptionOption) || !config.subscriptionProviderInstanceId || !model)
@@ -125,7 +126,7 @@ export const makeRoleCaller = Effect.gen(function* () {
         backend: "brain-subscription",
         inputTokens: estimateTokens(system + user),
         outputTokens: estimateTokens(text.value),
-        ms: Date.now() - started,
+        ms: performance.now() - started,
       } satisfies RoleCompletion;
     }
     if (Option.isNone(clientOption) || !config.baseUrl.trim()) return null;
@@ -156,7 +157,7 @@ export const makeRoleCaller = Effect.gen(function* () {
       backend: "brain-http",
       inputTokens: estimateTokens(system + user),
       outputTokens: estimateTokens(text.value),
-      ms: Date.now() - started,
+      ms: performance.now() - started,
     } satisfies RoleCompletion;
   });
 

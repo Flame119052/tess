@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off -- onnxruntime and the tokenizer load from local files synchronously; this is a plain adapter, not Effect code.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

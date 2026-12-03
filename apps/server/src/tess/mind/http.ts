@@ -48,7 +48,7 @@ import { TessMindError, TessMindService } from "./TessMindService.ts";
 
 const MAX_BODY_BYTES = 32 * 1024;
 const NO_STORE = { "cache-control": "no-store" } as const;
-const STATUS: Readonly<Record<typeof TessMindErrorCode.Type, number>> = {
+const STATUS: Readonly<Record<TessMindErrorCode, number>> = {
   not_found: 404,
   conflict: 409,
   invalid: 400,
@@ -84,7 +84,7 @@ const readBody = Effect.fn("TessMindHttp.readBody")(function* <A>(
     Effect.option,
   );
   if (Option.isNone(json)) return undefined;
-  return yield* Schema.decodeUnknownEffect(schema)(json.value).pipe(
+  return yield* Schema.decodeEffect(schema)(json.value).pipe(
     Effect.option,
     Effect.map(Option.getOrUndefined),
   );
@@ -242,7 +242,7 @@ export const layer = Layer.mergeAll(
           after: String(body.value),
           evidence: [],
           actor: "owner",
-          status: "accepted",
+          status: "applied",
         });
       })
       .pipe(Effect.flatMap(() => mind.persona)),

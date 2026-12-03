@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off -- only a synchronous existence probe of the local embedder directory at layer build.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -21,6 +22,7 @@ import {
   dreamV2Prompt,
   parseDreamV2,
   planContext,
+  snippet,
   sanitizeContextPolicy,
   type ContextCandidate,
   type ContextPlan,
@@ -30,7 +32,9 @@ import {
   type MoodReading,
   type RetrievalSettings,
 } from "@t3tools/tess-kernel";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -171,7 +175,7 @@ export const layer = Layer.effect(
     const callRole = yield* makeRoleCaller;
     const events = yield* PubSub.unbounded<TessMindEvent>();
     const dreaming = yield* Ref.make(false);
-    const fail = (code: typeof TessMindErrorCode.Type) => (error: unknown) =>
+    const fail = (code: TessMindErrorCode) => (error: unknown) =>
       new TessMindError({
         code,
         detail: error instanceof Error ? error.message : String(error),
@@ -196,10 +200,10 @@ export const layer = Layer.effect(
       embedder.pipe(
         Effect.flatMap((e) =>
           e
-            ? Effect.tryPromise(() => e.embedQuery(text)).pipe(
+            ? Effect.tryPromise({ try: () => e.embedQuery(text), catch: () => null }).pipe(
                 Effect.orElseSucceed(() => undefined),
               )
-            : Effect.succeed(undefined),
+            : Effect.undefined,
         ),
       );
 
@@ -230,27 +234,31 @@ export const layer = Layer.effect(
       };
     });
 
+    const dayOf = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms)).slice(0, 10);
     const recordUsage = (completion: { inputTokens: number; outputTokens: number }) =>
-      run((mind) => {
-        const day = new Date().toISOString().slice(0, 10);
-        const current = parseJson(mind.kv.get(usageKey(day))?.value, {
-          calls: 0,
-          inputTokens: 0,
-          outputTokens: 0,
-        });
-        mind.kv.set(
-          usageKey(day),
-          JSON.stringify({
-            calls: current.calls + 1,
-            inputTokens: current.inputTokens + completion.inputTokens,
-            outputTokens: current.outputTokens + completion.outputTokens,
-          }),
-        );
-      }).pipe(Effect.ignore);
+      Effect.flatMap(Clock.currentTimeMillis, (now) =>
+        run((mind) => {
+          const day = dayOf(now);
+          const current = parseJson(mind.kv.get(usageKey(day))?.value, {
+            calls: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+          });
+          mind.kv.set(
+            usageKey(day),
+            JSON.stringify({
+              calls: current.calls + 1,
+              inputTokens: current.inputTokens + completion.inputTokens,
+              outputTokens: current.outputTokens + completion.outputTokens,
+            }),
+          );
+        }),
+      ).pipe(Effect.ignore);
 
     const ingestTurn: TessMindService["Service"]["ingestTurn"] = Effect.fn(
       "TessMindService.ingestTurn",
     )(function* (input) {
+      const turnAt = yield* Clock.currentTimeMillis;
       const signals = classifyTurn({
         text: input.userText,
         recentUserTexts: input.recentUserTexts,
@@ -302,7 +310,7 @@ export const layer = Layer.effect(
             confidence: 0.6,
           });
           mind.retriever.setMeta(episode, {
-            eventAt: Date.now(),
+            eventAt: turnAt,
             sessionId: input.sessionId,
             messageId: input.messageId ?? null,
             source: input.source,
@@ -358,9 +366,10 @@ export const layer = Layer.effect(
       if (Option.isSome(appraisal)) {
         const e = yield* embedder;
         if (e) {
-          const vector = yield* Effect.tryPromise(() => e.embedPassages([input.userText])).pipe(
-            Effect.option,
-          );
+          const vector = yield* Effect.tryPromise({
+            try: () => e.embedPassages([input.userText]),
+            catch: () => null,
+          }).pipe(Effect.option);
           if (Option.isSome(vector))
             yield* run((mind) =>
               mind.retriever.setEmbedding(appraisal.value.episode, vector.value[0]!),
@@ -373,12 +382,14 @@ export const layer = Layer.effect(
       }
     });
 
-    const latestMood = run((mind) => {
-      const stored = mind.kv.get(KV_MOOD);
-      if (!stored) return null;
-      const parsed = JSON.parse(stored.value) as { at: number; reading: MoodReading };
-      return Date.now() - parsed.at <= MOOD_FRESH_MS ? parsed.reading : null;
-    });
+    const latestMood = Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      run((mind) => {
+        const stored = mind.kv.get(KV_MOOD);
+        if (!stored) return null;
+        const parsed = JSON.parse(stored.value) as { at: number; reading: MoodReading };
+        return now - parsed.at <= MOOD_FRESH_MS ? parsed.reading : null;
+      }),
+    );
 
     const persona = Effect.gen(function* () {
       const mood = yield* latestMood.pipe(Effect.orElseSucceed(() => null));
@@ -389,26 +400,27 @@ export const layer = Layer.effect(
     });
 
     const voiceAffect: TessMindService["Service"]["voiceAffect"] = (input) =>
-      run((mind) => {
-        const reading = mind.mood.observe(input.subject, {
-          features: input.features,
-          senseVoiceEmotion: input.senseVoiceEmotion ?? null,
-        });
-        mind.events.append({
-          kind: "voice.affect",
-          subject: input.subject,
-          provenance: { source: "voice" },
-          payload: { status: reading.status, cues: reading.cues, arousalZ: reading.arousalZ },
-        });
-        if (input.subject === "owner")
-          mind.kv.set(KV_MOOD, JSON.stringify({ at: Date.now(), reading }));
-        return reading;
-      });
+      Effect.flatMap(Clock.currentTimeMillis, (now) =>
+        run((mind) => {
+          const reading = mind.mood.observe(input.subject, {
+            features: input.features,
+            senseVoiceEmotion: input.senseVoiceEmotion ?? null,
+          });
+          mind.events.append({
+            kind: "voice.affect",
+            subject: input.subject,
+            provenance: { source: "voice" },
+            payload: { status: reading.status, cues: reading.cues, arousalZ: reading.arousalZ },
+          });
+          if (input.subject === "owner") mind.kv.set(KV_MOOD, JSON.stringify({ at: now, reading }));
+          return reading;
+        }),
+      );
 
     const contextPlan: TessMindService["Service"]["contextPlan"] = Effect.fn(
       "TessMindService.contextPlan",
     )(function* (input) {
-      const started = Date.now();
+      const started = yield* Clock.currentTimeMillis;
       const settings = yield* readSettings.pipe(Effect.option);
       const knobs = Option.isSome(settings) ? settings.value.policy : DEFAULT_CONTEXT_POLICY;
       const retrieval = Option.isSome(settings)
@@ -417,9 +429,7 @@ export const layer = Layer.effect(
       const personal = input.subject !== "unknown";
       const [queryEmbedding, now, mood] = yield* Effect.all(
         [
-          personal && retrieval.mode !== "fts"
-            ? embedQuery(input.input)
-            : Effect.succeed(undefined),
+          personal && retrieval.mode !== "fts" ? embedQuery(input.input) : Effect.undefined,
           personal && Option.isSome(liveOption)
             ? liveOption.value
                 .contextSummary({ limit: input.mode === "voice" ? 2 : 4 })
@@ -440,7 +450,7 @@ export const layer = Layer.effect(
             id: "now",
             text: now,
             subject: input.subject,
-            observedAt: Date.now(),
+            observedAt: started,
           });
         if (mood && input.subject === "owner")
           out.push({
@@ -480,11 +490,17 @@ export const layer = Layer.effect(
           limit: 8,
           settings: retrieval,
         });
+        const memoryBytes = Math.max(
+          60,
+          (input.mode === "voice"
+            ? knobs.slots.memories.voiceBytes
+            : knobs.slots.memories.textBytes) - 10,
+        );
         for (const m of result.memories)
           out.push({
             slot: "memories",
             id: m.id,
-            text: m.text,
+            text: snippet(m.text, input.input, memoryBytes),
             subject: input.subject,
             relevance: m.relevance,
             observedAt: m.eventAt ?? m.created,
@@ -515,9 +531,9 @@ export const layer = Layer.effect(
         windowText: input.windowText,
         candidates,
         knobs,
-        now: Date.now(),
+        now: started,
       });
-      return { ...plan, ms: Date.now() - started };
+      return { ...plan, ms: (yield* Clock.currentTimeMillis) - started };
     });
 
     const contextPreview: TessMindService["Service"]["contextPreview"] = (input) =>
@@ -570,9 +586,10 @@ export const layer = Layer.effect(
         Effect.orElseSucceed(() => []),
       );
       if (missing.length === 0) return 0;
-      const vectors = yield* Effect.tryPromise(() =>
-        e.embedPassages(missing.map((m) => m.text)),
-      ).pipe(Effect.option);
+      const vectors = yield* Effect.tryPromise({
+        try: () => e.embedPassages(missing.map((m) => m.text)),
+        catch: () => null,
+      }).pipe(Effect.option);
       if (Option.isNone(vectors)) return 0;
       yield* run((mind) =>
         missing.forEach((m, i) => mind.retriever.setEmbedding(m.id, vectors.value[i]!)),
@@ -582,7 +599,7 @@ export const layer = Layer.effect(
 
     const dream: TessMindService["Service"]["dream"] = Effect.fn("TessMindService.dream")(
       function* (input) {
-        const started = Date.now();
+        const started = performance.now();
         const result = (
           status: TessMindDreamResult["status"],
           extra: Partial<TessMindDreamResult>,
@@ -593,7 +610,7 @@ export const layer = Layer.effect(
           applied: 0,
           rejected: 0,
           skipped: 0,
-          ms: Date.now() - started,
+          ms: performance.now() - started,
           detail: null,
           ...extra,
         });
@@ -713,6 +730,7 @@ export const layer = Layer.effect(
     const updateSettings: TessMindService["Service"]["updateSettings"] = Effect.fn(
       "TessMindService.updateSettings",
     )(function* (input: Parameters<TessMindService["Service"]["updateSettings"]>[0]) {
+      const changedAt = yield* Clock.currentTimeMillis;
       const current = yield* readSettings;
       if (current.revision !== input.expectedRevision)
         return yield* new TessMindError({
@@ -743,13 +761,13 @@ export const layer = Layer.effect(
         if (input.dreamPrompt !== undefined) mind.kv.set(KV_DREAM_PROMPT, input.dreamPrompt);
         mind.reviews.record({
           system: input.contextPolicy !== undefined ? "context-policy" : "retrieval",
-          refId: `settings:${Date.now()}`,
+          refId: `settings:${changedAt}`,
           summary: input.reset ? "Reset mind settings to defaults" : "Owner changed mind settings",
           before,
           after: null,
           evidence: [],
           actor: "owner",
-          status: "accepted",
+          status: "applied",
         });
       });
       const view = yield* settingsView;
@@ -757,48 +775,50 @@ export const layer = Layer.effect(
       return view;
     });
 
-    const weekly = run((mind): TessMindWeeklyPage => {
-      const since = Date.now() - 7 * 86_400_000;
-      const counts = mind.events.counts(since);
-      const skills = mind.skills.list("owner");
-      const traits = mind.owner.list("owner");
-      const usage = { calls: 0, inputTokens: 0, outputTokens: 0 };
-      for (let d = 0; d < 7; d++) {
-        const day = new Date(Date.now() - d * 86_400_000).toISOString().slice(0, 10);
-        const u = parseJson(mind.kv.get(usageKey(day))?.value, {
-          calls: 0,
-          inputTokens: 0,
-          outputTokens: 0,
-        });
-        usage.calls += u.calls;
-        usage.inputTokens += u.inputTokens;
-        usage.outputTokens += u.outputTokens;
-      }
-      const missing = mind.retriever.missingEmbeddings(10_000).length;
-      return {
-        since,
-        events: counts,
-        reviews: mind.reviews.counts(since),
-        corrections: counts["signal.correction"] ?? 0,
-        tasksCompleted: counts["signal.success"] ?? 0,
-        graph: mind.graph.stats("owner"),
-        skills: {
-          active: skills.filter((s) => s.status === "active").length,
-          candidate: skills.filter((s) => s.status === "candidate").length,
-        },
-        traits: {
-          inferred: traits.filter((t) => t.status === "inferred").length,
-          confirmed: traits.filter((t) => t.status === "confirmed").length,
-        },
-        embeddings: { indexed: 0, missing },
-        modelCalls: usage,
-        ledgerOk: mind.events.verify().ok,
-      };
-    });
+    const weekly = Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      run((mind): TessMindWeeklyPage => {
+        const since = now - 7 * 86_400_000;
+        const counts = mind.events.counts(since);
+        const skills = mind.skills.list("owner");
+        const traits = mind.owner.list("owner");
+        const usage = { calls: 0, inputTokens: 0, outputTokens: 0 };
+        for (let d = 0; d < 7; d++) {
+          const day = dayOf(now - d * 86_400_000);
+          const u = parseJson(mind.kv.get(usageKey(day))?.value, {
+            calls: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+          });
+          usage.calls += u.calls;
+          usage.inputTokens += u.inputTokens;
+          usage.outputTokens += u.outputTokens;
+        }
+        const missing = mind.retriever.missingEmbeddings(10_000).length;
+        return {
+          since,
+          events: counts,
+          reviews: mind.reviews.counts(since),
+          corrections: counts["signal.correction"] ?? 0,
+          tasksCompleted: counts["signal.success"] ?? 0,
+          graph: mind.graph.stats("owner"),
+          skills: {
+            active: skills.filter((s) => s.status === "active").length,
+            candidate: skills.filter((s) => s.status === "candidate").length,
+          },
+          traits: {
+            inferred: traits.filter((t) => t.status === "inferred").length,
+            confirmed: traits.filter((t) => t.status === "confirmed").length,
+          },
+          embeddings: { indexed: 0, missing },
+          modelCalls: usage,
+          ledgerOk: mind.events.verify().ok,
+        };
+      }),
+    );
 
     return TessMindService.of({
       ingestTurn,
-      voiceAffect: (input) => voiceAffect(input),
+      voiceAffect,
       contextPlan,
       contextPreview,
       search,

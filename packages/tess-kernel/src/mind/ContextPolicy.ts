@@ -237,6 +237,30 @@ export function sanitizeContextPolicy(knobs: ContextPolicyKnobs): ContextPolicyK
  * floors, staleness and byte budgets, and explains every decision. Its output is handed to the
  * kernel's ContextAssembler as `sources`; it does not assemble prompts itself.
  */
+/**
+ * The part of a long memory that answers the query, within `maxBytes`: the sentence covering the
+ * most query words, cut to a word window around its first match. Short texts pass through.
+ */
+export function snippet(text: string, query: string, maxBytes: number): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  if (Buffer.byteLength(flat) <= maxBytes) return flat;
+  const q = contentWords(query);
+  const sentences = flat.split(/(?<=[.!?;])\s+/).filter(Boolean);
+  const score = (s: string) => [...contentWords(s)].filter((w) => q.has(w)).length;
+  const best = sentences.reduce((a, b) => (score(b) > score(a) ? b : a), sentences[0] ?? flat);
+  const words = best.split(" ");
+  const first = Math.max(
+    0,
+    words.findIndex((w) => [...contentWords(w)].some((x) => q.has(x))),
+  );
+  const start = Math.max(0, first - 4);
+  let out = words.slice(start).join(" ");
+  while (Buffer.byteLength(out) > maxBytes - 3 && out.includes(" "))
+    out = out.slice(0, out.lastIndexOf(" "));
+  if (Buffer.byteLength(out) > maxBytes - 3) out = out.slice(0, Math.max(0, maxBytes - 3));
+  return `${start > 0 ? "…" : ""}${out}…`;
+}
+
 const SUPERSEDE_GAP_MS = 7 * 86_400_000;
 
 export function planContext(input: {

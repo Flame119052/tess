@@ -55,7 +55,7 @@ const stopWords = new Set([
   "for",
 ]);
 
-function searchText(input: string, transcript: ReadonlyArray<string>) {
+export function searchText(input: string, transcript: ReadonlyArray<string>) {
   const source = [input, ...transcript.slice(-3)].join(" ").toLowerCase();
   const words = [
     ...new Set(

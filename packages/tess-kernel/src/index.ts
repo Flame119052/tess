@@ -95,6 +95,8 @@ export {
   sanitizeContextPolicy,
   containment,
   slotLabel,
+  contentWords,
+  snippet,
   CONTEXT_SLOTS,
   DEFAULT_CONTEXT_POLICY,
   type ContextSlot,
