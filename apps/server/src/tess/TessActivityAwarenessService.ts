@@ -22,6 +22,7 @@ import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
@@ -247,6 +248,7 @@ const makeWithDirectory = Effect.fn("TessActivityAwarenessService.makeWithDirect
   };
   const stateRef = yield* Ref.make(initialState);
   const lastSampleAtRef = yield* Ref.make<number | null>(null);
+  const entryWrites = yield* Semaphore.make(1);
 
   const writeSettings = Effect.fn("TessActivityAwarenessService.writeSettings")(function* (
     settings: TessActivitySettings,
@@ -372,8 +374,8 @@ const makeWithDirectory = Effect.fn("TessActivityAwarenessService.makeWithDirect
 
   const publish = (event: TessActivityEvent) => PubSub.publish(pubsub, event).pipe(Effect.ignore);
 
-  const ingest: TessActivityAwarenessService["Service"]["ingest"] = Effect.fn(
-    "TessActivityAwarenessService.ingest",
+  const ingestOne: TessActivityAwarenessService["Service"]["ingest"] = Effect.fn(
+    "TessActivityAwarenessService.ingestOne",
   )(function* (sample) {
     const nowMs = yield* Clock.currentTimeMillis;
     const current = yield* Ref.get(stateRef);
@@ -446,6 +448,10 @@ const makeWithDirectory = Effect.fn("TessActivityAwarenessService.makeWithDirect
     }
   });
 
+  const ingest: TessActivityAwarenessService["Service"]["ingest"] = Effect.fn(
+    "TessActivityAwarenessService.ingest",
+  )((sample) => entryWrites.withPermit(ingestOne(sample)));
+
   const setSettings = Effect.fn("TessActivityAwarenessService.setSettings")(function* (
     update: (settings: TessActivitySettings) => TessActivitySettings,
   ) {
@@ -474,8 +480,8 @@ const makeWithDirectory = Effect.fn("TessActivityAwarenessService.makeWithDirect
     };
   });
 
-  const deleteRange: TessActivityAwarenessService["Service"]["deleteRange"] = Effect.fn(
-    "TessActivityAwarenessService.deleteRange",
+  const deleteRangeOne: TessActivityAwarenessService["Service"]["deleteRange"] = Effect.fn(
+    "TessActivityAwarenessService.deleteRangeOne",
   )(function* (input) {
     if (input.all !== true && input.from === undefined && input.to === undefined) {
       return yield* new TessActivityAwarenessError({
@@ -496,6 +502,10 @@ const makeWithDirectory = Effect.fn("TessActivityAwarenessService.makeWithDirect
     yield* publish({ type: "activity_deleted", deleted });
     return { deleted };
   });
+
+  const deleteRange: TessActivityAwarenessService["Service"]["deleteRange"] = Effect.fn(
+    "TessActivityAwarenessService.deleteRange",
+  )((input) => entryWrites.withPermit(deleteRangeOne(input)));
 
   const scrubCaptureText = (text: string | null, maxChars: number) =>
     text === null ? null : scrubActivityText(text, maxChars) || null;
@@ -609,12 +619,14 @@ const makeWithDirectory = Effect.fn("TessActivityAwarenessService.makeWithDirect
     return { created: true, summary, memoryId: saved.id, eventCount: entries.length };
   });
 
-  const pruneNow = Effect.gen(function* () {
-    const nowMs = yield* Clock.currentTimeMillis;
-    const state = yield* Ref.get(stateRef);
-    const pruned = pruneExpired(state.entries, nowMs, state.settings.retentionDays);
-    if (pruned.length !== state.entries.length) yield* writeEntries(pruned);
-  });
+  const pruneNow = entryWrites.withPermit(
+    Effect.gen(function* () {
+      const nowMs = yield* Clock.currentTimeMillis;
+      const state = yield* Ref.get(stateRef);
+      const pruned = pruneExpired(state.entries, nowMs, state.settings.retentionDays);
+      if (pruned.length !== state.entries.length) yield* writeEntries(pruned);
+    }),
+  );
 
   const sampleOnce = Effect.gen(function* () {
     const nowMs = yield* Clock.currentTimeMillis;
