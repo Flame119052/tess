@@ -1,6 +1,7 @@
 import {
   AuthOrchestrationOperateScope,
   TESS_RUNTIME_ABORT_PATH,
+  TESS_RUNTIME_BRAIN_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
   TESS_RUNTIME_RESET_PATH,
   TESS_RUNTIME_SESSION_EVENTS_PATH,
@@ -10,6 +11,7 @@ import {
   TESS_RUNTIME_TRACES_PATH,
   TESS_RUNTIME_TURN_PATH,
   TessRuntimeAbortRequest,
+  TessRuntimeBrainSelection,
   TessRuntimeConfirmRequest,
   TessRuntimeResetRequest,
   TessRuntimeSessionEvent,
@@ -29,6 +31,7 @@ import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { eventStreamResponse } from "../eventStreamResponse.ts";
+import * as TessBrainService from "./TessBrainService.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
 
 // One voice turn's text plus its emotion cue; nothing here needs a large body.
@@ -38,6 +41,7 @@ const NO_STORE = { "cache-control": "no-store" } as const;
 const decodeTurn = Schema.decodeUnknownEffect(TessRuntimeTurnRequest);
 const decodeConfirm = Schema.decodeUnknownEffect(TessRuntimeConfirmRequest);
 const decodeAbort = Schema.decodeUnknownEffect(TessRuntimeAbortRequest);
+const decodeBrainSelection = Schema.decodeUnknownEffect(TessRuntimeBrainSelection);
 const decodeReset = Schema.decodeUnknownEffect(TessRuntimeResetRequest);
 const decodeMaintain = Schema.decodeUnknownEffect(TessRuntimeSessionMaintainRequest);
 const decodeRespond = Schema.decodeUnknownEffect(TessRuntimeSessionRespondRequest);
@@ -82,6 +86,51 @@ const readJson = Effect.gen(function* () {
 
 const readBody = <A>(decode: (input: unknown) => Effect.Effect<A, Schema.SchemaError>) =>
   readJson.pipe(Effect.flatMap(decode), Effect.option, Effect.map(Option.getOrUndefined));
+
+const brainRefusal = (status: number, error: TessBrainService.TessBrainError) =>
+  HttpServerResponse.jsonUnsafe(
+    { error: error.code, detail: error.detail },
+    { status, headers: NO_STORE },
+  );
+
+// Which connected provider/model is Tess's brain, and the supported choices a picker can offer.
+const brainRoutes = Layer.mergeAll(
+  HttpRouter.add(
+    "GET",
+    TESS_RUNTIME_BRAIN_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admit;
+      if (refused) return refused;
+      const brain = yield* TessBrainService.TessBrainService;
+      return yield* brain.catalog.pipe(
+        Effect.map((catalog) => HttpServerResponse.jsonUnsafe(catalog, { headers: NO_STORE })),
+        Effect.catch((error) => Effect.succeed(brainRefusal(500, error))),
+      );
+    }),
+  ),
+  HttpRouter.add(
+    "POST",
+    TESS_RUNTIME_BRAIN_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admit;
+      if (refused) return refused;
+      const body = yield* readBody(decodeBrainSelection);
+      if (body === undefined) return invalidBody("invalid_request");
+      const brain = yield* TessBrainService.TessBrainService;
+      return yield* brain.setBrain(body).pipe(
+        Effect.map((catalog) => HttpServerResponse.jsonUnsafe(catalog, { headers: NO_STORE })),
+        Effect.catch((error) =>
+          Effect.succeed(
+            brainRefusal(
+              error.code === "settings_failed" || error.code === "catalog_failed" ? 500 : 409,
+              error,
+            ),
+          ),
+        ),
+      );
+    }),
+  ),
+);
 
 const statusRoute = HttpRouter.add(
   "GET",
@@ -250,4 +299,5 @@ export const layer = Layer.mergeAll(
   maintainRoute,
   respondRoute,
   sessionEventsRoute,
+  brainRoutes,
 );

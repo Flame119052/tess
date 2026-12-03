@@ -3,12 +3,14 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { BearerConnectionTarget } from "../connection/model.ts";
 import type { PreparedConnection } from "../connection/model.ts";
 import {
+  getTessRuntimeBrain,
   getTessRuntimeStatus,
   interpretTessSessionReply,
   maintainTessRuntimeSession,
   requestPinsSessionOpen,
   respondToTessRuntimeSession,
   streamTessRuntimeSessionEvents,
+  setTessRuntimeBrain,
   streamTessRuntimeTurn,
   TessRuntimeClientError,
 } from "./index.ts";
@@ -186,6 +188,97 @@ describe("Tess runtime client", () => {
 
     await expect(getTessRuntimeStatus(prepared(bearer), fetchMock)).resolves.toEqual(status);
     expect(fetchMock.mock.calls[0]![0]).toBe("https://tess.example.test/api/tess/runtime/status");
+  });
+
+  it("reads Tess's brain catalog as JSON", async () => {
+    const catalog = {
+      brain: {
+        providerMode: "subscription-cli",
+        providerInstanceId: "claude-main",
+        model: "claude-haiku-5-5",
+        automatic: true,
+      },
+      providers: [
+        {
+          instanceId: "claude-main",
+          driverKind: "claudeAgent",
+          displayName: "Claude",
+          enabled: true,
+          supported: true,
+          detail: null,
+          models: [
+            {
+              id: "claude-haiku-5-5",
+              name: "Claude Haiku 5.5",
+              isDefault: false,
+              isCustom: false,
+              isLegacy: false,
+            },
+          ],
+        },
+      ],
+    };
+    const fetchMock = vi.fn<Fetch>(async () => Response.json(catalog));
+
+    await expect(getTessRuntimeBrain(prepared(bearer), fetchMock)).resolves.toEqual(catalog);
+    expect(fetchMock.mock.calls[0]![0]).toBe("https://tess.example.test/api/tess/runtime/brain");
+  });
+
+  it("posts Tess's brain selection and returns the effective catalog", async () => {
+    const catalog = {
+      brain: {
+        providerMode: "subscription-cli",
+        providerInstanceId: "claude-main",
+        model: "claude-haiku-5-5",
+        automatic: false,
+      },
+      providers: [],
+    };
+    const fetchMock = vi.fn<Fetch>(async () => Response.json(catalog));
+
+    await expect(
+      setTessRuntimeBrain(
+        prepared(bearer),
+        {
+          providerMode: "subscription-cli",
+          providerInstanceId: "claude-main",
+          model: "claude-haiku-5-5",
+        },
+        fetchMock,
+      ),
+    ).resolves.toEqual(catalog);
+
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("https://tess.example.test/api/tess/runtime/brain");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      providerMode: "subscription-cli",
+      providerInstanceId: "claude-main",
+      model: "claude-haiku-5-5",
+    });
+  });
+
+  it("keeps the server's plain-language brain error in the client error", async () => {
+    const failure = await setTessRuntimeBrain(
+      prepared(bearer),
+      { providerMode: "subscription-cli", providerInstanceId: "missing" },
+      vi.fn<Fetch>(async () =>
+        Response.json(
+          {
+            error: "provider_unknown",
+            detail: 'No connected provider instance is named "missing".',
+          },
+          { status: 409 },
+        ),
+      ),
+    ).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(TessRuntimeClientError);
+    expect(failure).toMatchObject({
+      code: "rejected",
+      status: 409,
+      detail: 'No connected provider instance is named "missing".',
+    });
   });
 
   it("pins a session open through the maintain route", async () => {

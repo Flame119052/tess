@@ -7,6 +7,7 @@ import {
   AuthSessionId,
   type AuthEnvironmentScope,
   TESS_RUNTIME_ABORT_PATH,
+  TESS_RUNTIME_BRAIN_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
   TESS_RUNTIME_RESET_PATH,
   TESS_RUNTIME_SESSION_EVENTS_PATH,
@@ -25,6 +26,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as TessBrainService from "./TessBrainService.ts";
 import * as TessHttp from "./http.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
@@ -176,6 +178,30 @@ const withServer = <A, E>(
           Effect.succeed({ inactivityTimeoutMs: 900_000, endPromptGraceMs: 25_000 }),
         ),
       ),
+      Layer.provideMerge(
+        Layer.mock(TessBrainService.TessBrainService)({
+          catalog: Effect.succeed({
+            brain: {
+              providerMode: "openai-compatible",
+              providerInstanceId: "",
+              model: "test-model",
+              automatic: false,
+            },
+            providers: [],
+          }),
+          setBrain: (selection) =>
+            Effect.succeed({
+              brain: {
+                providerMode: selection.providerMode,
+                providerInstanceId: selection.providerInstanceId ?? "",
+                model: selection.model ?? "test-model",
+                automatic: false,
+              },
+              providers: [],
+            }),
+          resolveConfig: (config) => Effect.succeed(config),
+        }),
+      ),
       Layer.provide(
         TessSubscriptionAdapter.layerWithDriver({
           describe: () =>
@@ -198,6 +224,7 @@ const withServer = <A, E>(
         ServerSettings.layerTest({
           tessRuntime: {
             enabled: input.enabled ?? true,
+            providerMode: "openai-compatible",
             baseUrl: "https://api.test/v1",
             model: "test-model",
             fastModel: "test-fast-model",
@@ -281,6 +308,51 @@ describe("Tess runtime routes", () => {
           },
         });
         expect(status.toolNames).toContain("get_current_time");
+      }),
+    ),
+  );
+
+  it.effect("reads Tess's brain catalog through its route", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() => call(TESS_RUNTIME_BRAIN_PATH));
+        expect(response.status).toBe(200);
+        expect(yield* Effect.promise(() => response.json())).toEqual({
+          brain: {
+            providerMode: "openai-compatible",
+            providerInstanceId: "",
+            model: "test-model",
+            automatic: false,
+          },
+          providers: [],
+        });
+      }),
+    ),
+  );
+
+  it.effect("saves Tess's brain through its route", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() =>
+          postJson(
+            TESS_RUNTIME_BRAIN_PATH,
+            {
+              providerMode: "subscription-cli",
+              providerInstanceId: "claude-main",
+              model: "claude-haiku-5-5",
+            },
+            call,
+          ),
+        );
+        expect(response.status).toBe(200);
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({
+          brain: {
+            providerMode: "subscription-cli",
+            providerInstanceId: "claude-main",
+            model: "claude-haiku-5-5",
+            automatic: false,
+          },
+        });
       }),
     ),
   );

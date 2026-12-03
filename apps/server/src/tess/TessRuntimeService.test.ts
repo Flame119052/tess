@@ -25,6 +25,7 @@ import type { ActiveThreadListEntry } from "../orchestration-v2/ProjectionStore.
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as TessBrainService from "./TessBrainService.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
 import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
@@ -97,7 +98,7 @@ const makeFakeCli = (options?: {
           instanceId: providerInstanceId,
           driverKind: "claude",
           enabled: true,
-          modelIds: ["claude-sonnet-4"],
+          modelIds: ["claude-sonnet-4", "claude-haiku-5-5"],
         }),
       openSession: (request) =>
         Effect.gen(function* () {
@@ -197,6 +198,8 @@ interface RuntimeOptions {
   readonly settings?: Record<string, unknown>;
   /** The official-CLI driver subscription mode runs through; a fake in every test. */
   readonly driver?: TessSubscriptionAdapter.TessSubscriptionDriver;
+  /** Brain resolution the runtime applies before deciding whether subscription mode is configured. */
+  readonly brainLayer?: Layer.Layer<TessBrainService.TessBrainService>;
 }
 
 /** A driver that would reach a real CLI; tests that do not name one must never call it. */
@@ -229,10 +232,12 @@ const layerRuntime = (options: RuntimeOptions, requests: Requests) =>
     Layer.provide(TessTraceRecorder.layerWithPath(options.tracesPath)),
     Layer.provide(TessSessionLifecycle.layerWithConfig(Effect.succeed(lifecycleConfig))),
     Layer.provide(TessSubscriptionAdapter.layerWithDriver(options.driver ?? unavailableDriver)),
+    Layer.provideMerge(options.brainLayer ?? TessBrainService.layerTest),
     Layer.provide(
       ServerSettings.layerTest({
         tessRuntime: {
           enabled: options.enabled ?? true,
+          providerMode: "openai-compatible",
           baseUrl: "https://api.test/v1",
           model: "test-model",
           ...options.settings,
@@ -640,6 +645,47 @@ describe("TessRuntimeService", () => {
           }),
       );
     }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "uses the brain service's automatic provider and model before judging configuration",
+    () =>
+      Effect.gen(function* () {
+        const cli = yield* makeFakeCli();
+        const brainLayer = Layer.mock(TessBrainService.TessBrainService)({
+          resolveConfig: (config) =>
+            Effect.succeed({
+              ...config,
+              providerMode: "subscription-cli" as const,
+              subscriptionProviderInstanceId: "claude-main",
+              subscriptionModel: "claude-haiku-5-5",
+            }),
+        });
+        yield* withRuntime(
+          {
+            steps: [],
+            driver: cli.driver,
+            brainLayer,
+            settings: {
+              providerMode: "subscription-cli",
+              subscriptionProviderInstanceId: "",
+              subscriptionModel: "",
+            },
+          },
+          ({ runtime }) =>
+            Effect.gen(function* () {
+              const events: TessRuntimeStreamEvent[] = [];
+              yield* runtime.runTurn({ input: "Hi" }).pipe(Stream.runForEach(collect(events)));
+
+              expect(doneOf(events).outcome).toBe("completed");
+              const opened = yield* Ref.get(cli.opened);
+              expect(opened[0]).toMatchObject({
+                providerInstanceId: "claude-main",
+                model: "claude-haiku-5-5",
+              });
+            }),
+        );
+      }),
   );
 
   it.effect("reports the subscription instance and its warm sessions in status", () =>

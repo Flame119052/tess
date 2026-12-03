@@ -62,6 +62,7 @@ import * as CloudSpeech from "./speech/CloudSpeech.ts";
 import { speechHttpApiLayer } from "./speech/http.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
 // tess: Tess's fast server-side agent runtime
+import * as TessBrainService from "./tess/TessBrainService.ts";
 import * as TessHttp from "./tess/http.ts";
 import * as TessModelClient from "./tess/TessModelClient.ts";
 import * as TessRuntimeService from "./tess/TessRuntimeService.ts";
@@ -912,12 +913,14 @@ const layerCommandReadiness = HttpRouter.middleware(
 
 // tess: the fast runtime with its model client, tools, trace log, idle-session lifecycle, and the
 // subscription adapter that runs turns through an already-connected provider CLI.
+const layerTessSubscription = TessSubscriptionAdapter.layerFromProviderInstanceRegistry;
+const layerTessBrain = TessBrainService.layer.pipe(Layer.provideMerge(layerTessSubscription));
 const layerTessRuntime = TessRuntimeService.layer.pipe(
   Layer.provide(TessModelClient.layer),
   Layer.provide(TessToolRegistry.layer),
   Layer.provide(TessTraceRecorder.layer),
   Layer.provide(TessSessionLifecycle.layer),
-  Layer.provide(TessSubscriptionAdapter.layerFromProviderInstanceRegistry),
+  Layer.provideMerge(layerTessBrain),
 );
 
 const layerMakeRoutes = Layer.mergeAll(

@@ -1,10 +1,12 @@
 export {
   abortTessRuntimeTurn,
   confirmTessRuntimeAction,
+  getTessRuntimeBrain,
   getTessRuntimeStatus,
   maintainTessRuntimeSession,
   respondToTessRuntimeSession,
   streamTessRuntimeSessionEvents,
+  setTessRuntimeBrain,
   streamTessRuntimeTurn,
   TessRuntimeClientError,
 } from "./runtime.ts";

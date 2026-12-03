@@ -12,6 +12,7 @@ export const TESS_RUNTIME_TRACES_PATH = "/api/tess/runtime/traces";
 export const TESS_RUNTIME_SESSION_MAINTAIN_PATH = "/api/tess/runtime/session/maintain";
 export const TESS_RUNTIME_SESSION_RESPOND_PATH = "/api/tess/runtime/session/respond";
 export const TESS_RUNTIME_SESSION_EVENTS_PATH = "/api/tess/runtime/session/events";
+export const TESS_RUNTIME_BRAIN_PATH = "/api/tess/runtime/brain";
 
 export const DEFAULT_TESS_SESSION_ID = "default";
 const DEFAULT_TESS_MAX_TOOL_STEPS = 8;
@@ -134,7 +135,7 @@ export type TessRuntimeSessionRespondResponse = typeof TessRuntimeSessionRespond
 export const TessRuntimeConfig = Schema.Struct({
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   providerMode: TessRuntimeProviderMode.pipe(
-    Schema.withDecodingDefault(Effect.succeed("openai-compatible" as const)),
+    Schema.withDecodingDefault(Effect.succeed("subscription-cli" as const)),
   ),
   baseUrl: Schema.String.check(Schema.isMaxLength(2048)).pipe(
     Schema.withDecodingDefault(Effect.succeed("")),
@@ -174,6 +175,54 @@ export type TessRuntimeConfig = typeof TessRuntimeConfig.Type;
 export const DEFAULT_TESS_RUNTIME_CONFIG: TessRuntimeConfig = Schema.decodeSync(TessRuntimeConfig)(
   {},
 );
+
+export const TESS_DEFAULT_SUBSCRIPTION_MODEL = "claude-haiku-5-5";
+
+/** One model a connected provider exposes for Tess's subscription brain. */
+export const TessRuntimeBrainModel = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  isDefault: Schema.Boolean,
+  isCustom: Schema.Boolean,
+  isLegacy: Schema.Boolean,
+});
+export type TessRuntimeBrainModel = typeof TessRuntimeBrainModel.Type;
+
+/** Whether one connected provider can run Tess, and the models it offers when it can. */
+export const TessRuntimeBrainProvider = Schema.Struct({
+  instanceId: Schema.String,
+  driverKind: Schema.String,
+  displayName: Schema.NullOr(Schema.String),
+  enabled: Schema.Boolean,
+  supported: Schema.Boolean,
+  /** Plain-language reason Tess cannot use this provider; null when it can. */
+  detail: Schema.NullOr(Schema.String),
+  models: Schema.Array(TessRuntimeBrainModel),
+});
+export type TessRuntimeBrainProvider = typeof TessRuntimeBrainProvider.Type;
+
+/** The effective brain Tess will use. `automatic` means the server picked the subscription default. */
+export const TessRuntimeBrain = Schema.Struct({
+  providerMode: TessRuntimeProviderMode,
+  providerInstanceId: Schema.String,
+  model: Schema.String,
+  automatic: Schema.Boolean,
+});
+export type TessRuntimeBrain = typeof TessRuntimeBrain.Type;
+
+export const TessRuntimeBrainCatalog = Schema.Struct({
+  brain: TessRuntimeBrain,
+  providers: Schema.Array(TessRuntimeBrainProvider),
+});
+export type TessRuntimeBrainCatalog = typeof TessRuntimeBrainCatalog.Type;
+
+/** API-key modes stay explicit options; subscription mode names an instance and may omit its model. */
+export const TessRuntimeBrainSelection = Schema.Struct({
+  providerMode: TessRuntimeProviderMode,
+  providerInstanceId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+  model: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+});
+export type TessRuntimeBrainSelection = typeof TessRuntimeBrainSelection.Type;
 
 export const TessRuntimeConfigPatch = Schema.Struct({
   enabled: Schema.optionalKey(Schema.Boolean),

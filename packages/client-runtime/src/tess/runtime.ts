@@ -1,6 +1,7 @@
 import {
   DEFAULT_TESS_SESSION_ID,
   TESS_RUNTIME_ABORT_PATH,
+  TESS_RUNTIME_BRAIN_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
   TESS_RUNTIME_SESSION_EVENTS_PATH,
   TESS_RUNTIME_SESSION_MAINTAIN_PATH,
@@ -10,6 +11,8 @@ import {
   TessRuntimeSessionEvent,
   TessRuntimeStreamEvent,
   type TessRuntimeAbortResponse,
+  type TessRuntimeBrainCatalog,
+  type TessRuntimeBrainSelection,
   type TessRuntimeConfirmRequest,
   type TessRuntimeConfirmResponse,
   type TessRuntimeSessionMaintainRequest,
@@ -101,9 +104,18 @@ const call = async (
     });
   }
   if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    let detail = `The Tess fast runtime answered ${response.status}.`;
+    try {
+      const body = JSON.parse(text) as { readonly detail?: unknown; readonly error?: unknown };
+      if (typeof body.detail === "string" && body.detail.length > 0) detail = body.detail;
+      else if (typeof body.error === "string" && body.error.length > 0) detail = body.error;
+    } catch {
+      // A proxy or server failure page is still just the rejected response above.
+    }
     throw new TessRuntimeClientError({
       code: "rejected",
-      detail: `The Tess fast runtime answered ${response.status}.`,
+      detail,
       status: response.status,
     });
   }
@@ -149,6 +161,31 @@ export const getTessRuntimeStatus = (
     { method: "GET" },
     fetchFn,
   ) as Promise<TessRuntimeStatus>;
+
+/** Reads Tess's effective brain and every connected provider/model the brain picker may offer. */
+export const getTessRuntimeBrain = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessRuntimeBrainCatalog> =>
+  call(
+    prepared,
+    TESS_RUNTIME_BRAIN_PATH,
+    { method: "GET" },
+    fetchFn,
+  ) as Promise<TessRuntimeBrainCatalog>;
+
+/** Saves Tess's brain. Choosing an API-key mode again is the way back out of subscription mode. */
+export const setTessRuntimeBrain = (
+  prepared: PreparedConnection,
+  selection: TessRuntimeBrainSelection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessRuntimeBrainCatalog> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_BRAIN_PATH,
+    selection,
+    fetchFn,
+  ) as Promise<TessRuntimeBrainCatalog>;
 
 export const confirmTessRuntimeAction = (
   prepared: PreparedConnection,

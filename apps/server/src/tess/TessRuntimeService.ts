@@ -42,6 +42,7 @@ import * as Stream from "effect/Stream";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { buildTessSystemPrompt } from "./TessConstitution.ts";
+import * as TessBrainService from "./TessBrainService.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
 import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
@@ -143,9 +144,9 @@ function isRuntimeConfigured(config: TessRuntimeConfig): boolean {
   );
 }
 
-/** The model subscription turns run on: the CLI instance's own pick, else the primary model. */
+/** The model subscription turns run on. The brain service fills it when it selects automatically. */
 function subscriptionModel(config: TessRuntimeConfig): string {
-  return config.subscriptionModel.trim() || config.model.trim() || config.fastModel.trim();
+  return config.subscriptionModel.trim();
 }
 
 const make = Effect.gen(function* () {
@@ -156,6 +157,7 @@ const make = Effect.gen(function* () {
   const traceRecorder = yield* TessTraceRecorder.TessTraceRecorder;
   const lifecycle = yield* TessSessionLifecycle.TessSessionLifecycle;
   const subscription = yield* TessSubscriptionAdapter.TessSubscriptionAdapter;
+  const brain = yield* TessBrainService.TessBrainService;
   const clock = yield* Clock.Clock;
 
   const sessionsRef = yield* Ref.make(new Map<string, SessionHistory>());
@@ -179,7 +181,16 @@ const make = Effect.gen(function* () {
           }),
       ),
     );
-    return settings.tessRuntime;
+    return yield* brain.resolveConfig(settings.tessRuntime).pipe(
+      Effect.mapError(
+        (cause) =>
+          new TessRuntimeError({
+            code: "settings_failed",
+            detail: "Could not resolve Tess brain settings.",
+            cause,
+          }),
+      ),
+    );
   });
 
   const resolveApiKey = Effect.fn("TessRuntimeService.resolveApiKey")(function* (
