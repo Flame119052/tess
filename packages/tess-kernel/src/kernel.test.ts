@@ -108,6 +108,7 @@ it("keeps dream evidence inside its scope and labels model interpretations", () 
     JSON.stringify({
       proposals: [
         { ...common, text: "Krish's editor is Emacs" },
+        { ...common, text: "editor is Cursor" },
         { ...common, text: "Inference: Krish may prefer Cursor" },
         { ...common, text: "Krish's editor is Cursor" },
         { ...common, text: "Krish's editor is Cursor", targetId: right },
