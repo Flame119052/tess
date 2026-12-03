@@ -57,7 +57,8 @@ merge, open a PR or ship. Ask first only for:
 - what changed
 - the proof
 - How to apply it: quit Nightly (Cmd+Q) and it reopens on the new version by itself. It never installs while the
-  app is open.
+  app is open. If the install fails, the app stays closed and a notification says so; open it again to keep the
+  current version.
 
 You run inside that app, so never quit or kill it yourself.
 
@@ -113,7 +114,7 @@ Every agent that ships follows these. `t3-ship` enforces the ones it can; the re
 | `t3-ship rollback`        | Restore the previous app with Nightly closed                                          |
 | `t3-ship hold`            | Stop checking for and installing updates                                              |
 | `t3-ship resume`          | Allow them again, and forget a version that kept failing its launch check             |
-| `t3-ship setup`           | Install this tool and its 5-minute launchd check (once per machine)                   |
+| `t3-ship setup`           | Install this tool, its signing certificate and its 5-minute launchd check (once)      |
 
 The installer copies and verifies the entire app on the internal disk before swapping it into
 `/Applications` in one operation. If a shutdown interrupts the copy, the previous app is still
@@ -142,7 +143,25 @@ compares it with the installed `CFBundleShortVersionString`, and stages it only 
 no update feed except this fork's own. A version that failed its launch check is staged one more time (a slow first
 start can be bad luck); after a second failure `check` refuses it until `t3-ship resume` or a newer release, so one
 broken build cannot be re-offered forever. Run `t3-ship setup` once per machine: it installs the tool to
-`~/.local/bin/t3-ship` and loads `~/Library/LaunchAgents/com.krish.t3-ship.plist`.
+`~/.local/bin/t3-ship`, makes the local signing certificate below, and loads
+`~/Library/LaunchAgents/com.krish.t3-ship.plist`.
+
+### One signature across updates
+
+macOS ties the permissions Krish grants (microphone, screen recording, folders) to the app's code signature. GitHub's
+builds are ad-hoc signed, so each one looked like a new app and every update asked for them again. After checking
+GitHub's signature, `t3-ship check` re-signs the staged app with a local certificate, "T3 Code Fork Signing": first the
+helper programs and native modules under `Contents/Resources`, then the app and its frameworks. The app's identity is
+then its bundle id plus that certificate, which stays the same from build to build.
+
+- The certificate is self-signed and lives in its own keychain, `~/.t3-ship/signing/t3-ship.keychain-db`, unlocked by
+  a random password in `~/.t3-ship/signing/keychain-password` (owner-only). The 5-minute launchd check signs with no
+  keychain prompt. The key never leaves the iMac, and the keychain is not in the login keychain's search list.
+- If the certificate is missing or signing fails, `check` stages GitHub's ad-hoc build and says so in the log; updates
+  never block on signing. `t3-ship setup` makes the certificate if it is missing.
+- The first signed build asks for permissions once more; later builds keep them. Deleting the certificate or its
+  keychain resets every grant again, so keep `~/.t3-ship/signing` when cleaning up.
+- Another Mac makes its own certificate with `t3-ship setup`; permissions are per machine anyway.
 
 ## The Update button in Nightly
 
@@ -156,7 +175,7 @@ Nightly shows the update button and the changelog on hover, like any T3 Code bui
   a build that would roll back on the next quit.
 - **Restart and install** starts the waiter if none is running, then quits the app the way Cmd+Q does, so backends
   and tunnels stop cleanly; the waiter swaps the staged build in and reopens Nightly. Electron's macOS installer
-  never runs: it cannot install an ad-hoc-signed app.
+  never runs: it installs only Developer ID-signed apps.
 
 ## Krish's other machines
 
