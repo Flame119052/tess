@@ -2,6 +2,13 @@
 import type { DreamProposal } from "./DreamJournal.ts";
 import type { MemoryLayer, MemorySubject } from "../memory/MemoryStore.ts";
 
+export interface DreamPlannerAlias {
+  readonly phrase: string;
+  readonly entityId: string;
+  readonly scope: string;
+  readonly subject: string;
+}
+
 export interface DreamPlannerMemory {
   readonly id: string;
   readonly text: string;
@@ -75,6 +82,7 @@ const proposalKey = (proposal: DreamProposal) =>
  */
 export function planDream(input: {
   readonly memories: readonly DreamPlannerMemory[];
+  readonly aliases?: readonly DreamPlannerAlias[];
   readonly now: number;
 }): DreamProposal[] {
   const current = input.memories.filter(
@@ -139,6 +147,33 @@ export function planDream(input: {
       reason: `Evidence from ${date(latest.memory.created)} supersedes the older value while the older revision stays in memory history.`,
       sourceIds: ordered.map((fact) => fact.memory.id),
       layer: "profile",
+    });
+  }
+
+  const existingAliases = new Set(
+    (input.aliases ?? []).map((alias) =>
+      [alias.subject, alias.scope, alias.phrase, alias.entityId].join("\u0000"),
+    ),
+  );
+  for (const memory of current) {
+    const alias = memory.text.match(
+      /^([\p{L}\p{N} _-]{2,60})\s+(?:means|stands for)\s+([\p{L}\p{N}:._ /-]{2,120})\.?$/iu,
+    );
+    if (!alias?.[1] || !alias[2]) continue;
+    const phrase = alias[1].trim().toLocaleLowerCase("en-US");
+    const entityId = alias[2].trim();
+    if (existingAliases.has([memory.subject, memory.scope, phrase, entityId].join("\u0000")))
+      continue;
+    proposals.push({
+      operation: "upsert_memory",
+      subject: memory.subject as MemorySubject,
+      scope: memory.scope,
+      targetId: memory.id,
+      text: memory.text,
+      reason:
+        "Explicit alias evidence is restated from its source so review can derive the scoped alias without inventing an expansion.",
+      sourceIds: [memory.id],
+      layer: memory.layer,
     });
   }
 

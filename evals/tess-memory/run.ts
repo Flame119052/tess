@@ -204,26 +204,11 @@ const beforeRows = scoreCases();
 const beforeLatency = measureLatency();
 const before = { ...summarize(beforeRows), latency: beforeLatency };
 
-const deterministic = planDream({ memories: store.listAll(100, true, true), now });
-const aliasSource = store
-  .listAll(100, true, true)
-  .find((memory) => memory.text === "Lira means project:study-command-center");
-const proposals = [
-  ...deterministic,
-  ...(aliasSource
-    ? [
-        {
-          subject: "owner" as const,
-          scope,
-          text: aliasSource.text,
-          reason:
-            "Synthetic eval models the remote dream extracting an explicit alias from the cited owner memory.",
-          sourceIds: [aliasSource.id],
-          layer: "semantic" as const,
-        },
-      ]
-    : []),
-];
+const proposals = planDream({
+  memories: store.listAll(1000, true, true),
+  aliases: personal.listAliases(),
+  now,
+});
 const dreamId = journal.propose("synthetic-eval-dream", proposals);
 if (dreamId === null) throw new Error("Synthetic eval dream produced no proposals");
 for (const change of journal

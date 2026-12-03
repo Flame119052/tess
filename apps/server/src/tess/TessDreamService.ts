@@ -12,6 +12,7 @@ import {
   dreamModelUserPrompt,
   parseDreamModelProposals,
   planDream,
+  type DreamPlannerAlias,
   type DreamPlannerMemory,
 } from "@t3tools/tess-kernel";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
@@ -140,6 +141,7 @@ export const layer = Layer.effect(
 
     const planWithModel = Effect.fn("TessDreamService.planWithModel")(function* (input: {
       readonly memories: ReadonlyArray<DreamPlannerMemory>;
+      readonly aliases: ReadonlyArray<DreamPlannerAlias>;
       readonly outputTokens: number;
       readonly allowRemote: boolean;
       readonly now: number;
@@ -148,7 +150,7 @@ export const layer = Layer.effect(
       readonly model: string;
     }> {
       const local = {
-        proposals: planDream({ memories: input.memories, now: input.now }),
+        proposals: planDream({ memories: input.memories, aliases: input.aliases, now: input.now }),
         model: LOCAL_DREAM_MODEL,
       };
       if (
@@ -222,6 +224,9 @@ export const layer = Layer.effect(
         supersededBy: memory.supersededBy,
         archived: memory.archived,
       }));
+      const aliases = yield* kernel
+        .run((stores) => stores.personal.listAliases())
+        .pipe(Effect.mapError(unavailable));
       const inputBytes = Buffer.byteLength(JSON.stringify(dreamInput));
       if (state.usedInputBytes + inputBytes > state.settings.dailyInputBytes)
         return skipped("daily_input_budget_exhausted");
@@ -261,6 +266,7 @@ export const layer = Layer.effect(
       const work = Effect.gen(function* () {
         const planned = yield* planWithModel({
           memories: dreamInput,
+          aliases,
           outputTokens: reservation.outputTokens,
           allowRemote: state.settings.allowRemote,
           now,

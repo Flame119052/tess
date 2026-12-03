@@ -618,6 +618,40 @@ it("archives old episodic memory through review and restores it on rollback", ()
   expect(recall("temporary meeting note").map((memory) => memory.id)).toContain(old);
 });
 
+it("plans explicit aliases once from their source memory", () => {
+  const journal = new DreamJournal(db);
+  const personal = new PersonalMemoryStore(db);
+  const source = store.remember({
+    ...base,
+    text: "beta means project:migration-api",
+    subject: "owner",
+  });
+  const proposals = planDream({
+    memories: store.listAll(100, true),
+    aliases: personal.listAliases(),
+    now: db.now(),
+  });
+  const aliasProposal = proposals.find((proposal) => proposal.targetId === source);
+  expect(aliasProposal?.sourceIds).toEqual([source]);
+  if (!aliasProposal) throw new Error("Expected alias proposal");
+  const dream = journal.propose("local-rule-based-v1", [aliasProposal]);
+  if (dream === null) throw new Error("Expected dream");
+  journal.accept(String(journal.list(dream).changes[0]?.id));
+  expect(personal.resolveAlias({ phrase: "beta", scope: base.scope, subject: "owner" })).toEqual([
+    { id: expect.any(String), entityId: "project:migration-api", sourceId: expect.any(String) },
+  ]);
+  const repeated = planDream({
+    memories: store.listAll(100, true),
+    aliases: personal.listAliases(),
+    now: db.now(),
+  });
+  expect(
+    repeated.some(
+      (proposal) => proposal.text === "beta means project:migration-api" && proposal.targetId,
+    ),
+  ).toBe(false);
+});
+
 it("derives aliases only from accepted sourced dream memory", () => {
   const journal = new DreamJournal(db);
   const personal = new PersonalMemoryStore(db);

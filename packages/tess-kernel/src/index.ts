@@ -8,7 +8,11 @@ export {
 } from "./memory/MemoryStore.ts";
 export { PersonalMemoryStore } from "./memory/PersonalMemoryStore.ts";
 export { DreamJournal, type DreamProposal, type DreamOperation } from "./dream/DreamJournal.ts";
-export { planDream, type DreamPlannerMemory } from "./dream/DreamPlanner.ts";
+export {
+  planDream,
+  type DreamPlannerAlias,
+  type DreamPlannerMemory,
+} from "./dream/DreamPlanner.ts";
 export {
   DREAM_MODEL_SYSTEM_PROMPT,
   dreamModelUserPrompt,
