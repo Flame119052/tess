@@ -245,7 +245,7 @@ export class MemoryStore {
     principal = "",
   ) {
     const result = this.#db.transaction(() => {
-      const rows = (() => {
+      const selected = (() => {
         if ("all" in selector) {
           return this.#db.sql.prepare("SELECT id,text,revision FROM memories ORDER BY id").all();
         }
@@ -269,11 +269,47 @@ export class MemoryStore {
           WHERE memory_fts MATCH ? AND m.scope=? ORDER BY m.id LIMIT 101`)
               .all(match(selector.query), scope);
       })();
-      if (rows.length > 100 && !("all" in selector))
+      if (selected.length > 100 && !("all" in selector))
         throw new Error("Narrow the forget query to 100 memories.");
-      const ids = rows.map((r) => String(r.id));
+      const ids = new Set(selected.map((r) => String(r.id)));
+      let changes: Row[] = [];
+      for (;;) {
+        const input = JSON.stringify([...ids]);
+        changes =
+          "all" in selector
+            ? this.#db.sql.prepare("SELECT * FROM dream_changes ORDER BY id").all()
+            : this.#db.sql
+                .prepare(`SELECT DISTINCT c.* FROM dream_changes c WHERE
+              c.target_id IN (SELECT value FROM json_each(?)) OR
+              c.result_id IN (SELECT value FROM json_each(?)) OR
+              EXISTS (SELECT 1 FROM json_each(c.sources) s WHERE
+                json_extract(s.value,'$.id') IN (SELECT value FROM json_each(?))) ORDER BY c.id`)
+                .all(input, input, input);
+        const before = ids.size;
+        for (const change of changes) {
+          if (change.result_id !== null && change.result_id !== undefined)
+            ids.add(String(change.result_id));
+        }
+        if (ids.size > 100 && !("all" in selector))
+          throw new Error("Narrow the forget query to 100 memories including dream descendants.");
+        if (ids.size === before) break;
+      }
+      const idsJson = JSON.stringify([...ids]);
+      const rows = this.#db.sql
+        .prepare(
+          "SELECT id,text,revision FROM memories WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id",
+        )
+        .all(idsJson);
       const token = NodeCrypto.createHmac("sha256", this.#key)
-        .update(JSON.stringify([scope, principal, selector, rows.map((r) => [r.id, r.revision])]))
+        .update(
+          JSON.stringify([
+            scope,
+            principal,
+            selector,
+            rows.map((r) => [r.id, r.revision]),
+            changes,
+          ]),
+        )
         .digest("hex");
       if (phase.phase === "preview") {
         return {
@@ -285,12 +321,24 @@ export class MemoryStore {
             .map((r) => ({ id: String(r.id), snippet: String(r.text).slice(0, 160) })),
         };
       }
-      if (!ids.length || phase.token !== token) throw new Error("Preview again before confirming.");
+      if ((!rows.length && !changes.length) || phase.token !== token)
+        throw new Error("Preview again before confirming.");
+      this.#db.sql
+        .prepare(
+          "UPDATE memories SET supersededBy=NULL,revision=revision+1 WHERE supersededBy IN (SELECT value FROM json_each(?)) AND id NOT IN (SELECT value FROM json_each(?))",
+        )
+        .run(idsJson, idsJson);
+      this.#db.sql
+        .prepare("DELETE FROM dream_changes WHERE id IN (SELECT value FROM json_each(?))")
+        .run(JSON.stringify(changes.map((change) => change.id)));
+      this.#db.sql.exec(
+        "DELETE FROM dream_runs WHERE NOT EXISTS (SELECT 1 FROM dream_changes WHERE dream_id=dream_runs.id)",
+      );
       this.#db.sql
         .prepare("DELETE FROM memories WHERE id IN (SELECT value FROM json_each(?))")
-        .run(JSON.stringify(ids));
-      this.#ledger.append("forget", JSON.stringify(ids), ids.length);
-      return { phase: "confirm" as const, deleted: ids.length };
+        .run(idsJson);
+      this.#ledger.append("forget", idsJson, rows.length);
+      return { phase: "confirm" as const, deleted: rows.length };
     });
     if (result.phase === "confirm") this.#db.checkpoint();
     return result;

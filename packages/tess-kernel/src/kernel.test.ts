@@ -33,6 +33,65 @@ afterEach(() => {
 const base = { kind: "semantic" as const, scope: "project", provenance: "thread" };
 const recall = (query: string) => store.recall({ scope: base.scope, query });
 
+it("forgets dream descendants and journal text with a confirmation bound to the full impact", () => {
+  const journal = new DreamJournal(db);
+  const source = store.remember({ ...base, text: "private source canary", subject: "owner" });
+  const dream = journal.propose("model", [
+    {
+      subject: "owner",
+      scope: base.scope,
+      text: "private derived canary",
+      reason: "private journal canary",
+      sourceIds: [source],
+    },
+  ]);
+  const derived = journal.accept(String(journal.list(dream).changes[0]?.id));
+  const next = journal.propose("model", [
+    {
+      subject: "owner",
+      scope: base.scope,
+      text: "private second canary",
+      reason: "derived",
+      sourceIds: [derived],
+    },
+  ]);
+  const second = journal.accept(String(journal.list(next).changes[0]?.id));
+  const unrelated = store.remember({ ...base, text: "unrelated", subject: "owner" });
+  const selector = { id: source };
+  const preview = store.forget(base.scope, selector, { phase: "preview" });
+  if (preview.phase !== "preview") throw new Error("Expected preview");
+  expect(preview.count).toBe(3);
+  expect(store.forget(base.scope, selector, { phase: "confirm", token: preview.token })).toEqual({
+    phase: "confirm",
+    deleted: 3,
+  });
+  expect(store.locate(derived)).toBeNull();
+  expect(store.locate(second)).toBeNull();
+  expect(store.locate(unrelated)).not.toBeNull();
+  expect(() => journal.list(dream)).toThrow();
+  db.checkpoint();
+  expect(NodeFS.readFileSync(db.path).includes("private journal canary")).toBe(false);
+});
+
+it("invalidates a forget preview when a new dream references its source", () => {
+  const source = store.remember({ ...base, text: "source", subject: "owner" });
+  const preview = store.forget(base.scope, { id: source }, { phase: "preview" });
+  if (preview.phase !== "preview") throw new Error("Expected preview");
+  new DreamJournal(db).propose("model", [
+    {
+      subject: "owner",
+      scope: base.scope,
+      text: "proposal",
+      reason: "reason",
+      sourceIds: [source],
+    },
+  ]);
+  expect(() =>
+    store.forget(base.scope, { id: source }, { phase: "confirm", token: preview.token }),
+  ).toThrow("Preview again");
+  expect(store.locate(source)).not.toBeNull();
+});
+
 it("journals sourced dream changes and rolls them back without overwriting later edits", () => {
   const journal = new DreamJournal(db);
   const source = store.remember({ ...base, text: "prefers tea", subject: "owner" });
