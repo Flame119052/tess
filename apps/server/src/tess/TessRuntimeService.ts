@@ -421,61 +421,58 @@ const make = Effect.gen(function* () {
     }).pipe(Effect.ignore({ log: true })),
   );
 
-  // `Effect.fn` returns the effect of its body for a generator with no parameters only when called.
-  const status: TessRuntimeService["Service"]["status"] = Effect.fn("TessRuntimeService.status")(
-    function* () {
-      const config = yield* readConfig();
-      const [sessions, activeTurns, pending, tools] = yield* Effect.all([
-        Ref.get(sessionsRef),
-        Ref.get(activeTurnsRef),
-        Ref.get(pendingConfirmationsRef),
-        toolRegistry.descriptors,
-      ]);
-      const defaultSession = sessions.get(DEFAULT_TESS_SESSION_ID);
-      const activeDefaultTurn = activeTurns.get(DEFAULT_TESS_SESSION_ID);
-      const warmSessions = yield* subscription.warmSessions;
-      const subscriptionInstance = config.subscriptionProviderInstanceId.trim();
-      const subscriptionTurnModel =
-        config.providerMode === "subscription-cli" ? subscriptionModel(config) : config.model;
-      const subscriptionStatus = yield* subscription
-        .describe({ providerInstanceId: subscriptionInstance, model: subscriptionTurnModel })
-        .pipe(
-          Effect.map((described) =>
+  const status: TessRuntimeService["Service"]["status"] = Effect.gen(function* () {
+    const config = yield* readConfig();
+    const [sessions, activeTurns, pending, tools] = yield* Effect.all([
+      Ref.get(sessionsRef),
+      Ref.get(activeTurnsRef),
+      Ref.get(pendingConfirmationsRef),
+      toolRegistry.descriptors,
+    ]);
+    const defaultSession = sessions.get(DEFAULT_TESS_SESSION_ID);
+    const activeDefaultTurn = activeTurns.get(DEFAULT_TESS_SESSION_ID);
+    const warmSessions = yield* subscription.warmSessions;
+    const subscriptionInstance = config.subscriptionProviderInstanceId.trim();
+    const subscriptionTurnModel =
+      config.providerMode === "subscription-cli" ? subscriptionModel(config) : config.model;
+    const subscriptionStatus = yield* subscription
+      .describe({ providerInstanceId: subscriptionInstance, model: subscriptionTurnModel })
+      .pipe(
+        Effect.map((described) =>
+          TessSubscriptionAdapter.toSubscriptionStatus({
+            providerInstanceId: subscriptionInstance,
+            model: subscriptionTurnModel,
+            warmSessionCount: warmSessions.length,
+            described,
+            error: undefined,
+          }),
+        ),
+        Effect.catch((error) =>
+          Effect.succeed(
             TessSubscriptionAdapter.toSubscriptionStatus({
               providerInstanceId: subscriptionInstance,
               model: subscriptionTurnModel,
               warmSessionCount: warmSessions.length,
-              described,
-              error: undefined,
+              described: undefined,
+              error,
             }),
           ),
-          Effect.catch((error) =>
-            Effect.succeed(
-              TessSubscriptionAdapter.toSubscriptionStatus({
-                providerInstanceId: subscriptionInstance,
-                model: subscriptionTurnModel,
-                warmSessionCount: warmSessions.length,
-                described: undefined,
-                error,
-              }),
-            ),
-          ),
-        );
-      return {
-        enabled: config.enabled,
-        configured: isRuntimeConfigured(config),
-        providerMode: config.providerMode,
-        model: config.model,
-        fastModel: config.fastModel,
-        activeTurnId: activeDefaultTurn?.turnId ?? null,
-        messageCount: defaultSession?.messages.length ?? 0,
-        toolNames: tools.map((tool) => tool.name),
-        pendingConfirmations: [...pending.values()].map((entry) => entry.details),
-        subscription: subscriptionStatus,
-        session: yield* lifecycle.status(DEFAULT_TESS_SESSION_ID),
-      } satisfies TessRuntimeStatus;
-    },
-  )();
+        ),
+      );
+    return {
+      enabled: config.enabled,
+      configured: isRuntimeConfigured(config),
+      providerMode: config.providerMode,
+      model: config.model,
+      fastModel: config.fastModel,
+      activeTurnId: activeDefaultTurn?.turnId ?? null,
+      messageCount: defaultSession?.messages.length ?? 0,
+      toolNames: tools.map((tool) => tool.name),
+      pendingConfirmations: [...pending.values()].map((entry) => entry.details),
+      subscription: subscriptionStatus,
+      session: yield* lifecycle.status(DEFAULT_TESS_SESSION_ID),
+    } satisfies TessRuntimeStatus;
+  }).pipe(Effect.withSpan("TessRuntimeService.status"));
 
   const abortTurn: TessRuntimeService["Service"]["abortTurn"] = Effect.fn(
     "TessRuntimeService.abortTurn",

@@ -14,6 +14,7 @@ import {
 } from "@t3tools/shared/tessSessionReply";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -166,7 +167,9 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
       inactivityTimeoutMs: config.inactivityTimeoutMs,
       endPromptGraceMs: config.endPromptGraceMs,
       promptExpiresAt:
-        record?.promptExpiresAtMs == null ? null : new Date(record.promptExpiresAtMs).toISOString(),
+        record?.promptExpiresAtMs == null
+          ? null
+          : DateTime.formatIso(DateTime.makeUnsafe(record.promptExpiresAtMs)),
     } satisfies TessSessionStatus;
   });
 
@@ -202,7 +205,7 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
       endedAtMs: ended.endedAt,
       durationMs: Math.max(0, ended.endedAt - ended.record.startedAtMs),
     }).pipe(
-      Effect.catch((cause) =>
+      Effect.catchCause((cause) =>
         Effect.logWarning("Tess session close handler failed.", {
           cause,
           sessionId: input.sessionId,
@@ -254,7 +257,7 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
       prompt: buildSessionEndPrompt(config.inactivityTimeoutMs),
       inactivityTimeoutMs: config.inactivityTimeoutMs,
       endPromptGraceMs: config.endPromptGraceMs,
-      expiresAt: new Date(prompt.expiresAtMs).toISOString(),
+      expiresAt: DateTime.formatIso(DateTime.makeUnsafe(prompt.expiresAtMs)),
     });
     yield* Effect.sleep(Duration.millis(Math.max(0, config.endPromptGraceMs)));
     // This fiber owns the timer entry: clearing it must not interrupt the cleanup below.
@@ -404,6 +407,12 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
     } satisfies TessSessionRespondResult;
   });
 
+  const registerEndedHandler = Effect.fn("TessSessionLifecycle.registerEndedHandler")(function* (
+    handler: TessSessionEndedHandler,
+  ) {
+    yield* Ref.set(endedHandlerRef, handler);
+  });
+
   return TessSessionLifecycle.of({
     status,
     noteActivity,
@@ -413,7 +422,7 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
     get events() {
       return Stream.fromPubSub(changes);
     },
-    registerEndedHandler: (handler) => Ref.set(endedHandlerRef, handler),
+    registerEndedHandler,
   });
 });
 

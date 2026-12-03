@@ -1,5 +1,6 @@
 import { type TessRuntimeSubscriptionStatus, ProviderInstanceId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -243,7 +244,7 @@ const make = Effect.fn("TessSubscriptionAdapter.make")(function* (driver: TessSu
       sessionId: input.sessionId,
       providerInstanceId: input.providerInstanceId,
       model: input.model,
-      warmedAt: new Date(yield* Clock.currentTimeMillis).toISOString(),
+      warmedAt: DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis)),
       promptHash: "",
       turns: 0,
     };
@@ -355,7 +356,7 @@ export const layerFromProviderInstanceRegistry = Layer.effect(
         const instance = yield* registry.getInstance(decoded.value);
         if (instance === undefined) return undefined;
         const snapshot = yield* instance.snapshot.getSnapshot.pipe(
-          Effect.catch(() => Effect.succeed(undefined)),
+          Effect.orElseSucceed(() => undefined),
         );
         return {
           instanceId: instance.instanceId,
