@@ -37,6 +37,39 @@ afterEach(() => {
 const base = { kind: "semantic" as const, scope: "project", provenance: "thread" };
 const recall = (query: string) => store.recall({ scope: base.scope, query });
 
+it("keeps aliases in their source scope and omits archived profile lines", () => {
+  const personal = new PersonalMemoryStore(db);
+  const source = store.remember({
+    ...base,
+    subject: "owner",
+    layer: "profile",
+    text: "beta means project:one",
+  });
+  expect(() =>
+    personal.addAlias({
+      phrase: "beta",
+      entityId: "project:one",
+      scope: "other",
+      subject: "owner",
+      sourceId: source,
+    }),
+  ).toThrow("Alias source is unavailable");
+  personal.addAlias({
+    phrase: "beta",
+    entityId: "project:one",
+    scope: "project",
+    subject: "owner",
+    sourceId: source,
+  });
+  expect(
+    personal.resolveAlias({ phrase: "beta", scope: "project", subject: "owner" }),
+  ).toHaveLength(1);
+  db.sql.prepare("UPDATE memories SET archived=1 WHERE id=?").run(source);
+  expect(personal.resolveAlias({ phrase: "beta", scope: "project", subject: "owner" })).toEqual([]);
+  expect(personal.listAliases()).toEqual([]);
+  expect(personal.profileCard(600).text).toBe("");
+});
+
 it("keeps dream evidence inside its scope and labels model interpretations", () => {
   const left = store.remember({ ...base, subject: "owner", text: "Krish's editor is Cursor" });
   const right = store.remember({

@@ -35,8 +35,10 @@ export class PersonalMemoryStore {
     this.#db.transaction(() => {
       if (
         !this.#db.sql
-          .prepare("SELECT 1 FROM memories WHERE id=? AND subject=? AND supersededBy IS NULL")
-          .get(input.sourceId, input.subject)
+          .prepare(
+            "SELECT 1 FROM memories WHERE id=? AND subject=? AND scope=? AND supersededBy IS NULL AND archived=0",
+          )
+          .get(input.sourceId, input.subject, scope)
       ) {
         throw new Error("Alias source is unavailable.");
       }
@@ -53,7 +55,7 @@ export class PersonalMemoryStore {
   resolveAlias(input: { phrase: string; scope: string; subject: MemorySubject }) {
     return this.#db.sql
       .prepare(`SELECT a.id,a.entity_id,a.source_id FROM memory_aliases a
-      JOIN memories m ON m.id=a.source_id AND m.supersededBy IS NULL
+      JOIN memories m ON m.id=a.source_id AND m.subject=a.subject AND m.scope=a.scope AND m.supersededBy IS NULL AND m.archived=0
       WHERE a.phrase=? AND a.scope=? AND a.subject=? ORDER BY a.entity_id`)
       .all(
         field(input.phrase, 240).toLocaleLowerCase("en-US"),
@@ -70,7 +72,7 @@ export class PersonalMemoryStore {
   listAliases() {
     return this.#db.sql
       .prepare(`SELECT a.id,a.phrase,a.entity_id,a.scope,a.subject,a.source_id,a.created
-      FROM memory_aliases a JOIN memories m ON m.id=a.source_id AND m.supersededBy IS NULL
+      FROM memory_aliases a JOIN memories m ON m.id=a.source_id AND m.subject=a.subject AND m.scope=a.scope AND m.supersededBy IS NULL AND m.archived=0
       ORDER BY a.created,a.id`)
       .all()
       .map((row) => ({
@@ -142,7 +144,7 @@ export class PersonalMemoryStore {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) throw new Error("Invalid profile budget.");
     const rows = this.#db.sql
       .prepare(`SELECT id,text,created FROM memories WHERE subject='owner'
-      AND layer='profile' AND supersededBy IS NULL ORDER BY pinned DESC,created DESC,id LIMIT 100`)
+      AND layer='profile' AND supersededBy IS NULL AND archived=0 ORDER BY pinned DESC,created DESC,id LIMIT 100`)
       .all();
     const lines: string[] = [];
     const forbidden = this.listNeverSay().map((rule) => rule.phrase.toLocaleLowerCase("en-US"));
