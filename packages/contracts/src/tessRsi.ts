@@ -328,3 +328,12 @@ export const TessRsiRollbackResponse = Schema.Struct({
   restoredArtifact: TessRsiArtifact,
 });
 export type TessRsiRollbackResponse = typeof TessRsiRollbackResponse.Type;
+
+export const TESS_RSI_STATUS_PATH = "/api/tess/rsi/status";
+export const TESS_RSI_CYCLE_PATH = "/api/tess/rsi/cycle";
+export const TESS_RSI_APPROVAL_PAGE_PATH = "/api/tess/rsi/approval-page";
+export const TESS_RSI_APPROVAL_DECISION_PATH = "/api/tess/rsi/approval-decision";
+export const TESS_RSI_KILL_SWITCH_PATH = "/api/tess/rsi/kill-switch";
+export const TESS_RSI_ROLLBACK_PATH = "/api/tess/rsi/rollback";
+export const TESS_RSI_EVENTS_PATH = "/api/tess/rsi/events";
+export const TESS_RSI_CAPABILITIES_PATH = "/api/tess/rsi/capabilities";

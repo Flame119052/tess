@@ -75,6 +75,7 @@ import * as TessSessionLifecycle from "./tess/TessSessionLifecycle.ts";
 import * as TessSubscriptionAdapter from "./tess/TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./tess/TessToolRegistry.ts";
 import * as TessTraceRecorder from "./tess/TessTraceRecorder.ts";
+import * as TessRsiService from "./tess/rsi/TessRsiService.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
@@ -948,6 +949,9 @@ const layerTessIntent = TessIntentDecisionService.layer.pipe(
   Layer.provide(layerTessContext),
   Layer.provide(TessTraceRecorder.layer),
 );
+const layerTessRsi = Layer.unwrap(
+  Effect.map(ServerConfig.ServerConfig, (config) => TessRsiService.layer(config.stateDir)),
+);
 const layerTessRuntime = Layer.mergeAll(
   layerTessRuntimeCore,
   layerTessMemory,
@@ -955,6 +959,7 @@ const layerTessRuntime = Layer.mergeAll(
   layerTessLive,
   layerTessProactive,
   layerTessIntent,
+  layerTessRsi,
 );
 
 const layerMakeRoutes = Layer.mergeAll(
