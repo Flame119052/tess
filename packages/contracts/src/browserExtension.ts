@@ -6,6 +6,8 @@ export const BrowserExtensionId = TrimmedNonEmptyString.check(Schema.isMaxLength
 export type BrowserExtensionId = typeof BrowserExtensionId.Type;
 export const BrowserExtensionSessionId = TrimmedNonEmptyString.check(Schema.isMaxLength(96));
 export type BrowserExtensionSessionId = typeof BrowserExtensionSessionId.Type;
+export const BrowserExtensionShareId = TrimmedNonEmptyString.check(Schema.isMaxLength(96));
+export type BrowserExtensionShareId = typeof BrowserExtensionShareId.Type;
 
 export const BrowserExtensionOriginPattern = TrimmedNonEmptyString.check(Schema.isMaxLength(240));
 export type BrowserExtensionOriginPattern = typeof BrowserExtensionOriginPattern.Type;
@@ -28,6 +30,18 @@ export const BrowserExtensionTab = Schema.Struct({
   sharedByUser: Schema.Boolean,
 });
 export type BrowserExtensionTab = typeof BrowserExtensionTab.Type;
+
+export const BrowserExtensionSharedTab = Schema.Struct({
+  shareId: BrowserExtensionShareId,
+  browserId: BrowserExtensionId,
+  tabId: PositiveInt,
+  windowId: Schema.optional(PositiveInt),
+  url: Schema.String,
+  title: Schema.String,
+  sharedAt: IsoDateTime,
+  expiresAt: IsoDateTime,
+});
+export type BrowserExtensionSharedTab = typeof BrowserExtensionSharedTab.Type;
 
 export const BrowserExtensionSessionState = Schema.Literals([
   "active",
@@ -79,6 +93,7 @@ export const BrowserExtensionStatusResult = Schema.Struct({
   relayPort: PositiveInt,
   browsers: Schema.Array(BrowserExtensionBrowser),
   sessions: Schema.Array(BrowserExtensionSession),
+  sharedTabs: Schema.Array(BrowserExtensionSharedTab),
 });
 export type BrowserExtensionStatusResult = typeof BrowserExtensionStatusResult.Type;
 
@@ -91,7 +106,7 @@ export const BrowserExtensionOpenInput = Schema.Struct({
   browserId: Schema.optional(BrowserExtensionId),
   url: TrimmedNonEmptyString.check(Schema.isMaxLength(2048)),
   allowedOrigins: Schema.Array(BrowserExtensionOriginPattern),
-  sharedTabId: Schema.optional(PositiveInt),
+  shareId: Schema.optional(BrowserExtensionShareId),
 });
 export type BrowserExtensionOpenInput = typeof BrowserExtensionOpenInput.Type;
 

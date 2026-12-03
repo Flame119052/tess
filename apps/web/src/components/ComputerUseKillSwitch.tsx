@@ -14,6 +14,7 @@ export function ComputerUseKillSwitch() {
   const gt = useGT();
   const environmentId = useAtomValue(primaryEnvironmentIdAtom);
   const [acting, setActing] = useState(false);
+  const [stopWarning, setStopWarning] = useState<string | null>(null);
   const statusAtom =
     environmentId === null ? null : computerUseEnvironment.status({ environmentId, input: {} });
   const status = useEnvironmentQuery(statusAtom);
@@ -23,13 +24,29 @@ export function ComputerUseKillSwitch() {
 
   const stopAll = () => {
     setActing(true);
+    setStopWarning(null);
     void runAtomCommand(appAtomRegistry, computerUseEnvironment.stopAll, {
       environmentId,
       input: { reason: "user pressed the computer-use kill switch" },
-    }).finally(() => {
-      setActing(false);
-      status.refresh();
-    });
+    })
+      .then((result) => {
+        if (result._tag === "Success" && result.value.errors.length > 0) {
+          setStopWarning(
+            gt(
+              "{count, plural, one {{count} target did not stop} other {{count} targets did not stop}}",
+              {
+                count: result.value.errors.length,
+              },
+            ),
+          );
+        } else if (result._tag === "Failure") {
+          setStopWarning(gt("Stop failed"));
+        }
+      })
+      .finally(() => {
+        setActing(false);
+        status.refresh();
+      });
   };
 
   return (
@@ -43,7 +60,7 @@ export function ComputerUseKillSwitch() {
       aria-label={gt("Stop all Tess computer control")}
     >
       <OctagonXIcon className="size-3.5" />
-      <span>{gt("Stop computer control")}</span>
+      <span>{stopWarning ?? gt("Stop computer control")}</span>
       <span className="rounded-full bg-background/20 px-1.5 py-0.5 text-3xs">{targets.length}</span>
     </button>
   );

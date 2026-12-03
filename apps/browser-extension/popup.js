@@ -3,13 +3,14 @@ const detailsEl = document.querySelector("#details");
 const errorEl = document.querySelector("#error");
 const pairForm = document.querySelector("#pair-form");
 const pairingInput = document.querySelector("#pairing");
+const shareButton = document.querySelector("#share");
 const stopButton = document.querySelector("#stop");
 const unpairButton = document.querySelector("#unpair");
 
 const send = (message) => chrome.runtime.sendMessage(message);
 
 const render = (state) => {
-  errorEl.textContent = state?.error || state?.lastError || "";
+  errorEl.textContent = state?.error || state?.lastError || state?.shareMessage || "";
   const connected = state?.connected === true;
   statusEl.textContent = connected ? "Paired" : "Not paired";
   statusEl.style.background = connected ? "#dcfce7" : "";
@@ -17,7 +18,8 @@ const render = (state) => {
   detailsEl.textContent = connected
     ? `${state.activeSessions || 0} active Tess session${state.activeSessions === 1 ? "" : "s"} · ${state.controlledTabs || 0} controlled tab${state.controlledTabs === 1 ? "" : "s"}`
     : "Ask Tess to start browser pairing, then paste the port:CODE text here.";
-  stopButton.disabled = !connected || !(state.activeSessions > 0);
+  shareButton.disabled = !connected;
+  stopButton.disabled = !connected || !(state.activeSessions > 0 || state.sharedTabs > 0);
   unpairButton.disabled = !connected && !state?.browserId;
 };
 
@@ -33,6 +35,10 @@ pairForm.addEventListener("submit", (event) => {
     render(state || {});
     if (!state?.error) pairingInput.value = "";
   });
+});
+
+shareButton.addEventListener("click", () => {
+  send({ type: "popupShareCurrentTab" }).then((state) => render(state || {}));
 });
 
 stopButton.addEventListener("click", () => {

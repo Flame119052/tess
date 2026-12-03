@@ -18,7 +18,10 @@ import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
-import { BrowserExtensionService } from "../browserExtension/BrowserExtensionService.ts";
+import {
+  BrowserExtensionService,
+  isPrivateHost,
+} from "../browserExtension/BrowserExtensionService.ts";
 import { ScreenControlService } from "../screen/ScreenControlService.ts";
 import { TessBrowserService } from "../tess/TessBrowserService.ts";
 import { BackgroundWorkspaceService } from "../workspace/background/BackgroundWorkspaceService.ts";
@@ -55,15 +58,32 @@ const settle = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<Settlement<A>,
 const routeError = (operation: string, mode: ComputerUseMode, cause: unknown) =>
   new ComputerUseError({ operation, mode, reason: message(cause), cause });
 
+const negated = (text: string, index: number) => {
+  const before = text.slice(0, index);
+  const negation = /\b(?:do not|don't|never|without|avoid)\b/g;
+  let last: RegExpExecArray | null = null;
+  for (const match of before.matchAll(negation)) last = match;
+  if (last === null) return false;
+  const between = before.slice((last.index ?? 0) + last[0].length);
+  return !/[.!?;\n]/.test(between);
+};
+
+const positiveMatch = (text: string, pattern: RegExp) => {
+  for (const match of text.matchAll(pattern)) {
+    if (!negated(text, match.index ?? 0)) return true;
+  }
+  return false;
+};
+
 const inferredMode = (input: ComputerUseRouteInput): { mode: ComputerUseMode; reason: string } => {
   if (input.preferredMode !== undefined) {
     return { mode: input.preferredMode, reason: "You or Tess explicitly chose this surface." };
   }
   const text = input.task.toLowerCase();
   if (
-    /\b(?:my|real|visible|this) screen\b/.test(text) ||
-    /\bmove (?:the )?(?:mouse|cursor)\b/.test(text) ||
-    /\bwhat(?:'s| is) on (?:my )?screen\b/.test(text)
+    positiveMatch(text, /\b(?:my|real|visible|this) screen\b/gi) ||
+    positiveMatch(text, /\bmove (?:the )?(?:mouse|cursor)\b/gi) ||
+    positiveMatch(text, /\bwhat(?:'s| is) on (?:my )?screen\b/gi)
   ) {
     return {
       mode: "realScreen",
@@ -71,9 +91,9 @@ const inferredMode = (input: ComputerUseRouteInput): { mode: ComputerUseMode; re
     };
   }
   if (
-    /\b(?:my|real|existing) browser\b/.test(text) ||
-    /\bmy tabs?\b/.test(text) ||
-    /\blogged[- ]in\b/.test(text)
+    positiveMatch(text, /\b(?:my|real|existing) browser\b/gi) ||
+    positiveMatch(text, /\bmy tabs?\b/gi) ||
+    positiveMatch(text, /\blogged[- ]in\b/gi)
   ) {
     return {
       mode: "pairedBrowser",
@@ -90,14 +110,6 @@ const inferredMode = (input: ComputerUseRouteInput): { mode: ComputerUseMode; re
     mode: "backgroundWorkspace",
     reason: "The task does not require the visible screen, so it starts hidden by default.",
   };
-};
-
-const pairedOrigin = (url: string) => {
-  try {
-    return new URL(url).host;
-  } catch {
-    return null;
-  }
 };
 
 export class ComputerUseService extends Context.Service<
@@ -147,7 +159,8 @@ const make = Effect.gen(function* () {
         if (
           session.state !== "active" &&
           session.state !== "handoff" &&
-          session.state !== "stopping"
+          session.state !== "stopping" &&
+          session.state !== "failed"
         )
           continue;
         targets.push(
@@ -256,12 +269,23 @@ const make = Effect.gen(function* () {
         if (input.url === undefined) {
           return yield* fail("Paired-browser control needs a URL so site permissions stay scoped.");
         }
-        const origins =
-          input.allowedOrigins !== undefined && input.allowedOrigins.length > 0
-            ? input.allowedOrigins
-            : [pairedOrigin(input.url)].filter((item): item is string => item !== null);
-        if (origins.length === 0) {
-          return yield* fail("The paired-browser URL is not a valid HTTP or HTTPS address.");
+        let origins = input.allowedOrigins;
+        if (origins === undefined || origins.length === 0) {
+          let parsed: URL;
+          try {
+            parsed = new URL(input.url);
+          } catch {
+            return yield* fail("The paired-browser URL is not a valid HTTP or HTTPS address.");
+          }
+          if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+            return yield* fail("The paired-browser URL is not a valid HTTP or HTTPS address.");
+          }
+          if (isPrivateHost(parsed.hostname)) {
+            return yield* fail(
+              "Private and local network addresses are not inferred for the paired real browser. Name explicit allowed sites if the user approves one.",
+            );
+          }
+          origins = [parsed.host];
         }
         const session = yield* pairedBrowser
           .open({ url: input.url, allowedOrigins: origins })
@@ -346,11 +370,19 @@ const make = Effect.gen(function* () {
       yield* recordError("privateBrowser", "excalidraw", drawingClosed.message);
     }
 
+    const sharedTabsRevoked = yield* settle(pairedBrowser.revokeSharedTabs({}));
+    if (!sharedTabsRevoked.ok) {
+      yield* recordError("pairedBrowser", undefined, sharedTabsRevoked.message);
+    }
+
     const extensionStatus = yield* settle(pairedBrowser.status);
     if (extensionStatus.ok) {
       const sessions = extensionStatus.value.sessions.filter(
         (session) =>
-          session.state === "active" || session.state === "handoff" || session.state === "stopping",
+          session.state === "active" ||
+          session.state === "handoff" ||
+          session.state === "stopping" ||
+          session.state === "failed",
       );
       yield* Effect.forEach(
         sessions,

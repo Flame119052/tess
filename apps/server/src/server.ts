@@ -961,15 +961,9 @@ const layerTessWorker = TessWorkerService.layer.pipe(
   Layer.provide(layerRuntimeCoreDependencies),
 );
 
-const layerTessScreenControl = ScreenControlService.layer.pipe(
-  Layer.provide(TessWorkspaceNative.layer),
-);
-
 const layerTessComputerUse = ComputerUseService.layer.pipe(
   Layer.provide(TessBrowserService.layer),
   Layer.provideMerge(BrowserExtensionService.layer),
-  Layer.provide(layerTessScreenControl),
-  Layer.provide(layerRuntimeCoreDependencies),
 );
 
 const layerTessToolRegistry = TessToolRegistry.layer.pipe(
@@ -988,7 +982,7 @@ const layerTessRuntime = Layer.mergeAll(
   Layer.provide(TessModelClient.layer),
   Layer.provideMerge(layerTessWorker),
   Layer.provideMerge(TessBrowserService.layer),
-  Layer.provideMerge(layerTessScreenControl),
+  Layer.provideMerge(BrowserExtensionService.layer),
   Layer.provide(layerTessToolRegistry),
   Layer.provide(TessTraceRecorder.layer),
   Layer.provide(TessSessionLifecycle.layer),

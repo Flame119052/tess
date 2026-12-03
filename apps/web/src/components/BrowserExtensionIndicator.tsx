@@ -20,7 +20,11 @@ export function BrowserExtensionIndicator() {
       : browserExtensionEnvironment.status({ environmentId, input: {} });
   const status = useEnvironmentQuery(statusAtom);
   const session = status.data?.sessions.find(
-    (item) => item.state === "active" || item.state === "handoff",
+    (item) =>
+      item.state === "active" ||
+      item.state === "handoff" ||
+      item.state === "stopping" ||
+      item.state === "failed",
   );
 
   if (environmentId === null || session === undefined) return null;
@@ -54,7 +58,11 @@ export function BrowserExtensionIndicator() {
       ) : (
         <GlobeIcon className="size-3.5" />
       )}
-      <span>{session.state === "handoff" ? gt("Your browser") : gt("Browser")}</span>
+      <span>
+        {session.state === "handoff"
+          ? gt("Your browser", { $context: "paired browser status label" })
+          : gt("Browser", { $context: "paired browser status label" })}
+      </span>
       <OctagonXIcon className="size-3.5" />
     </button>
   );

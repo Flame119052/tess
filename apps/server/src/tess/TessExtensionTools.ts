@@ -1,4 +1,4 @@
-import type { BrowserExtensionAction } from "@t3tools/contracts";
+import type { BrowserExtensionAction, BrowserExtensionError } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
@@ -57,15 +57,24 @@ const run = <A, E>(effect: Effect.Effect<A, E>, say: string) =>
 const activeSessionId = (
   service: BrowserExtensionService["Service"],
   explicit?: string,
-): Effect.Effect<string, Error> =>
+): Effect.Effect<string, BrowserExtensionError | TessToolRegistry.TessToolExecutionError> =>
   service.status.pipe(
     Effect.flatMap((status) => {
       if (explicit !== undefined) return Effect.succeed(explicit);
       const session = status.sessions.find(
-        (item) => item.state === "active" || item.state === "handoff",
+        (item) =>
+          item.state === "active" ||
+          item.state === "handoff" ||
+          item.state === "stopping" ||
+          item.state === "failed",
       );
       return session === undefined
-        ? Effect.fail(new Error("No user-browser session is active. Open a page first."))
+        ? Effect.fail(
+            new TessToolRegistry.TessToolExecutionError({
+              toolName: "user_browser",
+              detail: "No user-browser session is active. Open a page first.",
+            }),
+          )
         : Effect.succeed(session.sessionId);
     }),
   );
@@ -111,7 +120,7 @@ export const makeTessExtensionTools = (
   {
     name: "user_browser_open",
     description:
-      "Open a page in the user's paired real browser in the background, using their existing login session. allowedOrigins scopes every later navigation; use this only when the user asks for their real browser or a logged-in site.",
+      "Open a page in the user's paired real browser in the background, using their existing login session. allowedOrigins scopes every later navigation; use this only when the user asks for their real browser or a logged-in site. To use an existing tab, the user must first share it once from the extension popup and status will expose its shareId.",
     parameters: schema(
       {
         url: { type: "string" },
@@ -121,7 +130,7 @@ export const makeTessExtensionTools = (
           description: "Exact hosts or wildcard hosts such as github.com or *.github.com.",
         },
         browserId: { type: "string" },
-        sharedTabId: { type: "number" },
+        shareId: { type: "string" },
       },
       ["url", "allowedOrigins"],
     ),
@@ -134,7 +143,7 @@ export const makeTessExtensionTools = (
           ...(optionalText(args, "browserId")
             ? { browserId: optionalText(args, "browserId")! }
             : {}),
-          ...(typeof args.sharedTabId === "number" ? { sharedTabId: args.sharedTabId } : {}),
+          ...(optionalText(args, "shareId") ? { shareId: optionalText(args, "shareId")! } : {}),
         }),
         "The page is open in your browser.",
       ),

@@ -6,6 +6,7 @@ import type {
 import { BrowserExtensionError } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
@@ -97,6 +98,7 @@ const fixture = (
     closeBrowser: 0,
     extensionOpens: [] as Array<unknown>,
     extensionStops: [] as Array<unknown>,
+    extensionRevocations: [] as Array<unknown>,
     workspaceStarts: [] as Array<unknown>,
     workspaceStops: [] as Array<unknown>,
     screenStarts: [] as Array<unknown>,
@@ -141,6 +143,7 @@ const fixture = (
       relayPort: 1,
       browsers: [],
       sessions: extensionActive ? [extensionSession("active")] : [],
+      sharedTabs: [],
     })),
     unpair: () => Effect.die(new Error("unused")),
     open: (openInput) => {
@@ -157,6 +160,10 @@ const fixture = (
       }
       extensionActive = false;
       return Effect.succeed(extensionSession("stopped"));
+    },
+    revokeSharedTabs: (revokeInput) => {
+      calls.extensionRevocations.push(revokeInput);
+      return Effect.succeed({ removed: 1 });
     },
     events: Stream.empty,
   });
@@ -238,6 +245,27 @@ it.effect("routes tasks to the safest matching computer-control surface", () => 
     });
     expect(hidden.mode).toBe("backgroundWorkspace");
     expect(calls.workspaceStarts.length).toBeGreaterThan(0);
+
+    const negatedScreen = yield* service.route({
+      task: "Don't move the mouse or touch my screen; arrange this test application in the background",
+    });
+    expect(negatedScreen.mode).toBe("backgroundWorkspace");
+    expect(calls.screenStarts).toHaveLength(1);
+
+    const negatedPairedBrowser = yield* service.route({
+      task: "Do not use my browser or my tabs; arrange this test application in the background",
+    });
+    expect(negatedPairedBrowser.mode).toBe("backgroundWorkspace");
+    expect(calls.extensionOpens).toHaveLength(1);
+
+    const privatePairedBrowser = yield* Effect.exit(
+      service.route({
+        task: "Use my logged-in browser to open the local admin page",
+        url: "http://127.0.0.1:3000/admin",
+      }),
+    );
+    expect(Exit.isFailure(privatePairedBrowser)).toBe(true);
+    expect(calls.extensionOpens).toHaveLength(1);
   }).pipe(Effect.provide(testLayer), Effect.scoped);
 });
 
@@ -263,6 +291,7 @@ it.effect("one kill switch stops every active computer-control surface", () => {
       sessionId: "ext-session",
       reason: "test kill switch",
     });
+    expect(calls.extensionRevocations).toHaveLength(1);
     expect(calls.workspaceStops[0]).toEqual({ sessionId: "workspace-session", panic: true });
     expect(calls.screenStops[0]).toMatchObject({ sessionId: "screen-session", panic: true });
     const status = yield* service.status({});
@@ -293,3 +322,16 @@ it.effect("the kill switch keeps stopping other surfaces when one backend fails"
     expect(calls.screenStops).toHaveLength(1);
   }).pipe(Effect.provide(testLayer), Effect.scoped);
 });
+
+it.effect(
+  "the kill switch revokes unused shared-tab grants even when no browser session is active",
+  () => {
+    const { calls, testLayer } = fixture();
+    return Effect.gen(function* () {
+      const service = yield* ComputerUseService;
+      const result = yield* service.stopAll({ reason: "test kill switch" });
+      expect(result.errors).toEqual([]);
+      expect(calls.extensionRevocations).toEqual([{}]);
+    }).pipe(Effect.provide(testLayer), Effect.scoped);
+  },
+);

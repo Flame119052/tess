@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import * as NodeWS from "@effect/platform-node/NodeWS";
+import { getPublicSuffix } from "tldts";
 import {
   BrowserExtensionError,
   type BrowserExtensionActInput,
@@ -14,12 +15,14 @@ import {
   type BrowserExtensionPairStartInput,
   type BrowserExtensionPairStartResult,
   type BrowserExtensionSession,
+  type BrowserExtensionSharedTab,
   type BrowserExtensionStatusResult,
   type BrowserExtensionStopInput,
   type BrowserExtensionUnpairInput,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
@@ -48,9 +51,14 @@ interface BrowserRecord extends BrowserExtensionBrowser {
   readonly tokenSecret: string;
 }
 
+interface SharedTabGrant extends BrowserExtensionSharedTab {
+  readonly expiresAtMs: number;
+}
+
 interface State {
   readonly browsers: ReadonlyMap<string, BrowserRecord>;
   readonly sessions: ReadonlyMap<string, BrowserExtensionSession>;
+  readonly sharedTabs: ReadonlyMap<string, SharedTabGrant>;
 }
 
 const hash = (value: string) => NodeCrypto.createHash("sha256").update(value).digest("hex");
@@ -71,7 +79,7 @@ const makeCode = () =>
   Array.from(NodeCrypto.randomBytes(8), (byte) => CODE_ALPHABET[byte & 31]).join("");
 const formatCode = (value: string) => value.match(/.{1,4}/g)?.join("-") ?? value;
 
-const isPrivateHost = (host: string) => {
+export const isPrivateHost = (host: string) => {
   const value = host.toLowerCase().replace(/^\[|\]$/g, "");
   if (value === "localhost" || value.endsWith(".localhost")) return true;
   if (/^\d+\.\d+\.\d+\.\d+$/.test(value)) {
@@ -95,6 +103,61 @@ const isPrivateHost = (host: string) => {
   );
 };
 
+const normalizeOriginPattern = (input: string) => {
+  let pattern = input.trim().toLowerCase();
+  if (pattern.length === 0 || pattern === "*" || /\s/.test(pattern)) return undefined;
+
+  let scheme: "http" | "https" | undefined;
+  const schemeMatch = pattern.match(/^(https?):\/\//);
+  if (schemeMatch) {
+    scheme = schemeMatch[1] as "http" | "https";
+    pattern = pattern.slice(schemeMatch[0].length);
+  } else if (/^[a-z][a-z0-9+.-]*:\/\//.test(pattern)) {
+    return undefined;
+  }
+
+  const wildcard = pattern.startsWith("*.");
+  if (wildcard) pattern = pattern.slice(2);
+  if (pattern.length === 0 || pattern.includes("*")) return undefined;
+
+  let rule: URL;
+  try {
+    rule = new URL(`${scheme ?? "http"}://${pattern}`);
+  } catch {
+    return undefined;
+  }
+  if (
+    rule.username !== "" ||
+    rule.password !== "" ||
+    rule.pathname !== "/" ||
+    rule.search !== "" ||
+    rule.hash !== ""
+  ) {
+    return undefined;
+  }
+
+  const host = rule.hostname.toLowerCase().replace(/\.$/, "");
+  if (host.length === 0) return undefined;
+  if (wildcard) {
+    const publicSuffix = getPublicSuffix(host, { allowPrivateDomains: true });
+    if (publicSuffix === null || publicSuffix === host) return undefined;
+  }
+
+  const canonicalHost = host.endsWith(".") ? host.slice(0, -1) : host;
+  const canonical = `${canonicalHost}${rule.port === "" ? "" : `:${rule.port}`}`;
+  return `${scheme === undefined ? "" : `${scheme}://`}${wildcard ? "*." : ""}${canonical}`;
+};
+
+export const normalizeOriginPatterns = (patterns: ReadonlyArray<string>) => {
+  const normalized: Array<string> = [];
+  for (const pattern of patterns) {
+    const value = normalizeOriginPattern(pattern);
+    if (value === undefined) return undefined;
+    if (!normalized.includes(value)) normalized.push(value);
+  }
+  return normalized;
+};
+
 export const originAllowed = (rawUrl: string, patterns: ReadonlyArray<string>) => {
   let url: URL;
   try {
@@ -103,20 +166,27 @@ export const originAllowed = (rawUrl: string, patterns: ReadonlyArray<string>) =
     return false;
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return false;
-  const host = url.hostname.toLowerCase();
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
   const port = url.port || (url.protocol === "https:" ? "443" : "80");
   let exactPrivate = false;
   const matched = patterns.some((raw) => {
-    const pattern = raw.trim().toLowerCase();
-    if (!pattern) return false;
+    const normalized = normalizeOriginPattern(raw);
+    if (normalized === undefined) return false;
+
+    let pattern = normalized;
+    let scheme: "http" | "https" | undefined;
+    const schemeMatch = pattern.match(/^(https?):\/\//);
+    if (schemeMatch) {
+      scheme = schemeMatch[1] as "http" | "https";
+      pattern = pattern.slice(schemeMatch[0].length);
+    }
     const wildcard = pattern.startsWith("*.");
-    const withoutWildcard = wildcard ? pattern.slice(2) : pattern;
-    const withScheme = withoutWildcard.includes("://")
-      ? withoutWildcard
-      : `${url.protocol}//${withoutWildcard}`;
+    if (wildcard) pattern = pattern.slice(2);
+
+    const ruleProtocol = scheme ?? (url.protocol === "https:" ? "https" : "http");
     try {
-      const rule = new URL(withScheme);
-      const ruleHost = rule.hostname.toLowerCase();
+      const rule = new URL(`${ruleProtocol}://${pattern}`);
+      const ruleHost = rule.hostname.toLowerCase().replace(/\.$/, "");
       const rulePort = rule.port || (rule.protocol === "https:" ? "443" : "80");
       if (rule.protocol !== url.protocol || rulePort !== port) return false;
       const hostMatches = wildcard
@@ -150,6 +220,9 @@ export class BrowserExtensionService extends Context.Service<
     readonly stop: (
       input: BrowserExtensionStopInput,
     ) => Effect.Effect<BrowserExtensionSession | null, BrowserExtensionError>;
+    readonly revokeSharedTabs: (input: {
+      readonly browserId?: string;
+    }) => Effect.Effect<{ readonly removed: number }, BrowserExtensionError>;
     readonly events: Stream.Stream<BrowserExtensionEvent>;
   }
 >()("t3/browserExtension/BrowserExtensionService") {}
@@ -158,7 +231,11 @@ const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const events = yield* PubSub.unbounded<BrowserExtensionEvent>();
   const lock = yield* Semaphore.make(1);
-  const stateRef = yield* Ref.make<State>({ browsers: new Map(), sessions: new Map() });
+  const stateRef = yield* Ref.make<State>({
+    browsers: new Map(),
+    sessions: new Map(),
+    sharedTabs: new Map(),
+  });
   const sockets = new Map<string, Set<Socket>>();
   const pendingCommands = new Map<string, PendingCommand>();
   const pendingCodes = new Map<string, { expiresAt: number; label?: string }>();
@@ -175,6 +252,9 @@ const make = Effect.gen(function* () {
       }),
     ),
     sessions: Array.from(state.sessions.values()).filter((session) => session.state !== "stopped"),
+    sharedTabs: Array.from(state.sharedTabs.values())
+      .filter((grant) => grant.expiresAtMs > Date.now())
+      .map(({ expiresAtMs: _expiresAtMs, ...grant }) => grant),
   });
 
   const persist = (state: State) => {
@@ -197,6 +277,7 @@ const make = Effect.gen(function* () {
       yield* Ref.set(stateRef, {
         browsers: new Map(parsed.browsers.map((browser) => [browser.browserId, browser])),
         sessions: new Map(),
+        sharedTabs: new Map(),
       });
     }
   } catch {}
@@ -249,6 +330,68 @@ const make = Effect.gen(function* () {
     });
 
   const readState = () => Effect.runPromise(Ref.get(stateRef));
+
+  const recordSharedTab = async (browserId: string, message: Record<string, unknown>) => {
+    if (
+      typeof message.shareId !== "string" ||
+      message.shareId.trim().length === 0 ||
+      message.shareId !== message.shareId.trim() ||
+      message.shareId.length > 96 ||
+      typeof message.tabId !== "number" ||
+      !Number.isInteger(message.tabId) ||
+      message.tabId <= 0 ||
+      typeof message.url !== "string" ||
+      typeof message.title !== "string"
+    ) {
+      return false;
+    }
+    try {
+      const protocol = new URL(message.url).protocol;
+      if (protocol !== "http:" && protocol !== "https:") return false;
+    } catch {
+      return false;
+    }
+    const current = await readState();
+    const existing = current.sharedTabs.get(message.shareId);
+    if (existing !== undefined && existing.browserId !== browserId) return false;
+    const sharedAtMs = Date.now();
+    const expiresAtMs = sharedAtMs + CODE_TTL_MS;
+    const grant: SharedTabGrant = {
+      shareId: message.shareId,
+      browserId,
+      tabId: message.tabId,
+      ...(typeof message.windowId === "number" &&
+      Number.isInteger(message.windowId) &&
+      message.windowId > 0
+        ? { windowId: message.windowId }
+        : {}),
+      url: message.url,
+      title: message.title,
+      sharedAt: new Date(sharedAtMs).toISOString(),
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      expiresAtMs,
+    };
+    await Effect.runPromise(
+      Ref.update(stateRef, (state) => ({
+        ...state,
+        sharedTabs: new Map(state.sharedTabs).set(grant.shareId, grant),
+      })).pipe(Effect.andThen(statusEvent)),
+    );
+    return true;
+  };
+
+  const clearSharedTabs = async (browserId: string) => {
+    await Effect.runPromise(
+      Ref.update(stateRef, (state) => {
+        const sharedTabs = new Map(state.sharedTabs);
+        for (const [shareId, grant] of sharedTabs) {
+          if (grant.browserId === browserId) sharedTabs.delete(shareId);
+        }
+        return { ...state, sharedTabs };
+      }).pipe(Effect.andThen(statusEvent)),
+    );
+  };
+
   const writeBrowser = async (browser: BrowserRecord) => {
     await Effect.runPromise(
       Ref.update(stateRef, (state) => {
@@ -267,7 +410,13 @@ const make = Effect.gen(function* () {
     await Effect.runPromise(
       Ref.update(stateRef, (state) => {
         const session = state.sessions.get(sessionId);
-        if (session === undefined || (session.state !== "active" && session.state !== "handoff")) {
+        if (
+          session === undefined ||
+          (session.state !== "active" &&
+            session.state !== "handoff" &&
+            session.state !== "stopping" &&
+            session.state !== "failed")
+        ) {
           return state;
         }
         const at = now();
@@ -368,6 +517,21 @@ const make = Effect.gen(function* () {
           socket.send(JSON.stringify({ type: "paired", browserId, token: secret }));
           return;
         }
+        if (message.type === "shareTab" && browserId !== undefined) {
+          const recorded = await recordSharedTab(browserId, message);
+          socket.send(
+            JSON.stringify(
+              recorded
+                ? { type: "sharedTab", shareId: message.shareId }
+                : { type: "shareTabRejected", shareId: message.shareId },
+            ),
+          );
+          return;
+        }
+        if (message.type === "revokeSharedTabs" && browserId !== undefined) {
+          await clearSharedTabs(browserId);
+          return;
+        }
         if (message.type === "userStop" && typeof message.sessionId === "string") {
           await markUserStop(message.sessionId);
           return;
@@ -390,7 +554,10 @@ const make = Effect.gen(function* () {
     socket.on("close", () => {
       if (browserId) {
         sockets.get(browserId)?.delete(wire);
-        if (sockets.get(browserId)?.size === 0) sockets.delete(browserId);
+        if (sockets.get(browserId)?.size === 0) {
+          sockets.delete(browserId);
+          void clearSharedTabs(browserId);
+        }
       }
     });
   });
@@ -414,23 +581,24 @@ const make = Effect.gen(function* () {
       sessions: new Map(state.sessions).set(session.sessionId, session),
     })).pipe(Effect.andThen(statusEvent), Effect.as(session));
 
-  const pairStart = Effect.fn("BrowserExtensionService.pairStart")(function* (
-    input: BrowserExtensionPairStartInput,
-  ) {
-    const code = makeCode();
-    const expiresAt = Date.now() + CODE_TTL_MS;
-    pendingCodes.set(hash(code), {
-      expiresAt,
-      ...(input.label === undefined ? {} : { label: input.label }),
-    });
-    const formatted = formatCode(code);
-    return {
-      code: formatted,
-      pairingText: `${relayPort}:${formatted}`,
-      expiresAt: new Date(expiresAt).toISOString(),
-      relayPort,
-    } satisfies BrowserExtensionPairStartResult;
-  });
+  const pairStart = Effect.fn("BrowserExtensionService.pairStart")(
+    (input: BrowserExtensionPairStartInput) =>
+      Effect.sync(() => {
+        const code = makeCode();
+        const expiresAt = Date.now() + CODE_TTL_MS;
+        pendingCodes.set(hash(code), {
+          expiresAt,
+          ...(input.label === undefined ? {} : { label: input.label }),
+        });
+        const formatted = formatCode(code);
+        return {
+          code: formatted,
+          pairingText: `${relayPort}:${formatted}`,
+          expiresAt: new Date(expiresAt).toISOString(),
+          relayPort,
+        } satisfies BrowserExtensionPairStartResult;
+      }),
+  );
 
   const status = Effect.gen(function* () {
     const state = yield* Ref.get(stateRef);
@@ -444,7 +612,11 @@ const make = Effect.gen(function* () {
     yield* Ref.update(stateRef, (state) => {
       const browsers = new Map(state.browsers);
       removed = browsers.delete(input.browserId);
-      const next = { ...state, browsers };
+      const sharedTabs = new Map(state.sharedTabs);
+      for (const [shareId, grant] of sharedTabs) {
+        if (grant.browserId === input.browserId) sharedTabs.delete(shareId);
+      }
+      const next = { ...state, browsers, sharedTabs };
       persist(next);
       return next;
     });
@@ -478,19 +650,47 @@ const make = Effect.gen(function* () {
   ) {
     return yield* lock.withPermits(1)(
       Effect.gen(function* () {
-        if (input.allowedOrigins.length === 0) {
+        const allowedOrigins = normalizeOriginPatterns(input.allowedOrigins);
+        if (allowedOrigins === undefined) {
+          return yield* error(
+            "open",
+            "Allowed sites must be exact hosts or narrow wildcard hosts, without paths, credentials, or broad public suffixes.",
+          );
+        }
+        if (allowedOrigins.length === 0) {
           return yield* error(
             "open",
             "Name at least one allowed site before Tess can use your real browser.",
           );
         }
-        if (!originAllowed(input.url, input.allowedOrigins)) {
+        if (!originAllowed(input.url, allowedOrigins)) {
           return yield* error(
             "open",
             `${input.url} is outside the allowed sites for this browser session.`,
           );
         }
         const browser = yield* chooseBrowser(input.browserId);
+        const state = yield* Ref.get(stateRef);
+        const grant = input.shareId === undefined ? undefined : state.sharedTabs.get(input.shareId);
+        if (input.shareId !== undefined) {
+          if (
+            grant === undefined ||
+            grant.browserId !== browser.browserId ||
+            grant.expiresAtMs <= Date.now()
+          ) {
+            return yield* error(
+              "open",
+              "That tab was not explicitly shared with Tess, or the share expired. Share it again from the browser extension.",
+              { browserId: browser.browserId },
+            );
+          }
+          yield* Ref.update(stateRef, (current) => {
+            const sharedTabs = new Map(current.sharedTabs);
+            sharedTabs.delete(grant.shareId);
+            return { ...current, sharedTabs };
+          });
+        }
+
         const sessionId = id("page");
         const result = yield* Effect.tryPromise({
           try: () =>
@@ -498,7 +698,8 @@ const make = Effect.gen(function* () {
               kind: "open",
               sessionId,
               url: input.url,
-              sharedTabId: input.sharedTabId,
+              allowedOrigins,
+              ...(grant === undefined ? {} : { shareId: grant.shareId, sharedTabId: grant.tabId }),
             }),
           catch: (cause) =>
             error("open", cause instanceof Error ? cause.message : String(cause), {
@@ -514,7 +715,7 @@ const make = Effect.gen(function* () {
           state: "active",
           createdAt: at,
           updatedAt: at,
-          allowedOrigins: input.allowedOrigins,
+          allowedOrigins,
           tabs: [
             {
               tabId: typeof record.tabId === "number" ? record.tabId : 1,
@@ -522,7 +723,7 @@ const make = Effect.gen(function* () {
               ...(typeof record.groupId === "number" ? { groupId: record.groupId } : {}),
               url: typeof record.url === "string" ? record.url : input.url,
               title: typeof record.title === "string" ? record.title : "",
-              sharedByUser: input.sharedTabId !== undefined,
+              sharedByUser: grant !== undefined,
             },
           ],
           audit: [{ at, action: "open", detail: input.url }],
@@ -546,14 +747,78 @@ const make = Effect.gen(function* () {
       }),
     );
 
+  const tabIdForAction = (
+    session: BrowserExtensionSession,
+    action: BrowserExtensionActInput["action"],
+  ) => {
+    const explicit = "tabId" in action ? action.tabId : undefined;
+    return explicit ?? session.tabs[0]?.tabId;
+  };
+
+  const mergeObservedTab = (
+    session: BrowserExtensionSession,
+    result: unknown,
+    fallbackTabId?: number,
+  ): BrowserExtensionSession => {
+    if (result === null || typeof result !== "object") return session;
+    const record = result as Record<string, unknown>;
+    const tabId = typeof record.tabId === "number" ? record.tabId : fallbackTabId;
+    if (tabId === undefined) return session;
+    const existing = session.tabs.find((tab) => tab.tabId === tabId);
+    const url = typeof record.url === "string" ? record.url : existing?.url;
+    if (url === undefined) return session;
+    const tab = {
+      tabId,
+      ...(typeof record.windowId === "number"
+        ? { windowId: record.windowId }
+        : existing?.windowId !== undefined
+          ? { windowId: existing.windowId }
+          : {}),
+      ...(typeof record.groupId === "number"
+        ? { groupId: record.groupId }
+        : existing?.groupId !== undefined
+          ? { groupId: existing.groupId }
+          : {}),
+      url,
+      title: typeof record.title === "string" ? record.title : (existing?.title ?? ""),
+      sharedByUser:
+        typeof record.sharedByUser === "boolean"
+          ? record.sharedByUser
+          : (existing?.sharedByUser ?? false),
+    };
+    const tabs = existing
+      ? session.tabs.map((candidate) => (candidate.tabId === tabId ? tab : candidate))
+      : [...session.tabs, tab];
+    return { ...session, tabs };
+  };
+
+  const requiresLiveOriginCheck = (action: BrowserExtensionActInput["action"]) =>
+    action.kind === "read" ||
+    action.kind === "screenshot" ||
+    action.kind === "click" ||
+    action.kind === "type" ||
+    action.kind === "scroll" ||
+    action.kind === "continue";
+
   const act = Effect.fn("BrowserExtensionService.act")(function* (input: BrowserExtensionActInput) {
     return yield* lock.withPermits(1)(
       Effect.gen(function* () {
         const session = yield* requireSession(input.sessionId);
-        if (session.state === "stopped" || session.state === "stopping") {
+        if (
+          session.state === "stopped" ||
+          session.state === "stopping" ||
+          session.state === "failed"
+        ) {
           return yield* error("act", `Cannot act while the browser session is ${session.state}.`, {
             sessionId: input.sessionId,
           });
+        }
+        if (session.state === "handoff" && input.action.kind !== "continue") {
+          return yield* error(
+            "act",
+            "The user has control of this browser session. Tess cannot read or act until the user continues.",
+            { sessionId: input.sessionId },
+          );
         }
         if (
           input.action.kind === "open" &&
@@ -565,24 +830,108 @@ const make = Effect.gen(function* () {
             { sessionId: input.sessionId },
           );
         }
+
+        const explicitTabId = "tabId" in input.action ? input.action.tabId : undefined;
+        if (
+          explicitTabId !== undefined &&
+          !session.tabs.some((tab) => tab.tabId === explicitTabId)
+        ) {
+          return yield* error("act", "That tab is not part of this paired-browser session.", {
+            sessionId: input.sessionId,
+          });
+        }
+
+        let currentSession = session;
+        const actionTabId = tabIdForAction(session, input.action);
+        if (requiresLiveOriginCheck(input.action)) {
+          if (actionTabId === undefined) {
+            return yield* error("act", "This browser session does not control a tab yet.", {
+              sessionId: input.sessionId,
+            });
+          }
+          const inspectionExit = yield* Effect.exit(
+            Effect.tryPromise({
+              try: () =>
+                sendCommand(session.browserId, {
+                  kind: "inspect",
+                  sessionId: input.sessionId,
+                  tabId: actionTabId,
+                  allowedOrigins: session.allowedOrigins,
+                }),
+              catch: (cause) =>
+                error("act", cause instanceof Error ? cause.message : String(cause), {
+                  sessionId: input.sessionId,
+                }),
+            }),
+          );
+          if (Exit.isFailure(inspectionExit)) {
+            return yield* error(
+              "act",
+              "The browser extension did not report the live page location, so Tess did not act.",
+              { sessionId: input.sessionId },
+            );
+          }
+          const inspection = inspectionExit.value;
+          const inspectedUrl =
+            inspection !== null && typeof inspection === "object" && "url" in inspection
+              ? (inspection as { readonly url?: unknown }).url
+              : undefined;
+          if (typeof inspectedUrl !== "string") {
+            return yield* error(
+              "act",
+              "The browser extension did not include the live page location, so Tess did not act.",
+              { sessionId: input.sessionId },
+            );
+          }
+          currentSession = mergeObservedTab(session, inspection, actionTabId);
+          if (!originAllowed(inspectedUrl, session.allowedOrigins)) {
+            const reason = `The page is now ${inspectedUrl}, outside the allowed sites for this browser session.`;
+            const blocked = audit(
+              { ...currentSession, lastError: reason },
+              "scope_blocked",
+              inspectedUrl,
+            );
+            yield* updateSession(blocked);
+            yield* publish({
+              type: "error",
+              sessionId: input.sessionId,
+              message: reason,
+              at: now(),
+            });
+            return yield* error("act", reason, { sessionId: input.sessionId });
+          }
+        }
+
         const result = yield* Effect.tryPromise({
           try: () =>
-            sendCommand(session.browserId, { sessionId: input.sessionId, ...input.action }),
+            sendCommand(session.browserId, {
+              sessionId: input.sessionId,
+              ...input.action,
+              allowedOrigins: session.allowedOrigins,
+            }),
           catch: (cause) =>
             error("act", cause instanceof Error ? cause.message : String(cause), {
               sessionId: input.sessionId,
             }),
         });
+        let merged = mergeObservedTab(currentSession, result, actionTabId);
+        if (input.action.kind === "closeTab" && actionTabId !== undefined) {
+          merged = {
+            ...merged,
+            tabs: merged.tabs.filter((tab) => tab.tabId !== actionTabId),
+          };
+        }
         const next = audit(
           {
-            ...session,
+            ...merged,
             state:
               input.action.kind === "handoff"
                 ? "handoff"
                 : input.action.kind === "continue"
                   ? "active"
-                  : session.state,
+                  : currentSession.state,
             ...(input.action.kind === "handoff" ? { handoffReason: input.action.reason } : {}),
+            lastError: null,
           },
           input.action.kind,
           input.action.kind === "handoff" ? input.action.reason : undefined,
@@ -599,6 +948,39 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const revokeSharedTabs = Effect.fn("BrowserExtensionService.revokeSharedTabs")(function* (input: {
+    readonly browserId?: string;
+  }) {
+    let removed = 0;
+    yield* Ref.update(stateRef, (state) => {
+      const sharedTabs = new Map(state.sharedTabs);
+      for (const [shareId, grant] of sharedTabs) {
+        if (input.browserId === undefined || grant.browserId === input.browserId) {
+          sharedTabs.delete(shareId);
+          removed += 1;
+        }
+      }
+      return { ...state, sharedTabs };
+    });
+    const browserIds = new Set(
+      input.browserId === undefined ? Array.from(sockets.keys()) : [input.browserId],
+    );
+    yield* Effect.forEach(
+      browserIds,
+      (browserId) =>
+        Effect.tryPromise({
+          try: () => sendCommand(browserId, { kind: "revokeSharedTabs" }),
+          catch: (cause) =>
+            error("revokeSharedTabs", cause instanceof Error ? cause.message : String(cause), {
+              browserId,
+            }),
+        }).pipe(Effect.ignore),
+      { discard: true },
+    );
+    yield* statusEvent;
+    return { removed };
+  });
+
   const stop = Effect.fn("BrowserExtensionService.stop")(function* (
     input: BrowserExtensionStopInput,
   ) {
@@ -608,18 +990,50 @@ const make = Effect.gen(function* () {
         const session =
           input.sessionId === undefined
             ? Array.from(state.sessions.values()).find(
-                (item) => item.state === "active" || item.state === "handoff",
+                (item) =>
+                  item.state === "active" ||
+                  item.state === "handoff" ||
+                  item.state === "stopping" ||
+                  item.state === "failed",
               )
             : state.sessions.get(input.sessionId);
         if (!session) return null;
-        yield* Effect.tryPromise({
-          try: () => sendCommand(session.browserId, { kind: "stop", sessionId: session.sessionId }),
-          catch: () =>
-            error("stop", "The browser extension did not acknowledge the stop.", {
-              sessionId: session.sessionId,
-            }),
-        }).pipe(Effect.ignore);
-        const stopped = audit({ ...session, state: "stopped" }, "stop", input.reason);
+        if (session.state === "stopped") return session;
+
+        const stopping = audit({ ...session, state: "stopping" }, "stop_requested", input.reason);
+        yield* updateSession(stopping);
+        const stopExit = yield* Effect.exit(
+          Effect.tryPromise({
+            try: () =>
+              sendCommand(session.browserId, { kind: "stop", sessionId: session.sessionId }),
+            catch: (cause) =>
+              error("stop", cause instanceof Error ? cause.message : String(cause), {
+                sessionId: session.sessionId,
+              }),
+          }),
+        );
+        if (Exit.isFailure(stopExit)) {
+          const reason = "The browser extension did not acknowledge the stop.";
+          const failed = audit(
+            { ...stopping, state: "failed", lastError: reason },
+            "stop_failed",
+            input.reason ?? reason,
+          );
+          yield* updateSession(failed);
+          yield* publish({
+            type: "error",
+            sessionId: session.sessionId,
+            message: reason,
+            at: now(),
+          });
+          return yield* error("stop", reason, { sessionId: session.sessionId });
+        }
+
+        const stopped = audit(
+          { ...stopping, state: "stopped", lastError: null },
+          "stop",
+          input.reason,
+        );
         yield* updateSession(stopped);
         return stopped;
       }),
@@ -635,6 +1049,7 @@ const make = Effect.gen(function* () {
     open,
     act,
     stop,
+    revokeSharedTabs,
     events: Stream.fromPubSub(events),
   });
 });

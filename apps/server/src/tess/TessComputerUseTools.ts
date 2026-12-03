@@ -51,9 +51,11 @@ const origins = (args: Readonly<Record<string, unknown>>) =>
       )
     : undefined;
 
-const run = <A, E>(effect: Effect.Effect<A, E>, say: string) =>
+const run = <A, E>(effect: Effect.Effect<A, E>, say: string | ((data: A) => string)) =>
   effect.pipe(
-    Effect.map((data) => ({ output: JSON.stringify({ ok: true, say, data }) })),
+    Effect.map((data) => ({
+      output: JSON.stringify({ ok: true, say: typeof say === "function" ? say(data) : say, data }),
+    })),
     Effect.catch((error) =>
       Effect.succeed({
         output: JSON.stringify({
@@ -65,7 +67,7 @@ const run = <A, E>(effect: Effect.Effect<A, E>, say: string) =>
     ),
   );
 
-const makeTessComputerUseTools = (
+export const makeTessComputerUseTools = (
   service: ComputerUseService["Service"],
 ): ReadonlyArray<TessToolRegistry.TessToolDefinition> => [
   {
@@ -92,7 +94,9 @@ const makeTessComputerUseTools = (
       },
       ["task"],
     ),
-    riskLevel: "reversible",
+    riskLevel: "destructive",
+    describeConfirmation: () =>
+      "Start computer control for this task? Tess chooses the safest surface, but the task may require your real screen or signed-in browser.",
     execute: (args) =>
       run(
         service.route({
@@ -113,7 +117,10 @@ const makeTessComputerUseTools = (
     execute: (args) =>
       run(
         service.stopAll({ reason: optionalText(args, "reason") ?? "voice kill switch" }),
-        "I stopped all computer control.",
+        (result) =>
+          result.errors.length === 0
+            ? "I stopped all computer control."
+            : `I stopped ${result.stopped.length} computer-control target${result.stopped.length === 1 ? "" : "s"}, but ${result.errors.length} target${result.errors.length === 1 ? "" : "s"} did not stop cleanly. Check the error list before relying on this.`,
       ),
   },
 ];

@@ -1,10 +1,13 @@
 const STORAGE_KEYS = ["browserId", "token", "relayPort"];
 const controlledSessions = new Map();
 const tabOwners = new Map();
+const sharedTabGrants = new Map();
+const shareAcks = new Map();
 let socket = null;
 let challengeNonce = null;
 let handshake = null;
 let reconnectTimer = null;
+let keepAliveTimer = null;
 let connectionState = {
   connected: false,
   browserId: null,
@@ -34,6 +37,7 @@ const sessionRecord = (sessionId) => {
       ownedTabs: new Set(),
       sharedTabs: new Set(),
       handoff: false,
+      allowedOrigins: [],
     });
   }
   return controlledSessions.get(sessionId);
@@ -63,9 +67,95 @@ const forgetTab = (tabId) => {
 };
 
 chrome.tabs.onRemoved.addListener((tabId) => forgetTab(tabId));
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status !== "complete") return;
+  const owner = tabOwners.get(tabId);
+  if (!owner) return;
+  const record = controlledSessions.get(owner.sessionId);
+  if (!record || record.handoff === true) return;
+  if (!originAllowed(tab.url || "", record.allowedOrigins)) {
+    void hideControlOverlay(tabId);
+    return;
+  }
+  void showControlOverlay(tabId, owner.sessionId);
+});
 
 const hex = (buffer) =>
   Array.from(new Uint8Array(buffer), (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+const isPrivateHost = (host) => {
+  const value = String(host || "")
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "");
+  if (value === "localhost" || value.endsWith(".localhost")) return true;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(value)) {
+    const [a = -1, b = -1] = value.split(".").map(Number);
+    return (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      a >= 224
+    );
+  }
+  return (
+    value === "::" ||
+    value === "::1" ||
+    value.startsWith("fc") ||
+    value.startsWith("fd") ||
+    value.startsWith("fe80")
+  );
+};
+
+const originAllowed = (rawUrl, patterns) => {
+  let url;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  const port = url.port || (url.protocol === "https:" ? "443" : "80");
+  let exactPrivate = false;
+  const matched = (Array.isArray(patterns) ? patterns : []).some((raw) => {
+    let pattern = String(raw || "")
+      .trim()
+      .toLowerCase();
+    if (!pattern) return false;
+    let scheme = null;
+    const schemeMatch = pattern.match(/^(https?):\/\//);
+    if (schemeMatch) {
+      scheme = schemeMatch[1];
+      pattern = pattern.slice(schemeMatch[0].length);
+    }
+    const wildcard = pattern.startsWith("*.");
+    if (wildcard) pattern = pattern.slice(2);
+    const ruleProtocol = scheme || (url.protocol === "https:" ? "https" : "http");
+    try {
+      const rule = new URL(`${ruleProtocol}://${pattern}`);
+      const ruleHost = rule.hostname.toLowerCase().replace(/\.$/, "");
+      const rulePort = rule.port || (rule.protocol === "https:" ? "443" : "80");
+      if (rule.protocol !== url.protocol || rulePort !== port) return false;
+      const hostMatches = wildcard
+        ? host === ruleHost || host.endsWith(`.${ruleHost}`)
+        : host === ruleHost;
+      if (hostMatches && !wildcard) exactPrivate = true;
+      return hostMatches;
+    } catch {
+      return false;
+    }
+  });
+  return matched && (!isPrivateHost(host) || exactPrivate);
+};
+
+const assertAllowedUrl = (url, patterns) => {
+  if (!originAllowed(url, patterns)) {
+    throw new Error(`The page ${url} is outside the sites Tess is allowed to use.`);
+  }
+};
 
 const hmacProof = async (token, nonce) => {
   const key = await crypto.subtle.importKey(
@@ -89,13 +179,37 @@ const publicState = () => ({
   ...connectionState,
   activeSessions: controlledSessions.size,
   controlledTabs: tabOwners.size,
+  sharedTabs: sharedTabGrants.size,
 });
+
+const stopKeepAlive = () => {
+  if (keepAliveTimer !== null) {
+    clearInterval(keepAliveTimer);
+    keepAliveTimer = null;
+  }
+};
+
+const startKeepAlive = () => {
+  stopKeepAlive();
+  keepAliveTimer = setInterval(() => {
+    if (socket === null || socket.readyState !== WebSocket.OPEN) {
+      stopKeepAlive();
+      return;
+    }
+    try {
+      socket.send(JSON.stringify({ type: "keepalive" }));
+    } catch {
+      stopKeepAlive();
+    }
+  }, 20_000);
+};
 
 const closeSocket = () => {
   if (reconnectTimer !== null) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
   }
+  stopKeepAlive();
   if (socket !== null) {
     const current = socket;
     socket = null;
@@ -119,6 +233,7 @@ const openSocket = (relayPort) =>
     const timer = setTimeout(() => reject(new Error("The local Tess relay did not answer.")), 5000);
     ws.onopen = () => {
       clearTimeout(timer);
+      startKeepAlive();
       resolve(ws);
     };
     ws.onerror = () => {
@@ -127,6 +242,7 @@ const openSocket = (relayPort) =>
     };
     ws.onclose = () => {
       if (socket === ws) socket = null;
+      stopKeepAlive();
       void updateState({ connected: false });
       void stored().then((values) => {
         if (values.browserId && values.token && values.relayPort) scheduleReconnect();
@@ -240,17 +356,39 @@ const groupTab = async (tab) => {
 
 const openTab = async (action) => {
   const sessionId = String(action.sessionId || "default");
+  sessionRecord(sessionId).allowedOrigins = Array.isArray(action.allowedOrigins)
+    ? action.allowedOrigins
+    : [];
+  assertAllowedUrl(String(action.url || ""), action.allowedOrigins);
   let tab;
   let shared = false;
   if (typeof action.sharedTabId === "number") {
+    const shareId = String(action.shareId || "");
+    const grant = sharedTabGrants.get(shareId);
+    if (!grant || grant.tabId !== action.sharedTabId || grant.expiresAtMs <= Date.now()) {
+      throw new Error("That tab was not shared from the Tess extension, or the share expired.");
+    }
+    sharedTabGrants.delete(shareId);
+    const existing = await chrome.tabs.get(action.sharedTabId);
+    assertAllowedUrl(existing?.url || "", action.allowedOrigins);
     shared = true;
-    tab = await chrome.tabs.update(action.sharedTabId, { url: action.url, active: true });
+    tab = await chrome.tabs.update(action.sharedTabId, { url: action.url });
   } else {
     tab = await chrome.tabs.create({ url: action.url, active: false });
   }
   if (!tab || typeof tab.id !== "number") throw new Error("The browser did not open a tab.");
   await waitForTabLoad(tab.id);
   tab = await chrome.tabs.get(tab.id);
+  try {
+    assertAllowedUrl(tab.url || action.url, action.allowedOrigins);
+  } catch (error) {
+    if (!shared) {
+      try {
+        await chrome.tabs.remove(tab.id);
+      } catch {}
+    }
+    throw error;
+  }
   rememberTab(sessionId, tab.id, shared);
   const groupId = shared ? undefined : await groupTab(tab);
   await showControlOverlay(tab.id, sessionId);
@@ -260,6 +398,7 @@ const openTab = async (action) => {
     ...(groupId === undefined ? {} : { groupId }),
     url: tab.url || action.url,
     title: tab.title || "",
+    sharedByUser: shared,
   };
 };
 
@@ -416,9 +555,12 @@ const hideControlOverlay = async (tabId) => {
 const controlledActionTab = async (action) => {
   const tabId = assertControlledTab(action);
   const owner = tabOwners.get(tabId);
-  if (owner && sessionRecord(owner.sessionId).handoff !== true) {
-    await showControlOverlay(tabId, owner.sessionId);
+  if (owner && sessionRecord(owner.sessionId).handoff === true) {
+    throw new Error("The user has control of this browser session until they continue.");
   }
+  const tab = await chrome.tabs.get(tabId);
+  assertAllowedUrl(tab.url || "", action.allowedOrigins);
+  if (owner) await showControlOverlay(tabId, owner.sessionId);
   return tabId;
 };
 
@@ -440,16 +582,29 @@ const captureTab = async (tabId) => {
 
 const stopSession = async (sessionId) => {
   const record = controlledSessions.get(sessionId);
-  if (!record) return { ok: true, alreadyStopped: true };
+  if (!record) {
+    throw new Error(
+      "Tess no longer knows which tabs belong to that session, so she cannot safely claim it stopped.",
+    );
+  }
+  const errors = [];
   for (const tabId of Array.from(record.ownedTabs)) {
     try {
       await chrome.tabs.remove(tabId);
-    } catch {}
-    forgetTab(tabId);
+      forgetTab(tabId);
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error);
+      if (/no tab with id/i.test(text)) forgetTab(tabId);
+      else errors.push(`tab ${tabId}: ${text}`);
+    }
   }
   for (const tabId of Array.from(record.sharedTabs)) {
     await hideControlOverlay(tabId);
     forgetTab(tabId);
+  }
+  if (errors.length > 0) {
+    await setBadge();
+    throw new Error(`Tess could not close every controlled tab (${errors.join("; ")}).`);
   }
   controlledSessions.delete(sessionId);
   await setBadge();
@@ -457,6 +612,16 @@ const stopSession = async (sessionId) => {
 };
 
 const executeAction = async (action) => {
+  const record = action.sessionId ? controlledSessions.get(String(action.sessionId)) : undefined;
+  if (
+    record?.handoff === true &&
+    action.kind !== "continue" &&
+    action.kind !== "handoff" &&
+    action.kind !== "inspect" &&
+    action.kind !== "stop"
+  ) {
+    throw new Error("The user has control of this browser session until they continue.");
+  }
   switch (action.kind) {
     case "open":
       return openTab(action);
@@ -491,6 +656,18 @@ const executeAction = async (action) => {
       const tabId = await controlledActionTab(action);
       return captureTab(tabId);
     }
+    case "inspect": {
+      const tabId = assertControlledTab(action);
+      const tab = await chrome.tabs.get(tabId);
+      const owner = tabOwners.get(tabId);
+      return {
+        ok: true,
+        tabId,
+        url: tab.url || "",
+        title: tab.title || "",
+        sharedByUser: owner?.shared === true,
+      };
+    }
     case "handoff": {
       const tabId = assertControlledTab(action);
       const tab = await chrome.tabs.update(tabId, { active: true });
@@ -503,13 +680,15 @@ const executeAction = async (action) => {
     }
     case "continue": {
       const tabId = assertControlledTab(action);
+      const tab = await chrome.tabs.get(tabId);
+      assertAllowedUrl(tab.url || "", action.allowedOrigins);
       const owner = tabOwners.get(tabId);
       if (owner) {
         sessionRecord(owner.sessionId).handoff = false;
         await showControlOverlay(tabId, owner.sessionId);
       }
       await setBadge();
-      return { ok: true, continued: true };
+      return { ok: true, continued: true, tabId, url: tab.url || "", title: tab.title || "" };
     }
     case "closeTab": {
       const tabId = assertControlledTab(action);
@@ -524,6 +703,11 @@ const executeAction = async (action) => {
     }
     case "stop":
       return stopSession(String(action.sessionId || ""));
+    case "revokeSharedTabs": {
+      const removed = sharedTabGrants.size;
+      sharedTabGrants.clear();
+      return { ok: true, removed };
+    }
     default:
       throw new Error(`Unsupported browser action ${String(action.kind)}.`);
   }
@@ -543,6 +727,17 @@ const handleRelayMessage = async (event) => {
   if (message.type === "paired" || message.type === "ready") {
     handshake?.resolve(message);
     handshake = null;
+    return;
+  }
+  if (message.type === "sharedTab" || message.type === "shareTabRejected") {
+    const shareId = String(message.shareId || "");
+    const ack = shareAcks.get(shareId);
+    if (ack) {
+      shareAcks.delete(shareId);
+      clearTimeout(ack.timer);
+      if (message.type === "sharedTab") ack.resolve();
+      else ack.reject(new Error("Tess did not accept that shared tab."));
+    }
     return;
   }
   if (message.type === "error") {
@@ -567,7 +762,53 @@ const handleRelayMessage = async (event) => {
   }
 };
 
+const waitForShareAck = (shareId) =>
+  new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      shareAcks.delete(shareId);
+      reject(new Error("Tess did not confirm the shared tab."));
+    }, 5000);
+    shareAcks.set(shareId, { resolve, reject, timer });
+  });
+
+const shareCurrentTab = async () => {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab || typeof tab.id !== "number") throw new Error("There is no active tab to share.");
+  if (!/^https?:/i.test(tab.url || "")) {
+    throw new Error("Only normal http and https pages can be shared with Tess.");
+  }
+  const shareId = crypto.randomUUID();
+  const grant = {
+    shareId,
+    tabId: tab.id,
+    windowId: tab.windowId,
+    url: tab.url || "",
+    title: tab.title || "",
+    expiresAtMs: Date.now() + 10 * 60_000,
+  };
+  sharedTabGrants.set(shareId, grant);
+  try {
+    const ack = waitForShareAck(shareId);
+    send({ type: "shareTab", ...grant });
+    await ack;
+  } catch (error) {
+    const pending = shareAcks.get(shareId);
+    if (pending) clearTimeout(pending.timer);
+    shareAcks.delete(shareId);
+    sharedTabGrants.delete(shareId);
+    throw error;
+  }
+  await updateState({});
+  return { ...publicState(), shareMessage: "This tab is shared with Tess for one use." };
+};
+
 const unpair = async () => {
+  for (const sessionId of Array.from(controlledSessions.keys())) {
+    try {
+      await stopSession(sessionId);
+    } catch {}
+  }
+  sharedTabGrants.clear();
   closeSocket();
   await chrome.storage.local.remove(STORAGE_KEYS);
   await updateState({ connected: false, browserId: null, relayPort: null, lastError: null });
@@ -576,12 +817,22 @@ const unpair = async () => {
 
 const stopAll = async () => {
   const sessionIds = Array.from(controlledSessions.keys());
-  for (const sessionId of sessionIds) await stopSession(sessionId);
+  const errors = [];
   for (const sessionId of sessionIds) {
     try {
-      send({ type: "userStop", sessionId });
-    } catch {}
+      await stopSession(sessionId);
+      try {
+        send({ type: "userStop", sessionId });
+      } catch {}
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : String(error));
+    }
   }
+  sharedTabGrants.clear();
+  try {
+    send({ type: "revokeSharedTabs" });
+  } catch {}
+  if (errors.length > 0) throw new Error(errors.join("; "));
   return publicState();
 };
 
@@ -592,6 +843,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (message.type === "popupReconnect") return await reconnect();
       if (message.type === "popupUnpair") return await unpair();
       if (message.type === "popupStopAll") return await stopAll();
+      if (message.type === "popupShareCurrentTab") return await shareCurrentTab();
       if (message.type === "pageStopSession" && typeof message.sessionId === "string") {
         await stopSession(message.sessionId);
         try {

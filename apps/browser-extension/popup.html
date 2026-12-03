@@ -77,13 +77,14 @@
       <button class="primary" type="submit">Pair browser</button>
     </form>
     <div>
+      <button id="share" class="primary" type="button">Share this tab once</button>
       <button id="stop" class="danger" type="button">Stop Tess driving</button>
       <button id="unpair" class="plain" type="button">Unpair</button>
     </div>
     <p id="error"></p>
     <p>
-      Tess can use only sessions started through this bridge. Stopping releases shared tabs and
-      closes only tabs Tess opened.
+      Tess can use only sessions started through this bridge. Sharing applies once to the tab behind
+      this popup. Stopping releases shared tabs and closes only tabs Tess opened.
     </p>
     <script type="module" src="popup.js"></script>
   </body>
