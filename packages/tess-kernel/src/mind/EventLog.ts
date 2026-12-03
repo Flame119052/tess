@@ -51,6 +51,24 @@ const scrub = (value: unknown): unknown => {
   return value;
 };
 
+const sha256 = (text: string) => NodeCrypto.createHash("sha256").update(text).digest("hex");
+
+/** The chain covers ids and hashes only, never content, so erasing content never breaks it. */
+const chainHash = (row: Record<string, unknown>, previous: string) =>
+  sha256(
+    JSON.stringify([
+      row.id,
+      row.at,
+      row.kind,
+      row.subject,
+      row.source,
+      row.session_id ?? null,
+      row.message_id ?? null,
+      row.payload_hash,
+      previous,
+    ]),
+  );
+
 /** Append-only, hash-chained log every mind subsystem writes to and the improvement loop reads. */
 export class MindEventLog {
   readonly #db: TessDatabase;
@@ -74,39 +92,55 @@ export class MindEventLog {
       throw new Error("Mind event payload is too large.");
     const id = NodeCrypto.randomUUID();
     const at = input.at ?? this.#db.now();
+    const nonce = NodeCrypto.randomBytes(16).toString("hex");
+    const payloadHash = sha256(`${nonce}:${payloadText}`);
     const previous =
-      (this.#db.sql.prepare("SELECT hash FROM mind_events ORDER BY seq DESC LIMIT 1").get()
-        ?.hash as string | undefined) ?? GENESIS;
-    const body = JSON.stringify([
+      (this.#db.sql.prepare("SELECT hash FROM mind_log ORDER BY seq DESC LIMIT 1").get()?.hash as
+        | string
+        | undefined) ?? GENESIS;
+    const row = {
       id,
       at,
-      input.kind,
-      input.subject,
-      input.provenance.source,
-      input.provenance.sessionId ?? null,
-      input.provenance.messageId ?? null,
-      payloadText,
-      previous,
-    ]);
-    const hash = NodeCrypto.createHash("sha256").update(body).digest("hex");
-    const result = this.#db.sql
-      .prepare(
-        "INSERT INTO mind_events(id,at,kind,subject,source,session_id,message_id,payload,previous,hash) VALUES(?,?,?,?,?,?,?,?,?,?)",
-      )
-      .run(
-        id,
-        at,
-        input.kind,
-        input.subject,
-        input.provenance.source,
-        input.provenance.sessionId ?? null,
-        input.provenance.messageId ?? null,
-        payloadText,
-        previous,
-        hash,
-      );
+      kind: input.kind,
+      subject: input.subject,
+      source: input.provenance.source,
+      session_id: input.provenance.sessionId ?? null,
+      message_id: input.provenance.messageId ?? null,
+      payload_hash: payloadHash,
+    };
+    const hash = chainHash(row, previous);
+    let seq: number;
+    // A savepoint, not BEGIN, because callers often append inside their own transaction.
+    this.#db.sql.exec("SAVEPOINT mind_log_append");
+    try {
+      const result = this.#db.sql
+        .prepare(
+          "INSERT INTO mind_log(id,at,kind,subject,source,session_id,message_id,payload_hash,previous,hash) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        )
+        .run(
+          id,
+          at,
+          input.kind,
+          input.subject,
+          row.source,
+          row.session_id,
+          row.message_id,
+          payloadHash,
+          previous,
+          hash,
+        );
+      this.#db.sql
+        .prepare("INSERT INTO mind_log_bodies(event_id,nonce,payload) VALUES(?,?,?)")
+        .run(id, nonce, payloadText);
+      this.#db.sql.exec("RELEASE mind_log_append");
+      seq = Number(result.lastInsertRowid);
+    } catch (error) {
+      this.#db.sql.exec("ROLLBACK TO mind_log_append");
+      this.#db.sql.exec("RELEASE mind_log_append");
+      throw error;
+    }
     return {
-      seq: Number(result.lastInsertRowid),
+      seq,
       id,
       at,
       kind: input.kind,
@@ -129,10 +163,11 @@ export class MindEventLog {
     const kinds = input.kinds ?? [];
     return this.#db.sql
       .prepare(
-        `SELECT * FROM mind_events WHERE seq > ? AND at >= ?
-         AND (? = 0 OR kind IN (SELECT value FROM json_each(?)))
-         AND (? IS NULL OR subject = ?)
-         ORDER BY seq ASC LIMIT ?`,
+        `SELECT l.*, b.payload FROM mind_log l LEFT JOIN mind_log_bodies b ON b.event_id = l.id
+         WHERE l.seq > ? AND l.at >= ?
+         AND (? = 0 OR l.kind IN (SELECT value FROM json_each(?)))
+         AND (? IS NULL OR l.subject = ?)
+         ORDER BY l.seq ASC LIMIT ?`,
       )
       .all(
         input.afterSeq ?? 0,
@@ -154,7 +189,10 @@ export class MindEventLog {
           ...(row.session_id ? { sessionId: String(row.session_id) } : {}),
           ...(row.message_id ? { messageId: String(row.message_id) } : {}),
         },
-        payload: JSON.parse(String(row.payload)) as Record<string, unknown>,
+        payload:
+          row.payload === null
+            ? { erased: true }
+            : (JSON.parse(String(row.payload)) as Record<string, unknown>),
         hash: String(row.hash),
       }));
   }
@@ -162,9 +200,34 @@ export class MindEventLog {
   counts(since: number): Readonly<Record<string, number>> {
     return Object.fromEntries(
       this.#db.sql
-        .prepare("SELECT kind, COUNT(*) AS n FROM mind_events WHERE at >= ? GROUP BY kind")
+        .prepare("SELECT kind, COUNT(*) AS n FROM mind_log WHERE at >= ? GROUP BY kind")
         .all(since)
         .map((row) => [String(row.kind), Number(row.n)]),
+    );
+  }
+
+  /** Deletes event content by session or time range; the chain of ids and hashes stays valid. */
+  erase(input: {
+    readonly sessionIds?: readonly string[];
+    readonly from?: number;
+    readonly to?: number;
+  }): number {
+    const sessions = input.sessionIds ?? [];
+    if (sessions.length === 0 && input.from === undefined && input.to === undefined) return 0;
+    return Number(
+      this.#db.sql
+        .prepare(
+          `DELETE FROM mind_log_bodies WHERE event_id IN (
+             SELECT id FROM mind_log
+             WHERE (? = 0 OR session_id IN (SELECT value FROM json_each(?)))
+             AND at >= ? AND at <= ?)`,
+        )
+        .run(
+          sessions.length,
+          JSON.stringify(sessions),
+          input.from ?? 0,
+          input.to ?? Number.MAX_SAFE_INTEGER,
+        ).changes,
     );
   }
 
@@ -172,19 +235,8 @@ export class MindEventLog {
   verify(): { readonly ok: boolean; readonly checked: number; readonly brokenAt?: number } {
     let previous = GENESIS;
     let checked = 0;
-    for (const row of this.#db.sql.prepare("SELECT * FROM mind_events ORDER BY seq").iterate()) {
-      const body = JSON.stringify([
-        row.id,
-        row.at,
-        row.kind,
-        row.subject,
-        row.source,
-        row.session_id ?? null,
-        row.message_id ?? null,
-        row.payload,
-        previous,
-      ]);
-      const hash = NodeCrypto.createHash("sha256").update(body).digest("hex");
+    for (const row of this.#db.sql.prepare("SELECT * FROM mind_log ORDER BY seq").iterate()) {
+      const hash = chainHash(row, previous);
       if (row.previous !== previous || row.hash !== hash)
         return { ok: false, checked, brokenAt: Number(row.seq) };
       previous = hash;

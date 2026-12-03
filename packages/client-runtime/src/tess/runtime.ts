@@ -1295,7 +1295,7 @@ export const setTessMindExpressiveness = mindPost<
 >(TESS_MIND_EXPRESSIVENESS_PATH);
 export const reportTessMindVoiceAffect = mindPost<
   Req<typeof TessMindVoiceAffectRequest>,
-  TessMindMoodReading
+  TessMindMoodReading | null
 >(TESS_MIND_VOICE_AFFECT_PATH);
 export const searchTessMind = mindPost<
   Req<typeof TessMindSearchRequest>,

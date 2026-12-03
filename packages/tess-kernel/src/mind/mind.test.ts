@@ -10,6 +10,7 @@ import { PersonalMemoryStore } from "../memory/PersonalMemoryStore.ts";
 import { TessDatabase } from "../storage/TessDatabase.ts";
 import { DEFAULT_CONTEXT_POLICY, planContext, type ContextCandidate } from "./ContextPolicy.ts";
 import { parseDreamV2 } from "./DreamV2.ts";
+import { createMindStores } from "./MindStores.ts";
 import { MindEventLog } from "./EventLog.ts";
 import { HybridRetriever } from "./HybridRetriever.ts";
 import { KnowledgeGraph } from "./KnowledgeGraph.ts";
@@ -48,13 +49,107 @@ describe("MindEventLog", () => {
     });
     expect(log.verify()).toEqual({ ok: true, checked: 2 });
     expect(JSON.stringify(log.list())).not.toContain("sk-abcdefghijklmnop");
-    expect(() => db.sql.exec("UPDATE mind_events SET payload='{}' WHERE seq=1")).toThrow(
+    expect(() => db.sql.exec("UPDATE mind_log SET payload_hash='x' WHERE seq=1")).toThrow(
       /append only/,
     );
-    expect(() => db.sql.exec("DELETE FROM mind_events")).toThrow(/append only/);
-    db.sql.exec("DROP TRIGGER mind_events_no_update");
-    db.sql.exec(`UPDATE mind_events SET payload='{"said":"edited"}' WHERE seq=1`);
+    expect(() => db.sql.exec("DELETE FROM mind_log")).toThrow(/append only/);
+    db.sql.exec("DROP TRIGGER mind_log_no_update");
+    db.sql.exec("UPDATE mind_log SET session_id='s2' WHERE seq=1");
     expect(log.verify()).toMatchObject({ ok: false, brokenAt: 1 });
+  });
+});
+
+describe("MindEventLog erasure", () => {
+  it("erases a session's content and keeps the chain verifiable", () => {
+    const db = fresh();
+    const log = new MindEventLog(db);
+    log.append({
+      kind: "turn.user",
+      subject: "owner",
+      provenance: { source: "voice", sessionId: "s1" },
+      payload: { text: "no, the staging server" },
+    });
+    log.append({
+      kind: "turn.user",
+      subject: "owner",
+      provenance: { source: "voice", sessionId: "s2" },
+      payload: { text: "keep this one" },
+    });
+    expect(log.erase({ sessionIds: ["s1"] })).toBe(1);
+    expect(log.verify()).toEqual({ ok: true, checked: 2 });
+    expect(log.list().map((e) => e.payload)).toEqual([{ erased: true }, { text: "keep this one" }]);
+    const dump = JSON.stringify(db.sql.prepare("SELECT * FROM mind_log").all());
+    expect(dump).not.toContain("staging");
+  });
+});
+
+describe("Mind erasure", () => {
+  it("removes everything derived from one session and leaves other sessions intact", () => {
+    const db = fresh();
+    const memory = new MemoryStore(db);
+    const mind = createMindStores(db, new PersonalMemoryStore(db));
+    const remember = (text: string, sessionId: string) => {
+      const id = memory.remember({
+        text,
+        kind: "episodic",
+        scope: "tess/owner",
+        provenance: sessionId,
+        subject: "owner",
+      });
+      mind.retriever.setMeta(id, { sessionId, eventAt: clock });
+      return id;
+    };
+    const secret = remember("Maya moved to Porto for the clinic job", "s1");
+    const kept = remember("Krish edits in Zed", "s2");
+    mind.events.append({
+      kind: "turn.user",
+      subject: "owner",
+      provenance: { source: "voice", sessionId: "s1" },
+      payload: { text: "Maya moved to Porto for the clinic job" },
+    });
+    const maya = mind.graph.upsertEntity({ kind: "person", name: "Maya", subject: "owner" }).entity;
+    const porto = mind.graph.upsertEntity({
+      kind: "place",
+      name: "Porto",
+      subject: "owner",
+    }).entity;
+    mind.graph.addFact({
+      src: maya.id,
+      rel: "lives in",
+      dst: porto.id,
+      fact: "Maya lives in Porto for the clinic job",
+      subject: "owner",
+      sources: [secret],
+    });
+    mind.owner.observe({
+      facet: "preference",
+      key: "editor",
+      statement: "Prefers Zed",
+      subject: "owner",
+      evidence: [kept, secret],
+      confidence: 0.6,
+    });
+    mind.skills.promote({
+      name: "clinic shifts",
+      subject: "owner",
+      trigger: "clinic",
+      steps: ["check the clinic rota"],
+      outcome: "success",
+      note: "clinic",
+      source: secret,
+    });
+
+    const result = mind.erase({ sessionIds: ["s1"] });
+
+    expect(result).toMatchObject({ eventBodies: 1, memoryIds: [secret], facts: 1, traits: 1 });
+    expect(mind.events.verify().ok).toBe(true);
+    const tables = db.sql
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'mind_%'")
+      .all()
+      .map((r) => String(r.name));
+    for (const table of tables)
+      expect(JSON.stringify(db.sql.prepare(`SELECT * FROM ${table}`).all())).not.toMatch(/clinic/);
+    expect(mind.owner.list("owner")[0]?.evidence).toEqual([kept]);
   });
 });
 

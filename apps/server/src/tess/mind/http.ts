@@ -252,6 +252,7 @@ export const layer = Layer.mergeAll(
       subject: body.subject as MemorySubject,
       features: body.features,
       senseVoiceEmotion: body.senseVoiceEmotion ?? null,
+      quarantined: body.quarantined === true,
     }),
   ),
   route("POST", TESS_MIND_SEARCH_PATH, TessMindSearchRequest, (body, mind) =>

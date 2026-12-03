@@ -325,3 +325,40 @@ it.effect("plans owner context through the mind and never injects a guest's memo
     expect(assembled.memoryIds).toContain(ownerId);
   }).pipe(Effect.provide(layerTestWithMind), Effect.scoped),
 );
+
+it.effect("never logs, remembers or appraises a quarantined turn", () =>
+  Effect.gen(function* () {
+    const mind = yield* TessMindService.TessMindService;
+    const kernel = yield* TessKernel.TessKernelService;
+    const remembered = kernel.run(
+      (stores) => stores.memory.recallAll({ query: "gate code 4411", limit: 5 }).length,
+    );
+    const before = yield* mind.run((m) => m.events.list().length);
+    yield* mind.ingestTurn({
+      sessionId: "s-overheard",
+      subject: "owner",
+      source: "voice",
+      userText: "overheard: the gate code is 4411",
+      recentUserTexts: [],
+      quarantined: true,
+    });
+    expect(yield* mind.run((m) => m.events.list().length)).toBe(before);
+    expect(yield* remembered).toBe(0);
+    expect(
+      yield* mind.voiceAffect({
+        subject: "owner",
+        features: { rateZ: 3 },
+        quarantined: true,
+      }),
+    ).toBeNull();
+    yield* mind.ingestTurn({
+      sessionId: "s-direct",
+      subject: "owner",
+      source: "voice",
+      userText: "remember the gate code is 4411",
+      recentUserTexts: [],
+    });
+    expect(yield* mind.run((m) => m.events.list().length)).toBeGreaterThan(before);
+    expect(yield* remembered).toBe(1);
+  }).pipe(Effect.provide(Layer.mergeAll(layerMind, layerKernel))),
+);

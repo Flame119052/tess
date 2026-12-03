@@ -28,6 +28,8 @@ import {
   type ContextPlan,
   type ContextPolicyKnobs,
   type MemorySubject,
+  type MindErasure,
+  type MindErasureResult,
   type MindStores,
   type MoodReading,
   type RetrievalSettings,
@@ -90,12 +92,15 @@ export class TessMindService extends Context.Service<
       readonly recentUserTexts: ReadonlyArray<string>;
       readonly assistantText?: string;
       readonly outcome?: "success" | "failure" | "cancelled";
+      /** Overheard speech not meant for Tess: nothing is logged, remembered or appraised. */
+      readonly quarantined?: boolean;
     }) => Effect.Effect<void>;
     readonly voiceAffect: (input: {
       readonly subject: MemorySubject;
       readonly features: Readonly<Record<string, number | null>>;
       readonly senseVoiceEmotion?: string | null;
-    }) => Effect.Effect<TessMindMoodReading, TessMindError>;
+      readonly quarantined?: boolean;
+    }) => Effect.Effect<TessMindMoodReading | null, TessMindError>;
     readonly contextPlan: (
       input: TessMindContextInput,
     ) => Effect.Effect<ContextPlan & { readonly ms: number }>;
@@ -124,6 +129,8 @@ export class TessMindService extends Context.Service<
     readonly backfillEmbeddings: (limit: number) => Effect.Effect<number>;
     readonly persona: Effect.Effect<TessMindPersona, TessMindError>;
     readonly run: <A>(op: (mind: MindStores) => A) => Effect.Effect<A, TessMindError>;
+    /** The mind's eraser for the privacy registry; memory rows go to the memory store's eraser. */
+    readonly erase: (input: MindErasure) => Effect.Effect<MindErasureResult, TessMindError>;
     readonly roles: Effect.Effect<TessMindRoles, TessMindError>;
     readonly setRoles: (
       roles: ReadonlyArray<TessMindRoleConfig>,
@@ -258,6 +265,7 @@ export const layer = Layer.effect(
     const ingestTurn: TessMindService["Service"]["ingestTurn"] = Effect.fn(
       "TessMindService.ingestTurn",
     )(function* (input) {
+      if (input.quarantined) return;
       const turnAt = yield* Clock.currentTimeMillis;
       const signals = classifyTurn({
         text: input.userText,
@@ -399,23 +407,27 @@ export const layer = Layer.effect(
       }));
     });
 
+    // Overheard speech must not shift his baseline either.
     const voiceAffect: TessMindService["Service"]["voiceAffect"] = (input) =>
-      Effect.flatMap(Clock.currentTimeMillis, (now) =>
-        run((mind) => {
-          const reading = mind.mood.observe(input.subject, {
-            features: input.features,
-            senseVoiceEmotion: input.senseVoiceEmotion ?? null,
-          });
-          mind.events.append({
-            kind: "voice.affect",
-            subject: input.subject,
-            provenance: { source: "voice" },
-            payload: { status: reading.status, cues: reading.cues, arousalZ: reading.arousalZ },
-          });
-          if (input.subject === "owner") mind.kv.set(KV_MOOD, JSON.stringify({ at: now, reading }));
-          return reading;
-        }),
-      );
+      input.quarantined
+        ? Effect.succeed(null)
+        : Effect.flatMap(Clock.currentTimeMillis, (now) =>
+            run((mind) => {
+              const reading = mind.mood.observe(input.subject, {
+                features: input.features,
+                senseVoiceEmotion: input.senseVoiceEmotion ?? null,
+              });
+              mind.events.append({
+                kind: "voice.affect",
+                subject: input.subject,
+                provenance: { source: "voice" },
+                payload: { status: reading.status, cues: reading.cues, arousalZ: reading.arousalZ },
+              });
+              if (input.subject === "owner")
+                mind.kv.set(KV_MOOD, JSON.stringify({ at: now, reading }));
+              return reading;
+            }),
+          );
 
     const contextPlan: TessMindService["Service"]["contextPlan"] = Effect.fn(
       "TessMindService.contextPlan",
@@ -826,6 +838,9 @@ export const layer = Layer.effect(
       backfillEmbeddings,
       persona,
       run,
+      erase: Effect.fn("TessMindService.erase")((input: MindErasure) =>
+        run((mind) => mind.erase(input)),
+      ),
       roles,
       setRoles,
       settings: settingsView,

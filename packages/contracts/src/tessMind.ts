@@ -177,6 +177,8 @@ export const TessMindVoiceAffectRequest = Schema.Struct({
   subject: TessMindSubject,
   features: Schema.Record(Schema.String, Schema.NullOr(Schema.Finite)),
   senseVoiceEmotion: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(40)))),
+  /** Overheard speech: the reading is not taken and the baseline does not move. */
+  quarantined: Schema.optionalKey(Schema.Boolean),
 });
 export const TessMindMoodReading = Schema.Struct({
   status: Schema.Literals(["insufficient-baseline", "typical", "notable"]),

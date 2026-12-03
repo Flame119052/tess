@@ -114,5 +114,10 @@ export {
   type DreamOp,
   type DreamSourceMemory,
 } from "./mind/DreamV2.ts";
-export { createMindStores, type MindStores } from "./mind/MindStores.ts";
+export {
+  createMindStores,
+  type MindErasure,
+  type MindErasureResult,
+  type MindStores,
+} from "./mind/MindStores.ts";
 export { classifyTurn, type TurnSignals } from "./mind/Signals.ts";

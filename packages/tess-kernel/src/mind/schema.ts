@@ -3,14 +3,20 @@ import type { TessDatabase } from "../storage/TessDatabase.ts";
 // Mind tables live in the same tess.sqlite as memory so one transaction can cover a memory write
 // and its event, review entry, graph edge, or skill evidence. All of them are portable state.
 const mindSchema = `
-  CREATE TABLE IF NOT EXISTS mind_events (
+  CREATE TABLE IF NOT EXISTS mind_log (
     seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, at INTEGER NOT NULL, kind TEXT NOT NULL,
     subject TEXT NOT NULL, source TEXT NOT NULL, session_id TEXT, message_id TEXT,
-    payload TEXT NOT NULL, previous TEXT NOT NULL, hash TEXT NOT NULL
+    payload_hash TEXT NOT NULL, previous TEXT NOT NULL, hash TEXT NOT NULL
   ) STRICT;
-  CREATE INDEX IF NOT EXISTS mind_events_kind ON mind_events(kind, at);
-  CREATE TRIGGER IF NOT EXISTS mind_events_no_update BEFORE UPDATE ON mind_events BEGIN SELECT RAISE(ABORT,'append only'); END;
-  CREATE TRIGGER IF NOT EXISTS mind_events_no_delete BEFORE DELETE ON mind_events BEGIN SELECT RAISE(ABORT,'append only'); END;
+  CREATE INDEX IF NOT EXISTS mind_log_kind ON mind_log(kind, at);
+  CREATE INDEX IF NOT EXISTS mind_log_session ON mind_log(session_id);
+  CREATE TRIGGER IF NOT EXISTS mind_log_no_update BEFORE UPDATE ON mind_log BEGIN SELECT RAISE(ABORT,'append only'); END;
+  CREATE TRIGGER IF NOT EXISTS mind_log_no_delete BEFORE DELETE ON mind_log BEGIN SELECT RAISE(ABORT,'append only'); END;
+  -- Content lives beside the chain so erasure deletes it without breaking the chain; the nonce
+  -- goes with it, so a leftover payload hash cannot confirm a guessed text.
+  CREATE TABLE IF NOT EXISTS mind_log_bodies (
+    event_id TEXT PRIMARY KEY, nonce TEXT NOT NULL, payload TEXT NOT NULL
+  ) STRICT;
 
   CREATE TABLE IF NOT EXISTS mind_memory_meta (
     memory_id TEXT PRIMARY KEY, event_at INTEGER, valid_from INTEGER, valid_to INTEGER,
