@@ -1,0 +1,70 @@
+import {
+  createOwnerCapability,
+  GenomeStore,
+  MemoryStore,
+  TessDatabase,
+} from "@t3tools/tess-kernel";
+import * as Config from "effect/Config";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
+import { ServerConfig } from "../config.ts";
+
+interface Stores {
+  readonly memory: MemoryStore;
+  readonly genome: Pick<GenomeStore, "inbox">;
+}
+export class TessOperationError extends Schema.TaggedError<TessOperationError>()(
+  "TessOperationError",
+  {},
+) {}
+export class TessKernelService extends Context.Service<
+  TessKernelService,
+  {
+    readonly enabled: boolean;
+    readonly retentionOk: (instance: string, model: string) => boolean;
+    readonly run: <A>(operation: (stores: Stores) => A) => Effect.Effect<A, TessOperationError>;
+  }
+>()("t3/tess/TessKernelService") {}
+
+export const layer = Layer.effect(
+  TessKernelService,
+  Effect.gen(function* () {
+    const { stateDir } = yield* ServerConfig;
+    const scope = yield* Effect.scope;
+    // Owner-configured exact [instance, model] pairs. Missing or malformed denies all.
+    const pairs = yield* Config.schema(
+      Schema.fromJsonString(Schema.Array(Schema.Tuple([Schema.String, Schema.String]))),
+      "T3_TESS_RETENTION_OK",
+    ).pipe(Effect.orElseSucceed(() => [] as const));
+    const allowed = new Set(pairs.map((pair) => JSON.stringify(pair)));
+    const stores = yield* Effect.cached(
+      Effect.acquireRelease(
+        Effect.try({
+          try: () => new TessDatabase(stateDir),
+          catch: () => new TessOperationError(),
+        }),
+        (db) => Effect.sync(() => db.close()),
+      ).pipe(
+        Effect.map((db): Stores => ({
+          memory: new MemoryStore(db),
+          genome: new GenomeStore(db, createOwnerCapability()),
+        })),
+        Effect.provideService(Scope.Scope, scope),
+      ),
+    );
+    return TessKernelService.of({
+      enabled: allowed.size > 0,
+      retentionOk: (instance, model) => allowed.has(JSON.stringify([instance, model])),
+      run: Effect.fn("TessKernelService.run")(<A>(operation: (stores: Stores) => A) =>
+        stores.pipe(
+          Effect.flatMap((s) =>
+            Effect.try({ try: () => operation(s), catch: () => new TessOperationError() }),
+          ),
+        ),
+      ),
+    });
+  }),
+);

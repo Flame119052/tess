@@ -1,0 +1,118 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { McpSchema, McpServer } from "effect/ai";
+import * as ConfigProvider from "effect/ConfigProvider";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as ServerConfig from "../../../config.ts";
+import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as TessKernel from "../../../tess/TessKernelService.ts";
+import { layerInProcessMcpServer, toolkitRegistration } from "../../McpHttpServer.ts";
+import { McpInvocationContext } from "../../McpInvocationContext.ts";
+import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
+import * as TessHandlers from "./handlers.ts";
+import { TessToolkit } from "./tools.ts";
+
+const shell = liveThreadShell(ThreadId.make("thread:tess-test"));
+const scope = {
+  environmentId: EnvironmentId.make("mac"),
+  capabilities: new Set(["orchestration"] as const),
+  client: undefined,
+  issuedAt: 1,
+  requestNamespace: "tess-test",
+  thread: {
+    threadId: shell.id,
+    providerSessionId: "session:tess",
+    providerInstanceId: shell.providerInstanceId,
+  },
+};
+const info = { name: "tess-test", version: "1" };
+const decodeId = Schema.decodeUnknownEffect(Schema.Struct({ id: Schema.String }));
+const decodeToken = Schema.decodeUnknownEffect(Schema.Struct({ token: Schema.String }));
+const client = McpSchema.McpServerClient.of({
+  clientId: 1,
+  clientCapabilities: {},
+  clientInfo: info,
+  protocolVersion: "2025-06-18",
+  initializePayload: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: info },
+  getClient: Effect.die("unused"),
+});
+const harness = (allow: boolean) =>
+  toolkitRegistration(TessToolkit, TessHandlers.layer).pipe(
+    Layer.provideMerge(layerInProcessMcpServer),
+    Layer.provide(
+      Layer.mock(ThreadManagementService)({
+        getThreadShell: () => Effect.succeed(shell),
+        getShellSnapshot: () =>
+          Effect.succeed({
+            schemaVersion: 1,
+            snapshotSequence: 1,
+            threads: [shell],
+            archivedThreads: [],
+          }),
+      }),
+    ),
+    Layer.provide(TessKernel.layer),
+    Layer.provide(
+      ConfigProvider.layer(
+        ConfigProvider.fromUnknown(allow ? { T3_TESS_RETENTION_OK: '[["codex","gpt-5"]]' } : {}),
+      ),
+    ),
+    Layer.provide(ServerConfig.layerTest(".", { prefix: "t3-tess-tools-" })),
+    Layer.provide(NodeServices.layer),
+  );
+const call = Effect.fnUntraced(function* (name: string, args: Record<string, unknown>) {
+  const server = yield* McpServer.McpServer;
+  return yield* server
+    .callTool({ name, arguments: args })
+    .pipe(
+      Effect.provideService(McpSchema.McpServerClient, client),
+      Effect.provideService(McpInvocationContext, scope),
+    );
+});
+
+it.effect("uses all seven registered tools against an isolated SQLite database", () =>
+  Effect.gen(function* () {
+    const saved = yield* call("tess_remember", { kind: "semantic", text: "take the tram" });
+    const { id } = yield* decodeId(saved.structuredContent);
+    expect((yield* call("tess_recall", { query: "tram" })).structuredContent).toMatchObject({
+      memories: [{ id, text: "take the tram" }],
+    });
+    expect((yield* call("tess_memory_pin", { id, pinned: true })).structuredContent).toEqual({
+      id,
+      pinned: true,
+    });
+    expect((yield* call("tess_memory_list", {})).structuredContent).toMatchObject({
+      memories: [{ id, pinned: true }],
+    });
+    expect((yield* call("tess_inbox", {})).structuredContent).toEqual({ proposals: [] });
+    expect((yield* call("tess_fleet_digest", {})).structuredContent).toEqual({
+      digest: expect.stringContaining("running"),
+    });
+    const selector = { id };
+    const preview = yield* call("tess_memory_forget", { selector, step: { phase: "preview" } });
+    const { token } = yield* decodeToken(preview.structuredContent);
+    expect(
+      (yield* call("tess_memory_forget", { selector, step: { phase: "confirm", token } }))
+        .structuredContent,
+    ).toEqual({ phase: "confirm", deleted: 1 });
+    expect((yield* call("tess_memory_list", {})).structuredContent).toEqual({ memories: [] });
+  }).pipe(Effect.provide(harness(true))),
+);
+
+it.effect("denies private tool reads when the authenticated model is not allowlisted", () =>
+  Effect.gen(function* () {
+    for (const [tool, args] of [
+      ["tess_recall", { query: "private" }],
+      ["tess_memory_list", {}],
+      ["tess_inbox", {}],
+      ["tess_fleet_digest", {}],
+    ] as const) {
+      const result = yield* call(tool, args);
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain("owner-approved retention");
+    }
+  }).pipe(Effect.provide(harness(false))),
+);

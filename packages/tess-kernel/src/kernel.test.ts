@@ -1,0 +1,211 @@
+// @effect-diagnostics nodeBuiltinImport:off - verify the SQLite and WAL bytes independently of the kernel.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { afterEach, beforeEach, expect, it } from "vite-plus/test";
+import {
+  ContextAssembler,
+  createOwnerCapability,
+  fileOverlaps,
+  fleetDigest,
+  GenomeStore,
+  HashChainLedger,
+  MemoryStore,
+  renderIdentityFiles,
+  rollingHistory,
+  TessDatabase,
+} from "./index.ts";
+
+let dir: string, db: TessDatabase, store: MemoryStore;
+beforeEach(() => {
+  dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "tess-kernel-"));
+  db = new TessDatabase(dir);
+  store = new MemoryStore(db);
+});
+afterEach(() => {
+  db.close();
+  NodeFS.rmSync(dir, { recursive: true });
+});
+const base = { kind: "semantic" as const, scope: "project", provenance: "thread" };
+const recall = (query: string) => store.recall({ scope: base.scope, query });
+
+it("redacts secrets in text, metadata and edits before they reach the DB or WAL", () => {
+  const examples = [
+    "sk-proj-syntheticKey12345",
+    "syntheticBearer12345",
+    "syntheticEnv12345",
+    "syntheticPem12345",
+    "syntheticJson12345",
+  ];
+  const text = `Use ${examples[0]}\nBearer ${examples[1]}\nexport CONFIG='${examples[2]}'\n-----BEGIN RSA PRIVATE KEY-----\n${examples[3]}\n-----END RSA PRIVATE KEY-----\n{"apiKey":"${examples[4]}"}`;
+  const id = store.remember({
+    ...base,
+    text,
+    provenance: text,
+    embedding: new Float32Array([1, 1]),
+  });
+  store.edit(base.scope, id, text);
+  const row = store.list(base.scope)[0];
+  expect(row?.text).toContain("Use [redacted]");
+  for (const secret of examples) {
+    expect(JSON.stringify(row)).not.toContain(secret);
+    for (const path of [db.path, `${db.path}-wal`])
+      expect(NodeFS.readFileSync(path).includes(secret)).toBe(false);
+  }
+  expect(db.sql.prepare("SELECT embedding FROM memories").get()?.embedding).toBeNull();
+});
+
+it("fuses lexical and semantic ranks, scopes before ranking and suppresses contradictions", () => {
+  const remember = (text: string, v: number[], supersedes?: string) =>
+    store.remember({
+      ...base,
+      text,
+      embedding: new Float32Array(v),
+      ...(supersedes ? { supersedes } : {}),
+    });
+  const obsolete = remember("tram timetable", [1, 0]);
+  const both = remember("tram Blue Line leaves at seven", [0.9, 0.1], obsolete);
+  const lexical = remember("tram tram", [-1, 0]);
+  const semantic = remember("take rail transit at dawn", [1, 0]);
+  store.remember({
+    ...base,
+    scope: "elsewhere",
+    text: "tram",
+    embedding: new Float32Array([1, 0]),
+  });
+  const input = { scope: base.scope, query: "tram", embedding: new Float32Array([1, 0]) };
+  const result = store.recall(input).map((m) => m.id);
+  expect(result[0]).toBe(both);
+  expect(new Set(result)).toEqual(new Set([both, lexical, semantic]));
+  expect(store.recall({ ...input, includeSuperseded: true }).map((m) => m.id)).toContain(obsolete);
+  store.pin(base.scope, semantic, true);
+  expect(store.list(base.scope)[0]?.id).toBe(semantic);
+  store.edit(base.scope, semantic, "updated text");
+  expect(store.recall(input).map((m) => m.id)).not.toContain(semantic);
+});
+
+it("binds forget confirmation to the reviewed revisions and caller; erases FTS, pages and WAL", () => {
+  const text = "ForgettingCanary5137";
+  const id = store.remember({ ...base, text });
+  const selector = { query: text };
+  const preview = () => {
+    const result = store.forget(base.scope, selector, { phase: "preview" }, "thread1");
+    if (result.phase !== "preview") throw new Error("Expected preview");
+    expect(result.matches).toEqual([{ id, snippet: text }]);
+    return { phase: "confirm" as const, token: result.token };
+  };
+  const stale = preview();
+  store.pin(base.scope, id, true);
+  expect(() => store.forget(base.scope, selector, stale, "thread1")).toThrow();
+  const confirm = preview();
+  expect(() => store.forget(base.scope, selector, confirm, "thread2")).toThrow();
+  db.checkpoint();
+  expect(NodeFS.readFileSync(db.path).includes(text)).toBe(true);
+  expect(store.forget(base.scope, selector, confirm, "thread1")).toEqual({
+    phase: "confirm",
+    deleted: 1,
+  });
+  expect(recall(text)).toEqual([]);
+  expect(NodeFS.statSync(`${db.path}-wal`).size).toBe(0);
+  const bytes = NodeFS.readFileSync(db.path);
+  expect(bytes.includes(text)).toBe(false);
+  expect(bytes.includes(text.toLowerCase())).toBe(false);
+  const ledger = new HashChainLedger(db);
+  expect(ledger.verifyChain()).toBe(true);
+  expect(() => db.sql.exec("UPDATE audit_ledger SET count=22")).toThrow("append only");
+  db.sql.exec("DROP TRIGGER audit_no_update; UPDATE audit_ledger SET count=22 WHERE seq=1");
+  expect(ledger.verifyChain()).toBe(false);
+});
+
+it("counts distinct signals and threads, expires proposals and only accepts the host owner capability", () => {
+  let now = 0;
+  const owner = createOwnerCapability();
+  const genomes = new GenomeStore(db, owner, () => now);
+  const original = genomes.current().genomeGeneration;
+  const observe = (id: string, thread: string, key = "tone") =>
+    genomes.observe({ id, thread, key, scope: "global", value: "plain" });
+  observe("1", "a");
+  observe("2", "a");
+  observe("3", "a");
+  observe("1", "b");
+  expect(genomes.inbox()).toEqual([]);
+  observe("4", "b");
+  const id = genomes.inbox()[0]!.id;
+  expect(() => genomes.ratifyProposal("owner", id)).toThrow("Owner");
+  expect(() => genomes.dismissProposal(createOwnerCapability(), id)).toThrow("Owner");
+  const ratified = genomes.ratifyProposal(owner, id);
+  expect(ratified).not.toBe(original);
+  expect(genomes.current().genome.preferences).toEqual([
+    { scope: "global", key: "tone", value: "plain" },
+  ]);
+  genomes.rollback(owner, original);
+  expect(genomes.current().genome.preferences).toEqual([]);
+  genomes.rollback(owner, ratified);
+  observe("5", "a", "format");
+  observe("6", "a", "format");
+  observe("7", "b", "format");
+  const expires = genomes.inbox()[0]!.id;
+  now += 21 * 86_400_000;
+  expect(genomes.inbox()).toEqual([]);
+  expect(() => genomes.ratifyProposal(owner, expires)).toThrow("no longer open");
+});
+
+it("pins private context, freezes the public identity, and caps UTF-8 tails on each surface", () => {
+  const session = {
+    ...new GenomeStore(db, createOwnerCapability()).current(),
+    retentionOk: true,
+    project: "p",
+    ownerProfile: "owner-private",
+    projectSummary: "private-summary",
+    openProposals: 1,
+  };
+  session.genome.preferences.push({ scope: "global", key: "private-pref", value: "terse" });
+  const a = new ContextAssembler(session);
+  const b = new ContextAssembler({ ...session, ownerProfile: "different", retentionOk: false });
+  expect(a.prefixHash).toBe(b.prefixHash);
+  expect(JSON.stringify(renderIdentityFiles(session.genome))).not.toContain("private");
+  session.genome.preferences[0]!.value = "changed";
+  for (const [mode, cap] of [
+    ["voice", 350],
+    ["chat", 1500],
+    ["briefing", 2500],
+  ] as const) {
+    const turn = {
+      mode,
+      retentionOk: true,
+      heard: { tone: "calm", sarcasm: 0, confidence: 1 },
+      memories: [{ text: "private " + "🧠".repeat(3000) }],
+      fleetDelta: "private-fleet",
+    };
+    const trusted = a.assemble(turn);
+    expect(trusted.prefixHash).toBe(b.prefixHash);
+    expect(trusted.privateBlock).toContain("terse");
+    expect(trusted.tail).toContain('<heard tone="calm"');
+    expect(trusted.tail).toContain("Memory: private");
+    expect(Buffer.byteLength(trusted.tail)).toBeLessThanOrEqual(cap);
+    for (const blocked of [b.assemble(turn), a.assemble({ ...turn, retentionOk: false })]) {
+      expect(blocked).not.toHaveProperty("privateBlock");
+      expect(JSON.stringify(blocked)).not.toContain("private");
+    }
+  }
+  expect(rollingHistory([{ text: "1234567" }], 10, false).freshContext).toBe(true);
+  expect(rollingHistory([{ text: "recent" }], 100, true).history).toEqual([]);
+});
+
+it("represents ten active threads, reports only fleet changes and compares paths within a repo", () => {
+  const entries = Array.from({ length: 10 }, (_, i) => ({
+    host: i % 2 ? "Mac" : "Dell",
+    threadId: `thread-${i}`,
+    repository: i < 2 ? "same" : String(i),
+    worktree: `tree-${i}`,
+    branch: `big/branch-${i}`,
+    status: "running",
+    files: ["src/index.ts"],
+  }));
+  const digest = fleetDigest(entries);
+  expect(digest.split("\n")).toHaveLength(10);
+  expect(Buffer.byteLength(digest)).toBeLessThanOrEqual(350);
+  expect(fleetDigest(entries, entries)).toBe("");
+  expect(fleetDigest(entries.slice(1), entries)).toMatch(/^done /);
+  expect(fileOverlaps(entries)).toHaveLength(1);
+});
