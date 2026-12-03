@@ -9,6 +9,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
+import type { ProviderTessMcpServer } from "@t3tools/provider-core/server/tess";
 
 import { AcpRegistrySettings } from "../settings.ts";
 import {
@@ -169,17 +170,21 @@ const openTestSession = Effect.fn("AcpTess.test.openSession")(function* (
     readonly configOptions?: ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
     readonly startFailure?: EffectAcpErrors.AcpError;
     readonly model?: string;
+    readonly mcpServers?: ReadonlyArray<ProviderTessMcpServer>;
   } = {},
 ) {
   const fake = yield* makeFakeRuntime(scripts, options);
+  const runtimeFactoryInputs: Array<Parameters<AcpTessRuntimeFactory>[0]> = [];
   let closeCount = 0;
-  const runtimeFactory: AcpTessRuntimeFactory = () =>
-    Effect.succeed({
+  const runtimeFactory: AcpTessRuntimeFactory = (input) => {
+    runtimeFactoryInputs.push(input);
+    return Effect.succeed({
       runtime: fake.runtime,
       close: Effect.sync(() => {
         closeCount += 1;
       }),
     });
+  };
   const capability = makeAcpRegistryTessCapability({
     settings: decodeSettings({ agentId: "test-agent" }),
     cwd: "/tmp/tess-acp-test",
@@ -191,8 +196,9 @@ const openTestSession = Effect.fn("AcpTess.test.openSession")(function* (
     model: options.model ?? "fast-model",
     systemPrompt: "You are Tess.",
     tools: [{ name: "get_current_time", description: "Reads the clock." }],
+    ...(options.mcpServers === undefined ? {} : { mcpServers: options.mcpServers }),
   });
-  return { session, fake, closeCount: () => closeCount };
+  return { session, fake, runtimeFactoryInputs, closeCount: () => closeCount };
 });
 
 describe("AcpRegistryTess", () => {
@@ -228,6 +234,68 @@ describe("AcpRegistryTess", () => {
       ]);
       expect(fake.prompts).toEqual(["What time is it?", "Thanks."]);
       expect(yield* fake.permissionDenied).toBe(true);
+    }),
+  );
+
+  it.effect(
+    "passes Tess connectors to the ACP runtime without putting credentials in the prompt",
+    () =>
+      Effect.gen(function* () {
+        const { session, runtimeFactoryInputs } = yield* openTestSession([], {
+          mcpServers: [
+            {
+              name: "files",
+              transport: "stdio",
+              command: "npx",
+              args: ["-y", "@modelcontextprotocol/server-filesystem", "/notes"],
+              env: { MCP_ENV: "env-secret" },
+              enabledTools: [],
+            },
+            {
+              name: "github",
+              transport: "http",
+              url: "https://api.githubcopilot.com/mcp/",
+              headers: { Authorization: "Bearer github-secret" },
+              enabledTools: [],
+            },
+          ],
+        });
+        yield* session.close;
+
+        expect(runtimeFactoryInputs).toHaveLength(1);
+        expect(runtimeFactoryInputs[0]?.mcpServers).toEqual([
+          {
+            name: "files",
+            command: "npx",
+            args: ["-y", "@modelcontextprotocol/server-filesystem", "/notes"],
+            env: [{ name: "MCP_ENV", value: "env-secret" }],
+          },
+          {
+            type: "http",
+            name: "github",
+            url: "https://api.githubcopilot.com/mcp/",
+            headers: [{ name: "Authorization", value: "Bearer github-secret" }],
+          },
+        ]);
+      }),
+  );
+
+  it.effect("refuses ACP connector scopes the protocol cannot enforce", () =>
+    Effect.gen(function* () {
+      const error = yield* openTestSession([], {
+        mcpServers: [
+          {
+            name: "github",
+            transport: "http",
+            url: "https://api.githubcopilot.com/mcp/",
+            headers: {},
+            enabledTools: ["get_issue"],
+          },
+        ],
+      }).pipe(Effect.flip);
+
+      expect(error).toMatchObject({ _tag: "AcpTessError", operation: "unsupported" });
+      expect(error.message).toContain("tool allowlists");
     }),
   );
 

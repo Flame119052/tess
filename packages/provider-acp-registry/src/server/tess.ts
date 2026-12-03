@@ -4,6 +4,7 @@ import {
   flushTessTextToolProtocol,
   initialTessTextToolProtocolState,
   type ProviderTessCapability,
+  type ProviderTessMcpServer,
   type ProviderTessModelStreamChunk,
   type ProviderTessSession,
   type TextProtocolState,
@@ -22,6 +23,7 @@ import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as EffectAcpErrors from "effect-acp/errors";
+import type * as EffectAcpSchema from "effect-acp/compat";
 
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import { findModelConfigOption } from "@t3tools/provider-acp/server/runtimeModel";
@@ -72,6 +74,7 @@ export interface AcpTessRuntimeClient {
 export type AcpTessRuntimeFactory = (input: {
   readonly sessionId: string;
   readonly cwd: string;
+  readonly mcpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
 }) => Effect.Effect<AcpTessRuntimeClient, Error>;
 
 export interface AcpTessCapabilityInput {
@@ -129,7 +132,7 @@ export const makeAcpRegistryTessRuntimeFactory = (input: {
   readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
   readonly random: SecureRandom.SecureRandom["Service"];
 }): AcpTessRuntimeFactory =>
-  Effect.fn("AcpTess.openRuntime")(function* ({ cwd }) {
+  Effect.fn("AcpTess.openRuntime")(function* ({ cwd, mcpServers }) {
     const sessionScope = yield* Scope.fork(input.parentScope);
     const open = Effect.gen(function* () {
       const runtime = yield* makeAcpRegistryManagementRuntime({
@@ -137,6 +140,7 @@ export const makeAcpRegistryTessRuntimeFactory = (input: {
         settings: input.settings,
         cwd,
         environment: input.environment,
+        mcpServers,
       });
       return {
         runtime,
@@ -150,6 +154,25 @@ export const makeAcpRegistryTessRuntimeFactory = (input: {
     );
     return yield* open.pipe(Effect.onError(() => Scope.close(sessionScope, Exit.void)));
   });
+
+const acpMcpServers = (
+  servers: ReadonlyArray<ProviderTessMcpServer>,
+): ReadonlyArray<EffectAcpSchema.McpServer> =>
+  servers.map((server) =>
+    server.transport === "stdio"
+      ? {
+          name: server.name,
+          command: server.command,
+          args: [...server.args],
+          env: Object.entries(server.env).map(([name, value]) => ({ name, value })),
+        }
+      : {
+          type: "http" as const,
+          name: server.name,
+          url: server.url,
+          headers: Object.entries(server.headers).map(([name, value]) => ({ name, value })),
+        },
+  );
 
 const applyRequestedModel = Effect.fn("AcpTess.applyRequestedModel")(function* (input: {
   readonly runtime: AcpTessRuntime;
@@ -197,8 +220,21 @@ export const makeAcpRegistryTessCapability = (
   const openSession = Effect.fn("AcpTess.openSession")(function* (
     request: Parameters<ProviderTessCapability["openSession"]>[0],
   ) {
+    const restrictedConnector = (request.mcpServers ?? []).find(
+      (server) => server.enabledTools.length > 0,
+    );
+    if (restrictedConnector !== undefined) {
+      return yield* new AcpTessError({
+        operation: "unsupported",
+        detail: `ACP does not officially support per-server MCP tool allowlists, so connector "${restrictedConnector.name}" cannot be attached without exceeding its Tess scope.`,
+      });
+    }
     const client = yield* input
-      .runtimeFactory({ sessionId: request.sessionId, cwd: input.cwd })
+      .runtimeFactory({
+        sessionId: request.sessionId,
+        cwd: input.cwd,
+        mcpServers: acpMcpServers(request.mcpServers ?? []),
+      })
       .pipe(
         Effect.mapError((cause) =>
           asAcpTessError(
