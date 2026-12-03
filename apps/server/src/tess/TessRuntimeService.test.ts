@@ -588,6 +588,28 @@ describe("TessRuntimeService", () => {
     ),
   );
 
+  it.effect("never lets a turn override the brain saved in settings", () =>
+    withRuntime(
+      {
+        steps: [step(text("One."), finish), step(text("Two."), finish)],
+        settings: { fastModel: "fast-test-model" },
+      },
+      ({ runtime, requests }) =>
+        Effect.gen(function* () {
+          const legacyOverride = {
+            input: "First.",
+            modelOverride: "override-model",
+            preferFast: true,
+          } as never;
+          yield* runtime.runTurn(legacyOverride).pipe(Stream.runDrain);
+          yield* runtime.runTurn({ input: "Second." }).pipe(Stream.runDrain);
+
+          const sent = yield* Ref.get(requests);
+          expect(sent.map((request) => request.model)).toEqual(["test-model", "test-model"]);
+        }),
+    ),
+  );
+
   it.effect("refuses a turn while the runtime setting is off", () =>
     withRuntime({ enabled: false, steps: [] }, ({ runtime }) =>
       Effect.gen(function* () {

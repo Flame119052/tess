@@ -312,6 +312,81 @@ describe("TessBrainService", () => {
       ),
   );
 
+  it.effect("keeps an explicit non-Haiku brain stable across resolution", () =>
+    Effect.gen(function* () {
+      const brain = yield* TessBrainService.TessBrainService;
+      const settings = yield* ServerSettings.ServerSettingsService.pipe(
+        Effect.flatMap((service) => service.getSettings),
+      );
+
+      const first = yield* brain.resolveConfig(settings.tessRuntime);
+      const second = yield* brain.resolveConfig(first);
+      expect(first.subscriptionProviderInstanceId).toBe("claude-main");
+      expect(first.subscriptionModel).toBe("claude-sonnet-5-5");
+      expect(second.subscriptionProviderInstanceId).toBe("claude-main");
+      expect(second.subscriptionModel).toBe("claude-sonnet-5-5");
+      expect((yield* brain.catalog).brain.automatic).toBe(false);
+    }).pipe(
+      Effect.provide(
+        layerBrain({
+          instances: [claude],
+          settings: {
+            tessRuntime: {
+              ...DEFAULT_TESS_RUNTIME_CONFIG,
+              providerMode: "subscription-cli",
+              subscriptionProviderInstanceId: "claude-main",
+              subscriptionModel: "claude-sonnet-5-5",
+            },
+          },
+        }),
+      ),
+    ),
+  );
+
+  it.effect("lists and saves a non-Claude connected provider brain", () =>
+    Effect.gen(function* () {
+      const codex = makeInstance({
+        instanceId: "codex-main",
+        driverKind: "codex",
+        displayName: "Codex",
+        models: [providerModel("gpt-5.3-codex-spark"), providerModel("gpt-5.3-codex")],
+      });
+      yield* Effect.gen(function* () {
+        const brain = yield* TessBrainService.TessBrainService;
+        const before = yield* brain.catalog;
+        expect(
+          before.providers
+            .find((provider) => provider.instanceId === "codex-main")
+            ?.models.map((model) => model.id),
+        ).toEqual(["gpt-5.3-codex-spark", "gpt-5.3-codex"]);
+
+        const selected = yield* brain.setBrain({
+          providerMode: "subscription-cli",
+          providerInstanceId: "codex-main",
+          model: "gpt-5.3-codex",
+        });
+        expect(selected.brain).toEqual({
+          providerMode: "subscription-cli",
+          providerInstanceId: "codex-main",
+          model: "gpt-5.3-codex",
+          automatic: false,
+        });
+      }).pipe(
+        Effect.provide(
+          layerBrain({
+            instances: [claude, codex],
+            settings: {
+              tessRuntime: {
+                ...DEFAULT_TESS_RUNTIME_CONFIG,
+                providerMode: "subscription-cli",
+              },
+            },
+          }),
+        ),
+      );
+    }),
+  );
+
   it.effect("refuses a model the selected provider does not offer", () =>
     Effect.gen(function* () {
       const brain = yield* TessBrainService.TessBrainService;

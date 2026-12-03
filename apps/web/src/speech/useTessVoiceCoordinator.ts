@@ -499,7 +499,7 @@ export function useTessVoiceCoordinator() {
       try {
         stream = await streamTessRuntimeTurn({
           prepared: connection,
-          request: { input: command, sessionId: DEFAULT_TESS_SESSION_ID, preferFast: true },
+          request: { input: command, sessionId: DEFAULT_TESS_SESSION_ID },
         });
       } catch {
         // The runtime could not start, so the thread below still answers the command.

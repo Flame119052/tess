@@ -1,8 +1,4 @@
-import type {
-  TessRuntimeConfig,
-  TessRuntimeProviderMode,
-  TessTraceMessage,
-} from "@t3tools/contracts";
+import type { TessRuntimeProviderMode, TessTraceMessage } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -51,44 +47,6 @@ export interface TessModelChatRequest {
   readonly messages: ReadonlyArray<TessTraceMessage>;
   readonly tools: ReadonlyArray<TessModelToolSpec>;
   readonly maxTokens?: number;
-}
-
-export interface TessModelRouteInput {
-  readonly input: string;
-  readonly modelOverride?: string;
-  readonly preferFast?: boolean;
-}
-
-export interface TessModelRouteDecision {
-  readonly model: string;
-  readonly route: "override" | "fast-route" | "primary";
-}
-
-const SIMPLE_FAST_QUERY_PATTERN =
-  /^(?:what(?:'s| is) the time|what time is it|what day is it|what(?:'s| is) today(?:'s)? date|hello|hi|hey|thanks|thank you|stop|never ?mind|list (?:my )?threads|what threads are running)\b/i;
-
-/**
- * Per-turn model routing hook. Uses `modelOverride` first, then optionally selects `fastModel`
- * for short/simple utterances when configured, otherwise falls back to the primary model.
- */
-export function selectModelForTurn(
-  turn: TessModelRouteInput,
-  config: Pick<TessRuntimeConfig, "model" | "fastModel">,
-): TessModelRouteDecision {
-  const override = turn.modelOverride?.trim();
-  if (override) {
-    return { model: override, route: "override" };
-  }
-  const fastModel = config.fastModel.trim();
-  const primaryModel = config.model.trim();
-  if (
-    fastModel &&
-    (turn.preferFast === true ||
-      (turn.input.trim().length <= 80 && SIMPLE_FAST_QUERY_PATTERN.test(turn.input.trim())))
-  ) {
-    return { model: fastModel, route: "fast-route" };
-  }
-  return { model: primaryModel || fastModel, route: "primary" };
 }
 
 export class TessModelClient extends Context.Service<

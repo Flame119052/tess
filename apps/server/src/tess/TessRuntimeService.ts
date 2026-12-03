@@ -507,19 +507,11 @@ const make = Effect.gen(function* () {
         const apiKey = yield* resolveApiKey(config);
         const turnId = nextId("tess_turn");
         // A subscription turn runs on the CLI instance's own model; a warm session is not re-routed.
-        const routed =
-          config.providerMode === "subscription-cli"
-            ? { model: subscriptionModel(config), route: "primary" as const }
-            : TessModelClient.selectModelForTurn(
-                {
-                  input: request.input,
-                  ...(request.modelOverride !== undefined
-                    ? { modelOverride: request.modelOverride }
-                    : {}),
-                  ...(request.preferFast !== undefined ? { preferFast: request.preferFast } : {}),
-                },
-                config,
-              );
+        const routed = {
+          model:
+            config.providerMode === "subscription-cli" ? subscriptionModel(config) : config.model,
+          route: "primary" as const,
+        };
 
         // A turn proves the owner is here, so it restarts the idle window.
         yield* lifecycle.noteActivity(sessionId);
