@@ -17,6 +17,7 @@
     "tess-mind:real-threads": "node tess-mind/real-threads.ts",
     "tess-mind:persona": "node tess-mind/persona-mirroring.ts",
     "tess-mind:rsi-cycle": "node tess-mind/rsi-mind-cycle.ts",
+    "tess-mind:dream": "node tess-mind/dream-before-after.ts",
     "test-signal": "node --env-file-if-exists=../.env test-signal/run.ts",
     "workflow-authoring": "node --env-file-if-exists=../.env workflow-authoring/run.ts",
     "typecheck": "effect-tsgo tsrs --noEmit",

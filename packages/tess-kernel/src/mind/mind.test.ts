@@ -505,6 +505,28 @@ describe("planContext", () => {
 });
 
 describe("DreamV2", () => {
+  it("treats single-valued relations as exclusive and first person as the owner", () => {
+    const sources = [
+      { id: "a", text: "I edit in Zed now", at: Date.UTC(2026, 7, 1), layer: "episodic" },
+    ];
+    const parsed = parseDreamV2(
+      JSON.stringify({
+        ops: [
+          {
+            op: "fact",
+            src: "I",
+            rel: "lives in",
+            dst: "Porto",
+            fact: "Krish lives in Porto",
+            sources: ["m1"],
+          },
+        ],
+      }),
+      sources,
+    );
+    expect(parsed.ops[0]).toMatchObject({ op: "fact", src: "Krish", exclusive: true });
+  });
+
   it("validates model ops, applies them reversibly, and refuses uncited or backwards changes", async () => {
     const { parseDreamV2, DreamApplier } = await import("./DreamV2.ts");
     const db = fresh();

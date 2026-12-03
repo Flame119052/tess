@@ -78,6 +78,11 @@ export function dreamV2Prompt(memories: readonly DreamSourceMemory[]) {
     .join("\n");
 }
 
+// Small models often omit "exclusive"; these relations hold one current value regardless.
+const SINGLE_VALUED =
+  /^(lives?|lived|is based|based) in$|^(uses?|switched to) (editor|ide|shell|browser|os|phone|laptop)$|^works? (as|at|for)$|^(status|deadline|due|reports to|manager is|is located in|located in)$/i;
+/** "I"/"me" in his own messages is the owner, not an entity called "I". */
+const owner = (name: string) => (/^(i|me|my|myself|krish)$/i.test(name) ? "Krish" : name);
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 const parseDay = (v: unknown) => {
   if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return null;
@@ -144,9 +149,9 @@ export function parseDreamV2(
       case "fact": {
         const sources = cite(r.sources);
         const fact = {
-          src: str(r.src, 120),
+          src: owner(str(r.src, 120)),
           rel: str(r.rel, 60),
-          dst: str(r.dst, 120),
+          dst: owner(str(r.dst, 120)),
           fact: str(r.fact, 300),
         };
         if (!sources) reject("uncited");
@@ -156,7 +161,7 @@ export function parseDreamV2(
             op: "fact",
             ...fact,
             validFrom: parseDay(r.validFrom),
-            exclusive: r.exclusive === true,
+            exclusive: r.exclusive === true || SINGLE_VALUED.test(fact.rel),
             sources,
           });
         break;
