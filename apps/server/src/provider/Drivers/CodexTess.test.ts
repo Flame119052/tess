@@ -107,6 +107,23 @@ const openTestSession = Effect.gen(function* () {
     model: "gpt-5.4-mini",
     systemPrompt: "You are Tess. Use only Tess tools.",
     tools: [{ name: "get_current_time", description: "Reads the clock." }],
+    mcpServers: [
+      {
+        name: "files",
+        transport: "stdio",
+        command: "npx",
+        args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp/notes"],
+        env: { CONNECTOR_ENV: "stdio-secret" },
+        enabledTools: ["read_file"],
+      },
+      {
+        name: "github",
+        transport: "http",
+        url: "https://api.githubcopilot.com/mcp/",
+        headers: { Authorization: "Bearer http-secret" },
+        enabledTools: [],
+      },
+    ],
   });
   return { session, ...fake };
 });
@@ -164,6 +181,20 @@ describe("CodexTess", () => {
           "features.goals": false,
           "features.remote_plugin": false,
           "features.mcp_lazy_stdio_startup": true,
+          mcp_servers: {
+            files: {
+              enabled: true,
+              enabled_tools: ["read_file"],
+              command: "npx",
+              args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp/notes"],
+              env: { CONNECTOR_ENV: "stdio-secret" },
+            },
+            github: {
+              enabled: true,
+              url: "https://api.githubcopilot.com/mcp/",
+              http_headers: { Authorization: "Bearer http-secret" },
+            },
+          },
         },
       });
       expect(threadStart?.params).not.toHaveProperty("dynamicTools");

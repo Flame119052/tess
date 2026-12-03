@@ -67,6 +67,29 @@ export interface CodexTessCapabilityInput {
   readonly clientFactory: CodexTessClientFactory;
 }
 
+const codexMcpServerConfig = (
+  servers: Parameters<ProviderTessCapability["openSession"]>[0]["mcpServers"],
+): Record<string, Schema.Json> =>
+  Object.fromEntries(
+    servers.map((server) => [
+      server.name,
+      {
+        enabled: true,
+        ...(server.enabledTools.length > 0 ? { enabled_tools: [...server.enabledTools] } : {}),
+        ...(server.transport === "stdio"
+          ? {
+              command: server.command,
+              args: [...server.args],
+              env: { ...server.env },
+            }
+          : {
+              url: server.url,
+              http_headers: { ...server.headers },
+            }),
+      } as Schema.Json,
+    ]),
+  );
+
 const errorDetail = (cause: unknown): string =>
   cause instanceof Error && cause.message.length > 0 ? cause.message : String(cause);
 
@@ -256,6 +279,7 @@ export const makeCodexTessCapability = (
           "features.goals": false,
           "features.remote_plugin": false,
           "features.mcp_lazy_stdio_startup": true,
+          mcp_servers: codexMcpServerConfig(request.mcpServers ?? []),
         },
       })
       .pipe(

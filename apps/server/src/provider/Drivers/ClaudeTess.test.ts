@@ -204,6 +204,23 @@ const openTestSession = (scripts: Array<ReadonlyArray<SDKMessage>>) =>
       model: "claude-haiku-4-5",
       systemPrompt: "You are Tess. Use only Tess tools.",
       tools: [{ name: "get_current_time", description: "Reads the clock." }],
+      mcpServers: [
+        {
+          name: "files",
+          transport: "stdio",
+          command: "npx",
+          args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp/notes"],
+          env: { CONNECTOR_ENV: "stdio-secret" },
+          enabledTools: ["read_file"],
+        },
+        {
+          name: "github",
+          transport: "http",
+          url: "https://api.githubcopilot.com/mcp/",
+          headers: { Authorization: "Bearer http-secret" },
+          enabledTools: [],
+        },
+      ],
     });
     return { session, ...fake };
   });
@@ -219,7 +236,20 @@ describe("ClaudeTess", () => {
       expect(options?.model).toBe("claude-haiku-4-5");
       expect(options?.tools).toEqual([]);
       expect(options?.skills).toEqual([]);
-      expect(options?.mcpServers).toEqual({});
+      expect(options?.mcpServers).toEqual({
+        files: {
+          type: "stdio",
+          command: "npx",
+          args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp/notes"],
+          env: { CONNECTOR_ENV: "stdio-secret" },
+        },
+        github: {
+          type: "http",
+          url: "https://api.githubcopilot.com/mcp/",
+          headers: { Authorization: "Bearer http-secret" },
+          alwaysLoad: true,
+        },
+      });
       expect(options?.strictMcpConfig).toBe(true);
       expect(options?.settingSources).toEqual([]);
       expect(options?.systemPrompt).toEqual({

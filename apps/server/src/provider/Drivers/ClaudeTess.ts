@@ -115,6 +115,29 @@ const makeTessUserMessage = (text: string): SDKUserMessage => ({
 
 const queryFactory: ClaudeTessQueryFactory = ({ prompt, options }) => query({ prompt, options });
 
+const claudeMcpServers = (
+  servers: Parameters<ProviderTessCapability["openSession"]>[0]["mcpServers"],
+): NonNullable<ClaudeQueryOptions["mcpServers"]> =>
+  Object.fromEntries(
+    servers.map((server) => [
+      server.name,
+      server.transport === "stdio"
+        ? {
+            type: "stdio" as const,
+            command: server.command,
+            args: [...server.args],
+            env: { ...server.env },
+          }
+        : {
+            type: "http" as const,
+            url: server.url,
+            headers: { ...server.headers },
+            // Tess connector tools should be direct voice-turn tools, not hidden behind tool search.
+            alwaysLoad: true,
+          },
+    ]),
+  );
+
 /** Claude's streaming-input SDK process, narrowed to Tess's voice-only surface. */
 export const makeClaudeTessCapability = Effect.fn("makeClaudeTessCapability")(function* (
   input: ClaudeTessCapabilityInput,
@@ -136,7 +159,7 @@ export const makeClaudeTessCapability = Effect.fn("makeClaudeTessCapability")(fu
       pathToClaudeCodeExecutable: executablePath,
       tools: [],
       skills: [],
-      mcpServers: {},
+      mcpServers: claudeMcpServers(request.mcpServers ?? []),
       strictMcpConfig: true,
       // Tess owns the whole persona. The Claude Code preset would reintroduce coding-agent instructions.
       systemPrompt: { type: "custom", prompt: request.systemPrompt, snapshot: true },
