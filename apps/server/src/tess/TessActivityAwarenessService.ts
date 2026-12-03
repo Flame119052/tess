@@ -66,6 +66,7 @@ const defaultSettings: TessActivitySettings = {
   retentionDays: 7,
 };
 const DEFAULT_MAX_TIMELINE_BYTES_PER_DAY = 1_000_000;
+const MIN_SAMPLE_INTERVAL_MS = 1_000;
 
 interface AwarenessOptions {
   readonly maxDailyBytes?: number;
@@ -245,6 +246,7 @@ const makeWithDirectory = Effect.fn("TessActivityAwarenessService.makeWithDirect
     rollupCount: rollupState.rollupCount,
   };
   const stateRef = yield* Ref.make(initialState);
+  const lastSampleAtRef = yield* Ref.make<number | null>(null);
 
   const writeSettings = Effect.fn("TessActivityAwarenessService.writeSettings")(function* (
     settings: TessActivitySettings,
@@ -622,13 +624,24 @@ const makeWithDirectory = Effect.fn("TessActivityAwarenessService.makeWithDirect
       DateTime.toEpochMillis(DateTime.makeUnsafe(current.settings.pausedUntil)) > nowMs;
     // Pause means the operating system is not even queried; entries already written stay local.
     if (!current.settings.enabled || paused) return;
+    const shouldSample = yield* Ref.modify(lastSampleAtRef, (lastSampleAt) => {
+      if (lastSampleAt !== null && nowMs - lastSampleAt < MIN_SAMPLE_INTERVAL_MS) {
+        return [false, lastSampleAt] as const;
+      }
+      return [true, nowMs] as const;
+    });
+    if (!shouldSample) return;
     yield* capture.sample.pipe(
       Effect.flatMap(ingest),
       Effect.catch((error) =>
         Ref.update(stateRef, (state) => ({
           ...state,
           permission:
-            error.code === "permission_missing" ? ("missing" as const) : ("unknown" as const),
+            error.code === "permission_missing"
+              ? ("missing" as const)
+              : error.code === "unsupported"
+                ? ("unsupported" as const)
+                : ("unknown" as const),
           permissionDetail: error.detail,
         })),
       ),

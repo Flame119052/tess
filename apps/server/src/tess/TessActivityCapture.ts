@@ -89,6 +89,15 @@ function run() {
   });
 }`;
 
+const MAC_BUNDLE_ID_SCRIPT = `
+ObjC.import("AppKit");
+function run(argv) {
+  const pid = Number(argv[0]);
+  const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+  if (app.isNil()) return "";
+  return String(app.bundleIdentifier.js || "");
+}`;
+
 const MacFrontmostResult = Schema.Struct({
   name: Schema.optionalKey(Schema.String),
   bundleId: Schema.optionalKey(Schema.String),
@@ -233,10 +242,12 @@ async function inspectWindow(window: Xa11yElementLike, collectText: boolean, max
 
 const permissionError = (cause: unknown, detail: string) => {
   const text = cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause);
+  const missing = text.includes("PermissionDenied") || text.includes("AccessibilityNotEnabled");
+  const unsupported = /ActionNotSupported|unsupported|not supported/i.test(text);
   return new TessActivityCaptureError({
-    code: text.includes("PermissionDenied") ? "permission_missing" : "capture_failed",
-    detail: text.includes("PermissionDenied")
-      ? "Accessibility permission is missing. Enable it for the T3 server host in System Settings → Privacy & Security → Device Control and Data Access."
+    code: missing ? "permission_missing" : unsupported ? "unsupported" : "capture_failed",
+    detail: missing
+      ? "Accessibility permission is missing. Enable it for the T3 server host in System Settings → Privacy & Security → Accessibility."
       : `${detail} ${text}`,
   });
 };
@@ -286,6 +297,28 @@ const writeOcrHelper = async (directory: string) => {
 
 const makeCapture = (stateDirectory: string, platform: NodeJS.Platform) => {
   const loadXa11y = () => import("@crowecawcaw/xa11y");
+  const bundleIds = new Map<string, string | null>();
+  const bundleIdFor = async (app: { readonly name: string; readonly pid: number | null }) => {
+    if (platform !== "darwin" || app.pid === null) return null;
+    const key = `${app.pid}:${app.name}`;
+    const cached = bundleIds.get(key);
+    if (cached !== undefined) return cached;
+    try {
+      const output = await execFile("/usr/bin/osascript", [
+        "-l",
+        "JavaScript",
+        "-e",
+        MAC_BUNDLE_ID_SCRIPT,
+        String(app.pid),
+      ]);
+      const bundleId = output.trim() || null;
+      bundleIds.set(key, bundleId);
+      return bundleId;
+    } catch {
+      bundleIds.set(key, null);
+      return null;
+    }
+  };
 
   const foregroundWindow = Effect.tryPromise({
     try: async () => {
@@ -294,19 +327,20 @@ const makeCapture = (stateDirectory: string, platform: NodeJS.Platform) => {
       const windows = await app.windows();
       const window = windows.find((candidate) => candidate.active) ?? windows[0];
       if (!window) throw new Error("The foreground application did not expose a window.");
-      return { app, window };
+      const bundleId = await bundleIdFor(app);
+      return { app, window, bundleId };
     },
     catch: (cause) => permissionError(cause, "Could not inspect the foreground window."),
   });
 
   const sample = foregroundWindow.pipe(
-    Effect.flatMap(({ app, window }) =>
+    Effect.flatMap(({ app, window, bundleId }) =>
       Effect.tryPromise({
         try: async () => {
           const inspected = await inspectWindow(window, false, 0);
           return {
             appName: app.name,
-            bundleId: null,
+            bundleId,
             windowTitle: window.name?.trim() || null,
             url: inspected.url,
             secureInput: inspected.secureInput,
@@ -325,7 +359,7 @@ const makeCapture = (stateDirectory: string, platform: NodeJS.Platform) => {
 
   const deepLook = (maxChars: number) =>
     foregroundWindow.pipe(
-      Effect.flatMap(({ app, window }) =>
+      Effect.flatMap(({ app, window, bundleId }) =>
         Effect.tryPromise({
           try: async (): Promise<TessActivityDeepCapture> => {
             const inspected = await inspectWindow(window, true, maxChars);
@@ -338,7 +372,7 @@ const makeCapture = (stateDirectory: string, platform: NodeJS.Platform) => {
             }
             const base = {
               appName: app.name,
-              bundleId: null,
+              bundleId,
               windowTitle: window.name?.trim() || null,
               url: inspected.url,
               permission: "granted" as const,
@@ -450,8 +484,15 @@ const makeCapture = (stateDirectory: string, platform: NodeJS.Platform) => {
         }
         subscription?.close();
         subscription = acquired.next;
+        // If a deactivated-window notification is dropped, this slow resubscription still moves
+        // the observer to the next foreground app instead of leaving it on the previous one.
+        scheduleRefresh(60_000);
         acquired.next.on("event", (event) => {
           if (!timelineWakeupEvents.has(event.type)) return;
+          if (event.type === "nameChanged") {
+            const role = event.target?.role.toLowerCase() ?? "";
+            if (role && !role.includes("window")) return;
+          }
           Queue.offerUnsafe(queue, undefined);
           if (event.type === "windowDeactivated" || event.type === "windowClosed") {
             scheduleRefresh(50);
