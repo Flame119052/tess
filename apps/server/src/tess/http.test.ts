@@ -363,18 +363,18 @@ describe("Tess runtime routes", () => {
     ),
   );
 
-  it.effect("refuses a client without the orchestrate scope", () =>
+  it.effect("allows reads but refuses mutations for a read-only client", () =>
     withServer({ replies: [], scopes: [AuthOrchestrationReadScope] }, ({ call }) =>
       Effect.gen(function* () {
         const response = yield* Effect.promise(() => call(TESS_RUNTIME_STATUS_PATH));
-        expect(response.status).toBe(403);
-        expect(yield* Effect.promise(() => response.json())).toEqual({
-          error: "scope_required",
-        });
+        expect(response.status).toBe(200);
         const turn = yield* Effect.promise(() =>
           postJson(TESS_RUNTIME_TURN_PATH, { input: "hello" }, call),
         );
         expect(turn.status).toBe(403);
+        expect(yield* Effect.promise(() => turn.json())).toEqual({
+          error: "scope_required",
+        });
       }),
     ),
   );
@@ -661,7 +661,7 @@ describe("Tess runtime routes", () => {
     ),
   );
 
-  it.effect("refuses the session routes to a client without the orchestrate scope", () =>
+  it.effect("allows session events but refuses session mutations for a read-only client", () =>
     withServer({ replies: [], scopes: [AuthOrchestrationReadScope] }, ({ call }) =>
       Effect.gen(function* () {
         const maintain = yield* Effect.promise(() =>
@@ -673,7 +673,27 @@ describe("Tess runtime routes", () => {
         );
         expect(respond.status).toBe(403);
         const events = yield* Effect.promise(() => call(TESS_RUNTIME_SESSION_EVENTS_PATH));
-        expect(events.status).toBe(403);
+        expect(events.status).toBe(200);
+        yield* Effect.promise(() => events.body!.cancel());
+      }),
+    ),
+  );
+
+  it.effect("keeps archive deletion and activity controls behind operate access", () =>
+    withServer({ replies: [], scopes: [AuthOrchestrationReadScope] }, ({ call }) =>
+      Effect.gen(function* () {
+        for (const [path, body] of [
+          [TESS_RUNTIME_SESSION_DELETE_PATH, { sessionId: "missing" }],
+          [TESS_RUNTIME_ACTIVITY_PAUSE_PATH, { durationMs: 60_000 }],
+          [TESS_RUNTIME_ACTIVITY_DELETE_PATH, { all: true }],
+        ] as const) {
+          const response = yield* Effect.promise(() => postJson(path, body, call));
+          expect(response.status).toBe(403);
+        }
+        const archives = yield* Effect.promise(() => call(TESS_RUNTIME_SESSIONS_PATH));
+        expect(archives.status).toBe(200);
+        const activity = yield* Effect.promise(() => call(TESS_RUNTIME_ACTIVITY_PATH));
+        expect(activity.status).toBe(200);
       }),
     ),
   );
