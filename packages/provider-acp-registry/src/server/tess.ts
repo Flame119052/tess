@@ -35,7 +35,10 @@ import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 
 const ACP_TESS_CLOSE_TIMEOUT = "5 seconds";
 
-export class AcpTessError extends Schema.TaggedError<AcpTessError>()("AcpTessError", {
+export class AcpTessError extends Schema.TaggedError<
+  AcpTessError,
+  { readonly brand: unique symbol }
+>()("AcpTessError", {
   operation: Schema.Literals([
     "open_session",
     "start_turn",

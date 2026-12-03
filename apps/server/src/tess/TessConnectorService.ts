@@ -22,22 +22,22 @@ import { SecretResolver } from "@t3tools/secret-provider-core/server/SecretResol
 
 import * as ServerSettings from "../serverSettings.ts";
 
-export class TessConnectorError extends Schema.TaggedError<TessConnectorError>()(
-  "TessConnectorError",
-  {
-    code: Schema.Literals([
-      "connector_unknown",
-      "connector_exists",
-      "preset_unknown",
-      "invalid_transport",
-      "invalid_request",
-      "authorization_not_required",
-      "credentials_unresolved",
-      "settings_failed",
-    ]),
-    detail: Schema.String,
-  },
-) {
+export class TessConnectorError extends Schema.TaggedError<
+  TessConnectorError,
+  { readonly brand: unique symbol }
+>()("TessConnectorError", {
+  code: Schema.Literals([
+    "connector_unknown",
+    "connector_exists",
+    "preset_unknown",
+    "invalid_transport",
+    "invalid_request",
+    "authorization_not_required",
+    "credentials_unresolved",
+    "settings_failed",
+  ]),
+  detail: Schema.String,
+}) {
   override get message(): string {
     return `${this.code}: ${this.detail}`;
   }

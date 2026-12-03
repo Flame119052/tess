@@ -19,21 +19,21 @@ import type { TessModelStreamChunk } from "./TessModelClient.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
 import * as TessConnectorService from "./TessConnectorService.ts";
 
-export class TessSubscriptionError extends Schema.TaggedError<TessSubscriptionError>()(
-  "TessSubscriptionError",
-  {
-    code: Schema.Literals([
-      "not_configured",
-      "instance_unknown",
-      "instance_disabled",
-      "model_unavailable",
-      "transport_unavailable",
-      "session_failed",
-    ]),
-    detail: Schema.String,
-    cause: Schema.optional(Schema.Defect()),
-  },
-) {
+export class TessSubscriptionError extends Schema.TaggedError<
+  TessSubscriptionError,
+  { readonly brand: unique symbol }
+>()("TessSubscriptionError", {
+  code: Schema.Literals([
+    "not_configured",
+    "instance_unknown",
+    "instance_disabled",
+    "model_unavailable",
+    "transport_unavailable",
+    "session_failed",
+  ]),
+  detail: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
+}) {
   override get message(): string {
     return this.detail;
   }

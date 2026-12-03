@@ -51,21 +51,21 @@ import { createTessSseParser } from "./sse.ts";
  * A fast-runtime call that did not produce a turn. Callers treat every one of these as a reason to
  * fall back to the thread path, so they stay quiet rather than reaching the user.
  */
-export class TessRuntimeClientError extends Schema.TaggedError<TessRuntimeClientError>()(
-  "TessRuntimeClientError",
-  {
-    code: Schema.Literals([
-      "unsupported_authorization",
-      "unreachable",
-      "rejected",
-      "stream_unavailable",
-      "invalid_response",
-    ]),
-    detail: Schema.String,
-    status: Schema.optional(Schema.Int),
-    cause: Schema.optional(Schema.Defect()),
-  },
-) {
+export class TessRuntimeClientError extends Schema.TaggedError<
+  TessRuntimeClientError,
+  { readonly brand: unique symbol }
+>()("TessRuntimeClientError", {
+  code: Schema.Literals([
+    "unsupported_authorization",
+    "unreachable",
+    "rejected",
+    "stream_unavailable",
+    "invalid_response",
+  ]),
+  detail: Schema.String,
+  status: Schema.optional(Schema.Int),
+  cause: Schema.optional(Schema.Defect()),
+}) {
   override get message(): string {
     return this.detail;
   }

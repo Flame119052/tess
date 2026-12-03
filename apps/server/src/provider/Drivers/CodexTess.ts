@@ -31,7 +31,10 @@ import { makeCodexAppServerSpawnCommand } from "../../orchestration-v2/Adapters/
 const CODEX_TESS_STARTUP_TIMEOUT = "30 seconds";
 const CODEX_TESS_INTERRUPT_TIMEOUT = "2 seconds";
 
-export class CodexTessError extends Schema.TaggedError<CodexTessError>()("CodexTessError", {
+export class CodexTessError extends Schema.TaggedError<
+  CodexTessError,
+  { readonly brand: unique symbol }
+>()("CodexTessError", {
   operation: Schema.Literals([
     "open_session",
     "start_thread",

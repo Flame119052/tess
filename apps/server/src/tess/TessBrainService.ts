@@ -17,7 +17,10 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
 
-export class TessBrainError extends Schema.TaggedError<TessBrainError>()("TessBrainError", {
+export class TessBrainError extends Schema.TaggedError<
+  TessBrainError,
+  { readonly brand: unique symbol }
+>()("TessBrainError", {
   code: Schema.Literals([
     "catalog_failed",
     "settings_failed",

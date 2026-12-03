@@ -27,7 +27,10 @@ import { resolveClaudeSdkExecutablePath } from "./ClaudeExecutable.ts";
 
 const CLAUDE_TESS_STARTUP_TIMEOUT = "30 seconds";
 
-export class ClaudeTessError extends Schema.TaggedError<ClaudeTessError>()("ClaudeTessError", {
+export class ClaudeTessError extends Schema.TaggedError<
+  ClaudeTessError,
+  { readonly brand: unique symbol }
+>()("ClaudeTessError", {
   operation: Schema.Literals(["open_session", "read_turn", "close", "session_closed"]),
   detail: Schema.String,
   cause: Schema.optional(Schema.Defect()),

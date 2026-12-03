@@ -6,15 +6,15 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
-export class TessModelClientError extends Schema.TaggedError<TessModelClientError>()(
-  "TessModelClientError",
-  {
-    providerMode: Schema.Literals(["openai-compatible", "anthropic"]),
-    detail: Schema.String,
-    status: Schema.optional(Schema.Int),
-    cause: Schema.optional(Schema.Defect()),
-  },
-) {
+export class TessModelClientError extends Schema.TaggedError<
+  TessModelClientError,
+  { readonly brand: unique symbol }
+>()("TessModelClientError", {
+  providerMode: Schema.Literals(["openai-compatible", "anthropic"]),
+  detail: Schema.String,
+  status: Schema.optional(Schema.Int),
+  cause: Schema.optional(Schema.Defect()),
+}) {
   override get message(): string {
     return this.detail;
   }
