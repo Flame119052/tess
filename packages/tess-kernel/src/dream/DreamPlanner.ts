@@ -21,6 +21,8 @@ export interface DreamPlannerMemory {
   readonly created: number;
   readonly supersededBy: string | null;
   readonly archived?: boolean;
+  readonly provenance?: string;
+  readonly sourceExcerpt?: string;
 }
 
 interface Fact {

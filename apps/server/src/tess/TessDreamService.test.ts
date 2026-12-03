@@ -17,6 +17,7 @@ import * as TessMemory from "./TessMemoryService.ts";
 import * as TessDream from "./TessDreamService.ts";
 import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
 import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
+import * as TessSessionArchiveService from "./TessSessionArchiveService.ts";
 import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 
@@ -291,6 +292,177 @@ it.effect("uses Tess's configured subscription model for dreaming and closes its
       expect(usedModel).toBe("subscription-model");
       expect(closed).toBe(true);
     }).pipe(Effect.provide(layerSubscription), Effect.scoped);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("uses a loopback model while remote dreaming is disabled", () =>
+  Effect.gen(function* () {
+    let sourceId = "";
+    const model = Layer.mock(TessModelClient.TessModelClient)({
+      streamChat: () =>
+        Stream.fromIterable([
+          {
+            type: "text_delta" as const,
+            text: JSON.stringify({
+              proposals: [
+                {
+                  operation: "upsert_memory",
+                  subject: "owner",
+                  scope: "project",
+                  text: "Inference: synthetic local reflection",
+                  reason: "synthetic",
+                  sourceIds: [sourceId],
+                  layer: "semantic",
+                },
+              ],
+            }),
+          },
+        ]),
+    });
+    const localLayer = TessDream.layer.pipe(
+      Layer.provideMerge(TessMemory.layer),
+      Layer.provideMerge(TessKernel.layer),
+      Layer.provide(
+        ServerSettings.ServerSettingsService.layerTest({
+          tessRuntime: {
+            enabled: true,
+            providerMode: "openai-compatible",
+            baseUrl: "http://127.0.0.1:1234/v1",
+            model: "local-model",
+          },
+        }),
+      ),
+      Layer.provide(model),
+      Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+      Layer.provide(ServerConfig.layerTest(".", { prefix: "t3-tess-local-dream-" })),
+      Layer.provide(NodeServices.layer),
+    );
+    yield* Effect.gen(function* () {
+      const kernel = yield* TessKernel.TessKernelService;
+      const service = yield* TessDream.TessDreamService;
+      const settings = (yield* service.control).settings;
+      yield* service.setSettings({
+        ...settings,
+        enabled: true,
+        allowRemote: false,
+        idleMs: 60_000,
+      });
+      sourceId = yield* kernel.run((stores) =>
+        stores.memory.remember({
+          kind: "episodic",
+          text: "Synthetic source",
+          scope: "project",
+          provenance: "session:1",
+          subject: "owner",
+        }),
+      );
+      const result = yield* service.run({ force: true });
+      expect(result.status).toBe("completed");
+      expect(result.model).toBe("openai-compatible:local-model");
+      expect(result.dreamId).not.toBeNull();
+    }).pipe(Effect.provide(localLayer), Effect.scoped);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("replays only matching scrubbed session evidence into the dream model", () =>
+  Effect.gen(function* () {
+    let sent = "";
+    const trace = {
+      messages: [{ role: "user" as const, content: "I prefer tea. sk-proj-syntheticKey12345" }],
+      tools: [],
+      meta: {
+        thread_id: "test",
+        title: "test",
+        run_id: "matching-turn",
+        provider_instance: "test",
+        label: null,
+        model: "test",
+        outcome: "completed" as const,
+        started_at: "1970-01-01T00:00:00.000Z",
+        first_token_ms: null,
+        first_sentence_ms: null,
+        total_ms: 1,
+      },
+    };
+    const summary = {
+      sessionId: "archive-1",
+      logicalSessionId: "default",
+      state: "ended" as const,
+      startedAt: "1970-01-01T00:00:00.000Z",
+      updatedAt: "1970-01-01T00:00:00.000Z",
+      endedAt: "1970-01-01T00:00:00.000Z",
+      endReason: "grace_expired" as const,
+      summary: null,
+      messageCount: 1,
+      traceCount: 1,
+    };
+    const archives = Layer.mock(TessSessionArchiveService.TessSessionArchiveService)({
+      list: Effect.succeed([summary]),
+      read: () =>
+        Effect.succeed({
+          ...summary,
+          messages: trace.messages,
+          traces: [
+            trace,
+            {
+              ...trace,
+              meta: { ...trace.meta, run_id: "unrelated-turn" },
+              messages: [{ role: "user" as const, content: "unrelated-private-canary" }],
+            },
+          ],
+        }),
+    });
+    const model = Layer.mock(TessModelClient.TessModelClient)({
+      streamChat: (request) => {
+        sent = request.messages[0]?.role === "user" ? request.messages[0].content : "";
+        return Stream.fromIterable([{ type: "text_delta" as const, text: '{"proposals":[]}' }]);
+      },
+    });
+    const replayLayer = TessDream.layer.pipe(
+      Layer.provideMerge(TessMemory.layer),
+      Layer.provideMerge(TessKernel.layer),
+      Layer.provide(archives),
+      Layer.provide(
+        ServerSettings.ServerSettingsService.layerTest({
+          tessRuntime: {
+            enabled: true,
+            providerMode: "openai-compatible",
+            baseUrl: "http://127.0.0.1:1234/v1",
+            model: "local",
+          },
+        }),
+      ),
+      Layer.provide(model),
+      Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+      Layer.provide(ServerConfig.layerTest(".", { prefix: "t3-tess-replay-" })),
+      Layer.provide(NodeServices.layer),
+    );
+    yield* Effect.gen(function* () {
+      const kernel = yield* TessKernel.TessKernelService;
+      const service = yield* TessDream.TessDreamService;
+      yield* kernel.run((stores) =>
+        stores.memory.remember({
+          kind: "semantic",
+          text: "I prefer tea",
+          scope: "project",
+          provenance: "turn:matching-turn",
+          subject: "unknown",
+        }),
+      );
+      const settings = (yield* service.control).settings;
+      yield* service.setSettings({
+        ...settings,
+        enabled: true,
+        allowRemote: false,
+        idleMs: 60_000,
+      });
+      expect((yield* service.run({ force: true })).status).toBe("completed");
+      expect(sent).toContain("I prefer tea.");
+      expect(sent).not.toContain("sk-proj-syntheticKey12345");
+      expect(sent).not.toContain("unrelated-private-canary");
+      expect(sent).toContain("[redacted]");
+      expect(sent).toContain("turn:matching-turn");
+    }).pipe(Effect.provide(replayLayer), Effect.scoped);
   }).pipe(Effect.scoped),
 );
 
