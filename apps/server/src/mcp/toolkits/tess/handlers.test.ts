@@ -73,12 +73,15 @@ const call = Effect.fnUntraced(function* (name: string, args: Record<string, unk
     );
 });
 
-it.effect("uses all seven registered tools against an isolated SQLite database", () =>
+it.effect("uses all eight registered tools against an isolated SQLite database", () =>
   Effect.gen(function* () {
     const saved = yield* call("tess_remember", { kind: "semantic", text: "take the tram" });
     const { id } = yield* decodeId(saved.structuredContent);
+    expect(
+      (yield* call("tess_memory_edit", { id, text: "take the tram home" })).structuredContent,
+    ).toEqual({ id });
     expect((yield* call("tess_recall", { query: "tram" })).structuredContent).toMatchObject({
-      memories: [{ id, text: "take the tram" }],
+      memories: [{ id, text: "take the tram home" }],
     });
     expect((yield* call("tess_memory_pin", { id, pinned: true })).structuredContent).toEqual({
       id,

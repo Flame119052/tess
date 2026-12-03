@@ -64,6 +64,12 @@ export const TessToolkit = Toolkit.make(
   })
     .annotate(Tool.Readonly, true)
     .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
+  Tool.make("tess_memory_edit", {
+    ...common,
+    description: "Correct a project memory in place by ID. Never submit secrets.",
+    parameters: Schema.Struct({ id, text }),
+    success: Schema.Struct({ id }),
+  }).annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
   Tool.make("tess_memory_pin", {
     ...common,
     description: "Pin or unpin a project memory by ID.",
@@ -85,6 +91,7 @@ export const TessToolkit = Toolkit.make(
       Schema.Struct({
         phase: Schema.Literal("preview"),
         token: Schema.String,
+        count: Schema.Int,
         matches: Schema.Array(Schema.Struct({ id, snippet: Schema.String })),
       }),
       Schema.Struct({ phase: Schema.Literal("confirm"), deleted: Schema.Int }),

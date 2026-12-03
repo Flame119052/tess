@@ -8,6 +8,10 @@ import {
   type AuthEnvironmentScope,
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
+  TESS_RUNTIME_INTENT_PATH,
+  TESS_RUNTIME_MEMORY_PATH,
+  TESS_RUNTIME_PROACTIVE_EVALUATE_PATH,
+  TESS_RUNTIME_PROACTIVE_SUGGESTIONS_PATH,
   TESS_RUNTIME_RESET_PATH,
   TESS_RUNTIME_SESSION_EVENTS_PATH,
   TESS_RUNTIME_SESSION_MAINTAIN_PATH,
@@ -28,6 +32,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TessHttp from "./http.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
+import { layerTessRuntimeTestSupport } from "./testSupport.ts";
 import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
 import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
@@ -208,6 +213,7 @@ const withServer = <A, E>(
     );
     const layerRoutes = TessHttp.layer.pipe(
       Layer.provideMerge(layerRuntime),
+      Layer.provideMerge(layerTessRuntimeTestSupport),
       Layer.provideMerge(
         input.unauthenticated === true
           ? layerUnauthenticated
@@ -281,6 +287,45 @@ describe("Tess runtime routes", () => {
           },
         });
         expect(status.toolNames).toContain("get_current_time");
+      }),
+    ),
+  );
+
+  it.effect("serves memory, intent, and proactive capability routes", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const saved = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_MEMORY_PATH, { text: "Krish likes concise answers" }, call),
+        );
+        expect(saved.status).toBe(200);
+        expect(yield* Effect.promise(() => saved.json())).toEqual({ id: "memory-test" });
+        const memories = yield* Effect.promise(() =>
+          call(`${TESS_RUNTIME_MEMORY_PATH}?query=concise`),
+        );
+        expect(memories.status).toBe(200);
+        expect(yield* Effect.promise(() => memories.json())).toEqual({ memories: [] });
+        const intent = yield* Effect.promise(() =>
+          postJson(
+            TESS_RUNTIME_INTENT_PATH,
+            { input: "Tess, check the build", transcript: [], wakeWordDetected: true },
+            call,
+          ),
+        );
+        expect(intent.status).toBe(200);
+        expect(yield* Effect.promise(() => intent.json())).toMatchObject({ decision: "act" });
+        const evaluated = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_PROACTIVE_EVALUATE_PATH, { input: "the build is failing" }, call),
+        );
+        expect(evaluated.status).toBe(200);
+        expect(yield* Effect.promise(() => evaluated.json())).toMatchObject({ enabled: false });
+        const suggestions = yield* Effect.promise(() =>
+          call(TESS_RUNTIME_PROACTIVE_SUGGESTIONS_PATH),
+        );
+        expect(suggestions.status).toBe(200);
+        expect(yield* Effect.promise(() => suggestions.json())).toMatchObject({
+          enabled: false,
+          suggestions: [],
+        });
       }),
     ),
   );

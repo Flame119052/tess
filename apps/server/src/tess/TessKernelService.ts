@@ -14,7 +14,7 @@ import { ServerConfig } from "../config.ts";
 
 interface Stores {
   readonly memory: MemoryStore;
-  readonly genome: Pick<GenomeStore, "inbox">;
+  readonly genome: GenomeStore;
 }
 export class TessOperationError extends Schema.TaggedError<TessOperationError>()(
   "TessOperationError",

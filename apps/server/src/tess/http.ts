@@ -2,6 +2,17 @@ import {
   AuthOrchestrationOperateScope,
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
+  TESS_RUNTIME_INTENT_PATH,
+  TESS_RUNTIME_MEMORY_EDIT_PATH,
+  TESS_RUNTIME_MEMORY_EVENTS_PATH,
+  TESS_RUNTIME_MEMORY_FORGET_PATH,
+  TESS_RUNTIME_MEMORY_PATH,
+  TESS_RUNTIME_MEMORY_PIN_PATH,
+  TESS_RUNTIME_PROACTIVE_DISMISS_PATH,
+  TESS_RUNTIME_PROACTIVE_EVALUATE_PATH,
+  TESS_RUNTIME_PROACTIVE_EVENTS_PATH,
+  TESS_RUNTIME_PROACTIVE_RESTORE_PATH,
+  TESS_RUNTIME_PROACTIVE_SUGGESTIONS_PATH,
   TESS_RUNTIME_RESET_PATH,
   TESS_RUNTIME_SESSION_EVENTS_PATH,
   TESS_RUNTIME_SESSION_MAINTAIN_PATH,
@@ -10,6 +21,15 @@ import {
   TESS_RUNTIME_TRACES_PATH,
   TESS_RUNTIME_TURN_PATH,
   TessRuntimeAbortRequest,
+  TessIntentDecisionRequest,
+  TessMemoryEditRequest,
+  TessMemoryEvent,
+  TessMemoryForgetRequest,
+  TessMemoryPinRequest,
+  TessMemorySaveRequest,
+  TessProactiveEvaluateRequest,
+  TessProactiveEvent,
+  TessProactiveSuggestionActionRequest,
   TessRuntimeConfirmRequest,
   TessRuntimeResetRequest,
   TessRuntimeSessionEvent,
@@ -29,6 +49,9 @@ import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { eventStreamResponse } from "../eventStreamResponse.ts";
+import * as TessIntentDecisionService from "./TessIntentDecisionService.ts";
+import * as TessMemoryService from "./TessMemoryService.ts";
+import * as TessProactiveService from "./TessProactiveService.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
 
 // One voice turn's text plus its emotion cue; nothing here needs a large body.
@@ -41,11 +64,24 @@ const decodeAbort = Schema.decodeUnknownEffect(TessRuntimeAbortRequest);
 const decodeReset = Schema.decodeUnknownEffect(TessRuntimeResetRequest);
 const decodeMaintain = Schema.decodeUnknownEffect(TessRuntimeSessionMaintainRequest);
 const decodeRespond = Schema.decodeUnknownEffect(TessRuntimeSessionRespondRequest);
+const decodeMemorySave = Schema.decodeUnknownEffect(TessMemorySaveRequest);
+const decodeMemoryEdit = Schema.decodeUnknownEffect(TessMemoryEditRequest);
+const decodeMemoryPin = Schema.decodeUnknownEffect(TessMemoryPinRequest);
+const decodeMemoryForget = Schema.decodeUnknownEffect(TessMemoryForgetRequest);
+const decodeIntent = Schema.decodeUnknownEffect(TessIntentDecisionRequest);
+const decodeProactiveEvaluate = Schema.decodeUnknownEffect(TessProactiveEvaluateRequest);
+const decodeProactiveAction = Schema.decodeUnknownEffect(TessProactiveSuggestionActionRequest);
 const encodeStreamEvent = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(TessRuntimeStreamEvent)),
 );
 const encodeSessionEvent = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(TessRuntimeSessionEvent)),
+);
+const encodeProactiveEvent = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.toCodecJson(TessProactiveEvent)),
+);
+const encodeMemoryEvent = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.toCodecJson(TessMemoryEvent)),
 );
 const decodeLimit = Schema.decodeUnknownOption(
   Schema.NumberFromString.check(Schema.isBetween({ minimum: 1, maximum: 500 })),
@@ -239,6 +275,220 @@ const sessionEventsRoute = HttpRouter.add(
   }),
 );
 
+const queryParams = (url: string) => new URLSearchParams(url.split("?", 2)[1] ?? "");
+
+const memoryRefusal = (error: TessMemoryService.TessMemoryError) =>
+  refusal(
+    error.code === "secret_detected"
+      ? 422
+      : error.code === "memory_not_found"
+        ? 404
+        : error.code === "invalid_forget_confirmation"
+          ? 409
+          : 503,
+    error.code,
+  );
+
+const memoryListRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_MEMORY_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const params = queryParams(request.url);
+    const rawLimit = params.get("limit");
+    const limit = rawLimit === null ? undefined : Number(rawLimit);
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100)) {
+      return invalidBody("invalid_limit");
+    }
+    const memory = yield* TessMemoryService.TessMemoryService;
+    return yield* memory
+      .list({
+        ...(params.get("query") ? { query: params.get("query") ?? undefined } : {}),
+        ...(params.get("scope") ? { scope: params.get("scope") ?? undefined } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        includeSuperseded: params.get("includeSuperseded") === "true",
+      })
+      .pipe(
+        Effect.map((memories) =>
+          HttpServerResponse.jsonUnsafe({ memories }, { headers: NO_STORE }),
+        ),
+        Effect.catchTags({ TessMemoryError: (error) => Effect.succeed(memoryRefusal(error)) }),
+      );
+  }),
+);
+
+const memorySaveRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_MEMORY_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeMemorySave);
+    if (body === undefined) return invalidBody("invalid_request");
+    const memory = yield* TessMemoryService.TessMemoryService;
+    return yield* memory.save(body).pipe(
+      Effect.map((saved) => HttpServerResponse.jsonUnsafe(saved, { headers: NO_STORE })),
+      Effect.catchTags({ TessMemoryError: (error) => Effect.succeed(memoryRefusal(error)) }),
+    );
+  }),
+);
+
+const memoryEditRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_MEMORY_EDIT_PATH,
+  TESS_RUNTIME_MEMORY_EVENTS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeMemoryEdit);
+    if (body === undefined) return invalidBody("invalid_request");
+    const memory = yield* TessMemoryService.TessMemoryService;
+    return yield* memory.edit(body).pipe(
+      Effect.map((updated) => HttpServerResponse.jsonUnsafe(updated, { headers: NO_STORE })),
+      Effect.catchTags({ TessMemoryError: (error) => Effect.succeed(memoryRefusal(error)) }),
+    );
+  }),
+);
+
+const memoryPinRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_MEMORY_PIN_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeMemoryPin);
+    if (body === undefined) return invalidBody("invalid_request");
+    const memory = yield* TessMemoryService.TessMemoryService;
+    return yield* memory.pin(body).pipe(
+      Effect.map((updated) => HttpServerResponse.jsonUnsafe(updated, { headers: NO_STORE })),
+      Effect.catchTags({ TessMemoryError: (error) => Effect.succeed(memoryRefusal(error)) }),
+    );
+  }),
+);
+
+const memoryForgetRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_MEMORY_FORGET_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeMemoryForget);
+    if (body === undefined) return invalidBody("invalid_request");
+    const memory = yield* TessMemoryService.TessMemoryService;
+    return yield* memory.forget(body).pipe(
+      Effect.map((result) => HttpServerResponse.jsonUnsafe(result, { headers: NO_STORE })),
+      Effect.catchTags({ TessMemoryError: (error) => Effect.succeed(memoryRefusal(error)) }),
+    );
+  }),
+);
+
+const memoryEventsRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_MEMORY_EVENTS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const memory = yield* TessMemoryService.TessMemoryService;
+    return eventStreamResponse(memory.events, encodeMemoryEvent);
+  }),
+);
+
+const intentRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_INTENT_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeIntent);
+    if (body === undefined) return invalidBody("invalid_request");
+    const decisions = yield* TessIntentDecisionService.TessIntentDecisionService;
+    return yield* decisions.decide(body).pipe(
+      Effect.map((decision) => HttpServerResponse.jsonUnsafe(decision, { headers: NO_STORE })),
+      Effect.catchTags({
+        TessIntentDecisionError: (error) =>
+          Effect.succeed(
+            refusal(
+              error.code === "model_failed" ? 502 : error.code === "settings_failed" ? 500 : 409,
+              error.code,
+            ),
+          ),
+      }),
+    );
+  }),
+);
+
+const proactiveError = (error: TessProactiveService.TessProactiveError) =>
+  refusal(error.code === "suggestion_not_found" ? 404 : 500, error.code);
+
+const proactiveListRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_PROACTIVE_SUGGESTIONS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const proactive = yield* TessProactiveService.TessProactiveService;
+    return yield* proactive
+      .list({ includeDismissed: queryParams(request.url).get("includeDismissed") === "true" })
+      .pipe(
+        Effect.map((state) => HttpServerResponse.jsonUnsafe(state, { headers: NO_STORE })),
+        Effect.catchTags({ TessProactiveError: (error) => Effect.succeed(proactiveError(error)) }),
+      );
+  }),
+);
+
+const proactiveEvaluateRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_PROACTIVE_EVALUATE_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeProactiveEvaluate);
+    if (body === undefined) return invalidBody("invalid_request");
+    const proactive = yield* TessProactiveService.TessProactiveService;
+    return yield* proactive.evaluate(body).pipe(
+      Effect.map((result) => HttpServerResponse.jsonUnsafe(result, { headers: NO_STORE })),
+      Effect.catchTags({ TessProactiveError: (error) => Effect.succeed(proactiveError(error)) }),
+    );
+  }),
+);
+
+const proactiveActionRoute = (method: "dismiss" | "restore", path: string) =>
+  HttpRouter.add(
+    "POST",
+    path,
+    Effect.gen(function* () {
+      const refused = yield* admit;
+      if (refused) return refused;
+      const body = yield* readBody(decodeProactiveAction);
+      if (body === undefined) return invalidBody("invalid_request");
+      const proactive = yield* TessProactiveService.TessProactiveService;
+      return yield* (
+        method === "dismiss"
+          ? proactive.dismiss(body.suggestionId)
+          : proactive.restore(body.suggestionId)
+      ).pipe(
+        Effect.map((suggestion) =>
+          HttpServerResponse.jsonUnsafe({ updated: true, suggestion }, { headers: NO_STORE }),
+        ),
+        Effect.catchTags({ TessProactiveError: (error) => Effect.succeed(proactiveError(error)) }),
+      );
+    }),
+  );
+
+const proactiveEventsRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_PROACTIVE_EVENTS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const proactive = yield* TessProactiveService.TessProactiveService;
+    return eventStreamResponse(proactive.events, encodeProactiveEvent);
+  }),
+);
+
 /** Tess's fast server-side agent runtime: status, turns as server-sent events, confirmations. */
 export const layer = Layer.mergeAll(
   statusRoute,
@@ -250,4 +500,16 @@ export const layer = Layer.mergeAll(
   maintainRoute,
   respondRoute,
   sessionEventsRoute,
+  memoryListRoute,
+  memorySaveRoute,
+  memoryEditRoute,
+  memoryPinRoute,
+  memoryForgetRoute,
+  memoryEventsRoute,
+  intentRoute,
+  proactiveListRoute,
+  proactiveEvaluateRoute,
+  proactiveActionRoute("dismiss", TESS_RUNTIME_PROACTIVE_DISMISS_PATH),
+  proactiveActionRoute("restore", TESS_RUNTIME_PROACTIVE_RESTORE_PATH),
+  proactiveEventsRoute,
 );

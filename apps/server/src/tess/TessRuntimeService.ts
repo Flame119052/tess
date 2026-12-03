@@ -42,7 +42,10 @@ import * as Stream from "effect/Stream";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { buildTessSystemPrompt } from "./TessConstitution.ts";
+import * as TessContextService from "./TessContextService.ts";
+import * as TessMemoryService from "./TessMemoryService.ts";
 import * as TessModelClient from "./TessModelClient.ts";
+import * as TessProactiveService from "./TessProactiveService.ts";
 import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
 import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
@@ -156,6 +159,9 @@ const make = Effect.gen(function* () {
   const traceRecorder = yield* TessTraceRecorder.TessTraceRecorder;
   const lifecycle = yield* TessSessionLifecycle.TessSessionLifecycle;
   const subscription = yield* TessSubscriptionAdapter.TessSubscriptionAdapter;
+  const contextService = yield* TessContextService.TessContextService;
+  const memoryService = yield* TessMemoryService.TessMemoryService;
+  const proactiveService = yield* TessProactiveService.TessProactiveService;
   const clock = yield* Clock.Clock;
 
   const sessionsRef = yield* Ref.make(new Map<string, SessionHistory>());
@@ -550,8 +556,22 @@ const make = Effect.gen(function* () {
                 { role: "user", content: request.input },
               ];
               const tools = yield* toolRegistry.list;
+              const providerInstanceId =
+                config.providerMode === "subscription-cli"
+                  ? config.subscriptionProviderInstanceId.trim()
+                  : config.providerMode;
+              const context = yield* contextService
+                .assemble({
+                  input: request.input,
+                  messages: priorMessages,
+                  providerInstanceId,
+                  model: routed.model,
+                  mode: "voice",
+                })
+                .pipe(Effect.orElseSucceed(() => TessContextService.emptyContext));
               const systemPrompt = buildTessSystemPrompt({
                 override: config.systemPromptOverride,
+                ...(context.text ? { memoryContext: context.text } : {}),
                 ...(request.emotionCue !== undefined ? { emotionCue: request.emotionCue } : {}),
                 toolNames: tools.map((tool) => tool.name),
               });
@@ -596,8 +616,14 @@ const make = Effect.gen(function* () {
                   { discard: true },
                 );
 
+              // A persistent CLI session cannot change its warm system prompt, so its per-turn
+              // context rides with the first prompt instead. Direct providers receive it in the system prompt.
+              const firstStepInput =
+                mode === "subscription-cli" && context.text
+                  ? `<tess-context>\n${context.text}\n</tess-context>\n\n${request.input}`
+                  : request.input;
               // Step one speaks the owner's words; later steps hand back what the tools answered.
-              let stepInput = request.input;
+              let stepInput = firstStepInput;
               let completedSteps = 0;
               while (completedSteps < config.maxToolSteps) {
                 completedSteps += 1;
@@ -824,6 +850,12 @@ const make = Effect.gen(function* () {
               yield* Ref.update(sessionsRef, (current) =>
                 new Map(current).set(sessionId, { messages: bounded, updatedAt: nowIso }),
               );
+              yield* memoryService
+                .captureTurn({ input: request.input, provenance: `turn:${turnId}` })
+                .pipe(Effect.ignore);
+              yield* proactiveService
+                .evaluate({ input: request.input, sessionId })
+                .pipe(Effect.ignore);
 
               const totalMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedMs);
               doneEmitted = true;

@@ -27,6 +27,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
+import { layerTessRuntimeTestSupport, makeTessRuntimeTestSupport } from "./testSupport.ts";
 import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
 import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
@@ -197,6 +198,7 @@ interface RuntimeOptions {
   readonly settings?: Record<string, unknown>;
   /** The official-CLI driver subscription mode runs through; a fake in every test. */
   readonly driver?: TessSubscriptionAdapter.TessSubscriptionDriver;
+  readonly supportLayer?: typeof layerTessRuntimeTestSupport;
 }
 
 /** A driver that would reach a real CLI; tests that do not name one must never call it. */
@@ -240,6 +242,7 @@ const layerRuntime = (options: RuntimeOptions, requests: Requests) =>
       }),
     ),
     Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+    Layer.provide(options.supportLayer ?? layerTessRuntimeTestSupport),
   );
 
 interface RuntimeFixture {
@@ -768,6 +771,55 @@ describe("TessRuntimeService", () => {
             }),
         );
       }).pipe(Effect.scoped),
+  );
+
+  it.effect("adds assembled kernel context to the model request and captures explicit memory", () =>
+    Effect.gen(function* () {
+      const assembled = yield* Ref.make<ReadonlyArray<string>>([]);
+      const captured = yield* Ref.make<ReadonlyArray<string>>([]);
+      const supportLayer = makeTessRuntimeTestSupport({
+        context: {
+          assemble: (input) =>
+            Ref.update(assembled, (seen) => [...seen, input.input]).pipe(
+              Effect.as({
+                text: "Project: t3code\nMemory: Krish's Tess project lives in t3code\nRecent: Krish: the system I was talking about",
+                retentionOk: true,
+                memoryIds: ["memory-1"],
+                projectIds: ["project-1"],
+                threadIds: ["thread-1"],
+              }),
+            ),
+        },
+        memory: {
+          captureTurn: (input) =>
+            Ref.update(captured, (seen) => [...seen, input.input]).pipe(Effect.as(["memory-1"])),
+        },
+      });
+      yield* withRuntime(
+        {
+          steps: [step(text("You mean the Tess runtime."), finish)],
+          supportLayer,
+        },
+        ({ runtime, requests }) =>
+          Effect.gen(function* () {
+            const events: TessRuntimeStreamEvent[] = [];
+            yield* runtime
+              .runTurn({ input: "Remember that the Tess project uses t3code." })
+              .pipe(Stream.runForEach(collect(events)));
+            expect(doneOf(events).outcome).toBe("completed");
+            const sent = yield* Ref.get(requests);
+            expect(sent[0]?.systemPrompt).toContain("Project: t3code");
+            expect(sent[0]?.systemPrompt).toContain("Memory: Krish's Tess project");
+            expect(sent[0]?.systemPrompt).toContain("Recent: Krish: the system");
+            expect(yield* Ref.get(assembled)).toEqual([
+              "Remember that the Tess project uses t3code.",
+            ]);
+            expect(yield* Ref.get(captured)).toEqual([
+              "Remember that the Tess project uses t3code.",
+            ]);
+          }),
+      );
+    }).pipe(Effect.scoped),
   );
 
   it.effect("ends the session on its own when the grace window passes unanswered", () =>

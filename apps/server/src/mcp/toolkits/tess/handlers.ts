@@ -80,6 +80,17 @@ export const layer = McpToolAccess.toLayer(TessToolkit, {
         .pipe(Effect.mapError(failed));
     }),
   ),
+  tess_memory_edit: McpToolAccess.writesOwnerWork("edit a Tess memory", (p) =>
+    Effect.gen(function* () {
+      const { service, projectId } = yield* access;
+      return yield* service
+        .run(({ memory }) => {
+          memory.edit(projectId, p.id, p.text);
+          return { id: p.id };
+        })
+        .pipe(Effect.mapError(failed));
+    }),
+  ),
   tess_memory_pin: McpToolAccess.writesOwnerWork("pin a Tess memory", (p) =>
     Effect.gen(function* () {
       const { service, projectId } = yield* access;
