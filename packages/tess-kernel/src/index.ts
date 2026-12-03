@@ -97,6 +97,7 @@ export {
   slotLabel,
   contentWords,
   snippet,
+  memoryCandidates,
   CONTEXT_SLOTS,
   DEFAULT_CONTEXT_POLICY,
   type ContextSlot,

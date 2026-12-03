@@ -1,7 +1,7 @@
 // Real-thread recall, local only. `seal` turns a narrow read-only copy of Krish's typed messages
 // into a scrubbed, owner-only eval file outside the repo; `run` scores the old keyword path and the
 // mind's retrieval + context policy on it. Nothing here calls a model or the network.
-// Usage: real-threads.ts seal --copy <threads.sqlite> | real-threads.ts run
+// Usage: real-threads.ts seal --copy <threads.sqlite> | real-threads.ts run --split dev|test
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -26,16 +26,17 @@ const { positionals, values } = NodeUtil.parseArgs({
   allowPositionals: true,
   options: {
     copy: { type: "string", default: "/Volumes/DellSSD/tess-eval-private/threads-narrow.sqlite" },
-    sealed: {
-      type: "string",
-      default: "/Volumes/DellSSD/tess-eval-private/sealed/real-threads-v1.json",
-    },
+    split: { type: "string", default: "dev" },
     embedder: { type: "string", default: "/Volumes/DellSSD/tess-models/bge-small-en-v1.5" },
     out: { type: "string", default: "/Volumes/DellSSD/tess-eval-private/results" },
   },
 });
 
 const MAX_TEXT = 600;
+const sealedPath = (split: string) => {
+  if (split !== "dev" && split !== "test") throw new Error("--split is dev or test");
+  return `${PRIVATE_ROOT}/sealed/real-threads-v2-${split}.json`;
+};
 
 /** Secrets via the kernel's redactor, then personal identifiers the redactor leaves alone. */
 function scrub(text: string): string {
@@ -48,8 +49,11 @@ function scrub(text: string): string {
     .slice(0, MAX_TEXT);
 }
 
+// v1 was tuned against after sealing, so it is retired. v2 splits threads into dev (tune here)
+// and test (score once) with a fresh random salt, and never probes a thread's last message,
+// which is what v1 probed, so no v2 probe can be a v1 probe.
 function seal() {
-  if (!values.copy!.startsWith(PRIVATE_ROOT) || !values.sealed!.startsWith(PRIVATE_ROOT))
+  if (!values.copy!.startsWith(PRIVATE_ROOT))
     throw new Error(`Private data stays under ${PRIVATE_ROOT}.`);
   const db = new NodeSqlite.DatabaseSync(values.copy!, { readOnly: true });
   const rows = db
@@ -61,19 +65,22 @@ function seal() {
     )
     .all() as { id: string; thread: string; at: string; text: string }[];
   db.close();
+  const salt = NodeCrypto.randomBytes(16).toString("hex");
+  const draw = (thread: string) =>
+    NodeCrypto.createHash("sha256").update(`${salt}:${thread}`).digest().readUInt32BE(0);
   const byThread = new Map<string, typeof rows>();
   for (const r of rows) byThread.set(r.thread, [...(byThread.get(r.thread) ?? []), r]);
   const memories: SealedSet["memories"] = [];
-  const probes: SealedSet["probes"] = [];
+  const probes: Record<"dev" | "test", SealedSet["probes"]> = { dev: [], test: [] };
   const alias = new Map<string, string>();
   const anon = (thread: string) => {
     if (!alias.has(thread)) alias.set(thread, `t${alias.size + 1}`);
     return alias.get(thread)!;
   };
   for (const [thread, list] of byThread) {
-    const usable = list.filter((r) => contentWords(r.text).size >= 3);
-    // The last substantial message of a multi-message thread is the probe; the rest are memory.
-    const probe = usable.length >= 3 ? usable.at(-1)! : null;
+    const usable = list.slice(0, -1).filter((r, i) => i >= 2 && contentWords(r.text).size >= 5);
+    const n = draw(thread);
+    const probe = usable.length > 0 ? usable[n % usable.length]! : null;
     for (const r of list) {
       if (r === probe) continue;
       memories.push({
@@ -83,28 +90,36 @@ function seal() {
         text: scrub(r.text),
       });
     }
-    if (probe && contentWords(probe.text).size >= 5)
-      probes.push({
-        id: `p${probes.length + 1}`,
+    if (probe) {
+      const split = (n >>> 8) % 2 === 0 ? "dev" : "test";
+      probes[split].push({
+        id: `p${probes.dev.length + probes.test.length + 1}`,
         thread: anon(thread),
         at: Date.parse(probe.at),
         text: scrub(probe.text),
       });
+    }
   }
-  const set: SealedSet = { version: 1, createdAt: new Date().toISOString(), memories, probes };
-  NodeFS.mkdirSync(NodePath.dirname(values.sealed!), { recursive: true, mode: 0o700 });
-  NodeFS.chmodSync(NodePath.dirname(values.sealed!), 0o700);
-  const body = JSON.stringify(set);
-  NodeFS.writeFileSync(values.sealed!, body, { mode: 0o600 });
-  const digest = NodeCrypto.createHash("sha256").update(body).digest("hex");
-  NodeFS.writeFileSync(`${values.sealed}.sha256`, `${digest}\n`, { mode: 0o600 });
-  console.error(
-    `sealed ${memories.length} memories, ${probes.length} probes, sha256 ${digest.slice(0, 16)}`,
-  );
+  NodeFS.mkdirSync(NodePath.dirname(sealedPath("dev")), { recursive: true, mode: 0o700 });
+  for (const split of ["dev", "test"] as const) {
+    const set: SealedSet = {
+      version: 1,
+      createdAt: new Date().toISOString(),
+      memories,
+      probes: probes[split],
+    };
+    const body = JSON.stringify(set);
+    NodeFS.writeFileSync(sealedPath(split), body, { mode: 0o600 });
+    const digest = NodeCrypto.createHash("sha256").update(body).digest("hex");
+    NodeFS.writeFileSync(`${sealedPath(split)}.sha256`, `${digest}\n`, { mode: 0o600 });
+    console.error(
+      `${split}: ${memories.length} memories, ${probes[split].length} probes, sha256 ${digest.slice(0, 16)}`,
+    );
+  }
 }
 
 async function run() {
-  const index = await loadRealThreadIndex(values.sealed!, values.embedder!);
+  const index = await loadRealThreadIndex(sealedPath(values.split!), values.embedder!);
   try {
     const probes = index.set.probes;
     const before = probes.map((p) => {
@@ -146,7 +161,7 @@ async function run() {
       Object.fromEntries(Object.entries(summary).map(([k, { reasons: _r, ...v }]) => [k, v])),
     );
     NodeFS.mkdirSync(values.out!, { recursive: true, mode: 0o700 });
-    const file = `${values.out}/real-threads-${Date.now()}.json`;
+    const file = `${values.out}/real-threads-v2-${values.split}-${Date.now()}.json`;
     NodeFS.writeFileSync(
       file,
       JSON.stringify(

@@ -33,6 +33,9 @@ export interface SlotKnobs {
   readonly halfLifeHours: number;
   readonly priority: number;
   readonly maxItems: number;
+  /** Per-item byte cap, so a slot can hold several short snippets (0: one item may fill it). */
+  readonly voiceItemBytes: number;
+  readonly textItemBytes: number;
 }
 
 export interface ContextPolicyKnobs {
@@ -50,6 +53,8 @@ const slot = (k: Partial<SlotKnobs> & Pick<SlotKnobs, "trigger" | "priority">): 
   minRelevance: 0,
   halfLifeHours: 0,
   maxItems: 1,
+  voiceItemBytes: 0,
+  textItemBytes: 0,
   ...k,
 });
 
@@ -78,12 +83,15 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyKnobs = {
       textBytes: 320,
       halfLifeHours: 72,
     }),
+    // Several short snippets beat one long one: tuned on the real-thread dev split.
     memories: slot({
       trigger: "relevant",
       priority: 80,
-      voiceBytes: 150,
+      voiceBytes: 240,
       textBytes: 600,
-      minRelevance: 0.62,
+      voiceItemBytes: 75,
+      textItemBytes: 150,
+      minRelevance: 0.5,
       halfLifeHours: 24 * 180,
       maxItems: 4,
     }),
@@ -123,6 +131,8 @@ export interface ContextCandidate {
   readonly subject: MemorySubject | "system";
   /** 0..1 relevance to this turn; required for "relevant" slots. */
   readonly relevance?: number;
+  /** The retriever's order within the slot; when set it outranks relevance, which stays the gate. */
+  readonly rank?: number;
   readonly observedAt?: number;
   readonly notable?: boolean;
   readonly sourceIds?: readonly string[];
@@ -224,6 +234,8 @@ export function sanitizeContextPolicy(knobs: ContextPolicyKnobs): ContextPolicyK
             halfLifeHours: clampKnob(s.halfLifeHours, 0, 24 * 365),
             priority: clampKnob(s.priority, 0, 100),
             maxItems: Math.round(clampKnob(s.maxItems, 0, 8)),
+            voiceItemBytes: clampKnob(s.voiceItemBytes ?? 0, 0, 400),
+            textItemBytes: clampKnob(s.textItemBytes ?? 0, 0, 1500),
           },
         ];
       }),
@@ -237,6 +249,36 @@ export function sanitizeContextPolicy(knobs: ContextPolicyKnobs): ContextPolicyK
  * floors, staleness and byte budgets, and explains every decision. Its output is handed to the
  * kernel's ContextAssembler as `sources`; it does not assemble prompts itself.
  */
+/** Retrieved memories as context candidates, each trimmed to its slot's per-item budget. */
+export function memoryCandidates(input: {
+  readonly memories: readonly {
+    readonly id: string;
+    readonly text: string;
+    readonly relevance: number;
+    readonly created: number;
+    readonly eventAt: number | null;
+  }[];
+  readonly query: string;
+  readonly mode: ContextMode;
+  readonly knobs: ContextPolicyKnobs;
+  readonly subject: MemorySubject;
+}): ContextCandidate[] {
+  const slot = input.knobs.slots.memories;
+  const voice = input.mode === "voice";
+  const whole = (voice ? slot.voiceBytes : slot.textBytes) - 10;
+  const item = voice ? slot.voiceItemBytes : slot.textItemBytes;
+  const bytes = Math.max(60, item > 0 ? Math.min(item, whole) : whole);
+  return input.memories.map((m, rank) => ({
+    slot: "memories",
+    id: m.id,
+    rank,
+    text: snippet(m.text, input.query, bytes),
+    subject: input.subject,
+    relevance: m.relevance,
+    observedAt: m.eventAt ?? m.created,
+  }));
+}
+
 /**
  * The part of a long memory that answers the query, within `maxBytes`: the sentence covering the
  * most query words, cut to a word window around its first match. Short texts pass through.
@@ -285,6 +327,7 @@ export function planContext(input: {
     .toSorted(
       (a, b) =>
         knobs.slots[b.c.slot].priority - knobs.slots[a.c.slot].priority ||
+        (a.c.rank ?? Infinity) - (b.c.rank ?? Infinity) ||
         (b.c.relevance ?? 0) - (a.c.relevance ?? 0) ||
         a.index - b.index,
     );

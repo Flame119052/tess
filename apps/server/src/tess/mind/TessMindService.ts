@@ -22,7 +22,7 @@ import {
   dreamV2Prompt,
   parseDreamV2,
   planContext,
-  snippet,
+  memoryCandidates,
   sanitizeContextPolicy,
   type ContextCandidate,
   type ContextPlan,
@@ -502,21 +502,15 @@ export const layer = Layer.effect(
           limit: 8,
           settings: retrieval,
         });
-        const memoryBytes = Math.max(
-          60,
-          (input.mode === "voice"
-            ? knobs.slots.memories.voiceBytes
-            : knobs.slots.memories.textBytes) - 10,
-        );
-        for (const m of result.memories)
-          out.push({
-            slot: "memories",
-            id: m.id,
-            text: snippet(m.text, input.input, memoryBytes),
+        out.push(
+          ...memoryCandidates({
+            memories: result.memories,
+            query: input.input,
+            mode: input.mode,
+            knobs,
             subject: input.subject,
-            relevance: m.relevance,
-            observedAt: m.eventAt ?? m.created,
-          });
+          }),
+        );
         for (const f of result.facts)
           out.push({
             slot: "graph",

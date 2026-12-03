@@ -10,8 +10,7 @@ import {
   MemoryStore,
   TessDatabase,
   planContext,
-  snippet,
-  type ContextCandidate,
+  memoryCandidates,
   type ContextPolicyKnobs,
   type RetrievalSettings,
 } from "../../../packages/tess-kernel/src/index.ts";
@@ -98,6 +97,17 @@ export interface ProbeResult {
   readonly reasons: Readonly<Record<string, number>>;
 }
 
+const queryVectors = new WeakMap<RealThreadIndex, Map<string, Float32Array>>();
+async function queryVector(index: RealThreadIndex, probe: Probe) {
+  let cache = queryVectors.get(index);
+  if (!cache) queryVectors.set(index, (cache = new Map()));
+  const hit = cache.get(probe.id);
+  if (hit) return hit;
+  const v = await index.embedder!.embedQuery(probe.text);
+  cache.set(probe.id, v);
+  return v;
+}
+
 /** One turn through the mind's retrieval and context policy, as the service runs it. */
 export async function mindProbe(
   index: RealThreadIndex,
@@ -112,9 +122,7 @@ export async function mindProbe(
   const retrieval = options.retrieval ?? DEFAULT_RETRIEVAL_SETTINGS;
   const t = performance.now();
   const queryEmbedding =
-    retrieval.mode !== "fts" && index.embedder
-      ? await index.embedder.embedQuery(probe.text)
-      : undefined;
+    retrieval.mode !== "fts" && index.embedder ? await queryVector(index, probe) : undefined;
   const r = index.retriever.retrieve({
     query: probe.text,
     queryEmbedding,
@@ -123,16 +131,13 @@ export async function mindProbe(
     settings: retrieval,
     now: probe.at,
   });
-  const slot = knobs.slots.memories;
-  const budget = Math.max(60, (options.mode === "voice" ? slot.voiceBytes : slot.textBytes) - 10);
-  const candidates: ContextCandidate[] = r.memories.map((m) => ({
-    slot: "memories",
-    id: m.id,
-    text: snippet(m.text, probe.text, budget),
+  const candidates = memoryCandidates({
+    memories: r.memories,
+    query: probe.text,
+    mode: options.mode,
+    knobs,
     subject: "owner",
-    relevance: m.relevance,
-    observedAt: m.eventAt ?? m.created,
-  }));
+  });
   const plan = planContext({
     mode: options.mode,
     turnSubject: "owner",

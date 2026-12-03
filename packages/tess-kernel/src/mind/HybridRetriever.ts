@@ -19,9 +19,10 @@ export interface RetrievalSettings {
 
 export const DEFAULT_RETRIEVAL_SETTINGS: RetrievalSettings = {
   mode: "hybrid",
-  rrfK: 60,
+  // Tuned on the real-thread dev split: a sharper fusion that leans on exact words.
+  rrfK: 15,
   vectorWeight: 1,
-  ftsWeight: 1,
+  ftsWeight: 1.5,
   episodicHalfLifeDays: 120,
   minRelevance: 0.5,
   expandGraph: true,
@@ -235,12 +236,7 @@ export class HybridRetriever {
       }
       score *= 1 + (r.pinned === 1 ? 0.1 : 0) + Number(r.confidence) * 0.02;
       const cosine = cosines.get(id) ?? null;
-      const relevance = relevanceOf({
-        text: String(r.text),
-        queryWords,
-        entityNames,
-        cosine,
-      });
+      const relevance = relevanceOf({ text: String(r.text), queryWords, entityNames, cosine });
       return {
         id,
         text: String(r.text),
