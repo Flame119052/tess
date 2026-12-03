@@ -65,6 +65,11 @@ const defaultSettings: TessActivitySettings = {
   excludedApps: ["1password", "bitwarden", "com.1password.1password", "keychain access"],
   retentionDays: 7,
 };
+const DEFAULT_MAX_TIMELINE_BYTES_PER_DAY = 1_000_000;
+
+interface AwarenessOptions {
+  readonly maxDailyBytes?: number;
+}
 
 const encodeEntry = Schema.encodeEffect(Schema.fromJsonString(TessActivityTimelineEntry));
 const decodeEntry = Schema.decodeUnknownEffect(Schema.fromJsonString(TessActivityTimelineEntry));
@@ -88,6 +93,12 @@ const decodeSettings = Schema.decodeUnknownEffect(
     }),
   ),
 );
+const RollupState = Schema.Struct({
+  lastRollupAt: Schema.NullOr(Schema.String),
+  rollupCount: Schema.Int,
+});
+const encodeRollupState = Schema.encodeEffect(Schema.fromJsonString(RollupState));
+const decodeRollupState = Schema.decodeUnknownEffect(Schema.fromJsonString(RollupState));
 
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 const normalizeApp = (value: string) => value.trim().toLowerCase();
@@ -178,6 +189,7 @@ export class TessActivityAwarenessService extends Context.Service<
 
 const makeWithDirectory = Effect.fn("TessActivityAwarenessService.makeWithDirectory")(function* (
   directory: string,
+  options?: AwarenessOptions,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -185,6 +197,7 @@ const makeWithDirectory = Effect.fn("TessActivityAwarenessService.makeWithDirect
   const memory = yield* TessMemoryService.TessMemoryService;
   const eventsFile = path.join(directory, "events.jsonl");
   const settingsFile = path.join(directory, "settings.json");
+  const rollupStateFile = path.join(directory, "rollup-state.json");
   const pubsub = yield* PubSub.unbounded<TessActivityEvent>();
 
   const failure = (detail: string) =>
@@ -192,7 +205,7 @@ const makeWithDirectory = Effect.fn("TessActivityAwarenessService.makeWithDirect
 
   const loadEntries = Effect.gen(function* () {
     const exists = yield* fs.exists(eventsFile).pipe(Effect.orElseSucceed(() => false));
-    if (!exists) return [] as TessActivityTimelineEntry[];
+    if (!exists) return { entries: [] as TessActivityTimelineEntry[], storageBytes: 0 };
     const text = yield* fs.readFileString(eventsFile).pipe(Effect.orElseSucceed(() => ""));
     const entries: TessActivityTimelineEntry[] = [];
     for (const line of text.split("\n")) {
@@ -200,7 +213,7 @@ const makeWithDirectory = Effect.fn("TessActivityAwarenessService.makeWithDirect
       const decoded = yield* decodeEntry(line).pipe(Effect.option);
       if (Option.isSome(decoded)) entries.push(decoded.value);
     }
-    return entries;
+    return { entries, storageBytes: Buffer.byteLength(text) };
   });
 
   const loadSettings = Effect.gen(function* () {
@@ -211,15 +224,25 @@ const makeWithDirectory = Effect.fn("TessActivityAwarenessService.makeWithDirect
     return Option.isSome(decoded) ? decoded.value : defaultSettings;
   });
 
+  const loadRollupState = Effect.gen(function* () {
+    const exists = yield* fs.exists(rollupStateFile).pipe(Effect.orElseSucceed(() => false));
+    if (!exists) return { lastRollupAt: null, rollupCount: 0 };
+    const text = yield* fs.readFileString(rollupStateFile).pipe(Effect.orElseSucceed(() => ""));
+    const decoded = yield* decodeRollupState(text).pipe(Effect.option);
+    return Option.isSome(decoded) ? decoded.value : { lastRollupAt: null, rollupCount: 0 };
+  });
+
+  const loadedEntries = yield* loadEntries;
+  const rollupState = yield* loadRollupState;
   const initialState: AwarenessState = {
     settings: yield* loadSettings,
-    entries: yield* loadEntries,
+    entries: loadedEntries.entries,
     permission: "unknown",
     permissionDetail: null,
-    storageBytes: 0,
+    storageBytes: loadedEntries.storageBytes,
     lastWriteAt: null,
-    lastRollupAt: null,
-    rollupCount: 0,
+    lastRollupAt: rollupState.lastRollupAt,
+    rollupCount: rollupState.rollupCount,
   };
   const stateRef = yield* Ref.make(initialState);
 
@@ -235,23 +258,54 @@ const makeWithDirectory = Effect.fn("TessActivityAwarenessService.makeWithDirect
     );
   });
 
+  const writeRollupState = Effect.fn("TessActivityAwarenessService.writeRollupState")(
+    function* (state: { readonly lastRollupAt: string | null; readonly rollupCount: number }) {
+      const encoded = yield* encodeRollupState(state).pipe(
+        Effect.mapError(() => failure("Could not encode Tess activity rollup state.")),
+      );
+      yield* fs.makeDirectory(directory, { recursive: true }).pipe(
+        Effect.andThen(fs.writeFileString(rollupStateFile, encoded)),
+        Effect.mapError(() => failure("Could not write Tess activity rollup state.")),
+      );
+    },
+  );
+
   const writeEntries = Effect.fn("TessActivityAwarenessService.writeEntries")(function* (
     entries: ReadonlyArray<TessActivityTimelineEntry>,
   ) {
-    const lines = yield* Effect.forEach(entries, (entry) => encodeEntry(entry), {
-      concurrency: 1,
-    }).pipe(Effect.mapError(() => failure("Could not encode the Tess activity timeline.")));
-    const encoded = lines.length === 0 ? "" : `${lines.join("\n")}\n`;
+    const nowMs = yield* Clock.currentTimeMillis;
+    const encodedEntries = yield* Effect.forEach(
+      entries,
+      (entry) =>
+        encodeEntry(entry).pipe(
+          Effect.map((line) => ({ entry, line, bytes: Buffer.byteLength(line) + 1 })),
+        ),
+      { concurrency: 1 },
+    ).pipe(Effect.mapError(() => failure("Could not encode the Tess activity timeline.")));
+    const currentDay = iso(nowMs).slice(0, 10);
+    const maxDailyBytes = options?.maxDailyBytes ?? DEFAULT_MAX_TIMELINE_BYTES_PER_DAY;
+    let dailyBytes = 0;
+    let currentDayEntries = 0;
+    const keptNewestFirst: typeof encodedEntries = [];
+    for (const item of encodedEntries.toReversed()) {
+      if (item.entry.lastSeenAt.slice(0, 10) === currentDay) {
+        if (dailyBytes + item.bytes > maxDailyBytes && currentDayEntries > 0) continue;
+        dailyBytes += item.bytes;
+        currentDayEntries += 1;
+      }
+      keptNewestFirst.push(item);
+    }
+    const kept = keptNewestFirst.toReversed();
+    const encoded = kept.length === 0 ? "" : `${kept.map(({ line }) => line).join("\n")}\n`;
     const temporary = `${eventsFile}.tmp`;
     yield* fs.makeDirectory(directory, { recursive: true }).pipe(
       Effect.andThen(fs.writeFileString(temporary, encoded)),
       Effect.andThen(fs.rename(temporary, eventsFile)),
       Effect.mapError(() => failure("Could not write the Tess activity timeline.")),
     );
-    const nowMs = yield* Clock.currentTimeMillis;
     yield* Ref.update(stateRef, (state) => ({
       ...state,
-      entries,
+      entries: kept.map(({ entry }) => entry),
       storageBytes: Buffer.byteLength(encoded),
       lastWriteAt: iso(nowMs),
     }));
@@ -542,13 +596,22 @@ const makeWithDirectory = Effect.fn("TessActivityAwarenessService.makeWithDirect
             }),
         ),
       );
+    const nextRollupCount = state.rollupCount + 1;
+    yield* writeRollupState({ lastRollupAt: iso(nowMs), rollupCount: nextRollupCount });
     yield* Ref.update(stateRef, (current) => ({
       ...current,
       lastRollupAt: iso(nowMs),
-      rollupCount: current.rollupCount + 1,
+      rollupCount: nextRollupCount,
     }));
     yield* publish({ type: "rollup_completed", summary, memoryId: saved.id });
     return { created: true, summary, memoryId: saved.id, eventCount: entries.length };
+  });
+
+  const pruneNow = Effect.gen(function* () {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const state = yield* Ref.get(stateRef);
+    const pruned = pruneExpired(state.entries, nowMs, state.settings.retentionDays);
+    if (pruned.length !== state.entries.length) yield* writeEntries(pruned);
   });
 
   const sampleOnce = Effect.gen(function* () {
@@ -574,9 +637,17 @@ const makeWithDirectory = Effect.fn("TessActivityAwarenessService.makeWithDirect
 
   yield* sampleOnce.pipe(Effect.ignore);
   yield* Stream.runForEach(capture.changes, () => sampleOnce).pipe(Effect.forkScoped);
-  yield* rollupNow().pipe(
+  yield* pruneNow.pipe(Effect.ignore, Effect.repeat(Schedule.spaced("1 hour")), Effect.forkScoped);
+  const rollupIfDue = Effect.gen(function* () {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const state = yield* Ref.get(stateRef);
+    const lastMs = state.lastRollupAt === null ? null : Date.parse(state.lastRollupAt);
+    if (lastMs !== null && nowMs - lastMs < 6 * 3_600_000) return;
+    yield* rollupNow().pipe(Effect.ignore);
+  });
+  yield* rollupIfDue.pipe(
     Effect.ignore,
-    Effect.repeat(Schedule.spaced("6 hours")),
+    Effect.repeat(Schedule.spaced("1 hour")),
     Effect.forkScoped,
   );
 
@@ -626,5 +697,5 @@ export const layer = Layer.effect(
   }),
 );
 
-export const layerWithDirectory = (directory: string) =>
-  Layer.effect(TessActivityAwarenessService, makeWithDirectory(directory));
+export const layerWithDirectory = (directory: string, options?: AwarenessOptions) =>
+  Layer.effect(TessActivityAwarenessService, makeWithDirectory(directory, options));

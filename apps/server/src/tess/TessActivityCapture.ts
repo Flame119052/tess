@@ -9,7 +9,9 @@ import type { TessActivityCaptureSource, TessActivityPermissionState } from "@t3
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 export class TessActivityCaptureError extends Schema.TaggedError<TessActivityCaptureError>()(
@@ -240,6 +242,13 @@ const permissionError = (cause: unknown, detail: string) => {
 };
 
 const isTessActivityCaptureError = Schema.is(TessActivityCaptureError);
+const timelineWakeupEvents = new Set([
+  "nameChanged",
+  "windowOpened",
+  "windowClosed",
+  "windowActivated",
+  "windowDeactivated",
+]);
 
 let captureCounter = 0;
 
@@ -389,8 +398,79 @@ const makeCapture = (stateDirectory: string, platform: NodeJS.Platform) => {
       ),
     );
 
+  // xa11y subscriptions wake Tess for foreground-window and title changes. The one-minute
+  // heartbeat is only a dwell/resubscription backstop; it does not walk the tree continuously.
+  const eventDrivenChanges = Stream.callback<void>((queue) =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.Scope;
+      const runFork = Effect.runForkWith(yield* Effect.context<never>());
+      let closed = false;
+      let generation = 0;
+      let subscription: { readonly close: () => void } | null = null;
+      let retryPending = false;
+
+      const scheduleRefresh = (delayMs: number) => {
+        if (closed || retryPending) return;
+        retryPending = true;
+        runFork(
+          Effect.forkIn(
+            Effect.sleep(delayMs).pipe(
+              Effect.andThen(
+                Effect.suspend(() => {
+                  retryPending = false;
+                  return refreshEffect();
+                }),
+              ),
+              Effect.ignore,
+            ),
+            scope,
+          ),
+        );
+      };
+
+      const refreshEffect = Effect.fn("TessActivityCapture.refreshSubscription")(function* () {
+        if (closed) return;
+        const current = ++generation;
+        const acquired = yield* Effect.tryPromise({
+          try: async () => {
+            const xa11y = await loadXa11y();
+            const app = await xa11y.App.foreground({ timeout: 0 });
+            const next = await app.subscribe();
+            return { next };
+          },
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (acquired === null) {
+          scheduleRefresh(60_000);
+          return;
+        }
+        if (closed || current !== generation) {
+          acquired.next.close();
+          return;
+        }
+        subscription?.close();
+        subscription = acquired.next;
+        acquired.next.on("event", (event) => {
+          if (!timelineWakeupEvents.has(event.type)) return;
+          Queue.offerUnsafe(queue, undefined);
+          if (event.type === "windowDeactivated" || event.type === "windowClosed") {
+            scheduleRefresh(50);
+          }
+        });
+      });
+
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          closed = true;
+          subscription?.close();
+        }),
+      );
+      yield* Effect.forkIn(refreshEffect(), scope);
+    }),
+  );
+
   return TessActivityCapture.of({
-    changes: Stream.tick("2 seconds"),
+    changes: Stream.merge(eventDrivenChanges, Stream.tick("60 seconds")),
     sample,
     deepLook,
   });

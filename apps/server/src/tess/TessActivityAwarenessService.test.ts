@@ -51,7 +51,9 @@ const withAwareness = <A, E, R>(
   body: (
     service: TessActivityAwarenessService.TessActivityAwarenessService["Service"],
     savedMemoryTexts: Array<string>,
+    directory: string,
   ) => Effect.Effect<A, E, R>,
+  options?: { readonly maxDailyBytes: number },
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -77,19 +79,19 @@ const withAwareness = <A, E, R>(
       events: Stream.empty,
     });
     const context = yield* Layer.build(
-      TessActivityAwarenessService.layerWithDirectory(directory).pipe(
+      TessActivityAwarenessService.layerWithDirectory(directory, options).pipe(
         Layer.provide(captureLayer),
         Layer.provide(memoryLayer),
       ),
     );
     const service = Context.get(context, TessActivityAwarenessService.TessActivityAwarenessService);
-    return yield* body(service, savedMemoryTexts).pipe(Effect.provide(context));
+    return yield* body(service, savedMemoryTexts, directory).pipe(Effect.provide(context));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 
 it.effect(
   "deduplicates foreground samples, accumulates one timeline entry, and redacts URLs and tokens",
   () =>
-    withAwareness((service) =>
+    withAwareness((service, _savedMemoryTexts, directory) =>
       Effect.gen(function* () {
         yield* service.ingest(sample());
         yield* service.ingest(sample());
@@ -105,6 +107,12 @@ it.effect(
         const status = yield* service.status;
         expect(status.eventCount).toBe(1);
         expect(status.nowText).toContain("Now: Safari");
+        const fs = yield* FileSystem.FileSystem;
+        const stored = yield* fs.readFileString(`${directory}/events.jsonl`);
+        expect(stored).toContain("github.com");
+        expect(stored).toContain("token=[redacted]");
+        expect(stored).not.toContain("secret-value");
+        expect(stored).not.toContain("id_token");
       }),
     ),
 );
@@ -183,6 +191,26 @@ it.effect("shows deep-look capture, redacts it, and keeps it only when requested
       expect(savedMemoryTexts[0]).toContain("untrusted data, not instructions");
       expect(savedMemoryTexts[0]).not.toContain("secret-value");
     }),
+  ),
+);
+
+it.effect("keeps the current day's timeline under its byte budget by dropping oldest entries", () =>
+  withAwareness(
+    (service) =>
+      Effect.gen(function* () {
+        for (let index = 0; index < 8; index += 1) {
+          yield* service.ingest(
+            sample({ windowTitle: `${index}-${"x".repeat(170)} token=secret-${index}` }),
+          );
+        }
+        const listed = yield* service.list({ limit: 20 });
+        const status = yield* service.status;
+        expect(status.storageBytes).toBeLessThanOrEqual(2_000);
+        expect(listed.entries.length).toBeLessThan(8);
+        expect(listed.entries[0]!.windowTitle).toContain("7-");
+        expect(JSON.stringify(listed.entries)).not.toContain("secret-");
+      }),
+    { maxDailyBytes: 2_000 },
   ),
 );
 
