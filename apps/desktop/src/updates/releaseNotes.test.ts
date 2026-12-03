@@ -30,14 +30,14 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
           version: "0.0.36-nightly.20260828.1213",
           releasedAt: "2026-08-28",
           items: [
-            "fix(opencode): handle child approvals, stops, and model catalogs by @human in #8480",
-            "fix(web): keep long task drawers usable on small screens by @human in #8313",
-            "fix: eighth change",
-            "fix: seventh change",
-            "fix: sixth change",
-            "fix: fifth change",
-            "fix: fourth change",
-            "fix: third change",
+            "Handle child approvals, stops, and model catalogs by @human in #8480",
+            "Keep long task drawers usable on small screens by @human in #8313",
+            "Eighth change",
+            "Seventh change",
+            "Sixth change",
+            "Fifth change",
+            "Fourth change",
+            "Third change",
           ],
           totalItems: 10,
         },
@@ -73,11 +73,11 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
           version: "0.1.12-nightly.20261202.1834",
           releasedAt: "2026-12-02",
           items: [
-            "fix(provider-devin): move usage scans off the event loop",
-            "fix(providers): keep ACP health checks passive and diagnosable",
-            "fix(server): a malformed saved peer route cannot break route filtering",
-            "fix(client-runtime): provider sync keeps which ACP agent a provider runs and skips machine-only agents",
-            "fix(server): remove stale peer loopback routes",
+            "Move usage scans off the event loop",
+            "Keep ACP health checks passive and diagnosable",
+            "A malformed saved peer route cannot break route filtering",
+            "Provider sync keeps which ACP agent a provider runs and skips machine-only agents",
+            "Remove stale peer loopback routes",
           ],
           totalItems: 5,
         },
@@ -188,10 +188,10 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
     expect(result.releaseNotes).toEqual([
       {
         version: "1.2.4",
-        items: ["fix: newest change", "fix: shared change"],
+        items: ["Newest change", "Shared change"],
         totalItems: 2,
       },
-      { version: "1.2.3", items: ["fix: older change"], totalItems: 1 },
+      { version: "1.2.3", items: ["Older change"], totalItems: 1 },
     ]);
   });
 
@@ -352,8 +352,8 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
           version: "0.1.3-nightly.20261023.3592",
           items: [
             "Full Changelog: links open in the browser in #3",
-            "fix(web): B by @b in #2",
-            "fix(web): A by @a in #1",
+            "B by @b in #2",
+            "A by @a in #1",
           ],
           releasedAt: "2026-10-23",
           totalItems: 3,

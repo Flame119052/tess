@@ -9,6 +9,7 @@ import * as NodeUtil from "node:util";
 import {
   isUserFacingReleaseNoteItem,
   releaseNoteItemKey,
+  releaseNoteItemText,
 } from "../packages/shared/src/releaseNoteItems.ts";
 
 const MAX_RELEASE_NOTE_LINES = 50;
@@ -96,7 +97,7 @@ function formatEntries(entries: ReadonlyArray<ForkReleaseNoteEntry>): ReadonlyAr
         : `upstream-sync:${entry.mergeCommit}`;
     const line =
       entry.kind === "commit"
-        ? `- ${entry.subject}`
+        ? `- ${releaseNoteItemText(entry.subject)}`
         : `- Synced ${entry.changeCount} change${entry.changeCount === 1 ? "" : "s"} from upstream T3 Code`;
     linesByKey.delete(key);
     linesByKey.set(key, line);

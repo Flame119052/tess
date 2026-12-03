@@ -38,8 +38,14 @@ export function isUserFacingReleaseNoteItem(item: string): boolean {
   return !INTERNAL_CHANGE_TEXT.some((pattern) => pattern.test(trimmed));
 }
 
+export function releaseNoteItemText(item: string): string {
+  const trimmed = item.trim();
+  const text = trimmed.replace(COMMIT_PREFIX, "").trim();
+  return text === trimmed ? text : text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 export function releaseNoteItemKey(item: string): string {
-  return item
+  return releaseNoteItemText(item.replace(/[*_`#]/g, ""))
     .toLowerCase()
     .replace(/[*_`#]/g, "")
     .replace(/\s+/g, " ")

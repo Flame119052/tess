@@ -37,11 +37,11 @@ describe("formatForkReleaseNoteEntries", () => {
     );
 
     expect(lines).toEqual([
-      "- fix(server): remove stale peer loopback routes",
-      "- fix(client-runtime): provider sync keeps which ACP agent a provider runs and skips machine-only agents",
-      "- fix(server): a malformed saved peer route cannot break route filtering",
-      "- fix(providers): keep ACP health checks passive and diagnosable",
-      "- fix(provider-devin): move usage scans off the event loop",
+      "- Remove stale peer loopback routes",
+      "- Provider sync keeps which ACP agent a provider runs and skips machine-only agents",
+      "- A malformed saved peer route cannot break route filtering",
+      "- Keep ACP health checks passive and diagnosable",
+      "- Move usage scans off the event loop",
     ]);
   });
 
@@ -50,7 +50,7 @@ describe("formatForkReleaseNoteEntries", () => {
       formatForkReleaseNoteEntries(
         commitEntries(["fix: shared change", "fix: other change", "fix: shared change"]),
       ),
-    ).toEqual(["- fix: other change", "- fix: shared change"]);
+    ).toEqual(["- Other change", "- Shared change"]);
   });
 });
 
@@ -95,10 +95,7 @@ describe("writeForkReleaseNotes", () => {
       });
 
       expect(result.previousTag).toBe("v0.1.12-nightly.20261201.1");
-      expect(result.lines).toEqual([
-        "- Synced 10 changes from upstream T3 Code",
-        "- fix(server): fork change",
-      ]);
+      expect(result.lines).toEqual(["- Synced 10 changes from upstream T3 Code", "- Fork change"]);
       expect(NodeFS.readFileSync(output, "utf8")).toBe(`${result.lines.join("\n")}\n`);
     } finally {
       NodeFS.rmSync(cwd, { recursive: true, force: true });

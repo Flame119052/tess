@@ -1,7 +1,11 @@
 import type { DesktopUpdateChannel, DesktopUpdateReleaseNote } from "@t3tools/contracts";
 
 import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
-import { isUserFacingReleaseNoteItem, releaseNoteItemKey } from "@t3tools/shared/releaseNoteItems";
+import {
+  isUserFacingReleaseNoteItem,
+  releaseNoteItemKey,
+  releaseNoteItemText,
+} from "@t3tools/shared/releaseNoteItems";
 
 interface ElectronReleaseNoteInfo {
   readonly version: string;
@@ -157,7 +161,7 @@ function extractReleaseNoteItems(note: string | null | undefined): ExtractedRele
     if (!isUserFacingReleaseNoteItem(item)) continue;
     const key = releaseNoteItemKey(item);
     itemsByKey.delete(key);
-    itemsByKey.set(key, truncateReleaseNoteItem(item));
+    itemsByKey.set(key, truncateReleaseNoteItem(releaseNoteItemText(item)));
   }
   const items = [...itemsByKey.values()].toReversed();
   return { items, totalItems: items.length };

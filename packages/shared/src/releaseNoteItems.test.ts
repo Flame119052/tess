@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { isUserFacingReleaseNoteItem, releaseNoteItemKey } from "./releaseNoteItems.ts";
+import {
+  isUserFacingReleaseNoteItem,
+  releaseNoteItemKey,
+  releaseNoteItemText,
+} from "./releaseNoteItems.ts";
 
 describe("isUserFacingReleaseNoteItem", () => {
   it.each([
@@ -35,6 +39,24 @@ describe("releaseNoteItemKey", () => {
   it("ignores formatting, case, whitespace, and final punctuation", () => {
     expect(releaseNoteItemKey("**Fix:**  update stalls.")).toBe(
       releaseNoteItemKey("fix: update stalls"),
+    );
+  });
+});
+
+describe("releaseNoteItemText", () => {
+  it("drops the commit type and scope and starts with a capital", () => {
+    expect(releaseNoteItemText("fix(server): remove stale peer loopback routes")).toBe(
+      "Remove stale peer loopback routes",
+    );
+    expect(releaseNoteItemText("feat!: voice mode")).toBe("Voice mode");
+    expect(releaseNoteItemText("Synced 10 changes from upstream T3 Code")).toBe(
+      "Synced 10 changes from upstream T3 Code",
+    );
+  });
+
+  it("treats a prefixed and a plain subject as the same item", () => {
+    expect(releaseNoteItemKey("fix(server): update stalls")).toBe(
+      releaseNoteItemKey("Update stalls"),
     );
   });
 });
