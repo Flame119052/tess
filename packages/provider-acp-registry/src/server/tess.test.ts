@@ -50,9 +50,10 @@ interface FakeAcpRuntime {
 
 const makeStartResult = (
   configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption> = [],
+  initializeResult: EffectAcpSchema.InitializeResponse = { protocolVersion: 1 },
 ): AcpSessionRuntime.AcpSessionRuntimeStartResult => ({
   sessionId: "native-acp-session",
-  initializeResult: { protocolVersion: 1 },
+  initializeResult,
   sessionSetupResult: {
     sessionId: "native-acp-session",
     configOptions,
@@ -71,6 +72,7 @@ const makeFakeRuntime = Effect.fn("AcpTess.test.makeFakeRuntime")(function* (
   scripts: ReadonlyArray<TurnScript>,
   options: {
     readonly configOptions?: ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
+    readonly initializeResult?: EffectAcpSchema.InitializeResponse;
     readonly startFailure?: EffectAcpErrors.AcpError;
   } = {},
 ) {
@@ -88,7 +90,12 @@ const makeFakeRuntime = Effect.fn("AcpTess.test.makeFakeRuntime")(function* (
   const runtime: AcpTessRuntime = {
     start: () =>
       options.startFailure === undefined
-        ? Effect.succeed(makeStartResult(options.configOptions ?? []))
+        ? Effect.succeed(
+            makeStartResult(
+              options.configOptions ?? [],
+              options.initializeResult ?? { protocolVersion: 1 },
+            ),
+          )
         : Effect.fail(options.startFailure),
     getEvents: () => Stream.fromQueue(events),
     drainEvents: Effect.gen(function* () {
@@ -168,9 +175,11 @@ const openTestSession = Effect.fn("AcpTess.test.openSession")(function* (
   scripts: ReadonlyArray<TurnScript>,
   options: {
     readonly configOptions?: ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
+    readonly initializeResult?: EffectAcpSchema.InitializeResponse;
     readonly startFailure?: EffectAcpErrors.AcpError;
     readonly model?: string;
     readonly mcpServers?: ReadonlyArray<ProviderTessMcpServer>;
+    readonly resolveMcpCommand?: (command: string) => string | undefined;
   } = {},
 ) {
   const fake = yield* makeFakeRuntime(scripts, options);
@@ -188,6 +197,8 @@ const openTestSession = Effect.fn("AcpTess.test.openSession")(function* (
   const capability = makeAcpRegistryTessCapability({
     settings: decodeSettings({ agentId: "test-agent" }),
     cwd: "/tmp/tess-acp-test",
+    resolveMcpCommand:
+      options.resolveMcpCommand ?? ((command) => `/resolved/${command.replaceAll("/", "_")}`),
     runtimeFactory,
   });
   const session = yield* capability.openSession({
@@ -242,6 +253,10 @@ describe("AcpRegistryTess", () => {
     () =>
       Effect.gen(function* () {
         const { session, runtimeFactoryInputs } = yield* openTestSession([], {
+          initializeResult: {
+            protocolVersion: 2,
+            agentCapabilities: { mcpCapabilities: { stdio: true, http: true } },
+          },
           mcpServers: [
             {
               name: "files",
@@ -266,7 +281,7 @@ describe("AcpRegistryTess", () => {
         expect(runtimeFactoryInputs[0]?.mcpServers).toEqual([
           {
             name: "files",
-            command: "npx",
+            command: "/resolved/npx",
             args: ["-y", "@modelcontextprotocol/server-filesystem", "/notes"],
             env: [{ name: "MCP_ENV", value: "env-secret" }],
           },
@@ -278,6 +293,74 @@ describe("AcpRegistryTess", () => {
           },
         ]);
       }),
+  );
+
+  it.effect("fails clearly when an ACP stdio connector command cannot be made absolute", () =>
+    Effect.gen(function* () {
+      const error = yield* openTestSession([], {
+        resolveMcpCommand: () => undefined,
+        mcpServers: [
+          {
+            name: "files",
+            transport: "stdio",
+            command: "npx",
+            args: ["-y", "@modelcontextprotocol/server-filesystem", "/notes"],
+            env: {},
+            enabledTools: [],
+          },
+        ],
+      }).pipe(Effect.flip);
+
+      expect(error).toMatchObject({ _tag: "AcpTessError", operation: "unsupported" });
+      expect(error.message).toContain("absolute executables");
+    }),
+  );
+
+  it.effect("rejects an ACP v2 stdio connector when the agent omits that capability", () =>
+    Effect.gen(function* () {
+      const error = yield* openTestSession([], {
+        initializeResult: {
+          protocolVersion: 2,
+          agentCapabilities: { mcpCapabilities: { http: true } },
+        },
+        mcpServers: [
+          {
+            name: "files",
+            transport: "stdio",
+            command: "npx",
+            args: [],
+            env: {},
+            enabledTools: [],
+          },
+        ],
+      }).pipe(Effect.flip);
+
+      expect(error).toMatchObject({ _tag: "AcpTessError", operation: "unsupported" });
+      expect(error.message).toContain("did not advertise stdio MCP support");
+    }),
+  );
+
+  it.effect("rejects an HTTP connector when the ACP agent does not advertise HTTP MCP", () =>
+    Effect.gen(function* () {
+      const error = yield* openTestSession([], {
+        initializeResult: {
+          protocolVersion: 2,
+          agentCapabilities: { mcpCapabilities: { stdio: true } },
+        },
+        mcpServers: [
+          {
+            name: "github",
+            transport: "http",
+            url: "https://api.githubcopilot.com/mcp/",
+            headers: {},
+            enabledTools: [],
+          },
+        ],
+      }).pipe(Effect.flip);
+
+      expect(error).toMatchObject({ _tag: "AcpTessError", operation: "unsupported" });
+      expect(error.message).toContain("did not advertise HTTP MCP support");
+    }),
   );
 
   it.effect("refuses ACP connector scopes the protocol cannot enforce", () =>
@@ -371,6 +454,7 @@ describe("AcpRegistryTess", () => {
       const capability = makeAcpRegistryTessCapability({
         settings: decodeSettings({ agentId: "test-agent" }),
         cwd: "/tmp/tess-acp-test",
+        resolveMcpCommand: (command) => command,
         runtimeFactory: () =>
           Effect.succeed({
             runtime: fake.runtime,

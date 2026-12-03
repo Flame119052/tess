@@ -11,6 +11,7 @@ import {
 import { AcpRegistrySettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { createModelCapabilities } from "@t3tools/shared/model";
+import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -651,6 +652,8 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const hostEnvironment = yield* HostProcess.Environment;
+    const hostPlatform = yield* HostProcess.Platform;
+    const resolveMcpExecutable = yield* SpawnExecutableResolution;
     const host = yield* ProviderHost.ProviderHost;
     const continuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
@@ -1262,6 +1265,8 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       tess: makeAcpRegistryTessCapability({
         settings: effectiveConfig,
         cwd: host.paths.stateDir,
+        resolveMcpCommand: (command) =>
+          resolveMcpExecutable(command, hostPlatform, processEnvironment),
         runtimeFactory: makeAcpRegistryTessRuntimeFactory({
           instanceId,
           settings: effectiveConfig,

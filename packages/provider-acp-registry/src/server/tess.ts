@@ -81,6 +81,8 @@ export interface AcpTessCapabilityInput {
   readonly settings: AcpRegistrySettings;
   readonly cwd: string;
   readonly runtimeFactory: AcpTessRuntimeFactory;
+  /** Resolves a connector launcher to the absolute executable ACP v2 requires. */
+  readonly resolveMcpCommand: (command: string) => string | undefined | Promise<string | undefined>;
 }
 
 interface ActiveAcpTessTurn {
@@ -155,24 +157,47 @@ export const makeAcpRegistryTessRuntimeFactory = (input: {
     return yield* open.pipe(Effect.onError(() => Scope.close(sessionScope, Exit.void)));
   });
 
-const acpMcpServers = (
+const acpMcpServers = Effect.fn("AcpTess.acpMcpServers")(function* (
   servers: ReadonlyArray<ProviderTessMcpServer>,
-): ReadonlyArray<EffectAcpSchema.McpServer> =>
-  servers.map((server) =>
-    server.transport === "stdio"
-      ? {
+  resolveMcpCommand: AcpTessCapabilityInput["resolveMcpCommand"],
+) {
+  return yield* Effect.forEach(
+    servers,
+    (server) =>
+      Effect.gen(function* () {
+        if (server.transport === "http") {
+          return {
+            type: "http" as const,
+            name: server.name,
+            url: server.url,
+            headers: Object.entries(server.headers).map(([name, value]) => ({ name, value })),
+          };
+        }
+        const command = yield* Effect.tryPromise({
+          try: () => Promise.resolve(resolveMcpCommand(server.command)),
+          catch: (cause) =>
+            asAcpTessError(
+              "open_session",
+              `ACP could not resolve connector "${server.name}" command "${server.command}" to an absolute executable.`,
+              cause,
+            ),
+        });
+        if (command === undefined) {
+          return yield* new AcpTessError({
+            operation: "unsupported",
+            detail: `ACP requires stdio MCP server commands to be absolute executables, and connector "${server.name}" command "${server.command}" was not found on PATH.`,
+          });
+        }
+        return {
           name: server.name,
-          command: server.command,
+          command,
           args: [...server.args],
           env: Object.entries(server.env).map(([name, value]) => ({ name, value })),
-        }
-      : {
-          type: "http" as const,
-          name: server.name,
-          url: server.url,
-          headers: Object.entries(server.headers).map(([name, value]) => ({ name, value })),
-        },
+        };
+      }),
+    { concurrency: "unbounded" },
   );
+});
 
 const applyRequestedModel = Effect.fn("AcpTess.applyRequestedModel")(function* (input: {
   readonly runtime: AcpTessRuntime;
@@ -213,6 +238,32 @@ const applyRequestedModel = Effect.fn("AcpTess.applyRequestedModel")(function* (
   }
 });
 
+const validateConnectorCapabilities = Effect.fn("AcpTess.validateConnectorCapabilities")(function* (
+  started: AcpSessionRuntime.AcpSessionRuntimeStartResult,
+  servers: ReadonlyArray<ProviderTessMcpServer>,
+) {
+  if (servers.length === 0) return;
+  const capabilities = started.initializeResult.agentCapabilities?.mcpCapabilities;
+  const protocolVersion = started.initializeResult.protocolVersion;
+  for (const server of servers) {
+    if (server.transport === "stdio") {
+      // ACP v1's original MCP server shape was stdio. ACP v2 made stdio explicit;
+      // an omitted v2 capability means unsupported rather than a cue to retry.
+      if (protocolVersion >= 2 && capabilities?.stdio !== true) {
+        return yield* new AcpTessError({
+          operation: "unsupported",
+          detail: `The ACP provider did not advertise stdio MCP support, so connector "${server.name}" cannot be attached. ACP v2 treats an omitted capability as unsupported.`,
+        });
+      }
+    } else if (capabilities?.http !== true) {
+      return yield* new AcpTessError({
+        operation: "unsupported",
+        detail: `The ACP provider did not advertise HTTP MCP support, so connector "${server.name}" cannot be attached.`,
+      });
+    }
+  }
+});
+
 /** ACP-backed warm Tess session. It uses T3's normal ACP runtime, never a second agent protocol path. */
 export const makeAcpRegistryTessCapability = (
   input: AcpTessCapabilityInput,
@@ -233,7 +284,7 @@ export const makeAcpRegistryTessCapability = (
       .runtimeFactory({
         sessionId: request.sessionId,
         cwd: input.cwd,
-        mcpServers: acpMcpServers(request.mcpServers ?? []),
+        mcpServers: yield* acpMcpServers(request.mcpServers ?? [], input.resolveMcpCommand),
       })
       .pipe(
         Effect.mapError((cause) =>
@@ -352,6 +403,9 @@ export const makeAcpRegistryTessCapability = (
           cause,
         ),
       ),
+      Effect.onError(() => client.close.pipe(Effect.ignore)),
+    );
+    yield* validateConnectorCapabilities(started, request.mcpServers ?? []).pipe(
       Effect.onError(() => client.close.pipe(Effect.ignore)),
     );
     yield* applyRequestedModel({
