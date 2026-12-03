@@ -840,7 +840,7 @@ export const TESS_RUNTIME_CAPABILITIES: ReadonlyArray<TessRuntimeCapability> = [
   },
   {
     id: "memory.edit",
-    description: "Edit memory text while preserving the immutable memory history.",
+    description: "Edit the current memory text; use correction to retain the previous value.",
     method: "POST",
     path: TESS_RUNTIME_MEMORY_EDIT_PATH,
     reverseAction: "memory.correct",
@@ -866,7 +866,7 @@ export const TESS_RUNTIME_CAPABILITIES: ReadonlyArray<TessRuntimeCapability> = [
   {
     id: "memory.forget",
     description:
-      "Preview then confirm cryptographic deletion of one memory, matching memories, or all memories.",
+      "Preview then confirm deletion of one memory, matching memories, or all stored memories and linked derivatives.",
     method: "POST",
     path: TESS_RUNTIME_MEMORY_FORGET_PATH,
     reverseAction: null,
