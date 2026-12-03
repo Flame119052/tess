@@ -262,3 +262,20 @@ it.effect("carries the previous session summary into the first turn of a new ses
     );
   }).pipe(Effect.provide(layerTest), Effect.scoped),
 );
+
+it.effect("drops foreground activity and private memory when retention is not approved", () =>
+  Effect.gen(function* () {
+    const contexts = yield* TessContextService.TessContextService;
+    const assembled = yield* contexts.assemble({
+      input: "the system I was talking about",
+      messages: [],
+      providerInstanceId: "untrusted-provider",
+      model: "untrusted-model",
+      mode: "chat",
+    });
+    expect(assembled.retentionOk).toBe(false);
+    expect(assembled.text).not.toContain("Now:");
+    expect(assembled.text).not.toContain("Recent activity:");
+    expect(assembled.text).not.toContain("Memory:");
+  }).pipe(Effect.provide(layerTest), Effect.scoped),
+);
