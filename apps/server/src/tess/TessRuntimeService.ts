@@ -196,6 +196,7 @@ const make = Effect.gen(function* () {
   const resolveApiKey = Effect.fn("TessRuntimeService.resolveApiKey")(function* (
     config: TessRuntimeConfig,
   ) {
+    if (config.providerMode === "subscription-cli") return "";
     if (!config.apiKey) return "";
     return yield* requireSettingsSecret(secretResolver, config.apiKey).pipe(
       Effect.mapError(
@@ -234,7 +235,7 @@ const make = Effect.gen(function* () {
 
   /** Warms (or reuses) the persistent CLI session behind a Tess session id. */
   const warmSubscriptionSession = (sessionId: string, config: TessRuntimeConfig) =>
-    config.providerMode !== "subscription-cli" || !isRuntimeConfigured(config)
+    !config.enabled || config.providerMode !== "subscription-cli" || !isRuntimeConfigured(config)
       ? Effect.succeed(false)
       : subscriptionSessionRequest(sessionId, config).pipe(
           Effect.flatMap((request) => subscription.prewarm(request)),
@@ -256,7 +257,11 @@ const make = Effect.gen(function* () {
       ? Effect.succeed(false)
       : subscription
           .closeSession(sessionId)
-          .pipe(Effect.andThen(warmSubscriptionSession(sessionId, config)));
+          .pipe(
+            Effect.andThen(
+              config.enabled ? warmSubscriptionSession(sessionId, config) : Effect.succeed(false),
+            ),
+          );
 
   const clearSessionHistory = (sessionId: string) =>
     Ref.modify(sessionsRef, (current) => {

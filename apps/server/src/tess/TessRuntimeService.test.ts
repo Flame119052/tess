@@ -599,6 +599,43 @@ describe("TessRuntimeService", () => {
     ),
   );
 
+  it.effect("does not warm a provider CLI while the runtime setting is off", () =>
+    Effect.gen(function* () {
+      const cli = yield* makeFakeCli();
+      yield* withRuntime(
+        { enabled: false, steps: [], settings: subscriptionSettings, driver: cli.driver },
+        () =>
+          Effect.gen(function* () {
+            yield* awaitSettled;
+            expect(yield* Ref.get(cli.opened)).toEqual([]);
+          }),
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("never reads an API key credential for a subscription-cli turn", () =>
+    Effect.gen(function* () {
+      const cli = yield* makeFakeCli();
+      yield* withRuntime(
+        {
+          steps: [],
+          settings: {
+            ...subscriptionSettings,
+            apiKey: { provider: "keychain", reference: "Tess/OpenAI" },
+          },
+          driver: cli.driver,
+        },
+        ({ runtime }) =>
+          Effect.gen(function* () {
+            const events: TessRuntimeStreamEvent[] = [];
+            yield* runtime.runTurn({ input: "Hi" }).pipe(Stream.runForEach(collect(events)));
+            expect(doneOf(events).outcome).toBe("completed");
+            expect(yield* Ref.get(cli.spoken)).toEqual(["Hi"]);
+          }),
+      );
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("runs a subscription turn on the warm CLI session and speaks it in sentences", () =>
     Effect.gen(function* () {
       const cli = yield* makeFakeCli();
