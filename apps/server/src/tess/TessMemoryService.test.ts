@@ -102,6 +102,38 @@ it.effect("does not attribute an unverified speaker's statement to the owner", (
   ),
 );
 
+it.effect("attributes personal facts only from trusted typed or host voice signals", () =>
+  withMemory((memory) =>
+    Effect.gen(function* () {
+      yield* memory.captureTurn({
+        input: "My editor is Vim.",
+        provenance: "synthetic:typed",
+        speaker: { type: "typed_owner" },
+      });
+      yield* memory.captureTurn({
+        input: "My terminal is Ghostty.",
+        provenance: "synthetic:voice",
+        speaker: { type: "voice", isOwner: true, source: "host_mic" },
+      });
+      yield* memory.captureTurn({
+        input: "My editor is Emacs.",
+        provenance: "synthetic:remote",
+        speaker: { type: "voice", isOwner: true, source: "remote_client" },
+      });
+      yield* memory.captureTurn({
+        input: "My editor is Helix.",
+        provenance: "synthetic:guest",
+        speaker: { type: "guest", profileId: "guest-1" },
+      });
+      const rows = yield* memory.list();
+      expect(rows.find((row) => row.text.includes("Vim"))?.subject).toBe("owner");
+      expect(rows.find((row) => row.text.includes("Ghostty"))?.subject).toBe("owner");
+      expect(rows.find((row) => row.text.includes("Emacs"))?.subject).toBe("unknown");
+      expect(rows.find((row) => row.text.includes("Helix"))?.subject).toBe("guest:guest-1");
+    }),
+  ),
+);
+
 it.effect(
   "corrects a memory immediately while preserving history and refusing stale revisions",
   () =>

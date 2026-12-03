@@ -6,7 +6,7 @@ import {
   type TessMemoryForgetRequest,
   type TessMemoryForgetResponse,
 } from "@t3tools/contracts";
-import { containsSecretLike } from "@t3tools/tess-kernel";
+import { containsSecretLike, type MemorySubject } from "@t3tools/tess-kernel";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -17,6 +17,26 @@ import * as Schema from "effect/Schema";
 import { TessKernelService } from "./TessKernelService.ts";
 
 export const TESS_OWNER_MEMORY_SCOPE = "tess/owner";
+
+export type TessSpeakerSignal =
+  | { readonly type: "typed_owner" }
+  | {
+      readonly type: "voice";
+      readonly isOwner: boolean;
+      readonly source: "host_mic" | "remote_client" | "unknown";
+    }
+  | { readonly type: "guest"; readonly profileId: string };
+
+const subjectFromSignal = (signal: TessSpeakerSignal | undefined): MemorySubject => {
+  if (
+    signal?.type === "typed_owner" ||
+    (signal?.type === "voice" && signal.isOwner && signal.source === "host_mic")
+  )
+    return "owner";
+  if (signal?.type === "guest" && /^[^\s:]+$/.test(signal.profileId))
+    return `guest:${signal.profileId}`;
+  return "unknown";
+};
 
 export class TessMemoryError extends Schema.TaggedError<TessMemoryError>()("TessMemoryError", {
   code: Schema.Literals([
@@ -56,6 +76,7 @@ export class TessMemoryService extends Context.Service<
       readonly provenance?: string;
       readonly confidence?: number;
       readonly scope?: string;
+      readonly subject?: MemorySubject;
     }) => Effect.Effect<{ readonly id: string }, TessMemoryError>;
     readonly list: (input?: {
       readonly query?: string;
@@ -81,6 +102,7 @@ export class TessMemoryService extends Context.Service<
     readonly captureTurn: (input: {
       readonly input: string;
       readonly provenance: string;
+      readonly speaker?: TessSpeakerSignal;
     }) => Effect.Effect<ReadonlyArray<string>, TessMemoryError>;
     readonly neverSay: Effect.Effect<ReadonlyArray<string>, TessMemoryError>;
     readonly events: Stream.Stream<TessMemoryEvent>;
@@ -120,6 +142,7 @@ export const layer = Layer.effect(
             kind: input.kind ?? "semantic",
             scope: input.scope ?? TESS_OWNER_MEMORY_SCOPE,
             provenance,
+            ...(input.subject !== undefined ? { subject: input.subject } : {}),
             ...(input.layer !== undefined ? { layer: input.layer } : {}),
             ...(input.confidence !== undefined ? { confidence: input.confidence } : {}),
           }),
@@ -226,6 +249,7 @@ export const layer = Layer.effect(
     const captureTurn: TessMemoryService["Service"]["captureTurn"] = Effect.fn(
       "TessMemoryService.captureTurn",
     )(function* (input) {
+      const subject = subjectFromSignal(input.speaker);
       const candidates: string[] = [];
       const remember = input.input.match(
         /(?:remember(?: that)?|note that)[:\s]+([^.!?\n]{4,240})/i,
@@ -234,7 +258,9 @@ export const layer = Layer.effect(
       for (const match of input.input.matchAll(
         /\bmy\s+([\p{L}\p{N} _-]{2,80}?)\s+(?:is|are)\s+([^.!?\n]{2,160})/giu,
       )) {
-        candidates.push(`Speaker's ${match[1]?.trim()} is ${match[2]?.trim()}`);
+        candidates.push(
+          `${subject === "owner" ? "Krish" : "Speaker"}'s ${match[1]?.trim()} is ${match[2]?.trim()}`,
+        );
       }
       for (const match of input.input.matchAll(
         /\b(?:we decided|decision)[:\s]+([^.!?\n]{4,240})/gi,
@@ -246,7 +272,11 @@ export const layer = Layer.effect(
       ].slice(0, 3);
       if (unique.length === 0) return [];
       const existing = yield* list({ limit: 100 }).pipe(Effect.orElseSucceed(() => []));
-      const existingText = new Set(existing.map((memory) => memory.text.trim().toLowerCase()));
+      const existingText = new Set(
+        existing
+          .filter((memory) => memory.subject === subject)
+          .map((memory) => memory.text.trim().toLowerCase()),
+      );
       const ids: string[] = [];
       for (const text of unique) {
         if (existingText.has(text.toLowerCase())) continue;
@@ -255,6 +285,7 @@ export const layer = Layer.effect(
           kind: "semantic",
           provenance: input.provenance,
           confidence: 0.8,
+          subject,
         }).pipe(Effect.result);
         if (Result.isSuccess(saved)) ids.push(saved.success.id);
       }
