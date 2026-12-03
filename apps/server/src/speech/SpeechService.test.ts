@@ -1,3 +1,8 @@
+// @effect-diagnostics nodeBuiltinImport:off - Exercises exact host model files and checksums.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import { beforeEach, expect, vi } from "vite-plus/test";
 import { it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -726,6 +731,53 @@ it.effect("closes its scope without waiting for hung native inference", () =>
     }).pipe(Effect.provide(layer));
     expect(native.dispose).toHaveBeenCalledOnce();
   }),
+);
+
+it.effect("loads a configured personal GGUF through the verified model path", () =>
+  Effect.gen(function* () {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-speech-personal-test-"));
+    const modelPath = NodePath.join(dir, "tess.gguf");
+    NodeFS.writeFileSync(modelPath, "personal-model-bytes");
+    const sha256 = NodeCrypto.createHash("sha256").update("personal-model-bytes").digest("hex");
+
+    const speech = yield* SpeechService.SpeechService;
+    const selected = yield* speech.selectPersonalModel({
+      enabled: true,
+      modelPath,
+      expectedSha256: sha256,
+    });
+    expect(selected.supported ? selected.personalModel : undefined).toMatchObject({
+      activeSource: "personal_local_gguf",
+      resolvedPath: modelPath,
+      actualSha256: sha256,
+      fallbackReason: null,
+    });
+    yield* speech.prepareModel;
+    expect(loadNative.mock.calls[0]?.[0]).toBe(modelPath);
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("keeps stock catalog speech when the configured personal checksum mismatches", () =>
+  Effect.gen(function* () {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-speech-personal-test-"));
+    const modelPath = NodePath.join(dir, "tess.gguf");
+    NodeFS.writeFileSync(modelPath, "wrong-model-bytes");
+
+    const speech = yield* SpeechService.SpeechService;
+    const selected = yield* speech.selectPersonalModel({
+      enabled: true,
+      modelPath,
+      expectedSha256: "0".repeat(64),
+    });
+    expect(selected.supported ? selected.personalModel : undefined).toMatchObject({
+      activeSource: "catalog_default",
+      fallbackReason: "personal_model_sha256_mismatch",
+    });
+    yield* speech.prepareModel;
+    expect(loadNative.mock.calls[0]?.[0]).toBe("test.gguf");
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }).pipe(Effect.provide(layer)),
 );
 
 it.effect("reports unsupported hosts without wrapping a synthetic cause", () =>
