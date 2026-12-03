@@ -29,6 +29,7 @@ export type Probe = SealedSet["probes"][number];
 
 export interface RealThreadIndex {
   readonly set: SealedSet;
+  readonly db: TessDatabase;
   readonly memory: MemoryStore;
   readonly retriever: HybridRetriever;
   readonly threadOf: ReadonlyMap<string, string>;
@@ -78,6 +79,7 @@ export async function loadRealThreadIndex(
   }
   return {
     set,
+    db,
     memory,
     retriever,
     threadOf,
