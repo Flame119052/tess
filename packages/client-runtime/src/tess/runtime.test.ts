@@ -15,10 +15,12 @@ import {
   dismissTessRuntimeProactiveSuggestion,
   editTessRuntimeMemory,
   evaluateTessRuntimeProactive,
+  exportTessRuntimeMemory,
   forgetTessRuntimeMemory,
   getTessRuntimeLiveActivity,
   getTessRuntimeProfile,
   getTessRuntimeStatus,
+  getTessRuntimeCapabilities,
   getTessPersonalMemory,
   interpretTessSessionReply,
   listTessRuntimeMemories,
@@ -401,6 +403,9 @@ describe("Tess runtime client", () => {
       lastAccessed: null,
       supersededBy: null,
       revision: 1,
+      subject: "owner",
+      layer: "semantic",
+      archived: false,
     };
     const fetchMock = vi
       .fn<Fetch>()
@@ -415,11 +420,36 @@ describe("Tess runtime client", () => {
           count: 1,
           matches: [{ id: memory.id, snippet: memory.text }],
         }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          generatedAt: 2,
+          memories: [memory],
+          personalMemory: { card: { text: "", bytes: 0 }, aliases: [], neverSay: [] },
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          capabilities: [
+            {
+              id: "memory.export",
+              description: "Export memory.",
+              method: "GET",
+              path: "/api/tess/runtime/memory/export",
+              reverseAction: null,
+              destructive: false,
+            },
+          ],
+        }),
       );
     const connection = prepared(bearer);
 
     await expect(
-      listTessRuntimeMemories(connection, { query: "Lira" }, fetchMock),
+      listTessRuntimeMemories(
+        connection,
+        { query: "Lira", subject: "owner", includeArchived: true },
+        fetchMock,
+      ),
     ).resolves.toMatchObject({ memories: [memory] });
     await expect(
       saveTessRuntimeMemory(
@@ -446,12 +476,21 @@ describe("Tess runtime client", () => {
       ),
     ).resolves.toMatchObject({ phase: "preview", token: "token" });
 
+    await expect(exportTessRuntimeMemory(connection, fetchMock)).resolves.toMatchObject({
+      memories: [memory],
+    });
+    await expect(getTessRuntimeCapabilities(connection, fetchMock)).resolves.toMatchObject({
+      capabilities: [{ id: "memory.export" }],
+    });
+
     expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
-      "https://tess.example.test/api/tess/runtime/memory?query=Lira",
+      "https://tess.example.test/api/tess/runtime/memory?query=Lira&subject=owner&includeArchived=true",
       "https://tess.example.test/api/tess/runtime/memory",
       "https://tess.example.test/api/tess/runtime/memory/edit",
       "https://tess.example.test/api/tess/runtime/memory/pin",
       "https://tess.example.test/api/tess/runtime/memory/forget",
+      "https://tess.example.test/api/tess/runtime/memory/export",
+      "https://tess.example.test/api/tess/runtime/capabilities",
     ]);
     expect(JSON.parse(String(fetchMock.mock.calls[4]![1]?.body))).toEqual({
       selector: { type: "all" },

@@ -952,7 +952,11 @@ const make = Effect.gen(function* () {
                 new Map(current).set(sessionId, { messages: bounded, updatedAt: nowIso }),
               );
               yield* memoryService
-                .captureTurn({ input: request.input, provenance: `turn:${turnId}` })
+                .captureTurn({
+                  input: request.input,
+                  provenance: `turn:${turnId}`,
+                  ...(request.speaker !== undefined ? { speaker: request.speaker } : {}),
+                })
                 .pipe(Effect.ignore);
               yield* proactiveService
                 .evaluate({ input: request.input, sessionId })

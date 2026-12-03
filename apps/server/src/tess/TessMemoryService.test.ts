@@ -180,3 +180,31 @@ it.effect(
       }),
     ),
 );
+
+it.effect("filters subjects in browse and exports superseded local history", () =>
+  withMemory((memory) =>
+    Effect.gen(function* () {
+      const owner = yield* memory.save({ text: "Owner synthetic fact", subject: "owner" });
+      const guest = yield* memory.save({ text: "Guest synthetic fact", subject: "guest:ava" });
+      expect((yield* memory.list({ subject: "owner" })).map((item) => item.id)).toEqual([owner.id]);
+      expect((yield* memory.list({ subject: "guest:ava" })).map((item) => item.id)).toEqual([
+        guest.id,
+      ]);
+      expect((yield* memory.list({ query: "Guest", subject: "guest:ava" }))[0]?.id).toBe(guest.id);
+      const exportedBefore = yield* memory.exportMemories();
+      expect(exportedBefore).toHaveLength(2);
+      const corrected = yield* memory.correct({
+        id: owner.id,
+        text: "Owner corrected synthetic fact",
+        provenance: "synthetic:test",
+        expectedRevision: 1,
+      });
+      const exported = yield* memory.exportMemories({ subject: "owner" });
+      expect(exported.map((item) => item.id)).toEqual([owner.id, corrected.id]);
+      expect(exported[0]?.supersededBy).toBe(corrected.id);
+      const invalid = yield* memory.list({ subject: "guest:" }).pipe(Effect.result);
+      expect(Result.isFailure(invalid)).toBe(true);
+      if (Result.isFailure(invalid)) expect(invalid.failure.code).toBe("invalid_subject");
+    }),
+  ),
+);

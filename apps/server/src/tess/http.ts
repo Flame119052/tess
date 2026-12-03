@@ -12,6 +12,8 @@ import {
   TESS_RUNTIME_MEMORY_EDIT_PATH,
   TESS_RUNTIME_MEMORY_CORRECT_PATH,
   TESS_RUNTIME_MEMORY_EVENTS_PATH,
+  TESS_RUNTIME_MEMORY_EXPORT_PATH,
+  TESS_RUNTIME_CAPABILITIES_PATH,
   TESS_RUNTIME_MEMORY_FORGET_PATH,
   TESS_RUNTIME_MEMORY_PATH,
   TESS_RUNTIME_MEMORY_PIN_PATH,
@@ -20,6 +22,7 @@ import {
   TESS_RUNTIME_DREAMS_PATH,
   TESS_RUNTIME_DREAMS_EVENTS_PATH,
   TESS_RUNTIME_DREAM_SETTINGS_PATH,
+  TESS_RUNTIME_CAPABILITIES,
   TESS_RUNTIME_PROFILE_EVENTS_PATH,
   TESS_RUNTIME_PROFILE_PATH,
   TESS_RUNTIME_PROFILE_RESET_PATH,
@@ -66,6 +69,7 @@ import {
   TessRuntimeTurnRequest,
 } from "@t3tools/contracts";
 import * as ByteSize from "effect/ByteSize";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -345,7 +349,9 @@ const memoryRefusal = (error: TessMemoryService.TessMemoryError) =>
         ? 404
         : error.code === "invalid_forget_confirmation"
           ? 409
-          : 503,
+          : error.code === "invalid_subject"
+            ? 422
+            : 503,
     error.code,
   );
 
@@ -365,12 +371,15 @@ const memoryListRoute = HttpRouter.add(
     const memory = yield* TessMemoryService.TessMemoryService;
     const query = params.get("query") ?? undefined;
     const scope = params.get("scope") ?? undefined;
+    const subject = params.get("subject") ?? undefined;
     return yield* memory
       .list({
         ...(query !== undefined ? { query } : {}),
         ...(scope !== undefined ? { scope } : {}),
+        ...(subject !== undefined ? { subject } : {}),
         ...(limit !== undefined ? { limit } : {}),
         includeSuperseded: params.get("includeSuperseded") === "true",
+        includeArchived: params.get("includeArchived") === "true",
       })
       .pipe(
         Effect.map((memories) =>
@@ -457,6 +466,44 @@ const memoryForgetRoute = HttpRouter.add(
     return yield* memory.forget(body).pipe(
       Effect.map((result) => HttpServerResponse.jsonUnsafe(result, { headers: NO_STORE })),
       Effect.catchTags({ TessMemoryError: (error) => Effect.succeed(memoryRefusal(error)) }),
+    );
+  }),
+);
+
+const memoryExportRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_MEMORY_EXPORT_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const memory = yield* TessMemoryService.TessMemoryService;
+    const personal = yield* TessPersonalMemoryService.TessPersonalMemoryService;
+    return yield* Effect.gen(function* () {
+      const memories = yield* memory.exportMemories();
+      const personalMemory = yield* personal.state;
+      const generatedAt = yield* Clock.currentTimeMillis;
+      return HttpServerResponse.jsonUnsafe(
+        { generatedAt, memories, personalMemory },
+        { headers: NO_STORE },
+      );
+    }).pipe(
+      Effect.catchTags({
+        TessMemoryError: (error) => Effect.succeed(memoryRefusal(error)),
+        TessPersonalMemoryError: () => Effect.succeed(refusal(503, "personal_memory_unavailable")),
+      }),
+    );
+  }),
+);
+
+const capabilitiesRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_CAPABILITIES_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    return HttpServerResponse.jsonUnsafe(
+      { capabilities: TESS_RUNTIME_CAPABILITIES },
+      { headers: NO_STORE },
     );
   }),
 );
@@ -887,6 +934,8 @@ export const layer = Layer.mergeAll(
   memoryCorrectRoute,
   memoryPinRoute,
   memoryForgetRoute,
+  memoryExportRoute,
+  capabilitiesRoute,
   memoryEventsRoute,
   personalMemoryGetRoute,
   personalMemoryActionRoute,

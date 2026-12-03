@@ -16,6 +16,8 @@ import {
   TESS_RUNTIME_LIVE_PATH,
   TESS_RUNTIME_LIVE_RESTORE_PATH,
   TESS_RUNTIME_MEMORY_PATH,
+  TESS_RUNTIME_MEMORY_EXPORT_PATH,
+  TESS_RUNTIME_CAPABILITIES_PATH,
   TESS_RUNTIME_MEMORY_CORRECT_PATH,
   TESS_RUNTIME_PERSONAL_MEMORY_PATH,
   TESS_RUNTIME_DREAMS_PATH,
@@ -349,6 +351,17 @@ describe("Tess runtime routes", () => {
           postJson(TESS_RUNTIME_PERSONAL_MEMORY_PATH, { type: "alias_remove", id: "one" }, call),
         );
         expect(validPersonal.status).toBe(200);
+        const exported = yield* Effect.promise(() => call(TESS_RUNTIME_MEMORY_EXPORT_PATH));
+        expect(exported.status).toBe(200);
+        expect(yield* Effect.promise(() => exported.json())).toMatchObject({
+          memories: [],
+          personalMemory: { card: { text: "", bytes: 0 }, aliases: [], neverSay: [] },
+        });
+        const capabilities = yield* Effect.promise(() => call(TESS_RUNTIME_CAPABILITIES_PATH));
+        expect(capabilities.status).toBe(200);
+        const capabilityBody = yield* Effect.promise(() => capabilities.json());
+        expect(JSON.stringify(capabilityBody)).toContain("memory.export");
+        expect(JSON.stringify(capabilityBody)).toContain("dreams.run_cancel");
         const dreams = yield* Effect.promise(() => call(TESS_RUNTIME_DREAMS_PATH));
         expect(yield* Effect.promise(() => dreams.json())).toEqual({ dreams: [] });
         const invalidDream = yield* Effect.promise(() =>

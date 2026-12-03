@@ -610,7 +610,8 @@ it("archives old episodic memory through review and restores it on rollback", ()
   journal.accept(String(change?.id));
   expect(store.locate(old)?.archived).toBe(true);
   expect(recall("temporary meeting note")).toEqual([]);
-  expect(store.list(base.scope, 10, false).map((memory) => memory.id)).toContain(old);
+  expect(store.list(base.scope, 10, false).map((memory) => memory.id)).not.toContain(old);
+  expect(store.list(base.scope, 10, false, true).map((memory) => memory.id)).toContain(old);
   journal.rollback(dream);
   expect(store.locate(old)?.archived).toBe(false);
   expect(recall("temporary meeting note").map((memory) => memory.id)).toContain(old);

@@ -139,19 +139,55 @@ export class MemoryStore {
     return id;
   }
 
-  list(scope: string, limit?: number, includeSuperseded = false) {
+  list(
+    scope: string,
+    limit?: number,
+    includeSuperseded = false,
+    includeArchived = false,
+    subject?: MemorySubject,
+  ) {
     return this.#db.sql
       .prepare(`SELECT ${columns} FROM memories m WHERE scope=? AND (? OR supersededBy IS NULL)
+      AND (? OR archived=0) AND (? IS NULL OR subject=?)
       ORDER BY pinned DESC, created DESC, id LIMIT ?`)
-      .all(scope, Number(includeSuperseded), limitOf(limit))
+      .all(
+        scope,
+        Number(includeSuperseded),
+        Number(includeArchived),
+        subject ?? null,
+        subject ?? null,
+        limitOf(limit),
+      )
       .map(record);
   }
 
-  listAll(limit?: number, includeSuperseded = false) {
+  listAll(
+    limit?: number,
+    includeSuperseded = false,
+    includeArchived = false,
+    subject?: MemorySubject,
+  ) {
     return this.#db.sql
       .prepare(`SELECT ${columns} FROM memories m WHERE (? OR supersededBy IS NULL)
+      AND (? OR archived=0) AND (? IS NULL OR subject=?)
       ORDER BY pinned DESC, created DESC, id LIMIT ?`)
-      .all(Number(includeSuperseded), limitOf(limit))
+      .all(
+        Number(includeSuperseded),
+        Number(includeArchived),
+        subject ?? null,
+        subject ?? null,
+        limitOf(limit),
+      )
+      .map(record);
+  }
+
+  /** Full inspectable export, including archived rows and superseded history. */
+  exportAll(input?: { readonly subject?: MemorySubject; readonly limit?: number }) {
+    const limit = Math.max(1, Math.min(input?.limit ?? 10_000, 10_000));
+    return this.#db.sql
+      .prepare(`SELECT ${columns} FROM memories m WHERE (? IS NULL OR subject=?)
+      ORDER BY created ASC, id LIMIT ?`)
+      .all(input?.subject ?? null, input?.subject ?? null, limit)
       .map(record);
   }
 
@@ -168,6 +204,7 @@ export class MemoryStore {
     embedding?: Float32Array;
     limit?: number;
     includeSuperseded?: boolean;
+    subject?: MemorySubject;
   }) {
     return this.#recallScoped(input.scope, input);
   }

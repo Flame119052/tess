@@ -16,6 +16,7 @@ const tessTestContextService: TessContextService.TessContextService["Service"] =
 const tessTestMemoryService: TessMemoryService.TessMemoryService["Service"] = {
   save: () => Effect.succeed({ id: "memory-test" }),
   list: () => Effect.succeed([]),
+  exportMemories: () => Effect.succeed([]),
   edit: () => Effect.succeed({ updated: true as const }),
   correct: () => Effect.succeed({ id: "memory-corrected" }),
   pin: () => Effect.succeed({ updated: true as const }),
@@ -160,6 +161,15 @@ export const makeTessRuntimeTestSupport = (overrides?: {
         }),
       get: () => Effect.fail(new TessDreamService.TessDreamError({ code: "conflict_or_missing" })),
       act: () => Effect.void,
+      run: () =>
+        Effect.succeed({
+          status: "skipped" as const,
+          reason: "disabled",
+          dreamId: null,
+          proposals: 0,
+          model: null,
+        }),
+      cancel: () => Effect.succeed({ cancelled: false }),
       events: Stream.empty,
     }),
     Layer.succeed(TessProactiveService.TessProactiveService, {

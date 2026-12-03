@@ -38,12 +38,26 @@ const subjectFromSignal = (signal: TessSpeakerSignal | undefined): MemorySubject
   return "unknown";
 };
 
+const parseMemorySubject = (subject: string): MemorySubject | null => {
+  if (subject === "owner" || subject === "unknown") return subject;
+  return /^guest:[^\s:]+$/.test(subject) ? `guest:${subject.slice(6)}` : null;
+};
+
+const invalidSubject = () =>
+  Effect.fail(
+    new TessMemoryError({
+      code: "invalid_subject",
+      detail: "Memory subjects must be owner, unknown, or guest:<profile-id>.",
+    }),
+  );
+
 export class TessMemoryError extends Schema.TaggedError<TessMemoryError>()("TessMemoryError", {
   code: Schema.Literals([
     "kernel_unavailable",
     "secret_detected",
     "memory_not_found",
     "invalid_forget_confirmation",
+    "invalid_subject",
     "operation_failed",
   ]),
   detail: Schema.String,
@@ -76,13 +90,20 @@ export class TessMemoryService extends Context.Service<
       readonly provenance?: string;
       readonly confidence?: number;
       readonly scope?: string;
-      readonly subject?: MemorySubject;
+      readonly subject?: string;
     }) => Effect.Effect<{ readonly id: string }, TessMemoryError>;
     readonly list: (input?: {
       readonly query?: string;
       readonly scope?: string;
+      readonly subject?: string;
       readonly limit?: number;
       readonly includeSuperseded?: boolean;
+      readonly includeArchived?: boolean;
+    }) => Effect.Effect<ReadonlyArray<TessMemoryItem>, TessMemoryError>;
+    /** Full local export, including superseded history and archived rows. */
+    readonly exportMemories: (input?: {
+      readonly subject?: string;
+      readonly limit?: number;
     }) => Effect.Effect<ReadonlyArray<TessMemoryItem>, TessMemoryError>;
     readonly edit: (input: {
       readonly id: string;
@@ -135,6 +156,8 @@ export const layer = Layer.effect(
     const save: TessMemoryService["Service"]["save"] = Effect.fn("TessMemoryService.save")(
       function* (input) {
         const provenance = input.provenance ?? "owner";
+        const subject = input.subject === undefined ? undefined : parseMemorySubject(input.subject);
+        if (input.subject !== undefined && subject === null) return yield* invalidSubject();
         yield* rejectSecrets([input.text, provenance]);
         const id = yield* run((stores) =>
           stores.memory.remember({
@@ -142,7 +165,7 @@ export const layer = Layer.effect(
             kind: input.kind ?? "semantic",
             scope: input.scope ?? TESS_OWNER_MEMORY_SCOPE,
             provenance,
-            ...(input.subject !== undefined ? { subject: input.subject } : {}),
+            ...(subject !== undefined && subject !== null ? { subject } : {}),
             ...(input.layer !== undefined ? { layer: input.layer } : {}),
             ...(input.confidence !== undefined ? { confidence: input.confidence } : {}),
           }),
@@ -156,6 +179,10 @@ export const layer = Layer.effect(
       function* (input) {
         const limit = input?.limit ?? 50;
         const includeSuperseded = input?.includeSuperseded ?? false;
+        const includeArchived = input?.includeArchived ?? false;
+        const subject =
+          input?.subject === undefined ? undefined : parseMemorySubject(input.subject);
+        if (input?.subject !== undefined && subject === null) return yield* invalidSubject();
         if (input?.query !== undefined && input.query.trim().length > 0) {
           return yield* run((stores) =>
             input.scope === undefined
@@ -163,22 +190,48 @@ export const layer = Layer.effect(
                   query: input.query ?? "",
                   limit,
                   includeSuperseded,
+                  ...(subject !== undefined && subject !== null ? { subject } : {}),
                 })
               : stores.memory.recall({
                   scope: input.scope,
                   query: input.query ?? "",
                   limit,
                   includeSuperseded,
+                  ...(subject !== undefined && subject !== null ? { subject } : {}),
                 }),
           );
         }
         return yield* run((stores) =>
           input?.scope === undefined
-            ? stores.memory.listAll(limit, includeSuperseded)
-            : stores.memory.list(input.scope, limit, includeSuperseded),
+            ? stores.memory.listAll(
+                limit,
+                includeSuperseded,
+                includeArchived,
+                subject === null ? undefined : subject,
+              )
+            : stores.memory.list(
+                input.scope,
+                limit,
+                includeSuperseded,
+                includeArchived,
+                subject === null ? undefined : subject,
+              ),
         );
       },
     );
+
+    const exportMemories: TessMemoryService["Service"]["exportMemories"] = Effect.fn(
+      "TessMemoryService.exportMemories",
+    )(function* (input) {
+      const subject = input?.subject === undefined ? undefined : parseMemorySubject(input.subject);
+      if (input?.subject !== undefined && subject === null) return yield* invalidSubject();
+      return yield* run((stores) =>
+        stores.memory.exportAll({
+          ...(subject !== undefined && subject !== null ? { subject } : {}),
+          ...(input?.limit !== undefined ? { limit: input.limit } : {}),
+        }),
+      );
+    });
 
     const edit: TessMemoryService["Service"]["edit"] = Effect.fn("TessMemoryService.edit")(
       function* (input) {
@@ -296,6 +349,7 @@ export const layer = Layer.effect(
     return TessMemoryService.of({
       save,
       list,
+      exportMemories,
       edit,
       correct,
       pin,

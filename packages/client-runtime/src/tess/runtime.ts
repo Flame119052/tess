@@ -12,6 +12,8 @@ import {
   TESS_RUNTIME_MEMORY_EDIT_PATH,
   TESS_RUNTIME_MEMORY_CORRECT_PATH,
   TESS_RUNTIME_MEMORY_EVENTS_PATH,
+  TESS_RUNTIME_MEMORY_EXPORT_PATH,
+  TESS_RUNTIME_CAPABILITIES_PATH,
   TESS_RUNTIME_MEMORY_FORGET_PATH,
   TESS_RUNTIME_MEMORY_PATH,
   TESS_RUNTIME_MEMORY_PIN_PATH,
@@ -63,6 +65,9 @@ import {
   type TessLiveActivityActionResponse,
   type TessLiveActivityStateResponse,
   type TessMemorySaveResponse,
+  type TessMemoryExportResponse,
+  type TessRuntimeCapabilitiesResponse,
+  type TessDreamActionResponse,
   type TessProfileResponse,
   type TessProfileUpdateRequest,
   type TessProactiveEvaluateRequest,
@@ -446,7 +451,9 @@ export const listTessRuntimeMemories = (
     readonly query?: string;
     readonly scope?: string;
     readonly limit?: number;
+    readonly subject?: string;
     readonly includeSuperseded?: boolean;
+    readonly includeArchived?: boolean;
   },
   fetchFn: Fetch = globalThis.fetch,
 ): Promise<TessMemoryListResponse> => {
@@ -454,7 +461,9 @@ export const listTessRuntimeMemories = (
   if (input?.query) params.set("query", input.query);
   if (input?.scope) params.set("scope", input.scope);
   if (input?.limit !== undefined) params.set("limit", String(input.limit));
+  if (input?.subject) params.set("subject", input.subject);
   if (input?.includeSuperseded) params.set("includeSuperseded", "true");
+  if (input?.includeArchived) params.set("includeArchived", "true");
   const suffix = params.size > 0 ? `?${params.toString()}` : "";
   return call(
     prepared,
@@ -463,6 +472,28 @@ export const listTessRuntimeMemories = (
     fetchFn,
   ) as Promise<TessMemoryListResponse>;
 };
+
+export const exportTessRuntimeMemory = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessMemoryExportResponse> =>
+  call(
+    prepared,
+    TESS_RUNTIME_MEMORY_EXPORT_PATH,
+    { method: "GET" },
+    fetchFn,
+  ) as Promise<TessMemoryExportResponse>;
+
+export const getTessRuntimeCapabilities = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessRuntimeCapabilitiesResponse> =>
+  call(
+    prepared,
+    TESS_RUNTIME_CAPABILITIES_PATH,
+    { method: "GET" },
+    fetchFn,
+  ) as Promise<TessRuntimeCapabilitiesResponse>;
 
 export const saveTessRuntimeMemory = (
   prepared: PreparedConnection,
@@ -587,13 +618,8 @@ export const actOnTessDream = (
   prepared: PreparedConnection,
   action: TessDreamAction,
   fetchFn: Fetch = globalThis.fetch,
-): Promise<TessMemoryMutationResponse> =>
-  postJson(
-    prepared,
-    TESS_RUNTIME_DREAMS_PATH,
-    action,
-    fetchFn,
-  ) as Promise<TessMemoryMutationResponse>;
+): Promise<TessDreamActionResponse> =>
+  postJson(prepared, TESS_RUNTIME_DREAMS_PATH, action, fetchFn) as Promise<TessDreamActionResponse>;
 
 export const updateTessPersonalMemory = (
   prepared: PreparedConnection,
