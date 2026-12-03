@@ -99,10 +99,11 @@ function localReasoningCapabilities(
 ): ServerProviderModel["capabilities"] {
   const seen = new Set<string>();
   const options = (reasoning ?? []).flatMap((value) => {
-    const id = value.trim();
+    const raw = value.trim();
+    const id = raw === "none" ? "off" : raw;
     if (!id || seen.has(id)) return [];
     seen.add(id);
-    return [{ id, label: id }];
+    return [{ id, label: id[0]!.toUpperCase() + id.slice(1) }];
   });
   return options.length === 0
     ? null
