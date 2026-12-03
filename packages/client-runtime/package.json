@@ -227,6 +227,10 @@
       "types": "./src/state/assets.ts",
       "default": "./src/state/assets.ts"
     },
+    "./state/backgroundWorkspace": {
+      "types": "./src/state/backgroundWorkspace.ts",
+      "default": "./src/state/backgroundWorkspace.ts"
+    },
     "./state/attachments": {
       "types": "./src/state/attachments.ts",
       "default": "./src/state/attachments.ts"

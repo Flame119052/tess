@@ -1,0 +1,4 @@
+.build/
+.build-swift-verify/
+build/
+.swiftpm/

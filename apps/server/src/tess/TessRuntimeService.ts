@@ -867,8 +867,14 @@ const make = Effect.gen(function* () {
                   yield* emit({
                     type: "error",
                     turnId,
-                    code: error._tag,
-                    message: error.message,
+                    code:
+                      typeof error === "object" &&
+                      error !== null &&
+                      "_tag" in error &&
+                      typeof error._tag === "string"
+                        ? error._tag
+                        : "error",
+                    message: error instanceof Error ? error.message : String(error),
                   });
                 }),
               ),

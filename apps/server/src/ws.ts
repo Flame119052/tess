@@ -230,6 +230,7 @@ import * as LayoutCommandApprovalWrites from "./workspace/LayoutCommandApprovalW
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as KnownWorkspaces from "./workspace/KnownWorkspaces.ts";
 import * as WorkspaceFileSystem from "./workspace/WorkspaceFileSystem.ts";
+import * as BackgroundWorkspaceService from "./workspace/background/BackgroundWorkspaceService.ts";
 import { readWorkflowScript } from "./orchestration-v2/workflowScriptQuery.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
@@ -1603,6 +1604,7 @@ export const layerWsRpc = (
       const layoutCommandApprovalWrites =
         yield* LayoutCommandApprovalWrites.LayoutCommandApprovalWrites;
       const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+      const backgroundWorkspace = yield* BackgroundWorkspaceService.BackgroundWorkspaceService;
       const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
@@ -3499,6 +3501,12 @@ export const layerWsRpc = (
         [WS_METHODS.previewReportProfiles]: (input) => reportProfiles(input),
         [WS_METHODS.previewReportStatus]: (input) => previewManager.reportStatus(input),
         [WS_METHODS.subscribePreviewEvents]: (_input) => previewManager.events,
+        [WS_METHODS.backgroundWorkspaceStart]: (input) => backgroundWorkspace.start(input),
+        [WS_METHODS.backgroundWorkspaceStatus]: (input) => backgroundWorkspace.status(input),
+        [WS_METHODS.backgroundWorkspaceSnapshot]: (input) => backgroundWorkspace.snapshot(input),
+        [WS_METHODS.backgroundWorkspaceAct]: (input) => backgroundWorkspace.act(input),
+        [WS_METHODS.backgroundWorkspaceStop]: (input) => backgroundWorkspace.stop(input),
+        [WS_METHODS.subscribeBackgroundWorkspaceEvents]: (_input) => backgroundWorkspace.events,
         [WS_METHODS.deviceConfigure]: (input) => deviceService.configure(input),
         [WS_METHODS.deviceTestHost]: (input) => deviceService.testHost(input),
         [WS_METHODS.deviceEasAccount]: (input) => deviceService.easAccount(input),

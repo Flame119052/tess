@@ -116,6 +116,18 @@ import {
   WorkspaceTaskFolderResult,
 } from "./workspaceFolders.ts";
 import {
+  BackgroundWorkspaceActInput,
+  BackgroundWorkspaceError,
+  BackgroundWorkspaceEvent,
+  BackgroundWorkspaceInspection,
+  BackgroundWorkspaceSnapshot,
+  BackgroundWorkspaceSnapshotInput,
+  BackgroundWorkspaceStartInput,
+  BackgroundWorkspaceStatusInput,
+  BackgroundWorkspaceStatusResult,
+  BackgroundWorkspaceStopInput,
+} from "./backgroundWorkspace.ts";
+import {
   AgentSessionImportInput,
   AgentSessionImportProjectChangedError,
   AgentSessionImportProjectNotFoundError,
@@ -511,6 +523,11 @@ export const WS_METHODS = {
   workspaceAddTaskFolderRepository: "workspace.addTaskFolderRepository",
   workspaceLayoutCommands: "workspace.layoutCommands",
   workspaceApproveLayoutCommands: "workspace.approveLayoutCommands",
+  backgroundWorkspaceStart: "backgroundWorkspace.start",
+  backgroundWorkspaceStatus: "backgroundWorkspace.status",
+  backgroundWorkspaceSnapshot: "backgroundWorkspace.snapshot",
+  backgroundWorkspaceAct: "backgroundWorkspace.act",
+  backgroundWorkspaceStop: "backgroundWorkspace.stop",
   filesystemGetMetadata: "filesystem.getMetadata",
   agentSessionsScan: "agentSessions.scan",
   agentSessionsImport: "agentSessions.import",
@@ -742,6 +759,7 @@ export const WS_METHODS = {
   worktreeSetupCancel: "worktreeSetup.cancel",
   subscribeTerminalMetadata: "subscribeTerminalMetadata",
   subscribePreviewEvents: "subscribePreviewEvents",
+  subscribeBackgroundWorkspaceEvents: "subscribeBackgroundWorkspaceEvents",
   subscribeDiscoveredLocalServers: "subscribeDiscoveredLocalServers",
   subscribeDeviceState: "subscribeDeviceState",
   subscribeServerConfig: "subscribeServerConfig",
@@ -2000,6 +2018,46 @@ const WsTerminalCloseRpc = Rpc.make(WS_METHODS.terminalClose, {
   error: Schema.Union([TerminalError, EnvironmentAuthorizationError]),
 });
 
+const WsBackgroundWorkspaceStartRpc = Rpc.make(WS_METHODS.backgroundWorkspaceStart, {
+  payload: BackgroundWorkspaceStartInput,
+  success: BackgroundWorkspaceSnapshot,
+  error: Schema.Union([BackgroundWorkspaceError, EnvironmentAuthorizationError]),
+});
+
+const WsBackgroundWorkspaceStatusRpc = Rpc.make(WS_METHODS.backgroundWorkspaceStatus, {
+  payload: BackgroundWorkspaceStatusInput,
+  success: BackgroundWorkspaceStatusResult,
+  error: Schema.Union([BackgroundWorkspaceError, EnvironmentAuthorizationError]),
+});
+
+const WsBackgroundWorkspaceSnapshotRpc = Rpc.make(WS_METHODS.backgroundWorkspaceSnapshot, {
+  payload: BackgroundWorkspaceSnapshotInput,
+  success: BackgroundWorkspaceInspection,
+  error: Schema.Union([BackgroundWorkspaceError, EnvironmentAuthorizationError]),
+});
+
+const WsBackgroundWorkspaceActRpc = Rpc.make(WS_METHODS.backgroundWorkspaceAct, {
+  payload: BackgroundWorkspaceActInput,
+  success: BackgroundWorkspaceSnapshot,
+  error: Schema.Union([BackgroundWorkspaceError, EnvironmentAuthorizationError]),
+});
+
+const WsBackgroundWorkspaceStopRpc = Rpc.make(WS_METHODS.backgroundWorkspaceStop, {
+  payload: BackgroundWorkspaceStopInput,
+  success: BackgroundWorkspaceSnapshot,
+  error: Schema.Union([BackgroundWorkspaceError, EnvironmentAuthorizationError]),
+});
+
+const WsSubscribeBackgroundWorkspaceEventsRpc = Rpc.make(
+  WS_METHODS.subscribeBackgroundWorkspaceEvents,
+  {
+    payload: Schema.Struct({}),
+    success: BackgroundWorkspaceEvent,
+    error: EnvironmentAuthorizationError,
+    stream: true,
+  },
+);
+
 const WsPreviewOpenRpc = Rpc.make(WS_METHODS.previewOpen, {
   payload: PreviewOpenInput,
   success: PreviewSessionSnapshot,
@@ -2709,6 +2767,12 @@ export const WsRpcGroup = RpcGroup.make(
   WsTerminalClearRpc,
   WsTerminalCloseRpc,
   WsSubscribeTerminalMetadataRpc,
+  WsBackgroundWorkspaceStartRpc,
+  WsBackgroundWorkspaceStatusRpc,
+  WsBackgroundWorkspaceSnapshotRpc,
+  WsBackgroundWorkspaceActRpc,
+  WsBackgroundWorkspaceStopRpc,
+  WsSubscribeBackgroundWorkspaceEventsRpc,
   WsPreviewOpenRpc,
   WsPreviewResizeRpc,
   WsPreviewAdjustRpc,

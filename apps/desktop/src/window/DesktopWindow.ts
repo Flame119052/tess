@@ -55,6 +55,8 @@ import { installMainWindowRemoteRequestHeaderPolicy } from "./RemoteRequestHeade
 // Matches TESS_POPOUT_FRAME_NAME in apps/web/src/components/voice/tessPopoutWindow.ts.
 const TESS_POPOUT_FRAME_NAME = "t3-tess-hud";
 
+const developmentDevtoolsDisabled = (env = process.env) => env.T3CODE_NO_DEVTOOLS === "1";
+
 const TITLEBAR_HEIGHT = 40;
 
 class ContextMenuImageCopyError extends Schema.TaggedError<ContextMenuImageCopyError>()(
@@ -1115,7 +1117,7 @@ export const make = Effect.gen(function* () {
       },
     );
     loadApplication();
-    if (environment.isDevelopment && process.env.T3CODE_NO_DEVTOOLS !== "1") {
+    if (environment.isDevelopment && !developmentDevtoolsDisabled()) {
       window.webContents.openDevTools({ mode: "detach" });
     }
 
