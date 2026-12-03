@@ -143,6 +143,28 @@ it.effect("pauses, resumes, excludes and includes apps without deleting existing
   ),
 );
 
+it.effect("serializes concurrent foreground timeline writes", () =>
+  withAwareness((service) =>
+    Effect.gen(function* () {
+      yield* Effect.all(
+        Array.from({ length: 8 }, (_, index) =>
+          service.ingest(
+            sample({
+              appName: `App ${index}`,
+              bundleId: `test.app.${index}`,
+              windowTitle: `Window ${index}`,
+              url: null,
+            }),
+          ),
+        ),
+        { concurrency: "unbounded" },
+      );
+      const listed = yield* service.list({ limit: 20 });
+      expect(listed.entries).toHaveLength(8);
+    }),
+  ),
+);
+
 it.effect("requires an explicit range or all flag before deleting activity", () =>
   withAwareness((service) =>
     Effect.gen(function* () {
