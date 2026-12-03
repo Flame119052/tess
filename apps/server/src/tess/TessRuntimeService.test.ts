@@ -265,7 +265,7 @@ interface RuntimeFixture {
 const withRuntime = <A, E, R>(
   options: Omit<RuntimeOptions, "tracesPath" | "archiveDirectory">,
   body: (fixture: RuntimeFixture) => Effect.Effect<A, E, R>,
-): Effect.Effect<A, E, R> =>
+) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const directory = yield* fs.makeTempDirectoryScoped({ prefix: "tess-runtime-" });

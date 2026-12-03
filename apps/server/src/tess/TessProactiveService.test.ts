@@ -3,6 +3,7 @@ import { type ApplicationStoredEvent, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Layer from "effect/Layer";
@@ -15,7 +16,7 @@ const withProactive = <A, E>(
   body: (
     service: TessProactiveService.TessProactiveService["Service"],
     live: TessLiveAwarenessService.TessLiveAwarenessService["Service"],
-  ) => Effect.Effect<A, E>,
+  ) => Effect.Effect<A, E, Scope.Scope>,
 ) =>
   Effect.gen(function* () {
     const service = yield* TessProactiveService.TessProactiveService;
@@ -106,6 +107,26 @@ it.effect("does not create suggestions while proactive mode is off", () =>
         suggestion: null,
       });
       expect((yield* service.list()).enabled).toBe(false);
+    }),
+  ),
+);
+
+it.effect("exports and imports suggestions without losing dismissal state", () =>
+  withProactive(true, (service) =>
+    Effect.gen(function* () {
+      const created = yield* service.evaluate({ input: "the build is failing" });
+      const id = created.suggestion?.id;
+      if (id === undefined) throw new Error("Expected a suggestion");
+      yield* service.dismiss(id);
+      const exported = yield* service.exportState;
+      yield* service.importState({ suggestions: [], lastCreatedMs: null, nextId: 0 });
+      expect((yield* service.list({ includeDismissed: true })).suggestions).toEqual([]);
+      yield* service.importState(exported);
+      const restored = (yield* service.list({ includeDismissed: true })).suggestions;
+      expect(restored).toHaveLength(1);
+      expect(restored[0]?.id).toBe(id);
+      expect(restored[0]?.dismissedAt).not.toBeNull();
+      expect((yield* service.exportState).nextId).toBe(exported.nextId);
     }),
   ),
 );

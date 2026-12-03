@@ -14,14 +14,16 @@ import * as Scope from "effect/Scope";
 import { ServerConfig } from "../config.ts";
 
 interface Stores {
+  /** Raw database access is for server-internal migrations; domain services use the stores. */
+  readonly database: TessDatabase;
   readonly memory: MemoryStore;
   readonly genome: GenomeStore;
   readonly profile: ProfileStore;
 }
-export class TessOperationError extends Schema.TaggedError<TessOperationError>()(
-  "TessOperationError",
-  {},
-) {}
+export class TessOperationError extends Schema.TaggedError<
+  TessOperationError,
+  { readonly brand: unique symbol }
+>()("TessOperationError", {}) {}
 export class TessKernelService extends Context.Service<
   TessKernelService,
   {
@@ -51,6 +53,7 @@ export const layer = Layer.effect(
         (db) => Effect.sync(() => db.close()),
       ).pipe(
         Effect.map((db): Stores => ({
+          database: db,
           memory: new MemoryStore(db),
           genome: new GenomeStore(db, createOwnerCapability()),
           profile: new ProfileStore(db),

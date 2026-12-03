@@ -8,6 +8,7 @@ import {
   type TessRuntimeConfirmRequest,
   type TessRuntimeConfirmResponse,
   type TessRuntimeResetRequest,
+  type TessRuntimePortableState,
   type TessRuntimeResetResponse,
   type TessRuntimeSessionEvent,
   type TessRuntimeSessionMaintainRequest,
@@ -54,13 +55,17 @@ import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
 import * as TessTraceRecorder from "./TessTraceRecorder.ts";
 
-export class TessRuntimeError extends Schema.TaggedError<TessRuntimeError>()("TessRuntimeError", {
+export class TessRuntimeError extends Schema.TaggedError<
+  TessRuntimeError,
+  { readonly brand: unique symbol }
+>()("TessRuntimeError", {
   code: Schema.Literals([
     "not_configured",
     "disabled",
     "settings_failed",
     "model_failed",
     "trace_failed",
+    "migrating",
   ]),
   detail: Schema.String,
   cause: Schema.optional(Schema.Defect()),
@@ -87,6 +92,10 @@ export class TessRuntimeService extends Context.Service<
       request?: TessRuntimeResetRequest,
     ) => Effect.Effect<TessRuntimeResetResponse>;
     readonly getConversation: (sessionId?: string) => Effect.Effect<TessConversationSnapshot>;
+    readonly exportPortableState: Effect.Effect<TessRuntimePortableState>;
+    readonly importPortableState: (state: TessRuntimePortableState) => Effect.Effect<void>;
+    readonly quiesceForMigration: Effect.Effect<TessRuntimePortableState>;
+    readonly setMigrationMode: (migrating: boolean) => Effect.Effect<void>;
     readonly listTraces: (
       limit?: number,
     ) => Effect.Effect<ReadonlyArray<TessTurnTrace>, TessRuntimeError>;
@@ -121,6 +130,7 @@ interface ActiveSessionArchive {
 interface ActiveTurnHandle {
   readonly turnId: string;
   readonly sessionId: string;
+  readonly inputPreview: string;
   readonly abort: Effect.Effect<void>;
 }
 
@@ -226,6 +236,7 @@ const make = Effect.gen(function* () {
   const activeTurnsRef = yield* Ref.make(new Map<string, ActiveTurnHandle>());
   const pendingConfirmationsRef = yield* Ref.make(new Map<string, PendingConfirmationEntry>());
   const sessionArchiveRef = yield* Ref.make(new Map<string, ActiveSessionArchive>());
+  const migrationModeRef = yield* Ref.make(false);
 
   let idCounter = 0;
   const nextId = (prefix: string) => {
@@ -421,61 +432,58 @@ const make = Effect.gen(function* () {
     }).pipe(Effect.ignore({ log: true })),
   );
 
-  // `Effect.fn` returns the effect of its body for a generator with no parameters only when called.
-  const status: TessRuntimeService["Service"]["status"] = Effect.fn("TessRuntimeService.status")(
-    function* () {
-      const config = yield* readConfig();
-      const [sessions, activeTurns, pending, tools] = yield* Effect.all([
-        Ref.get(sessionsRef),
-        Ref.get(activeTurnsRef),
-        Ref.get(pendingConfirmationsRef),
-        toolRegistry.descriptors,
-      ]);
-      const defaultSession = sessions.get(DEFAULT_TESS_SESSION_ID);
-      const activeDefaultTurn = activeTurns.get(DEFAULT_TESS_SESSION_ID);
-      const warmSessions = yield* subscription.warmSessions;
-      const subscriptionInstance = config.subscriptionProviderInstanceId.trim();
-      const subscriptionTurnModel =
-        config.providerMode === "subscription-cli" ? subscriptionModel(config) : config.model;
-      const subscriptionStatus = yield* subscription
-        .describe({ providerInstanceId: subscriptionInstance, model: subscriptionTurnModel })
-        .pipe(
-          Effect.map((described) =>
+  const status: TessRuntimeService["Service"]["status"] = Effect.gen(function* () {
+    const config = yield* readConfig();
+    const [sessions, activeTurns, pending, tools] = yield* Effect.all([
+      Ref.get(sessionsRef),
+      Ref.get(activeTurnsRef),
+      Ref.get(pendingConfirmationsRef),
+      toolRegistry.descriptors,
+    ]);
+    const defaultSession = sessions.get(DEFAULT_TESS_SESSION_ID);
+    const activeDefaultTurn = activeTurns.get(DEFAULT_TESS_SESSION_ID);
+    const warmSessions = yield* subscription.warmSessions;
+    const subscriptionInstance = config.subscriptionProviderInstanceId.trim();
+    const subscriptionTurnModel =
+      config.providerMode === "subscription-cli" ? subscriptionModel(config) : config.model;
+    const subscriptionStatus = yield* subscription
+      .describe({ providerInstanceId: subscriptionInstance, model: subscriptionTurnModel })
+      .pipe(
+        Effect.map((described) =>
+          TessSubscriptionAdapter.toSubscriptionStatus({
+            providerInstanceId: subscriptionInstance,
+            model: subscriptionTurnModel,
+            warmSessionCount: warmSessions.length,
+            described,
+            error: undefined,
+          }),
+        ),
+        Effect.catch((error) =>
+          Effect.succeed(
             TessSubscriptionAdapter.toSubscriptionStatus({
               providerInstanceId: subscriptionInstance,
               model: subscriptionTurnModel,
               warmSessionCount: warmSessions.length,
-              described,
-              error: undefined,
+              described: undefined,
+              error,
             }),
           ),
-          Effect.catch((error) =>
-            Effect.succeed(
-              TessSubscriptionAdapter.toSubscriptionStatus({
-                providerInstanceId: subscriptionInstance,
-                model: subscriptionTurnModel,
-                warmSessionCount: warmSessions.length,
-                described: undefined,
-                error,
-              }),
-            ),
-          ),
-        );
-      return {
-        enabled: config.enabled,
-        configured: isRuntimeConfigured(config),
-        providerMode: config.providerMode,
-        model: config.model,
-        fastModel: config.fastModel,
-        activeTurnId: activeDefaultTurn?.turnId ?? null,
-        messageCount: defaultSession?.messages.length ?? 0,
-        toolNames: tools.map((tool) => tool.name),
-        pendingConfirmations: [...pending.values()].map((entry) => entry.details),
-        subscription: subscriptionStatus,
-        session: yield* lifecycle.status(DEFAULT_TESS_SESSION_ID),
-      } satisfies TessRuntimeStatus;
-    },
-  )();
+        ),
+      );
+    return {
+      enabled: config.enabled,
+      configured: isRuntimeConfigured(config),
+      providerMode: config.providerMode,
+      model: config.model,
+      fastModel: config.fastModel,
+      activeTurnId: activeDefaultTurn?.turnId ?? null,
+      messageCount: defaultSession?.messages.length ?? 0,
+      toolNames: tools.map((tool) => tool.name),
+      pendingConfirmations: [...pending.values()].map((entry) => entry.details),
+      subscription: subscriptionStatus,
+      session: yield* lifecycle.status(DEFAULT_TESS_SESSION_ID),
+    } satisfies TessRuntimeStatus;
+  }).pipe(Effect.withSpan("TessRuntimeService.status"));
 
   const abortTurn: TessRuntimeService["Service"]["abortTurn"] = Effect.fn(
     "TessRuntimeService.abortTurn",
@@ -546,6 +554,81 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const exportPortableState: TessRuntimeService["Service"]["exportPortableState"] = Effect.gen(
+    function* () {
+      const [sessions, activeTurns, pending] = yield* Effect.all([
+        Ref.get(sessionsRef),
+        Ref.get(activeTurnsRef),
+        Ref.get(pendingConfirmationsRef),
+      ]);
+      return {
+        conversations: [...sessions.entries()].map(
+          ([sessionId, session]): TessRuntimePortableState["conversations"][number] => ({
+            sessionId,
+            messages: [...session.messages],
+            updatedAt: session.updatedAt,
+          }),
+        ),
+        pendingConfirmations: [...pending.values()].map((entry) => entry.details),
+        activeTurns: [...activeTurns.values()].map(
+          (turn): TessRuntimePortableState["activeTurns"][number] => ({
+            turnId: turn.turnId,
+            sessionId: turn.sessionId,
+            inputPreview: turn.inputPreview,
+          }),
+        ),
+      } satisfies TessRuntimePortableState;
+    },
+  ).pipe(Effect.withSpan("TessRuntimeService.exportPortableState"));
+
+  const importPortableState: TessRuntimeService["Service"]["importPortableState"] = Effect.fn(
+    "TessRuntimeService.importPortableState",
+  )(function* (state) {
+    const pendingEntries = yield* Effect.forEach(state.pendingConfirmations, (details) =>
+      Effect.map(
+        Deferred.make<{ readonly approved: boolean; readonly reason?: string }>(),
+        (decision) => [details.confirmationId, { details, decision }] as const,
+      ),
+    );
+    yield* Ref.set(
+      sessionsRef,
+      new Map(
+        state.conversations.map((conversation) => [
+          conversation.sessionId,
+          {
+            messages: compactSessionMessages(conversation.messages),
+            updatedAt: conversation.updatedAt,
+          },
+        ]),
+      ),
+    );
+    yield* Ref.set(activeTurnsRef, new Map());
+    yield* Ref.set(pendingConfirmationsRef, new Map(pendingEntries));
+  });
+
+  const quiesceForMigration: TessRuntimeService["Service"]["quiesceForMigration"] = Effect.gen(
+    function* () {
+      yield* Ref.set(migrationModeRef, true);
+      const activeBeforeAbort = yield* Ref.get(activeTurnsRef);
+      yield* Effect.forEach(activeBeforeAbort.values(), (turn) => turn.abort, { discard: true });
+      const portable = yield* exportPortableState;
+      return {
+        ...portable,
+        activeTurns: [...activeBeforeAbort.values()].map(
+          (turn): TessRuntimePortableState["activeTurns"][number] => ({
+            turnId: turn.turnId,
+            sessionId: turn.sessionId,
+            inputPreview: turn.inputPreview,
+          }),
+        ),
+      } satisfies TessRuntimePortableState;
+    },
+  ).pipe(Effect.withSpan("TessRuntimeService.quiesceForMigration"));
+
+  const setMigrationMode: TessRuntimeService["Service"]["setMigrationMode"] = Effect.fn(
+    "TessRuntimeService.setMigrationMode",
+  )((migrating) => Ref.set(migrationModeRef, migrating));
+
   const listTraces: TessRuntimeService["Service"]["listTraces"] = Effect.fn(
     "TessRuntimeService.listTraces",
   )(function* (limit) {
@@ -598,6 +681,13 @@ const make = Effect.gen(function* () {
     Stream.unwrap(
       Effect.gen(function* () {
         const config = yield* readConfig();
+        if (yield* Ref.get(migrationModeRef)) {
+          return yield* new TessRuntimeError({
+            code: "migrating",
+            detail:
+              "Tess is not active on this host, usually because she is moving; follow the active host and retry there.",
+          });
+        }
         if (!config.enabled) {
           return yield* new TessRuntimeError({
             code: "disabled",
@@ -1124,6 +1214,7 @@ const make = Effect.gen(function* () {
               new Map(current).set(sessionId, {
                 turnId,
                 sessionId,
+                inputPreview: request.input.slice(0, 500),
                 abort: abortEffect,
               }),
             );
@@ -1140,6 +1231,10 @@ const make = Effect.gen(function* () {
     abortTurn,
     resetConversation,
     getConversation,
+    exportPortableState,
+    importPortableState,
+    quiesceForMigration,
+    setMigrationMode,
     listTraces,
     sessionStatus,
     maintainSession,
