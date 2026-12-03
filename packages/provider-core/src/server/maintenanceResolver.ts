@@ -413,7 +413,7 @@ export function parseHomebrewLatestVersion(
   return version === "latest" ? null : version;
 }
 
-const runProbe = Effect.fn("runProbe")(function* (
+export const runProviderMaintenanceProbe = Effect.fn("runProviderMaintenanceProbe")(function* (
   command: string,
   args: ReadonlyArray<string>,
   env: NodeJS.ProcessEnv,
@@ -461,6 +461,8 @@ const runProbe = Effect.fn("runProbe")(function* (
     ),
   );
 });
+
+const runProbe = runProviderMaintenanceProbe;
 
 const decodeOutdated = Schema.decodeUnknownOption(
   Schema.fromJsonString(

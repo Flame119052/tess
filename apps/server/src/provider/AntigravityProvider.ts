@@ -34,6 +34,10 @@ import {
   makeManagedServerProvider,
 } from "@t3tools/provider-core/server/managedProvider";
 import {
+  haveProviderSnapshotSettingsChanged,
+  makeProviderSnapshotSettingsSource,
+} from "@t3tools/provider-core/server/snapshotSettings";
+import {
   makeManualOnlyProviderMaintenanceCapabilities,
   type ProviderMaintenanceCapabilities,
 } from "@t3tools/provider-core/server/maintenanceResolver";
@@ -213,6 +217,10 @@ interface AntigravityProviderOptions {
   readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits>;
   readonly clearUsage?: Effect.Effect<void>;
   readonly maintenanceCapabilities?: ProviderMaintenanceCapabilities;
+  readonly enrichVersionAdvisory?: (
+    snapshot: ServerProvider,
+    enableProviderUpdateChecks: boolean | undefined,
+  ) => Effect.Effect<ServerProvider>;
   readonly auth?: { readonly type: string; readonly label: string };
   /** Modes the last session advertised, saved because initialize alone does not report them. */
   readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
@@ -460,17 +468,25 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       provider: ProviderDriverKind.make("antigravity"),
       packageName: null,
     });
+  const snapshotSettings = yield* makeProviderSnapshotSettingsSource(settings);
+  const enrichVersionAdvisory =
+    options.enrichVersionAdvisory ?? ((snapshot: ServerProvider) => Effect.succeed(snapshot));
   const managed = yield* makeManagedServerProvider({
     resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
-    getSettings: Effect.succeed(settings),
-    streamSettings: Stream.empty,
-    haveSettingsChanged: () => false,
+    getSettings: snapshotSettings.getSettings,
+    streamSettings: snapshotSettings.streamSettings,
+    haveSettingsChanged: haveProviderSnapshotSettingsChanged,
     initialSnapshot: () => getSnapshot,
     checkProvider: checkProvider(),
-    enrichSnapshot: ({ publishSnapshot }) =>
+    enrichSnapshot: ({ settings, publishSnapshot }) =>
       SubscriptionRef.changes(metadata).pipe(
         Stream.runForEach((state) =>
-          options.stampIdentity(state.draft).pipe(Effect.flatMap(publishSnapshot)),
+          options.stampIdentity(state.draft).pipe(
+            Effect.flatMap((stamped) =>
+              enrichVersionAdvisory(stamped, settings.enableProviderUpdateChecks),
+            ),
+            Effect.flatMap(publishSnapshot),
+          ),
         ),
       ),
   });

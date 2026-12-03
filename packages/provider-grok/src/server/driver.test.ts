@@ -225,6 +225,64 @@ it.layer(layerTest)("GrokDriver", (it) => {
     );
   }
 
+  it.effect.skipIf(windowsHost)(
+    "checks the channel reported by grok update instead of npm latest",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "t3-grok-alpha-" }),
+        );
+        const scriptHome = path.join(home, ".grok");
+        const binaryPath = path.join(scriptHome, "bin", "grok");
+        yield* fs.makeDirectory(path.dirname(binaryPath), { recursive: true });
+        yield* fs.makeDirectory(path.join(scriptHome, "downloads"), { recursive: true });
+        yield* fs.writeFileString(binaryPath, "#!/bin/sh\n");
+        yield* fs.chmod(binaryPath, 0o755);
+
+        const spawns: Array<readonly [string, ReadonlyArray<string>]> = [];
+        const maintenanceSpawner = stdoutSpawner((command, args) => {
+          spawns.push([command, args]);
+          if (args[0] === "update") {
+            return JSON.stringify({
+              currentVersion: "1.0.100",
+              latestVersion: "1.0.101",
+              updateAvailable: true,
+              installer: "npm",
+              channel: "alpha",
+              autoUpdate: true,
+              error: null,
+            });
+          }
+          if (args[0] === "view") return JSON.stringify("1.0.98");
+          return "";
+        });
+        const provideSpawner = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          effect.pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, maintenanceSpawner),
+          );
+        const instance = yield* provideSpawner(
+          GrokDriver.create({
+            instanceId: ProviderInstanceId.make("grok-alpha-channel"),
+            displayName: "Grok test",
+            enabled: false,
+            environment: [],
+            config: { ...GrokDriver.defaultConfig(), binaryPath },
+          }),
+        );
+        const capabilities = yield* instance.snapshot.resolveMaintenance();
+        const latest = yield* provideSpawner(resolveLatestProviderVersion(capabilities));
+
+        expect(latest).toBe("1.0.101");
+        expect(
+          spawns.some(
+            ([, args]) => JSON.stringify(args) === JSON.stringify(["update", "--check", "--json"]),
+          ),
+        ).toBe(true);
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawner)),
+  );
+
   // An `npx t3` server inherits npm_config_user_agent, which Grok ranks above `[cli] installer`.
   it.effect.skipIf(windowsHost)("keeps a script install off the npm updater under npx", () =>
     Effect.gen(function* () {

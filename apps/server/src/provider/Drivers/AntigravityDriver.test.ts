@@ -20,12 +20,15 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as HttpClient from "effect/http/HttpClient";
 
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../../config.ts";
@@ -36,6 +39,8 @@ import {
   resolveAntigravityInstanceDirectories,
 } from "../antigravityAuthSupport.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
+import { resolveLatestProviderVersion } from "@t3tools/provider-core/server/maintenanceResolver";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ModelManifest from "../ModelManifest.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -144,7 +149,15 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     selected: AntigravityInstallation.AntigravityExecutable;
     failResolution: boolean;
     beforeAcquire: Effect.Effect<void>;
-  } = { selected: first, failResolution: false, beforeAcquire: Effect.void };
+    latestVersion: string | null;
+    updateChecks: number;
+  } = {
+    selected: first,
+    failResolution: false,
+    beforeAcquire: Effect.void,
+    latestVersion: null,
+    updateChecks: 0,
+  };
   const acquisitions: Array<{ binaryPath: string | undefined; path: string | undefined }> = [];
   const releases: Array<string | null> = [];
   const launches: Array<{
@@ -163,6 +176,20 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
 
   const layerInstallation = Layer.mock(AntigravityInstallation.AntigravityInstallation)({
     managedDirectory: root,
+    checkForUpdate: Effect.sync(() => {
+      controls.updateChecks += 1;
+    }),
+    state: Effect.sync(() => ({
+      driver: ProviderDriverKind.make("antigravity"),
+      operationId: null,
+      phase: "idle" as const,
+      downloadedBytes: 0,
+      totalBytes: null,
+      version: controls.latestVersion,
+      installedVersion: null,
+      canRemove: false,
+      message: null,
+    })),
     compatibility: (version) =>
       Effect.succeed(
         resolveProviderCompatibility(
@@ -306,6 +333,13 @@ const layerDeps = ServerConfig.layerTest(process.cwd(), {
   Layer.provideMerge(ModelManifest.layerTest),
   Layer.provideMerge(IdAllocator.layer),
   Layer.provideMerge(McpProviderSessions.layer),
+  Layer.provideMerge(ProviderLatestVersions.layer),
+  Layer.provideMerge(
+    Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make(() => Effect.die("Antigravity maintenance must not use npm over HTTP")),
+    ),
+  ),
 );
 const layerTest = ProviderHostLive.layer.pipe(
   Layer.provideMerge(ServerSecretStore.layer),
@@ -313,6 +347,46 @@ const layerTest = ProviderHostLive.layer.pipe(
 );
 
 it.layer(layerTest)("AntigravityDriver", (it) => {
+  it.effect("uses the Antigravity release check as the manual latest-version source", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      h.controls.latestVersion = "1.5.22";
+      const capabilities = yield* h.instance.snapshot.resolveMaintenance();
+
+      expect(yield* resolveLatestProviderVersion(capabilities)).toBe("1.5.22");
+      expect(h.controls.updateChecks).toBe(1);
+      expect(capabilities.update).toBeNull();
+    }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "publishes the Antigravity release check as a manual version advisory",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        h.controls.latestVersion = "1.5.22";
+        const published = yield* h.instance.snapshot.streamChanges.pipe(
+          Stream.filter((snapshot) => snapshot.versionAdvisory?.currentVersion === "1.5.12"),
+          Stream.runHead,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+
+        yield* h.refresh();
+        const snapshot = yield* Fiber.join(published);
+
+        expect(Option.isSome(snapshot)).toBe(true);
+        if (Option.isSome(snapshot)) {
+          expect(snapshot.value.versionAdvisory).toMatchObject({
+            status: "behind_latest",
+            currentVersion: "1.5.12",
+            latestVersion: "1.5.22",
+            canUpdate: false,
+            updateCommand: null,
+          });
+        }
+      }),
+  );
+
   it.effect.skipIf(windowsHost)(
     "refreshes the selected executable and limits form capabilities to chat",
     () =>

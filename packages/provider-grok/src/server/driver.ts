@@ -3,6 +3,7 @@ import { GrokSettings } from "../settings.ts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
@@ -40,6 +41,8 @@ import {
   resolveHomebrewProviderMaintenance,
   resolveMiseProviderMaintenance,
   resolveProviderMaintenanceCapabilitiesEffect,
+  runProviderMaintenanceProbe,
+  type ProviderMaintenanceResolverServices,
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import {
   haveProviderSnapshotSettingsChanged,
@@ -49,8 +52,21 @@ import {
 const decodeGrokSettings = Schema.decodeSync(GrokSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("grok");
-// npm latest matches the stable channel installed by grok update.
 const GROK_NPM_PACKAGE = "@xai-official/grok";
+const GrokUpdateCheckResponse = Schema.Struct({
+  latestVersion: Schema.optional(Schema.String),
+});
+const decodeGrokUpdateCheckResponse = Schema.decodeUnknownOption(
+  Schema.fromJsonString(GrokUpdateCheckResponse),
+);
+
+function parseGrokUpdateCheckLatestVersion(output: string | null): string | null {
+  if (!output) return null;
+  const decoded = decodeGrokUpdateCheckResponse(output.trim());
+  if (Option.isNone(decoded)) return null;
+  const version = decoded.value.latestVersion?.trim();
+  return version ? version : null;
+}
 // npm 12 blocks the postinstall that moves the new binary in, yet exits 0, so allow it by env.
 // Mise and Homebrew casks upgrade through their manager; `grok update` would install a second
 // copy, so a cask its brew cannot vouch for stays manual, as does a Nix store install.
@@ -109,6 +125,15 @@ const UPDATE: ProviderMaintenanceCapabilitiesResolver = {
               .exists(path.join(home, "downloads"))
               .pipe(Effect.orElseSucceed(() => false))))));
     const scriptHome = isScriptInstall ? { GROK_HOME: home } : {};
+    const updateEnv = {
+      ...context.env,
+      ...scriptHome,
+      npm_config_allow_scripts: GROK_NPM_PACKAGE,
+      // An npx-launched server's npm_config_user_agent outranks Grok's `[cli] installer`, steering
+      // a script install to npm. The runner extends process.env; only undefined removes a key.
+      npm_config_user_agent: undefined,
+    };
+    const services = yield* Effect.context<ProviderMaintenanceResolverServices>();
     return makeProviderMaintenanceCapabilities({
       provider: DRIVER_KIND,
       packageName: GROK_NPM_PACKAGE,
@@ -116,14 +141,12 @@ const UPDATE: ProviderMaintenanceCapabilitiesResolver = {
       updateArgs: ["update"],
       updateLockKey: "grok",
       platform: context.platform,
-      env: {
-        ...context.env,
-        ...scriptHome,
-        npm_config_allow_scripts: GROK_NPM_PACKAGE,
-        // An npx-launched server's npm_config_user_agent outranks Grok's `[cli] installer`, steering
-        // a script install to npm. The runner extends process.env; only undefined removes a key.
-        npm_config_user_agent: undefined,
-      },
+      env: updateEnv,
+      lookupLatestVersion: runProviderMaintenanceProbe(
+        context.resolvedCommandPath,
+        ["update", "--check", "--json"],
+        updateEnv,
+      ).pipe(Effect.map(parseGrokUpdateCheckLatestVersion), Effect.provideContext(services)),
     });
   }),
 };
