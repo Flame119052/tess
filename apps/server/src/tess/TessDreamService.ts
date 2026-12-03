@@ -499,6 +499,7 @@ export const layer = Layer.effect(
           else stores.dreams.rollback(action.dreamId);
         })
         .pipe(Effect.mapError(conflict));
+      if (action.type === "accept" || action.type === "rollback") yield* memory.notifyDreamChanged;
       yield* publish;
     });
 

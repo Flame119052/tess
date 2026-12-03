@@ -800,7 +800,7 @@ export type TessProactiveEvent = typeof TessProactiveEvent.Type;
 
 export const TessMemoryEvent = Schema.Struct({
   type: Schema.Literal("memories_changed"),
-  reason: Schema.Literals(["saved", "edited", "pinned", "forgotten"]),
+  reason: Schema.Literals(["saved", "edited", "pinned", "forgotten", "dreamed"]),
   memoryId: Schema.NullOr(Schema.String),
   deleted: Schema.optionalKey(Schema.Int),
 });

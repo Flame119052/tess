@@ -75,7 +75,13 @@ it.effect("reviews a sourced dream and refuses rollback after a later edit", () 
     const first = dream.changes[0];
     const second = dream.changes[1];
     if (!first || !second) throw new Error("Expected changes");
+    const memoryEvent = yield* Effect.forkChild(Stream.runHead(memory.events));
+    yield* Effect.yieldNow;
     yield* service.act({ type: "accept", changeId: first.id });
+    expect(yield* Fiber.join(memoryEvent)).toMatchObject({
+      _tag: "Some",
+      value: { type: "memories_changed", reason: "dreamed" },
+    });
     yield* service.act({ type: "reject", changeId: second.id });
     const accepted = yield* service.get(dreamId);
     expect(accepted.changes.map((change) => change.status)).toEqual(["accepted", "rejected"]);
