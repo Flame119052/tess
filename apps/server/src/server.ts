@@ -79,6 +79,9 @@ import * as TessSessionLifecycle from "./tess/TessSessionLifecycle.ts";
 import * as TessSubscriptionAdapter from "./tess/TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./tess/TessToolRegistry.ts";
 import * as TessTraceRecorder from "./tess/TessTraceRecorder.ts";
+import * as TessEntityRuntime from "./tess/entity/TessEntityRuntime.ts";
+import * as TessEntityStateProvider from "./tess/entity/TessEntityStateProvider.ts";
+import * as TessEntityTransport from "./tess/entity/TessEntityTransport.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
@@ -956,6 +959,7 @@ const layerTessIntent = TessIntentDecisionService.layer.pipe(
   Layer.provide(TessTraceRecorder.layer),
 );
 const layerTessRuntime = Layer.mergeAll(
+  TessKernel.layer,
   layerTessRuntimeCore,
   layerTessMemory,
   layerTessProfile,
@@ -964,6 +968,20 @@ const layerTessRuntime = Layer.mergeAll(
   layerTessSessionArchives,
   layerTessContext,
   layerTessIntent,
+).pipe(
+  // Tess's tools and live awareness borrow the server's thread/project/provider services. Feed
+  // those dependencies into the Tess graph itself; sibling route providers are not visible to it.
+  Layer.provide(layerRuntimeDependencies),
+);
+
+// The entity layer is the ownership spine around the runtime. Its state provider borrows the
+// same memoized runtime services supplied to the routes below; it does not create a second Tess.
+const layerTessEntity = TessEntityRuntime.layerProduction.pipe(
+  Layer.provide(TessEntityStateProvider.layerRuntimeStateProvider),
+  Layer.provide(TessEntityTransport.layerHttp),
+  Layer.provide(layerTessRuntime),
+  Layer.provide(PeerLinks.layer),
+  Layer.provide(layerRuntimeDependencies),
 );
 
 const layerMakeRoutes = Layer.mergeAll(
@@ -1046,8 +1064,11 @@ const layerMakeRoutes = Layer.mergeAll(
     ).pipe(Layer.provideMerge(VoiceMemoryCoordinator.layer)),
   ),
   Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
-  // tess: one fast runtime whose tools read the same thread and project services as the rest.
-  Layer.provide(layerTessRuntime),
+  // Tess services are part of the router context: request handlers and optional MCP tools read
+  // them while HttpRouter.serve builds the application. The same memoized layers are also exposed
+  // to sibling server services below.
+  Layer.provideMerge(layerTessRuntime),
+  Layer.provideMerge(layerTessEntity),
   Layer.provide(layerServerSettings),
   Layer.provide(PreviewAutomationBroker.layer),
   Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),

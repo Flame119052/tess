@@ -6,6 +6,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthSessionId,
   type AuthEnvironmentScope,
+  emptyTessEntityPortableState,
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
   TESS_RUNTIME_CONTEXT_PREVIEW_PATH,
@@ -32,6 +33,13 @@ import {
   TESS_RUNTIME_STATUS_PATH,
   TESS_RUNTIME_TRACES_PATH,
   TESS_RUNTIME_TURN_PATH,
+  TESS_ENTITY_STATUS_PATH,
+  TESS_ENTITY_HOSTS_PATH,
+  TESS_ENTITY_MOVE_PATH,
+  TESS_ENTITY_PIN_PATH,
+  TESS_ENTITY_LOG_PATH,
+  TESS_ENTITY_EVENTS_PATH,
+  TESS_ENTITY_PEER_PIN_PATH,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Effect from "effect/Effect";
@@ -42,6 +50,8 @@ import * as HttpRouter from "effect/http/HttpRouter";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as TessEntityService from "./entity/TessEntityService.ts";
+import * as TessEntityTransport from "./entity/TessEntityTransport.ts";
 import * as TessHttp from "./http.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
@@ -94,12 +104,73 @@ const layerAuth = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
         method: "bearer-access-token" as const,
         scopes,
       }),
+    authenticateMcpClient: () =>
+      Effect.succeed({
+        sessionId: AuthSessionId.make("peer-session-1"),
+        label: "linked test host",
+        access: "approval-required" as const,
+        peerLink: true,
+      }),
   });
 
 const layerUnauthenticated = Layer.mock(EnvironmentAuth.EnvironmentAuth)({
   authenticateHttpRequest: () =>
     Effect.fail(new EnvironmentAuth.ServerAuthMissingCredentialError()),
 });
+
+const layerEntityTransportTest = Layer.succeed(
+  TessEntityTransport.TessEntityTransport,
+  TessEntityTransport.TessEntityTransport.of({
+    heartbeat: () => Effect.void,
+    writeLease: () => Effect.succeed({ accepted: true, highestGeneration: 0, reason: null }),
+    writePin: () => Effect.succeed({ accepted: true, highestRevision: 0, reason: null }),
+    installSnapshot: () => Effect.void,
+    appendChanges: () => Effect.void,
+    changesSince: () =>
+      Effect.succeed({
+        snapshot: {
+          sequence: 0,
+          generation: 0,
+          createdAt: "2026-01-01T00:00:00.000Z",
+          sourceHostId: "test-host",
+          state: emptyTessEntityPortableState,
+        },
+        changes: [],
+      }),
+    activate: () => Effect.void,
+    deactivate: () => Effect.void,
+  }),
+);
+
+const layerEntityTest = (stateDir: string) =>
+  TessEntityService.layerWithConfig({
+    stateDir,
+    localHost: {
+      hostId: "test-host",
+      environmentId: null,
+      kind: "other",
+      label: "Test host",
+      urls: [],
+      capabilities: {
+        microphone: false,
+        camera: false,
+        screen: false,
+        touchId: false,
+        localModels: false,
+        foregroundComputerControl: false,
+        backgroundWorkspace: true,
+        visibleBrowser: false,
+        headlessBrowser: true,
+        workers: true,
+      },
+    },
+    leaseDurationMs: 30_000,
+    heartbeatIntervalMs: 5_000,
+    clusterSize: 1,
+  }).pipe(
+    Layer.provide(TessEntityService.layerEmptyStateProvider),
+    Layer.provide(layerEntityTransportTest),
+  );
 
 /** A provider that speaks the OpenAI streaming shape, one scripted response per call. */
 const layerProvider = (replies: ReadonlyArray<Reply>) =>
@@ -167,15 +238,15 @@ interface Served {
   readonly tracesPath: string;
 }
 
-const withServer = <A, E>(
+const withServer = <A, E, R>(
   input: {
     readonly replies: ReadonlyArray<Reply>;
     readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
     readonly enabled?: boolean;
     readonly unauthenticated?: boolean;
   },
-  body: (served: Served) => Effect.Effect<A, E>,
-): Effect.Effect<A, E> =>
+  body: (served: Served) => Effect.Effect<A, E, R>,
+) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const directory = yield* fs.makeTempDirectoryScoped({ prefix: "tess-http-" });
@@ -227,6 +298,7 @@ const withServer = <A, E>(
       Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
     );
     const layerRoutes = TessHttp.layer.pipe(
+      Layer.provideMerge(layerEntityTest(directory)),
       Layer.provideMerge(layerRuntime),
       Layer.provideMerge(layerTessRuntimeTestSupport),
       Layer.provideMerge(
@@ -773,6 +845,105 @@ describe("Tess runtime routes", () => {
         expect(profileEvents.status).toBe(200);
         const liveEvents = yield* Effect.promise(() => call(TESS_RUNTIME_LIVE_EVENTS_PATH));
         expect(liveEvents.status).toBe(200);
+      }),
+    ),
+  );
+
+  it.effect("serves the Tess entity status, hosts, pin, log, and event surface", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const status = yield* Effect.promise(() => call(TESS_ENTITY_STATUS_PATH));
+        expect(status.status).toBe(200);
+        expect(status.headers.get("cache-control")).toBe("no-store");
+        expect(yield* Effect.promise(() => status.json())).toMatchObject({
+          localHostId: "test-host",
+          activeHostId: null,
+          localRole: "inactive",
+          follow: { activeHostId: null, urls: [], generation: null },
+        });
+
+        const hosts = yield* Effect.promise(() => call(TESS_ENTITY_HOSTS_PATH));
+        expect(hosts.status).toBe(200);
+        expect(yield* Effect.promise(() => hosts.json())).toEqual({
+          hosts: [
+            expect.objectContaining({
+              hostId: "test-host",
+              capabilities: expect.objectContaining({ backgroundWorkspace: true }),
+            }),
+          ],
+        });
+
+        const pinned = yield* Effect.promise(() =>
+          postJson(TESS_ENTITY_PIN_PATH, { hostId: "test-host", reason: "route test" }, call),
+        );
+        expect(pinned.status).toBe(200);
+        expect(yield* Effect.promise(() => pinned.json())).toMatchObject({
+          pin: { hostId: "test-host", revision: 1 },
+        });
+        const unpinned = yield* Effect.promise(() =>
+          postJson(TESS_ENTITY_PIN_PATH, { hostId: null }, call),
+        );
+        expect(unpinned.status).toBe(200);
+        expect(yield* Effect.promise(() => unpinned.json())).toMatchObject({
+          pin: { hostId: null, revision: 2 },
+        });
+
+        const log = yield* Effect.promise(() => call(TESS_ENTITY_LOG_PATH));
+        expect(log.status).toBe(200);
+        expect(yield* Effect.promise(() => log.json())).toEqual({
+          migrations: [],
+          changes: [],
+        });
+        const events = yield* Effect.promise(() => call(TESS_ENTITY_EVENTS_PATH));
+        expect(events.status).toBe(200);
+        expect(events.headers.get("content-type")).toContain("text/event-stream");
+        yield* Effect.promise(() => events.body!.cancel());
+      }),
+    ),
+  );
+
+  it.effect("rejects an entity move to an unknown host with a typed error", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() =>
+          postJson(TESS_ENTITY_MOVE_PATH, { targetHostId: "missing" }, call),
+        );
+        expect(response.status).toBe(404);
+        expect(yield* Effect.promise(() => response.json())).toEqual({
+          code: "host_unknown",
+          message: "The target host is not registered.",
+        });
+      }),
+    ),
+  );
+
+  it.effect("accepts a newer peer pin and rejects a stale peer pin revision", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const pin = {
+          hostId: "test-host",
+          reason: "peer write",
+          revision: 3,
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        };
+        const accepted = yield* Effect.promise(() =>
+          postJson(TESS_ENTITY_PEER_PIN_PATH, { pin }, call),
+        );
+        expect(accepted.status).toBe(200);
+        expect(yield* Effect.promise(() => accepted.json())).toEqual({
+          accepted: true,
+          highestRevision: 3,
+          reason: null,
+        });
+
+        const stale = yield* Effect.promise(() =>
+          postJson(TESS_ENTITY_PEER_PIN_PATH, { pin: { ...pin, revision: 2 } }, call),
+        );
+        expect(stale.status).toBe(200);
+        expect(yield* Effect.promise(() => stale.json())).toMatchObject({
+          accepted: false,
+          highestRevision: 3,
+        });
       }),
     ),
   );
