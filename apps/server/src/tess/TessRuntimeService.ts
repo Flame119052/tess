@@ -249,7 +249,9 @@ const make = Effect.gen(function* () {
   const activeTurnsRef = yield* Ref.make(new Map<string, ActiveTurnHandle>());
   const pendingConfirmationsRef = yield* Ref.make(new Map<string, PendingConfirmationEntry>());
   const sessionArchiveRef = yield* Ref.make(new Map<string, ActiveSessionArchive>());
-  const turnQueueRef = yield* Ref.make<ReadonlyArray<QueuedTurn & { readonly running: boolean }>>([]);
+  const turnQueueRef = yield* Ref.make<ReadonlyArray<QueuedTurn & { readonly running: boolean }>>(
+    [],
+  );
   const activeQueueTurnRef = yield* Ref.make<string | null>(null);
   const turnQueuePubSub = yield* PubSub.unbounded<TessTurnQueueEvent>();
 
@@ -319,17 +321,20 @@ const make = Effect.gen(function* () {
     const priority = settings?.tessRuntime.turnQueuePriority ?? "typed_first";
     const rows = yield* Ref.get(turnQueueRef);
     const activeTurnId = yield* Ref.get(activeQueueTurnRef);
-    const entries = rows.map((row, index) => ({
-      queueId: row.queueId,
-      sessionId: row.sessionId,
-      channel: row.channel,
-      inputPreview: row.inputPreview,
-      status: row.running ? ("running" as const) : ("queued" as const),
-      stashed: row.stashed,
-      sendNow: row.sendNow,
-      position: index + 1,
-      enqueuedAt: DateTime.formatIso(DateTime.makeUnsafe(row.enqueuedAtMs)),
-    }) satisfies TessTurnQueueEntry);
+    const entries = rows.map(
+      (row, index) =>
+        ({
+          queueId: row.queueId,
+          sessionId: row.sessionId,
+          channel: row.channel,
+          inputPreview: row.inputPreview,
+          status: row.running ? ("running" as const) : ("queued" as const),
+          stashed: row.stashed,
+          sendNow: row.sendNow,
+          position: index + 1,
+          enqueuedAt: DateTime.formatIso(DateTime.makeUnsafe(row.enqueuedAtMs)),
+        }) satisfies TessTurnQueueEntry,
+    );
     return { priority, activeTurnId, entries } satisfies TessTurnQueueState;
   });
   const publishQueue = Effect.gen(function* () {
@@ -342,14 +347,17 @@ const make = Effect.gen(function* () {
     const settings = yield* settingsService.getSettings.pipe(Effect.orElseSucceed(() => null));
     const priority = settings?.tessRuntime.turnQueuePriority ?? "typed_first";
     const rows = yield* Ref.get(turnQueueRef);
-    const voiceWaiting = rows.some((row) => !row.running && row.channel === "voice" && !row.stashed);
-    const candidates = rows.filter((row) => !row.running && !(row.stashed && voiceWaiting));
+    const candidates = rows.filter((row) => !row.running && (!row.stashed || row.sendNow));
     const rank = (row: (typeof candidates)[number]) =>
       (row.sendNow ? 0 : 10) +
       ((priority === "typed_first" ? row.channel === "typed" : row.channel === "voice") ? 0 : 1);
-    const selected = candidates.toSorted((a, b) => rank(a) - rank(b) || a.enqueuedAtMs - b.enqueuedAtMs)[0];
+    const selected = candidates.toSorted(
+      (a, b) => rank(a) - rank(b) || a.enqueuedAtMs - b.enqueuedAtMs,
+    )[0];
     if (selected === undefined) return;
-    yield* Ref.update(turnQueueRef, (current) => current.map((row) => row.queueId === selected.queueId ? { ...row, running: true } : row));
+    yield* Ref.update(turnQueueRef, (current) =>
+      current.map((row) => (row.queueId === selected.queueId ? { ...row, running: true } : row)),
+    );
     yield* Ref.set(activeQueueTurnRef, selected.turnId);
     yield* Deferred.succeed(selected.gate, undefined);
     yield* publishQueue;
@@ -359,6 +367,7 @@ const make = Effect.gen(function* () {
     readonly sessionId: string;
     readonly channel: "typed" | "voice";
     readonly input: string;
+    readonly stashed?: boolean;
     readonly sendNow?: boolean;
   }) {
     const gate = yield* Deferred.make<void, TessRuntimeError>();
@@ -368,7 +377,7 @@ const make = Effect.gen(function* () {
       sessionId: input.sessionId,
       channel: input.channel,
       inputPreview: input.input.replace(/\s+/g, " ").trim().slice(0, 120),
-      stashed: false,
+      stashed: input.stashed ?? false,
       sendNow: input.sendNow ?? false,
       enqueuedAtMs: clock.currentTimeMillisUnsafe(),
       running: false,
@@ -379,9 +388,11 @@ const make = Effect.gen(function* () {
     yield* scheduleTurnQueue();
     yield* Deferred.await(gate);
   });
-  const completeTurnGate = Effect.fn("TessRuntimeService.completeTurnGate")(function* (turnId: string) {
+  const completeTurnGate = Effect.fn("TessRuntimeService.completeTurnGate")(function* (
+    turnId: string,
+  ) {
     yield* Ref.update(turnQueueRef, (rows) => rows.filter((row) => row.turnId !== turnId));
-    yield* Ref.update(activeQueueTurnRef, (active) => active === turnId ? null : active);
+    yield* Ref.update(activeQueueTurnRef, (active) => (active === turnId ? null : active));
     yield* publishQueue;
     yield* scheduleTurnQueue();
   });
@@ -392,16 +403,40 @@ const make = Effect.gen(function* () {
     const row = rows.find((entry) => entry.queueId === request.queueId);
     if (row === undefined) return yield* queueSnapshot();
     if (request.action === "cancel") {
-      yield* Ref.update(turnQueueRef, (current) => current.filter((entry) => entry.queueId !== row.queueId));
-      if (!row.running) yield* Deferred.fail(row.gate, new TessRuntimeError({ code: "cancelled", detail: "The queued turn was cancelled." })).pipe(Effect.ignore);
+      yield* Ref.update(turnQueueRef, (current) =>
+        current.filter((entry) => entry.queueId !== row.queueId),
+      );
+      if (!row.running)
+        yield* Deferred.fail(
+          row.gate,
+          new TessRuntimeError({ code: "cancelled", detail: "The queued turn was cancelled." }),
+        ).pipe(Effect.ignore);
       if (row.running) yield* abortTurn({ sessionId: row.sessionId });
-      yield* PubSub.publish(turnQueuePubSub, { type: "queue_item_cancelled", queueId: row.queueId }).pipe(Effect.ignore);
-    } else if (request.action === "send_now" || request.action === "stash" || request.action === "unstash") {
-      yield* Ref.update(turnQueueRef, (current) => current.map((entry) => entry.queueId === row.queueId ? {
-        ...entry,
-        sendNow: request.action === "send_now" ? true : entry.sendNow,
-        stashed: request.action === "stash" ? true : request.action === "unstash" ? false : entry.stashed,
-      } : entry));
+      yield* PubSub.publish(turnQueuePubSub, {
+        type: "queue_item_cancelled",
+        queueId: row.queueId,
+      }).pipe(Effect.ignore);
+    } else if (
+      request.action === "send_now" ||
+      request.action === "stash" ||
+      request.action === "unstash"
+    ) {
+      yield* Ref.update(turnQueueRef, (current) =>
+        current.map((entry) =>
+          entry.queueId === row.queueId
+            ? {
+                ...entry,
+                sendNow: request.action === "send_now" ? true : entry.sendNow,
+                stashed:
+                  request.action === "stash"
+                    ? true
+                    : request.action === "unstash"
+                      ? false
+                      : entry.stashed,
+              }
+            : entry,
+        ),
+      );
     } else {
       const index = rows.findIndex((entry) => entry.queueId === row.queueId);
       const swap = request.action === "move_up" ? index - 1 : index + 1;
@@ -766,6 +801,7 @@ const make = Effect.gen(function* () {
           sessionId,
           channel,
           input: request.input,
+          ...(request.stashed !== undefined ? { stashed: request.stashed } : {}),
           ...(request.sendNow !== undefined ? { sendNow: request.sendNow } : {}),
         });
         // A turn proves the owner is here, so it restarts the idle window.

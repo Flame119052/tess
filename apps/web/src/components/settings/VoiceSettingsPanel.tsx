@@ -137,6 +137,7 @@ import { ModelBenchmarks, orderSpeechLanguages } from "./SpeechModelComparison";
 import { languageLabel, SpeechLanguageSelect } from "./SpeechLanguageSelect";
 import { filterSpeechModels, type SpeechModelSort } from "./speechModelBrowser";
 import { AdvancedSettings } from "./AdvancedSettings";
+import { TessPrivacySettingsSection } from "./TessPrivacySettingsSection";
 import { TessVoiceSettingsSection } from "./TessVoiceSettingsSection";
 import {
   SETTINGS_PICKER_TRIGGER_CLASSNAME,
@@ -1931,6 +1932,7 @@ export function VoiceSettingsPanel() {
       </SettingsSection>
 
       <TessVoiceSettingsSection prepared={prepared} />
+      <TessPrivacySettingsSection prepared={prepared} />
     </SettingsPageContainer>
   );
 }

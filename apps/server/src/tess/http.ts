@@ -112,6 +112,7 @@ import {
   TessTurnQueueActionRequest,
   TessTurnQueueEvent,
   TessOverheardActionRequest,
+  TessOverheardQuarantineRequest,
   TessOverheardEvent,
   TessEraseRequest,
   TessErasureEvent,
@@ -176,6 +177,7 @@ const decodeActivityDeepLook = Schema.decodeUnknownEffect(TessActivityDeepLookRe
 const decodeArchivePin = Schema.decodeUnknownEffect(TessSessionArchivePinRequest);
 const decodeNotificationMute = Schema.decodeUnknownEffect(TessNotificationMuteRequest);
 const decodeTurnQueueAction = Schema.decodeUnknownEffect(TessTurnQueueActionRequest);
+const decodeOverheardQuarantine = Schema.decodeUnknownEffect(TessOverheardQuarantineRequest);
 const decodeOverheardAction = Schema.decodeUnknownEffect(TessOverheardActionRequest);
 const decodeErase = Schema.decodeUnknownEffect(TessEraseRequest);
 
@@ -1195,6 +1197,22 @@ const privacyError = (error: TessPrivacyService.TessPrivacyError) =>
     error.code === "not_found" ? 404 : error.code === "invalid_confirmation" ? 409 : 503,
     error.code,
   );
+const quarantineCreateRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_QUARANTINE_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const body = yield* readBody(decodeOverheardQuarantine);
+    if (body === undefined) return invalidBody("invalid_request");
+    const privacy = yield* TessPrivacyService.TessPrivacyService;
+    return yield* privacy.quarantineOverheard(body).pipe(
+      Effect.map((item) => HttpServerResponse.jsonUnsafe({ item }, { headers: NO_STORE })),
+      Effect.catchTags({ TessPrivacyError: (error) => Effect.succeed(refusal(503, error.code)) }),
+    );
+  }),
+);
+
 const quarantineListRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_QUARANTINE_PATH,
@@ -1514,6 +1532,7 @@ export const layer = Layer.mergeAll(
   turnQueueStateRoute,
   turnQueueActionRoute,
   turnQueueEventsRoute,
+  quarantineCreateRoute,
   quarantineListRoute,
   quarantineActionRoute,
   quarantineEventsRoute,

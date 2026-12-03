@@ -1,5 +1,7 @@
 export {
   abortTessRuntimeTurn,
+  actOnTessRuntimeTurnQueue,
+  actOnTessRuntimeOverheard,
   actOnTessDream,
   confirmTessRuntimeAction,
   correctTessRuntimeMemory,
@@ -53,10 +55,28 @@ export {
   streamTessRuntimeSessionEvents,
   streamTessRuntimeTurn,
   updateTessRuntimeProfile,
+  clearTessRuntimeNotifications,
+  compactTessRuntimeSessionArchives,
+  eraseTessRuntimeIncident,
+  getTessRuntimeNotifications,
+  getTessRuntimeTurnQueue,
+  listTessRuntimeErasureTombstones,
+  listTessRuntimeOverheard,
+  markTessRuntimeNotificationsRead,
+  pinTessRuntimeSessionArchive,
+  quarantineTessRuntimeOverheard,
+  setTessRuntimeNotificationsMuted,
+  streamTessRuntimeErasureEvents,
+  streamTessRuntimeNotificationEvents,
+  streamTessRuntimeOverheardEvents,
+  streamTessRuntimeTurnQueueEvents,
   updateTessPersonalMemory,
   TessRuntimeClientError,
 } from "./runtime.ts";
-export { interpretTessSessionReply } from "@t3tools/shared/tessSessionReply";
+export {
+  interpretTessSessionReply,
+  requestPinsSessionOpen,
+} from "@t3tools/shared/tessSessionReply";
 export type {
   TessRuntimeActivityEventStream,
   TessRuntimeClientErrorCode,
@@ -68,5 +88,9 @@ export type {
   TessDreamEventStream,
   TessRuntimeSessionArchiveEventStream,
   TessRuntimeSessionEventStream,
+  TessRuntimeNotificationEventStream,
+  TessRuntimeTurnQueueEventStream,
+  TessRuntimeOverheardEventStream,
+  TessRuntimeErasureEventStream,
   TessRuntimeTurnStream,
 } from "./runtime.ts";

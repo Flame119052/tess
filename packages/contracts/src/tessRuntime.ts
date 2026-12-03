@@ -331,6 +331,8 @@ export const TessRuntimeTurnRequest = Schema.Struct({
   speaker: Schema.optionalKey(TessSpeakerSignal),
   /** Input channel used by runtime arbitration; typed text wins by default while it is being written. */
   channel: Schema.optionalKey(Schema.Literals(["typed", "voice"])),
+  /** Per-case operator override: hold this typed message behind voice work until unstashed or sent now. */
+  stashed: Schema.optionalKey(Schema.Boolean),
   /** Per-case operator override: run this queued item before normal priority order. */
   sendNow: Schema.optionalKey(Schema.Boolean),
 });
@@ -1296,6 +1298,13 @@ export const TessOverheardItem = Schema.Struct({
 export type TessOverheardItem = typeof TessOverheardItem.Type;
 export const TessOverheardListResponse = Schema.Struct({ items: Schema.Array(TessOverheardItem) });
 export type TessOverheardListResponse = typeof TessOverheardListResponse.Type;
+export const TessOverheardQuarantineRequest = Schema.Struct({
+  sessionId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(160))),
+  text: TrimmedNonEmptyString.check(Schema.isMaxLength(4_000)),
+  provenance: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(300))),
+});
+export type TessOverheardQuarantineRequest = typeof TessOverheardQuarantineRequest.Type;
+
 export const TessOverheardActionRequest = Schema.Struct({
   id: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
   action: Schema.Literals(["save", "erase"]),

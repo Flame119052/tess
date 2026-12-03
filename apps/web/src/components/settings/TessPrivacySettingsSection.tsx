@@ -1,0 +1,571 @@
+import {
+  actOnTessRuntimeOverheard,
+  actOnTessRuntimeTurnQueue,
+  clearTessRuntimeNotifications,
+  compactTessRuntimeSessionArchives,
+  eraseTessRuntimeIncident,
+  getTessRuntimeNotifications,
+  getTessRuntimeTurnQueue,
+  listTessRuntimeErasureTombstones,
+  listTessRuntimeOverheard,
+  listTessRuntimeSessions,
+  markTessRuntimeNotificationsRead,
+  pinTessRuntimeSessionArchive,
+  setTessRuntimeNotificationsMuted,
+  streamTessRuntimeErasureEvents,
+  streamTessRuntimeNotificationEvents,
+  streamTessRuntimeOverheardEvents,
+  streamTessRuntimeTurn,
+  streamTessRuntimeTurnQueueEvents,
+} from "@t3tools/client-runtime/tess-runtime";
+import type { PreparedConnection } from "@t3tools/client-runtime/connection";
+import type {
+  TessEraseResponse,
+  TessErasureTombstone,
+  TessNotificationQueueState,
+  TessOverheardItem,
+  TessSessionArchiveSummary,
+  TessTurnQueueState,
+} from "@t3tools/contracts";
+import { T, useGT } from "gt-react";
+import { useEffect, useState } from "react";
+
+import { useStableCallback } from "../../hooks/useStableCallback";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Switch } from "../ui/switch";
+import { toastManager } from "../ui/toast";
+import { SettingsRow, SettingsSection } from "./settingsLayout";
+import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
+
+const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const notifyError = (title: string, error: unknown) =>
+  toastManager.add({ type: "error", title, description: errorMessage(error) });
+
+export function TessPrivacySettingsSection({
+  prepared,
+}: {
+  readonly prepared: PreparedConnection | null;
+}) {
+  const gt = useGT();
+  const updateSettings = useUpdateScopedSettings();
+  const settings = useScopedSettings();
+  const priority = settings.tessRuntime.turnQueuePriority;
+  const [notifications, setNotifications] = useState<TessNotificationQueueState | null>(null);
+  const [queue, setQueue] = useState<TessTurnQueueState | null>(null);
+  const [sessions, setSessions] = useState<readonly TessSessionArchiveSummary[]>([]);
+  const [overheard, setOverheard] = useState<readonly TessOverheardItem[]>([]);
+  const [tombstones, setTombstones] = useState<readonly TessErasureTombstone[]>([]);
+  const [typedDraft, setTypedDraft] = useState("");
+  const [eraseSessionId, setEraseSessionId] = useState("");
+  const [eraseToken, setEraseToken] = useState("");
+  const [erasePreview, setErasePreview] = useState<Extract<
+    TessEraseResponse,
+    { phase: "preview" }
+  > | null>(null);
+  const [eraseResult, setEraseResult] = useState<Extract<
+    TessEraseResponse,
+    { phase: "confirm" }
+  > | null>(null);
+
+  const refresh = useStableCallback(async () => {
+    if (!prepared) return;
+    const [nextNotifications, nextQueue, nextSessions, nextOverheard, nextTombstones] =
+      await Promise.all([
+        getTessRuntimeNotifications(prepared).catch(() => null),
+        getTessRuntimeTurnQueue(prepared).catch(() => null),
+        listTessRuntimeSessions(prepared).catch(() => null),
+        listTessRuntimeOverheard(prepared).catch(() => null),
+        listTessRuntimeErasureTombstones(prepared).catch(() => null),
+      ]);
+    if (nextNotifications) setNotifications(nextNotifications.state);
+    if (nextQueue) setQueue(nextQueue.state);
+    if (nextSessions) setSessions(nextSessions.sessions);
+    if (nextOverheard) setOverheard(nextOverheard.items);
+    if (nextTombstones) setTombstones(nextTombstones.tombstones);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads server privacy state when the environment connects
+  useEffect(() => {
+    if (!prepared) return;
+    void refresh();
+  }, [refresh, prepared]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- owns server-sent privacy queue subscriptions
+  useEffect(() => {
+    if (!prepared) return;
+    let cancelled = false;
+    const aborts: Array<() => void> = [];
+    const subscribe = (
+      open: (input: {
+        prepared: PreparedConnection;
+      }) => Promise<{ events: AsyncIterable<unknown>; abort: () => void }>,
+    ) => {
+      void open({ prepared })
+        .then(async (stream) => {
+          if (cancelled) {
+            stream.abort();
+            return;
+          }
+          aborts.push(stream.abort);
+          for await (const event of stream.events) {
+            void event;
+            if (!cancelled) void refresh();
+          }
+        })
+        .catch(() => undefined);
+    };
+    subscribe(streamTessRuntimeNotificationEvents);
+    subscribe(streamTessRuntimeTurnQueueEvents);
+    subscribe(streamTessRuntimeOverheardEvents);
+    subscribe(streamTessRuntimeErasureEvents);
+    return () => {
+      cancelled = true;
+      for (const abort of aborts) abort();
+    };
+  }, [prepared]);
+
+  if (!prepared) return null;
+
+  const run = (title: string, action: () => Promise<unknown>) => {
+    void action()
+      .then(refresh)
+      .catch((error: unknown) => notifyError(title, error));
+  };
+
+  const sendTyped = (stashed: boolean) => {
+    const input = typedDraft.trim();
+    if (!input) return;
+    setTypedDraft("");
+    void streamTessRuntimeTurn({
+      prepared,
+      request: {
+        input,
+        channel: "typed",
+        speaker: { type: "typed_owner" },
+        ...(stashed ? { stashed: true } : {}),
+      },
+    })
+      .then(async (stream) => {
+        for await (const event of stream.events) void event;
+      })
+      .then(refresh)
+      .catch((error: unknown) => notifyError(gt("Could not send the typed message"), error));
+  };
+
+  const previewErase = () => {
+    const sessionId = eraseSessionId.trim();
+    if (!sessionId) return;
+    run(gt("Could not preview erasure"), async () => {
+      const response = await eraseTessRuntimeIncident(prepared, {
+        sessionId,
+        tokens: [],
+        phase: { phase: "preview" },
+      });
+      if (response.phase === "preview") {
+        setErasePreview(response);
+        setEraseToken(response.token);
+      }
+    });
+  };
+
+  const confirmErase = () => {
+    if (!eraseToken) return;
+    run(gt("Could not erase the incident"), async () => {
+      const response = await eraseTessRuntimeIncident(prepared, {
+        tokens: [],
+        phase: { phase: "confirm", token: eraseToken },
+      });
+      if (response.phase === "confirm") {
+        setEraseResult(response);
+        setErasePreview(null);
+        setEraseToken("");
+      }
+    });
+  };
+
+  return (
+    <SettingsSection title={gt("Tess privacy and queues")}>
+      <SettingsRow
+        title={gt("Typed or voice first")}
+        description={gt(
+          "Tess still runs one turn at a time. Stashed typed messages wait behind voice until you send or unstash them.",
+        )}
+        control={
+          <Select
+            value={priority}
+            onValueChange={(value) => {
+              if (value === "typed_first" || value === "voice_first") {
+                updateSettings({
+                  tessRuntime: { ...settings.tessRuntime, turnQueuePriority: value },
+                });
+              }
+            }}
+          >
+            <SelectTrigger size="sm" aria-label={gt("Turn priority")}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectPopup>
+              <SelectItem value="typed_first">
+                <T>Typed first</T>
+              </SelectItem>
+              <SelectItem value="voice_first">
+                <T>Voice first</T>
+              </SelectItem>
+            </SelectPopup>
+          </Select>
+        }
+      >
+        <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+          <Input
+            value={typedDraft}
+            onChange={(event) => setTypedDraft(event.target.value)}
+            placeholder={gt("Type a message for Tess")}
+            aria-label={gt("Typed Tess message")}
+          />
+          <div className="flex gap-2">
+            <Button type="button" size="sm" onClick={() => sendTyped(false)}>
+              <T>Send typed</T>
+            </Button>
+            <Button type="button" size="sm" variant="outline" onClick={() => sendTyped(true)}>
+              <T>Stash draft</T>
+            </Button>
+          </div>
+        </div>
+        {queue && queue.entries.length > 0 ? (
+          <div className="mt-3 space-y-2">
+            {queue.entries.map((entry) => (
+              <div
+                key={entry.queueId}
+                className="flex flex-wrap items-center gap-2 rounded-md border border-border px-3 py-2 text-sm"
+              >
+                <span className="font-medium capitalize">{entry.channel}</span>
+                <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                  {entry.inputPreview}
+                </span>
+                {entry.stashed ? (
+                  <span className="text-xs text-muted-foreground">
+                    <T>stashed</T>
+                  </span>
+                ) : null}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    run(gt("Could not update the queue"), () =>
+                      actOnTessRuntimeTurnQueue(prepared, {
+                        queueId: entry.queueId,
+                        action: "send_now",
+                      }),
+                    )
+                  }
+                >
+                  <T>Send now</T>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    run(gt("Could not update the queue"), () =>
+                      actOnTessRuntimeTurnQueue(prepared, {
+                        queueId: entry.queueId,
+                        action: entry.stashed ? "unstash" : "stash",
+                      }),
+                    )
+                  }
+                >
+                  {entry.stashed ? <T>Unstash</T> : <T>Stash</T>}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    run(gt("Could not update the queue"), () =>
+                      actOnTessRuntimeTurnQueue(prepared, {
+                        queueId: entry.queueId,
+                        action: "move_up",
+                      }),
+                    )
+                  }
+                >
+                  <T>Up</T>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    run(gt("Could not update the queue"), () =>
+                      actOnTessRuntimeTurnQueue(prepared, {
+                        queueId: entry.queueId,
+                        action: "move_down",
+                      }),
+                    )
+                  }
+                >
+                  <T>Down</T>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  onClick={() =>
+                    run(gt("Could not cancel the queued turn"), () =>
+                      actOnTessRuntimeTurnQueue(prepared, {
+                        queueId: entry.queueId,
+                        action: "cancel",
+                      }),
+                    )
+                  }
+                >
+                  <T>Cancel</T>
+                </Button>
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </SettingsRow>
+
+      <SettingsRow
+        title={gt("Delegated-work notifications")}
+        description={gt(
+          "Finished, failed, and blocked background work waits here until Tess can tell you without interrupting.",
+        )}
+        control={
+          notifications ? (
+            <Switch
+              checked={notifications.muted}
+              onCheckedChange={(muted) =>
+                run(gt("Could not change notification mute"), () =>
+                  setTessRuntimeNotificationsMuted(prepared, muted),
+                )
+              }
+              aria-label={gt("Mute Tess notifications")}
+            />
+          ) : null
+        }
+      >
+        {notifications ? (
+          <div className="mt-3 space-y-2">
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  run(gt("Could not mark notifications read"), () =>
+                    markTessRuntimeNotificationsRead(prepared),
+                  )
+                }
+              >
+                <T>Mark read</T>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  run(gt("Could not clear notifications"), () =>
+                    clearTessRuntimeNotifications(prepared),
+                  )
+                }
+              >
+                <T>Clear</T>
+              </Button>
+            </div>
+            {notifications.items.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                <T>No waiting notifications.</T>
+              </p>
+            ) : (
+              notifications.items.map((item) => (
+                <div key={item.id} className="rounded-md border border-border px-3 py-2 text-sm">
+                  <div className="font-medium capitalize">{item.kind.replaceAll("_", " ")}</div>
+                  <div className="text-muted-foreground">{item.summary}</div>
+                </div>
+              ))
+            )}
+          </div>
+        ) : null}
+      </SettingsRow>
+
+      <SettingsRow
+        title={gt("Session retention")}
+        description={gt(
+          "Raw voice sessions compact after twenty-four hours. Pin a session to keep its exact transcript.",
+        )}
+        control={
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() =>
+              run(gt("Could not compact sessions"), () =>
+                compactTessRuntimeSessionArchives(prepared),
+              )
+            }
+          >
+            <T>Compact now</T>
+          </Button>
+        }
+      >
+        <div className="mt-3 space-y-2">
+          {sessions.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              <T>No archived sessions yet.</T>
+            </p>
+          ) : (
+            sessions.slice(0, 8).map((session) => (
+              <div
+                key={session.sessionId}
+                className="flex flex-wrap items-center gap-2 rounded-md border border-border px-3 py-2 text-sm"
+              >
+                <span className="min-w-0 flex-1 truncate">
+                  {session.summary ?? session.sessionId}
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  {session.messageCount} messages
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    run(gt("Could not change session pinning"), () =>
+                      pinTessRuntimeSessionArchive(prepared, {
+                        sessionId: session.sessionId,
+                        pinned: !session.pinnedRaw,
+                      }),
+                    )
+                  }
+                >
+                  {session.pinnedRaw ? <T>Unpin</T> : <T>Pin</T>}
+                </Button>
+              </div>
+            ))
+          )}
+        </div>
+      </SettingsRow>
+
+      <SettingsRow
+        title={gt("Overheard speech")}
+        description={gt(
+          "Speech Tess heard but was not meant for her stays quarantined until you choose.",
+        )}
+      >
+        <div className="mt-3 space-y-2">
+          {overheard.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              <T>No overheard content is waiting.</T>
+            </p>
+          ) : (
+            overheard.map((item) => (
+              <div key={item.id} className="rounded-md border border-border px-3 py-2 text-sm">
+                <div className="text-muted-foreground">{item.snippet}</div>
+                <div className="mt-2 flex gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={item.status !== "pending"}
+                    onClick={() =>
+                      run(gt("Could not save overheard content"), () =>
+                        actOnTessRuntimeOverheard(prepared, { id: item.id, action: "save" }),
+                      )
+                    }
+                  >
+                    <T>Save</T>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    disabled={item.status !== "pending"}
+                    onClick={() =>
+                      run(gt("Could not erase overheard content"), () =>
+                        actOnTessRuntimeOverheard(prepared, { id: item.id, action: "erase" }),
+                      )
+                    }
+                  >
+                    <T>Erase</T>
+                  </Button>
+                  <span className="self-center text-xs capitalize text-muted-foreground">
+                    {item.status}
+                  </span>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </SettingsRow>
+
+      <SettingsRow
+        title={gt("Erase an incident")}
+        description={gt(
+          "Preview what will disappear, confirm with the token, then keep only a tombstone receipt.",
+        )}
+      >
+        <div className="mt-3 space-y-3">
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Input
+              value={eraseSessionId}
+              onChange={(event) => setEraseSessionId(event.target.value)}
+              placeholder={gt("Session id to erase")}
+              aria-label={gt("Session id to erase")}
+            />
+            <Button type="button" size="sm" variant="outline" onClick={previewErase}>
+              <T>Preview erase</T>
+            </Button>
+          </div>
+          {erasePreview ? (
+            <div className="rounded-md border border-border p-3 text-sm">
+              <div className="font-medium">
+                <T>Preview</T>
+              </div>
+              {erasePreview.stores.map((store) => (
+                <div key={store.storeId} className="text-muted-foreground">
+                  {store.label}: {store.itemCount} . {store.detail}
+                </div>
+              ))}
+              <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+                <Input
+                  value={eraseToken}
+                  onChange={(event) => setEraseToken(event.target.value)}
+                  placeholder={gt("Confirmation token")}
+                  aria-label={gt("Erase confirmation token")}
+                />
+                <Button type="button" size="sm" variant="destructive" onClick={confirmErase}>
+                  <T>Confirm erase</T>
+                </Button>
+              </div>
+            </div>
+          ) : null}
+          {eraseResult ? (
+            <div className="rounded-md border border-border p-3 text-sm">
+              <T>Erased. New session:</T> {eraseResult.freshSessionId}
+            </div>
+          ) : null}
+          {tombstones.length > 0 ? (
+            <div className="space-y-2">
+              <div className="text-sm font-medium">
+                <T>Tombstones</T>
+              </div>
+              {tombstones.map((tombstone) => (
+                <div
+                  key={tombstone.incidentId}
+                  className="rounded-md border border-border px-3 py-2 text-xs text-muted-foreground"
+                >
+                  {tombstone.incidentId} . {tombstone.erasedAt} . {tombstone.stores.join(", ")}
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      </SettingsRow>
+    </SettingsSection>
+  );
+}
