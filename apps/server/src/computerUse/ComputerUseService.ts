@@ -322,9 +322,9 @@ const make = Effect.gen(function* () {
           message: message(cause),
         },
       ]);
-    const stopTarget = (
+    const stopTarget = <E>(
       item: ComputerUseTarget,
-      effect: Effect.Effect<unknown, unknown>,
+      effect: Effect.Effect<unknown, E>,
     ): Effect.Effect<void> =>
       settle(effect).pipe(
         Effect.flatMap((outcome) =>

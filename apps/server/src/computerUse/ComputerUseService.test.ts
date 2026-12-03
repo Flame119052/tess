@@ -77,7 +77,7 @@ const browserState = (running: boolean) => ({
   mode: "headless" as const,
   pid: running ? 123 : null,
   activeTabId: running ? "tab" : null,
-  tabs: running ? [{ id: "tab", url: "https://example.com", title: "Example" }] : [],
+  tabs: running ? [{ id: "tab", url: "https://example.com", title: "Example", active: true }] : [],
   lastAction: null,
   lastActionAt: null,
   lastError: null,
@@ -89,6 +89,7 @@ const fixture = (
     readonly extensionActive?: boolean;
     readonly workspaceActive?: boolean;
     readonly screenActive?: boolean;
+    readonly extensionStopFails?: boolean;
   } = {},
 ) => {
   const calls = {
@@ -135,18 +136,18 @@ const fixture = (
     closeExcalidraw: Effect.succeed({ closed: true }),
   });
   const pairedBrowser = BrowserExtensionService.of({
-    pairStart: () => Effect.dieMessage("unused"),
+    pairStart: () => Effect.die(new Error("unused")),
     status: Effect.sync(() => ({
       relayPort: 1,
       browsers: [],
       sessions: extensionActive ? [extensionSession("active")] : [],
     })),
-    unpair: () => Effect.dieMessage("unused"),
+    unpair: () => Effect.die(new Error("unused")),
     open: (openInput) => {
       calls.extensionOpens.push(openInput);
       return Effect.succeed(extensionSession("active"));
     },
-    act: () => Effect.dieMessage("unused"),
+    act: () => Effect.die(new Error("unused")),
     stop: (stopInput) => {
       calls.extensionStops.push(stopInput);
       if (input.extensionStopFails === true) {
@@ -168,8 +169,8 @@ const fixture = (
       Effect.succeed({
         sessions: workspaceActive ? [workspaceSnapshot("running")] : [],
       }),
-    snapshot: () => Effect.dieMessage("unused"),
-    act: () => Effect.dieMessage("unused"),
+    snapshot: () => Effect.die(new Error("unused")),
+    act: () => Effect.die(new Error("unused")),
     stop: (stopInput) => {
       calls.workspaceStops.push(stopInput);
       workspaceActive = false;
@@ -183,7 +184,7 @@ const fixture = (
       return Effect.succeed(screenSnapshot("active"));
     },
     status: () => Effect.sync(() => (screenActive ? screenSnapshot("active") : null)),
-    act: () => Effect.dieMessage("unused"),
+    act: () => Effect.die(new Error("unused")),
     stop: (stopInput) => {
       calls.screenStops.push(stopInput);
       screenActive = false;

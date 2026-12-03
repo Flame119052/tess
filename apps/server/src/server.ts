@@ -119,6 +119,7 @@ import * as ProviderHostPathWatcher from "./provider/ProviderHostPathWatcher.ts"
 import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrideSweep.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
+import * as OrchestratorMcpService from "./mcp/OrchestratorMcpService.ts";
 import * as PeerForwarding from "./peer/PeerForwarding.ts";
 import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
@@ -605,7 +606,9 @@ const layerWorkspace = Layer.mergeAll(
   WorkspaceFolders.layer.pipe(
     Layer.provide(Layer.merge(ProjectStore.layer, TaskFolderStore.layer)),
   ),
-  BackgroundWorkspaceService.layer.pipe(Layer.provide(TessWorkspaceNative.layer)),
+  BackgroundWorkspaceService.layer.pipe(
+    Layer.provide(Layer.merge(TessWorkspaceNative.layer, PreviewAutomationBroker.layer)),
+  ),
   ScreenControlService.layer.pipe(Layer.provide(TessWorkspaceNative.layer)),
 );
 
@@ -927,28 +930,71 @@ const layerCommandReadiness = HttpRouter.middleware(
   { global: true },
 );
 
-// tess: the fast runtime with its model client, tools, trace log, idle-session lifecycle, and the
-// subscription adapter that runs turns through an already-connected provider CLI.
+const layerTessPeerServices = Layer.mergeAll(
+  PeerForwarding.layer,
+  PeerThreadRelay.layer,
+  PeerClientPairing.layer,
+).pipe(
+  Layer.provideMerge(PeerMcpClient.layer),
+  Layer.provideMerge(PeerLinks.layer),
+  Layer.provide(layerRuntimeCoreDependencies),
+);
+
+const layerTessOrchestrator = OrchestratorMcpService.layer.pipe(
+  Layer.provide(layerRuntimeCoreDependencies),
+  Layer.provide(
+    ProviderAdapterRegistry.layerFromProviderInstanceRegistry.pipe(
+      Layer.provide(layerRuntimeCoreDependencies),
+    ),
+  ),
+  Layer.provide(
+    RemoteDelegation.layer.pipe(
+      Layer.provide(ProjectionStoreV2.layer),
+      Layer.provide(layerTessPeerServices),
+    ),
+  ),
+);
+
+const layerTessWorker = TessWorkerService.layer.pipe(
+  Layer.provide(layerTessOrchestrator),
+  Layer.provide(layerTessPeerServices),
+  Layer.provide(layerRuntimeCoreDependencies),
+);
+
+const layerTessScreenControl = ScreenControlService.layer.pipe(
+  Layer.provide(TessWorkspaceNative.layer),
+);
+
+const layerTessComputerUse = ComputerUseService.layer.pipe(
+  Layer.provide(TessBrowserService.layer),
+  Layer.provideMerge(BrowserExtensionService.layer),
+  Layer.provide(layerTessScreenControl),
+  Layer.provide(layerRuntimeCoreDependencies),
+);
+
+const layerTessToolRegistry = TessToolRegistry.layer.pipe(
+  Layer.provide(layerPullRequestService.pipe(Layer.provide(RuntimeLayer.layerProjectService))),
+  Layer.provide(layerRuntimeCoreDependencies),
+);
+
 const layerTessRuntime = Layer.mergeAll(
   TessRuntimeService.layer,
-  BrowserExtensionService.layer,
   layerTessWorkerToolRegistration,
   layerTessBrowserToolRegistration,
   layerTessScreenToolRegistration,
   layerTessExtensionToolRegistration,
-  ComputerUseService.layer,
   layerTessComputerUseToolRegistration,
 ).pipe(
   Layer.provide(TessModelClient.layer),
-  Layer.provide(TessWorkerService.layer),
-  Layer.provide(TessBrowserService.layer),
-  Layer.provide(BrowserExtensionService.layer),
-  Layer.provide(ScreenControlService.layer.pipe(Layer.provide(TessWorkspaceNative.layer))),
-  Layer.provide(BackgroundWorkspaceService.layer.pipe(Layer.provide(TessWorkspaceNative.layer))),
-  Layer.provide(TessToolRegistry.layer),
+  Layer.provideMerge(layerTessWorker),
+  Layer.provideMerge(TessBrowserService.layer),
+  Layer.provideMerge(layerTessScreenControl),
+  Layer.provide(layerTessToolRegistry),
   Layer.provide(TessTraceRecorder.layer),
   Layer.provide(TessSessionLifecycle.layer),
   Layer.provide(TessSubscriptionAdapter.layerFromProviderInstanceRegistry),
+  Layer.provideMerge(layerTessComputerUse),
+  Layer.provide(layerRuntimeCoreDependencies),
 );
 
 const layerMakeRoutes = Layer.mergeAll(
@@ -1030,7 +1076,7 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
   // tess: one fast runtime whose tools read the same thread and project services as the rest.
-  Layer.provide(layerTessRuntime),
+  Layer.provideMerge(layerTessRuntime),
   Layer.provide(layerServerSettings),
   Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
   Layer.provide(ProviderMaintenanceRunner.layer),
