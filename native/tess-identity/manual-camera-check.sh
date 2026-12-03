@@ -1,8 +1,9 @@
 #!/bin/sh
 set -eu
 
-# Manual owner check for the real camera path. It uses a temporary enrollment store and deletes it
-# when the check ends; it never reads or writes T3 Code's live user database.
+# Manual owner check for the real camera path. Each run keeps its results in
+# ~/Library/Logs/tess-identity-check/<time>/ so they can be checked afterwards; it never reads or
+# writes T3 Code's live user database.
 cd "$(dirname "$0")"
 
 if [ "$(uname -s)" != "Darwin" ]; then
@@ -30,8 +31,13 @@ EOF
   exit 1
 fi
 
-state_dir="$(mktemp -d "${TMPDIR:-/tmp}/t3-identity-check.XXXXXX")"
-trap 'rm -rf "$state_dir"' EXIT HUP INT TERM
+run_dir="$HOME/Library/Logs/tess-identity-check/$(date +%Y%m%d-%H%M%S)"
+state_dir="$run_dir/enrollment-store"
+mkdir -p "$state_dir"
+result() {
+  echo "$1" > "$run_dir/result.txt"
+}
+result "INCOMPLETE: the check stopped before finishing"
 
 json_input() {
   command_name="$1"
@@ -63,11 +69,12 @@ run_helper() {
 
 echo "Using helper: $binary"
 echo "Using model:  $model_path"
-echo "Using temporary enrollment store: $state_dir"
+echo "Saving results to: $run_dir"
 echo
 
 status_json="$(run_helper status none)"
 echo "Status: $status_json"
+echo "$status_json" > "$run_dir/status.json"
 echo
 
 cat <<'EOF'
@@ -79,8 +86,10 @@ printf 'Press Return to enroll, or Ctrl-C to stop: '
 read -r _
 enroll_json="$(run_helper enroll none)"
 echo "Enrollment: $enroll_json"
+echo "$enroll_json" > "$run_dir/enroll.json"
 echo "$enroll_json" | python3 -c 'import json,sys; value=json.load(sys.stdin); sys.exit(0 if value.get("ok") and value.get("enrolled") else 1)' || {
   echo "Enrollment did not complete; fix the reported camera/model error and run this script again." >&2
+  result "FAIL: enrollment did not complete"
   exit 1
 }
 echo
@@ -93,10 +102,14 @@ printf 'Press Return to verify, or Ctrl-C to stop: '
 read -r _
 verify_json="$(run_helper verify blink)"
 echo "Verification: $verify_json"
+echo "$verify_json" > "$run_dir/verify.json"
 echo "$verify_json" | python3 -c 'import json,sys; value=json.load(sys.stdin); sys.exit(0 if value.get("ok") and value.get("verified") else 1)' || {
   echo "Verification did not pass. A mismatch or failure is still useful evidence; keep this output." >&2
+  result "FAIL: verification did not pass"
   exit 1
 }
 
 echo
+result "PASS: enrollment and one blink verification succeeded"
 echo "Manual camera check passed: enrollment and one blink verification succeeded."
+echo "Results saved in $run_dir"
