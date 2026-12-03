@@ -33,7 +33,6 @@ import * as NodeHttp from "node:http";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodeEvents from "node:events";
 import * as NodeURL from "node:url";
 
 import {
@@ -399,9 +398,14 @@ const waitForHost = async (hostId: string, port: number) => {
   throw new Error(`Demo host ${hostId} did not listen on ${port}: ${errorDetails(lastError)}`);
 };
 
+const childExit = (child: NodeChildProcess.ChildProcess) =>
+  new Promise<void>((resolve) => {
+    child.once("exit", () => resolve());
+  });
+
 const stopChild = async (child: NodeChildProcess.ChildProcess) => {
   if (child.exitCode !== null || child.signalCode !== null) return;
-  const exited = NodeEvents.once(child, "exit").then(() => true);
+  const exited = childExit(child).then(() => true);
   child.kill("SIGTERM");
   if (
     !(await Promise.race([
@@ -410,7 +414,7 @@ const stopChild = async (child: NodeChildProcess.ChildProcess) => {
     ]))
   ) {
     child.kill("SIGKILL");
-    await NodeEvents.once(child, "exit").catch(() => undefined);
+    await childExit(child).catch(() => undefined);
   }
 };
 
