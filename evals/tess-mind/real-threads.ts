@@ -9,20 +9,18 @@ import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 
 import { searchText } from "../../apps/server/src/tess/TessContextService.ts";
-import { TessEmbedder } from "../../apps/server/src/tess/mind/TessEmbedder.ts";
 import {
-  DEFAULT_CONTEXT_POLICY,
-  HybridRetriever,
-  MemoryStore,
-  TessDatabase,
+  DEFAULT_RETRIEVAL_SETTINGS,
   contentWords,
-  planContext,
   redact,
-  snippet,
-  type ContextCandidate,
-  type RetrievalMode,
 } from "../../packages/tess-kernel/src/index.ts";
-import { percentile } from "./lib/model.ts";
+import {
+  PRIVATE_ROOT,
+  loadRealThreadIndex,
+  mindProbe,
+  summarize,
+  type SealedSet,
+} from "./lib/realThreads.ts";
 
 const { positionals, values } = NodeUtil.parseArgs({
   allowPositionals: true,
@@ -37,7 +35,6 @@ const { positionals, values } = NodeUtil.parseArgs({
   },
 });
 
-const PRIVATE_ROOT = "/Volumes/DellSSD/tess-eval-private";
 const MAX_TEXT = 600;
 
 /** Secrets via the kernel's redactor, then personal identifiers the redactor leaves alone. */
@@ -49,13 +46,6 @@ function scrub(text: string): string {
     .replace(/\/Users\/[^/\s]+/g, "~")
     .replace(/https?:\/\/\S+/g, "[url]")
     .slice(0, MAX_TEXT);
-}
-
-interface SealedSet {
-  readonly version: 1;
-  readonly createdAt: string;
-  readonly memories: { id: string; thread: string; at: number; text: string }[];
-  readonly probes: { id: string; thread: string; at: number; text: string }[];
 }
 
 function seal() {
@@ -114,156 +104,53 @@ function seal() {
 }
 
 async function run() {
-  const body = NodeFS.readFileSync(values.sealed!, "utf8");
-  const expected = NodeFS.readFileSync(`${values.sealed}.sha256`, "utf8").trim();
-  if (NodeCrypto.createHash("sha256").update(body).digest("hex") !== expected)
-    throw new Error("Sealed set changed since it was sealed.");
-  const set = JSON.parse(body) as SealedSet;
-  const tmp = NodeFS.mkdtempSync(NodePath.join(PRIVATE_ROOT, "run-"));
+  const index = await loadRealThreadIndex(values.sealed!, values.embedder!);
   try {
-    const db = new TessDatabase(tmp);
-    db.sql.exec("PRAGMA synchronous=OFF");
-    const memory = new MemoryStore(db);
-    const retriever = new HybridRetriever(db);
-    const threadOf = new Map<string, string>();
-    const ids: string[] = [];
-    for (const m of set.memories) {
-      if (!m.text.trim()) continue;
-      const id = memory.remember({
-        text: m.text,
-        kind: "episodic",
-        scope: "tess/owner",
-        provenance: m.thread,
-        subject: "owner",
-      });
-      retriever.setMeta(id, { eventAt: m.at, sessionId: m.thread, source: "import" });
-      threadOf.set(id, m.thread);
-      ids.push(id);
-    }
-    const embedder = NodeFS.existsSync(`${values.embedder}/tokenizer.json`)
-      ? await TessEmbedder.load(values.embedder!)
-      : null;
-    if (embedder) {
-      const stored = ids.map((id) =>
-        String(db.sql.prepare("SELECT text FROM memories WHERE id=?").get(id)?.text ?? ""),
-      );
-      const vectors = await embedder.embedPassages(stored);
-      db.transaction(() => vectors.forEach((v, i) => retriever.setEmbedding(ids[i]!, v)));
-    }
-
-    type ArmResult = {
-      hit: boolean;
-      included: number;
-      offThread: number;
-      bytes: number;
-      ms: number;
+    const probes = index.set.probes;
+    const before = probes.map((p) => {
+      const t = performance.now();
+      const query = searchText(p.text, []);
+      const got = query
+        ? index.memory.recallAll({ query, limit: 100, subject: "owner" }).slice(0, 4)
+        : [];
+      const threads = got.map((g) => index.threadOf.get(g.id));
+      return {
+        hit: threads.includes(p.thread),
+        included: got.length,
+        offThread: threads.filter((x) => x !== p.thread).length,
+        bytes: got.reduce((n, g) => n + Buffer.byteLength(g.text), 0),
+        ms: performance.now() - t,
+        reasons: {},
+      };
+    });
+    const summary: Record<string, ReturnType<typeof summarize>> = {
+      "before (keyword, top 4)": summarize(before),
     };
-    const arms: Record<string, (p: SealedSet["probes"][number]) => Promise<ArmResult>> = {
-      "before (keyword, top 4)": async (p) => {
-        const t = performance.now();
-        const query = searchText(p.text, []);
-        const got = query
-          ? memory.recallAll({ query, limit: 100, subject: "owner" }).slice(0, 4)
-          : [];
-        const threads = got.map((g) => threadOf.get(g.id));
-        return {
-          hit: threads.includes(p.thread),
-          included: got.length,
-          offThread: threads.filter((x) => x !== p.thread).length,
-          bytes: got.reduce((n, g) => n + Buffer.byteLength(g.text), 0),
-          ms: performance.now() - t,
-        };
-      },
-    };
-    const reasons: Record<string, Record<string, number>> = {};
     for (const [mode, policy] of [
       ["fts", "voice"],
       ["hybrid", "voice"],
       ["hybrid", "chat"],
-    ] as [RetrievalMode, "voice" | "chat"][]) {
-      if (mode === "hybrid" && !embedder) continue;
-      const armName = `after (mind ${mode}, ${policy} policy)`;
-      arms[armName] = async (p) => {
-        const t = performance.now();
-        const queryEmbedding = mode === "hybrid" ? await embedder!.embedQuery(p.text) : undefined;
-        const r = retriever.retrieve({
-          query: p.text,
-          queryEmbedding,
-          subject: "owner",
-          limit: 8,
-          settings: { mode },
-          now: p.at,
-        });
-        const candidates: ContextCandidate[] = r.memories.map((m) => ({
-          slot: "memories",
-          id: m.id,
-          text: snippet(
-            m.text,
-            p.text,
-            (policy === "voice"
-              ? DEFAULT_CONTEXT_POLICY.slots.memories.voiceBytes
-              : DEFAULT_CONTEXT_POLICY.slots.memories.textBytes) - 10,
-          ),
-          subject: "owner",
-          relevance: m.relevance,
-          observedAt: m.eventAt ?? m.created,
-        }));
-        const plan = planContext({
-          mode: policy,
-          turnSubject: "owner",
-          isSessionStart: false,
-          windowText: "",
-          candidates,
-          knobs: DEFAULT_CONTEXT_POLICY,
-          now: p.at,
-        });
-        const tally = (reasons[armName] ??= {});
-        for (const d of plan.decisions) tally[d.reason] = (tally[d.reason] ?? 0) + 1;
-        tally.retrieved = (tally.retrieved ?? 0) + r.memories.length;
-        const threads = plan.includedIds.map((id) => threadOf.get(id));
-        return {
-          hit: threads.includes(p.thread),
-          included: plan.includedIds.length,
-          offThread: threads.filter((x) => x !== p.thread).length,
-          bytes: plan.bytes,
-          ms: performance.now() - t,
-        };
-      };
+    ] as const) {
+      if (mode === "hybrid" && !index.embedder) continue;
+      const results = [];
+      for (const p of probes)
+        results.push(
+          await mindProbe(index, p, {
+            mode: policy,
+            retrieval: { ...DEFAULT_RETRIEVAL_SETTINGS, mode },
+          }),
+        );
+      summary[`after (mind ${mode}, ${policy} policy)`] = summarize(results);
     }
-    const summary: Record<string, unknown> = {};
-    for (const [name, arm] of Object.entries(arms)) {
-      const rs: ArmResult[] = [];
-      for (const p of set.probes) rs.push(await arm(p));
-      const n = rs.length;
-      summary[name] = {
-        sameThreadHitRate: rs.filter((r) => r.hit).length / n,
-        emptyRate: rs.filter((r) => r.included === 0).length / n,
-        meanIncluded: rs.reduce((a, r) => a + r.included, 0) / n,
-        offThreadPerTurn: rs.reduce((a, r) => a + r.offThread, 0) / n,
-        meanBytes: Math.round(rs.reduce((a, r) => a + r.bytes, 0) / n),
-        p50ms: Number(
-          percentile(
-            rs.map((r) => r.ms),
-            50,
-          ).toFixed(1),
-        ),
-        p95ms: Number(
-          percentile(
-            rs.map((r) => r.ms),
-            95,
-          ).toFixed(1),
-        ),
-      };
-    }
-    db.close();
-    console.table(summary);
-    console.table(reasons);
+    console.table(
+      Object.fromEntries(Object.entries(summary).map(([k, { reasons: _r, ...v }]) => [k, v])),
+    );
     NodeFS.mkdirSync(values.out!, { recursive: true, mode: 0o700 });
-    const file = `${values.out}/real-threads-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+    const file = `${values.out}/real-threads-${Date.now()}.json`;
     NodeFS.writeFileSync(
       file,
       JSON.stringify(
-        { probes: set.probes.length, memories: set.memories.length, summary, reasons },
+        { probes: probes.length, memories: index.set.memories.length, summary },
         null,
         2,
       ),
@@ -271,7 +158,7 @@ async function run() {
     );
     console.error(`wrote ${file}`);
   } finally {
-    NodeFS.rmSync(tmp, { recursive: true, force: true });
+    index.close();
   }
 }
 
