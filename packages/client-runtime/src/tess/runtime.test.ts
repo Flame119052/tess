@@ -3,6 +3,13 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { BearerConnectionTarget } from "../connection/model.ts";
 import type { PreparedConnection } from "../connection/model.ts";
 import {
+  getTessEntityLog,
+  getTessEntityStatus,
+  listTessEntityHosts,
+  moveTessEntityNow,
+  resolveTessEntityFollowUrl,
+  setTessEntityPin,
+  streamTessEntityEvents,
   decideTessRuntimeIntent,
   deleteTessRuntimeSession,
   dismissTessRuntimeLiveActivity,
@@ -649,5 +656,95 @@ describe("Tess runtime client", () => {
     expect(JSON.parse(String(fetchMock.mock.calls[2]![1]?.body))).toEqual({
       sessionId: summary.sessionId,
     });
+  });
+
+  it("calls Tess entity routes, reads follow events, and resolves the active host URL", async () => {
+    const follow = {
+      activeHostId: "vps",
+      urls: ["https://vps.tailnet.example", "https://vps.example.org"],
+      generation: 2,
+    };
+    const pin = {
+      hostId: "vps",
+      reason: "keep it there",
+      revision: 1,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const migration = {
+      migrationId: "migration-test",
+      reason: "test move",
+      sourceHostId: "imac",
+      targetHostId: "vps",
+      phase: "completed",
+      generation: 2,
+      sourceVersion: 3,
+      targetVersion: 3,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:01.000Z",
+      completedAt: "2026-01-01T00:00:01.000Z",
+      error: null,
+    };
+    const status = {
+      localHostId: "imac",
+      activeHostId: "vps",
+      localRole: "standby",
+      lease: null,
+      pin,
+      hosts: [],
+      localStateVersion: 3,
+      migration,
+      follow,
+    };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(Response.json(status))
+      .mockResolvedValueOnce(Response.json({ hosts: [] }))
+      .mockResolvedValueOnce(Response.json({ migration, status }))
+      .mockResolvedValueOnce(Response.json({ pin, status }))
+      .mockResolvedValueOnce(Response.json({ migrations: [], changes: [] }))
+      .mockResolvedValueOnce(sseResponse([{ type: "follow", follow }]));
+    const connection = prepared(bearer);
+
+    await expect(getTessEntityStatus(connection, fetchMock)).resolves.toMatchObject({
+      localHostId: "imac",
+    });
+    await expect(listTessEntityHosts(connection, fetchMock)).resolves.toEqual({ hosts: [] });
+    await expect(
+      moveTessEntityNow(connection, { targetHostId: "vps", reason: "test move" }, fetchMock),
+    ).resolves.toMatchObject({ status: { follow } });
+    await expect(
+      setTessEntityPin(connection, { hostId: "vps", reason: "keep it there" }, fetchMock),
+    ).resolves.toMatchObject({ pin: { hostId: "vps" } });
+    await expect(getTessEntityLog(connection, fetchMock)).resolves.toEqual({
+      migrations: [],
+      changes: [],
+    });
+    const events = await streamTessEntityEvents({ prepared: connection, fetch: fetchMock });
+    await expect(collect(events.events)).resolves.toEqual([{ type: "follow", follow }]);
+
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://tess.example.test/api/tess/entity/status",
+      "https://tess.example.test/api/tess/entity/hosts",
+      "https://tess.example.test/api/tess/entity/move",
+      "https://tess.example.test/api/tess/entity/pin",
+      "https://tess.example.test/api/tess/entity/log",
+      "https://tess.example.test/api/tess/entity/events",
+    ]);
+    expect(JSON.parse(String(fetchMock.mock.calls[2]![1]?.body))).toEqual({
+      targetHostId: "vps",
+      reason: "test move",
+    });
+    expect(JSON.parse(String(fetchMock.mock.calls[3]![1]?.body))).toEqual({
+      hostId: "vps",
+      reason: "keep it there",
+    });
+    expect(resolveTessEntityFollowUrl(follow, "https://imac.example")).toBe(
+      "https://vps.tailnet.example",
+    );
+    expect(resolveTessEntityFollowUrl(follow, "https://vps.example.org")).toBe(
+      "https://vps.example.org",
+    );
+    expect(resolveTessEntityFollowUrl({ ...follow, activeHostId: null })).toBeNull();
+    expect(resolveTessEntityFollowUrl({ ...follow, urls: [] })).toBeNull();
   });
 });

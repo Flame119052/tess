@@ -1,5 +1,11 @@
 import {
   DEFAULT_TESS_SESSION_ID,
+  TESS_ENTITY_EVENTS_PATH,
+  TESS_ENTITY_HOSTS_PATH,
+  TESS_ENTITY_LOG_PATH,
+  TESS_ENTITY_MOVE_PATH,
+  TESS_ENTITY_PIN_PATH,
+  TESS_ENTITY_STATUS_PATH,
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
   TESS_RUNTIME_CONTEXT_PREVIEW_PATH,
@@ -31,6 +37,15 @@ import {
   TESS_RUNTIME_SESSION_ARCHIVE_EVENTS_PATH,
   TESS_RUNTIME_STATUS_PATH,
   TESS_RUNTIME_TURN_PATH,
+  TessEntityEvent,
+  TessEntityHostsResponse,
+  TessEntityLogResponse,
+  TessEntityMoveResponse,
+  TessEntityPinResponse,
+  TessEntityStatus,
+  type TessEntityClientFollow,
+  type TessEntityMoveRequest,
+  type TessEntityPinRequest,
   TessLiveActivityEvent,
   TessMemoryEvent,
   TessProactiveEvent,
@@ -114,6 +129,35 @@ const decodeProfileEvent = Schema.decodeUnknownOption(Schema.fromJsonString(Tess
 const decodeLiveEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessLiveActivityEvent));
 const decodeArchiveEvent = Schema.decodeUnknownOption(
   Schema.fromJsonString(TessSessionArchiveEvent),
+);
+const decodeEntityEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessEntityEvent));
+
+const decodeEntityPayload =
+  <A>(decode: (input: unknown) => A) =>
+  (value: unknown): A => {
+    try {
+      return decode(value);
+    } catch (cause) {
+      throw new TessRuntimeClientError({
+        code: "invalid_response",
+        detail: "The Tess entity route sent a response that did not match its contract.",
+        cause,
+      });
+    }
+  };
+
+const decodeEntityStatusResponse = decodeEntityPayload(Schema.decodeUnknownSync(TessEntityStatus));
+const decodeEntityHostsResponse = decodeEntityPayload(
+  Schema.decodeUnknownSync(TessEntityHostsResponse),
+);
+const decodeEntityMoveResponse = decodeEntityPayload(
+  Schema.decodeUnknownSync(TessEntityMoveResponse),
+);
+const decodeEntityPinResponse = decodeEntityPayload(
+  Schema.decodeUnknownSync(TessEntityPinResponse),
+);
+const decodeEntityLogResponse = decodeEntityPayload(
+  Schema.decodeUnknownSync(TessEntityLogResponse),
 );
 
 type Fetch = typeof globalThis.fetch;
@@ -890,3 +934,79 @@ export const streamTessRuntimeSessionArchiveEvents = (input: {
     decode: decodeArchiveEvent,
     empty: emptyTypedEvents<TessSessionArchiveEvent>,
   });
+
+export const getTessEntityStatus = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessEntityStatus> =>
+  call(prepared, TESS_ENTITY_STATUS_PATH, { method: "GET" }, fetchFn).then(
+    decodeEntityStatusResponse,
+  );
+
+export const listTessEntityHosts = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessEntityHostsResponse> =>
+  call(prepared, TESS_ENTITY_HOSTS_PATH, { method: "GET" }, fetchFn).then(
+    decodeEntityHostsResponse,
+  );
+
+export const moveTessEntityNow = (
+  prepared: PreparedConnection,
+  request: TessEntityMoveRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessEntityMoveResponse> =>
+  postJson(prepared, TESS_ENTITY_MOVE_PATH, request, fetchFn).then(decodeEntityMoveResponse);
+
+export const setTessEntityPin = (
+  prepared: PreparedConnection,
+  request: TessEntityPinRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessEntityPinResponse> =>
+  postJson(prepared, TESS_ENTITY_PIN_PATH, request, fetchFn).then(decodeEntityPinResponse);
+
+export const getTessEntityLog = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessEntityLogResponse> =>
+  call(prepared, TESS_ENTITY_LOG_PATH, { method: "GET" }, fetchFn).then(decodeEntityLogResponse);
+
+export type TessEntityEventStream = TessRuntimeEventStream<TessEntityEvent>;
+
+export const streamTessEntityEvents = (input: {
+  readonly prepared: PreparedConnection;
+  readonly signal?: AbortSignal;
+  readonly fetch?: Fetch;
+}): Promise<TessEntityEventStream> =>
+  openTessEventStream({
+    ...input,
+    path: TESS_ENTITY_EVENTS_PATH,
+    decode: decodeEntityEvent,
+    empty: emptyTypedEvents<TessEntityEvent>,
+  });
+
+const originOf = (url: string): string | null => {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Chooses the server origin a client should use next. If the client is already on one of the
+ * active host's addresses it stays put; otherwise the first advertised active-host URL wins.
+ */
+export const resolveTessEntityFollowUrl = (
+  follow: TessEntityClientFollow,
+  currentHttpBaseUrl?: string,
+): string | null => {
+  if (follow.activeHostId === null) return null;
+  const urls = follow.urls.map(originOf).filter((url): url is string => url !== null);
+  if (urls.length === 0) return null;
+  if (currentHttpBaseUrl !== undefined) {
+    const current = originOf(currentHttpBaseUrl);
+    if (current !== null && urls.includes(current)) return current;
+  }
+  return urls[0] ?? null;
+};

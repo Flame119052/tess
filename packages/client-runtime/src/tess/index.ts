@@ -1,4 +1,11 @@
 export {
+  getTessEntityLog,
+  getTessEntityStatus,
+  listTessEntityHosts,
+  moveTessEntityNow,
+  resolveTessEntityFollowUrl,
+  setTessEntityPin,
+  streamTessEntityEvents,
   abortTessRuntimeTurn,
   confirmTessRuntimeAction,
   deleteTessRuntimeSession,
@@ -34,8 +41,12 @@ export {
   updateTessRuntimeProfile,
   TessRuntimeClientError,
 } from "./runtime.ts";
-export { interpretTessSessionReply } from "@t3tools/shared/tessSessionReply";
+export {
+  interpretTessSessionReply,
+  requestPinsSessionOpen,
+} from "@t3tools/shared/tessSessionReply";
 export type {
+  TessEntityEventStream,
   TessRuntimeClientErrorCode,
   TessRuntimeMemoryEventStream,
   TessRuntimeLiveActivityEventStream,
