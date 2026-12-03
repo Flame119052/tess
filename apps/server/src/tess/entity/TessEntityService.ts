@@ -1,5 +1,6 @@
 // @effect-diagnostics effectFnOpportunity:off -- the migration state machine closes over one scoped store/transport pair.
 import {
+  defaultTessEntityMigrationPolicy,
   emptyTessEntityPortableState,
   type TessEntityActivateRequest,
   type TessEntityChange,
@@ -311,6 +312,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       localStateVersion: stateVersion(state),
       migration: latestMigration(state.migrations),
       follow: followFor(state),
+      policy: defaultTessEntityMigrationPolicy,
     };
   };
 

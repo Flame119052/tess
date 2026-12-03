@@ -29,7 +29,17 @@ export const TESS_ENTITY_PEER_DEACTIVATE_PATH = "/api/tess/entity/peer/deactivat
 export const TessEntityHostId = TrimmedNonEmptyString.check(Schema.isMaxLength(160));
 export type TessEntityHostId = typeof TessEntityHostId.Type;
 
-export const TessEntityHostKind = Schema.Literals(["imac", "vps", "dell", "other"]);
+export const TessEntityHostKind = Schema.Literals([
+  "imac",
+  "vps",
+  "dell",
+  "mac",
+  "windows",
+  "linux",
+  "server",
+  "box",
+  "other",
+]);
 export type TessEntityHostKind = typeof TessEntityHostKind.Type;
 
 /** Machine-local faculties Tess may use only while she is active there. */
@@ -47,6 +57,50 @@ export const TessEntityCapabilities = Schema.Struct({
 });
 export type TessEntityCapabilities = typeof TessEntityCapabilities.Type;
 
+export const TessEntityResourceUsage = Schema.Struct({
+  cpuPercent: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
+  memoryPercent: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
+  load1: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  load5: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  load15: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  sampledAt: Schema.String,
+});
+export type TessEntityResourceUsage = typeof TessEntityResourceUsage.Type;
+
+export const TessEntityInstallState = Schema.Literals([
+  "unknown",
+  "not_installed",
+  "install_offered",
+  "installed",
+  "paired",
+  "excluded",
+]);
+export type TessEntityInstallState = typeof TessEntityInstallState.Type;
+
+export const TessEntityHostPlatform = Schema.Literals([
+  "macos",
+  "windows",
+  "linux",
+  "server",
+  "box",
+  "phone_or_tablet",
+  "unknown",
+]);
+export type TessEntityHostPlatform = typeof TessEntityHostPlatform.Type;
+
+export const TessEntityTailscaleNode = Schema.Struct({
+  nodeId: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+  tailscaleName: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
+  hostName: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
+  os: Schema.String.check(Schema.isMaxLength(120)),
+  platform: TessEntityHostPlatform,
+  addresses: Schema.Array(Schema.String.check(Schema.isMaxLength(160))),
+  online: Schema.Boolean,
+  isSelf: Schema.Boolean,
+  tags: Schema.Array(Schema.String.check(Schema.isMaxLength(160))),
+});
+export type TessEntityTailscaleNode = typeof TessEntityTailscaleNode.Type;
+
 export const TessEntityHost = Schema.Struct({
   hostId: TessEntityHostId,
   environmentId: Schema.NullOr(EnvironmentId),
@@ -57,6 +111,13 @@ export const TessEntityHost = Schema.Struct({
   lastSeenAt: Schema.NullOr(Schema.String),
   stateVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   reachable: Schema.Boolean,
+  tailscaleNodeId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  platform: Schema.optionalKey(TessEntityHostPlatform),
+  resources: Schema.optionalKey(Schema.NullOr(TessEntityResourceUsage)),
+  installState: Schema.optionalKey(TessEntityInstallState),
+  autoMoveOptOut: Schema.optionalKey(Schema.Boolean),
+  shutdownGuardOptOut: Schema.optionalKey(Schema.Boolean),
+  voter: Schema.optionalKey(Schema.Boolean),
 });
 export type TessEntityHost = typeof TessEntityHost.Type;
 
@@ -249,6 +310,64 @@ export const TessEntityLiveState = Schema.Struct({
 });
 export type TessEntityLiveState = typeof TessEntityLiveState.Type;
 
+export const TessEntityMigrationPolicy = Schema.Struct({
+  autoMoveEnabled: Schema.Boolean,
+  shutdownGuardEnabled: Schema.Boolean,
+  highCpuPercent: Schema.Finite,
+  highMemoryPercent: Schema.Finite,
+  highLoadPerCore: Schema.Finite,
+  releaseCpuPercent: Schema.Finite,
+  releaseMemoryPercent: Schema.Finite,
+  cooldownMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  overloadedSamplesRequired: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  lastAutomaticMoveAt: Schema.NullOr(Schema.String),
+  overloadedSince: Schema.NullOr(Schema.String),
+});
+export type TessEntityMigrationPolicy = typeof TessEntityMigrationPolicy.Type;
+
+export const defaultTessEntityMigrationPolicy: TessEntityMigrationPolicy = {
+  autoMoveEnabled: true,
+  shutdownGuardEnabled: true,
+  highCpuPercent: 85,
+  highMemoryPercent: 90,
+  highLoadPerCore: 2,
+  releaseCpuPercent: 70,
+  releaseMemoryPercent: 80,
+  cooldownMs: 10 * 60_000,
+  overloadedSamplesRequired: 3,
+  lastAutomaticMoveAt: null,
+  overloadedSince: null,
+};
+
+/** A reply interrupted by a forced move is durable input plus the partial answer already spoken. */
+export const TessEntityPartialReply = Schema.Struct({
+  replyId: TrimmedNonEmptyString,
+  sessionId: Schema.String,
+  turnId: Schema.String,
+  input: Schema.String,
+  partialText: Schema.String,
+  interruptedAt: Schema.String,
+  generation: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  replayRequested: Schema.Boolean,
+});
+export type TessEntityPartialReply = typeof TessEntityPartialReply.Type;
+
+/** Privacy erasure is itself replicated so a standby cannot resurrect deleted state after failover. */
+export const TessEntityErasureTombstone = Schema.Struct({
+  tombstoneId: TrimmedNonEmptyString,
+  subjectKind: Schema.Literals(["session", "memory", "trace", "artifact"]),
+  subjectId: TrimmedNonEmptyString.check(Schema.isMaxLength(500)),
+  erasedAt: Schema.String,
+  generation: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+});
+export type TessEntityErasureTombstone = typeof TessEntityErasureTombstone.Type;
+
+export const TESS_ENTITY_PERSONALITY_ARTIFACTS = [
+  "mind.json",
+  "dream-journal.jsonl",
+  "rsi-ledger.jsonl",
+] as const;
+
 export const TessEntityPortableState = Schema.Struct({
   conversations: Schema.Array(TessEntityConversationSnapshot),
   sessionStatuses: Schema.Array(TessSessionStatus),
@@ -258,6 +377,8 @@ export const TessEntityPortableState = Schema.Struct({
   work: Schema.Array(TessEntityWorkReference),
   kernel: TessEntityKernelState,
   artifacts: Schema.Array(TessEntityArtifact),
+  partialReplies: Schema.Array(TessEntityPartialReply),
+  erasureTombstones: Schema.Array(TessEntityErasureTombstone),
 });
 export type TessEntityPortableState = typeof TessEntityPortableState.Type;
 
@@ -285,6 +406,8 @@ export const emptyTessEntityPortableState: TessEntityPortableState = {
     proposals: [],
   },
   artifacts: [],
+  partialReplies: [],
+  erasureTombstones: [],
 };
 
 export const TessEntitySnapshot = Schema.Struct({
@@ -301,7 +424,8 @@ export const TessEntityChange = Schema.Struct({
   generation: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   hostId: TessEntityHostId,
   createdAt: Schema.String,
-  kind: Schema.Literals(["state"]),
+  kind: Schema.Literals(["state", "erasure_tombstone"]),
+  tombstone: Schema.optionalKey(Schema.NullOr(TessEntityErasureTombstone)),
   state: TessEntityPortableState,
 });
 export type TessEntityChange = typeof TessEntityChange.Type;
@@ -323,6 +447,7 @@ export const TessEntityStatus = Schema.Struct({
   localStateVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   migration: Schema.NullOr(TessMigrationRecord),
   follow: TessEntityClientFollow,
+  policy: Schema.optionalKey(TessEntityMigrationPolicy),
 });
 export type TessEntityStatus = typeof TessEntityStatus.Type;
 
@@ -405,6 +530,80 @@ export const TessEntityErrorBody = Schema.Struct({
   message: Schema.String,
 });
 export type TessEntityErrorBody = typeof TessEntityErrorBody.Type;
+
+export const TessEntityTailscaleStatusResponse = Schema.Struct({
+  available: Schema.Boolean,
+  error: Schema.NullOr(Schema.String),
+  nodes: Schema.Array(TessEntityTailscaleNode),
+  hosts: Schema.Array(TessEntityHost),
+});
+export type TessEntityTailscaleStatusResponse = typeof TessEntityTailscaleStatusResponse.Type;
+
+export const TessEntityTailscalePairRequest = Schema.Struct({
+  nodeId: TrimmedNonEmptyString,
+  consent: Schema.Literal(true),
+});
+export type TessEntityTailscalePairRequest = typeof TessEntityTailscalePairRequest.Type;
+
+export const TessEntityPolicyRequest = Schema.Struct({
+  autoMoveEnabled: Schema.optionalKey(Schema.Boolean),
+  shutdownGuardEnabled: Schema.optionalKey(Schema.Boolean),
+});
+export type TessEntityPolicyRequest = typeof TessEntityPolicyRequest.Type;
+
+export const TessEntityPolicyResponse = Schema.Struct({
+  policy: TessEntityMigrationPolicy,
+  status: TessEntityStatus,
+});
+export type TessEntityPolicyResponse = typeof TessEntityPolicyResponse.Type;
+
+export const TessEntityFallbackAuthMethod = Schema.Literals([
+  "passkey",
+  "password",
+  "password_totp",
+]);
+export type TessEntityFallbackAuthMethod = typeof TessEntityFallbackAuthMethod.Type;
+
+export const TessEntityAuthStatus = Schema.Struct({
+  passkeyRegistered: Schema.Boolean,
+  passwordConfigured: Schema.Boolean,
+  totpEnabled: Schema.Boolean,
+  rateLimitedUntil: Schema.NullOr(Schema.String),
+  lockedUntil: Schema.NullOr(Schema.String),
+});
+export type TessEntityAuthStatus = typeof TessEntityAuthStatus.Type;
+
+export const TessEntityAuthChallengeRequest = Schema.Struct({
+  action: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
+  method: Schema.optionalKey(TessEntityFallbackAuthMethod),
+});
+export type TessEntityAuthChallengeRequest = typeof TessEntityAuthChallengeRequest.Type;
+
+export const TessEntityAuthChallenge = Schema.Struct({
+  challengeId: TrimmedNonEmptyString,
+  action: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
+  actionFingerprint: TrimmedNonEmptyString,
+  nonce: TrimmedNonEmptyString,
+  expiresAt: Schema.String,
+  methods: Schema.Array(TessEntityFallbackAuthMethod),
+});
+export type TessEntityAuthChallenge = typeof TessEntityAuthChallenge.Type;
+
+export const TessEntityAuthVerifyRequest = Schema.Struct({
+  challengeId: TrimmedNonEmptyString,
+  method: TessEntityFallbackAuthMethod,
+  password: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
+  totpCode: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(16))),
+  passkeyAssertion: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(8192))),
+});
+export type TessEntityAuthVerifyRequest = typeof TessEntityAuthVerifyRequest.Type;
+
+export const TessEntityAuthVerifyResponse = Schema.Struct({
+  approved: Schema.Boolean,
+  method: Schema.NullOr(TessEntityFallbackAuthMethod),
+  refusal: Schema.NullOr(Schema.String),
+});
+export type TessEntityAuthVerifyResponse = typeof TessEntityAuthVerifyResponse.Type;
 
 export const TessEntityHeartbeat = Schema.Struct({
   host: TessEntityHost,

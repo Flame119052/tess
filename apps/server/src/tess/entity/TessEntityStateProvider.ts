@@ -1,9 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off -- migration artifacts are byte-for-byte files, so their checksums use Node crypto.
 import {
+  TESS_ENTITY_PERSONALITY_ARTIFACTS,
   TessEntityKernelGenome,
   type TessEntityArtifact,
   type TessEntityKernelMemory,
   type TessEntityKernelState,
+  type TessEntityPartialReply,
   type TessEntityPortableState,
   TessOwnerProfile,
   type TessEntityWorkReference,
@@ -277,6 +279,16 @@ export const layerRuntimeStateProvider = Layer.effect(
           });
         }
       }
+      for (const relativePath of TESS_ENTITY_PERSONALITY_ARTIFACTS) {
+        const absolutePath = path.join(tessDir, relativePath);
+        if (
+          yield* fs
+            .exists(absolutePath)
+            .pipe(Effect.mapError((cause) => providerError("capture", cause)))
+        ) {
+          files.push({ relativePath, absolutePath });
+        }
+      }
       const artifacts: TessEntityArtifact[] = [];
       for (const file of files) {
         const bytes = yield* fs
@@ -328,6 +340,17 @@ export const layerRuntimeStateProvider = Layer.effect(
       );
       const kernelState = yield* captureKernel;
       const artifacts = yield* captureArtifacts;
+      const nowMs = yield* Clock.currentTimeMillis;
+      const partialReplies: ReadonlyArray<TessEntityPartialReply> = interrupted.map((turn) => ({
+        replyId: `partial-${turn.turnId}`,
+        sessionId: turn.sessionId,
+        turnId: turn.turnId,
+        input: turn.inputPreview,
+        partialText: "",
+        interruptedAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs)),
+        generation: 1,
+        replayRequested: false,
+      }));
       return {
         conversations: portableRuntime.conversations,
         sessionStatuses,
@@ -337,6 +360,8 @@ export const layerRuntimeStateProvider = Layer.effect(
         work: [...turnRefs, ...confirmationRefs],
         kernel: kernelState,
         artifacts,
+        partialReplies,
+        erasureTombstones: [],
       } satisfies TessEntityPortableState;
     }).pipe(
       Effect.mapError((cause) =>
@@ -356,6 +381,9 @@ export const layerRuntimeStateProvider = Layer.effect(
               const expectedPath =
                 artifact.path === "traces.jsonl" ||
                 artifact.path === "sessions.jsonl" ||
+                artifact.path === "mind.json" ||
+                artifact.path === "dream-journal.jsonl" ||
+                artifact.path === "rsi-ledger.jsonl" ||
                 archiveFile !== null;
               if (!safeArtifactPath(artifact.path) || !expectedPath) {
                 return yield* providerError("restore", `Unsafe artifact path ${artifact.path}`);
@@ -373,7 +401,13 @@ export const layerRuntimeStateProvider = Layer.effect(
           { concurrency: 1 },
         );
 
-        for (const file of ["traces.jsonl", "sessions.jsonl"]) {
+        for (const file of [
+          "traces.jsonl",
+          "sessions.jsonl",
+          "mind.json",
+          "dream-journal.jsonl",
+          "rsi-ledger.jsonl",
+        ]) {
           yield* fs.remove(path.join(tessDir, file), { force: true });
         }
         const archiveExists = yield* fs.exists(archiveDir);
