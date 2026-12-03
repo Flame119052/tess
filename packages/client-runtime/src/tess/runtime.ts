@@ -19,6 +19,7 @@ import {
   TESS_MIND_WEEKLY_PATH,
   TESS_RSI_APPROVAL_DECISION_PATH,
   TESS_RSI_APPROVAL_PAGE_PATH,
+  TESS_RSI_CYCLE_PATH,
   TESS_RSI_KILL_SWITCH_PATH,
   TESS_RSI_ROLLBACK_PATH,
   type TessRsiApprovalDecisionRequest,
@@ -28,6 +29,8 @@ import {
   type TessRsiKillSwitchResponse,
   type TessRsiRollbackRequest,
   type TessRsiRollbackResponse,
+  type TessRsiStartCycleRequest,
+  type TessRsiStartCycleResponse,
   TessMindEvent,
   type TessMindAppraiseRequest,
   type TessMindContextPreview,
@@ -1333,6 +1336,10 @@ export const decideTessRsiProposal = mindPost<
 >(TESS_RSI_APPROVAL_DECISION_PATH);
 export const setTessRsiKillSwitch = mindPost<TessRsiKillSwitchRequest, TessRsiKillSwitchResponse>(
   TESS_RSI_KILL_SWITCH_PATH,
+);
+/** Runs one improvement cycle now; `layer: "tess-memory"` tunes the mind's context knobs. */
+export const startTessRsiCycle = mindPost<TessRsiStartCycleRequest, TessRsiStartCycleResponse>(
+  TESS_RSI_CYCLE_PATH,
 );
 /** The reverse of an applied proposal: restores the artifact it replaced. */
 export const rollbackTessRsiProposal = mindPost<TessRsiRollbackRequest, TessRsiRollbackResponse>(

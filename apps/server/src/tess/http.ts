@@ -1201,7 +1201,14 @@ const contextPreviewRoute = HttpRouter.add(
 
 const rsiErrorStatus = (error: TessRsiService.TessRsiServiceError) => {
   if (error.code === "proposal_not_found") return 404;
-  if (error.code === "kill_switch_engaged" || error.code === "already_running") return 409;
+  if (
+    error.code === "kill_switch_engaged" ||
+    error.code === "already_running" ||
+    error.code === "stale_proposal" ||
+    error.code === "proposal_not_applied"
+  )
+    return 409;
+  if (error.code === "mind_unavailable") return 503;
   return 500;
 };
 

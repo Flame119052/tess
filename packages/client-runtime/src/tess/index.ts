@@ -11,6 +11,7 @@ export {
   decideTessRsiProposal,
   setTessRsiKillSwitch,
   rollbackTessRsiProposal,
+  startTessRsiCycle,
   listTessMindReviews,
   listTessMindSkills,
   listTessMindTraits,

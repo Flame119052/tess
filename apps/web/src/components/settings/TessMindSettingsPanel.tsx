@@ -8,6 +8,7 @@ import {
   editTessRuntimeMemory,
   forgetTessRuntimeMemory,
   getTessDream,
+  getTessMindGraph,
   getTessMindSettings,
   getTessMindWeekly,
   getTessPersonalMemory,
@@ -21,12 +22,14 @@ import {
   rollbackTessRsiProposal,
   saveTessRuntimeMemory,
   setTessRsiKillSwitch,
+  startTessRsiCycle,
   updateTessPersonalMemory,
 } from "@t3tools/client-runtime/tess-runtime";
 import {
   AuthOrchestrationOperateScope,
   type TessDreamJournal,
   type TessMindContextPreview,
+  type TessRsiProposal,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { msg, T, useGT, Var } from "gt-react";
@@ -65,9 +68,13 @@ function useServerResource<A>(prepared: Prepared, load: (prepared: Prepared) => 
   }, [prepared, reload]);
   const act = async (work: () => Promise<unknown>) => {
     setBusy(true);
-    await work().catch(notifyFailure);
+    const ok = await work().then(
+      () => true,
+      (error: unknown) => (notifyFailure(error), false),
+    );
     setBusy(false);
     await reload(prepared);
+    return ok;
   };
   return { data, busy, act, reload: () => reload(prepared) };
 }
@@ -261,9 +268,35 @@ function MemoryTab({ prepared }: { readonly prepared: Prepared }) {
 function ProfileTab({ prepared }: { readonly prepared: Prepared }) {
   const gt = useGT();
   const [phrase, setPhrase] = useState("");
+  const [aliasPhrase, setAliasPhrase] = useState("");
+  const [aliasTarget, setAliasTarget] = useState("");
   const personal = useServerResource(prepared, getTessPersonalMemory);
   const traits = useServerResource(prepared, (p) => listTessMindTraits(p));
+  const graph = useServerResource(prepared, (p) => getTessMindGraph(p, {}));
   const state = personal.data;
+  const entityName = new Map(graph.data?.entities.map((e) => [e.id, e.name]));
+  const addAlias = async (said: string, target: string) => {
+    const found = await getTessMindGraph(prepared, { entity: target });
+    const entity =
+      found.entities.find((e) => e.name.toLowerCase() === target.toLowerCase()) ??
+      (found.entities.length === 1 ? found.entities[0] : undefined);
+    if (!entity)
+      throw new Error(gt("Tess doesn't know anything called {name} yet.", { name: target }));
+    // Like never-say rules, an alias must be backed by his own words, so they are saved first.
+    const source = await saveTessRuntimeMemory(prepared, {
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- stored as his words, not shown as UI copy
+      text: `When I say "${said}" I mean ${entity.name}`,
+      provenance: "settings",
+    });
+    await updateTessPersonalMemory(prepared, {
+      type: "alias_add",
+      phrase: said,
+      entityId: entity.id,
+      scope: "tess/owner",
+      subject: "owner",
+      sourceId: source.id,
+    });
+  };
   return (
     <>
       <SettingsSection title={gt("Profile card")}>
@@ -329,7 +362,7 @@ function ProfileTab({ prepared }: { readonly prepared: Prepared }) {
         {state?.aliases.map((alias) => (
           <SettingsRow
             key={alias.id}
-            title={`${alias.phrase} → ${alias.entityId}`}
+            title={`${alias.phrase} → ${entityName.get(alias.entityId) ?? alias.entityId}`}
             description={alias.scope}
             control={
               <Button
@@ -347,6 +380,44 @@ function ProfileTab({ prepared }: { readonly prepared: Prepared }) {
             }
           />
         ))}
+        <SettingsRow
+          title={gt("Add an alias")}
+          description={gt("A phrase you use, and who or what Tess should take it to mean.")}
+          control={
+            <form
+              className="flex gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const said = aliasPhrase.trim();
+                const target = aliasTarget.trim();
+                if (!said || !target) return;
+                void personal
+                  .act(() => addAlias(said, target))
+                  .then((ok) => {
+                    if (!ok) return;
+                    setAliasPhrase("");
+                    setAliasTarget("");
+                  });
+              }}
+            >
+              <Input
+                aria-label={gt("When I say")}
+                placeholder={gt("When I say")}
+                value={aliasPhrase}
+                onChange={(event) => setAliasPhrase(event.target.value)}
+              />
+              <Input
+                aria-label={gt("I mean")}
+                placeholder={gt("I mean")}
+                value={aliasTarget}
+                onChange={(event) => setAliasTarget(event.target.value)}
+              />
+              <Button type="submit" size="sm" variant="outline" disabled={personal.busy}>
+                {gt("Add")}
+              </Button>
+            </form>
+          }
+        />
       </SettingsSection>
       <SettingsSection title={gt("Never say")}>
         {state?.neverSay.map((rule) => (
@@ -571,6 +642,32 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
   );
 }
 
+/** The knobs a mind-policy proposal changes, as "path before → after". */
+function knobChanges(artifact: TessRsiProposal["artifact"]): string | null {
+  if (artifact.kind !== "mind-policy") return null;
+  const flat = (value: unknown, path = "", out = new Map<string, string>()) => {
+    if (value !== null && typeof value === "object")
+      for (const [k, v] of Object.entries(value)) flat(v, path ? `${path}.${k}` : k, out);
+    else out.set(path, String(value));
+    return out;
+  };
+  const parse = (text: string) => {
+    try {
+      return flat(JSON.parse(text));
+    } catch {
+      return new Map<string, string>();
+    }
+  };
+  const before = parse(artifact.before);
+  const after = parse(artifact.after);
+  const changed = [...after].filter(([k, v]) => before.get(k) !== v);
+  return changed
+    .map(
+      ([k, v]) => `${k.replace(/^(contextPolicy|retrieval)\./, "")} ${before.get(k) ?? "?"} → ${v}`,
+    )
+    .join(", ");
+}
+
 function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
   const gt = useGT();
   const page = useServerResource(prepared, getTessRsiApprovalPage);
@@ -594,6 +691,24 @@ function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
             />
           }
         />
+        <SettingsRow
+          title={gt("Tune memory recall now")}
+          description={gt(
+            "Tries small changes to how Tess picks memories, scored on your own past turns. It only proposes; nothing changes until you approve. Also runs on its own once a day while you're away.",
+          )}
+          control={
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={rsi === null || rsi.killSwitchEngaged || page.busy}
+              onClick={() =>
+                void page.act(() => startTessRsiCycle(prepared, { layer: "tess-memory" }))
+              }
+            >
+              {gt("Tune now")}
+            </Button>
+          }
+        />
         {rsi?.pendingProposals.length === 0 ? (
           <SettingsRow title={gt("No proposals waiting for you.")} />
         ) : null}
@@ -601,7 +716,9 @@ function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
           <SettingsRow
             key={proposal.id}
             title={proposal.title}
-            description={proposal.summary}
+            description={[proposal.summary, knobChanges(proposal.artifact)]
+              .filter(Boolean)
+              .join(" ")}
             control={
               <div className="flex gap-1">
                 <Button
@@ -638,7 +755,9 @@ function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
           <SettingsRow
             key={proposal.id}
             title={proposal.title}
-            description={proposal.status}
+            description={[proposal.status, knobChanges(proposal.artifact)]
+              .filter(Boolean)
+              .join(": ")}
             control={
               proposal.status === "applied" || proposal.status === "approved" ? (
                 <Button
