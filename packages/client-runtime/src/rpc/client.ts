@@ -79,6 +79,7 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.subscribePreviewEvents
   | typeof WS_METHODS.subscribeBackgroundWorkspaceEvents
   | typeof WS_METHODS.subscribeScreenControlEvents
+  | typeof WS_METHODS.subscribeBrowserExtensionEvents
   | typeof WS_METHODS.subscribeDiscoveredLocalServers
   | typeof WS_METHODS.subscribeDeviceState
   | typeof WS_METHODS.subscribeResourceTelemetry

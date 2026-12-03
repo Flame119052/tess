@@ -138,6 +138,20 @@ import {
   ScreenControlStopInput,
 } from "./screenControl.ts";
 import {
+  BrowserExtensionActInput,
+  BrowserExtensionActResult,
+  BrowserExtensionError,
+  BrowserExtensionEvent,
+  BrowserExtensionOpenInput,
+  BrowserExtensionPairStartInput,
+  BrowserExtensionPairStartResult,
+  BrowserExtensionSession,
+  BrowserExtensionStatusInput,
+  BrowserExtensionStatusResult,
+  BrowserExtensionStopInput,
+  BrowserExtensionUnpairInput,
+} from "./browserExtension.ts";
+import {
   AgentSessionImportInput,
   AgentSessionImportProjectChangedError,
   AgentSessionImportProjectNotFoundError,
@@ -542,6 +556,12 @@ export const WS_METHODS = {
   screenControlStatus: "screenControl.status",
   screenControlAct: "screenControl.act",
   screenControlStop: "screenControl.stop",
+  browserExtensionPairStart: "browserExtension.pairStart",
+  browserExtensionStatus: "browserExtension.status",
+  browserExtensionUnpair: "browserExtension.unpair",
+  browserExtensionOpen: "browserExtension.open",
+  browserExtensionAct: "browserExtension.act",
+  browserExtensionStop: "browserExtension.stop",
   filesystemGetMetadata: "filesystem.getMetadata",
   agentSessionsScan: "agentSessions.scan",
   agentSessionsImport: "agentSessions.import",
@@ -775,6 +795,7 @@ export const WS_METHODS = {
   subscribePreviewEvents: "subscribePreviewEvents",
   subscribeBackgroundWorkspaceEvents: "subscribeBackgroundWorkspaceEvents",
   subscribeScreenControlEvents: "subscribeScreenControlEvents",
+  subscribeBrowserExtensionEvents: "subscribeBrowserExtensionEvents",
   subscribeDiscoveredLocalServers: "subscribeDiscoveredLocalServers",
   subscribeDeviceState: "subscribeDeviceState",
   subscribeServerConfig: "subscribeServerConfig",
@@ -2104,6 +2125,49 @@ const WsSubscribeBackgroundWorkspaceEventsRpc = Rpc.make(
   },
 );
 
+const WsBrowserExtensionPairStartRpc = Rpc.make(WS_METHODS.browserExtensionPairStart, {
+  payload: BrowserExtensionPairStartInput,
+  success: BrowserExtensionPairStartResult,
+  error: Schema.Union([BrowserExtensionError, EnvironmentAuthorizationError]),
+});
+
+const WsBrowserExtensionStatusRpc = Rpc.make(WS_METHODS.browserExtensionStatus, {
+  payload: BrowserExtensionStatusInput,
+  success: BrowserExtensionStatusResult,
+  error: Schema.Union([BrowserExtensionError, EnvironmentAuthorizationError]),
+});
+
+const WsBrowserExtensionUnpairRpc = Rpc.make(WS_METHODS.browserExtensionUnpair, {
+  payload: BrowserExtensionUnpairInput,
+  success: Schema.Struct({ removed: Schema.Boolean }),
+  error: Schema.Union([BrowserExtensionError, EnvironmentAuthorizationError]),
+});
+
+const WsBrowserExtensionOpenRpc = Rpc.make(WS_METHODS.browserExtensionOpen, {
+  payload: BrowserExtensionOpenInput,
+  success: BrowserExtensionSession,
+  error: Schema.Union([BrowserExtensionError, EnvironmentAuthorizationError]),
+});
+
+const WsBrowserExtensionActRpc = Rpc.make(WS_METHODS.browserExtensionAct, {
+  payload: BrowserExtensionActInput,
+  success: BrowserExtensionActResult,
+  error: Schema.Union([BrowserExtensionError, EnvironmentAuthorizationError]),
+});
+
+const WsBrowserExtensionStopRpc = Rpc.make(WS_METHODS.browserExtensionStop, {
+  payload: BrowserExtensionStopInput,
+  success: Schema.NullOr(BrowserExtensionSession),
+  error: Schema.Union([BrowserExtensionError, EnvironmentAuthorizationError]),
+});
+
+const WsSubscribeBrowserExtensionEventsRpc = Rpc.make(WS_METHODS.subscribeBrowserExtensionEvents, {
+  payload: Schema.Struct({}),
+  success: BrowserExtensionEvent,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
 const WsPreviewOpenRpc = Rpc.make(WS_METHODS.previewOpen, {
   payload: PreviewOpenInput,
   success: PreviewSessionSnapshot,
@@ -2824,6 +2888,13 @@ export const WsRpcGroup = RpcGroup.make(
   WsScreenControlStopRpc,
   WsSubscribeScreenControlEventsRpc,
   WsSubscribeBackgroundWorkspaceEventsRpc,
+  WsBrowserExtensionPairStartRpc,
+  WsBrowserExtensionStatusRpc,
+  WsBrowserExtensionUnpairRpc,
+  WsBrowserExtensionOpenRpc,
+  WsBrowserExtensionActRpc,
+  WsBrowserExtensionStopRpc,
+  WsSubscribeBrowserExtensionEventsRpc,
   WsPreviewOpenRpc,
   WsPreviewResizeRpc,
   WsPreviewAdjustRpc,

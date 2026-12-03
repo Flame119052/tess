@@ -61,6 +61,7 @@ export * from "./project.ts";
 export * from "./workspaceFolders.ts";
 export * from "./backgroundWorkspace.ts";
 export * from "./screenControl.ts";
+export * from "./browserExtension.ts";
 export * from "./filesystem.ts";
 export * from "./agentSessions.ts";
 export * from "./assets.ts";

@@ -41,6 +41,7 @@ import {
 } from "../panelAnimations";
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { BackgroundWorkspaceIndicator } from "./BackgroundWorkspaceIndicator";
+import { BrowserExtensionIndicator } from "./BrowserExtensionIndicator";
 import { ScreenControlIndicator } from "./ScreenControlIndicator";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import ThreadSidebar from "./Sidebar";
@@ -506,6 +507,7 @@ export function AppSidebarLayout({
         <SidebarControl showSidebar={showSidebar} />
         <BackgroundWorkspaceIndicator />
         <ScreenControlIndicator />
+        <BrowserExtensionIndicator />
         {isElectron ? <HistorySwipeNavigation /> : null}
       </SidebarProvider>
     </PanelAnimationSuppressionProvider>

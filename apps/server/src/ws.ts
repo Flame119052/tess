@@ -232,6 +232,7 @@ import * as KnownWorkspaces from "./workspace/KnownWorkspaces.ts";
 import * as WorkspaceFileSystem from "./workspace/WorkspaceFileSystem.ts";
 import * as BackgroundWorkspaceService from "./workspace/background/BackgroundWorkspaceService.ts";
 import * as ScreenControlService from "./screen/ScreenControlService.ts";
+import * as BrowserExtensionService from "./browserExtension/BrowserExtensionService.ts";
 import { readWorkflowScript } from "./orchestration-v2/workflowScriptQuery.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
@@ -1607,6 +1608,7 @@ export const layerWsRpc = (
       const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
       const backgroundWorkspace = yield* BackgroundWorkspaceService.BackgroundWorkspaceService;
       const screenControl = yield* ScreenControlService.ScreenControlService;
+      const browserExtension = yield* BrowserExtensionService.BrowserExtensionService;
       const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
@@ -3514,6 +3516,13 @@ export const layerWsRpc = (
         [WS_METHODS.screenControlAct]: (input) => screenControl.act(input),
         [WS_METHODS.screenControlStop]: (input) => screenControl.stop(input),
         [WS_METHODS.subscribeScreenControlEvents]: (_input) => screenControl.events,
+        [WS_METHODS.browserExtensionPairStart]: (input) => browserExtension.pairStart(input),
+        [WS_METHODS.browserExtensionStatus]: (_input) => browserExtension.status,
+        [WS_METHODS.browserExtensionUnpair]: (input) => browserExtension.unpair(input),
+        [WS_METHODS.browserExtensionOpen]: (input) => browserExtension.open(input),
+        [WS_METHODS.browserExtensionAct]: (input) => browserExtension.act(input),
+        [WS_METHODS.browserExtensionStop]: (input) => browserExtension.stop(input),
+        [WS_METHODS.subscribeBrowserExtensionEvents]: (_input) => browserExtension.events,
         [WS_METHODS.deviceConfigure]: (input) => deviceService.configure(input),
         [WS_METHODS.deviceTestHost]: (input) => deviceService.testHost(input),
         [WS_METHODS.deviceEasAccount]: (input) => deviceService.easAccount(input),

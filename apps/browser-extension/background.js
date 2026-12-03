@@ -1,0 +1,545 @@
+const STORAGE_KEYS = ["browserId", "token", "relayPort"];
+const controlledSessions = new Map();
+const tabOwners = new Map();
+let socket = null;
+let challengeNonce = null;
+let handshake = null;
+let reconnectTimer = null;
+let connectionState = {
+  connected: false,
+  browserId: null,
+  relayPort: null,
+  lastError: null,
+};
+
+const browserName = () => {
+  const agent = navigator.userAgent;
+  if (agent.includes("Edg/")) return "Edge";
+  if (agent.includes("OPR/")) return "Opera";
+  if (agent.includes("Brave/")) return "Brave";
+  return "Chrome";
+};
+
+const stored = () => chrome.storage.local.get(STORAGE_KEYS);
+
+const setBadge = async () => {
+  const active = controlledSessions.size > 0;
+  await chrome.action.setBadgeBackgroundColor({ color: active ? "#7c3aed" : "#666666" });
+  await chrome.action.setBadgeText({ text: active ? "TESS" : "" });
+};
+
+const sessionRecord = (sessionId) => {
+  if (!controlledSessions.has(sessionId)) {
+    controlledSessions.set(sessionId, {
+      ownedTabs: new Set(),
+      sharedTabs: new Set(),
+      handoff: false,
+    });
+  }
+  return controlledSessions.get(sessionId);
+};
+
+const rememberTab = (sessionId, tabId, shared) => {
+  const record = sessionRecord(sessionId);
+  if (shared) record.sharedTabs.add(tabId);
+  else record.ownedTabs.add(tabId);
+  tabOwners.set(tabId, { sessionId, shared });
+  void setBadge();
+};
+
+const forgetTab = (tabId) => {
+  const owner = tabOwners.get(tabId);
+  if (!owner) return;
+  tabOwners.delete(tabId);
+  const record = controlledSessions.get(owner.sessionId);
+  if (record) {
+    record.ownedTabs.delete(tabId);
+    record.sharedTabs.delete(tabId);
+    if (record.ownedTabs.size === 0 && record.sharedTabs.size === 0) {
+      controlledSessions.delete(owner.sessionId);
+    }
+  }
+  void setBadge();
+};
+
+chrome.tabs.onRemoved.addListener((tabId) => forgetTab(tabId));
+
+const hex = (buffer) =>
+  Array.from(new Uint8Array(buffer), (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+const hmacProof = async (token, nonce) => {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(token),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  return hex(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(nonce)));
+};
+
+const updateState = async (patch) => {
+  connectionState = { ...connectionState, ...patch };
+  try {
+    await chrome.runtime.sendMessage({ type: "bridgeState", state: publicState() });
+  } catch {}
+};
+
+const publicState = () => ({
+  ...connectionState,
+  activeSessions: controlledSessions.size,
+  controlledTabs: tabOwners.size,
+});
+
+const closeSocket = () => {
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (socket !== null) {
+    const current = socket;
+    socket = null;
+    try {
+      current.close();
+    } catch {}
+  }
+  challengeNonce = null;
+};
+
+const waitForHandshake = () =>
+  new Promise((resolve, reject) => {
+    handshake = { resolve, reject };
+  });
+
+const openSocket = (relayPort) =>
+  new Promise((resolve, reject) => {
+    closeSocket();
+    const ws = new WebSocket(`ws://127.0.0.1:${relayPort}`);
+    socket = ws;
+    const timer = setTimeout(() => reject(new Error("The local Tess relay did not answer.")), 5000);
+    ws.onopen = () => {
+      clearTimeout(timer);
+      resolve(ws);
+    };
+    ws.onerror = () => {
+      clearTimeout(timer);
+      reject(new Error("Could not connect to the local Tess relay."));
+    };
+    ws.onclose = () => {
+      if (socket === ws) socket = null;
+      void updateState({ connected: false });
+      void stored().then((values) => {
+        if (values.browserId && values.token && values.relayPort) scheduleReconnect();
+      });
+    };
+    ws.onmessage = (event) => void handleRelayMessage(event);
+  });
+
+const send = (message) => {
+  if (socket === null || socket.readyState !== WebSocket.OPEN) {
+    throw new Error("The Tess relay is not connected.");
+  }
+  socket.send(JSON.stringify(message));
+};
+
+const scheduleReconnect = () => {
+  if (reconnectTimer !== null) return;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    void reconnect().catch(() => scheduleReconnect());
+  }, 2500);
+};
+
+const pair = async (pairingText) => {
+  const match = pairingText
+    .trim()
+    .match(/^(\d{2,5})\s*:\s*([0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4})$/i);
+  if (!match) throw new Error("Paste the pairing text as port:CODE, for example 45123:ABCD-EFGH.");
+  const relayPort = Number(match[1]);
+  const code = match[2].toUpperCase();
+  const ws = await openSocket(relayPort);
+  const waiting = waitForHandshake();
+  ws.send(JSON.stringify({ type: "hello", code, browserName: browserName() }));
+  const message = await waiting;
+  if (
+    message.type !== "paired" ||
+    typeof message.browserId !== "string" ||
+    typeof message.token !== "string"
+  ) {
+    throw new Error("Tess did not accept that pairing code.");
+  }
+  await chrome.storage.local.set({ browserId: message.browserId, token: message.token, relayPort });
+  await updateState({ connected: true, browserId: message.browserId, relayPort, lastError: null });
+  return publicState();
+};
+
+const reconnect = async () => {
+  const values = await stored();
+  if (!values.browserId || !values.token || !values.relayPort) {
+    await updateState({ connected: false, browserId: null, relayPort: null });
+    return publicState();
+  }
+  const ws = await openSocket(Number(values.relayPort));
+  const challenge = new Promise((resolve, reject) => {
+    const started = Date.now();
+    const check = () => {
+      if (challengeNonce) resolve(challengeNonce);
+      else if (Date.now() - started > 5000)
+        reject(new Error("The Tess relay did not send a pairing challenge."));
+      else setTimeout(check, 20);
+    };
+    check();
+  });
+  const nonce = await challenge;
+  const proof = await hmacProof(String(values.token), String(nonce));
+  const waiting = waitForHandshake();
+  ws.send(
+    JSON.stringify({
+      type: "hello",
+      browserId: values.browserId,
+      proof,
+      browserName: browserName(),
+    }),
+  );
+  const message = await waiting;
+  if (message.type !== "ready") throw new Error("Tess rejected this browser's pairing.");
+  await updateState({
+    connected: true,
+    browserId: String(values.browserId),
+    relayPort: Number(values.relayPort),
+    lastError: null,
+  });
+  return publicState();
+};
+
+const waitForTabLoad = (tabId) =>
+  new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      chrome.tabs.onUpdated.removeListener(listener);
+      resolve();
+    }, 8000);
+    const listener = (updatedTabId, changeInfo) => {
+      if (updatedTabId === tabId && changeInfo.status === "complete") {
+        clearTimeout(timer);
+        chrome.tabs.onUpdated.removeListener(listener);
+        resolve();
+      }
+    };
+    chrome.tabs.onUpdated.addListener(listener);
+  });
+
+const groupTab = async (tab) => {
+  try {
+    const groupId = await chrome.tabs.group({ tabIds: [tab.id] });
+    await chrome.tabGroups.update(groupId, { title: "Tess", color: "purple", collapsed: true });
+    return groupId;
+  } catch {
+    return undefined;
+  }
+};
+
+const openTab = async (action) => {
+  const sessionId = String(action.sessionId || "default");
+  let tab;
+  let shared = false;
+  if (typeof action.sharedTabId === "number") {
+    shared = true;
+    tab = await chrome.tabs.update(action.sharedTabId, { url: action.url, active: true });
+  } else {
+    tab = await chrome.tabs.create({ url: action.url, active: false });
+  }
+  if (!tab || typeof tab.id !== "number") throw new Error("The browser did not open a tab.");
+  await waitForTabLoad(tab.id);
+  tab = await chrome.tabs.get(tab.id);
+  rememberTab(sessionId, tab.id, shared);
+  const groupId = shared ? undefined : await groupTab(tab);
+  return {
+    tabId: tab.id,
+    windowId: tab.windowId,
+    ...(groupId === undefined ? {} : { groupId }),
+    url: tab.url || action.url,
+    title: tab.title || "",
+  };
+};
+
+const resolveTabId = (action) => {
+  if (typeof action.tabId === "number") return action.tabId;
+  const owner = tabOwners.values().next().value;
+  if (owner) {
+    for (const [tabId, candidate] of tabOwners.entries()) {
+      if (candidate.sessionId === action.sessionId) return tabId;
+    }
+  }
+  for (const tabId of tabOwners.keys()) return tabId;
+  throw new Error("Tess does not control a browser tab yet.");
+};
+
+const assertControlledTab = (action) => {
+  const tabId = resolveTabId(action);
+  const owner = tabOwners.get(tabId);
+  if (!owner) throw new Error("That tab is not controlled by Tess.");
+  if (action.sessionId && owner.sessionId !== action.sessionId) {
+    throw new Error("That tab belongs to a different Tess browser session.");
+  }
+  return tabId;
+};
+
+function collectPageSnapshot() {
+  const elements = Array.from(
+    document.querySelectorAll(
+      "a,button,input,textarea,select,[role='button'],[contenteditable='true']",
+    ),
+  ).slice(0, 160);
+  const refs = elements
+    .map((element, index) => {
+      if (!(element instanceof HTMLElement)) return null;
+      if (!element.dataset.tessRef) element.dataset.tessRef = `b${index + 1}`;
+      const rect = element.getBoundingClientRect();
+      const label =
+        element.getAttribute("aria-label") ||
+        element.getAttribute("placeholder") ||
+        element.getAttribute("title") ||
+        element.textContent ||
+        element.getAttribute("value") ||
+        "";
+      return {
+        ref: element.dataset.tessRef,
+        role: element.getAttribute("role") || element.tagName.toLowerCase(),
+        name: label.replace(/\s+/g, " ").trim().slice(0, 180),
+        x: Math.round(rect.x),
+        y: Math.round(rect.y),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+      };
+    })
+    .filter(Boolean);
+  return {
+    url: location.href,
+    title: document.title,
+    text: (document.body?.innerText || "").slice(0, 6000),
+    refs,
+  };
+}
+
+function clickPageRef(ref) {
+  const element = document.querySelector(`[data-tess-ref="${CSS.escape(ref)}"]`);
+  if (!(element instanceof HTMLElement))
+    return { ok: false, error: `No element ${ref} is visible.` };
+  element.scrollIntoView({ block: "center", inline: "center" });
+  element.click();
+  return { ok: true };
+}
+
+function typePageRef(ref, text, submit) {
+  const element = document.querySelector(`[data-tess-ref="${CSS.escape(ref)}"]`);
+  if (!(element instanceof HTMLElement))
+    return { ok: false, error: `No element ${ref} is visible.` };
+  element.scrollIntoView({ block: "center", inline: "center" });
+  element.focus();
+  if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+    element.value = text;
+  } else if (element.isContentEditable) {
+    element.textContent = text;
+  } else {
+    return { ok: false, error: `${ref} is not editable.` };
+  }
+  element.dispatchEvent(
+    new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }),
+  );
+  element.dispatchEvent(new Event("change", { bubbles: true }));
+  if (submit) {
+    if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+      if (element.form) element.form.requestSubmit();
+      else element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    }
+  }
+  return { ok: true };
+}
+
+const executeInTab = async (tabId, func, args = []) => {
+  const [result] = await chrome.scripting.executeScript({ target: { tabId }, func, args });
+  if (result?.result && typeof result.result === "object" && result.result.ok === false) {
+    throw new Error(result.result.error || "The page action failed.");
+  }
+  return result?.result ?? {};
+};
+
+const captureTab = async (tabId) => {
+  const target = { tabId };
+  await chrome.debugger.attach(target, "1.3");
+  try {
+    const result = await chrome.debugger.sendCommand(target, "Page.captureScreenshot", {
+      format: "png",
+      captureBeyondViewport: false,
+    });
+    return { mimeType: "image/png", data: result.data };
+  } finally {
+    try {
+      await chrome.debugger.detach(target);
+    } catch {}
+  }
+};
+
+const stopSession = async (sessionId) => {
+  const record = controlledSessions.get(sessionId);
+  if (!record) return { ok: true, alreadyStopped: true };
+  for (const tabId of Array.from(record.ownedTabs)) {
+    try {
+      await chrome.tabs.remove(tabId);
+    } catch {}
+    forgetTab(tabId);
+  }
+  for (const tabId of Array.from(record.sharedTabs)) forgetTab(tabId);
+  controlledSessions.delete(sessionId);
+  await setBadge();
+  return { ok: true };
+};
+
+const executeAction = async (action) => {
+  switch (action.kind) {
+    case "open":
+      return openTab(action);
+    case "read": {
+      const tabId = assertControlledTab(action);
+      return executeInTab(tabId, collectPageSnapshot);
+    }
+    case "click": {
+      const tabId = assertControlledTab(action);
+      return executeInTab(tabId, clickPageRef, [String(action.ref)]);
+    }
+    case "type": {
+      const tabId = assertControlledTab(action);
+      return executeInTab(tabId, typePageRef, [
+        String(action.ref),
+        String(action.text || ""),
+        action.submit === true,
+      ]);
+    }
+    case "scroll": {
+      const tabId = assertControlledTab(action);
+      return executeInTab(
+        tabId,
+        (deltaX, deltaY) => {
+          window.scrollBy(deltaX || 0, deltaY || 0);
+          return { ok: true, x: window.scrollX, y: window.scrollY };
+        },
+        [Number(action.deltaX || 0), Number(action.deltaY || 0)],
+      );
+    }
+    case "screenshot": {
+      const tabId = assertControlledTab(action);
+      return captureTab(tabId);
+    }
+    case "handoff": {
+      const tabId = assertControlledTab(action);
+      const tab = await chrome.tabs.update(tabId, { active: true });
+      if (tab?.windowId) await chrome.windows.update(tab.windowId, { focused: true });
+      const owner = tabOwners.get(tabId);
+      if (owner) sessionRecord(owner.sessionId).handoff = true;
+      await chrome.action.setBadgeText({ text: "YOU" });
+      return { ok: true, handedOff: true };
+    }
+    case "continue": {
+      const tabId = assertControlledTab(action);
+      const owner = tabOwners.get(tabId);
+      if (owner) sessionRecord(owner.sessionId).handoff = false;
+      await setBadge();
+      return { ok: true, continued: true };
+    }
+    case "closeTab": {
+      const tabId = assertControlledTab(action);
+      const owner = tabOwners.get(tabId);
+      if (owner?.shared)
+        throw new Error(
+          "Tess cannot close a tab the user shared; stop only releases control of it.",
+        );
+      await chrome.tabs.remove(tabId);
+      forgetTab(tabId);
+      return { ok: true, closed: true };
+    }
+    case "stop":
+      return stopSession(String(action.sessionId || ""));
+    default:
+      throw new Error(`Unsupported browser action ${String(action.kind)}.`);
+  }
+};
+
+const handleRelayMessage = async (event) => {
+  let message;
+  try {
+    message = JSON.parse(String(event.data));
+  } catch {
+    return;
+  }
+  if (message.type === "challenge") {
+    challengeNonce = message.nonce;
+    return;
+  }
+  if (message.type === "paired" || message.type === "ready") {
+    handshake?.resolve(message);
+    handshake = null;
+    return;
+  }
+  if (message.type === "error") {
+    handshake?.reject(
+      new Error(String(message.error || "The Tess relay rejected the connection.")),
+    );
+    handshake = null;
+    await updateState({ connected: false, lastError: String(message.error || "relay error") });
+    return;
+  }
+  if (message.type !== "command") return;
+  try {
+    const result = await executeAction(message.action || {});
+    send({ type: "result", requestId: message.requestId, ok: true, result });
+  } catch (error) {
+    send({
+      type: "result",
+      requestId: message.requestId,
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+};
+
+const unpair = async () => {
+  closeSocket();
+  await chrome.storage.local.remove(STORAGE_KEYS);
+  await updateState({ connected: false, browserId: null, relayPort: null, lastError: null });
+  return publicState();
+};
+
+const stopAll = async () => {
+  const sessionIds = Array.from(controlledSessions.keys());
+  for (const sessionId of sessionIds) await stopSession(sessionId);
+  for (const sessionId of sessionIds) {
+    try {
+      send({ type: "userStop", sessionId });
+    } catch {}
+  }
+  return publicState();
+};
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  void (async () => {
+    try {
+      if (message.type === "popupPair") return await pair(String(message.pairingText || ""));
+      if (message.type === "popupReconnect") return await reconnect();
+      if (message.type === "popupUnpair") return await unpair();
+      if (message.type === "popupStopAll") return await stopAll();
+      return publicState();
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error), ...publicState() };
+    }
+  })().then(sendResponse);
+  return true;
+});
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === "tess-reconnect") void reconnect().catch(() => undefined);
+});
+chrome.runtime.onStartup.addListener(() => void reconnect().catch(() => undefined));
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.alarms.create("tess-reconnect", { periodInMinutes: 1 });
+  void reconnect().catch(() => undefined);
+});

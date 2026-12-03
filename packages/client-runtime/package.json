@@ -235,6 +235,10 @@
       "types": "./src/state/screenControl.ts",
       "default": "./src/state/screenControl.ts"
     },
+    "./state/browserExtension": {
+      "types": "./src/state/browserExtension.ts",
+      "default": "./src/state/browserExtension.ts"
+    },
     "./state/attachments": {
       "types": "./src/state/attachments.ts",
       "default": "./src/state/attachments.ts"

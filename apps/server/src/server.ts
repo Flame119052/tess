@@ -66,6 +66,8 @@ import * as TessHttp from "./tess/http.ts";
 import * as TessBrowserHttp from "./tess/browserHttp.ts";
 import { layerTessBrowserToolRegistration } from "./tess/TessBrowserTools.ts";
 import { layerTessScreenToolRegistration } from "./tess/TessScreenTools.ts";
+import { layerTessExtensionToolRegistration } from "./tess/TessExtensionTools.ts";
+import * as BrowserExtensionService from "./browserExtension/BrowserExtensionService.ts";
 import * as TessBrowserService from "./tess/TessBrowserService.ts";
 import { layerTessWorkerToolRegistration } from "./tess/TessWorkerTools.ts";
 import * as TessWorkerService from "./tess/TessWorkerService.ts";
@@ -927,13 +929,16 @@ const layerCommandReadiness = HttpRouter.middleware(
 // subscription adapter that runs turns through an already-connected provider CLI.
 const layerTessRuntime = Layer.mergeAll(
   TessRuntimeService.layer,
+  BrowserExtensionService.layer,
   layerTessWorkerToolRegistration,
   layerTessBrowserToolRegistration,
   layerTessScreenToolRegistration,
+  layerTessExtensionToolRegistration,
 ).pipe(
   Layer.provide(TessModelClient.layer),
   Layer.provide(TessWorkerService.layer),
   Layer.provide(TessBrowserService.layer),
+  Layer.provide(BrowserExtensionService.layer),
   Layer.provide(ScreenControlService.layer.pipe(Layer.provide(TessWorkspaceNative.layer))),
   Layer.provide(TessToolRegistry.layer),
   Layer.provide(TessTraceRecorder.layer),
