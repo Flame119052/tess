@@ -5709,5 +5709,6 @@
   "201490988858b511": "zurückgezogen von {by}",
   "46d614fa7b4bf1e5": "Workflow-Ausführungen",
   "a0501551e89b91e3": "Provider automatisch aktualisieren",
-  "b6567df306a2039b": "Aktualisiert installierte Provider-CLIs im Hintergrund automatisch auf die neueste kompatible Version, wenn sie inaktiv sind."
+  "b6567df306a2039b": "Aktualisiert installierte Provider-CLIs im Hintergrund automatisch auf die neueste kompatible Version, wenn sie inaktiv sind.",
+  "1fb4b6adec9303c7": "T3 Connect ist in diesem Build nicht verfügbar."
 }

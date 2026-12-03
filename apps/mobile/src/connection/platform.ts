@@ -19,6 +19,7 @@ import Constants from "expo-constants";
 import * as Network from "expo-network";
 import { AppState } from "react-native";
 
+import { hasCloudPublicConfig } from "../features/cloud/publicConfig";
 import { authClientMetadata } from "../lib/authClientMetadata";
 import * as Runtime from "../lib/runtime";
 import * as MobileStorage from "../persistence/mobile-storage";
@@ -184,6 +185,7 @@ const layerCapabilities = Layer.effectContext(
         }),
       }),
     ).pipe(
+      Context.add(ClientCapabilities.RelayConnectivity, { enabled: hasCloudPublicConfig() }),
       Context.add(
         ClientCapabilities.PrimaryEnvironmentAuth,
         ClientCapabilities.PrimaryEnvironmentAuth.of({

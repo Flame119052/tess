@@ -52,6 +52,7 @@ import {
   entryWithRoutes,
   findRouteToSameAddress,
   hasSavedBearerRoute,
+  isRelayRoute,
   mergeLearnedRoutes,
   routesAfterRemoving,
   upsertRoute,
@@ -222,6 +223,7 @@ export const make = Effect.gen(function* () {
   const driver = yield* ConnectionDriver.ConnectionDriver;
   const wakeups = yield* ConnectionWakeups.ConnectionWakeups;
   const ssh = yield* ClientCapabilities.SshEnvironmentGateway;
+  const relayConnectivity = yield* ClientCapabilities.RelayConnectivity;
   const persistedTargets = yield* storage.list;
   const disabledEnvironmentIds = new Set(yield* storage.listDisabled);
   const loadRoute = Effect.fn("EnvironmentRegistry.loadRoute")(function* (
@@ -239,35 +241,39 @@ export const make = Effect.gen(function* () {
     routes.push(target);
     persistedRoutesByEnvironment.set(target.environmentId, routes);
   }
-  const initialEntries = new Map(
-    yield* Effect.forEach(
-      persistedRoutesByEnvironment,
-      Effect.fn("EnvironmentRegistry.loadCatalogEntry")(function* ([environmentId, targets]) {
-        const loaded = yield* Effect.forEach(targets, loadRoute, { concurrency: "unbounded" });
-        const seen = new Set<string>();
-        const usable = loaded.filter((route) => {
-          const id = connectionRouteId(route.target);
-          if (seen.has(id)) return false;
-          seen.add(id);
-          return !(id.startsWith("learned:") && Option.isNone(route.profile));
-        });
-        const routes = usable.length > 0 ? usable : loaded.slice(0, 1);
-        const first = routes[0]!;
-        return [
-          environmentId,
-          entryWithRoutes(
-            {
-              target: first.target,
-              profile: first.profile,
-              enabled: !disabledEnvironmentIds.has(environmentId),
-            },
-            routes,
-          ),
-        ] as const;
-      }),
-      { concurrency: "unbounded" },
-    ),
+  const loadedEntries = yield* Effect.forEach(
+    persistedRoutesByEnvironment,
+    Effect.fn("EnvironmentRegistry.loadCatalogEntry")(function* ([environmentId, targets]) {
+      const loaded = yield* Effect.forEach(targets, loadRoute, { concurrency: "unbounded" });
+      const seen = new Set<string>();
+      const usable = loaded.filter((route) => {
+        if (!relayConnectivity.enabled && isRelayRoute(route)) return false;
+        const id = connectionRouteId(route.target);
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return !(id.startsWith("learned:") && Option.isNone(route.profile));
+      });
+      const fallback = relayConnectivity.enabled
+        ? loaded.slice(0, 1)
+        : loaded.filter((route) => !isRelayRoute(route)).slice(0, 1);
+      const routes = usable.length > 0 ? usable : fallback;
+      const first = routes[0];
+      if (first === undefined) return null;
+      return [
+        environmentId,
+        entryWithRoutes(
+          {
+            target: first.target,
+            profile: first.profile,
+            enabled: !disabledEnvironmentIds.has(environmentId),
+          },
+          routes,
+        ),
+      ] as const;
+    }),
+    { concurrency: "unbounded" },
   );
+  const initialEntries = new Map(loadedEntries.filter((entry) => entry !== null));
   const entries =
     yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>>(initialEntries);
   const networkStatus = yield* SubscriptionRef.make(yield* connectivity.status);
@@ -276,7 +282,7 @@ export const make = Effect.gen(function* () {
   >(new Map());
   const platformEnvironmentIds = yield* Ref.make<ReadonlySet<EnvironmentId>>(new Set());
   const persistedEnvironmentIds = yield* Ref.make<ReadonlySet<EnvironmentId>>(
-    new Set(persistedRoutesByEnvironment.keys()),
+    new Set(initialEntries.keys()),
   );
   interface LeaseLock {
     readonly semaphore: Semaphore.Semaphore;
@@ -475,7 +481,7 @@ export const make = Effect.gen(function* () {
       return;
     }
     yield* Effect.forEach(
-      persistedRoutesByEnvironment.keys(),
+      initialEntries.keys(),
       (environmentId) =>
         acquireSupervisor(environmentId).pipe(
           Effect.catchTags({ EnvironmentNotRegisteredError: () => Effect.void }),
@@ -572,6 +578,12 @@ export const make = Effect.gen(function* () {
     const registered = connectionRegistrationCatalogEntry(registration);
     const environmentId = registered.target.environmentId;
     const route: ConnectionRoute = { target: registered.target, profile: registered.profile };
+    if (!relayConnectivity.enabled && isRelayRoute(route)) {
+      return yield* new ConnectionBlockedError({
+        reason: "configuration",
+        ...translatableDetail(msg("T3 Connect is not available in this build.")),
+      });
+    }
     return yield* withLeaseLock(
       environmentId,
       Effect.gen(function* () {

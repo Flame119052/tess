@@ -5709,5 +5709,6 @@
   "201490988858b511": "återkallad av {by}",
   "46d614fa7b4bf1e5": "Arbetsflödeskörningar",
   "a0501551e89b91e3": "Uppdatera providers automatiskt",
-  "b6567df306a2039b": "Uppdaterar installerade provider-CLI:er automatiskt till den senaste kompatibla versionen i bakgrunden när de är inaktiva."
+  "b6567df306a2039b": "Uppdaterar installerade provider-CLI:er automatiskt till den senaste kompatibla versionen i bakgrunden när de är inaktiva.",
+  "1fb4b6adec9303c7": "T3 Connect är inte tillgängligt i den här versionen."
 }

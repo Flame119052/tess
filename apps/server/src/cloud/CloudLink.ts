@@ -98,7 +98,7 @@ import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { relayUrlConfig } from "./publicConfig.ts";
+import { CloudPublicConfigAccess, relayUrlConfig } from "./publicConfig.ts";
 import {
   filterRelayResponse,
   relayRequestError,
@@ -529,6 +529,51 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
+  const cloudPublicConfig = yield* CloudPublicConfigAccess;
+
+  if (!cloudPublicConfig.enabled) {
+    const unconfigured = Effect.fn("CloudLink.unconfigured")(function* () {
+      return yield* new CloudLinkInternalError({ operation: "relay-url-unconfigured" });
+    });
+    const notLinkedState = Effect.fn("CloudLink.unconfiguredLinkState")(() =>
+      Effect.succeed({
+        linked: false,
+        linkRevoked: false,
+        cloudUserId: null,
+        relayUrl: null,
+        relayIssuer: null,
+        managedTunnelActive: false,
+        publishAgentActivity: false,
+        holdWebhooksWhileOffline: false,
+      } satisfies EnvironmentCloudLinkStateResult),
+    );
+    const notLinked = Effect.fn("CloudLink.unconfiguredRegistration")(() =>
+      Effect.succeed({ status: "not_linked" as const }),
+    );
+    const notDesired = Effect.fn("CloudLink.unconfiguredDesired")(() => Effect.succeed(null));
+    const notStarted = Effect.fn("CloudLink.unconfiguredTunnel")(() => Effect.succeed(false));
+    const disabledUnlink = Effect.fn("CloudLink.unconfiguredUnlink")(() =>
+      Effect.succeed({
+        ok: true,
+        endpointRuntimeStatus: { status: "disabled" },
+      } satisfies EnvironmentCloudRelayConfigResult),
+    );
+    return CloudLink.of({
+      linkProof: unconfigured,
+      applyRelayConfig: unconfigured,
+      linkState: notLinkedState,
+      unlink: disabledUnlink,
+      updatePreferences: unconfigured,
+      updateLiveActivityPreference: unconfigured,
+      answerHealthRequest: unconfigured,
+      mintCredential: unconfigured,
+      reconcileDesiredLinkIfStillDesired: notDesired,
+      registerManagedTunnelRecovery: notLinked,
+      recoverManagedTunnel: notStarted,
+      startManagedTunnelIfOriginConfirmed: notStarted,
+      releaseManagedTunnelOnShutdown: notStarted,
+    });
+  }
 
   // Relay-signed text must not name a file directly; a digest is also a fixed, safe length.
   // Untraced: it runs twice per proof inside the health and mint spans.

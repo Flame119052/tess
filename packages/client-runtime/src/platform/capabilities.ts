@@ -25,6 +25,12 @@ export interface CloudSessionIdentity {
   readonly accountId: string;
 }
 
+export class RelayConnectivity extends Context.Reference<{
+  readonly enabled: boolean;
+}>("@t3tools/client-runtime/platform/capabilities/RelayConnectivity", {
+  defaultValue: () => ({ enabled: true }),
+}) {}
+
 export class CloudSession extends Context.Service<
   CloudSession,
   {

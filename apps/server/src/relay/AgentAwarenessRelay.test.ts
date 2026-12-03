@@ -30,6 +30,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import * as EnvironmentKeys from "../cloud/environmentKeys.ts";
+import { CloudPublicConfigAccess } from "../cloud/publicConfig.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import {
   PUBLISH_AGENT_ACTIVITY_SECRET,
@@ -1245,5 +1246,20 @@ it.effect("catches up after startup without polling after success", () =>
     assert.equal(catchUp.activitySnapshotReads, 3);
     assert.equal(publications.length, 2);
     assert.equal(publications[1]?.state?.threadId, THREAD_ID);
+  }),
+);
+
+it.effect("does not publish to a stored relay link when CloudPublicConfigAccess is disabled", () =>
+  Effect.gen(function* () {
+    const { relay, catchUp, publications } = yield* makeTestRelay({
+      catchUpThreads: [shell()],
+    }).pipe(Effect.provideService(CloudPublicConfigAccess, { enabled: false }));
+    yield* relay.start();
+    yield* TestClock.adjust("10 seconds");
+    yield* relay.publishThread(THREAD_ID);
+    yield* relay.drain;
+
+    assert.equal(catchUp.activitySnapshotReads, 0);
+    assert.equal(publications.length, 0);
   }),
 );

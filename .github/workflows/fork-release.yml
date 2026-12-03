@@ -51,11 +51,6 @@ jobs:
     if: github.repository == 'Flame119052/t3code' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    outputs:
-      clerk_publishable_key: ${{ steps.connect_config.outputs.T3CODE_CLERK_PUBLISHABLE_KEY }}
-      clerk_jwt_template: ${{ steps.connect_config.outputs.T3CODE_CLERK_JWT_TEMPLATE }}
-      clerk_cli_oauth_client_id: ${{ steps.connect_config.outputs.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID }}
-      relay_url: ${{ steps.connect_config.outputs.T3CODE_RELAY_URL }}
     steps:
       - name: Check version and release source
         env:
@@ -86,26 +81,15 @@ jobs:
       - name: Align package versions to release version
         run: node scripts/update-release-package-versions.ts "${{ inputs.version }}"
 
-      # T3 Connect's public configuration is committed in .env.example; upstream's preview builds
-      # read it from there too. Without it the app builds with sign-in blank and every
-      # sign-in or approval screen fails to load.
-      - name: Read public T3 Connect config
-        id: connect_config
-        run: |
-          value() { sed -n "s/^$1=//p" .env.example | head -1; }
-          for name in T3CODE_CLERK_PUBLISHABLE_KEY T3CODE_CLERK_JWT_TEMPLATE T3CODE_CLERK_CLI_OAUTH_CLIENT_ID T3CODE_RELAY_URL; do
-            v="$(value "$name")"
-            [[ -n "$v" ]] || { echo "$name is missing from .env.example; the build cannot ship T3 Connect sign-in." >&2; exit 1; }
-            echo "$name=$v" >> "$GITHUB_OUTPUT"
-          done
-
+      # Fork releases leave T3 Connect's public config blank so Connect stays off across server,
+      # desktop, and web; all machines connect over direct/Tailscale URLs instead.
       - name: Build JS bundle
         env:
           T3CODE_TELEMETRY_CHANNEL: dev
-          T3CODE_CLERK_PUBLISHABLE_KEY: ${{ steps.connect_config.outputs.T3CODE_CLERK_PUBLISHABLE_KEY }}
-          T3CODE_CLERK_JWT_TEMPLATE: ${{ steps.connect_config.outputs.T3CODE_CLERK_JWT_TEMPLATE }}
-          T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: ${{ steps.connect_config.outputs.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID }}
-          T3CODE_RELAY_URL: ${{ steps.connect_config.outputs.T3CODE_RELAY_URL }}
+          T3CODE_CLERK_PUBLISHABLE_KEY: ""
+          T3CODE_CLERK_JWT_TEMPLATE: ""
+          T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: ""
+          T3CODE_RELAY_URL: ""
         run: vp run build:desktop:bundle
 
       - name: Stage web asset manifest
@@ -133,10 +117,10 @@ jobs:
       ref: ${{ inputs.commit }}
       release_channel: nightly
       relay_client_tracing: false
-      clerk_publishable_key: ${{ needs.build_bundle.outputs.clerk_publishable_key }}
-      clerk_jwt_template: ${{ needs.build_bundle.outputs.clerk_jwt_template }}
-      clerk_cli_oauth_client_id: ${{ needs.build_bundle.outputs.clerk_cli_oauth_client_id }}
-      relay_url: ${{ needs.build_bundle.outputs.relay_url }}
+      clerk_publishable_key: ""
+      clerk_jwt_template: ""
+      clerk_cli_oauth_client_id: ""
+      relay_url: ""
       label: Linux x64
       runner: ubuntu-24.04
       platform: linux
@@ -157,10 +141,10 @@ jobs:
       ref: ${{ inputs.commit }}
       release_channel: nightly
       relay_client_tracing: false
-      clerk_publishable_key: ${{ needs.build_bundle.outputs.clerk_publishable_key }}
-      clerk_jwt_template: ${{ needs.build_bundle.outputs.clerk_jwt_template }}
-      clerk_cli_oauth_client_id: ${{ needs.build_bundle.outputs.clerk_cli_oauth_client_id }}
-      relay_url: ${{ needs.build_bundle.outputs.relay_url }}
+      clerk_publishable_key: ""
+      clerk_jwt_template: ""
+      clerk_cli_oauth_client_id: ""
+      relay_url: ""
       label: macOS arm64
       runner: macos-26
       platform: mac

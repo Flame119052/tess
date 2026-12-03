@@ -400,10 +400,22 @@ export function sendsTokenInClear(
   );
 }
 
+export function isRelayRoute(route: ConnectionRoute): boolean {
+  if (route.target._tag === "RelayConnectionTarget") return true;
+  const profile = Option.getOrNull(route.profile);
+  return profile?._tag === "BearerConnectionProfile" && profile.authorization === "t3-connect";
+}
+
 /** Routes a connect may use: none sends a paired token over plain HTTP it wasn't paired over. */
-export function usableRoutes(entry: ConnectionCatalogEntry): ReadonlyArray<ConnectionRoute> {
+export function usableRoutes(
+  entry: ConnectionCatalogEntry,
+  options?: { readonly allowRelay?: boolean },
+): ReadonlyArray<ConnectionRoute> {
   const routes = connectionRoutes(entry);
-  return routes.filter((route) => !sendsTokenInClear(routes, route));
+  const allowRelay = options?.allowRelay ?? true;
+  return routes.filter(
+    (route) => (allowRelay || !isRelayRoute(route)) && !sendsTokenInClear(routes, route),
+  );
 }
 
 export interface ReportedEndpoint {

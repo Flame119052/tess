@@ -8,6 +8,7 @@ import { isRelayTracingEnabled } from "@t3tools/shared/otelEnvironment";
 import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaIssue from "effect/SchemaIssue";
@@ -223,3 +224,9 @@ export const hasCloudPublicConfig = Boolean(
   (process.env.T3CODE_CLERK_PUBLISHABLE_KEY?.trim() || buildTimeClerkPublishableKey) &&
   (process.env.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID?.trim() || buildTimeClerkCliOAuthClientId),
 );
+
+export class CloudPublicConfigAccess extends Context.Reference<{
+  readonly enabled: boolean;
+}>("t3/cloud/publicConfig/CloudPublicConfigAccess", {
+  defaultValue: () => ({ enabled: true }),
+}) {}
