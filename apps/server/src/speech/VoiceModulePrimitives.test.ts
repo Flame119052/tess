@@ -121,7 +121,8 @@ it("returns a deterministic low-confidence result for too-short prosody input", 
   expect(result.tone).toBe("neutral");
   expect(result.confidence).toBe(0);
   expect(result.cues).toEqual(["too_short"]);
-  expect(formatHeardAffectTag(result)).toContain('tone="neutral"');
+  expect(formatHeardAffectTag(result)).toContain("tone pattern neutral");
+  expect(formatHeardAffectTag(result)).toContain("uncertain");
 });
 
 it("calibrates an owner prosody baseline from deterministic voiced clips", () => {

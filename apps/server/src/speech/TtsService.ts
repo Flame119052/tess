@@ -2,6 +2,7 @@ import {
   DEFAULT_TTS_MODEL_ID,
   type EnvironmentTtsModel,
   type EnvironmentTtsModelDownload,
+  type EnvironmentTtsEvent,
   type EnvironmentTtsSettingsUpdateRequest,
   type EnvironmentTtsStatus,
   type EnvironmentTtsSynthesizeRequest,
@@ -17,15 +18,19 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import * as NodeURL from "node:url";
+
 import * as ServerSettings from "../serverSettings.ts";
 import {
   getTtsModel,
   resolveTtsVoiceId,
+  isExternalMlxTtsEngine,
   SYSTEM_TTS_MODEL_ID,
   TTS_MODELS,
   type TtsModelDefinition,
@@ -33,6 +38,8 @@ import {
 import * as TtsModelStore from "./TtsModelStore.ts";
 import { loadNativeTtsWorker, synthesizeWithMacOsSay, type LoadedTtsWorker } from "./ttsWorker.ts";
 import * as VoiceMemoryCoordinator from "./VoiceMemoryCoordinator.ts";
+import { interpretTtsDirection } from "./expressiveDirection.ts";
+import { PythonJsonLinesProcess } from "./pythonJsonLines.ts";
 
 export class TtsOperationError extends Schema.TaggedError<TtsOperationError>()(
   "TtsOperationError",
@@ -90,6 +97,7 @@ export class TtsService extends Context.Service<
       request: EnvironmentTtsSynthesizeRequest,
     ) => Effect.Effect<Uint8Array<ArrayBuffer>, TtsError>;
     readonly unload: Effect.Effect<void>;
+    readonly events: Stream.Stream<EnvironmentTtsEvent>;
   }
 >()("t3/speech/TtsService") {}
 
@@ -102,6 +110,10 @@ const UNLOAD_MILLISECONDS: Record<Exclude<SpeechModelUnloadTimeout, "never">, nu
   hour_1: 60 * 60_000,
 };
 
+const expressiveSidecarPath = NodeURL.fileURLToPath(
+  new URL("./sidecars/expressive_tts_sidecar.py", import.meta.url),
+);
+
 const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -111,11 +123,13 @@ const make = Effect.gen(function* () {
   const clock = yield* Clock.Clock;
   const now = () => clock.currentTimeMillisUnsafe();
   const synthesisLock = yield* Semaphore.make(1);
+  const pubsub = yield* PubSub.unbounded<EnvironmentTtsEvent>();
   const systemFallbackAvailable = platform === "darwin";
 
   let worker: LoadedTtsWorker | undefined;
   let loadedModelId: string | undefined;
   let loading: Promise<LoadedTtsWorker> | undefined;
+  const expressiveProcesses = new Map<string, Promise<PythonJsonLinesProcess>>();
   let activeSyntheses = 0;
   let activeOperation: Promise<unknown> | undefined;
   let closing = false;
@@ -138,7 +152,7 @@ const make = Effect.gen(function* () {
   const unloadRequests = yield* Queue.sliding<{ deadline: number } | null>(1);
   const clearUnloadTimer = () => Queue.offerUnsafe(unloadRequests, null);
   const scheduleUnload = (minimumDelayMs = 0) => {
-    if (!worker || closing || unloadTimeout === "never") {
+    if ((!worker && expressiveProcesses.size === 0) || closing || unloadTimeout === "never") {
       clearUnloadTimer();
       return;
     }
@@ -155,6 +169,14 @@ const make = Effect.gen(function* () {
       unload: () => unloadWorker,
     });
 
+  const disposeExpressiveProcessesAsync = async () => {
+    const processes = await Promise.allSettled(expressiveProcesses.values());
+    expressiveProcesses.clear();
+    for (const process of processes) {
+      if (process.status === "fulfilled") process.value.close();
+    }
+  };
+
   const disposeWorkerAsync = async () => {
     const target = worker;
     if (!target) return;
@@ -169,10 +191,16 @@ const make = Effect.gen(function* () {
     await target.dispose().catch(() => undefined);
   };
 
-  const disposeLoadedWorker: Effect.Effect<void> = Effect.promise(() => disposeWorkerAsync()).pipe(
-    Effect.uninterruptible,
-    Effect.withSpan("TtsService.unload"),
-  );
+  const disposeLoadedWorker: Effect.Effect<void> = Effect.promise(async () => {
+    await disposeWorkerAsync();
+    await disposeExpressiveProcessesAsync();
+    memory.reportSync("tts", {
+      loaded: false,
+      active: false,
+      rssBytes: 0,
+      unload: () => unloadWorker,
+    });
+  }).pipe(Effect.uninterruptible, Effect.withSpan("TtsService.unload"));
 
   const unloadWorker: Effect.Effect<void> = Effect.suspend(() => {
     clearUnloadTimer();
@@ -237,6 +265,7 @@ const make = Effect.gen(function* () {
 
   const isModelReady = (definition: TtsModelDefinition): Effect.Effect<boolean> => {
     if (definition.engine === "system") return Effect.succeed(systemFallbackAvailable);
+    if (isExternalMlxTtsEngine(definition.engine)) return Effect.succeed(true);
     if (!definition.modelFile) return Effect.succeed(false);
     return store.isReady(definition.modelFile);
   };
@@ -303,10 +332,18 @@ const make = Effect.gen(function* () {
       voiceId: resolveTtsVoiceId(definition, settings.ttsVoiceId),
       rate: settings.ttsRate,
       modelUnloadTimeout: settings.ttsModelUnloadTimeout,
+      directionEnabled: settings.ttsDirectionEnabled,
       voices: definition.voices,
       systemFallbackAvailable,
       memory: memorySnapshot,
     };
+  });
+
+  const publishEvent = Effect.fn("TtsService.publishEvent")(function* (
+    reason: EnvironmentTtsEvent["reason"],
+  ) {
+    const status = yield* currentStatus();
+    yield* PubSub.publish(pubsub, { type: "state", reason, status });
   });
 
   const exclusive = <A, E, R>(operation: string, effect: Effect.Effect<A, E, R>) =>
@@ -328,6 +365,113 @@ const make = Effect.gen(function* () {
         );
       }),
     );
+
+  const expressiveProcess = async (engine: TtsModelDefinition["engine"]) => {
+    const key = engine;
+    const existing = expressiveProcesses.get(key);
+    if (existing) return existing;
+    const started = (async () => {
+      const dependencyArgs =
+        engine === "chatterbox-nano-mlx"
+          ? [
+              "--with",
+              "chatterbox-mlx==1.3.3",
+              "--with",
+              "soundfile==0.14.0",
+              "--with",
+              "numpy==2.3.5",
+            ]
+          : engine === "qwen3-tts-mlx"
+            ? [
+                "--with",
+                "mlx-audio==0.6.9",
+                "--with",
+                "soundfile==0.14.0",
+                "--with",
+                "numpy==2.3.5",
+              ]
+            : [];
+      const child = PythonJsonLinesProcess.start(
+        "uv",
+        [
+          "run",
+          "--no-project",
+          "--python",
+          "3.11",
+          ...dependencyArgs,
+          "python",
+          expressiveSidecarPath,
+          "--engine",
+          engine,
+        ],
+        process.cwd(),
+        120_000,
+      );
+      await child.startup;
+      return child;
+    })();
+    expressiveProcesses.set(key, started);
+    started.catch(() => expressiveProcesses.delete(key));
+    return started;
+  };
+
+  const synthesizeWithExpressiveEngine = Effect.fn("TtsService.expressiveSynthesis")(function* (
+    definition: TtsModelDefinition,
+    input: {
+      readonly text: string;
+      readonly voiceId: string;
+      readonly rate: number;
+      readonly direction?: string;
+    },
+  ) {
+    const interpreted = interpretTtsDirection(input.direction);
+    return yield* synthesisLock.withPermits(1)(
+      Effect.gen(function* () {
+        // External Python/MLX processes participate in the same combined voice-memory budget.
+        // The coordinator can evict idle STT/VAD peers before a large expressive model starts.
+        yield* memory.reserveBudget("tts", definition.estimatedRssMb * 1_024 * 1_024);
+        const response = yield* Effect.tryPromise({
+          try: async () => {
+            const process = await expressiveProcess(definition.engine);
+            return await process.request(
+              {
+                cmd: "synthesize",
+                engine: definition.engine,
+                model: definition.id,
+                text: input.text,
+                voice: input.voiceId,
+                rate: input.rate,
+                direction: interpreted.originalDirection,
+                exaggeration: interpreted.exaggeration,
+                rateScale: interpreted.rateScale,
+                tags: interpreted.tags,
+                leadingBeatMs: interpreted.leadingBeatMs,
+                trailingBeatMs: interpreted.trailingBeatMs,
+              },
+              300_000,
+            );
+          },
+          catch: (cause) => ttsError("expressive synthesis", cause),
+        });
+        if (typeof response.wav_b64 !== "string") {
+          return yield* Effect.fail(
+            ttsError(
+              "expressive synthesis",
+              new Error("Expressive TTS sidecar returned no WAV payload."),
+            ),
+          );
+        }
+        const metrics =
+          typeof response.metrics === "object" && response.metrics !== null
+            ? (response.metrics as Record<string, unknown>)
+            : {};
+        const rssBytes = typeof metrics.rss_bytes === "number" ? metrics.rss_bytes : 0;
+        yield* reportWorkerMemory(true, rssBytes);
+        scheduleUnload();
+        return new Uint8Array(Buffer.from(response.wav_b64, "base64"));
+      }),
+    );
+  });
 
   const ensureVoiceFile = Effect.fn("TtsService.ensureVoiceFile")(function* (
     definition: TtsModelDefinition,
@@ -472,6 +616,17 @@ const make = Effect.gen(function* () {
       yield* memory.setActive("tts", true);
 
       return yield* Effect.gen(function* () {
+        if (isExternalMlxTtsEngine(definition.engine)) {
+          return yield* synthesizeWithExpressiveEngine(definition, {
+            text,
+            voiceId,
+            rate,
+            ...(settings.ttsDirectionEnabled && request.direction !== undefined
+              ? { direction: request.direction }
+              : {}),
+          });
+        }
+
         const installedModelPath =
           definition.engine === "system" || !definition.modelFile
             ? undefined
@@ -555,6 +710,7 @@ const make = Effect.gen(function* () {
             ttsModelId: definition.id,
             ttsVoiceId: resolveTtsVoiceId(definition, settings.ttsVoiceId),
           });
+          yield* publishEvent("model_selected");
         }
       }
       return { ...(yield* readModels), cancelled };
@@ -574,6 +730,7 @@ const make = Effect.gen(function* () {
             ttsModelId: definition.id,
             ttsVoiceId: resolveTtsVoiceId(definition, settings.ttsVoiceId),
           });
+          yield* publishEvent("model_selected");
         }),
       ).pipe(Effect.andThen(readModels)),
     ),
@@ -619,6 +776,7 @@ const make = Effect.gen(function* () {
               ttsModelId: fallbackModel.id,
               ttsVoiceId: resolveTtsVoiceId(fallbackModel, settings.ttsVoiceId),
             });
+            yield* publishEvent("model_selected");
           }
         }),
       ).pipe(Effect.andThen(readModels)),
@@ -634,11 +792,16 @@ const make = Effect.gen(function* () {
         ...(patch.unloadTimeout !== undefined
           ? { ttsModelUnloadTimeout: patch.unloadTimeout }
           : {}),
+        ...(patch.directionEnabled !== undefined
+          ? { ttsDirectionEnabled: patch.directionEnabled }
+          : {}),
       });
+      yield* publishEvent("settings_updated");
       return yield* currentStatus();
     }),
     synthesize,
     unload: unloadWorker,
+    events: Stream.fromPubSub(pubsub),
   });
 });
 

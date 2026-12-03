@@ -65,6 +65,7 @@ import * as CloudSpeech from "./speech/CloudSpeech.ts";
 import { speechHttpApiLayer } from "./speech/http.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
 import { wakeWordStreamRouteLayer } from "./speech/wakeStream.ts";
+import { ttsEventsRouteLayer } from "./speech/ttsEvents.ts";
 import { voiceProfileEventsRouteLayer } from "./speech/voiceProfileEvents.ts";
 // tess: Tess's fast server-side agent runtime
 import * as TessHttp from "./tess/http.ts";
@@ -956,6 +957,7 @@ const layerMakeRoutes = Layer.mergeAll(
     speechStreamRouteLayer,
     wakeWordStreamRouteLayer,
     voiceProfileEventsRouteLayer,
+    ttsEventsRouteLayer,
     // tess: Tess's fast agent runtime routes
     TessHttp.layer,
   ),

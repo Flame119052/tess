@@ -1511,6 +1511,7 @@ export const ServerSettings = Schema.Struct({
   ttsModelId: TtsModelId.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_MODEL_ID))),
   ttsVoiceId: TtsVoiceId.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_VOICE_ID))),
   ttsRate: TtsRate.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_RATE))),
+  ttsDirectionEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   ttsModelUnloadTimeout: SpeechModelUnloadTimeout.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_UNLOAD_TIMEOUT)),
   ),
@@ -1994,6 +1995,7 @@ export const ServerSettingsPatch = Schema.Struct({
   ttsModelId: Schema.optionalKey(TtsModelId),
   ttsVoiceId: Schema.optionalKey(TtsVoiceId),
   ttsRate: Schema.optionalKey(TtsRate),
+  ttsDirectionEnabled: Schema.optionalKey(Schema.Boolean),
   ttsModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
   // tess: server-side fast agent runtime patch
   tessRuntime: Schema.optionalKey(TessRuntimeConfigPatch),

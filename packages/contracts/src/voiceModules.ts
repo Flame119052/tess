@@ -142,6 +142,15 @@ export const VoiceAffectFeatures = Schema.Struct({
 });
 export type VoiceAffectFeatures = typeof VoiceAffectFeatures.Type;
 
+export const SenseVoiceSecondOpinion = Schema.Struct({
+  status: Schema.Literals(["unconfigured", "unavailable", "available", "error"]),
+  emotion: Schema.NullOr(Schema.String),
+  events: Schema.Array(Schema.String),
+  text: Schema.NullOr(Schema.String),
+  detail: Schema.NullOr(Schema.String),
+});
+export type SenseVoiceSecondOpinion = typeof SenseVoiceSecondOpinion.Type;
+
 export const VoiceAffectResult = Schema.Struct({
   features: VoiceAffectFeatures,
   tone: VoiceToneLabel,
@@ -150,6 +159,7 @@ export const VoiceAffectResult = Schema.Struct({
   confidence: Schema.Finite,
   cues: Schema.Array(Schema.String),
   emotionCue: Schema.String,
+  senseVoice: Schema.optionalKey(SenseVoiceSecondOpinion),
 });
 export type VoiceAffectResult = typeof VoiceAffectResult.Type;
 

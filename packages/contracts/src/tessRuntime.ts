@@ -283,6 +283,11 @@ export const TessRuntimeStreamEvent = Schema.Union([
     text: Schema.String,
   }),
   Schema.Struct({
+    type: Schema.Literal("speech_direction"),
+    turnId: Schema.String,
+    direction: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(280)),
+  }),
+  Schema.Struct({
     type: Schema.Literal("tool_call"),
     turnId: Schema.String,
     callId: Schema.String,

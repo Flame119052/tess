@@ -66,6 +66,7 @@ export {
   updateEnvironmentTtsSettings,
 } from "./environment.ts";
 export { openSpeechStream } from "./stream.ts";
+export { streamTtsEvents, type TtsEventStream } from "./ttsEvents.ts";
 export { streamVoiceProfileEvents, type VoiceProfileEventStream } from "./voiceProfileEvents.ts";
 export { openWakeWordStream } from "./wakeStream.ts";
 export {

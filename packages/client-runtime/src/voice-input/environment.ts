@@ -466,7 +466,7 @@ export const synthesizeEnvironmentTts = (
     method: "POST",
     path: (urls) => urls.synthesizeTts(),
     ...(canSend ? { canSend } : {}),
-    timeoutMs: 60_000,
+    timeoutMs: 300_000,
     run: ({ client, headers }) => client.synthesizeTts({ headers, payload }),
   });
 

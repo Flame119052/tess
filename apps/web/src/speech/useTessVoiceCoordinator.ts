@@ -301,6 +301,7 @@ async function speakTessTurn(
   events: AsyncIterable<TessRuntimeStreamEvent>,
   handlers: {
     readonly push: (sentence: string) => void;
+    readonly direction: (direction: string) => void;
     readonly confirmation: (confirmationId: string) => void;
   },
 ): Promise<TessTurnSpeech> {
@@ -312,6 +313,8 @@ async function speakTessTurn(
         handled = true;
         spoke = true;
         handlers.push(event.text);
+      } else if (event.type === "speech_direction") {
+        handlers.direction(event.direction);
       } else if (event.type === "confirmation_required") {
         handled = true;
         spoke = true;
@@ -535,6 +538,7 @@ export function useTessVoiceCoordinator() {
       fastTurnRef.current = { abort: stream.abort };
       const turn = await speakTessTurn(stream.events, {
         push: (sentence) => speech.push(sentence),
+        direction: (direction) => speech.setDirection(direction),
         confirmation: (confirmationId) => {
           fastConfirmationRef.current = { confirmationId };
         },

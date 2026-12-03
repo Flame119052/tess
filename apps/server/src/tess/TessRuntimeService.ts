@@ -42,6 +42,7 @@ import * as Stream from "effect/Stream";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { buildTessSystemPrompt } from "./TessConstitution.ts";
+import { TessSpeechDirectionExtractor } from "./speechDirection.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
 import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
@@ -584,6 +585,7 @@ const make = Effect.gen(function* () {
                     });
 
               const sentenceStream = createTessSentenceStream();
+              const directionExtractor = new TessSpeechDirectionExtractor();
               const emitSentences = (sentences: ReadonlyArray<string>) =>
                 Effect.forEach(
                   sentences,
@@ -617,9 +619,19 @@ const make = Effect.gen(function* () {
                   Effect.gen(function* () {
                     if (chunk.type === "text_delta") {
                       yield* markFirstToken;
-                      stepText += chunk.text;
-                      yield* emit({ type: "delta", turnId, text: chunk.text });
-                      yield* emitSentences(sentenceStream.push(chunk.text));
+                      const directed = directionExtractor.push(chunk.text);
+                      if (directed.direction !== undefined) {
+                        yield* emit({
+                          type: "speech_direction",
+                          turnId,
+                          direction: directed.direction,
+                        });
+                      }
+                      if (directed.visibleText.length > 0) {
+                        stepText += directed.visibleText;
+                        yield* emit({ type: "delta", turnId, text: directed.visibleText });
+                        yield* emitSentences(sentenceStream.push(directed.visibleText));
+                      }
                     } else if (chunk.type === "reasoning_delta") {
                       yield* markFirstToken;
                       stepReasoning += chunk.text;
@@ -644,6 +656,13 @@ const make = Effect.gen(function* () {
                   }),
                 );
 
+                // Flush withheld control text first; malformed directions become visible rather than disappearing.
+                const flushedDirection = directionExtractor.flush();
+                if (flushedDirection.visibleText.length > 0) {
+                  stepText += flushedDirection.visibleText;
+                  yield* emit({ type: "delta", turnId, text: flushedDirection.visibleText });
+                  yield* emitSentences(sentenceStream.push(flushedDirection.visibleText));
+                }
                 // Flush any partial sentence accumulated during this model step.
                 yield* emitSentences(sentenceStream.flush());
 
