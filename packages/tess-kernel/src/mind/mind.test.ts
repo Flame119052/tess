@@ -9,6 +9,7 @@ import { MemoryStore } from "../memory/MemoryStore.ts";
 import { PersonalMemoryStore } from "../memory/PersonalMemoryStore.ts";
 import { TessDatabase } from "../storage/TessDatabase.ts";
 import { DEFAULT_CONTEXT_POLICY, planContext, type ContextCandidate } from "./ContextPolicy.ts";
+import { parseDreamV2 } from "./DreamV2.ts";
 import { MindEventLog } from "./EventLog.ts";
 import { HybridRetriever } from "./HybridRetriever.ts";
 import { KnowledgeGraph } from "./KnowledgeGraph.ts";
