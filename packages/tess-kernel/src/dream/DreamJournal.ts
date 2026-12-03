@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import type * as NodeSqlite from "node:sqlite";
 import { HashChainLedger } from "../ledger/HashChainLedger.ts";
 import type { MemoryLayer, MemorySubject } from "../memory/MemoryStore.ts";
-import { redact } from "../memory/redact.ts";
+import { containsSecretLike, redact } from "../memory/redact.ts";
 import type { TessDatabase } from "../storage/TessDatabase.ts";
 
 export type DreamOperation = "upsert_memory" | "archive_memory";
@@ -23,7 +23,8 @@ export type DreamProposal = {
 type Row = Record<string, NodeSqlite.SQLOutputValue>;
 
 const clean = (value: string, limit: number) => {
-  const result = redact(value).trim();
+  const redacted = redact(value).trim();
+  const result = containsSecretLike(redacted) ? "[redacted]" : redacted;
   if (!result || result.length > limit) throw new Error("Invalid dream field.");
   return result;
 };

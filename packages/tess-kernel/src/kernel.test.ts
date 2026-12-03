@@ -37,6 +37,14 @@ afterEach(() => {
 const base = { kind: "semantic" as const, scope: "project", provenance: "thread" };
 const recall = (query: string) => store.recall({ scope: base.scope, query });
 
+it("does not store secret-shaped guest identifiers or conversational secrets", () => {
+  expect(() =>
+    store.remember({ ...base, text: "guest note", subject: "guest:sk-proj-syntheticKey12345" }),
+  ).toThrow("Invalid memory subject");
+  const id = store.remember({ ...base, text: "my password is syntheticSecret123" });
+  expect(store.locate(id)?.text).toBe("[redacted]");
+});
+
 it("keeps aliases in their source scope and omits archived profile lines", () => {
   const personal = new PersonalMemoryStore(db);
   const source = store.remember({
