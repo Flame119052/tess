@@ -14,11 +14,19 @@ import {
 } from "../../packages/tess-kernel/src/index.ts";
 
 const { values } = NodeUtil.parseArgs({
-  options: { out: { type: "string" }, iterations: { type: "string", default: "200" } },
+  options: {
+    out: { type: "string" },
+    iterations: { type: "string", default: "200" },
+    noise: { type: "string", default: "200" },
+  },
 });
 const iterations = Number(values.iterations);
+const noise = Number(values.noise);
 if (!Number.isSafeInteger(iterations) || iterations < 20) {
   throw new Error("Use --iterations <20 or more>.");
+}
+if (!Number.isSafeInteger(noise) || noise < 0) {
+  throw new Error("Use --noise <0 or more>.");
 }
 
 interface EvalCase {
@@ -122,6 +130,9 @@ remember("Decision: Tess memory must stay inspectable and reversible", {
 remember("Lira means project:study-command-center", { createdDaysAgo: 3 });
 remember("project:study-command-center stores VERITY planner state", { createdDaysAgo: 3 });
 remember("Ava's editor is Emacs", { subject: "guest:ava", createdDaysAgo: 2 });
+for (let index = 0; index < noise; index += 1) {
+  remember(`Filler note ${index} zqxvplm`, { createdDaysAgo: 31 + (index % 20) });
+}
 
 const aliasesFor = (subject: MemorySubject) =>
   personal
@@ -236,6 +247,7 @@ const budgeted = budgetContextSources(
 );
 const result = {
   fixture: "synthetic-only; no user data paths are read",
+  corpus: { seedMemories: 7, noiseMemories: noise },
   dreamId,
   acceptedChanges: journal.list(dreamId).changes.filter((change) => change.status === "accepted")
     .length,
