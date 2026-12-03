@@ -513,6 +513,7 @@ export type AcpRegistryInspection =
       readonly status: "ready";
       readonly agentId: string;
       readonly version: string | null;
+      readonly registryVersion?: string;
       readonly distribution: AcpRegistryDistributionKind | "local";
       readonly launchIdentity?: string;
       readonly documentationUrl?: string;
@@ -2089,6 +2090,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
               status: "ready",
               agentId,
               version: null,
+              registryVersion: agent.version,
               distribution: distribution.kind,
               launchIdentity,
               ...(documentationUrl ? { documentationUrl } : {}),
@@ -2139,6 +2141,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
               status: "ready",
               agentId,
               version: agent.version,
+              registryVersion: agent.version,
               distribution: "binary",
               launchIdentity,
               ...(documentationUrl ? { documentationUrl } : {}),
@@ -2155,6 +2158,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
             status: "ready",
             agentId,
             version: agent.version,
+            registryVersion: agent.version,
             distribution: distribution.kind,
             launchIdentity,
             ...(documentationUrl ? { documentationUrl } : {}),

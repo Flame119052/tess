@@ -25,6 +25,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as HttpClient from "effect/http/HttpClient";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { AcpRegistryAdapterV2Driver, type AcpRegistryAdapterV2DriverEnv } from "./adapter.ts";
@@ -41,7 +42,11 @@ import {
   providerModelsFromSettings,
   providerProbeEnvironment,
 } from "@t3tools/provider-core/server/snapshotProbe";
-import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
+import {
+  enrichProviderSnapshotWithVersionAdvisory,
+  makeManualOnlyProviderMaintenanceCapabilities,
+} from "@t3tools/provider-core/server/maintenanceResolver";
+import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import {
   haveProviderSnapshotSettingsChanged,
   makeProviderSnapshotSettingsSource,
@@ -88,6 +93,7 @@ interface AcpRegistryEnrichmentCache {
   readonly generation: number;
   readonly entry: {
     readonly provider: ServerProvider;
+    readonly inspectedVersion?: string | null;
     readonly launchIdentity?: string;
     readonly expiresAt: number;
   } | null;
@@ -100,9 +106,10 @@ export function isAcpRegistryCacheValid(
   now: number,
   inspectedLaunchIdentity?: string,
 ): boolean {
+  const entryInspectedVersion = entry.inspectedVersion ?? entry.provider.version;
   return (
     entry.expiresAt > now &&
-    ((local && inspectedVersion === null) || entry.provider.version === inspectedVersion) &&
+    ((local && inspectedVersion === null) || entryInspectedVersion === inspectedVersion) &&
     (inspectedLaunchIdentity === undefined || entry.launchIdentity === inspectedLaunchIdentity)
   );
 }
@@ -472,10 +479,7 @@ export function buildCheckedAcpRegistrySnapshot(
       ? { documentationUrl: input.inspection.documentationUrl }
       : {}),
     installed: readiness.installed,
-    version:
-      input.settings.source === "local"
-        ? (input.probe?.probe.agentVersion ?? readiness.version)
-        : readiness.version,
+    version: input.probe?.probe.agentVersion ?? readiness.version,
     // Failed discovery is a warning: an installed agent may still run real turns.
     status: probeFailed ? "warning" : readiness.status,
     auth: input.probe
@@ -610,6 +614,8 @@ export const checkAcpRegistryProviderReadiness = Effect.fn(
 export type AcpRegistryDriverEnv =
   | AcpRegistryAdapterV2DriverEnv
   | Digest.Digest
+  | HttpClient.HttpClient
+  | ProviderLatestVersions.ProviderLatestVersions
   | ProviderHost.ProviderHost;
 
 export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryDriverEnv> = {
@@ -645,6 +651,8 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     }
     const random = yield* SecureRandom.SecureRandom;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const httpClient = yield* HttpClient.HttpClient;
+    const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const hostEnvironment = yield* HostProcess.Environment;
@@ -852,10 +860,36 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       );
       return { provider, modelsFromModelSelect: yield* Ref.get(modelsFromSelectRef) };
     });
-    const hasRegistryAgent =
-      effectiveConfig.enabled &&
-      effectiveConfig.source !== "local" &&
-      effectiveConfig.agentId.trim().length > 0;
+    const hasConfiguredRegistryAgent =
+      effectiveConfig.source !== "local" && effectiveConfig.agentId.trim().length > 0;
+    const hasRegistryAgent = effectiveConfig.enabled && hasConfiguredRegistryAgent;
+    const maintenanceCapabilities = hasConfiguredRegistryAgent
+      ? {
+          ...makeManualOnlyProviderMaintenanceCapabilities({
+            provider: DRIVER_KIND,
+            packageName: null,
+            ...(effectiveConfig.commandPath ? { installPath: effectiveConfig.commandPath } : {}),
+          }),
+          latestVersionCacheKey: `acp-registry\0${effectiveConfig.agentId}`,
+          lookupLatestVersion: catalog.inspect(effectiveConfig, processEnvironment).pipe(
+            Effect.map((inspection) =>
+              inspection.status === "ready"
+                ? (inspection.registryVersion ?? inspection.version)
+                : null,
+            ),
+            Effect.orElseSucceed(() => null),
+          ),
+        }
+      : MAINTENANCE;
+    const withVersionAdvisory = (provider: ServerProvider, enableProviderUpdateChecks: boolean) =>
+      hasConfiguredRegistryAgent
+        ? enrichProviderSnapshotWithVersionAdvisory(provider, maintenanceCapabilities, {
+            enableProviderUpdateChecks,
+          }).pipe(
+            Effect.provideService(HttpClient.HttpClient, httpClient),
+            Effect.provideService(ProviderLatestVersions.ProviderLatestVersions, latestVersions),
+          )
+        : Effect.succeed(provider);
     const clearLiveState = (
       Option.isSome(runtimeCoordinator)
         ? runtimeCoordinator.value
@@ -927,9 +961,10 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       const probeStartLiveRevision = Option.isSome(runtimeCoordinator)
         ? (yield* runtimeCoordinator.value.getLiveConfigurationWithRevision(instanceId)).revision
         : 0;
+      const cachedInspectedVersion = cached?.inspectedVersion ?? cached?.provider.version;
       const runtimeChanged =
         (cached !== null &&
-          (cached.provider.version !== inspectedVersion ||
+          (cachedInspectedVersion !== inspectedVersion ||
             (inspectedLaunchIdentity !== undefined &&
               cached.launchIdentity !== inspectedLaunchIdentity))) ||
         (inspectedVersion !== null &&
@@ -949,6 +984,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
                   ...current,
                   entry: {
                     provider: enriched,
+                    inspectedVersion,
                     ...(inspectedLaunchIdentity === undefined
                       ? {}
                       : { launchIdentity: inspectedLaunchIdentity }),
@@ -988,7 +1024,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     const snapshot = yield* makeManagedServerProvider<
       ProviderSnapshotSettings<AcpRegistrySettings>
     >({
-      resolveMaintenance: () => Effect.succeed(MAINTENANCE),
+      resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
       getSettings: snapshotSettings.getSettings,
       streamSettings: snapshotSettings.streamSettings,
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,
@@ -996,6 +1032,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       initialSnapshot: () => buildInitialAcpRegistrySnapshot(readinessInput),
       checkProvider,
       enrichSnapshot: Effect.fn("enrichSnapshot")(function* ({
+        settings,
         snapshot,
         getSnapshot,
         publishSnapshot,
@@ -1062,7 +1099,13 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
                   }
                 }
               }
-              yield* publishSnapshot(yield* withLiveRuntimeState(provider));
+              yield* publishSnapshot(
+                yield* withLiveRuntimeState(provider).pipe(
+                  Effect.flatMap((runtimeProvider) =>
+                    withVersionAdvisory(runtimeProvider, settings.enableProviderUpdateChecks),
+                  ),
+                ),
+              );
             }),
           );
         const enrichment = enrichProviderCached(targetSnapshot, publishEnriched);
