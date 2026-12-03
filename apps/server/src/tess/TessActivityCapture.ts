@@ -438,30 +438,10 @@ const makeCapture = (stateDirectory: string, platform: NodeJS.Platform) => {
   const eventDrivenChanges = Stream.callback<void>((queue) =>
     Effect.gen(function* () {
       const scope = yield* Scope.Scope;
-      const runFork = Effect.runForkWith(yield* Effect.context<never>());
       let closed = false;
       let generation = 0;
       let subscription: { readonly close: () => void } | null = null;
-      let retryPending = false;
-
-      const scheduleRefresh = (delayMs: number) => {
-        if (closed || retryPending) return;
-        retryPending = true;
-        runFork(
-          Effect.forkIn(
-            Effect.sleep(delayMs).pipe(
-              Effect.andThen(
-                Effect.suspend(() => {
-                  retryPending = false;
-                  return refreshEffect();
-                }),
-              ),
-              Effect.ignore,
-            ),
-            scope,
-          ),
-        );
-      };
+      const urgentRefreshes = yield* Queue.sliding<void>(1);
 
       const refreshEffect = Effect.fn("TessActivityCapture.refreshSubscription")(function* () {
         if (closed) return;
@@ -475,19 +455,13 @@ const makeCapture = (stateDirectory: string, platform: NodeJS.Platform) => {
           },
           catch: () => null,
         }).pipe(Effect.orElseSucceed(() => null));
-        if (acquired === null) {
-          scheduleRefresh(60_000);
-          return;
-        }
+        if (acquired === null) return;
         if (closed || current !== generation) {
           acquired.next.close();
           return;
         }
         subscription?.close();
         subscription = acquired.next;
-        // If a deactivated-window notification is dropped, this slow resubscription still moves
-        // the observer to the next foreground app instead of leaving it on the previous one.
-        scheduleRefresh(60_000);
         acquired.next.on("event", (event) => {
           if (!timelineWakeupEvents.has(event.type)) return;
           if (event.type === "nameChanged") {
@@ -496,7 +470,7 @@ const makeCapture = (stateDirectory: string, platform: NodeJS.Platform) => {
           }
           Queue.offerUnsafe(queue, undefined);
           if (event.type === "windowDeactivated" || event.type === "windowClosed") {
-            scheduleRefresh(50);
+            Queue.offerUnsafe(urgentRefreshes, undefined);
           }
         });
       });
@@ -506,6 +480,23 @@ const makeCapture = (stateDirectory: string, platform: NodeJS.Platform) => {
           closed = true;
           subscription?.close();
         }),
+      );
+      yield* Effect.forkIn(
+        Effect.forever(
+          Queue.take(urgentRefreshes).pipe(
+            Effect.andThen(Effect.sleep(50)),
+            Effect.andThen(refreshEffect()),
+          ),
+        ).pipe(Effect.ignore),
+        scope,
+      );
+      // If a deactivated-window notification is dropped, this slow resubscription still moves
+      // the observer to the next foreground app instead of leaving it on the previous one.
+      yield* Effect.forkIn(
+        Effect.forever(Effect.sleep(60_000).pipe(Effect.andThen(refreshEffect()))).pipe(
+          Effect.ignore,
+        ),
+        scope,
       );
       yield* Effect.forkIn(refreshEffect(), scope);
     }),
