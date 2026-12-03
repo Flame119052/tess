@@ -115,6 +115,33 @@ it.effect(
       expect(
         (yield* call("tess_live_activity_restore", { activityId: "live-test" })).structuredContent,
       ).toMatchObject({ updated: true });
+      expect((yield* call("tess_activity_status", {})).structuredContent).toHaveProperty("status");
+      expect((yield* call("tess_activity_list", { limit: 10 })).structuredContent).toEqual({
+        entries: [],
+      });
+      expect(
+        (yield* call("tess_activity_pause", { durationMs: 60_000 })).structuredContent,
+      ).toHaveProperty("status");
+      expect((yield* call("tess_activity_resume", {})).structuredContent).toHaveProperty("status");
+      expect(
+        (yield* call("tess_activity_exclude_app", { app: "com.apple.Safari" })).structuredContent,
+      ).toHaveProperty("status");
+      expect(
+        (yield* call("tess_activity_include_app", { app: "com.apple.Safari" })).structuredContent,
+      ).toHaveProperty("status");
+      expect((yield* call("tess_activity_delete", { all: true })).structuredContent).toEqual({
+        deleted: 0,
+      });
+      expect(
+        (yield* call("tess_activity_deep_look", { keep: false, maxChars: 500 })).structuredContent,
+      ).toMatchObject({ kept: false, memoryId: null });
+      expect((yield* call("tess_activity_rollup", {})).structuredContent).toEqual({
+        created: false,
+        summary: null,
+        memoryId: null,
+        eventCount: 0,
+      });
+
       const archives = yield* TessSessionArchiveService.TessSessionArchiveService;
       yield* archives.recordTurn({
         sessionId: "default-test",

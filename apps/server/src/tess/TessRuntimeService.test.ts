@@ -8,12 +8,14 @@ import {
   type TessRuntimeSessionEvent,
   type TessRuntimeStreamEvent,
   type TessTraceMessage,
+  type ServerSettingsError,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as PlatformError from "effect/PlatformError";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -265,7 +267,7 @@ interface RuntimeFixture {
 const withRuntime = <A, E, R>(
   options: Omit<RuntimeOptions, "tracesPath" | "archiveDirectory">,
   body: (fixture: RuntimeFixture) => Effect.Effect<A, E, R>,
-): Effect.Effect<A, E, R> =>
+): Effect.Effect<A, E | PlatformError.PlatformError | ServerSettingsError, R> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const directory = yield* fs.makeTempDirectoryScoped({ prefix: "tess-runtime-" });

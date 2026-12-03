@@ -79,6 +79,7 @@ import * as AttachmentHandlers from "./toolkits/attachment/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { TessToolkit } from "./toolkits/tess/tools.ts";
 import * as TessHandlers from "./toolkits/tess/handlers.ts";
+import { TessActivityAwarenessService } from "../tess/TessActivityAwarenessService.ts";
 import { TessKernelService } from "../tess/TessKernelService.ts";
 import { TessLiveAwarenessService } from "../tess/TessLiveAwarenessService.ts";
 import { TessProfileService } from "../tess/TessProfileService.ts";
@@ -1555,18 +1556,21 @@ export const layerTools = Layer.mergeAll(
   Layer.unwrap(
     Effect.all([
       Effect.serviceOption(TessKernelService),
+      Effect.serviceOption(TessActivityAwarenessService),
       Effect.serviceOption(TessProfileService),
       Effect.serviceOption(TessLiveAwarenessService),
       Effect.serviceOption(TessSessionArchiveService),
     ]).pipe(
-      Effect.map(([kernel, profiles, live, archives]) =>
+      Effect.map(([kernel, activity, profiles, live, archives]) =>
         Option.isSome(kernel) &&
         kernel.value.enabled &&
+        Option.isSome(activity) &&
         Option.isSome(profiles) &&
         Option.isSome(live) &&
         Option.isSome(archives)
           ? toolkitRegistration(TessToolkit, TessHandlers.layer).pipe(
               Layer.provide(Layer.succeed(TessKernelService, kernel.value)),
+              Layer.provide(Layer.succeed(TessActivityAwarenessService, activity.value)),
               Layer.provide(Layer.succeed(TessProfileService, profiles.value)),
               Layer.provide(Layer.succeed(TessLiveAwarenessService, live.value)),
               Layer.provide(Layer.succeed(TessSessionArchiveService, archives.value)),

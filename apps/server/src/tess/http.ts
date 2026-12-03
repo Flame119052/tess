@@ -1,5 +1,7 @@
 import {
   AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  type AuthEnvironmentScope,
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
   TESS_RUNTIME_CONTEXT_PREVIEW_PATH,
@@ -39,6 +41,16 @@ import {
   TESS_RUNTIME_SESSION_READ_PATH,
   TESS_RUNTIME_SESSION_DELETE_PATH,
   TESS_RUNTIME_SESSION_ARCHIVE_EVENTS_PATH,
+  TESS_RUNTIME_ACTIVITY_PATH,
+  TESS_RUNTIME_ACTIVITY_LIST_PATH,
+  TESS_RUNTIME_ACTIVITY_PAUSE_PATH,
+  TESS_RUNTIME_ACTIVITY_RESUME_PATH,
+  TESS_RUNTIME_ACTIVITY_EXCLUDE_PATH,
+  TESS_RUNTIME_ACTIVITY_INCLUDE_PATH,
+  TESS_RUNTIME_ACTIVITY_DELETE_PATH,
+  TESS_RUNTIME_ACTIVITY_DEEP_LOOK_PATH,
+  TESS_RUNTIME_ACTIVITY_ROLLUP_PATH,
+  TESS_RUNTIME_ACTIVITY_EVENTS_PATH,
   TESS_RUNTIME_STATUS_PATH,
   TESS_RUNTIME_TRACES_PATH,
   TESS_RUNTIME_TURN_PATH,
@@ -79,6 +91,12 @@ import {
   TessRuntimeSessionRespondRequest,
   TessSessionArchiveDeleteRequest,
   TessSessionArchiveEvent,
+  TessActivityAppRuleRequest,
+  TessActivityDeepLookRequest,
+  TessActivityDeleteRequest,
+  TessActivityEvent,
+  TessActivityListRequest,
+  TessActivityPauseRequest,
   TessRuntimeStreamEvent,
   TessRuntimeTurnRequest,
   TessRsiApprovalDecisionRequest,
@@ -99,6 +117,7 @@ import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { eventStreamResponse } from "../eventStreamResponse.ts";
+import * as TessActivityAwarenessService from "./TessActivityAwarenessService.ts";
 import * as TessContextService from "./TessContextService.ts";
 import * as TessIntentDecisionService from "./TessIntentDecisionService.ts";
 import * as TessLiveAwarenessService from "./TessLiveAwarenessService.ts";
@@ -141,6 +160,12 @@ const decodeRsiApprovalDecision = Schema.decodeUnknownEffect(TessRsiApprovalDeci
 const decodeRsiKillSwitch = Schema.decodeUnknownEffect(TessRsiKillSwitchRequest);
 const decodeRsiRollback = Schema.decodeUnknownEffect(TessRsiRollbackRequest);
 const decodeArchiveSessionAction = Schema.decodeUnknownEffect(TessSessionArchiveDeleteRequest);
+const decodeActivityList = Schema.decodeUnknownEffect(TessActivityListRequest);
+const decodeActivityPause = Schema.decodeUnknownEffect(TessActivityPauseRequest);
+const decodeActivityAppRule = Schema.decodeUnknownEffect(TessActivityAppRuleRequest);
+const decodeActivityDelete = Schema.decodeUnknownEffect(TessActivityDeleteRequest);
+const decodeActivityDeepLook = Schema.decodeUnknownEffect(TessActivityDeepLookRequest);
+
 const encodeStreamEvent = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(TessRuntimeStreamEvent)),
 );
@@ -169,6 +194,10 @@ const encodeRsiEvent = Schema.encodeEffect(Schema.fromJsonString(Schema.toCodecJ
 const encodeArchiveEvent = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(TessSessionArchiveEvent)),
 );
+const encodeActivityEvent = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.toCodecJson(TessActivityEvent)),
+);
+
 const decodeLimit = Schema.decodeUnknownOption(
   Schema.NumberFromString.check(Schema.isBetween({ minimum: 1, maximum: 500 })),
 );
@@ -179,18 +208,24 @@ const refusal = (status: number, error: string) =>
 const invalidBody = (error: string) => refusal(400, error);
 
 /**
- * Admits the request as speech routes do: a session with the orchestration-operate scope, which
- * every client that can start a turn already holds.
+ * Operate access still implies read access for compatibility with existing owner sessions.
  */
-const admit = Effect.gen(function* () {
+const admitWithScope = Effect.fn("admitWithScope")(function* (requiredScope: AuthEnvironmentScope) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
   const session = yield* auth.authenticateHttpRequest(request).pipe(Effect.option);
   if (Option.isNone(session)) return refusal(401, "unauthorized");
-  if (!session.value.scopes.includes(AuthOrchestrationOperateScope))
-    return refusal(403, "scope_required");
+  const scopes = session.value.scopes;
+  const admitted =
+    requiredScope === AuthOrchestrationReadScope
+      ? scopes.includes(AuthOrchestrationReadScope) ||
+        scopes.includes(AuthOrchestrationOperateScope)
+      : scopes.includes(requiredScope);
+  if (!admitted) return refusal(403, "scope_required");
   return null;
 });
+const admitRead = admitWithScope(AuthOrchestrationReadScope);
+const admitOperate = admitWithScope(AuthOrchestrationOperateScope);
 
 // A declared length over the cap is refused before reading; chunked bodies hit the reader cap.
 const readJson: Effect.Effect<unknown, never, HttpServerRequest.HttpServerRequest> = Effect.gen(
@@ -217,7 +252,7 @@ const statusRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_STATUS_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitRead;
     if (refused) return refused;
     const runtime = yield* TessRuntimeService.TessRuntimeService;
     return yield* runtime.status.pipe(
@@ -235,7 +270,7 @@ const turnRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_TURN_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const body = yield* readBody(decodeTurn);
     if (body === undefined) return invalidBody("invalid_request");
@@ -265,7 +300,7 @@ const confirmRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_CONFIRM_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const body = yield* readBody(decodeConfirm);
     if (body === undefined) return invalidBody("invalid_request");
@@ -279,7 +314,7 @@ const abortRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_ABORT_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const body = yield* readBody(decodeAbort);
     const runtime = yield* TessRuntimeService.TessRuntimeService;
@@ -292,7 +327,7 @@ const resetRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_RESET_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const body = yield* readBody(decodeReset);
     const runtime = yield* TessRuntimeService.TessRuntimeService;
@@ -305,7 +340,7 @@ const tracesRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_TRACES_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitRead;
     if (refused) return refused;
     const request = yield* HttpServerRequest.HttpServerRequest;
     const rawLimit = new URLSearchParams(request.url.split("?", 2)[1] ?? "").get("limit");
@@ -326,7 +361,7 @@ const maintainRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_SESSION_MAINTAIN_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const body = yield* readBody(decodeMaintain);
     if (body === undefined) return invalidBody("invalid_request");
@@ -340,7 +375,7 @@ const respondRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_SESSION_RESPOND_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const body = yield* readBody(decodeRespond);
     if (body === undefined) return invalidBody("invalid_request");
@@ -362,7 +397,7 @@ const sessionEventsRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_SESSION_EVENTS_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitRead;
     if (refused) return refused;
     const runtime = yield* TessRuntimeService.TessRuntimeService;
     return eventStreamResponse(runtime.sessionEvents, encodeSessionEvent);
@@ -389,7 +424,7 @@ const memoryListRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_MEMORY_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitRead;
     if (refused) return refused;
     const request = yield* HttpServerRequest.HttpServerRequest;
     const params = queryParams(request.url);
@@ -424,7 +459,7 @@ const memorySaveRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_MEMORY_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const body = yield* readBody(decodeMemorySave);
     if (body === undefined) return invalidBody("invalid_request");
@@ -440,7 +475,7 @@ const memoryEditRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_MEMORY_EDIT_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const body = yield* readBody(decodeMemoryEdit);
     if (body === undefined) return invalidBody("invalid_request");
@@ -456,7 +491,7 @@ const memoryCorrectRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_MEMORY_CORRECT_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const body = yield* readBody(decodeMemoryCorrect);
     if (body === undefined) return invalidBody("invalid_request");
@@ -472,7 +507,7 @@ const memoryPinRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_MEMORY_PIN_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const body = yield* readBody(decodeMemoryPin);
     if (body === undefined) return invalidBody("invalid_request");
@@ -488,7 +523,7 @@ const memoryForgetRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_MEMORY_FORGET_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const body = yield* readBody(decodeMemoryForget);
     if (body === undefined) return invalidBody("invalid_request");
@@ -504,7 +539,7 @@ const memoryExportRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_MEMORY_EXPORT_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const memory = yield* TessMemoryService.TessMemoryService;
     const personal = yield* TessPersonalMemoryService.TessPersonalMemoryService;
@@ -529,7 +564,7 @@ const capabilitiesRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_CAPABILITIES_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     return HttpServerResponse.jsonUnsafe(
       { capabilities: TESS_RUNTIME_CAPABILITIES },
@@ -542,7 +577,7 @@ const memoryEventsRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_MEMORY_EVENTS_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitRead;
     if (refused) return refused;
     const memory = yield* TessMemoryService.TessMemoryService;
     return eventStreamResponse(memory.events, encodeMemoryEvent);
@@ -553,7 +588,7 @@ const personalMemoryGetRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_PERSONAL_MEMORY_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const service = yield* TessPersonalMemoryService.TessPersonalMemoryService;
     return yield* service.state.pipe(
@@ -569,7 +604,7 @@ const personalMemoryActionRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_PERSONAL_MEMORY_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const body = yield* readBody(decodePersonalMemoryAction);
     if (body === undefined) return invalidBody("invalid_request");
@@ -587,7 +622,7 @@ const personalMemoryEventsRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_PERSONAL_MEMORY_EVENTS_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const service = yield* TessPersonalMemoryService.TessPersonalMemoryService;
     return eventStreamResponse(service.events, encodePersonalMemoryEvent);
@@ -598,7 +633,7 @@ const dreamSettingsGetRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_DREAM_SETTINGS_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const service = yield* TessDreamService.TessDreamService;
     return yield* service.control.pipe(
@@ -611,7 +646,7 @@ const dreamSettingsPostRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_DREAM_SETTINGS_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const body = yield* readBody(decodeDreamSettings);
     if (body === undefined) return invalidBody("invalid_request");
@@ -627,7 +662,7 @@ const dreamsGetRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_DREAMS_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const request = yield* HttpServerRequest.HttpServerRequest;
     const dreamId = queryParams(request.url).get("id");
@@ -650,7 +685,7 @@ const dreamsActionRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_DREAMS_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const body = yield* readBody(decodeDreamAction);
     if (body === undefined) return invalidBody("invalid_request");
@@ -687,7 +722,7 @@ const dreamsEventsRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_DREAMS_EVENTS_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const service = yield* TessDreamService.TessDreamService;
     return eventStreamResponse(service.events, encodeDreamEvent);
@@ -698,7 +733,7 @@ const intentRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_INTENT_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitRead;
     if (refused) return refused;
     const body = yield* readBody(decodeIntent);
     if (body === undefined) return invalidBody("invalid_request");
@@ -725,7 +760,7 @@ const proactiveListRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_PROACTIVE_SUGGESTIONS_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitRead;
     if (refused) return refused;
     const request = yield* HttpServerRequest.HttpServerRequest;
     const proactive = yield* TessProactiveService.TessProactiveService;
@@ -742,7 +777,7 @@ const proactiveEvaluateRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_PROACTIVE_EVALUATE_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const body = yield* readBody(decodeProactiveEvaluate);
     if (body === undefined) return invalidBody("invalid_request");
@@ -759,7 +794,7 @@ const proactiveActionRoute = (method: "dismiss" | "restore", path: `/${string}`)
     "POST",
     path,
     Effect.gen(function* () {
-      const refused = yield* admit;
+      const refused = yield* admitOperate;
       if (refused) return refused;
       const body = yield* readBody(decodeProactiveAction);
       if (body === undefined) return invalidBody("invalid_request");
@@ -781,7 +816,7 @@ const proactiveEventsRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_PROACTIVE_EVENTS_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitRead;
     if (refused) return refused;
     const proactive = yield* TessProactiveService.TessProactiveService;
     return eventStreamResponse(proactive.events, encodeProactiveEvent);
@@ -795,7 +830,7 @@ const profileGetRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_PROFILE_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitRead;
     if (refused) return refused;
     const profiles = yield* TessProfileService.TessProfileService;
     return yield* profiles.get.pipe(
@@ -809,7 +844,7 @@ const profileUpdateRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_PROFILE_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const body = yield* readBody(decodeProfileUpdate);
     if (body === undefined) return invalidBody("invalid_request");
@@ -825,7 +860,7 @@ const profileResetRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_PROFILE_RESET_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const profiles = yield* TessProfileService.TessProfileService;
     return yield* profiles.reset.pipe(
@@ -839,7 +874,7 @@ const profileEventsRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_PROFILE_EVENTS_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitRead;
     if (refused) return refused;
     const profiles = yield* TessProfileService.TessProfileService;
     return eventStreamResponse(profiles.events, encodeProfileEvent);
@@ -853,7 +888,7 @@ const liveStateRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_LIVE_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitRead;
     if (refused) return refused;
     const live = yield* TessLiveAwarenessService.TessLiveAwarenessService;
     return yield* live.state.pipe(
@@ -866,7 +901,7 @@ const liveEnabledRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_LIVE_ENABLED_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const body = yield* readBody(decodeLiveEnabled);
     if (body === undefined) return invalidBody("invalid_request");
@@ -882,7 +917,7 @@ const liveActionRoute = (method: "dismiss" | "restore", path: `/${string}`) =>
     "POST",
     path,
     Effect.gen(function* () {
-      const refused = yield* admit;
+      const refused = yield* admitOperate;
       if (refused) return refused;
       const body = yield* readBody(decodeLiveAction);
       if (body === undefined) return invalidBody("invalid_request");
@@ -902,7 +937,7 @@ const liveEventsRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_LIVE_EVENTS_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitRead;
     if (refused) return refused;
     const live = yield* TessLiveAwarenessService.TessLiveAwarenessService;
     return eventStreamResponse(live.events, encodeLiveEvent);
@@ -916,7 +951,7 @@ const sessionArchiveListRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_SESSIONS_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitRead;
     if (refused) return refused;
     const archives = yield* TessSessionArchiveService.TessSessionArchiveService;
     return yield* archives.list.pipe(
@@ -932,7 +967,7 @@ const sessionArchiveReadRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_SESSION_READ_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitRead;
     if (refused) return refused;
     const body = yield* readBody(decodeArchiveSessionAction);
     if (body === undefined) return invalidBody("invalid_request");
@@ -951,7 +986,7 @@ const sessionArchiveDeleteRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_SESSION_DELETE_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const body = yield* readBody(decodeArchiveSessionAction);
     if (body === undefined) return invalidBody("invalid_request");
@@ -969,10 +1004,159 @@ const sessionArchiveEventsRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_SESSION_ARCHIVE_EVENTS_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitRead;
     if (refused) return refused;
     const archives = yield* TessSessionArchiveService.TessSessionArchiveService;
     return eventStreamResponse(archives.events, encodeArchiveEvent);
+  }),
+);
+
+const activityRefusal = (error: TessActivityAwarenessService.TessActivityAwarenessError) =>
+  refusal(
+    error.code === "invalid_request"
+      ? 400
+      : error.code === "secure_input"
+        ? 422
+        : error.code === "permission_missing" || error.code === "unsupported"
+          ? 503
+          : 500,
+    error.code,
+  );
+
+const activityResponse = <A>(
+  effect: Effect.Effect<A, TessActivityAwarenessService.TessActivityAwarenessError>,
+  encode: (value: A) => unknown,
+) =>
+  effect.pipe(
+    Effect.map((value) => HttpServerResponse.jsonUnsafe(encode(value), { headers: NO_STORE })),
+    Effect.catchTags({
+      TessActivityAwarenessError: (error) => Effect.succeed(activityRefusal(error)),
+    }),
+  );
+
+const activityStatusRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_ACTIVITY_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitRead;
+    if (refused) return refused;
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return yield* activityResponse(awareness.status, (status) => ({ status }));
+  }),
+);
+
+const activityListRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_ACTIVITY_LIST_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitRead;
+    if (refused) return refused;
+    const body = yield* readBody(decodeActivityList);
+    if (body === undefined) return invalidBody("invalid_request");
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return yield* activityResponse(awareness.list(body), (entries) => entries);
+  }),
+);
+
+const activityPauseRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_ACTIVITY_PAUSE_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const body = yield* readBody(decodeActivityPause);
+    if (body === undefined) return invalidBody("invalid_request");
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return yield* activityResponse(awareness.pause(body.durationMs), (status) => ({ status }));
+  }),
+);
+
+const activityResumeRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_ACTIVITY_RESUME_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return yield* activityResponse(awareness.resume(), (status) => ({ status }));
+  }),
+);
+
+const activityExcludeRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_ACTIVITY_EXCLUDE_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const body = yield* readBody(decodeActivityAppRule);
+    if (body === undefined) return invalidBody("invalid_request");
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return yield* activityResponse(awareness.exclude(body.app), (status) => ({ status }));
+  }),
+);
+
+const activityIncludeRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_ACTIVITY_INCLUDE_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const body = yield* readBody(decodeActivityAppRule);
+    if (body === undefined) return invalidBody("invalid_request");
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return yield* activityResponse(awareness.include(body.app), (status) => ({ status }));
+  }),
+);
+
+// Deleting activity is the privacy reverse action; lifecycle retention never depends on it.
+const activityDeleteRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_ACTIVITY_DELETE_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const body = yield* readBody(decodeActivityDelete);
+    if (body === undefined) return invalidBody("invalid_request");
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return yield* activityResponse(awareness.deleteRange(body), (deleted) => deleted);
+  }),
+);
+
+const activityDeepLookRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_ACTIVITY_DEEP_LOOK_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const body = yield* readBody(decodeActivityDeepLook);
+    if (body === undefined) return invalidBody("invalid_request");
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return yield* activityResponse(
+      awareness.deepLook({ keep: body.keep ?? false, maxChars: body.maxChars ?? 4_000 }),
+      (result) => result,
+    );
+  }),
+);
+
+const activityRollupRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_ACTIVITY_ROLLUP_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return yield* activityResponse(awareness.rollupNow(), (result) => result);
+  }),
+);
+
+const activityEventsRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_ACTIVITY_EVENTS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitRead;
+    if (refused) return refused;
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return eventStreamResponse(awareness.events, encodeActivityEvent);
   }),
 );
 
@@ -980,7 +1164,7 @@ const contextPreviewRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_CONTEXT_PREVIEW_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitRead;
     if (refused) return refused;
     const body = yield* readBody(decodeContextPreview);
     if (body === undefined) return invalidBody("invalid_request");
@@ -1032,7 +1216,7 @@ const rsiStatusRoute = HttpRouter.add(
   "GET",
   TESS_RSI_STATUS_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const service = yield* TessRsiService.TessRsiService;
     return yield* rsiJson(service.status());
@@ -1043,7 +1227,7 @@ const rsiCycleRoute = HttpRouter.add(
   "POST",
   TESS_RSI_CYCLE_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const body = yield* readBody(decodeRsiStartCycle);
     if (body === undefined) return invalidBody("invalid_request");
@@ -1056,7 +1240,7 @@ const rsiApprovalPageRoute = HttpRouter.add(
   "GET",
   TESS_RSI_APPROVAL_PAGE_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const service = yield* TessRsiService.TessRsiService;
     return yield* rsiJson(service.approvalPage());
@@ -1067,7 +1251,7 @@ const rsiApprovalDecisionRoute = HttpRouter.add(
   "POST",
   TESS_RSI_APPROVAL_DECISION_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const body = yield* readBody(decodeRsiApprovalDecision);
     if (body === undefined) return invalidBody("invalid_request");
@@ -1080,7 +1264,7 @@ const rsiKillSwitchRoute = HttpRouter.add(
   "POST",
   TESS_RSI_KILL_SWITCH_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const body = yield* readBody(decodeRsiKillSwitch);
     if (body === undefined) return invalidBody("invalid_request");
@@ -1093,7 +1277,7 @@ const rsiRollbackRoute = HttpRouter.add(
   "POST",
   TESS_RSI_ROLLBACK_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const body = yield* readBody(decodeRsiRollback);
     if (body === undefined) return invalidBody("invalid_request");
@@ -1106,7 +1290,7 @@ const rsiCapabilitiesRoute = HttpRouter.add(
   "GET",
   TESS_RSI_CAPABILITIES_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const service = yield* TessRsiService.TessRsiService;
     const capabilities = yield* service.capabilities();
@@ -1118,7 +1302,7 @@ const rsiEventsRoute = HttpRouter.add(
   "GET",
   TESS_RSI_EVENTS_PATH,
   Effect.gen(function* () {
-    const refused = yield* admit;
+    const refused = yield* admitOperate;
     if (refused) return refused;
     const service = yield* TessRsiService.TessRsiService;
     return eventStreamResponse(service.events, encodeRsiEvent);
@@ -1172,6 +1356,16 @@ export const layer = Layer.mergeAll(
   sessionArchiveReadRoute,
   sessionArchiveDeleteRoute,
   sessionArchiveEventsRoute,
+  activityStatusRoute,
+  activityListRoute,
+  activityPauseRoute,
+  activityResumeRoute,
+  activityExcludeRoute,
+  activityIncludeRoute,
+  activityDeleteRoute,
+  activityDeepLookRoute,
+  activityRollupRoute,
+  activityEventsRoute,
   contextPreviewRoute,
   rsiStatusRoute,
   rsiCycleRoute,

@@ -34,6 +34,15 @@ import {
   TESS_RUNTIME_SESSION_READ_PATH,
   TESS_RUNTIME_SESSION_DELETE_PATH,
   TESS_RUNTIME_SESSION_ARCHIVE_EVENTS_PATH,
+  TESS_RUNTIME_ACTIVITY_PATH,
+  TESS_RUNTIME_ACTIVITY_LIST_PATH,
+  TESS_RUNTIME_ACTIVITY_PAUSE_PATH,
+  TESS_RUNTIME_ACTIVITY_RESUME_PATH,
+  TESS_RUNTIME_ACTIVITY_EXCLUDE_PATH,
+  TESS_RUNTIME_ACTIVITY_INCLUDE_PATH,
+  TESS_RUNTIME_ACTIVITY_DELETE_PATH,
+  TESS_RUNTIME_ACTIVITY_DEEP_LOOK_PATH,
+  TESS_RUNTIME_ACTIVITY_ROLLUP_PATH,
   TESS_RUNTIME_STATUS_PATH,
   TESS_RUNTIME_TRACES_PATH,
   TESS_RUNTIME_TURN_PATH,
@@ -49,6 +58,7 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as PlatformError from "effect/PlatformError";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as HttpRouter from "effect/http/HttpRouter";
 
@@ -57,7 +67,8 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TessHttp from "./http.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
-import { layerTessRuntimeTestSupport } from "./testSupport.ts";
+import * as TessActivityAwarenessService from "./TessActivityAwarenessService.ts";
+import { makeTessRuntimeTestSupport } from "./testSupport.ts";
 import * as TessSessionArchiveService from "./TessSessionArchiveService.ts";
 import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
 import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
@@ -186,9 +197,12 @@ const withServer = <A, E>(
     readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
     readonly enabled?: boolean;
     readonly unauthenticated?: boolean;
+    readonly activity?: Partial<
+      TessActivityAwarenessService.TessActivityAwarenessService["Service"]
+    >;
   },
-  body: (served: Served) => Effect.Effect<A, E>,
-): Effect.Effect<A, E> =>
+  body: (served: Served) => Effect.Effect<A, E, FileSystem.FileSystem>,
+): Effect.Effect<A, E | PlatformError.PlatformError> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const directory = yield* fs.makeTempDirectoryScoped({ prefix: "tess-http-" });
@@ -241,7 +255,11 @@ const withServer = <A, E>(
     );
     const layerRoutes = TessHttp.layer.pipe(
       Layer.provideMerge(layerRuntime),
-      Layer.provideMerge(layerTessRuntimeTestSupport),
+      Layer.provideMerge(
+        makeTessRuntimeTestSupport(
+          input.activity === undefined ? undefined : { activity: input.activity },
+        ),
+      ),
       Layer.provideMerge(TessRsiService.layer(`${directory}/rsi`)),
       Layer.provideMerge(
         input.unauthenticated === true
@@ -259,7 +277,7 @@ const withServer = <A, E>(
     return yield* body({
       call: (path, init) => served.handler(new Request(`http://localhost${path}`, init)),
       tracesPath,
-    });
+    }).pipe(Effect.provide(NodeFileSystem.layer));
   }).pipe(
     Effect.scoped,
     // The route handler only needs the host services its trace log and temp folder use.
@@ -409,18 +427,18 @@ describe("Tess runtime routes", () => {
     ),
   );
 
-  it.effect("refuses a client without the orchestrate scope", () =>
+  it.effect("allows reads but refuses mutations for a read-only client", () =>
     withServer({ replies: [], scopes: [AuthOrchestrationReadScope] }, ({ call }) =>
       Effect.gen(function* () {
         const response = yield* Effect.promise(() => call(TESS_RUNTIME_STATUS_PATH));
-        expect(response.status).toBe(403);
-        expect(yield* Effect.promise(() => response.json())).toEqual({
-          error: "scope_required",
-        });
+        expect(response.status).toBe(200);
         const turn = yield* Effect.promise(() =>
           postJson(TESS_RUNTIME_TURN_PATH, { input: "hello" }, call),
         );
         expect(turn.status).toBe(403);
+        expect(yield* Effect.promise(() => turn.json())).toEqual({
+          error: "scope_required",
+        });
       }),
     ),
   );
@@ -707,7 +725,7 @@ describe("Tess runtime routes", () => {
     ),
   );
 
-  it.effect("refuses the session routes to a client without the orchestrate scope", () =>
+  it.effect("allows session events but refuses session mutations for a read-only client", () =>
     withServer({ replies: [], scopes: [AuthOrchestrationReadScope] }, ({ call }) =>
       Effect.gen(function* () {
         const maintain = yield* Effect.promise(() =>
@@ -719,7 +737,27 @@ describe("Tess runtime routes", () => {
         );
         expect(respond.status).toBe(403);
         const events = yield* Effect.promise(() => call(TESS_RUNTIME_SESSION_EVENTS_PATH));
-        expect(events.status).toBe(403);
+        expect(events.status).toBe(200);
+        yield* Effect.promise(() => events.body!.cancel());
+      }),
+    ),
+  );
+
+  it.effect("keeps archive deletion and activity controls behind operate access", () =>
+    withServer({ replies: [], scopes: [AuthOrchestrationReadScope] }, ({ call }) =>
+      Effect.gen(function* () {
+        for (const [path, body] of [
+          [TESS_RUNTIME_SESSION_DELETE_PATH, { sessionId: "missing" }],
+          [TESS_RUNTIME_ACTIVITY_PAUSE_PATH, { durationMs: 60_000 }],
+          [TESS_RUNTIME_ACTIVITY_DELETE_PATH, { all: true }],
+        ] as const) {
+          const response = yield* Effect.promise(() => postJson(path, body, call));
+          expect(response.status).toBe(403);
+        }
+        const archives = yield* Effect.promise(() => call(TESS_RUNTIME_SESSIONS_PATH));
+        expect(archives.status).toBe(200);
+        const activity = yield* Effect.promise(() => call(TESS_RUNTIME_ACTIVITY_PATH));
+        expect(activity.status).toBe(200);
       }),
     ),
   );
@@ -775,6 +813,68 @@ describe("Tess runtime routes", () => {
         );
         expect(missing.status).toBe(404);
       }),
+    ),
+  );
+
+  it.effect("serves activity status, actions, deep look, rollup, and deletion routes", () =>
+    withServer(
+      {
+        replies: [],
+        activity: {
+          exclude: (app) =>
+            Effect.succeed({
+              settings: {
+                enabled: true,
+                pausedUntil: null,
+                excludedApps: [app],
+                retentionDays: 7,
+              },
+              recording: true,
+              permission: "granted",
+              permissionDetail: null,
+              storageBytes: 0,
+              eventCount: 0,
+              lastEventAt: null,
+              lastWriteAt: null,
+              latestActivity: null,
+              nowText: null,
+              recentText: null,
+              lastRollupAt: null,
+              rollupCount: 0,
+            }),
+        },
+      },
+      ({ call }) =>
+        Effect.promise(async () => {
+          const status = await call(TESS_RUNTIME_ACTIVITY_PATH);
+          expect(status.status).toBe(200);
+          const statusBody = (await status.json()) as { status: { recording: boolean } };
+          expect(statusBody.status.recording).toBe(true);
+
+          for (const [path, body] of [
+            [TESS_RUNTIME_ACTIVITY_LIST_PATH, { limit: 10 }],
+            [TESS_RUNTIME_ACTIVITY_PAUSE_PATH, { durationMs: 60_000 }],
+            [TESS_RUNTIME_ACTIVITY_RESUME_PATH, {}],
+            [TESS_RUNTIME_ACTIVITY_INCLUDE_PATH, { app: "com.apple.Safari" }],
+            [TESS_RUNTIME_ACTIVITY_DELETE_PATH, { all: true }],
+            [TESS_RUNTIME_ACTIVITY_DEEP_LOOK_PATH, { keep: false, maxChars: 500 }],
+            [TESS_RUNTIME_ACTIVITY_ROLLUP_PATH, {}],
+          ] as const) {
+            const response = await postJson(path, body, call);
+            expect(response.status).toBe(200);
+          }
+
+          const excluded = await postJson(
+            TESS_RUNTIME_ACTIVITY_EXCLUDE_PATH,
+            { app: "com.apple.Safari" },
+            call,
+          );
+          expect(excluded.status).toBe(200);
+          const excludedBody = (await excluded.json()) as {
+            status: { settings: { excludedApps: ReadonlyArray<string> } };
+          };
+          expect(excludedBody.status.settings.excludedApps).toEqual(["com.apple.Safari"]);
+        }),
     ),
   );
 

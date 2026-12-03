@@ -72,6 +72,8 @@ import * as TessPersonalMemoryService from "./tess/TessPersonalMemoryService.ts"
 import * as TessDreamService from "./tess/TessDreamService.ts";
 import * as TessProactiveService from "./tess/TessProactiveService.ts";
 import * as TessProfileService from "./tess/TessProfileService.ts";
+import * as TessActivityAwarenessService from "./tess/TessActivityAwarenessService.ts";
+import * as TessActivityCapture from "./tess/TessActivityCapture.ts";
 import * as TessRuntimeService from "./tess/TessRuntimeService.ts";
 import * as TessSessionArchiveService from "./tess/TessSessionArchiveService.ts";
 import * as TessSessionLifecycle from "./tess/TessSessionLifecycle.ts";
@@ -938,12 +940,17 @@ const layerTessDream = TessDreamService.layer.pipe(
 const layerTessProfile = TessProfileService.layer.pipe(Layer.provide(TessKernel.layer));
 const layerTessLive = TessLiveAwarenessService.layer;
 const layerTessSessionArchives = TessSessionArchiveService.layer;
+const layerTessActivityAwareness = TessActivityAwarenessService.layer.pipe(
+  Layer.provide(TessActivityCapture.layer),
+  Layer.provide(layerTessMemory),
+);
 const layerTessProactive = TessProactiveService.layer.pipe(Layer.provide(layerTessLive));
 const layerTessContext = TessContextService.layer.pipe(
   Layer.provide(TessKernel.layer),
   Layer.provide(layerTessProfile),
   Layer.provide(layerTessLive),
   Layer.provide(layerTessSessionArchives),
+  Layer.provide(layerTessActivityAwareness),
 );
 const layerTessRuntimeCore = TessRuntimeService.layer.pipe(
   Layer.provide(TessModelClient.layer),
@@ -985,6 +992,7 @@ const layerTessRuntime = Layer.mergeAll(
   layerTessLive,
   layerTessProactive,
   layerTessSessionArchives,
+  layerTessActivityAwareness,
   layerTessContext,
   layerTessIntent,
   layerTessRsi,
@@ -1068,8 +1076,6 @@ const layerMakeRoutes = Layer.mergeAll(
     ).pipe(Layer.provideMerge(VoiceMemoryCoordinator.layer)),
   ),
   Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
-  // tess: one fast runtime whose tools read the same thread and project services as the rest.
-  Layer.provide(layerTessRuntime),
   Layer.provide(layerServerSettings),
   Layer.provide(PreviewAutomationBroker.layer),
   Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
@@ -1527,6 +1533,10 @@ const layerMakeServer = Layer.unwrap(
 
     return layerServerApplication.pipe(
       Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
+      // Tess is an application capability rather than a private route dependency: HTTP routes and
+      // MCP tools share these service instances, while the ordinary runtime services below satisfy
+      // the Tess layer's project, thread, provider, and orchestration inputs.
+      Layer.provide(layerTessRuntime),
       Layer.provideMerge(layerRuntimeServices),
       Layer.provideMerge(
         McpSessionRegistry.layer.pipe(

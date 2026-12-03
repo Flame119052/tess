@@ -44,6 +44,16 @@ export const TESS_RUNTIME_SESSIONS_PATH = "/api/tess/runtime/sessions";
 export const TESS_RUNTIME_SESSION_READ_PATH = "/api/tess/runtime/sessions/read";
 export const TESS_RUNTIME_SESSION_DELETE_PATH = "/api/tess/runtime/sessions/delete";
 export const TESS_RUNTIME_SESSION_ARCHIVE_EVENTS_PATH = "/api/tess/runtime/sessions/events";
+export const TESS_RUNTIME_ACTIVITY_PATH = "/api/tess/runtime/activity";
+export const TESS_RUNTIME_ACTIVITY_LIST_PATH = "/api/tess/runtime/activity/list";
+export const TESS_RUNTIME_ACTIVITY_PAUSE_PATH = "/api/tess/runtime/activity/pause";
+export const TESS_RUNTIME_ACTIVITY_RESUME_PATH = "/api/tess/runtime/activity/resume";
+export const TESS_RUNTIME_ACTIVITY_EXCLUDE_PATH = "/api/tess/runtime/activity/exclude";
+export const TESS_RUNTIME_ACTIVITY_INCLUDE_PATH = "/api/tess/runtime/activity/include";
+export const TESS_RUNTIME_ACTIVITY_DELETE_PATH = "/api/tess/runtime/activity/delete";
+export const TESS_RUNTIME_ACTIVITY_DEEP_LOOK_PATH = "/api/tess/runtime/activity/deep-look";
+export const TESS_RUNTIME_ACTIVITY_ROLLUP_PATH = "/api/tess/runtime/activity/rollup";
+export const TESS_RUNTIME_ACTIVITY_EVENTS_PATH = "/api/tess/runtime/activity/events";
 
 export const DEFAULT_TESS_SESSION_ID = "default";
 const DEFAULT_TESS_MAX_TOOL_STEPS = 8;
@@ -1109,3 +1119,151 @@ export const TessSessionArchiveEvent = Schema.Union([
   Schema.Struct({ type: Schema.Literal("session_deleted"), sessionId: Schema.String }),
 ]);
 export type TessSessionArchiveEvent = typeof TessSessionArchiveEvent.Type;
+
+export const TessActivityPermissionState = Schema.Literals([
+  "granted",
+  "missing",
+  "unsupported",
+  "unknown",
+]);
+export type TessActivityPermissionState = typeof TessActivityPermissionState.Type;
+
+export const TessActivityCaptureSource = Schema.Literals(["accessibility", "app_only", "fixture"]);
+export type TessActivityCaptureSource = typeof TessActivityCaptureSource.Type;
+
+/** One deduplicated foreground-window observation. URLs are split so query strings never persist. */
+export const TessActivityTimelineEntry = Schema.Struct({
+  id: Schema.String,
+  occurredAt: Schema.String,
+  lastSeenAt: Schema.String,
+  dwellMs: Schema.Int,
+  appName: Schema.String,
+  bundleId: Schema.NullOr(Schema.String),
+  windowTitle: Schema.NullOr(Schema.String),
+  urlHost: Schema.NullOr(Schema.String),
+  urlPath: Schema.NullOr(Schema.String),
+  source: TessActivityCaptureSource,
+});
+export type TessActivityTimelineEntry = typeof TessActivityTimelineEntry.Type;
+
+export const TessActivitySettings = Schema.Struct({
+  enabled: Schema.Boolean,
+  pausedUntil: Schema.NullOr(Schema.String),
+  excludedApps: Schema.Array(Schema.String),
+  retentionDays: Schema.Int,
+});
+export type TessActivitySettings = typeof TessActivitySettings.Type;
+
+export const TessActivityStatus = Schema.Struct({
+  settings: TessActivitySettings,
+  recording: Schema.Boolean,
+  permission: TessActivityPermissionState,
+  permissionDetail: Schema.NullOr(Schema.String),
+  storageBytes: Schema.Int,
+  eventCount: Schema.Int,
+  lastEventAt: Schema.NullOr(Schema.String),
+  lastWriteAt: Schema.NullOr(Schema.String),
+  latestActivity: Schema.NullOr(TessActivityTimelineEntry),
+  nowText: Schema.NullOr(Schema.String),
+  recentText: Schema.NullOr(Schema.String),
+  lastRollupAt: Schema.NullOr(Schema.String),
+  rollupCount: Schema.Int,
+});
+export type TessActivityStatus = typeof TessActivityStatus.Type;
+
+export const TessActivityStatusResponse = Schema.Struct({
+  status: TessActivityStatus,
+});
+export type TessActivityStatusResponse = typeof TessActivityStatusResponse.Type;
+
+export const TessActivityListRequest = Schema.Struct({
+  limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 }))),
+  from: Schema.optionalKey(Schema.String),
+  to: Schema.optionalKey(Schema.String),
+});
+export type TessActivityListRequest = typeof TessActivityListRequest.Type;
+
+export const TessActivityListResponse = Schema.Struct({
+  entries: Schema.Array(TessActivityTimelineEntry),
+});
+export type TessActivityListResponse = typeof TessActivityListResponse.Type;
+
+export const TessActivityPauseRequest = Schema.Struct({
+  durationMs: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 86_400_000 })),
+  ),
+});
+export type TessActivityPauseRequest = typeof TessActivityPauseRequest.Type;
+
+export const TessActivityAppRuleRequest = Schema.Struct({
+  app: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+});
+export type TessActivityAppRuleRequest = typeof TessActivityAppRuleRequest.Type;
+
+export const TessActivityDeleteRequest = Schema.Struct({
+  from: Schema.optionalKey(Schema.String),
+  to: Schema.optionalKey(Schema.String),
+  all: Schema.optionalKey(Schema.Boolean),
+});
+export type TessActivityDeleteRequest = typeof TessActivityDeleteRequest.Type;
+
+export const TessActivityDeleteResponse = Schema.Struct({
+  deleted: Schema.Int,
+});
+export type TessActivityDeleteResponse = typeof TessActivityDeleteResponse.Type;
+
+export const TessActivityDeepLookRequest = Schema.Struct({
+  keep: Schema.optionalKey(Schema.Boolean),
+  maxChars: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 12_000 })),
+  ),
+});
+export type TessActivityDeepLookRequest = typeof TessActivityDeepLookRequest.Type;
+
+export const TessActivityDeepLookCapture = Schema.Struct({
+  capturedAt: Schema.String,
+  appName: Schema.NullOr(Schema.String),
+  bundleId: Schema.NullOr(Schema.String),
+  windowTitle: Schema.NullOr(Schema.String),
+  urlHost: Schema.NullOr(Schema.String),
+  urlPath: Schema.NullOr(Schema.String),
+  source: Schema.Literals(["accessibility", "screenshot_ocr", "unavailable"]),
+  accessibilityText: Schema.NullOr(Schema.String),
+  ocrText: Schema.NullOr(Schema.String),
+  screenshotUsed: Schema.Boolean,
+  secureInputSkipped: Schema.Boolean,
+  permission: TessActivityPermissionState,
+  truncated: Schema.Boolean,
+});
+export type TessActivityDeepLookCapture = typeof TessActivityDeepLookCapture.Type;
+
+export const TessActivityDeepLookResponse = Schema.Struct({
+  capture: TessActivityDeepLookCapture,
+  kept: Schema.Boolean,
+  memoryId: Schema.NullOr(Schema.String),
+});
+export type TessActivityDeepLookResponse = typeof TessActivityDeepLookResponse.Type;
+
+export const TessActivityRollupResponse = Schema.Struct({
+  created: Schema.Boolean,
+  summary: Schema.NullOr(Schema.String),
+  memoryId: Schema.NullOr(Schema.String),
+  eventCount: Schema.Int,
+});
+export type TessActivityRollupResponse = typeof TessActivityRollupResponse.Type;
+
+export const TessActivityEvent = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("activity_recorded"), entry: TessActivityTimelineEntry }),
+  Schema.Struct({ type: Schema.Literal("activity_deleted"), deleted: Schema.Int }),
+  Schema.Struct({ type: Schema.Literal("settings_changed"), settings: TessActivitySettings }),
+  Schema.Struct({
+    type: Schema.Literal("deep_look_completed"),
+    capture: TessActivityDeepLookCapture,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("rollup_completed"),
+    summary: Schema.String,
+    memoryId: Schema.NullOr(Schema.String),
+  }),
+]);
+export type TessActivityEvent = typeof TessActivityEvent.Type;

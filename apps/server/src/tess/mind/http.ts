@@ -93,7 +93,7 @@ const readBody = Effect.fn("TessMindHttp.readBody")(function* <A>(
 /** One authenticated route: admit, decode, run, and map typed refusals to status codes. */
 const route = <A>(
   method: "GET" | "POST",
-  path: string,
+  path: HttpRouter.PathInput,
   schema: Schema.Codec<A, unknown> | null,
   handler: (
     body: A,
