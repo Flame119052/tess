@@ -7,7 +7,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-export const ZCODE_DEFAULT_MODEL = "GLM-5.4";
+export const ZCODE_DEFAULT_MODEL = "GLM-5.3-Flash";
 
 export const ZCodeSettings = makeProviderSettingsSchema(
   {
@@ -16,7 +16,7 @@ export const ZCodeSettings = makeProviderSettingsSchema(
       Schema.withDecodingDefault(Effect.succeed(false)),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
-    binaryPath: makeBinaryPathSetting("zcode-acp-server").pipe(
+    binaryPath: makeBinaryPathSetting("").pipe(
       Schema.annotateKey({
         title: "Binary path",
         description:

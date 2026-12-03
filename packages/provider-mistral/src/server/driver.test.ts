@@ -576,8 +576,8 @@ it.layer(layer)("Mistral status", (it) => {
             label: "Thinking",
             type: "select",
             options: [
-              { id: "none", label: "none" },
-              { id: "high", label: "high" },
+              { id: "off", label: "Off" },
+              { id: "high", label: "High" },
             ],
             role: "reasoning",
           },

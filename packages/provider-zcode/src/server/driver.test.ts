@@ -24,6 +24,8 @@ import {
   zcodeProviderModels,
 } from "./zcodeLiveModels.ts";
 
+const testSettings = Schema.decodeSync(ZCodeSettings)({});
+
 describe("ZCodeDriver support", () => {
   it("uses the server subcommand only for the unified zcode-acp CLI", () => {
     assert.deepEqual(zcodeServerArgsForCommand("/usr/local/bin/zcode-acp"), ["server"]);
@@ -31,6 +33,21 @@ describe("ZCodeDriver support", () => {
     assert.deepEqual(
       zcodeServerArgsForCommand("/home/me/.t3/tools/zcode-acp/zcode-acp-startplan"),
       [],
+    );
+  });
+
+  it("defaults to the installed Start Plan catalog and automatic launcher discovery", () => {
+    assert.equal(testSettings.binaryPath, "");
+    assert.equal(testSettings.defaultModel, "GLM-5.3-Flash");
+    assert.deepEqual(
+      zcodeProviderModels([], undefined)
+        .filter((model) => !model.isCustom)
+        .map((model) => model.slug),
+      [
+        "builtin:zai-start-plan\\GLM-5.3-Flash",
+        "builtin:zai-start-plan\\GLM-5.2",
+        "builtin:zai-start-plan\\GLM-5-Turbo",
+      ],
     );
   });
 
@@ -173,6 +190,10 @@ describe("ZCodeDriver support", () => {
       models.map((model) => model.slug),
       "builtin:zai-coding-plan\\GLM-5.4",
     );
+    assert.deepEqual(
+      models.filter((model) => !model.isCustom).map((model) => model.slug),
+      ["builtin:zai-start-plan\\GLM-5.4", "builtin:zai-start-plan\\GLM-9"],
+    );
     const glm54 = models.find((model) => model.slug === "builtin:zai-start-plan\\GLM-5.4");
     assert.equal(
       glm54?.capabilities?.optionDescriptors?.find((option) => option.id === "thought")
@@ -184,8 +205,6 @@ describe("ZCodeDriver support", () => {
     );
   });
 });
-
-const testSettings = Schema.decodeSync(ZCodeSettings)({});
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
   "ZCode live model persistence",
