@@ -373,6 +373,27 @@ export const TessTraceMessage = Schema.Union([
 ]);
 export type TessTraceMessage = typeof TessTraceMessage.Type;
 
+export const TessRuntimePortableActiveTurn = Schema.Struct({
+  turnId: Schema.String,
+  sessionId: Schema.String,
+  inputPreview: Schema.String,
+});
+export type TessRuntimePortableActiveTurn = typeof TessRuntimePortableActiveTurn.Type;
+
+export const TessRuntimePortableConversation = Schema.Struct({
+  sessionId: Schema.String,
+  messages: Schema.Array(TessTraceMessage),
+  updatedAt: Schema.String,
+});
+export type TessRuntimePortableConversation = typeof TessRuntimePortableConversation.Type;
+
+export const TessRuntimePortableState = Schema.Struct({
+  conversations: Schema.Array(TessRuntimePortableConversation),
+  pendingConfirmations: Schema.Array(TessPendingConfirmation),
+  activeTurns: Schema.Array(TessRuntimePortableActiveTurn),
+});
+export type TessRuntimePortableState = typeof TessRuntimePortableState.Type;
+
 export const TessTraceToolDefinition = Schema.Struct({
   type: Schema.Literal("function"),
   function: Schema.Struct({
