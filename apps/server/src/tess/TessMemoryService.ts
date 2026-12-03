@@ -78,6 +78,7 @@ export class TessMemoryService extends Context.Service<
       readonly input: string;
       readonly provenance: string;
     }) => Effect.Effect<ReadonlyArray<string>, TessMemoryError>;
+    readonly neverSay: Effect.Effect<ReadonlyArray<string>, TessMemoryError>;
     readonly events: Stream.Stream<TessMemoryEvent>;
   }
 >()("t3/tess/TessMemoryService") {}
@@ -244,6 +245,7 @@ export const layer = Layer.effect(
       pin,
       forget,
       captureTurn,
+      neverSay: run((stores) => stores.personal.listNeverSay().map((rule) => rule.phrase)),
       events: Stream.fromPubSub(events),
     });
   }),

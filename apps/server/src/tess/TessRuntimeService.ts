@@ -46,6 +46,7 @@ import { buildTessSystemPrompt } from "./TessConstitution.ts";
 import * as TessContextService from "./TessContextService.ts";
 import * as TessMemoryService from "./TessMemoryService.ts";
 import * as TessModelClient from "./TessModelClient.ts";
+import { TessNeverSayFilter } from "./TessNeverSayFilter.ts";
 import * as TessProactiveService from "./TessProactiveService.ts";
 import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
 import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
@@ -674,6 +675,16 @@ const make = Effect.gen(function* () {
                 );
 
               const sentenceStream = createTessSentenceStream();
+              const forbiddenPhrases = yield* memoryService.neverSay.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new TessRuntimeError({
+                      code: "model_failed",
+                      detail: "Tess could not load speech restrictions.",
+                      cause,
+                    }),
+                ),
+              );
               const emitSentences = (sentences: ReadonlyArray<string>) =>
                 Effect.forEach(
                   sentences,
@@ -702,6 +713,8 @@ const make = Effect.gen(function* () {
                 completedSteps += 1;
                 let stepText = "";
                 let stepReasoning = "";
+                const speechFilter = new TessNeverSayFilter(forbiddenPhrases);
+                const reasoningFilter = new TessNeverSayFilter(forbiddenPhrases);
                 const toolCallsByIndex = new Map<
                   number,
                   { id: string; name: string; arguments: string }
@@ -713,18 +726,21 @@ const make = Effect.gen(function* () {
                   Effect.gen(function* () {
                     if (chunk.type === "text_delta") {
                       yield* markFirstToken;
-                      stepText += chunk.text;
-                      yield* emit({ type: "delta", turnId, text: chunk.text });
-                      yield* emitSentences(sentenceStream.push(chunk.text));
+                      const safe = speechFilter.push(chunk.text);
+                      stepText += safe;
+                      if (safe) yield* emit({ type: "delta", turnId, text: safe });
+                      yield* emitSentences(sentenceStream.push(safe));
                     } else if (chunk.type === "reasoning_delta") {
                       yield* markFirstToken;
-                      stepReasoning += chunk.text;
-                      yield* emit({
-                        type: "delta",
-                        turnId,
-                        text: chunk.text,
-                        reasoning: true,
-                      });
+                      const safe = reasoningFilter.push(chunk.text);
+                      stepReasoning += safe;
+                      if (safe)
+                        yield* emit({
+                          type: "delta",
+                          turnId,
+                          text: safe,
+                          reasoning: true,
+                        });
                     } else if (chunk.type === "tool_call_delta") {
                       yield* markFirstToken;
                       const existing = toolCallsByIndex.get(chunk.index) ?? {
@@ -739,6 +755,17 @@ const make = Effect.gen(function* () {
                     }
                   }),
                 );
+
+                const remainingSpeech = speechFilter.flush();
+                const remainingReasoning = reasoningFilter.flush();
+                stepText += remainingSpeech;
+                stepReasoning += remainingReasoning;
+                if (remainingSpeech) {
+                  yield* emit({ type: "delta", turnId, text: remainingSpeech });
+                  yield* emitSentences(sentenceStream.push(remainingSpeech));
+                }
+                if (remainingReasoning)
+                  yield* emit({ type: "delta", turnId, text: remainingReasoning, reasoning: true });
 
                 // Flush any partial sentence accumulated during this model step.
                 yield* emitSentences(sentenceStream.flush());

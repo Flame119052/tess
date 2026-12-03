@@ -25,6 +25,7 @@ const tessTestMemoryService: TessMemoryService.TessMemoryService["Service"] = {
       matches: [],
     }),
   captureTurn: () => Effect.succeed([]),
+  neverSay: Effect.succeed([]),
   events: Stream.empty,
 };
 const tessTestProactiveService: TessProactiveService.TessProactiveService["Service"] = {

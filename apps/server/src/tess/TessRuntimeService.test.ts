@@ -313,6 +313,28 @@ const collect = (events: TessRuntimeStreamEvent[]) => (event: TessRuntimeStreamE
   });
 
 describe("TessRuntimeService", () => {
+  it.effect("does not stream or speak forbidden phrases split across model chunks", () =>
+    withRuntime(
+      {
+        steps: [step(text("The pri"), text("vate topic is here."), finish)],
+        supportLayer: makeTessRuntimeTestSupport({
+          memory: { neverSay: Effect.succeed(["private topic"]) },
+        }),
+      },
+      ({ runtime }) =>
+        Effect.gen(function* () {
+          const events: TessRuntimeStreamEvent[] = [];
+          yield* runtime
+            .runTurn({ input: "Tell me something" })
+            .pipe(Stream.runForEach(collect(events)));
+          expect(JSON.stringify(events).toLowerCase()).not.toContain("private topic");
+          expect(doneOf(events).text).toBe("The [omitted] is here.");
+          expect(
+            events.filter((event) => event.type === "sentence").map((event) => event.text),
+          ).toEqual(["The [omitted] is here."]);
+        }),
+    ),
+  );
   it.effect("answers a tool call and speaks the reply in sentences", () =>
     withRuntime(
       {
