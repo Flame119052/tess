@@ -15,6 +15,7 @@ export const TESS_RUNTIME_SESSION_EVENTS_PATH = "/api/tess/runtime/session/event
 export const TESS_RUNTIME_MEMORY_PATH = "/api/tess/runtime/memory";
 export const TESS_RUNTIME_MEMORY_EVENTS_PATH = "/api/tess/runtime/memory/events";
 export const TESS_RUNTIME_MEMORY_EDIT_PATH = "/api/tess/runtime/memory/edit";
+export const TESS_RUNTIME_MEMORY_CORRECT_PATH = "/api/tess/runtime/memory/correct";
 export const TESS_RUNTIME_MEMORY_PIN_PATH = "/api/tess/runtime/memory/pin";
 export const TESS_RUNTIME_PERSONAL_MEMORY_PATH = "/api/tess/runtime/personal-memory";
 export const TESS_RUNTIME_PERSONAL_MEMORY_EVENTS_PATH = "/api/tess/runtime/personal-memory/events";
@@ -470,6 +471,7 @@ export const TessMemoryItem = Schema.Struct({
   confidence: Schema.Finite,
   pinned: Schema.Boolean,
   created: Schema.Finite,
+  revision: Schema.Int,
   supersededBy: Schema.NullOr(Schema.String),
 });
 export type TessMemoryItem = typeof TessMemoryItem.Type;
@@ -499,6 +501,14 @@ export const TessMemoryEditRequest = Schema.Struct({
   text: TrimmedNonEmptyString.check(Schema.isMaxLength(8_000)),
 });
 export type TessMemoryEditRequest = typeof TessMemoryEditRequest.Type;
+
+export const TessMemoryCorrectRequest = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  text: TrimmedNonEmptyString.check(Schema.isMaxLength(8_000)),
+  provenance: TrimmedNonEmptyString.check(Schema.isMaxLength(500)),
+  expectedRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+});
+export type TessMemoryCorrectRequest = typeof TessMemoryCorrectRequest.Type;
 
 export const TessMemoryMutationResponse = Schema.Struct({
   updated: Schema.Boolean,

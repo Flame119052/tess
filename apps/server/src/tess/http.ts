@@ -10,6 +10,7 @@ import {
   TESS_RUNTIME_LIVE_PATH,
   TESS_RUNTIME_LIVE_RESTORE_PATH,
   TESS_RUNTIME_MEMORY_EDIT_PATH,
+  TESS_RUNTIME_MEMORY_CORRECT_PATH,
   TESS_RUNTIME_MEMORY_EVENTS_PATH,
   TESS_RUNTIME_MEMORY_FORGET_PATH,
   TESS_RUNTIME_MEMORY_PATH,
@@ -34,6 +35,7 @@ import {
   TessRuntimeAbortRequest,
   TessIntentDecisionRequest,
   TessMemoryEditRequest,
+  TessMemoryCorrectRequest,
   TessMemoryEvent,
   TessMemoryForgetRequest,
   TessMemoryPinRequest,
@@ -89,6 +91,7 @@ const decodeMaintain = Schema.decodeUnknownEffect(TessRuntimeSessionMaintainRequ
 const decodeRespond = Schema.decodeUnknownEffect(TessRuntimeSessionRespondRequest);
 const decodeMemorySave = Schema.decodeUnknownEffect(TessMemorySaveRequest);
 const decodeMemoryEdit = Schema.decodeUnknownEffect(TessMemoryEditRequest);
+const decodeMemoryCorrect = Schema.decodeUnknownEffect(TessMemoryCorrectRequest);
 const decodeMemoryPin = Schema.decodeUnknownEffect(TessMemoryPinRequest);
 const decodeMemoryForget = Schema.decodeUnknownEffect(TessMemoryForgetRequest);
 const decodePersonalMemoryAction = Schema.decodeUnknownEffect(TessPersonalMemoryAction);
@@ -393,6 +396,22 @@ const memoryEditRoute = HttpRouter.add(
     const memory = yield* TessMemoryService.TessMemoryService;
     return yield* memory.edit(body).pipe(
       Effect.map((updated) => HttpServerResponse.jsonUnsafe(updated, { headers: NO_STORE })),
+      Effect.catchTags({ TessMemoryError: (error) => Effect.succeed(memoryRefusal(error)) }),
+    );
+  }),
+);
+
+const memoryCorrectRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_MEMORY_CORRECT_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeMemoryCorrect);
+    if (body === undefined) return invalidBody("invalid_request");
+    const memory = yield* TessMemoryService.TessMemoryService;
+    return yield* memory.correct(body).pipe(
+      Effect.map((result) => HttpServerResponse.jsonUnsafe(result, { headers: NO_STORE })),
       Effect.catchTags({ TessMemoryError: (error) => Effect.succeed(memoryRefusal(error)) }),
     );
   }),
@@ -753,6 +772,7 @@ export const layer = Layer.mergeAll(
   memoryListRoute,
   memorySaveRoute,
   memoryEditRoute,
+  memoryCorrectRoute,
   memoryPinRoute,
   memoryForgetRoute,
   memoryEventsRoute,

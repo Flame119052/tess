@@ -10,6 +10,7 @@ import {
   TESS_RUNTIME_LIVE_PATH,
   TESS_RUNTIME_LIVE_RESTORE_PATH,
   TESS_RUNTIME_MEMORY_EDIT_PATH,
+  TESS_RUNTIME_MEMORY_CORRECT_PATH,
   TESS_RUNTIME_MEMORY_EVENTS_PATH,
   TESS_RUNTIME_MEMORY_FORGET_PATH,
   TESS_RUNTIME_MEMORY_PATH,
@@ -39,6 +40,7 @@ import {
   type TessIntentDecisionRequest,
   type TessIntentDecisionResponse,
   type TessMemoryEditRequest,
+  type TessMemoryCorrectRequest,
   type TessMemoryForgetRequest,
   type TessMemoryForgetResponse,
   type TessMemoryListResponse,
@@ -482,6 +484,18 @@ export const pinTessRuntimeMemory = (
     request,
     fetchFn,
   ) as Promise<TessMemoryMutationResponse>;
+
+export const correctTessRuntimeMemory = (
+  prepared: PreparedConnection,
+  request: TessMemoryCorrectRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessMemorySaveResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_MEMORY_CORRECT_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessMemorySaveResponse>;
 
 /** Two-phase memory deletion. `selector: {type:"all"}` is the forget-everything path. */
 export const forgetTessRuntimeMemory = (

@@ -101,3 +101,50 @@ it.effect("does not attribute an unverified speaker's statement to the owner", (
     }),
   ),
 );
+
+it.effect(
+  "corrects a memory immediately while preserving history and refusing stale revisions",
+  () =>
+    withMemory((memory) =>
+      Effect.gen(function* () {
+        const original = yield* memory.save({ text: "The synthetic preference is tea" });
+        const [before] = yield* memory.list();
+        if (!before) throw new Error("Expected memory");
+        const corrected = yield* memory.correct({
+          id: original.id,
+          text: "The synthetic preference is coffee",
+          provenance: "synthetic:correction",
+          expectedRevision: before.revision,
+        });
+        const current = yield* memory.list();
+        expect(current).toHaveLength(1);
+        expect(current[0]?.id).toBe(corrected.id);
+        expect(current[0]?.subject).toBe("unknown");
+        expect(
+          (yield* memory.list({ includeSuperseded: true })).find((item) => item.id === original.id)
+            ?.supersededBy,
+        ).toBe(corrected.id);
+        const stale = yield* memory
+          .correct({
+            id: corrected.id,
+            text: "water",
+            provenance: "synthetic:later",
+            expectedRevision: 99,
+          })
+          .pipe(Effect.result);
+        expect(Result.isFailure(stale)).toBe(true);
+        expect((yield* memory.list())[0]?.text).toContain("coffee");
+        const preview = yield* memory.forget({
+          selector: { type: "id", id: corrected.id },
+          phase: { phase: "preview" },
+        });
+        if (preview.phase !== "preview") throw new Error("Expected preview");
+        expect(preview.count).toBe(2);
+        yield* memory.forget({
+          selector: { type: "id", id: corrected.id },
+          phase: { phase: "confirm", token: preview.token },
+        });
+        expect(yield* memory.list({ includeSuperseded: true })).toEqual([]);
+      }),
+    ),
+);

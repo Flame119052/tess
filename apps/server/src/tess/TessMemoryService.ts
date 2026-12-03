@@ -2,6 +2,7 @@ import {
   type TessMemoryEvent,
   type TessMemoryItem,
   type TessMemoryLayer,
+  type TessMemoryCorrectRequest,
   type TessMemoryForgetRequest,
   type TessMemoryForgetResponse,
 } from "@t3tools/contracts";
@@ -66,6 +67,9 @@ export class TessMemoryService extends Context.Service<
       readonly id: string;
       readonly text: string;
     }) => Effect.Effect<{ readonly updated: true }, TessMemoryError>;
+    readonly correct: (
+      input: TessMemoryCorrectRequest,
+    ) => Effect.Effect<{ readonly id: string }, TessMemoryError>;
     readonly pin: (input: {
       readonly id: string;
       readonly pinned: boolean;
@@ -163,6 +167,26 @@ export const layer = Layer.effect(
       },
     );
 
+    const correct: TessMemoryService["Service"]["correct"] = Effect.fn("TessMemoryService.correct")(
+      function* (input) {
+        yield* rejectSecrets([input.text, input.provenance]);
+        const memory = yield* locate(input.id);
+        const id = yield* run((stores) =>
+          stores.memory.correct({ ...input, scope: memory.scope }),
+        ).pipe(
+          Effect.mapError(
+            () =>
+              new TessMemoryError({
+                code: "operation_failed",
+                detail: "The memory changed. Reload it before correcting.",
+              }),
+          ),
+        );
+        yield* publish({ reason: "edited", memoryId: id });
+        return { id };
+      },
+    );
+
     const pin: TessMemoryService["Service"]["pin"] = Effect.fn("TessMemoryService.pin")(
       function* (input) {
         const memory = yield* locate(input.id);
@@ -242,6 +266,7 @@ export const layer = Layer.effect(
       save,
       list,
       edit,
+      correct,
       pin,
       forget,
       captureTurn,

@@ -16,6 +16,7 @@ const tessTestMemoryService: TessMemoryService.TessMemoryService["Service"] = {
   save: () => Effect.succeed({ id: "memory-test" }),
   list: () => Effect.succeed([]),
   edit: () => Effect.succeed({ updated: true as const }),
+  correct: () => Effect.succeed({ id: "memory-corrected" }),
   pin: () => Effect.succeed({ updated: true as const }),
   forget: () =>
     Effect.succeed({

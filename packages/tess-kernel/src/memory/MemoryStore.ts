@@ -12,6 +12,7 @@ export interface RememberInput {
   provenance: string;
   confidence?: number;
   supersedes?: string;
+  expectedRevision?: number;
   embedding?: Float32Array;
   subject?: MemorySubject;
   layer?: MemoryLayer;
@@ -38,6 +39,7 @@ const record = (r: Row) => ({
   pinned: r.pinned === 1,
   created: Number(r.created),
   supersededBy: r.supersededBy === null ? null : String(r.supersededBy),
+  revision: Number(r.revision),
 });
 const limitOf = (n = 20) => (Number.isSafeInteger(n) ? Math.max(1, Math.min(n, 100)) : 20);
 const match = (q: string) =>
@@ -91,13 +93,28 @@ export class MemoryStore {
       throw new Error("Invalid memory subject.");
     }
     const id = NodeCrypto.randomUUID();
+    if (
+      input.expectedRevision !== undefined &&
+      (!input.supersedes ||
+        !Number.isSafeInteger(input.expectedRevision) ||
+        input.expectedRevision < 1)
+    ) {
+      throw new Error("Invalid expected revision.");
+    }
     this.#db.transaction(() => {
       if (input.supersedes) {
         const result = this.#db.sql
           .prepare(
-            "UPDATE memories SET supersededBy=?,revision=revision+1 WHERE id=? AND scope=? AND subject=? AND supersededBy IS NULL",
+            "UPDATE memories SET supersededBy=?,revision=revision+1 WHERE id=? AND scope=? AND subject=? AND supersededBy IS NULL AND (? IS NULL OR revision=?)",
           )
-          .run(id, input.supersedes, scope, subject);
+          .run(
+            id,
+            input.supersedes,
+            scope,
+            subject,
+            input.expectedRevision ?? null,
+            input.expectedRevision ?? null,
+          );
         if (!result.changes) throw new Error("No current memory to supersede.");
       }
       this.#db.sql
@@ -239,6 +256,34 @@ export class MemoryStore {
     });
   }
 
+  correct(input: {
+    scope: string;
+    id: string;
+    text: string;
+    provenance: string;
+    expectedRevision: number;
+  }) {
+    const row = this.#db.sql
+      .prepare(`SELECT ${columns} FROM memories m WHERE id=? AND scope=? AND supersededBy IS NULL`)
+      .get(input.id, input.scope);
+    if (!row) throw new Error("Unknown current memory.");
+    const subject = String(row.subject);
+    if (subject !== "owner" && subject !== "unknown" && !/^guest:[^\s:]+$/.test(subject))
+      throw new Error("Invalid memory subject.");
+    const typedSubject: MemorySubject =
+      subject === "owner" || subject === "unknown" ? subject : `guest:${subject.slice(6)}`;
+    return this.remember({
+      text: input.text,
+      provenance: input.provenance,
+      scope: input.scope,
+      kind: row.kind === "episodic" ? "episodic" : "semantic",
+      layer: readLayer(row.layer),
+      subject: typedSubject,
+      supersedes: input.id,
+      expectedRevision: input.expectedRevision,
+    });
+  }
+
   pin(scope: string, id: string, pinned: boolean) {
     this.#db.transaction(() => {
       if (
@@ -288,6 +333,10 @@ export class MemoryStore {
       let changes: Row[] = [];
       for (;;) {
         const input = JSON.stringify([...ids]);
+        const history = this.#db.sql
+          .prepare(`SELECT id,supersededBy FROM memories
+          WHERE id IN (SELECT value FROM json_each(?)) OR supersededBy IN (SELECT value FROM json_each(?))`)
+          .all(input, input);
         changes =
           "all" in selector
             ? this.#db.sql.prepare("SELECT * FROM dream_changes ORDER BY id").all()
@@ -299,6 +348,11 @@ export class MemoryStore {
                 json_extract(s.value,'$.id') IN (SELECT value FROM json_each(?))) ORDER BY c.id`)
                 .all(input, input, input);
         const before = ids.size;
+        for (const version of history) {
+          ids.add(String(version.id));
+          if (version.supersededBy !== null && version.supersededBy !== undefined)
+            ids.add(String(version.supersededBy));
+        }
         for (const change of changes) {
           if (change.result_id !== null && change.result_id !== undefined)
             ids.add(String(change.result_id));

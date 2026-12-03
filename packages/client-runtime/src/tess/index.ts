@@ -1,6 +1,7 @@
 export {
   abortTessRuntimeTurn,
   confirmTessRuntimeAction,
+  correctTessRuntimeMemory,
   decideTessRuntimeIntent,
   dismissTessRuntimeLiveActivity,
   dismissTessRuntimeProactiveSuggestion,

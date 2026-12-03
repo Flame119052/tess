@@ -16,6 +16,7 @@ import {
   TESS_RUNTIME_LIVE_PATH,
   TESS_RUNTIME_LIVE_RESTORE_PATH,
   TESS_RUNTIME_MEMORY_PATH,
+  TESS_RUNTIME_MEMORY_CORRECT_PATH,
   TESS_RUNTIME_PERSONAL_MEMORY_PATH,
   TESS_RUNTIME_PROFILE_EVENTS_PATH,
   TESS_RUNTIME_PROFILE_PATH,
@@ -309,6 +310,14 @@ describe("Tess runtime routes", () => {
         );
         expect(saved.status).toBe(200);
         expect(yield* Effect.promise(() => saved.json())).toEqual({ id: "memory-test" });
+        const corrected = yield* Effect.promise(() =>
+          postJson(
+            TESS_RUNTIME_MEMORY_CORRECT_PATH,
+            { id: "memory-test", text: "coffee", provenance: "synthetic:1", expectedRevision: 1 },
+            call,
+          ),
+        );
+        expect(yield* Effect.promise(() => corrected.json())).toEqual({ id: "memory-corrected" });
         const memories = yield* Effect.promise(() =>
           call(`${TESS_RUNTIME_MEMORY_PATH}?query=concise`),
         );

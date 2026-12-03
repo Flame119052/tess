@@ -4,6 +4,7 @@ import { BearerConnectionTarget } from "../connection/model.ts";
 import type { PreparedConnection } from "../connection/model.ts";
 import {
   decideTessRuntimeIntent,
+  correctTessRuntimeMemory,
   dismissTessRuntimeLiveActivity,
   dismissTessRuntimeProactiveSuggestion,
   editTessRuntimeMemory,
@@ -82,6 +83,22 @@ const collect = async (events: AsyncIterable<{ readonly type: string }>) => {
 };
 
 describe("Tess runtime client", () => {
+  it("submits a revision-bound correction", async () => {
+    const fetchMock = vi.fn<Fetch>().mockResolvedValueOnce(Response.json({ id: "new-memory" }));
+    const input = {
+      id: "old-memory",
+      text: "coffee",
+      provenance: "synthetic:1",
+      expectedRevision: 2,
+    };
+    await expect(correctTessRuntimeMemory(prepared(bearer), input, fetchMock)).resolves.toEqual({
+      id: "new-memory",
+    });
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      "https://tess.example.test/api/tess/runtime/memory/correct",
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual(input);
+  });
   it("loads, updates, and subscribes to personal memory", async () => {
     const fetchMock = vi
       .fn<Fetch>()
