@@ -58,6 +58,9 @@ export class TessWorkspaceNative extends Context.Service<
       readonly width: number;
       readonly height: number;
     }) => Effect.Effect<TessWorkspaceNativeSession, BackgroundWorkspaceError>;
+    readonly startRealScreen: (input: {
+      readonly sessionId: string;
+    }) => Effect.Effect<TessWorkspaceNativeSession, BackgroundWorkspaceError>;
   }
 >()("t3/workspace/background/TessWorkspaceNative") {}
 
@@ -185,6 +188,8 @@ class JsonLineHelper implements TessWorkspaceNativeSession {
     });
   }
 
+  startRealScreen = () => this.#request<NativeStartResult>("start_real", {}, 10_000);
+
   startDisplay = (width: number, height: number) => {
     let displaySerial = 0x5453;
     for (const character of this.sessionId)
@@ -239,6 +244,40 @@ class JsonLineHelper implements TessWorkspaceNativeSession {
     }).pipe(Effect.orDie);
 }
 
+const spawnHelperSession = (
+  executablePath: string,
+  sessionId: string,
+  start: (helper: JsonLineHelper) => Promise<unknown>,
+) =>
+  new Promise<TessWorkspaceNativeSession>((resolve, reject) => {
+    const child = NodeChildProcess.spawn(executablePath, [], {
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: true,
+    });
+    const helper = new JsonLineHelper(child, sessionId);
+    child.once("error", reject);
+    child.once("spawn", () => {
+      start(helper).then(
+        () => resolve(helper),
+        (cause) => {
+          try {
+            child.kill("SIGKILL");
+          } catch {}
+          reject(cause);
+        },
+      );
+    });
+  });
+
+const unavailable = (sessionId: string, reason: string) =>
+  Effect.fail(
+    new BackgroundWorkspaceError({
+      operation: "start",
+      sessionId,
+      reason,
+    }),
+  );
+
 export const layer = Layer.effect(
   TessWorkspaceNative,
   Effect.gen(function* () {
@@ -247,13 +286,9 @@ export const layer = Layer.effect(
       return {
         available: false,
         start: ({ sessionId }: { sessionId: string }) =>
-          Effect.fail(
-            new BackgroundWorkspaceError({
-              operation: "start",
-              sessionId,
-              reason: "The isolated macOS workspace helper is only available on macOS.",
-            }),
-          ),
+          unavailable(sessionId, "The macOS workspace helper is only available on macOS."),
+        startRealScreen: ({ sessionId }: { sessionId: string }) =>
+          unavailable(sessionId, "The macOS screen helper is only available on macOS."),
       };
     }
     const architecture = yield* HostProcess.Architecture;
@@ -262,40 +297,29 @@ export const layer = Layer.effect(
       return {
         available: false,
         start: ({ sessionId }: { sessionId: string }) =>
-          Effect.fail(
-            new BackgroundWorkspaceError({
-              operation: "start",
-              sessionId,
-              reason: `tess-workspace is not built at ${executablePath}. Run swift build in native/tess-workspace.`,
-            }),
+          unavailable(
+            sessionId,
+            `tess-workspace is not built at ${executablePath}. Run swift build in native/tess-workspace.`,
+          ),
+        startRealScreen: ({ sessionId }: { sessionId: string }) =>
+          unavailable(
+            sessionId,
+            `tess-workspace is not built at ${executablePath}. Run swift build in native/tess-workspace.`,
           ),
       };
     }
     return {
       available: true,
       start: ({ sessionId, width, height }) =>
-        Effect.promise(
-          () =>
-            new Promise<TessWorkspaceNativeSession>((resolve, reject) => {
-              const child = NodeChildProcess.spawn(executablePath, [], {
-                stdio: ["pipe", "pipe", "pipe"],
-                detached: true,
-              });
-              const helper = new JsonLineHelper(child, sessionId);
-              child.once("error", reject);
-              child.once("spawn", () => {
-                helper.startDisplay(width, height).then(
-                  () => resolve(helper),
-                  (cause) => {
-                    try {
-                      child.kill("SIGKILL");
-                    } catch {}
-                    reject(cause);
-                  },
-                );
-              });
-            }),
+        Effect.promise(() =>
+          spawnHelperSession(executablePath, sessionId, (helper) =>
+            helper.startDisplay(width, height),
+          ),
         ).pipe(Effect.mapError((cause) => workspaceError("start", cause, sessionId))),
+      startRealScreen: ({ sessionId }) =>
+        Effect.promise(() =>
+          spawnHelperSession(executablePath, sessionId, (helper) => helper.startRealScreen()),
+        ).pipe(Effect.mapError((cause) => workspaceError("startRealScreen", cause, sessionId))),
     };
   }),
 );

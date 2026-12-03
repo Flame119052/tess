@@ -21,6 +21,7 @@ enum WorkspaceEngineError: LocalizedError {
 
 actor WorkspaceEngine {
   private var display: VirtualDisplay?
+  private var realScreen = false
   private var ownedPids = Set<pid_t>()
   private var launchedUrls = Set<URL>()
 
@@ -39,8 +40,9 @@ actor WorkspaceEngine {
           "frame": rectDictionary(CGDisplayBounds($0.displayID)),
         ]
       } as Any,
+      "mode": realScreen ? "screen" : display == nil ? "idle" : "workspace",
       "ownedPids": ownedPids.map(Int.init).sorted(),
-      "windows": ownedPids.sorted().flatMap { cgWindows(pid: $0) },
+      "windows": realScreen ? allWindows() : ownedPids.sorted().flatMap { cgWindows(pid: $0) },
     ]
   }
 
@@ -49,8 +51,10 @@ actor WorkspaceEngine {
     switch type {
     case "status": return nowStatus()
     case "start": return try await start(request)
+    case "start_real": return try startReal()
     case "stop": return await stop()
     case "capture": return try await capture(request)
+    case "windows": return ["windows": realScreen ? allWindows() : ownedPids.sorted().flatMap { cgWindows(pid: $0) }]
     case "ax_tree": return try axTree(request)
     case "act": return try await act(request)
     default: throw WorkspaceEngineError.missing("Unknown command type \(type).")
@@ -58,11 +62,18 @@ actor WorkspaceEngine {
   }
 
   private func start(_ request: [String: Any]) async throws -> [String: Any] {
+    if realScreen { throw WorkspaceEngineError.actionFailed("The helper is already attached to the real screen.") }
     if display != nil { return nowStatus() }
     let width = request["width"] as? Int ?? 1440
     let height = request["height"] as? Int ?? 900
     let serial = UInt32((request["serial"] as? Int) ?? 0x5453)
     display = try VirtualDisplay(name: "Tess Workspace", width: width, height: height, serial: serial)
+    return nowStatus()
+  }
+
+  private func startReal() throws -> [String: Any] {
+    if display != nil { throw WorkspaceEngineError.actionFailed("The helper is already running an isolated workspace.") }
+    realScreen = true
     return nowStatus()
   }
 
@@ -72,6 +83,7 @@ actor WorkspaceEngine {
     try? await Task.sleep(nanoseconds: 300_000_000)
     for application in applications where !application.isTerminated { application.forceTerminate() }
     display = nil
+    realScreen = false
     ownedPids.removeAll()
     launchedUrls.removeAll()
     return ["stopped": true]
@@ -89,7 +101,7 @@ actor WorkspaceEngine {
   }
 
   private func capture(_ request: [String: Any]) async throws -> [String: Any] {
-    let display = try requireDisplay()
+    let display = realScreen ? nil : try requireDisplay()
     guard CGPreflightScreenCaptureAccess() else {
       throw WorkspaceEngineError.permission("Screen Recording permission is not granted.")
     }
@@ -99,12 +111,19 @@ actor WorkspaceEngine {
       guard let window = content.windows.first(where: { $0.windowID == CGWindowID(windowId) }) else {
         throw WorkspaceEngineError.invalidTarget("Window \(windowId) is not capturable in this workspace.")
       }
-      guard let owner = window.owningApplication, ownedPids.contains(owner.processID) else {
-        throw WorkspaceEngineError.invalidTarget("Refusing capture of window \(windowId): its owner is outside this isolated workspace.")
+      if !realScreen {
+        guard let owner = window.owningApplication, ownedPids.contains(owner.processID) else {
+          throw WorkspaceEngineError.invalidTarget("Refusing capture of window \(windowId): its owner is outside this isolated workspace.")
+        }
       }
       filter = SCContentFilter(desktopIndependentWindow: window)
+    } else if realScreen {
+      guard let scDisplay = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) else {
+        throw WorkspaceEngineError.missing("The main display is not visible to ScreenCaptureKit.")
+      }
+      filter = SCContentFilter(display: scDisplay, excludingWindows: [])
     } else {
-      guard let scDisplay = content.displays.first(where: { $0.displayID == display.displayID }) else {
+      guard let scDisplay = content.displays.first(where: { $0.displayID == display!.displayID }) else {
         throw WorkspaceEngineError.missing("The virtual display is not visible to ScreenCaptureKit.")
       }
       filter = SCContentFilter(display: scDisplay, excludingWindows: [])
@@ -139,7 +158,7 @@ actor WorkspaceEngine {
   private func axTree(_ request: [String: Any]) throws -> [String: Any] {
     guard let pidNumber = request["pid"] as? Int else { throw WorkspaceEngineError.missing("ax_tree requires pid.") }
     let pid = pid_t(pidNumber)
-    try requireOwned(pid)
+    if !realScreen { try requireOwned(pid) }
     guard AXIsProcessTrusted() else { throw WorkspaceEngineError.permission("Accessibility permission is not granted.") }
     let app = AXUIElementCreateApplication(pid)
     return ["tree": axNode(app, path: "0", depth: 0)]
@@ -167,23 +186,32 @@ actor WorkspaceEngine {
         throw WorkspaceEngineError.actionFailed("AXSetValue failed for \(ref).")
       }
       return ["ok": true]
+    case "activate":
+      let pid = try requirePid(action)
+      guard let application = NSRunningApplication(processIdentifier: pid) else {
+        throw WorkspaceEngineError.invalidTarget("No running application has pid \(pid).")
+      }
+      guard application.activate() else {
+        throw WorkspaceEngineError.actionFailed("Could not activate pid \(pid).")
+      }
+      return ["ok": true]
     case "click":
       let pid = try requirePid(action)
       guard let x = number(action["x"]), let y = number(action["y"]) else { throw WorkspaceEngineError.missing("click requires x and y.") }
-      try requirePointInWorkspace(x: x, y: y)
-      try mouseClick(pid: pid, x: x, y: y, button: action["button"] as? String ?? "left")
+      if !realScreen { try requirePointInWorkspace(x: x, y: y) }
+      try mouseClick(pid: pid, x: x, y: y, button: action["button"] as? String ?? "left", systemWide: realScreen)
       return ["ok": true]
     case "type":
       let pid = try requirePid(action)
-      try typeText(pid: pid, text: action["text"] as? String ?? "")
+      try typeText(pid: pid, text: action["text"] as? String ?? "", systemWide: realScreen)
       return ["ok": true]
     case "key":
       let pid = try requirePid(action)
-      try keyPress(pid: pid, key: action["key"] as? String ?? "", modifiers: action["modifiers"] as? [String] ?? [])
+      try keyPress(pid: pid, key: action["key"] as? String ?? "", modifiers: action["modifiers"] as? [String] ?? [], systemWide: realScreen)
       return ["ok": true]
     case "scroll":
       let pid = try requirePid(action)
-      try scroll(pid: pid, deltaX: number(action["deltaX"]) ?? 0, deltaY: number(action["deltaY"]) ?? 0)
+      try scroll(pid: pid, deltaX: number(action["deltaX"]) ?? 0, deltaY: number(action["deltaY"]) ?? 0, systemWide: realScreen)
       return ["ok": true]
     default:
       throw WorkspaceEngineError.missing("Unknown native action \(kind).")
@@ -259,6 +287,28 @@ actor WorkspaceEngine {
     }
   }
 
+  private func allWindows() -> [[String: Any]] {
+    guard let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] else { return [] }
+    return list.compactMap { entry in
+      guard let pid = entry[kCGWindowOwnerPID as String] as? Int,
+            let id = entry[kCGWindowNumber as String] as? Int,
+            (entry[kCGWindowLayer as String] as? Int ?? 0) == 0 else { return nil }
+      let bounds = entry[kCGWindowBounds as String] as? [String: Any] ?? [:]
+      return [
+        "windowId": id,
+        "pid": pid,
+        "appName": entry[kCGWindowOwnerName as String] as? String ?? "",
+        "title": entry[kCGWindowName as String] as? String ?? "",
+        "frame": [
+          "x": bounds["X"] as? Int ?? 0,
+          "y": bounds["Y"] as? Int ?? 0,
+          "width": bounds["Width"] as? Int ?? 0,
+          "height": bounds["Height"] as? Int ?? 0,
+        ],
+      ]
+    }
+  }
+
   private func pidAndRef(_ action: [String: Any]) throws -> (pid_t, String) {
     guard let pidValue = action["pid"] as? Int, let ref = action["ref"] as? String else {
       throw WorkspaceEngineError.missing("Accessibility action requires pid and ref.")
@@ -269,7 +319,7 @@ actor WorkspaceEngine {
   private func requirePid(_ action: [String: Any]) throws -> pid_t {
     guard let pidValue = action["pid"] as? Int else { throw WorkspaceEngineError.missing("Action requires pid.") }
     let pid = pid_t(pidValue)
-    try requireOwned(pid)
+    if !realScreen { try requireOwned(pid) }
     return pid
   }
 
@@ -340,7 +390,7 @@ actor WorkspaceEngine {
     return AXValueGetValue(value as! AXValue, .cgSize, &size) ? size : nil
   }
 
-  private func mouseClick(pid: pid_t, x: Double, y: Double, button: String) throws {
+  private func mouseClick(pid: pid_t, x: Double, y: Double, button: String, systemWide: Bool = false) throws {
     let point = CGPoint(x: x, y: y)
     let mouseButton: CGMouseButton = button == "right" ? .right : button == "middle" ? .center : .left
     let downType: CGEventType = mouseButton == .left ? .leftMouseDown : mouseButton == .right ? .rightMouseDown : .otherMouseDown
@@ -349,8 +399,13 @@ actor WorkspaceEngine {
           let up = CGEvent(mouseEventSource: nil, mouseType: upType, mouseCursorPosition: point, mouseButton: mouseButton) else {
       throw WorkspaceEngineError.actionFailed("Could not create mouse events.")
     }
-    down.postToPid(pid)
-    up.postToPid(pid)
+    if systemWide {
+      down.post(tap: .cghidEventTap)
+      up.post(tap: .cghidEventTap)
+    } else {
+      down.postToPid(pid)
+      up.postToPid(pid)
+    }
   }
 
   private func keyCode(_ key: String) -> CGKeyCode? {
@@ -379,22 +434,27 @@ actor WorkspaceEngine {
     return flags
   }
 
-  private func typeText(pid: pid_t, text: String) throws {
+  private func typeText(pid: pid_t, text: String, systemWide: Bool = false) throws {
     for scalar in text.unicodeScalars {
       guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
             let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) else { continue }
       var utf16 = Array(String(scalar).utf16)
       down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
       up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
-      down.postToPid(pid)
-      up.postToPid(pid)
+      if systemWide {
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
+      } else {
+        down.postToPid(pid)
+        up.postToPid(pid)
+      }
     }
   }
 
-  private func keyPress(pid: pid_t, key: String, modifiers: [String]) throws {
+  private func keyPress(pid: pid_t, key: String, modifiers: [String], systemWide: Bool = false) throws {
     if key.count == 1, let character = key.first, character.isLetter || character.isNumber || character == " " {
       if modifiers.isEmpty {
-        try typeText(pid: pid, text: key)
+        try typeText(pid: pid, text: key, systemWide: systemWide)
         return
       }
     }
@@ -406,15 +466,20 @@ actor WorkspaceEngine {
     }
     down.flags = eventFlags
     up.flags = eventFlags
-    down.postToPid(pid)
-    up.postToPid(pid)
+    if systemWide {
+      down.post(tap: .cghidEventTap)
+      up.post(tap: .cghidEventTap)
+    } else {
+      down.postToPid(pid)
+      up.postToPid(pid)
+    }
   }
 
-  private func scroll(pid: pid_t, deltaX: Double, deltaY: Double) throws {
+  private func scroll(pid: pid_t, deltaX: Double, deltaY: Double, systemWide: Bool = false) throws {
     guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(deltaY), wheel2: Int32(deltaX), wheel3: 0) else {
       throw WorkspaceEngineError.actionFailed("Could not create scroll event.")
     }
-    event.postToPid(pid)
+    if systemWide { event.post(tap: .cghidEventTap) } else { event.postToPid(pid) }
   }
 }
 

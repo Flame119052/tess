@@ -65,6 +65,7 @@ import { speechStreamRouteLayer } from "./speech/stream.ts";
 import * as TessHttp from "./tess/http.ts";
 import * as TessBrowserHttp from "./tess/browserHttp.ts";
 import { layerTessBrowserToolRegistration } from "./tess/TessBrowserTools.ts";
+import { layerTessScreenToolRegistration } from "./tess/TessScreenTools.ts";
 import * as TessBrowserService from "./tess/TessBrowserService.ts";
 import { layerTessWorkerToolRegistration } from "./tess/TessWorkerTools.ts";
 import * as TessWorkerService from "./tess/TessWorkerService.ts";
@@ -162,6 +163,7 @@ import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolve
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as WorkspaceFolders from "./workspace/WorkspaceFolders.ts";
 import * as BackgroundWorkspaceService from "./workspace/background/BackgroundWorkspaceService.ts";
+import * as ScreenControlService from "./screen/ScreenControlService.ts";
 import * as TessWorkspaceNative from "./workspace/background/TessWorkspaceNative.ts";
 import * as LayoutCommandApprovals from "./workspace/LayoutCommandApprovals.ts";
 import * as LayoutCommandApprovalWrites from "./workspace/LayoutCommandApprovalWrites.ts";
@@ -600,6 +602,7 @@ const layerWorkspace = Layer.mergeAll(
     Layer.provide(Layer.merge(ProjectStore.layer, TaskFolderStore.layer)),
   ),
   BackgroundWorkspaceService.layer.pipe(Layer.provide(TessWorkspaceNative.layer)),
+  ScreenControlService.layer.pipe(Layer.provide(TessWorkspaceNative.layer)),
 );
 
 const layerProjectFaviconResolver = ProjectFaviconResolver.layer.pipe(
@@ -926,10 +929,12 @@ const layerTessRuntime = Layer.mergeAll(
   TessRuntimeService.layer,
   layerTessWorkerToolRegistration,
   layerTessBrowserToolRegistration,
+  layerTessScreenToolRegistration,
 ).pipe(
   Layer.provide(TessModelClient.layer),
   Layer.provide(TessWorkerService.layer),
   Layer.provide(TessBrowserService.layer),
+  Layer.provide(ScreenControlService.layer.pipe(Layer.provide(TessWorkspaceNative.layer))),
   Layer.provide(TessToolRegistry.layer),
   Layer.provide(TessTraceRecorder.layer),
   Layer.provide(TessSessionLifecycle.layer),

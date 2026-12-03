@@ -231,6 +231,10 @@
       "types": "./src/state/backgroundWorkspace.ts",
       "default": "./src/state/backgroundWorkspace.ts"
     },
+    "./state/screenControl": {
+      "types": "./src/state/screenControl.ts",
+      "default": "./src/state/screenControl.ts"
+    },
     "./state/attachments": {
       "types": "./src/state/attachments.ts",
       "default": "./src/state/attachments.ts"

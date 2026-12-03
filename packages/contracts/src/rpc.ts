@@ -128,6 +128,16 @@ import {
   BackgroundWorkspaceStopInput,
 } from "./backgroundWorkspace.ts";
 import {
+  ScreenControlActInput,
+  ScreenControlActResult,
+  ScreenControlError,
+  ScreenControlEvent,
+  ScreenControlSnapshot,
+  ScreenControlStartInput,
+  ScreenControlStatusInput,
+  ScreenControlStopInput,
+} from "./screenControl.ts";
+import {
   AgentSessionImportInput,
   AgentSessionImportProjectChangedError,
   AgentSessionImportProjectNotFoundError,
@@ -528,6 +538,10 @@ export const WS_METHODS = {
   backgroundWorkspaceSnapshot: "backgroundWorkspace.snapshot",
   backgroundWorkspaceAct: "backgroundWorkspace.act",
   backgroundWorkspaceStop: "backgroundWorkspace.stop",
+  screenControlStart: "screenControl.start",
+  screenControlStatus: "screenControl.status",
+  screenControlAct: "screenControl.act",
+  screenControlStop: "screenControl.stop",
   filesystemGetMetadata: "filesystem.getMetadata",
   agentSessionsScan: "agentSessions.scan",
   agentSessionsImport: "agentSessions.import",
@@ -760,6 +774,7 @@ export const WS_METHODS = {
   subscribeTerminalMetadata: "subscribeTerminalMetadata",
   subscribePreviewEvents: "subscribePreviewEvents",
   subscribeBackgroundWorkspaceEvents: "subscribeBackgroundWorkspaceEvents",
+  subscribeScreenControlEvents: "subscribeScreenControlEvents",
   subscribeDiscoveredLocalServers: "subscribeDiscoveredLocalServers",
   subscribeDeviceState: "subscribeDeviceState",
   subscribeServerConfig: "subscribeServerConfig",
@@ -2048,6 +2063,37 @@ const WsBackgroundWorkspaceStopRpc = Rpc.make(WS_METHODS.backgroundWorkspaceStop
   error: Schema.Union([BackgroundWorkspaceError, EnvironmentAuthorizationError]),
 });
 
+const WsScreenControlStartRpc = Rpc.make(WS_METHODS.screenControlStart, {
+  payload: ScreenControlStartInput,
+  success: ScreenControlSnapshot,
+  error: Schema.Union([ScreenControlError, EnvironmentAuthorizationError]),
+});
+
+const WsScreenControlStatusRpc = Rpc.make(WS_METHODS.screenControlStatus, {
+  payload: ScreenControlStatusInput,
+  success: Schema.NullOr(ScreenControlSnapshot),
+  error: Schema.Union([ScreenControlError, EnvironmentAuthorizationError]),
+});
+
+const WsScreenControlActRpc = Rpc.make(WS_METHODS.screenControlAct, {
+  payload: ScreenControlActInput,
+  success: ScreenControlActResult,
+  error: Schema.Union([ScreenControlError, EnvironmentAuthorizationError]),
+});
+
+const WsScreenControlStopRpc = Rpc.make(WS_METHODS.screenControlStop, {
+  payload: ScreenControlStopInput,
+  success: Schema.NullOr(ScreenControlSnapshot),
+  error: Schema.Union([ScreenControlError, EnvironmentAuthorizationError]),
+});
+
+const WsSubscribeScreenControlEventsRpc = Rpc.make(WS_METHODS.subscribeScreenControlEvents, {
+  payload: Schema.Struct({}),
+  success: ScreenControlEvent,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
 const WsSubscribeBackgroundWorkspaceEventsRpc = Rpc.make(
   WS_METHODS.subscribeBackgroundWorkspaceEvents,
   {
@@ -2772,6 +2818,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsBackgroundWorkspaceSnapshotRpc,
   WsBackgroundWorkspaceActRpc,
   WsBackgroundWorkspaceStopRpc,
+  WsScreenControlStartRpc,
+  WsScreenControlStatusRpc,
+  WsScreenControlActRpc,
+  WsScreenControlStopRpc,
+  WsSubscribeScreenControlEventsRpc,
   WsSubscribeBackgroundWorkspaceEventsRpc,
   WsPreviewOpenRpc,
   WsPreviewResizeRpc,
