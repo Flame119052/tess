@@ -79,8 +79,8 @@ export const DEFAULT_TESS_INACTIVITY_TIMEOUT_MS = 900_000;
 export const DEFAULT_TESS_END_PROMPT_GRACE_MS = 25_000;
 const DEFAULT_TESS_PROACTIVE_RATE_LIMIT_MS = 300_000;
 /** Raw voice/session archives are exact for one day, then only their written summary remains. */
-export const DEFAULT_TESS_SESSION_ARCHIVE_RETENTION_MS = 86_400_000;
-export const DEFAULT_TESS_TURN_QUEUE_PRIORITY = "typed_first" as const;
+const DEFAULT_TESS_SESSION_ARCHIVE_RETENTION_MS = 86_400_000;
+const DEFAULT_TESS_TURN_QUEUE_PRIORITY = "typed_first" as const;
 
 /**
  * `subscription-cli` runs turns through T3's own connected provider CLIs, so a plan subscription
@@ -1139,9 +1139,7 @@ export const TessSessionArchiveSummary = Schema.Struct({
   /** Raw retention reverse: pinning keeps exact messages and traces until unpinned. */
   pinnedRaw: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Set when exact content has been replaced by the written summary. */
-  compactedAt: Schema.NullOr(Schema.String).pipe(
-    Schema.withDecodingDefault(Effect.succeed(null)),
-  ),
+  compactedAt: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   rawRetentionExpiresAt: Schema.NullOr(Schema.String).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -1272,8 +1270,14 @@ export const TessNotificationMuteRequest = Schema.Struct({ muted: Schema.Boolean
 export type TessNotificationMuteRequest = typeof TessNotificationMuteRequest.Type;
 export const TessNotificationEvent = Schema.Union([
   Schema.Struct({ type: Schema.Literal("notification_queued"), item: TessDelegatedNotification }),
-  Schema.Struct({ type: Schema.Literal("notification_batch_due"), items: Schema.Array(TessDelegatedNotification) }),
-  Schema.Struct({ type: Schema.Literal("notifications_changed"), state: TessNotificationQueueState }),
+  Schema.Struct({
+    type: Schema.Literal("notification_batch_due"),
+    items: Schema.Array(TessDelegatedNotification),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("notifications_changed"),
+    state: TessNotificationQueueState,
+  }),
 ]);
 export type TessNotificationEvent = typeof TessNotificationEvent.Type;
 
@@ -1366,7 +1370,10 @@ export const TessErasureTombstonesResponse = Schema.Struct({
 export type TessErasureTombstonesResponse = typeof TessErasureTombstonesResponse.Type;
 export const TessErasureEvent = Schema.Union([
   Schema.Struct({ type: Schema.Literal("erasure_completed"), tombstone: TessErasureTombstone }),
-  Schema.Struct({ type: Schema.Literal("erasure_tombstone_replicated"), tombstone: TessErasureTombstone }),
+  Schema.Struct({
+    type: Schema.Literal("erasure_tombstone_replicated"),
+    tombstone: TessErasureTombstone,
+  }),
 ]);
 export type TessErasureEvent = typeof TessErasureEvent.Type;
 

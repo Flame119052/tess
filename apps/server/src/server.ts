@@ -87,6 +87,8 @@ import * as TessSessionLifecycle from "./tess/TessSessionLifecycle.ts";
 import * as TessSubscriptionAdapter from "./tess/TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./tess/TessToolRegistry.ts";
 import * as TessTraceRecorder from "./tess/TessTraceRecorder.ts";
+import * as TessNotificationService from "./tess/TessNotificationService.ts";
+import * as TessPrivacyService from "./tess/TessPrivacyService.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
@@ -936,7 +938,10 @@ const layerTessPersonalMemory = TessPersonalMemoryService.layer.pipe(
   Layer.provide(TessKernel.layer),
   Layer.provide(layerTessMemory),
 );
-const layerTessSessionArchives = TessSessionArchiveService.layer;
+const layerTessSessionArchives = TessSessionArchiveService.layer.pipe(
+  Layer.provide(ServerSecretStore.layer),
+  Layer.provide(layerServerSettings),
+);
 const layerTessDream = TessDreamService.layer.pipe(
   Layer.provide(TessKernel.layer),
   Layer.provide(layerTessMemory),
@@ -956,6 +961,14 @@ const layerTessActivityAwareness = TessActivityAwarenessService.layer.pipe(
   Layer.provide(layerTessMemory),
 );
 const layerTessProactive = TessProactiveService.layer.pipe(Layer.provide(layerTessLive));
+const layerTessNotifications = TessNotificationService.layer.pipe(Layer.provide(layerTessLive));
+const layerTessPrivacy = TessPrivacyService.layer.pipe(
+  Layer.provide(TessKernel.layer),
+  Layer.provide(TessTraceRecorder.layer),
+  Layer.provide(layerTessSessionArchives),
+  Layer.provide(layerTessActivityAwareness),
+  Layer.provide(ServerSecretStore.layer),
+);
 const layerTessContext = TessContextService.layer.pipe(
   Layer.provide(TessKernel.layer),
   Layer.provide(layerTessProfile),
@@ -996,6 +1009,8 @@ const layerTessRuntime = Layer.mergeAll(
   layerTessActivityAwareness,
   layerTessContext,
   layerTessIntent,
+  layerTessNotifications,
+  layerTessPrivacy,
 );
 
 const layerMakeRoutes = Layer.mergeAll(
