@@ -12,6 +12,17 @@ export const TESS_RUNTIME_TRACES_PATH = "/api/tess/runtime/traces";
 export const TESS_RUNTIME_SESSION_MAINTAIN_PATH = "/api/tess/runtime/session/maintain";
 export const TESS_RUNTIME_SESSION_RESPOND_PATH = "/api/tess/runtime/session/respond";
 export const TESS_RUNTIME_SESSION_EVENTS_PATH = "/api/tess/runtime/session/events";
+export const TESS_RUNTIME_MEMORY_PATH = "/api/tess/runtime/memory";
+export const TESS_RUNTIME_MEMORY_EVENTS_PATH = "/api/tess/runtime/memory/events";
+export const TESS_RUNTIME_MEMORY_EDIT_PATH = "/api/tess/runtime/memory/edit";
+export const TESS_RUNTIME_MEMORY_PIN_PATH = "/api/tess/runtime/memory/pin";
+export const TESS_RUNTIME_MEMORY_FORGET_PATH = "/api/tess/runtime/memory/forget";
+export const TESS_RUNTIME_INTENT_PATH = "/api/tess/runtime/intent";
+export const TESS_RUNTIME_PROACTIVE_EVALUATE_PATH = "/api/tess/runtime/proactive/evaluate";
+export const TESS_RUNTIME_PROACTIVE_SUGGESTIONS_PATH = "/api/tess/runtime/proactive/suggestions";
+export const TESS_RUNTIME_PROACTIVE_DISMISS_PATH = "/api/tess/runtime/proactive/dismiss";
+export const TESS_RUNTIME_PROACTIVE_RESTORE_PATH = "/api/tess/runtime/proactive/restore";
+export const TESS_RUNTIME_PROACTIVE_EVENTS_PATH = "/api/tess/runtime/proactive/events";
 
 export const DEFAULT_TESS_SESSION_ID = "default";
 const DEFAULT_TESS_MAX_TOOL_STEPS = 8;
@@ -20,6 +31,7 @@ const DEFAULT_TESS_MAX_TOOL_STEPS = 8;
 export const DEFAULT_TESS_INACTIVITY_TIMEOUT_MS = 900_000;
 /** How long the end-of-session prompt waits for an answer before ending on its own. */
 export const DEFAULT_TESS_END_PROMPT_GRACE_MS = 25_000;
+const DEFAULT_TESS_PROACTIVE_RATE_LIMIT_MS = 300_000;
 
 /**
  * `subscription-cli` runs turns through T3's own connected provider CLIs, so a plan subscription
@@ -168,6 +180,11 @@ export const TessRuntimeConfig = Schema.Struct({
   endPromptGraceMs: TessSessionEndPromptGraceMs.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_END_PROMPT_GRACE_MS)),
   ),
+  /** Off by default: proactive mode may suggest, but never act. */
+  proactiveEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  proactiveRateLimitMs: Schema.Int.check(
+    Schema.isBetween({ minimum: 1_000, maximum: 86_400_000 }),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_PROACTIVE_RATE_LIMIT_MS))),
 });
 export type TessRuntimeConfig = typeof TessRuntimeConfig.Type;
 
@@ -188,6 +205,10 @@ export const TessRuntimeConfigPatch = Schema.Struct({
   subscriptionModel: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
   inactivityTimeoutMs: Schema.optionalKey(TessSessionInactivityTimeoutMs),
   endPromptGraceMs: Schema.optionalKey(TessSessionEndPromptGraceMs),
+  proactiveEnabled: Schema.optionalKey(Schema.Boolean),
+  proactiveRateLimitMs: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 86_400_000 })),
+  ),
 });
 export type TessRuntimeConfigPatch = typeof TessRuntimeConfigPatch.Type;
 
@@ -421,3 +442,169 @@ export const TessRuntimeTracesResponse = Schema.Struct({
   traces: Schema.Array(TessTurnTrace),
 });
 export type TessRuntimeTracesResponse = typeof TessRuntimeTracesResponse.Type;
+
+export const TessMemoryKind = Schema.Literals(["semantic", "episodic"]);
+export type TessMemoryKind = typeof TessMemoryKind.Type;
+
+export const TessMemoryItem = Schema.Struct({
+  id: Schema.String,
+  kind: TessMemoryKind,
+  text: Schema.String,
+  scope: Schema.String,
+  provenance: Schema.String,
+  confidence: Schema.Finite,
+  pinned: Schema.Boolean,
+  created: Schema.Finite,
+  supersededBy: Schema.NullOr(Schema.String),
+});
+export type TessMemoryItem = typeof TessMemoryItem.Type;
+
+export const TessMemoryListResponse = Schema.Struct({
+  memories: Schema.Array(TessMemoryItem),
+});
+export type TessMemoryListResponse = typeof TessMemoryListResponse.Type;
+
+export const TessMemorySaveRequest = Schema.Struct({
+  text: TrimmedNonEmptyString.check(Schema.isMaxLength(8_000)),
+  kind: Schema.optionalKey(TessMemoryKind),
+  provenance: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
+  confidence: Schema.optionalKey(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
+});
+export type TessMemorySaveRequest = typeof TessMemorySaveRequest.Type;
+
+export const TessMemorySaveResponse = Schema.Struct({
+  id: Schema.String,
+});
+export type TessMemorySaveResponse = typeof TessMemorySaveResponse.Type;
+
+export const TessMemoryEditRequest = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  text: TrimmedNonEmptyString.check(Schema.isMaxLength(8_000)),
+});
+export type TessMemoryEditRequest = typeof TessMemoryEditRequest.Type;
+
+export const TessMemoryMutationResponse = Schema.Struct({
+  updated: Schema.Boolean,
+});
+export type TessMemoryMutationResponse = typeof TessMemoryMutationResponse.Type;
+
+export const TessMemoryPinRequest = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  pinned: Schema.Boolean,
+});
+export type TessMemoryPinRequest = typeof TessMemoryPinRequest.Type;
+
+export const TessMemoryForgetSelector = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("id"), id: TrimmedNonEmptyString }),
+  Schema.Struct({
+    type: Schema.Literal("query"),
+    query: TrimmedNonEmptyString.check(Schema.isMaxLength(1_000)),
+  }),
+  Schema.Struct({ type: Schema.Literal("all") }),
+]);
+export type TessMemoryForgetSelector = typeof TessMemoryForgetSelector.Type;
+
+export const TessMemoryForgetRequest = Schema.Struct({
+  selector: TessMemoryForgetSelector,
+  phase: Schema.Union([
+    Schema.Struct({ phase: Schema.Literal("preview") }),
+    Schema.Struct({ phase: Schema.Literal("confirm"), token: TrimmedNonEmptyString }),
+  ]),
+});
+export type TessMemoryForgetRequest = typeof TessMemoryForgetRequest.Type;
+
+export const TessMemoryForgetResponse = Schema.Union([
+  Schema.Struct({
+    phase: Schema.Literal("preview"),
+    token: Schema.String,
+    count: Schema.Int,
+    matches: Schema.Array(Schema.Struct({ id: Schema.String, snippet: Schema.String })),
+  }),
+  Schema.Struct({ phase: Schema.Literal("confirm"), deleted: Schema.Int }),
+]);
+export type TessMemoryForgetResponse = typeof TessMemoryForgetResponse.Type;
+
+export const TessIntentDecisionKind = Schema.Literals(["act", "ignore", "ask"]);
+export type TessIntentDecisionKind = typeof TessIntentDecisionKind.Type;
+
+export const TessIntentDecisionRequest = Schema.Struct({
+  input: TrimmedNonEmptyString.check(Schema.isMaxLength(4_000)),
+  transcript: Schema.Array(Schema.String.check(Schema.isMaxLength(1_000))).pipe(
+    Schema.withDecodingDefault(Effect.succeed([] as ReadonlyArray<string>)),
+  ),
+  wakeWordDetected: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  context: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4_000))),
+});
+export type TessIntentDecisionRequest = typeof TessIntentDecisionRequest.Type;
+
+export const TessIntentDecisionResponse = Schema.Struct({
+  decision: TessIntentDecisionKind,
+  reason: Schema.String,
+  confidence: Schema.Finite,
+});
+export type TessIntentDecisionResponse = typeof TessIntentDecisionResponse.Type;
+
+export const TessProactiveSuggestion = Schema.Struct({
+  id: Schema.String,
+  text: Schema.String,
+  createdAt: Schema.String,
+  source: Schema.String,
+  dismissedAt: Schema.NullOr(Schema.String),
+});
+export type TessProactiveSuggestion = typeof TessProactiveSuggestion.Type;
+
+export const TessProactiveSuggestionsResponse = Schema.Struct({
+  enabled: Schema.Boolean,
+  suggestions: Schema.Array(TessProactiveSuggestion),
+  rateLimitedUntil: Schema.NullOr(Schema.String),
+});
+export type TessProactiveSuggestionsResponse = typeof TessProactiveSuggestionsResponse.Type;
+
+export const TessProactiveEvaluateRequest = Schema.Struct({
+  input: TrimmedNonEmptyString.check(Schema.isMaxLength(4_000)),
+  sessionId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
+});
+export type TessProactiveEvaluateRequest = typeof TessProactiveEvaluateRequest.Type;
+
+export const TessProactiveEvaluateResponse = Schema.Struct({
+  enabled: Schema.Boolean,
+  rateLimited: Schema.Boolean,
+  suggestion: Schema.NullOr(TessProactiveSuggestion),
+});
+export type TessProactiveEvaluateResponse = typeof TessProactiveEvaluateResponse.Type;
+
+export const TessProactiveSuggestionActionRequest = Schema.Struct({
+  suggestionId: TrimmedNonEmptyString,
+});
+export type TessProactiveSuggestionActionRequest = typeof TessProactiveSuggestionActionRequest.Type;
+
+export const TessProactiveSuggestionActionResponse = Schema.Struct({
+  updated: Schema.Boolean,
+  suggestion: Schema.NullOr(TessProactiveSuggestion),
+});
+export type TessProactiveSuggestionActionResponse =
+  typeof TessProactiveSuggestionActionResponse.Type;
+
+export const TessProactiveEvent = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("suggestion_created"),
+    suggestion: TessProactiveSuggestion,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("suggestion_dismissed"),
+    suggestion: TessProactiveSuggestion,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("suggestion_restored"),
+    suggestion: TessProactiveSuggestion,
+  }),
+]);
+export type TessProactiveEvent = typeof TessProactiveEvent.Type;
+
+export const TessMemoryEvent = Schema.Struct({
+  type: Schema.Literal("memories_changed"),
+  reason: Schema.Literals(["saved", "edited", "pinned", "forgotten"]),
+  memoryId: Schema.NullOr(Schema.String),
+  deleted: Schema.optionalKey(Schema.Int),
+});
+export type TessMemoryEvent = typeof TessMemoryEvent.Type;

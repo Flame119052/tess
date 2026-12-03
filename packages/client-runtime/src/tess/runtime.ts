@@ -2,13 +2,40 @@ import {
   DEFAULT_TESS_SESSION_ID,
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
+  TESS_RUNTIME_INTENT_PATH,
+  TESS_RUNTIME_MEMORY_EDIT_PATH,
+  TESS_RUNTIME_MEMORY_EVENTS_PATH,
+  TESS_RUNTIME_MEMORY_FORGET_PATH,
+  TESS_RUNTIME_MEMORY_PATH,
+  TESS_RUNTIME_MEMORY_PIN_PATH,
+  TESS_RUNTIME_PROACTIVE_DISMISS_PATH,
+  TESS_RUNTIME_PROACTIVE_EVALUATE_PATH,
+  TESS_RUNTIME_PROACTIVE_EVENTS_PATH,
+  TESS_RUNTIME_PROACTIVE_RESTORE_PATH,
+  TESS_RUNTIME_PROACTIVE_SUGGESTIONS_PATH,
   TESS_RUNTIME_SESSION_EVENTS_PATH,
   TESS_RUNTIME_SESSION_MAINTAIN_PATH,
   TESS_RUNTIME_SESSION_RESPOND_PATH,
   TESS_RUNTIME_STATUS_PATH,
   TESS_RUNTIME_TURN_PATH,
+  TessMemoryEvent,
+  TessProactiveEvent,
   TessRuntimeSessionEvent,
   TessRuntimeStreamEvent,
+  type TessIntentDecisionRequest,
+  type TessIntentDecisionResponse,
+  type TessMemoryEditRequest,
+  type TessMemoryForgetRequest,
+  type TessMemoryForgetResponse,
+  type TessMemoryListResponse,
+  type TessMemoryMutationResponse,
+  type TessMemoryPinRequest,
+  type TessMemorySaveRequest,
+  type TessMemorySaveResponse,
+  type TessProactiveEvaluateRequest,
+  type TessProactiveEvaluateResponse,
+  type TessProactiveSuggestionActionResponse,
+  type TessProactiveSuggestionsResponse,
   type TessRuntimeAbortResponse,
   type TessRuntimeConfirmRequest,
   type TessRuntimeConfirmResponse,
@@ -55,6 +82,8 @@ const decodeEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessRuntime
 const decodeSessionEvent = Schema.decodeUnknownOption(
   Schema.fromJsonString(TessRuntimeSessionEvent),
 );
+const decodeProactiveEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessProactiveEvent));
+const decodeMemoryEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessMemoryEvent));
 
 type Fetch = typeof globalThis.fetch;
 
@@ -371,3 +400,241 @@ export const streamTessRuntimeSessionEvents = async (input: {
 };
 
 async function* emptySessionEvents(): AsyncGenerator<TessRuntimeSessionEvent> {}
+
+export const listTessRuntimeMemories = (
+  prepared: PreparedConnection,
+  input?: {
+    readonly query?: string;
+    readonly scope?: string;
+    readonly limit?: number;
+    readonly includeSuperseded?: boolean;
+  },
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessMemoryListResponse> => {
+  const params = new URLSearchParams();
+  if (input?.query) params.set("query", input.query);
+  if (input?.scope) params.set("scope", input.scope);
+  if (input?.limit !== undefined) params.set("limit", String(input.limit));
+  if (input?.includeSuperseded) params.set("includeSuperseded", "true");
+  const suffix = params.size > 0 ? `?${params.toString()}` : "";
+  return call(
+    prepared,
+    `${TESS_RUNTIME_MEMORY_PATH}${suffix}`,
+    { method: "GET" },
+    fetchFn,
+  ) as Promise<TessMemoryListResponse>;
+};
+
+export const saveTessRuntimeMemory = (
+  prepared: PreparedConnection,
+  request: TessMemorySaveRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessMemorySaveResponse> =>
+  postJson(prepared, TESS_RUNTIME_MEMORY_PATH, request, fetchFn) as Promise<TessMemorySaveResponse>;
+
+export const editTessRuntimeMemory = (
+  prepared: PreparedConnection,
+  request: TessMemoryEditRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessMemoryMutationResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_MEMORY_EDIT_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessMemoryMutationResponse>;
+
+export const pinTessRuntimeMemory = (
+  prepared: PreparedConnection,
+  request: TessMemoryPinRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessMemoryMutationResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_MEMORY_PIN_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessMemoryMutationResponse>;
+
+/** Two-phase memory deletion. `selector: {type:"all"}` is the forget-everything path. */
+export const forgetTessRuntimeMemory = (
+  prepared: PreparedConnection,
+  request: TessMemoryForgetRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessMemoryForgetResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_MEMORY_FORGET_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessMemoryForgetResponse>;
+
+export const decideTessRuntimeIntent = (
+  prepared: PreparedConnection,
+  request: TessIntentDecisionRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessIntentDecisionResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_INTENT_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessIntentDecisionResponse>;
+
+export const evaluateTessRuntimeProactive = (
+  prepared: PreparedConnection,
+  request: TessProactiveEvaluateRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessProactiveEvaluateResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_PROACTIVE_EVALUATE_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessProactiveEvaluateResponse>;
+
+export const listTessRuntimeProactiveSuggestions = (
+  prepared: PreparedConnection,
+  input?: { readonly includeDismissed?: boolean },
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessProactiveSuggestionsResponse> => {
+  const suffix = input?.includeDismissed ? "?includeDismissed=true" : "";
+  return call(
+    prepared,
+    `${TESS_RUNTIME_PROACTIVE_SUGGESTIONS_PATH}${suffix}`,
+    { method: "GET" },
+    fetchFn,
+  ) as Promise<TessProactiveSuggestionsResponse>;
+};
+
+export const dismissTessRuntimeProactiveSuggestion = (
+  prepared: PreparedConnection,
+  suggestionId: string,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessProactiveSuggestionActionResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_PROACTIVE_DISMISS_PATH,
+    { suggestionId },
+    fetchFn,
+  ) as Promise<TessProactiveSuggestionActionResponse>;
+
+export const restoreTessRuntimeProactiveSuggestion = (
+  prepared: PreparedConnection,
+  suggestionId: string,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessProactiveSuggestionActionResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_PROACTIVE_RESTORE_PATH,
+    { suggestionId },
+    fetchFn,
+  ) as Promise<TessProactiveSuggestionActionResponse>;
+
+export interface TessRuntimeMemoryEventStream {
+  readonly events: AsyncIterable<TessMemoryEvent>;
+  readonly abort: () => void;
+}
+
+async function* emptyMemoryEvents(): AsyncGenerator<TessMemoryEvent> {}
+
+export const streamTessRuntimeMemoryEvents = async (input: {
+  readonly prepared: PreparedConnection;
+  readonly signal?: AbortSignal;
+  readonly fetch?: Fetch;
+}): Promise<TessRuntimeMemoryEventStream> => {
+  const fetchFn = input.fetch ?? globalThis.fetch;
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (input.signal?.aborted) controller.abort();
+  input.signal?.addEventListener("abort", onAbort, { once: true });
+  const requestInit = requestInitFor(input.prepared);
+  let response: Response;
+  try {
+    response = await fetchFn(urlFor(input.prepared, TESS_RUNTIME_MEMORY_EVENTS_PATH), {
+      ...requestInit,
+      method: "GET",
+      signal: controller.signal,
+    });
+  } catch (cause) {
+    input.signal?.removeEventListener("abort", onAbort);
+    if (controller.signal.aborted) return { events: emptyMemoryEvents(), abort: () => {} };
+    throw new TessRuntimeClientError({
+      code: "unreachable",
+      detail: "Could not reach the Tess fast runtime.",
+      cause,
+    });
+  }
+  if (!response.ok || response.body === null) {
+    input.signal?.removeEventListener("abort", onAbort);
+    throw new TessRuntimeClientError({
+      code: "rejected",
+      detail: `The Tess fast runtime answered ${response.status}.`,
+      status: response.status,
+    });
+  }
+  return {
+    events: (async function* () {
+      try {
+        yield* readEvents(response.body!, controller.signal, decodeMemoryEvent);
+      } finally {
+        input.signal?.removeEventListener("abort", onAbort);
+      }
+    })(),
+    abort: () => controller.abort(),
+  };
+};
+
+export interface TessRuntimeProactiveEventStream {
+  readonly events: AsyncIterable<TessProactiveEvent>;
+  readonly abort: () => void;
+}
+
+async function* emptyProactiveEvents(): AsyncGenerator<TessProactiveEvent> {}
+
+export const streamTessRuntimeProactiveEvents = async (input: {
+  readonly prepared: PreparedConnection;
+  readonly signal?: AbortSignal;
+  readonly fetch?: Fetch;
+}): Promise<TessRuntimeProactiveEventStream> => {
+  const fetchFn = input.fetch ?? globalThis.fetch;
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (input.signal?.aborted) controller.abort();
+  input.signal?.addEventListener("abort", onAbort, { once: true });
+  const requestInit = requestInitFor(input.prepared);
+  let response: Response;
+  try {
+    response = await fetchFn(urlFor(input.prepared, TESS_RUNTIME_PROACTIVE_EVENTS_PATH), {
+      ...requestInit,
+      method: "GET",
+      signal: controller.signal,
+    });
+  } catch (cause) {
+    input.signal?.removeEventListener("abort", onAbort);
+    if (controller.signal.aborted) return { events: emptyProactiveEvents(), abort: () => {} };
+    throw new TessRuntimeClientError({
+      code: "unreachable",
+      detail: "Could not reach the Tess fast runtime.",
+      cause,
+    });
+  }
+  if (!response.ok || response.body === null) {
+    input.signal?.removeEventListener("abort", onAbort);
+    throw new TessRuntimeClientError({
+      code: "rejected",
+      detail: `The Tess fast runtime answered ${response.status}.`,
+      status: response.status,
+    });
+  }
+  return {
+    events: (async function* () {
+      try {
+        yield* readEvents(response.body!, controller.signal, decodeProactiveEvent);
+      } finally {
+        input.signal?.removeEventListener("abort", onAbort);
+      }
+    })(),
+    abort: () => controller.abort(),
+  };
+};

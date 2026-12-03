@@ -3,10 +3,23 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { BearerConnectionTarget } from "../connection/model.ts";
 import type { PreparedConnection } from "../connection/model.ts";
 import {
+  decideTessRuntimeIntent,
+  dismissTessRuntimeProactiveSuggestion,
+  editTessRuntimeMemory,
+  evaluateTessRuntimeProactive,
+  forgetTessRuntimeMemory,
   getTessRuntimeStatus,
   interpretTessSessionReply,
+  listTessRuntimeMemories,
+  listTessRuntimeProactiveSuggestions,
   maintainTessRuntimeSession,
+  pinTessRuntimeMemory,
+  requestPinsSessionOpen,
   respondToTessRuntimeSession,
+  restoreTessRuntimeProactiveSuggestion,
+  saveTessRuntimeMemory,
+  streamTessRuntimeMemoryEvents,
+  streamTessRuntimeProactiveEvents,
   streamTessRuntimeSessionEvents,
   streamTessRuntimeTurn,
   TessRuntimeClientError,
@@ -276,6 +289,169 @@ describe("Tess runtime client", () => {
     expect(init?.method).toBe("GET");
     // The cookie client sends no authorization header; the desktop path holds the cookie.
     expect(new Headers(init?.headers).get("authorization")).toBeNull();
+  });
+
+  it("calls Tess memory capability routes", async () => {
+    const memory = {
+      id: "mem_1",
+      kind: "semantic",
+      text: "Krish calls the control center Lira.",
+      scope: "global",
+      projectId: null,
+      threadId: null,
+      provenance: "owner_explicit",
+      confidence: 1,
+      pinned: false,
+      created: 1,
+      updatedAt: null,
+      lastAccessed: null,
+      supersededBy: null,
+      revision: 1,
+    };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(Response.json({ memories: [memory], count: 1 }))
+      .mockResolvedValueOnce(Response.json({ memory }))
+      .mockResolvedValueOnce(Response.json({ memory }))
+      .mockResolvedValueOnce(Response.json({ memory: { ...memory, pinned: true } }))
+      .mockResolvedValueOnce(
+        Response.json({
+          phase: "preview",
+          confirmationToken: "token",
+          count: 1,
+          memories: [memory],
+          expiresAt: "2026-05-01T10:01:00.000Z",
+        }),
+      );
+    const connection = prepared(bearer);
+
+    await expect(
+      listTessRuntimeMemories(connection, { query: "Lira" }, fetchMock),
+    ).resolves.toMatchObject({ count: 1 });
+    await expect(
+      saveTessRuntimeMemory(
+        connection,
+        { text: "Krish calls the control center Lira.", scope: "global" },
+        fetchMock,
+      ),
+    ).resolves.toMatchObject({ memory });
+    await expect(
+      editTessRuntimeMemory(
+        connection,
+        { id: "mem_1", text: "Lira is the control center." },
+        fetchMock,
+      ),
+    ).resolves.toMatchObject({ memory });
+    await expect(
+      pinTessRuntimeMemory(connection, { id: "mem_1", pinned: true }, fetchMock),
+    ).resolves.toMatchObject({ memory: expect.objectContaining({ pinned: true }) });
+    await expect(
+      forgetTessRuntimeMemory(connection, { selector: { type: "all" } }, fetchMock),
+    ).resolves.toMatchObject({ phase: "preview", confirmationToken: "token" });
+
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://tess.example.test/api/tess/runtime/memory?query=Lira",
+      "https://tess.example.test/api/tess/runtime/memory",
+      "https://tess.example.test/api/tess/runtime/memory/edit",
+      "https://tess.example.test/api/tess/runtime/memory/pin",
+      "https://tess.example.test/api/tess/runtime/memory/forget",
+    ]);
+    expect(JSON.parse(String(fetchMock.mock.calls[4]![1]?.body))).toEqual({
+      selector: { type: "all" },
+    });
+  });
+
+  it("calls Tess decision and proactive capability routes", async () => {
+    const suggestion = {
+      id: "sug_1",
+      text: "The build may be failing.",
+      createdAt: "2026-05-01T10:00:00.000Z",
+      source: "default",
+      dismissedAt: null,
+    };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ decision: "act", reason: "Tess was addressed.", confidence: 0.9 }),
+      )
+      .mockResolvedValueOnce(Response.json({ enabled: true, rateLimited: false, suggestion }))
+      .mockResolvedValueOnce(
+        Response.json({ enabled: true, suggestions: [suggestion], rateLimitedUntil: null }),
+      )
+      .mockResolvedValueOnce(Response.json({ suggestion: { ...suggestion, dismissedAt: "x" } }))
+      .mockResolvedValueOnce(Response.json({ suggestion }));
+    const connection = prepared(bearer);
+
+    await expect(
+      decideTessRuntimeIntent(
+        connection,
+        { input: "Tess, check the build", wakeWordFired: true, transcript: [] },
+        fetchMock,
+      ),
+    ).resolves.toMatchObject({ decision: "act" });
+    await expect(
+      evaluateTessRuntimeProactive(connection, { input: "the build is failing" }, fetchMock),
+    ).resolves.toMatchObject({ suggestion });
+    await expect(
+      listTessRuntimeProactiveSuggestions(connection, { includeDismissed: true }, fetchMock),
+    ).resolves.toMatchObject({ suggestions: [suggestion] });
+    await expect(
+      dismissTessRuntimeProactiveSuggestion(connection, "sug_1", fetchMock),
+    ).resolves.toMatchObject({ suggestion: expect.objectContaining({ dismissedAt: "x" }) });
+    await expect(
+      restoreTessRuntimeProactiveSuggestion(connection, "sug_1", fetchMock),
+    ).resolves.toMatchObject({ suggestion });
+
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://tess.example.test/api/tess/runtime/intent",
+      "https://tess.example.test/api/tess/runtime/proactive/evaluate",
+      "https://tess.example.test/api/tess/runtime/proactive/suggestions?includeDismissed=true",
+      "https://tess.example.test/api/tess/runtime/proactive/dismiss",
+      "https://tess.example.test/api/tess/runtime/proactive/restore",
+    ]);
+  });
+
+  it("reads Tess memory and proactive event streams", async () => {
+    const memoryEvent = {
+      type: "memories_changed",
+      reason: "saved",
+      memoryId: "mem_1",
+    };
+    const proactiveEvent = {
+      type: "suggestion_created",
+      suggestion: {
+        id: "sug_1",
+        text: "The build may be failing.",
+        createdAt: "2026-05-01T10:00:00.000Z",
+        source: "default",
+        dismissedAt: null,
+      },
+    };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(sseResponse([memoryEvent]))
+      .mockResolvedValueOnce(sseResponse([proactiveEvent]));
+
+    const memoryStream = await streamTessRuntimeMemoryEvents({
+      prepared: prepared(bearer),
+      fetch: fetchMock,
+    });
+    const proactiveStream = await streamTessRuntimeProactiveEvents({
+      prepared: prepared(bearer),
+      fetch: fetchMock,
+    });
+
+    await expect(collect(memoryStream.events)).resolves.toEqual([memoryEvent]);
+    await expect(collect(proactiveStream.events)).resolves.toEqual([proactiveEvent]);
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://tess.example.test/api/tess/runtime/memory/events",
+      "https://tess.example.test/api/tess/runtime/proactive/events",
+    ]);
+  });
+
+  it("recognizes when a spoken keep answer pins the session", () => {
+    expect(requestPinsSessionOpen("Keep this session open.")).toBe(true);
+    expect(requestPinsSessionOpen("Keep answering.")).toBe(false);
   });
 
   it("reads a spoken answer the same way the server does", () => {
