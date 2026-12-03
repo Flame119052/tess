@@ -55,6 +55,7 @@ export const IdentityVerificationStatus = Schema.Struct({
   touchIdAvailable: Schema.Boolean,
   modelAvailable: Schema.Boolean,
   settings: IdentityVerificationSettings,
+  lockedUntil: Schema.NullOr(IsoDateTime),
 });
 export type IdentityVerificationStatus = typeof IdentityVerificationStatus.Type;
 
@@ -63,7 +64,7 @@ export const IdentityVerificationAttestation = Schema.Struct({
   requestId: TrimmedNonEmptyString,
   attestationId: TrimmedNonEmptyString,
   method: IdentityVerificationMethod,
-  action: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
+  action: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
   nonce: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
   confidence: Schema.Number,
   verifiedAt: IsoDateTime,
@@ -85,11 +86,50 @@ export const IdentityVerificationResult = Schema.Union([
 ]);
 export type IdentityVerificationResult = typeof IdentityVerificationResult.Type;
 
+const IdentityVerificationEventBase = {
+  requestId: TrimmedNonEmptyString,
+  action: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
+  displayAction: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(1000))),
+  at: IsoDateTime,
+};
+
+export const IdentityVerificationEvent = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("looking_for_face"),
+    ...IdentityVerificationEventBase,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("blink_now"),
+    ...IdentityVerificationEventBase,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("turn_head_now"),
+    ...IdentityVerificationEventBase,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("success"),
+    method: IdentityVerificationMethod,
+    ...IdentityVerificationEventBase,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("failed"),
+    reason: IdentityVerificationFailureReason,
+    ...IdentityVerificationEventBase,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("locked"),
+    lockedUntil: IsoDateTime,
+    ...IdentityVerificationEventBase,
+  }),
+]);
+export type IdentityVerificationEvent = typeof IdentityVerificationEvent.Type;
+
 export const IdentityVerificationPendingRequest = Schema.Struct({
   requestId: TrimmedNonEmptyString,
-  action: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
+  action: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
   reason: TrimmedNonEmptyString.check(Schema.isMaxLength(1_000)),
   challenge: IdentityVerificationChallenge,
+  displayAction: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(1000))),
   createdAt: IsoDateTime,
 });
 export type IdentityVerificationPendingRequest = typeof IdentityVerificationPendingRequest.Type;
@@ -115,12 +155,15 @@ export const IdentityEnrollResult = Schema.Struct({
 export type IdentityEnrollResult = typeof IdentityEnrollResult.Type;
 
 export const IdentityVerifyInput = Schema.Struct({
-  action: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
+  requestId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(160))),
+  action: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
   reason: TrimmedNonEmptyString.check(Schema.isMaxLength(1_000)),
+  displayAction: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(1000))),
   requireFreshMs: Schema.optional(
     Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 300_000 })),
   ),
   preferTouchId: Schema.optional(Schema.Boolean),
+  allowTouchIdFallback: Schema.optional(Schema.Boolean),
   challenge: Schema.optional(IdentityVerificationChallenge),
 });
 export type IdentityVerifyInput = typeof IdentityVerifyInput.Type;
@@ -148,7 +191,15 @@ export type IdentityCancelResult = typeof IdentityCancelResult.Type;
 export class IdentityVerificationError extends Schema.TaggedError<IdentityVerificationError>()(
   "IdentityVerificationError",
   {
-    operation: Schema.Literals(["status", "enroll", "verify", "reset", "cancel", "subscribe"]),
+    operation: Schema.Literals([
+      "status",
+      "enroll",
+      "verify",
+      "reset",
+      "cancel",
+      "subscribe",
+      "events",
+    ]),
     reason: Schema.Literals([
       "unsupported_platform",
       "helper_unavailable",

@@ -1,7 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 
-import { IdentityVerificationAttestation, IdentityVerifyInput } from "./identity.ts";
+import {
+  IdentityVerificationAttestation,
+  IdentityVerificationEvent,
+  IdentityVerifyInput,
+} from "./identity.ts";
 
 const decodeAttestation = Schema.decodeSync(IdentityVerificationAttestation);
 
@@ -19,6 +23,28 @@ describe("identity contracts", () => {
     );
     assert.throws(() =>
       decodeInput({ action: "git push", reason: "Publish changes", challenge: "smile" }),
+    );
+  });
+
+  it("exposes progressive verification states as typed events", () => {
+    const decodeEvent = Schema.decodeUnknownSync(IdentityVerificationEvent);
+    assert.equal(
+      decodeEvent({
+        type: "blink_now",
+        requestId: "request-1",
+        action: "tool:args",
+        displayAction: "Run a shell command",
+        at: "2026-12-03T00:00:00.000Z",
+      }).type,
+      "blink_now",
+    );
+    assert.throws(() =>
+      decodeEvent({
+        type: "failed",
+        requestId: "request-1",
+        action: "tool:args",
+        at: "2026-12-03T00:00:00.000Z",
+      }),
     );
   });
 

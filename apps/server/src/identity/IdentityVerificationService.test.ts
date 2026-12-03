@@ -163,6 +163,25 @@ describe("IdentityVerificationService", () => {
     ),
   );
 
+  it.effect("publishes looking, challenge, and success states for one verification", () =>
+    withService(
+      ProcessRunner.ProcessRunner.of({ run: () => Effect.succeed(verifySuccess) }),
+      (service) =>
+        Effect.gen(function* () {
+          const events = yield* service.subscribeEvents;
+          const collected = yield* Stream.runCollect(Stream.take(events, 3)).pipe(Effect.forkChild);
+          const result = yield* service.verify({ ...verifyInput, challenge: "blink" });
+          assert.isTrue(result.verified);
+          const seen = yield* Fiber.join(collected);
+          assert.deepEqual(
+            [...seen].map((event) => event.type),
+            ["looking_for_face", "blink_now", "success"],
+          );
+          assert.equal([...seen][0]?.requestId, result.requestId);
+        }),
+    ),
+  );
+
   it.effect("passes the active challenge to the native helper", () => {
     const recorded = recordingRunner(() => verifySuccess);
     return withService(recorded.runner, (service) =>
@@ -232,6 +251,7 @@ describe("IdentityVerificationService", () => {
           const result = yield* service.verify(verifyInput);
           assert.isFalse(result.verified);
           if (!result.verified) assert.equal(result.reason, "rate_limited");
+          assert.isNotNull((yield* service.status).lockedUntil);
         }),
       { settings: { identityTouchIdFallbackEnabled: false } },
     ),

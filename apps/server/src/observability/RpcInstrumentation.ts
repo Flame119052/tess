@@ -85,6 +85,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.identityReset]: "identity",
   [WS_METHODS.identityCancel]: "identity",
   [WS_METHODS.identitySubscribe]: "identity",
+  [WS_METHODS.identityEventsSubscribe]: "identity",
   [WS_METHODS.serverSearchAcpRegistry]: "server",
   [WS_METHODS.serverPrepareAcpRegistryAgent]: "server",
   [WS_METHODS.serverUninstallAcpRegistryManagedBinary]: "server",

@@ -25,6 +25,7 @@ import {
   IdentityResetResult,
   IdentityStatusInput,
   IdentityVerificationError,
+  IdentityVerificationEvent,
   IdentityVerificationRequestsSnapshot,
   IdentityVerificationResult,
   IdentityVerificationStatus,
@@ -539,6 +540,7 @@ export const WS_METHODS = {
   identityReset: "identity.reset",
   identityCancel: "identity.cancel",
   identitySubscribe: "identity.subscribe",
+  identityEventsSubscribe: "identity.eventsSubscribe",
 
   mcpAppsCallTool: "mcpApps.callTool",
   mcpAppsToolInfo: "mcpApps.toolInfo",
@@ -1104,6 +1106,13 @@ const WsIdentityCancelRpc = Rpc.make(WS_METHODS.identityCancel, {
 const WsIdentitySubscribeRpc = Rpc.make(WS_METHODS.identitySubscribe, {
   payload: Schema.Struct({}),
   success: IdentityVerificationRequestsSnapshot,
+  error: Schema.Union([IdentityVerificationError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsIdentityEventsSubscribeRpc = Rpc.make(WS_METHODS.identityEventsSubscribe, {
+  payload: Schema.Struct({}),
+  success: IdentityVerificationEvent,
   error: Schema.Union([IdentityVerificationError, EnvironmentAuthorizationError]),
   stream: true,
 });
@@ -2607,6 +2616,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsIdentityResetRpc,
   WsIdentityCancelRpc,
   WsIdentitySubscribeRpc,
+  WsIdentityEventsSubscribeRpc,
   WsPeerLinksListRpc,
   WsPeerLinksNamesRpc,
   WsPeerLinksLinkRpc,

@@ -7,6 +7,7 @@ import {
   type IdentityEnrollResult,
   type IdentityResetResult,
   type IdentityVerificationAttestation,
+  type IdentityVerificationEvent,
   type IdentityVerificationPendingRequest,
   type IdentityVerificationRequestsSnapshot,
   type IdentityVerificationResult,
@@ -101,7 +102,7 @@ interface FaceAttemptLimiter {
   readonly lockedUntil: number;
 }
 
-const unsupportedStatus = (platform: string) =>
+const unsupportedStatus = (platform: string, lockedUntil: string | null) =>
   ({
     supported: platform === "darwin",
     platform,
@@ -111,6 +112,7 @@ const unsupportedStatus = (platform: string) =>
     cameraAvailable: false,
     touchIdAvailable: false,
     modelAvailable: false,
+    lockedUntil,
   }) satisfies Omit<IdentityVerificationStatus, "settings">;
 
 const helperFailure = (
@@ -182,6 +184,11 @@ export class IdentityVerificationService extends Context.Service<
       never,
       Scope.Scope
     >;
+    readonly subscribeEvents: Effect.Effect<
+      Stream.Stream<IdentityVerificationEvent>,
+      never,
+      Scope.Scope
+    >;
     /**
      * Single use: the first presentation consumes the attestation whatever the outcome, so it can
      * never be replayed for a second action or a second time.
@@ -208,6 +215,7 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
     new Map<string, { readonly signature: Buffer; readonly expiresAtMs: number }>(),
   );
   const requestsPubSub = yield* PubSub.unbounded<IdentityVerificationRequestsSnapshot>();
+  const eventsPubSub = yield* PubSub.unbounded<IdentityVerificationEvent>();
   const attestationSecret = NodeCrypto.randomBytes(32);
   const limiterRef = yield* Ref.make<FaceAttemptLimiter>({ failures: [], lockedUntil: 0 });
   const warmHelperRef = yield* Ref.make<WarmIdentityHelperProcess | undefined>(undefined);
@@ -252,6 +260,12 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
       requests: [...pending.values()].map((entry) => entry.snapshot),
     });
   });
+
+  const publishVerificationEvent = (event: IdentityVerificationEvent) =>
+    PubSub.publish(eventsPubSub, event).pipe(Effect.asVoid);
+
+  const lockedUntilStatus = (lockedUntilMs: number, nowMs: number) =>
+    lockedUntilMs > nowMs ? isoAt(lockedUntilMs) : null;
 
   const currentSettings = (operation: "status" | "verify") =>
     settingsService.getSettings.pipe(
@@ -374,8 +388,11 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
 
   const status = Effect.fn("IdentityVerificationService.status")(function* () {
     const settings = yield* currentSettings("status");
+    const now = yield* Clock.currentTimeMillis;
+    const limiter = yield* Ref.get(limiterRef);
+    const lockedUntil = lockedUntilStatus(limiter.lockedUntil, now);
     if (platform !== "darwin" || (yield* resolveHelper) === undefined) {
-      return mergeSettings(unsupportedStatus(platform), settings);
+      return mergeSettings(unsupportedStatus(platform, lockedUntil), settings);
     }
     const helperStatus = yield* runHelper("status", {}, 5_000).pipe(
       Effect.map((envelope) => envelope.status),
@@ -391,6 +408,7 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
         cameraAvailable: helperStatus?.cameraAvailable ?? false,
         touchIdAvailable: helperStatus?.touchIdAvailable ?? false,
         modelAvailable: helperStatus?.modelAvailable ?? false,
+        lockedUntil,
       },
       settings,
     );
@@ -421,14 +439,16 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
   const recordFaceFailure = Effect.fn("IdentityVerificationService.recordFaceFailure")(
     function* () {
       const now = yield* Clock.currentTimeMillis;
-      yield* Ref.update(limiterRef, (limiter) => {
+      return yield* Ref.modify(limiterRef, (limiter) => {
         const failures = [
           ...limiter.failures.filter((time) => now - time < FACE_FAILURE_WINDOW_MS),
           now,
         ];
-        return failures.length >= FACE_FAILURE_LIMIT
-          ? { failures: [], lockedUntil: now + FACE_LOCKOUT_MS }
-          : { failures, lockedUntil: limiter.lockedUntil };
+        const next =
+          failures.length >= FACE_FAILURE_LIMIT
+            ? { failures: [], lockedUntil: now + FACE_LOCKOUT_MS }
+            : { failures, lockedUntil: limiter.lockedUntil };
+        return [next, next] as const;
       });
     },
   );
@@ -468,14 +488,33 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
   const verify = Effect.fn("IdentityVerificationService.verify")(function* (
     input: IdentityVerifyInput,
   ) {
-    const requestId = NodeCrypto.randomUUID();
+    const requestId = input.requestId ?? NodeCrypto.randomUUID();
+    const verificationEventBase = (atMs: number) => ({
+      requestId,
+      action: input.action,
+      ...(input.displayAction === undefined ? {} : { displayAction: input.displayAction }),
+      at: isoAt(atMs),
+    });
     if (platform !== "darwin") {
+      yield* publishVerificationEvent({
+        type: "failed",
+        reason: "unsupported_platform",
+        ...verificationEventBase(yield* Clock.currentTimeMillis),
+      });
       return { verified: false as const, requestId, reason: "unsupported_platform" as const };
     }
     const settings = yield* currentSettings("verify");
     const startedAt = yield* Clock.currentTimeMillis;
-    const lockedOut = (yield* Ref.get(limiterRef)).lockedUntil > startedAt;
+    const startingLimiter = yield* Ref.get(limiterRef);
+    const lockedOut = startingLimiter.lockedUntil > startedAt;
     if (lockedOut && !settings.identityTouchIdFallbackEnabled) {
+      const base = verificationEventBase(yield* Clock.currentTimeMillis);
+      yield* publishVerificationEvent({
+        type: "locked",
+        lockedUntil: isoAt(startingLimiter.lockedUntil),
+        ...base,
+      });
+      yield* publishVerificationEvent({ type: "failed", reason: "rate_limited", ...base });
       return { verified: false as const, requestId, reason: "rate_limited" as const };
     }
     const cancel = yield* Deferred.make<void>();
@@ -484,19 +523,44 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
       action: input.action,
       reason: input.reason,
       challenge: input.challenge ?? "none",
+      ...(input.displayAction === undefined ? {} : { displayAction: input.displayAction }),
       createdAt: isoAt(startedAt),
     };
     yield* Ref.update(pendingRef, (pending) =>
       new Map(pending).set(requestId, { snapshot, cancel }),
     );
     yield* publishSnapshot;
+    const initialEventBase = {
+      requestId,
+      action: input.action,
+      ...(input.displayAction === undefined ? {} : { displayAction: input.displayAction }),
+      at: isoAt(yield* Clock.currentTimeMillis),
+    };
+    const faceFirst = !lockedOut && !(input.preferTouchId ?? false);
+    if (faceFirst) {
+      yield* publishVerificationEvent({ type: "looking_for_face", ...initialEventBase });
+      if ((input.challenge ?? "none") === "blink") {
+        yield* publishVerificationEvent({ type: "blink_now", ...initialEventBase });
+      }
+      if ((input.challenge ?? "none") === "turn_head") {
+        yield* publishVerificationEvent({ type: "turn_head_now", ...initialEventBase });
+      }
+    }
+
+    const eventBase = Effect.map(Clock.currentTimeMillis, (now) => ({
+      requestId,
+      action: input.action,
+      ...(input.displayAction === undefined ? {} : { displayAction: input.displayAction }),
+      at: isoAt(now),
+    }));
 
     const helperRun = Effect.gen(function* () {
       const envelope = yield* runHelper(
         "verify",
         {
           threshold: settings.identityFaceSimilarityThreshold,
-          allowTouchIdFallback: settings.identityTouchIdFallbackEnabled,
+          allowTouchIdFallback:
+            settings.identityTouchIdFallbackEnabled && (input.allowTouchIdFallback ?? true),
           preferTouchId: lockedOut || (input.preferTouchId ?? false),
           challenge: input.challenge ?? "none",
           timeoutMs: 20_000,
@@ -517,24 +581,45 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
           expiresAt: attestation.expiresAt,
           actionLength: input.action.length,
         });
+        yield* publishVerificationEvent({
+          type: "success",
+          method: attestation.method,
+          ...(yield* eventBase),
+        });
         return attestation;
       }
       const reason = envelope.reason ?? "no_face";
-      if (envelope.faceReason !== undefined || !NEUTRAL_FAILURES.has(reason)) {
-        yield* recordFaceFailure();
-      }
+      const limiter =
+        envelope.faceReason !== undefined || !NEUTRAL_FAILURES.has(reason)
+          ? yield* recordFaceFailure()
+          : yield* Ref.get(limiterRef);
       yield* Effect.logInfo("identity verification failed", {
         requestId,
         reason,
         faceReason: envelope.faceReason,
         actionLength: input.action.length,
       });
+      const failureEventBase = yield* eventBase;
+      yield* publishVerificationEvent({ type: "failed", reason, ...failureEventBase });
+      if (limiter.lockedUntil > Date.parse(failureEventBase.at)) {
+        yield* publishVerificationEvent({
+          type: "locked",
+          lockedUntil: isoAt(limiter.lockedUntil),
+          ...failureEventBase,
+        });
+      }
       return { verified: false as const, requestId, reason };
     });
 
-    const cancelled = Deferred.await(cancel).pipe(
-      Effect.as({ verified: false as const, requestId, reason: "cancelled" as const }),
-    );
+    const cancelled = Effect.gen(function* () {
+      yield* Deferred.await(cancel);
+      yield* publishVerificationEvent({
+        type: "failed",
+        reason: "cancelled",
+        ...(yield* eventBase),
+      });
+      return { verified: false as const, requestId, reason: "cancelled" as const };
+    });
     return yield* Effect.raceFirst(helperRun, cancelled).pipe(
       Effect.ensuring(
         Ref.update(pendingRef, (pending) => {
@@ -564,6 +649,11 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
       requests: [...current.values()].map((entry) => entry.snapshot),
     };
     return Stream.concat(Stream.succeed(snapshot), Stream.fromSubscription(subscription));
+  });
+
+  const subscribeEvents = Effect.gen(function* () {
+    const subscription = yield* PubSub.subscribe(eventsPubSub);
+    return Stream.fromSubscription(subscription);
   });
 
   const consumeAttestation = Effect.fn("IdentityVerificationService.consumeAttestation")(function* (
@@ -597,6 +687,7 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
     reset: reset(),
     cancel,
     subscribe,
+    subscribeEvents,
     consumeAttestation,
   });
 });

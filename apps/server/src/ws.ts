@@ -2881,6 +2881,8 @@ export const layerWsRpc = (
         [WS_METHODS.identityReset]: (_input) => identityVerification.reset,
         [WS_METHODS.identityCancel]: (input) => identityVerification.cancel(input),
         [WS_METHODS.identitySubscribe]: (_input) => Stream.unwrap(identityVerification.subscribe),
+        [WS_METHODS.identityEventsSubscribe]: (_input) =>
+          Stream.unwrap(identityVerification.subscribeEvents),
         [WS_METHODS.serverDiscoverSourceControl]: (_input) => sourceControlDiscovery.discover,
         [WS_METHODS.serverCheckSecretSource]: (input) => secretCheck.check(input.source),
         [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>

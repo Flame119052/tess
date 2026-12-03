@@ -1543,6 +1543,11 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.identitySubscribe,
       idleTtlMs: 0,
     }),
+    identityEvents: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:identity-events",
+      tag: WS_METHODS.identityEventsSubscribe,
+      idleTtlMs: 0,
+    }),
     identityEnroll: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:identity-enroll",
       tag: WS_METHODS.identityEnroll,
