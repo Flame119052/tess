@@ -7,10 +7,17 @@ import * as Ref from "effect/Ref";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
+import * as ClientCapabilities from "../platform/capabilities.ts";
 import * as RpcSession from "../rpc/session.ts";
-import type { ConnectionCatalogEntry } from "./catalog.ts";
+import { BearerConnectionProfile, type ConnectionCatalogEntry } from "./catalog.ts";
 import * as ConnectionDriver from "./driver.ts";
-import { ConnectionTransientError, SshConnectionTarget, type PreparedConnection } from "./model.ts";
+import {
+  BearerConnectionTarget,
+  ConnectionTransientError,
+  RelayConnectionTarget,
+  SshConnectionTarget,
+  type PreparedConnection,
+} from "./model.ts";
 import * as ConnectionResolver from "./resolver.ts";
 
 const sshTarget = (connectionId: string) =>
@@ -69,6 +76,94 @@ describe("ConnectionDriver", () => {
         "preparing",
         "opening",
       ]);
+    }),
+  );
+
+  it.effect("never selects or attempts relay routes when RelayConnectivity is disabled", () =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make("environment-tailscale");
+      const tailscaleTarget = new BearerConnectionTarget({
+        environmentId,
+        label: "Krish's iMac",
+        connectionId: "tailscale-1",
+      });
+      const tailscaleProfile = new BearerConnectionProfile({
+        connectionId: "tailscale-1",
+        environmentId,
+        label: "Krish's iMac",
+        httpBaseUrl: "https://imac.example.ts.net/",
+        wsBaseUrl: "wss://imac.example.ts.net/",
+        network: "tailscale",
+      });
+      const learnedConnectTarget = new BearerConnectionTarget({
+        environmentId,
+        label: "Krish's iMac",
+        connectionId: `learned:${environmentId}:https://imac-lan.example.test`,
+      });
+      const learnedConnectProfile = new BearerConnectionProfile({
+        connectionId: learnedConnectTarget.connectionId,
+        environmentId,
+        label: "Krish's iMac",
+        httpBaseUrl: "https://imac-lan.example.test/",
+        wsBaseUrl: "wss://imac-lan.example.test/",
+        learned: true,
+        authorization: "t3-connect",
+      });
+      const relayTarget = new RelayConnectionTarget({
+        environmentId,
+        label: "Krish's iMac",
+      });
+      const entry: ConnectionCatalogEntry = {
+        target: relayTarget,
+        profile: Option.none(),
+        enabled: true,
+        alternateRoutes: [
+          { target: learnedConnectTarget, profile: Option.some(learnedConnectProfile) },
+          { target: tailscaleTarget, profile: Option.some(tailscaleProfile) },
+        ],
+      };
+
+      const preparedTargets: Array<string> = [];
+      const driver = yield* ConnectionDriver.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(ClientCapabilities.RelayConnectivity, { enabled: false }),
+            Layer.mock(ConnectionResolver.ConnectionResolver)({
+              prepare: (candidate) =>
+                Effect.sync(() => {
+                  preparedTargets.push(candidate.target._tag);
+                  return {
+                    environmentId: candidate.target.environmentId,
+                    label: candidate.target.label,
+                    httpBaseUrl: "https://imac.example.ts.net/",
+                    socketUrl: "wss://imac.example.ts.net/ws",
+                    httpAuthorization: null,
+                    target: candidate.target,
+                  } satisfies PreparedConnection;
+                }),
+            }),
+            Layer.mock(RpcSession.RpcSessionFactory)({
+              connect: () =>
+                Effect.fail(
+                  new ConnectionTransientError({ reason: "transport", detail: "Socket closed." }),
+                ),
+            }),
+            Layer.mock(RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization)({
+              rememberCheckedDescriptor: () => Effect.void,
+            }),
+            FetchHttpClient.layer,
+          ),
+        ),
+      );
+
+      yield* driver.connect(entry, () => Effect.void).pipe(Effect.scoped, Effect.flip);
+      const relayPreflight = yield* driver.preflight(entry, {
+        target: relayTarget,
+        profile: Option.none(),
+      });
+
+      expect(preparedTargets).toEqual(["BearerConnectionTarget"]);
+      expect(relayPreflight).toBe("silent");
     }),
   );
 });

@@ -51,6 +51,7 @@ import {
 } from "~/connection/onboarding";
 import { useEnvironmentQuery } from "~/state/query";
 import { desktopSshHostsStateAtom, filterDiscoveredSshHosts } from "~/state/desktopSshHosts";
+import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { type EnvironmentPresentation, useRelayEnvironmentDiscovery } from "~/state/environments";
 import type { AddEnvironmentPrefill } from "~/state/linkedThreadView";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -456,6 +457,7 @@ export function AddEnvironmentDialog({
     </div>
   );
   const relayRouteOffer =
+    hasCloudPublicConfig() &&
     routeTarget !== null &&
     !routeTarget.relayManaged &&
     relayDiscoveryState.environments.has(routeTarget.environmentId)

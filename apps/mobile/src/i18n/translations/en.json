@@ -5711,5 +5711,6 @@
   "201490988858b511": "withdrawn by {by}",
   "46d614fa7b4bf1e5": "Workflow runs",
   "a0501551e89b91e3": "Auto-update providers",
-  "b6567df306a2039b": "Automatically update installed provider CLIs to the latest compatible version in the background when idle."
+  "b6567df306a2039b": "Automatically update installed provider CLIs to the latest compatible version in the background when idle.",
+  "1fb4b6adec9303c7": "T3 Connect is not available in this build."
 }

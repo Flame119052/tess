@@ -24,7 +24,9 @@ import * as CliTokenManager from "./CliTokenManager.ts";
 import * as CloudLink from "./CloudLink.ts";
 import * as ConnectReachability from "./ConnectReachability.ts";
 import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
+import { CloudPublicConfigAccess } from "./publicConfig.ts";
 import {
+  CLOUD_ENDPOINT_RUNTIME_CONFIG,
   CLOUD_LINKED_USER_ID,
   CLOUD_MINT_PUBLIC_KEY,
   HOLD_WEBHOOKS_WHILE_OFFLINE_SECRET,
@@ -392,4 +394,97 @@ it.effect("unlinks on startup and refuses to link when the policy turns Connect 
       ),
     );
   }),
+);
+
+it.effect(
+  "stays dormant and refuses Connect operations without contacting the relay when CloudPublicConfigAccess is disabled",
+  () =>
+    Effect.gen(function* () {
+      const stored = new Map<string, Uint8Array>([
+        [CLOUD_LINKED_USER_ID, encode("cloud-user-1")],
+        [RELAY_URL_SECRET, encode("https://relay.test")],
+        [
+          CLOUD_ENDPOINT_RUNTIME_CONFIG,
+          encode(
+            JSON.stringify({
+              providerKind: "cloudflare_tunnel",
+              tunnelId: "tunnel-1",
+              tunnelName: "env-tunnel",
+              connectorToken: "saved-connector-token",
+            }),
+          ),
+        ],
+      ]);
+      let applyCalls = 0;
+      let httpCalls = 0;
+      const layerDependencies = Layer.mergeAll(
+        ServerSettings.ServerSettingsService.layerTest(),
+        Layer.mock(ServerSecretStore.ServerSecretStore)({
+          get: (name) => Effect.succeed(Option.fromNullishOr(stored.get(name))),
+          set: (name, value) => Effect.sync(() => void stored.set(name, value)),
+          remove: (name) => Effect.sync(() => void stored.delete(name)),
+        }),
+        Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+        Layer.mock(AgentAwarenessRelay.AgentAwarenessRelay)({}),
+        Layer.mock(ManagedEndpointRuntime.CloudManagedEndpointRuntime)({
+          withLinkStateLock: (effect) => effect,
+          applyConfig: () =>
+            Effect.sync(() => {
+              applyCalls += 1;
+              return { status: "disabled" as const };
+            }),
+        }),
+        ManagedPolicy.layerTest(),
+        Layer.mock(ConnectReachability.ConnectReachability)({}),
+        Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+        Layer.mock(CliTokenManager.CloudCliTokenManager)({}),
+        Layer.mock(HttpServer.HttpServer)({
+          address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 3773),
+        }),
+        Layer.mock(ServerConfig.ServerConfig)({} as ServerConfig.ServerConfig["Service"]),
+        Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make(() => {
+            httpCalls += 1;
+            return Effect.die("unexpected relay request");
+          }),
+        ),
+        Layer.succeed(CloudPublicConfigAccess, { enabled: false }),
+        NodeServices.layer,
+        NodePlatformCrypto.layer,
+      );
+      yield* Effect.gen(function* () {
+        const link = yield* CloudLink.CloudLink;
+        assert.isTrue(stored.has(CLOUD_LINKED_USER_ID));
+        assert.equal(applyCalls, 0);
+        assert.equal(httpCalls, 0);
+
+        const state = yield* link.linkState();
+        assert.isFalse(state.linked);
+        assert.isFalse(state.managedTunnelActive);
+        assert.isFalse(yield* link.startManagedTunnelIfOriginConfirmed("http://127.0.0.1:3773"));
+        assert.isFalse(
+          yield* link.startManagedTunnelIfOriginConfirmed("http://127.0.0.1:3773", {
+            requireConfirmedOrigin: false,
+          }),
+        );
+        assert.deepEqual(yield* link.registerManagedTunnelRecovery("http://127.0.0.1:3773"), {
+          status: "not_linked",
+        });
+        assert.equal(applyCalls, 0);
+
+        const applyError = yield* link.applyRelayConfig({} as never).pipe(Effect.flip);
+        const mintError = yield* link.mintCredential({} as never).pipe(Effect.flip);
+        assert.equal(applyError._tag, "CloudLinkInternalError");
+        assert.equal(mintError._tag, "CloudLinkInternalError");
+        assert.equal(httpCalls, 0);
+      }).pipe(
+        Effect.provide(
+          CloudLink.layer.pipe(
+            Layer.provide(Layer.mock(EnvironmentKeys.EnvironmentSigningKey)({ publicKey: "" })),
+            Layer.provide(layerDependencies),
+          ),
+        ),
+      );
+    }),
 );

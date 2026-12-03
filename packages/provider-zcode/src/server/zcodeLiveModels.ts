@@ -221,9 +221,7 @@ function zcodeModelCapabilities(modelId: string): ModelCapabilities {
 }
 
 const ZCODE_START_PLAN_MODELS: ReadonlyArray<ServerProviderModel> = [
-  "GLM-5.4",
   "GLM-5.3-Flash",
-  "GLM-5.3",
   "GLM-5.2",
   "GLM-5-Turbo",
 ].map((model) => ({
@@ -254,12 +252,8 @@ export function zcodeProviderModels(
     ZCODE_START_PLAN_MODELS.map((model) => [model.slug, model] as const),
   );
   const learnedCatalog = learned?.catalog ?? [];
-  const orderedSlugs = [
-    ...learnedCatalog,
-    ...ZCODE_START_PLAN_MODELS.map((model) => model.slug).filter(
-      (slug) => !learnedCatalog.includes(slug),
-    ),
-  ];
+  const orderedSlugs =
+    learnedCatalog.length > 0 ? learnedCatalog : ZCODE_START_PLAN_MODELS.map((model) => model.slug);
   const seen = new Set<string>();
   const builtIn: ServerProviderModel[] = [];
   for (const slug of orderedSlugs) {

@@ -127,3 +127,14 @@ it("shows Boring sidebar device preferences read-only while a project is selecte
     expect(screen.getByRole("switch", { name }).element().closest("[inert]")).not.toBeNull();
   }
 });
+
+it("hides Guest links when T3 Connect public config is absent", async () => {
+  await using screen = await render(
+    <SettingsScopeProvider search={{}} onChange={() => {}}>
+      <LabsSettingsPanel />
+    </SettingsScopeProvider>,
+    { router: "/settings/labs" },
+  );
+
+  expect(screen.getByRole("switch", { name: "Guest links" }).query()).toBeNull();
+});

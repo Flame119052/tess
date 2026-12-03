@@ -499,3 +499,50 @@ it.effect("hands web and app links to the renderer and leaves other links alone"
     );
   }),
 );
+
+it.effect("skips Clerk bridge initialization when DesktopClerkBridgeAccess is disabled", () =>
+  Effect.gen(function* () {
+    const events: string[] = [];
+    const listeners = new Map<string, (...args: unknown[]) => void>();
+    const received: Array<string> = [];
+    const pairLink = "t3code://pair?pairingUrl=https%3A%2F%2Fimac.example.ts.net%2F%23token%3Dabc";
+    const electronApp = {
+      whenReady: Effect.void,
+      on: (name: string, listener: (...args: unknown[]) => void) =>
+        Effect.sync(() => {
+          listeners.set(name, listener);
+        }),
+    } as unknown as ElectronApp.ElectronApp["Service"];
+
+    yield* Effect.gen(function* () {
+      const clerk = yield* DesktopClerk.DesktopClerk;
+      yield* clerk.configure;
+      const event = { preventDefault: vi.fn() };
+      listeners.get("open-url")!(event, pairLink);
+      yield* Effect.yieldNow;
+      assert.strictEqual(event.preventDefault.mock.calls.length, 1);
+      assert.deepStrictEqual(received, [pairLink]);
+      assert.strictEqual(createClerkBridgeMock.mock.calls.length, 0);
+      assert.strictEqual(storageMock.mock.calls.length, 0);
+    }).pipe(
+      Effect.provide(
+        layerDesktopClerk(false, events, "darwin", undefined, undefined, listeners).pipe(
+          Layer.provide(Layer.succeed(DesktopClerk.DesktopClerkBridgeAccess, { enabled: false })),
+        ),
+      ),
+      Effect.provideService(HostProcess.Arguments, ["t3"]),
+      Effect.provideService(ElectronApp.ElectronApp, electronApp),
+      Effect.provideService(
+        ElectronWindow.ElectronWindow,
+        {} as ElectronWindow.ElectronWindow["Service"],
+      ),
+      Effect.provideService(
+        DesktopWebLinks.DesktopWebLinks,
+        DesktopWebLinks.DesktopWebLinks.of({
+          receive: (url) => Effect.sync(() => void received.push(url)),
+          setRendererReady: () => Effect.void,
+        }),
+      ),
+    );
+  }),
+);

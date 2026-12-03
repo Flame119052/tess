@@ -49,6 +49,7 @@ import {
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
 import { EnvironmentSigningKey } from "../cloud/environmentKeys.ts";
+import { CloudPublicConfigAccess } from "../cloud/publicConfig.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
@@ -425,6 +426,16 @@ export function resolveAgentAwarenessRelayActiveThreadIds(input: {
 
 /** @public */
 export const make = Effect.gen(function* () {
+  const cloudPublicConfig = yield* CloudPublicConfigAccess;
+  if (!cloudPublicConfig.enabled) {
+    const disabled = Effect.fn("AgentAwarenessRelay.disabled")(() => Effect.void);
+    return AgentAwarenessRelay.of({
+      publishThread: disabled,
+      drain: Effect.void,
+      requestCatchUp: disabled,
+      start: disabled,
+    });
+  }
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
   const threads = yield* ThreadManagement.ThreadManagementService;

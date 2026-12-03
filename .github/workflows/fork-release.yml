@@ -51,11 +51,6 @@ jobs:
     if: github.repository == 'Flame119052/t3code' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    outputs:
-      clerk_publishable_key: ${{ steps.connect_config.outputs.T3CODE_CLERK_PUBLISHABLE_KEY }}
-      clerk_jwt_template: ${{ steps.connect_config.outputs.T3CODE_CLERK_JWT_TEMPLATE }}
-      clerk_cli_oauth_client_id: ${{ steps.connect_config.outputs.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID }}
-      relay_url: ${{ steps.connect_config.outputs.T3CODE_RELAY_URL }}
     steps:
       - name: Check version and release source
         env:
@@ -86,26 +81,15 @@ jobs:
       - name: Align package versions to release version
         run: node scripts/update-release-package-versions.ts "${{ inputs.version }}"
 
-      # T3 Connect's public configuration is committed in .env.example; upstream's preview builds
-      # read it from there too. Without it the app builds with sign-in blank and every
-      # sign-in or approval screen fails to load.
-      - name: Read public T3 Connect config
-        id: connect_config
-        run: |
-          value() { sed -n "s/^$1=//p" .env.example | head -1; }
-          for name in T3CODE_CLERK_PUBLISHABLE_KEY T3CODE_CLERK_JWT_TEMPLATE T3CODE_CLERK_CLI_OAUTH_CLIENT_ID T3CODE_RELAY_URL; do
-            v="$(value "$name")"
-            [[ -n "$v" ]] || { echo "$name is missing from .env.example; the build cannot ship T3 Connect sign-in." >&2; exit 1; }
-            echo "$name=$v" >> "$GITHUB_OUTPUT"
-          done
-
+      # Fork releases leave T3 Connect's public config blank so Connect stays off across server,
+      # desktop, and web; all machines connect over direct/Tailscale URLs instead.
       - name: Build JS bundle
         env:
           T3CODE_TELEMETRY_CHANNEL: dev
-          T3CODE_CLERK_PUBLISHABLE_KEY: ${{ steps.connect_config.outputs.T3CODE_CLERK_PUBLISHABLE_KEY }}
-          T3CODE_CLERK_JWT_TEMPLATE: ${{ steps.connect_config.outputs.T3CODE_CLERK_JWT_TEMPLATE }}
-          T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: ${{ steps.connect_config.outputs.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID }}
-          T3CODE_RELAY_URL: ${{ steps.connect_config.outputs.T3CODE_RELAY_URL }}
+          T3CODE_CLERK_PUBLISHABLE_KEY: ""
+          T3CODE_CLERK_JWT_TEMPLATE: ""
+          T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: ""
+          T3CODE_RELAY_URL: ""
         run: vp run build:desktop:bundle
 
       - name: Stage web asset manifest
@@ -133,10 +117,10 @@ jobs:
       ref: ${{ inputs.commit }}
       release_channel: nightly
       relay_client_tracing: false
-      clerk_publishable_key: ${{ needs.build_bundle.outputs.clerk_publishable_key }}
-      clerk_jwt_template: ${{ needs.build_bundle.outputs.clerk_jwt_template }}
-      clerk_cli_oauth_client_id: ${{ needs.build_bundle.outputs.clerk_cli_oauth_client_id }}
-      relay_url: ${{ needs.build_bundle.outputs.relay_url }}
+      clerk_publishable_key: ""
+      clerk_jwt_template: ""
+      clerk_cli_oauth_client_id: ""
+      relay_url: ""
       label: Linux x64
       runner: ubuntu-24.04
       platform: linux
@@ -157,10 +141,10 @@ jobs:
       ref: ${{ inputs.commit }}
       release_channel: nightly
       relay_client_tracing: false
-      clerk_publishable_key: ${{ needs.build_bundle.outputs.clerk_publishable_key }}
-      clerk_jwt_template: ${{ needs.build_bundle.outputs.clerk_jwt_template }}
-      clerk_cli_oauth_client_id: ${{ needs.build_bundle.outputs.clerk_cli_oauth_client_id }}
-      relay_url: ${{ needs.build_bundle.outputs.relay_url }}
+      clerk_publishable_key: ""
+      clerk_jwt_template: ""
+      clerk_cli_oauth_client_id: ""
+      relay_url: ""
       label: macOS arm64
       runner: macos-26
       platform: mac
@@ -242,38 +226,21 @@ jobs:
           cat SHA256SUMS
           ls -la
 
+      - name: Setup Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: package.json
+
       # The app's update hover shows these bullets, so the release carries the commits it adds.
       - name: Write release notes
         env:
           VERSION: ${{ inputs.version }}
           SOURCE_COMMIT: ${{ inputs.commit }}
         run: |
-          tag="v$VERSION"
-          # The newest Nightly tag this commit contains, which is the release before this one.
-          previous=""
-          while read -r candidate; do
-            [[ -n "$candidate" ]] || continue
-            [[ "$candidate" == "$tag" ]] && continue
-            if git merge-base --is-ancestor "$candidate^{commit}" "$SOURCE_COMMIT" 2>/dev/null; then
-              previous="$candidate"
-              break
-            fi
-          done < <(git tag --list 'v*-nightly.*' --sort=-v:refname)
-
-          if [[ -n "$previous" ]]; then
-            echo "Notes cover $previous..$SOURCE_COMMIT."
-            mapfile -t subjects < <(git log --no-merges -n 50 --reverse --format='%s' "${previous}..${SOURCE_COMMIT}")
-          else
-            echo "No earlier Nightly tag; notes cover the last 20 commits."
-            mapfile -t subjects < <(git log --no-merges -n 20 --reverse --format='%s' "$SOURCE_COMMIT")
-          fi
-          # Release notes reach the app as a markdown list; one bullet per commit subject.
-          if (( ${#subjects[@]} == 0 )); then
-            subjects=("Built from $SOURCE_COMMIT.")
-          fi
-          for subject in "${subjects[@]}"; do
-            printf -- '- %s\n' "$subject"
-          done > notes.md
+          node scripts/write-fork-release-notes.ts \
+            --version "$VERSION" \
+            --commit "$SOURCE_COMMIT" \
+            --output notes.md
           cat notes.md
 
       - name: Create release

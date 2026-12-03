@@ -52,6 +52,16 @@ export class DesktopClerkBridgeCleanupError extends Schema.TaggedError<DesktopCl
   }
 }
 
+export class DesktopClerkBridgeAccess extends Context.Reference<{
+  readonly enabled: boolean;
+}>("@t3tools/desktop/app/DesktopClerkBridgeAccess", {
+  defaultValue: () => ({
+    enabled:
+      typeof __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__ === "undefined" ||
+      __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__.trim().length > 0,
+  }),
+}) {}
+
 export class DesktopClerk extends Context.Service<
   DesktopClerk,
   {
@@ -103,6 +113,7 @@ export const make = Effect.gen(function* () {
   const electronApp = yield* ElectronApp.ElectronApp;
   const shell = yield* ElectronShell.ElectronShell;
   const path = yield* Path.Path;
+  const bridgeAccess = yield* DesktopClerkBridgeAccess;
 
   // Must not yield: the bridge registers a scheme Electron rejects once ready.
   const userDataPath = yield* DesktopUserData.resolveUserDataPath(environment);
@@ -136,31 +147,33 @@ export const make = Effect.gen(function* () {
     if (handleOpenUrl(url)) event.preventDefault();
   });
 
-  yield* Effect.acquireRelease(
-    Effect.try({
-      try: () =>
-        createDesktopClerkBridge(
-          path.resolve(environment.stateDir, "clerk"),
-          environment.isDevelopment,
-        ),
-      catch: (cause) =>
-        new DesktopClerkBridgeInitializationError({
-          stateDir: environment.stateDir,
-          isDevelopment: environment.isDevelopment,
-          cause,
-        }),
-    }),
-    (bridge) =>
+  if (bridgeAccess.enabled) {
+    yield* Effect.acquireRelease(
       Effect.try({
-        try: () => bridge.cleanup(),
+        try: () =>
+          createDesktopClerkBridge(
+            path.resolve(environment.stateDir, "clerk"),
+            environment.isDevelopment,
+          ),
         catch: (cause) =>
-          new DesktopClerkBridgeCleanupError({
+          new DesktopClerkBridgeInitializationError({
             stateDir: environment.stateDir,
             isDevelopment: environment.isDevelopment,
             cause,
           }),
-      }).pipe(Effect.orDie),
-  );
+      }),
+      (bridge) =>
+        Effect.try({
+          try: () => bridge.cleanup(),
+          catch: (cause) =>
+            new DesktopClerkBridgeCleanupError({
+              stateDir: environment.stateDir,
+              isDevelopment: environment.isDevelopment,
+              cause,
+            }),
+        }).pipe(Effect.orDie),
+    );
+  }
 
   return DesktopClerk.of({
     configure: Effect.gen(function* () {

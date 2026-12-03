@@ -471,7 +471,8 @@ const make = Effect.gen(function* () {
       FROM orchestration_v2_legacy_imports AS legacy_import
       INNER JOIN projection_threads AS thread
         ON thread.thread_id = legacy_import.thread_id
-      INNER JOIN orchestration_v2_projection_threads AS projection
+      -- Keep projection lookups behind the legacy join so SQLite never scans all V2 payloads.
+      CROSS JOIN orchestration_v2_projection_threads AS projection
         ON projection.thread_id = legacy_import.thread_id
       WHERE json_type(projection.payload_json, '$.pinnedAt') IS NULL
          OR json_type(projection.payload_json, '$.pinOrderKey') IS NULL

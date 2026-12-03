@@ -10,6 +10,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -21,6 +22,7 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ConnectReachability from "./ConnectReachability.ts";
 import { classifyReachability, type ReachabilityFacts } from "./ConnectReachability.ts";
 import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
+import { CloudPublicConfigAccess } from "./publicConfig.ts";
 
 vi.mock("node:net", { spy: true });
 
@@ -445,6 +447,27 @@ describe("ConnectReachability DNS failures", () => {
           reason: expect.stringContaining(reason),
         });
       }
+    }),
+  );
+
+  it.effect("stays idle and skips probing when CloudPublicConfigAccess is disabled", () =>
+    Effect.gen(function* () {
+      let httpCalls = 0;
+      const layer = reachabilityLayer(
+        () => {
+          httpCalls += 1;
+          return Effect.die("unexpected reachability probe");
+        },
+        () => Effect.succeed(false),
+      ).pipe(Layer.provide(Layer.succeed(CloudPublicConfigAccess, { enabled: false })));
+      yield* Effect.gen(function* () {
+        const reachability = yield* ConnectReachability.ConnectReachability;
+        yield* TestClock.adjust(Duration.minutes(10));
+        expect(Option.isNone(yield* reachability.latest)).toBe(true);
+        const result = yield* reachability.check;
+        expect(result).toMatchObject({ status: "unreachable", cause: "not_linked" });
+        expect(httpCalls).toBe(0);
+      }).pipe(Effect.provide(layer));
     }),
   );
 });

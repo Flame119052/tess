@@ -94,6 +94,23 @@ describe("searchSettings", () => {
     }
   });
 
+  it("excludes T3 Connect and guest links from settings search when cloud public config is absent", () => {
+    const items = filterAvailableSettingsSearchItems({
+      hasCloudPublicConfig: false,
+      hasEnvironment: true,
+      hasProviderSettingsEnvironment: true,
+      canManageLocalBackend: true,
+      isWslSettingsRowVisible: false,
+      hasThreadAutoSettlement: false,
+    });
+    const ids = new Set(items.map((item) => item.id));
+    expect(ids.has("t3-connect")).toBe(false);
+    expect(ids.has("connect-device-approval")).toBe(false);
+    expect(ids.has("hold-webhooks-while-offline")).toBe(false);
+    expect(ids.has("publish-agent-activity")).toBe(false);
+    expect(ids.has("guest-links")).toBe(false);
+  });
+
   it("finds where subagents and side chats open by any of its names", () => {
     for (const query of ["side panel", "subagent", "side chat", "linked thread", "middle click"]) {
       expect(searchSettings(query).map((item) => item.id)).toContain("side-thread-open-target");

@@ -921,6 +921,11 @@ export function CloudRemoteEnvironmentRows({
   readonly savedEnvironments: ReadonlyArray<EnvironmentPresentation>;
   readonly only?: EnvironmentId;
 }) {
+  if (!hasCloudPublicConfig()) {
+    return only === undefined && savedEnvironments.length === 0 ? (
+      <EmptyRemoteEnvironments cloudEnabled={false} />
+    ) : null;
+  }
   if (only !== undefined) {
     return (
       <CloudEnvironmentConnectRows
@@ -930,13 +935,11 @@ export function CloudRemoteEnvironmentRows({
       />
     );
   }
-  return hasCloudPublicConfig() ? (
+  return (
     <CloudEnvironmentConnectRows
       primaryEnvironmentId={primaryEnvironmentId}
       savedEnvironments={savedEnvironments}
       empty={<EmptyRemoteEnvironments />}
     />
-  ) : savedEnvironments.length === 0 ? (
-    <EmptyRemoteEnvironments cloudEnabled={false} />
-  ) : null;
+  );
 }

@@ -77,4 +77,12 @@ describe("AuthorizedClientsHeaderAction", () => {
     await expect.element(screen.getByRole("button", { name: "Create link" })).toBeEnabled();
     expect(screen.getByRole("group", { name: denial }).query()).toBeNull();
   });
+
+  it("hides Use in another app (MCP) while keeping direct pairing when T3 Connect public config is absent", async () => {
+    setup([]);
+    await using screen = await renderHeader(serviceId);
+
+    await expect.element(screen.getByRole("button", { name: "Create link" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Use in another app (MCP)" }).query()).toBeNull();
+  });
 });

@@ -9,6 +9,8 @@ import {
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
+import { resolveLatestProviderVersion } from "@t3tools/provider-core/server/maintenanceResolver";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import { toCustomModelSetting } from "@t3tools/shared/model";
 import { AcpRegistrySettings } from "../settings.ts";
@@ -20,6 +22,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as HttpClient from "effect/http/HttpClient";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -164,6 +167,32 @@ describe("acpRegistrySnapshotReadiness", () => {
         probe: { probe: withoutVersion, slashCommands: [], skills: [] },
       }).version,
     ).toBeNull();
+  });
+
+  it("shows the probed executable version for a registry agent", () => {
+    const probe = acpRegistryProbeResult(identity.instanceId, {
+      sessionId: "test-session",
+      initializeResult: {
+        protocolVersion: 1,
+        agentInfo: { name: "Example agent", version: "1.0.119" },
+      },
+      sessionSetupResult: {},
+      modelConfigId: undefined,
+    });
+    const snapshot = buildCheckedAcpRegistrySnapshot({
+      ...identity,
+      settings: decodeSettings({ agentId: "test-agent" }),
+      checkedAt: "2026-08-13T10:00:00.000Z",
+      inspection: {
+        status: "ready",
+        agentId: "test-agent",
+        version: "1.0.118",
+        distribution: "npx",
+      },
+      probe: { probe, slashCommands: [], skills: [] },
+    });
+
+    expect(snapshot.version).toBe("1.0.119");
   });
 
   it("treats a live empty command advertisement as an authoritative replacement", () => {
@@ -810,6 +839,17 @@ describe("acpRegistryEnrichmentCache", () => {
     expect(isAcpRegistryCacheValid(entry, "2.0.0", false, 999)).toBe(false);
     expect(isAcpRegistryCacheValid(entry, "1.0.0", false, 999)).toBe(true);
   });
+  it("does not reprobe a self-updated agent while its registry launch input is unchanged", () => {
+    const provider = {
+      ...providerWithModels([], null),
+      version: "1.0.119",
+    };
+    const entry = { provider, inspectedVersion: "1.0.118", expiresAt: 1_000 };
+
+    expect(isAcpRegistryCacheValid(entry, "1.0.118", false, 999)).toBe(true);
+    expect(isAcpRegistryCacheValid(entry, "1.0.119", false, 999)).toBe(false);
+  });
+
   const settledConfiguration = {
     models: [
       { id: "auto", name: "Auto", description: null },
@@ -1069,6 +1109,13 @@ const driverLayer = TestProviderHost.layer({ runBackgroundWork: false }).pipe(
       ProviderEventLoggers.NoOpProviderEventLoggers,
     ),
   ),
+  Layer.provideMerge(ProviderLatestVersions.layer),
+  Layer.provideMerge(
+    Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make(() => Effect.die("ACP registry tests must not make an HTTP request")),
+    ),
+  ),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
@@ -1091,6 +1138,92 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
         installed: false,
         message: "Checking ACP Registry agent readiness...",
       });
+    }),
+  );
+
+  it.effect("uses the registry inspection as the manual latest-version source", () =>
+    Effect.gen(function* () {
+      const inspection: AcpRegistrySupport.AcpRegistryInspection = {
+        status: "ready",
+        agentId: "devin",
+        version: null,
+        registryVersion: "3000.16.11",
+        distribution: "npx",
+        launchIdentity: "registry-launch",
+      };
+      const instance = yield* AcpRegistryDriver.create({
+        instanceId: identity.instanceId,
+        displayName: identity.displayName,
+        enabled: false,
+        environment: [],
+        config: decodeSettings({ agentId: "devin", commandPath: "/opt/devin/bin/devin-pool" }),
+      }).pipe(
+        Effect.provideService(
+          AcpRegistrySupport.AcpRegistryCatalog,
+          catalogWithInspection(inspection),
+        ),
+      );
+      const capabilities = yield* instance.snapshot.resolveMaintenance();
+
+      expect(yield* resolveLatestProviderVersion(capabilities)).toBe("3000.16.11");
+      expect(capabilities.update).toBeNull();
+      expect(capabilities.installPath).toBe("/opt/devin/bin/devin-pool");
+    }),
+  );
+
+  it.effect("publishes the registry version as a manual version advisory", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "acp-driver-" });
+      const agentPath = path.join(directory, "agent.mjs");
+      const modelsPath = path.join(directory, "models.json");
+      yield* fileSystem.writeFileString(agentPath, fakeAgentSource);
+      yield* fileSystem.writeFileString(modelsPath, JSON.stringify(["model-a"]));
+      const inspection: AcpRegistrySupport.AcpRegistryInspection = {
+        status: "ready",
+        agentId: "devin",
+        version: null,
+        registryVersion: "3000.16.11",
+        distribution: "npx",
+        launchIdentity: "registry-launch",
+      };
+      const instance = yield* AcpRegistryDriver.create({
+        instanceId: identity.instanceId,
+        displayName: identity.displayName,
+        enabled: true,
+        environment: [],
+        config: decodeSettings({ agentId: "devin", commandPath: "/opt/devin/bin/devin-pool" }),
+      }).pipe(
+        Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, {
+          ...catalogWithInspection(inspection),
+          resolve: () =>
+            Effect.succeed({
+              distribution: "local" as const,
+              spawn: { command: process.execPath, args: [agentPath, modelsPath] },
+            }),
+        }),
+      );
+      const published = yield* instance.snapshot.streamChanges.pipe(
+        Stream.filter((snapshot) => snapshot.version === "1.5.9"),
+        Stream.runHead,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+
+      yield* instance.snapshot.refresh;
+      const snapshot = yield* Fiber.join(published);
+
+      expect(Option.isSome(snapshot)).toBe(true);
+      if (Option.isSome(snapshot)) {
+        expect(snapshot.value.version).toBe("1.5.9");
+        expect(snapshot.value.versionAdvisory).toMatchObject({
+          status: "behind_latest",
+          currentVersion: "1.5.9",
+          latestVersion: "3000.16.11",
+          canUpdate: false,
+          updateCommand: null,
+        });
+      }
     }),
   );
 
@@ -1626,7 +1759,6 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
             Stream.filter(
               (snapshot) =>
                 snapshot.installed &&
-                snapshot.version === version &&
                 snapshot.models.some((model) => model.slug === `model-v${version[0]}`),
             ),
             Stream.runHead,

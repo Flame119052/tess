@@ -1,0 +1,315 @@
+#!/bin/zsh
+
+setopt err_exit pipe_fail no_unset
+
+SELF_TEST=${0:A}
+SCRIPT="${0:A:h}/t3-ship"
+
+make_bundle() {
+  local target="$1" version="$2"
+  mkdir -p "$target/Contents/MacOS"
+  cat >"$target/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.t3tools.t3code</string>
+  <key>CFBundleShortVersionString</key>
+  <string>$version</string>
+</dict>
+</plist>
+PLIST
+  print -r -- '#!/bin/zsh' >"$target/Contents/MacOS/T3 Code (Nightly)"
+  chmod 755 "$target/Contents/MacOS/T3 Code (Nightly)"
+}
+
+setup_case() {
+  local root="$1"
+  mkdir -p "$root/home" "$root/state"
+  APP="$root/apps/$APP_NAME"
+  APP_EXEC="$APP/Contents/MacOS/T3 Code (Nightly)"
+  USERDATA="$root/home/.t3/userdata"
+  mkdir -p "$USERDATA"
+  make_bundle "$APP" "1.0.0"
+}
+
+prepare_staged_update() {
+  make_bundle "$STAGED/$APP_NAME" "1.1.0"
+  print -r -- "commit=fixture
+version=1.1.0
+built=2026-12-02 20:00" >"$STAGED/info"
+}
+
+install_test_doubles() {
+  local root="$1" mode="$2"
+  INSTALL_MODE="$mode"
+  CASE_ROOT="$root"
+  CASE_PIDS="$root/pids"
+
+  sleep() { return 0; }
+  verify_bundle() { [[ "$INSTALL_MODE" != unverified && -d "$1" ]]; }
+  notify() { print -r -- "$1" >>"$CASE_ROOT/notifications"; }
+  server_healthy() {
+    if [[ "$INSTALL_MODE" == success ]]; then
+      HEALTH_REASON=""
+      return 0
+    fi
+    HEALTH_REASON="the test server never answered"
+    return 1
+  }
+  open_app() {
+    print -r -- "$APP" >>"$CASE_ROOT/opens"
+    if [[ "$INSTALL_MODE" == success || "$INSTALL_MODE" == running-unhealthy ]]; then
+      /usr/bin/python3 -c 'import os,sys; os.execv("/bin/sleep", [sys.argv[1], sys.argv[2]])' \
+        "$APP_EXEC" 120 </dev/null >/dev/null 2>&1 &
+      print $! >>"$CASE_PIDS"
+    fi
+    return 0
+  }
+}
+
+scenario_failure() {
+  local root="$1"
+  setup_case "$root"
+  prepare_staged_update
+  install_test_doubles "$root" failure
+  cmd_wait_and_install >"$root/output" 2>&1
+}
+
+scenario_success() {
+  local root="$1"
+  setup_case "$root"
+  prepare_staged_update
+  install_test_doubles "$root" success
+  cmd_wait_and_install >"$root/output" 2>&1
+}
+
+scenario_missing_staged() {
+  local root="$1"
+  setup_case "$root"
+  install_test_doubles "$root" failure
+  cmd_wait_and_install >"$root/output" 2>&1
+}
+
+scenario_refused() {
+  local root="$1"
+  setup_case "$root"
+  prepare_staged_update
+  install_test_doubles "$root" failure
+  print -r -- "version=1.1.0
+attempts=2
+last=2026-12-02 20:00" >"$FAILED_ATTEMPTS"
+  cmd_wait_and_install >"$root/output" 2>&1
+}
+
+scenario_unverified() {
+  local root="$1"
+  setup_case "$root"
+  prepare_staged_update
+  install_test_doubles "$root" unverified
+  cmd_wait_and_install >"$root/output" 2>&1
+}
+
+scenario_manual_rollback() {
+  local root="$1"
+  setup_case "$root"
+  prepare_staged_update
+  install_test_doubles "$root" running-unhealthy
+  cmd_wait_and_install >"$root/output" 2>&1
+
+  local first_pid
+  first_pid=$(head -1 "$root/pids")
+  kill "$first_pid" 2>/dev/null || true
+  wait "$first_pid" 2>/dev/null || true
+  cmd_rollback >>"$root/output" 2>&1
+}
+
+if [[ "${1:-}" == __scenario ]]; then
+  scenario_name="$2"
+  scenario_root="$3"
+  export HOME="$scenario_root/home" T3_SHIP_STATE="$scenario_root/state"
+  source "$SCRIPT"
+  case "$scenario_name" in
+    failure) scenario_failure "$scenario_root" ;;
+    success) scenario_success "$scenario_root" ;;
+    missing-staged) scenario_missing_staged "$scenario_root" ;;
+    refused) scenario_refused "$scenario_root" ;;
+    manual-rollback) scenario_manual_rollback "$scenario_root" ;;
+    unverified) scenario_unverified "$scenario_root" ;;
+    *) print -ru2 -- "unknown scenario: $scenario_name"; exit 1 ;;
+  esac
+  exit 0
+fi
+
+TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/t3-ship-test.XXXXXXXX")
+trap 'rm -rf "$TEST_ROOT"' EXIT
+
+line_count() {
+  if [[ -f "$1" ]]; then
+    /usr/bin/wc -l <"$1" | /usr/bin/tr -d ' '
+  else
+    print 0
+  fi
+}
+
+case_app_running() {
+  local executable="$1/apps/T3 Code (Nightly).app/Contents/MacOS/T3 Code (Nightly)"
+  [[ -n "$(/bin/ps -Ao pid=,command= | /usr/bin/awk -v e="$executable" '{
+    pid = $1; sub(/^ *[0-9]+ /, "")
+    if (index($0, e) == 1 && (length($0) == length(e) || substr($0, length(e) + 1, 1) == " ")) print pid
+  }')" ]]
+}
+
+print_case_output() {
+  if [[ -f "$1/output" ]]; then
+    print -ru2 -- "--- output"
+    cat "$1/output" >&2
+  fi
+}
+
+case_failed() {
+  local root="$1" name="$2"; shift 2
+  print -ru2 -- "not ok - $name: $*"
+  print_case_output "$root"
+  return 1
+}
+
+validate_failure_case() {
+  local root="$1" name="$2" case_status="$3"
+  (( case_status == 0 )) || { case_failed "$root" "$name" "the waiter exited with status $case_status"; return 1; }
+
+  local output_text notifications_text open_count
+  output_text=$(cat "$root/output")
+  notifications_text=$(cat "$root/notifications" 2>/dev/null || true)
+  open_count=$(line_count "$root/opens")
+  [[ "$output_text" == *"did not pass its launch check"* ]] ||
+    { case_failed "$root" "$name" "the failed launch was not recorded"; return 1; }
+  [[ "$output_text" == *"restored 1.0.0"* ]] ||
+    { case_failed "$root" "$name" "the previous app was not restored"; return 1; }
+  [[ "$notifications_text" == *"did not pass its launch check"* ]] ||
+    { case_failed "$root" "$name" "the failure notification was not shown"; return 1; }
+  [[ "$open_count" == 1 ]] ||
+    { case_failed "$root" "$name" "a rolled-back install opened the app $(( open_count - 1 )) extra times"; return 1; }
+  if case_app_running "$root"; then
+    case_failed "$root" "$name" "a rolled-back install left the app running"
+    return 1
+  fi
+  return 0
+}
+
+validate_success_case() {
+  local root="$1" name="$2" case_status="$3"
+  (( case_status == 0 )) || { case_failed "$root" "$name" "the waiter exited with status $case_status"; return 1; }
+
+  local output_text notifications_text open_count
+  output_text=$(cat "$root/output")
+  notifications_text=$(cat "$root/notifications" 2>/dev/null || true)
+  open_count=$(line_count "$root/opens")
+  [[ "$output_text" == *"installed 1.1.0"* ]] ||
+    { case_failed "$root" "$name" "the install did not finish"; return 1; }
+  [[ "$notifications_text" == *"Updated to 1.1.0"* ]] ||
+    { case_failed "$root" "$name" "the success notification was not shown"; return 1; }
+  [[ "$open_count" == 1 ]] ||
+    { case_failed "$root" "$name" "a successful install opened the app $open_count times instead of once"; return 1; }
+  if ! case_app_running "$root"; then
+    case_failed "$root" "$name" "a successful install did not leave the app running"
+    return 1
+  fi
+  return 0
+}
+
+validate_missing_staged_case() {
+  local root="$1" name="$2" case_status="$3"
+  (( case_status == 0 )) || { case_failed "$root" "$name" "the waiter exited with status $case_status"; return 1; }
+
+  local open_count
+  open_count=$(line_count "$root/opens")
+  [[ "$open_count" == 0 ]] ||
+    { case_failed "$root" "$name" "an aborted install opened the app"; return 1; }
+  return 0
+}
+
+validate_refused_case() {
+  local root="$1" name="$2" case_status="$3"
+  (( case_status == 0 )) || { case_failed "$root" "$name" "the waiter exited with status $case_status"; return 1; }
+
+  local output_text notifications_text open_count
+  output_text=$(cat "$root/output")
+  notifications_text=$(cat "$root/notifications" 2>/dev/null || true)
+  open_count=$(line_count "$root/opens")
+  [[ "$output_text" == *"leaving the staged copy alone"* ]] ||
+    { case_failed "$root" "$name" "the refused version was not left staged"; return 1; }
+  [[ "$notifications_text" == *"update is paused"* ]] ||
+    { case_failed "$root" "$name" "the refusal notification was not shown"; return 1; }
+  [[ "$open_count" == 0 ]] ||
+    { case_failed "$root" "$name" "a refused install opened the app"; return 1; }
+  return 0
+}
+
+validate_unverified_case() {
+  local root="$1" name="$2" case_status="$3"
+  (( case_status != 0 )) || { case_failed "$root" "$name" "the waiter did not report its failure"; return 1; }
+
+  local notifications_text open_count
+  notifications_text=$(cat "$root/notifications" 2>/dev/null || true)
+  open_count=$(line_count "$root/opens")
+  [[ "$notifications_text" == *"did not install"* ]] ||
+    { case_failed "$root" "$name" "a failed install was not announced"; return 1; }
+  [[ "$open_count" == 0 ]] ||
+    { case_failed "$root" "$name" "a failed install opened the app"; return 1; }
+  return 0
+}
+
+validate_manual_rollback_case() {
+  local root="$1" name="$2" case_status="$3"
+  (( case_status == 0 )) || { case_failed "$root" "$name" "the scenario exited with status $case_status"; return 1; }
+
+  local output_text open_count
+  output_text=$(cat "$root/output")
+  open_count=$(line_count "$root/opens")
+  [[ "$output_text" == *"did not pass its launch check"* ]] ||
+    { case_failed "$root" "$name" "the failed launch was not recorded"; return 1; }
+  [[ "$output_text" == *"restored 1.0.0"* ]] ||
+    { case_failed "$root" "$name" "the previous app was not restored"; return 1; }
+  [[ "$open_count" == 2 ]] ||
+    { case_failed "$root" "$name" "manual rollback opened the app $(( open_count - 1 )) times instead of once"; return 1; }
+  if ! case_app_running "$root"; then
+    case_failed "$root" "$name" "manual rollback did not reopen the app"
+    return 1
+  fi
+  return 0
+}
+
+run_case() {
+  local name="$1" scenario="$2" validate="$3"
+  local root="$TEST_ROOT/$name" case_status result=0
+  mkdir -p "$root"
+  if /bin/zsh "$SELF_TEST" __scenario "$scenario" "$root"; then
+    case_status=0
+  else
+    case_status=$?
+  fi
+  if "$validate" "$root" "$name" "$case_status"; then
+    print -r -- "ok - $name"
+  else
+    result=1
+  fi
+  if [[ -f "$root/pids" ]]; then
+    local pid
+    while read -r pid; do
+      kill "$pid" 2>/dev/null || true
+    done <"$root/pids"
+  fi
+  return "$result"
+}
+
+failed=0
+run_case "rolled-back-install-stays-closed" failure validate_failure_case || failed=1
+run_case "successful-install-reopens" success validate_success_case || failed=1
+run_case "aborted-install-stays-closed" missing-staged validate_missing_staged_case || failed=1
+run_case "refused-install-stays-closed" refused validate_refused_case || failed=1
+run_case "failed-install-says-so" unverified validate_unverified_case || failed=1
+run_case "manual-rollback-still-reopens" manual-rollback validate_manual_rollback_case || failed=1
+
+exit "$failed"

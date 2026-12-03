@@ -12,6 +12,7 @@ import * as Schema from "effect/Schema";
 import { useEffect, useRef, useState } from "react";
 import { msg } from "gt-react";
 
+import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { readLocalStorageValue, writeLocalStorageValue } from "../hooks/useLocalStorage";
 import { m } from "../i18n/messages";
 import { authEnvironment } from "../state/auth";
@@ -28,6 +29,11 @@ import { stackedThreadToast } from "./ui/toastHelpers";
  * them about devices that got in without approval.
  */
 export function ConnectDeviceApprovalCoordinator() {
+  if (!hasCloudPublicConfig()) return null;
+  return <ConfiguredConnectDeviceApprovalCoordinator />;
+}
+
+function ConfiguredConnectDeviceApprovalCoordinator() {
   const { environments } = useEnvironments();
   return environments.map((environment) =>
     environment.connection.phase === "connected" && environment.serverConfig ? (

@@ -30,16 +30,56 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
           version: "0.0.36-nightly.20260828.1213",
           releasedAt: "2026-08-28",
           items: [
-            "fix(opencode): handle child approvals, stops, and model catalogs by @human in #8480",
-            "fix(web): keep long task drawers usable on small screens by @human in #8313",
-            "fix: eighth change",
-            "fix: seventh change",
-            "fix: sixth change",
-            "fix: fifth change",
-            "fix: fourth change",
-            "fix: third change",
+            "Handle child approvals, stops, and model catalogs by @human in #8480",
+            "Keep long task drawers usable on small screens by @human in #8313",
+            "Eighth change",
+            "Seventh change",
+            "Sixth change",
+            "Fifth change",
+            "Fourth change",
+            "Third change",
           ],
           totalItems: 10,
+        },
+      ],
+      omittedReleaseCount: 0,
+    });
+  });
+
+  it("filters internal fork noise from the real 20261202.1834 notes", () => {
+    const result = normalizeDesktopUpdateReleaseNotes(
+      `<ul>
+<li>fix(fork): fork releases carry T3 Connect&#39;s public sign-in config</li>
+<li>fix(fork): t3-ship remembers launch checks that failed</li>
+<li>fix(fork): a failed release typecheck names its failing tasks</li>
+<li>fix(desktop): t3-ship handoff tests typecheck again</li>
+<li>fix(fork): release typecheck runs one package at a time so it stops running out of memory</li>
+<li>test(server): reproduce stale peer loopback routes</li>
+<li>fix(server): remove stale peer loopback routes</li>
+<li>fix(client-runtime): provider sync keeps which ACP agent a provider runs and skips machine-only agents</li>
+<li>fix(server): a malformed saved peer route cannot break route filtering</li>
+<li>test(providers): reproduce passive probe regressions</li>
+<li>fix(providers): keep ACP health checks passive and diagnosable</li>
+<li>fix(provider-devin): move usage scans off the event loop</li>
+<li>fix(providers): keep periodic provider checks as before; fix sync, scan and peer-route review findings</li>
+</ul>`,
+      "0.1.12-nightly.20261202.1834",
+      "nightly",
+    );
+
+    expect(result).toEqual({
+      releaseNotes: [
+        {
+          version: "0.1.12-nightly.20261202.1834",
+          releasedAt: "2026-12-02",
+          items: [
+            "Move usage scans off the event loop",
+            "Keep ACP health checks passive and diagnosable",
+            "A malformed saved peer route cannot break route filtering",
+            "Provider sync keeps which ACP agent a provider runs and skips machine-only agents",
+            "Remove stale peer loopback routes",
+          ],
+          totalItems: 5,
         },
       ],
       omittedReleaseCount: 0,
@@ -70,6 +110,7 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
         "Link machines (beta).",
         "## Fixes",
         ...fixes,
+        "- test(server): reproduce an internal regression (#99)",
         "<details>",
         "<summary>Full changelog</summary>",
         "* fix: raw entry by @human in https://github.com/pingdotgg/t3code/pull/1",
@@ -113,13 +154,14 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
   });
 
   it("does not count Markdown or HTML section headings as changes", () => {
-    const changes = Array.from({ length: 8 }, (_, index) => `Change ${index + 1}`);
+    const newChanges = Array.from({ length: 8 }, (_, index) => `New change ${index + 1}`);
+    const oldChanges = Array.from({ length: 8 }, (_, index) => `Old change ${index + 1}`);
     const result = normalizeDesktopUpdateReleaseNotes(
       [
-        { version: "1.2.4", note: ["### Features", ...changes].join("\n- ") },
+        { version: "1.2.4", note: ["### Features", ...newChanges].join("\n- ") },
         {
           version: "1.2.3",
-          note: `<h3>Fixes</h3><ul>${changes.map((change) => `<li>${change}</li>`).join("")}</ul>`,
+          note: `<h3>Fixes</h3><ul>${oldChanges.map((change) => `<li>${change}</li>`).join("")}</ul>`,
         },
       ],
       "1.2.4",
@@ -127,8 +169,29 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
     );
 
     expect(result.releaseNotes).toEqual([
-      { version: "1.2.4", items: changes.toReversed(), totalItems: 8 },
-      { version: "1.2.3", items: changes.toReversed(), totalItems: 8 },
+      { version: "1.2.4", items: newChanges.toReversed(), totalItems: 8 },
+      { version: "1.2.3", items: oldChanges.toReversed(), totalItems: 8 },
+    ]);
+  });
+
+  it("drops repeated items from older skipped releases", () => {
+    const result = normalizeDesktopUpdateReleaseNotes(
+      [
+        { version: "1.2.4", note: "- fix: shared change\n- fix: newest change" },
+        { version: "1.2.3", note: "- fix: shared change\n- fix: older change" },
+        { version: "1.2.2", note: "- fix: shared change" },
+      ],
+      "1.2.4",
+      "latest",
+    );
+
+    expect(result.releaseNotes).toEqual([
+      {
+        version: "1.2.4",
+        items: ["Newest change", "Shared change"],
+        totalItems: 2,
+      },
+      { version: "1.2.3", items: ["Older change"], totalItems: 1 },
     ]);
   });
 
@@ -289,8 +352,8 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
           version: "0.1.3-nightly.20261023.3592",
           items: [
             "Full Changelog: links open in the browser in #3",
-            "fix(web): B by @b in #2",
-            "fix(web): A by @a in #1",
+            "B by @b in #2",
+            "A by @a in #1",
           ],
           releasedAt: "2026-10-23",
           totalItems: 3,
