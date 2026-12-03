@@ -1,16 +1,12 @@
-import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as NodeURL from "node:url";
 
 import {
-  type FailoverHostHeartbeat,
-  type FailoverStatus,
   type ParseExpressiveSpeechRequest,
   type SpeakerAuthorityRequest,
   type SpeakerVerificationRequest,
@@ -21,11 +17,6 @@ import {
 } from "@t3tools/contracts";
 import * as ServerConfig from "../config.ts";
 import { expandHomePath } from "../os-jank.ts";
-import {
-  evaluateFailoverLease,
-  type HostHeartbeat,
-  type LeaseState,
-} from "./FailoverCoordinator.ts";
 import { parseExpressiveSpeech } from "@t3tools/shared/expressiveSpeech";
 import { analyzePreVadProsody, formatHeardAffectTag } from "./ProsodyAnalyzer.ts";
 import { evaluateVoiceAuthority } from "./SpeakerIdentityPolicy.ts";
@@ -48,23 +39,16 @@ export class VoiceModulesService extends Context.Service<
     readonly evaluateAuthority: (
       request: SpeakerAuthorityRequest,
     ) => Effect.Effect<VoiceAuthorityDecision>;
-    readonly failoverStatus: Effect.Effect<FailoverStatus>;
-    readonly recordFailoverHeartbeat: (
-      heartbeat: FailoverHostHeartbeat,
-    ) => Effect.Effect<FailoverStatus, VoiceModuleError>;
-    readonly resetFailover: Effect.Effect<FailoverStatus>;
   }
 >()("t3/speech/VoiceModulesService") {}
 
 const speakerSidecarPath = NodeURL.fileURLToPath(
   new URL("./sidecars/speaker_verify_sidecar.py", import.meta.url),
 );
-const FAILOVER_LEASE_TTL_MS = 30_000;
-
 const isVoiceModuleError = Schema.is(VoiceModuleError);
 
 const moduleError = (
-  module: "speaker" | "prosody" | "failover" | "expressive",
+  module: "speaker" | "prosody" | "expressive",
   reason: string,
   cause: unknown,
 ) =>
@@ -87,48 +71,6 @@ const speakerSidecarError = (cause: unknown) => {
     : error;
 };
 
-interface FailoverMemory {
-  readonly homeHeartbeat: HostHeartbeat | null;
-  readonly standbyHeartbeat: HostHeartbeat | null;
-  readonly lease: LeaseState | null;
-  readonly homeOnlineSinceMs: number | null;
-  readonly lastReason: string;
-  readonly lastError: string | null;
-}
-
-const emptyFailover: FailoverMemory = {
-  homeHeartbeat: null,
-  standbyHeartbeat: null,
-  lease: null,
-  homeOnlineSinceMs: null,
-  lastReason: "uninitialized",
-  lastError: null,
-};
-
-const transitionFor = (memory: FailoverMemory): FailoverStatus["transition"] => {
-  if (!memory.lease) return "uninitialized";
-  if (memory.lastReason.includes("failed_over") || memory.lastReason.includes("failover"))
-    return "vps_takeover";
-  if (memory.lastReason.includes("waiting_for_home")) return "awaiting_home_return";
-  return "stable";
-};
-
-const statusFromMemory = (memory: FailoverMemory): FailoverStatus => {
-  const activeHeartbeat =
-    memory.lease?.activeRole === "imac_home" ? memory.homeHeartbeat : memory.standbyHeartbeat;
-  return {
-    lease: memory.lease,
-    activeHostId: memory.lease?.activeHostId ?? null,
-    activeRole: memory.lease?.activeRole ?? null,
-    computerUseStatus: memory.lease?.activeRole === "vps_standby" ? "mac_away" : "available",
-    headlessAvailable:
-      activeHeartbeat?.capabilities.headlessBrowser === true ||
-      activeHeartbeat?.capabilities.workers === true,
-    transition: transitionFor(memory),
-    lastError: memory.lastError,
-  };
-};
-
 const floatToInt16 = (pcm: Float32Array) => {
   const out = new Int16Array(pcm.length);
   for (let index = 0; index < pcm.length; index++) {
@@ -141,8 +83,6 @@ const floatToInt16 = (pcm: Float32Array) => {
 const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const config = yield* ServerConfig.ServerConfig;
-  const clock = yield* Clock.Clock;
-  const failover = yield* Ref.make<FailoverMemory>(emptyFailover);
   const speakerProcesses = new Map<string, Promise<PythonJsonLinesProcess>>();
 
   yield* Effect.addFinalizer(() =>
@@ -155,7 +95,7 @@ const make = Effect.gen(function* () {
 
   const expandedPath = Effect.fn("VoiceModulesService.expandedPath")(function* (
     input: string,
-    module: "speaker" | "failover",
+    module: "speaker",
   ) {
     return path.resolve(
       yield* expandHomePath(input.trim()).pipe(
@@ -199,8 +139,6 @@ const make = Effect.gen(function* () {
     started.catch(() => speakerProcesses.delete(key));
     return started;
   };
-
-  const failoverStatus = Ref.get(failover).pipe(Effect.map(statusFromMemory));
 
   return VoiceModulesService.of({
     analyzeProsody: Effect.fn("VoiceModulesService.analyzeProsody")(function* (pcmBytes) {
@@ -262,49 +200,6 @@ const make = Effect.gen(function* () {
     evaluateAuthority: Effect.fn("VoiceModulesService.evaluateAuthority")((request) =>
       Effect.succeed(evaluateVoiceAuthority(request.sensitivity, request.verification)),
     ),
-    failoverStatus,
-    recordFailoverHeartbeat: Effect.fn("VoiceModulesService.recordFailoverHeartbeat")(
-      function* (heartbeat) {
-        const nowMs = clock.currentTimeMillisUnsafe();
-        yield* Ref.update(failover, (current) => {
-          const withHeartbeat: FailoverMemory = {
-            ...current,
-            homeHeartbeat: heartbeat.role === "imac_home" ? heartbeat : current.homeHeartbeat,
-            standbyHeartbeat:
-              heartbeat.role === "vps_standby" ? heartbeat : current.standbyHeartbeat,
-          };
-          const homeOnlineSinceMs =
-            withHeartbeat.homeHeartbeat &&
-            nowMs - withHeartbeat.homeHeartbeat.timestampMs <= FAILOVER_LEASE_TTL_MS
-              ? (current.homeOnlineSinceMs ?? nowMs)
-              : null;
-          try {
-            const evaluation = evaluateFailoverLease({
-              currentLease: withHeartbeat.lease,
-              homeHeartbeat: withHeartbeat.homeHeartbeat,
-              standbyHeartbeat: withHeartbeat.standbyHeartbeat,
-              homeOnlineSinceMs,
-              nowMs,
-            });
-            return {
-              ...withHeartbeat,
-              lease: evaluation.lease,
-              homeOnlineSinceMs,
-              lastReason: evaluation.reason,
-              lastError: null,
-            };
-          } catch (error) {
-            return {
-              ...withHeartbeat,
-              homeOnlineSinceMs,
-              lastError: error instanceof Error ? error.message : String(error),
-            };
-          }
-        });
-        return yield* Ref.get(failover).pipe(Effect.map(statusFromMemory));
-      },
-    ),
-    resetFailover: Ref.set(failover, emptyFailover).pipe(Effect.andThen(failoverStatus)),
   });
 });
 

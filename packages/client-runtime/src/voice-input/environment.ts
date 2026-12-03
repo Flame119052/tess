@@ -15,7 +15,6 @@ import type {
   SpeechTranscriptionOptions,
   SpeechPostProcessingOptions,
   EnvironmentPersonalSpeechModelRequest,
-  FailoverHostHeartbeat,
   ParseExpressiveSpeechRequest,
   SpeakerAuthorityRequest,
   SpeakerVerificationRequest,
@@ -565,34 +564,4 @@ export const evaluateEnvironmentSpeakerAuthority = (
     method: "POST",
     path: (urls) => urls.evaluateSpeakerAuthority(),
     run: ({ client, headers }) => client.evaluateSpeakerAuthority({ headers, payload }),
-  });
-
-export const getEnvironmentFailoverStatus = (prepared: PreparedConnection) =>
-  request({
-    group: "voice",
-    prepared,
-    method: "GET",
-    path: (urls) => urls.failoverStatus(),
-    run: ({ client, headers }) => client.failoverStatus({ headers }),
-  });
-
-export const sendEnvironmentFailoverHeartbeat = (
-  prepared: PreparedConnection,
-  payload: FailoverHostHeartbeat,
-) =>
-  request({
-    group: "voice",
-    prepared,
-    method: "POST",
-    path: (urls) => urls.failoverHeartbeat(),
-    run: ({ client, headers }) => client.failoverHeartbeat({ headers, payload }),
-  });
-
-export const resetEnvironmentFailover = (prepared: PreparedConnection) =>
-  request({
-    group: "voice",
-    prepared,
-    method: "POST",
-    path: (urls) => urls.resetFailover(),
-    run: ({ client, headers }) => client.resetFailover({ headers }),
   });
