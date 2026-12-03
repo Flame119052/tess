@@ -19,15 +19,20 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+
+import { TessMindService } from "../mind/TessMindService.ts";
 
 import * as TessRsiArchive from "./TessRsiArchive.ts";
 import * as TessRsiEngine from "./TessRsiEngine.ts";
 import * as TessRsiLedger from "./TessRsiLedger.ts";
+import { proposalFor, runMindCycle } from "./TessRsiMindCycle.ts";
 import { defaultTessRsiBudget } from "./TessRsiSafety.ts";
 import * as TessRsiSealedEvalStore from "./TessRsiSealedEvalStore.ts";
 
@@ -39,6 +44,8 @@ export class TessRsiServiceError extends Schema.TaggedError<TessRsiServiceError>
       "kill_switch_engaged",
       "proposal_not_found",
       "proposal_not_applied",
+      "stale_proposal",
+      "mind_unavailable",
       "engine_failed",
       "archive_failed",
       "ledger_failed",
@@ -117,13 +124,13 @@ const tessRsiCapabilityTable = (): ReadonlyArray<TessRsiCapabilityRow> => [
   },
   {
     layer: "tess-memory",
-    signalSource: "future kernel privacy-preserving signals",
-    candidateType: "memory policy proposals",
-    gate: "future kernel invariant and privacy tests",
-    rollback: "database migration rollback required",
-    autonomy: "disabled",
-    status: "unavailable",
-    notes: "Memory policy is explicitly out of scope for autonomous v1 changes.",
+    signalSource: "the owner's own turns as self-probes, sealed as ids only",
+    candidateType: "one-knob changes to context and retrieval settings",
+    gate: "cheap half ranks, sealed gate half judges: two probes better, no mode worse, voice bytes capped",
+    rollback: "restores the exact previous settings if nothing changed them since",
+    autonomy: "proposal-only",
+    status: "real",
+    notes: "Runs when idle or on request; nothing applies until the owner approves.",
   },
   {
     layer: "tess-voice",
@@ -173,13 +180,36 @@ const nowIso = Effect.map(Clock.currentTimeMillis, (ms) =>
   DateTime.formatIso(DateTime.makeUnsafe(ms)),
 );
 
-const make = Effect.fn("TessRsiService.make")(function* () {
+const make = Effect.fn("TessRsiService.make")(function* (rsiDir: string) {
   const engine = yield* TessRsiEngine.TessRsiEngine;
   const archive = yield* TessRsiArchive.TessRsiArchive;
   const ledger = yield* TessRsiLedger.TessRsiLedger;
-  const stateRef = yield* Ref.make(initialState());
+  const mindOption = yield* Effect.serviceOption(TessMindService);
+  const fileSystem = yield* FileSystem.FileSystem;
+  // The kill switch and mind-knob proposals outlive a restart: an applied knob change persists,
+  // so its rollback must too.
+  const lastSwitch = (yield* ledger.entries().pipe(Effect.orElseSucceed(() => [])))
+    .filter((e) => e.type === "kill_switch_engaged" || e.type === "kill_switch_released")
+    .at(-1);
+  let killSwitchEngaged = lastSwitch?.type === "kill_switch_engaged";
+  const restored = (yield* archive.list().pipe(Effect.orElseSucceed(() => [])))
+    .filter((v) => v.artifact.kind === "mind-policy" && v.proposalId !== null)
+    .flatMap((v): TessRsiProposal[] => {
+      const status =
+        v.status === "proposal_pending"
+          ? "pending"
+          : v.status === "applied" || v.status === "rolled_back" || v.status === "rejected"
+            ? v.status
+            : null;
+      return status === null ? [] : [{ ...proposalFor(v, null, null, v.createdAt), status }];
+    })
+    .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const stateRef = yield* Ref.make<RsiState>({
+    ...initialState(),
+    killSwitchEngaged,
+    proposals: restored,
+  });
   const pubsub = yield* PubSub.unbounded<TessRsiEvent>();
-  let killSwitchEngaged = false;
 
   const publish = (event: TessRsiEvent) => PubSub.publish(pubsub, event).pipe(Effect.ignore);
 
@@ -208,6 +238,29 @@ const make = Effect.fn("TessRsiService.make")(function* () {
     },
   );
 
+  const applyMindPolicy = Effect.fn("TessRsiService.applyMindPolicy")(function* (
+    proposal: TessRsiProposal,
+    expected: string,
+    next: string,
+  ) {
+    if (Option.isNone(mindOption)) {
+      return yield* serviceError("mind_unavailable", "Tess's mind is not running on this server.");
+    }
+    yield* mindOption.value
+      .applyPolicy({ expected, next, refId: proposal.id, summary: proposal.title })
+      .pipe(
+        Effect.mapError((cause) =>
+          cause.code === "conflict"
+            ? serviceError(
+                "stale_proposal",
+                "Mind settings changed since this proposal was made; it no longer applies.",
+                cause,
+              )
+            : serviceError("engine_failed", "Could not change the mind settings.", cause),
+        ),
+      );
+  });
+
   const startCycle: TessRsiService["Service"]["startCycle"] = Effect.fn(
     "TessRsiService.startCycle",
   )(function* (request) {
@@ -218,16 +271,42 @@ const make = Effect.fn("TessRsiService.make")(function* () {
     if (state.running) {
       return yield* serviceError("already_running", "An RSI cycle is already running.");
     }
+    const mindCycle = request.layer === "tess-memory";
+    if (mindCycle && Option.isNone(mindOption)) {
+      return yield* serviceError("mind_unavailable", "Tess's mind is not running on this server.");
+    }
     yield* Ref.update(stateRef, (current) => ({ ...current, running: true }));
-    const result = yield* engine
-      .runCycle({
-        maxVariants: request.maxVariants,
-        killSwitchEngaged: () => killSwitchEngaged,
-      })
-      .pipe(
-        Effect.mapError((cause) => serviceError("engine_failed", "The RSI cycle failed.", cause)),
-        Effect.ensuring(Ref.update(stateRef, (current) => ({ ...current, running: false }))),
-      );
+    const engineFailed = (cause: unknown) =>
+      serviceError("engine_failed", "The RSI cycle failed.", cause);
+    const cycleRun: Effect.Effect<
+      {
+        readonly cycle: TessRsiCycleState;
+        readonly variants: ReadonlyArray<TessRsiVariant>;
+        readonly proposals: ReadonlyArray<TessRsiProposal>;
+      },
+      TessRsiServiceError
+    > =
+      mindCycle && Option.isSome(mindOption)
+        ? runMindCycle({
+            mind: mindOption.value,
+            archive,
+            ledger,
+            sealedDir: `${rsiDir}/sealed`,
+            maxVariants: request.maxVariants ?? 6,
+            stopped: () => killSwitchEngaged,
+          }).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.mapError(engineFailed),
+          )
+        : engine
+            .runCycle({
+              maxVariants: request.maxVariants,
+              killSwitchEngaged: () => killSwitchEngaged,
+            })
+            .pipe(Effect.mapError(engineFailed));
+    const result = yield* cycleRun.pipe(
+      Effect.ensuring(Ref.update(stateRef, (current) => ({ ...current, running: false }))),
+    );
 
     const at = yield* nowIso;
     yield* publish({
@@ -336,6 +415,15 @@ const make = Effect.fn("TessRsiService.make")(function* () {
         `Proposal ${request.proposalId} was not found.`,
       );
     }
+    if (proposal.status !== "pending") {
+      return yield* serviceError(
+        "stale_proposal",
+        `Proposal ${proposal.id} is ${proposal.status}.`,
+      );
+    }
+    if (request.approved && proposal.artifact.kind === "mind-policy") {
+      yield* applyMindPolicy(proposal, proposal.artifact.before, proposal.artifact.after);
+    }
     const at = yield* nowIso;
     const next: TessRsiProposal = {
       ...proposal,
@@ -346,20 +434,21 @@ const make = Effect.fn("TessRsiService.make")(function* () {
     yield* Ref.update(stateRef, (current) => ({
       ...current,
       proposals: current.proposals.map((entry) => (entry.id === proposal.id ? next : entry)),
-      overlays: request.approved
-        ? { ...current.overlays, [proposal.artifact.toolName]: proposal.artifact.after }
-        : current.overlays,
+      overlays:
+        request.approved && proposal.artifact.kind === "tool-description"
+          ? { ...current.overlays, [proposal.artifact.toolName]: proposal.artifact.after }
+          : current.overlays,
     }));
-    if (request.approved) {
+    {
       const variant = yield* archive
         .get(proposal.variantId)
         .pipe(
           Effect.mapError((cause) =>
-            serviceError("archive_failed", "Could not read the approved variant.", cause),
+            serviceError("archive_failed", "Could not read the decided variant.", cause),
           ),
         );
       yield* archive
-        .appendRevision({ ...variant, status: "applied" })
+        .appendRevision({ ...variant, status: request.approved ? "applied" : "rejected" })
         .pipe(
           Effect.mapError((cause) =>
             serviceError("archive_failed", "Could not archive approval.", cause),
@@ -394,6 +483,19 @@ const make = Effect.fn("TessRsiService.make")(function* () {
       ...current,
       killSwitchEngaged: request.engaged,
     }));
+    if (!request.engaged) {
+      yield* ledger
+        .append({
+          type: "kill_switch_released",
+          actor: "owner",
+          payload: { reason: request.reason ?? null },
+        })
+        .pipe(
+          Effect.mapError((cause) =>
+            serviceError("ledger_failed", "Could not record releasing the kill switch.", cause),
+          ),
+        );
+    }
     if (request.engaged) {
       const at = yield* nowIso;
       yield* ledger
@@ -432,6 +534,9 @@ const make = Effect.fn("TessRsiService.make")(function* () {
           `Proposal ${request.proposalId} is ${proposal.status}, not applied.`,
         );
       }
+      if (proposal.artifact.kind === "mind-policy") {
+        yield* applyMindPolicy(proposal, proposal.artifact.after, proposal.artifact.before);
+      }
       const at = yield* nowIso;
       const restoredArtifact = {
         ...proposal.artifact,
@@ -448,7 +553,10 @@ const make = Effect.fn("TessRsiService.make")(function* () {
         proposals: current.proposals.map((entry) =>
           entry.id === proposal.id ? rolledBack : entry,
         ),
-        overlays: { ...current.overlays, [proposal.artifact.toolName]: proposal.artifact.before },
+        overlays:
+          proposal.artifact.kind === "tool-description"
+            ? { ...current.overlays, [proposal.artifact.toolName]: proposal.artifact.before }
+            : current.overlays,
       }));
       const variant = yield* archive
         .get(proposal.variantId)
@@ -471,7 +579,10 @@ const make = Effect.fn("TessRsiService.make")(function* () {
           payload: {
             proposalId: proposal.id,
             variantId: proposal.variantId,
-            restoredTool: proposal.artifact.toolName,
+            restored:
+              proposal.artifact.kind === "tool-description"
+                ? proposal.artifact.toolName
+                : "mind-policy",
           },
         })
         .pipe(
@@ -503,7 +614,7 @@ const make = Effect.fn("TessRsiService.make")(function* () {
 
 export const layer = (stateDir: string) => {
   const rsiDir = `${stateDir}/tess/rsi`;
-  return Layer.effect(TessRsiService, make()).pipe(
+  return Layer.effect(TessRsiService, make(rsiDir)).pipe(
     Layer.provideMerge(TessRsiEngine.layer),
     Layer.provideMerge(TessRsiSealedEvalStore.layer(`${rsiDir}/sealed`)),
     Layer.provideMerge(TessRsiArchive.layer(`${rsiDir}/variants.jsonl`)),

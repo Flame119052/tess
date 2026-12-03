@@ -15,7 +15,7 @@ import {
 import { chat, LOCAL_ANSWERER, newUsage } from "./lib/model.ts";
 import {
   PRIVATE_ROOT,
-  SEALED_REAL_THREADS,
+  SEALED_REAL_THREADS_DEV,
   loadRealThreadIndex,
   mindProbe,
   summarize,
@@ -101,7 +101,7 @@ function parseVariants(text: string, base: Variant): Variant[] {
 
 const started = performance.now();
 const usage = newUsage();
-const index = await loadRealThreadIndex(SEALED_REAL_THREADS, values.embedder!);
+const index = await loadRealThreadIndex(SEALED_REAL_THREADS_DEV, values.embedder!);
 const cheap = index.set.probes.filter((_, i) => i % 2 === 0);
 const gate = index.set.probes.filter((_, i) => i % 2 === 1);
 const base: Variant = {

@@ -9,6 +9,7 @@ import { OwnerModel } from "./OwnerModel.ts";
 import { Persona } from "./Persona.ts";
 import { MindReviewJournal } from "./ReviewJournal.ts";
 import { SkillLibrary } from "./SkillLibrary.ts";
+import { policyProbeSet } from "./PolicyTuner.ts";
 
 export interface MindStores {
   readonly events: MindEventLog;
@@ -22,6 +23,8 @@ export interface MindStores {
   readonly dream: DreamApplier;
   /** Erases everything the mind derived from these sessions, memories or times. */
   readonly erase: (input: MindErasure) => MindErasureResult;
+  /** Raw owner turns usable as self-probes for tuning the context knobs. */
+  readonly policyProbes: () => ReturnType<typeof policyProbeSet>;
   readonly kv: {
     readonly get: (key: string) => { readonly value: string; readonly revision: number } | null;
     readonly set: (key: string, value: string, expectedRevision?: number) => number;
@@ -153,6 +156,7 @@ export function createMindStores(db: TessDatabase, personal: PersonalMemoryStore
   return {
     events,
     erase: (input) => eraseMind(db, events, input),
+    policyProbes: () => policyProbeSet(db),
     reviews,
     graph,
     skills,

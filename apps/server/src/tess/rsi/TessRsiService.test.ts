@@ -6,7 +6,61 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 
+import { TessMindError, TessMindService } from "../mind/TessMindService.ts";
 import * as TessRsiService from "./TessRsiService.ts";
+
+const BEFORE = JSON.stringify({ contextPolicy: { v: 1 }, retrieval: { rrfK: 15 } });
+const AFTER = JSON.stringify({ contextPolicy: { v: 1 }, retrieval: { rrfK: 8 } });
+const modeScore = (hits: number) => ({ n: 30, hits, offThread: 3, bytes: 30 * 180 });
+
+/** A mind whose settings are one string, so approve, staleness and rollback are observable. */
+function stubMind() {
+  const state = { current: BEFORE, tuned: 0 };
+  const mind = {
+    policyProbeIds: Effect.succeed(Array.from({ length: 80 }, (_, i) => `m${i}`)),
+    tunePolicy: () =>
+      Effect.sync(() => {
+        state.tuned++;
+        return {
+          before: state.current,
+          probes: { cheap: 30, gate: 30 },
+          baseline: {
+            cheap: { voice: modeScore(10), chat: modeScore(12) },
+            gate: { voice: modeScore(10), chat: modeScore(12) },
+          },
+          variants: [
+            {
+              label: "sharper fusion",
+              settings: AFTER,
+              cheap: { voice: modeScore(12), chat: modeScore(13) },
+              gate: { voice: modeScore(12), chat: modeScore(13) },
+              verdict: { accepted: true, delta: 3, reasons: [] },
+            },
+          ],
+          bestIndex: 0,
+          stoppedByKillSwitch: false,
+          ms: 5,
+        };
+      }),
+    applyPolicy: (input: { expected: string; next: string }) =>
+      state.current === input.expected
+        ? Effect.sync(() => {
+            state.current = input.next;
+          })
+        : Effect.fail(new TessMindError({ code: "conflict", detail: "changed" })),
+  } as unknown as TessMindService["Service"];
+  return { state, layer: Layer.succeed(TessMindService, mind) };
+}
+
+const buildAt = (root: string, mind: Layer.Layer<TessMindService>) =>
+  Effect.gen(function* () {
+    const layer = TessRsiService.layer(root).pipe(
+      Layer.provide(mind),
+      Layer.provideMerge(NodeServices.layer),
+    );
+    const context = yield* Layer.build(layer);
+    return Context.get(context, TessRsiService.TessRsiService);
+  });
 
 const withService = <A, E>(
   body: (service: TessRsiService.TessRsiService["Service"]) => Effect.Effect<A, E>,
@@ -59,5 +113,51 @@ describe("TessRsiService", () => {
         expect(status.killSwitchEngaged).toBe(true);
       }),
     ),
+  );
+
+  it.effect(
+    "tunes mind knobs through the sealed gate, applies only on approval, and rolls back after a restart",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "tess-rsi-mind-" });
+        const mind = stubMind();
+        const service = yield* buildAt(root, mind.layer);
+
+        const started = yield* service.startCycle({ layer: "tess-memory" });
+        expect(started.cycle.layer).toBe("tess-memory");
+        expect(started.proposals).toHaveLength(1);
+        const proposal = started.proposals[0]!;
+        expect(proposal.artifact).toMatchObject({
+          kind: "mind-policy",
+          before: BEFORE,
+          after: AFTER,
+        });
+        expect(mind.state.current).toBe(BEFORE);
+        const sealed = yield* fs.readFileString(`${root}/tess/rsi/sealed/mind-probes-v1.json`);
+        expect(sealed).not.toMatch(/text|rrfK/);
+
+        // Settings edited by hand after the cycle make the proposal stale, not silently applied.
+        mind.state.current = "edited";
+        const stale = yield* Effect.result(
+          service.decideApproval({ proposalId: proposal.id, approved: true }),
+        );
+        expect(Result.isFailure(stale) && stale.failure.code).toBe("stale_proposal");
+        mind.state.current = BEFORE;
+
+        yield* service.decideApproval({ proposalId: proposal.id, approved: true });
+        expect(mind.state.current).toBe(AFTER);
+        yield* service.setKillSwitch({ engaged: true, reason: "owner test" });
+
+        const restarted = yield* buildAt(root, mind.layer);
+        const page = yield* restarted.approvalPage();
+        expect(page.killSwitchEngaged).toBe(true);
+        expect(page.recentProposals.find((p) => p.id === proposal.id)?.status).toBe("applied");
+        yield* restarted.rollback({ proposalId: proposal.id });
+        expect(mind.state.current).toBe(BEFORE);
+        const blocked = yield* Effect.result(restarted.startCycle({ layer: "tess-memory" }));
+        expect(Result.isFailure(blocked)).toBe(true);
+        expect(mind.state.tuned).toBe(1);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

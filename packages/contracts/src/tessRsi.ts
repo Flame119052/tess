@@ -27,7 +27,19 @@ export const TessRsiToolDescriptionArtifact = Schema.Struct({
 });
 export type TessRsiToolDescriptionArtifact = typeof TessRsiToolDescriptionArtifact.Type;
 
-export const TessRsiArtifact = Schema.Union([TessRsiToolDescriptionArtifact]);
+/** The mind's context and retrieval knobs; `before`/`after` are the full sanitized settings as JSON. */
+export const TessRsiMindPolicyArtifact = Schema.Struct({
+  kind: Schema.Literal("mind-policy"),
+  label: Schema.String,
+  before: Schema.String,
+  after: Schema.String,
+});
+export type TessRsiMindPolicyArtifact = typeof TessRsiMindPolicyArtifact.Type;
+
+export const TessRsiArtifact = Schema.Union([
+  TessRsiToolDescriptionArtifact,
+  TessRsiMindPolicyArtifact,
+]);
 export type TessRsiArtifact = typeof TessRsiArtifact.Type;
 
 export const TessRsiEvaluationCheck = Schema.Union([

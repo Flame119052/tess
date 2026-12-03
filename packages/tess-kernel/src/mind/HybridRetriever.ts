@@ -17,6 +17,16 @@ export interface RetrievalSettings {
   readonly expandGraph: boolean;
 }
 
+export const sanitizeRetrievalSettings = (r: RetrievalSettings): RetrievalSettings => ({
+  mode: r.mode === "fts" || r.mode === "vector" ? r.mode : "hybrid",
+  rrfK: Math.max(1, Math.min(200, Number(r.rrfK) || 60)),
+  vectorWeight: Math.max(0, Math.min(3, Number(r.vectorWeight) || 0)),
+  ftsWeight: Math.max(0, Math.min(3, Number(r.ftsWeight) || 0)),
+  episodicHalfLifeDays: Math.max(1, Math.min(3650, Number(r.episodicHalfLifeDays) || 120)),
+  minRelevance: Math.max(0, Math.min(0.95, Number(r.minRelevance) || 0)),
+  expandGraph: r.expandGraph !== false,
+});
+
 export const DEFAULT_RETRIEVAL_SETTINGS: RetrievalSettings = {
   mode: "hybrid",
   // Tuned on the real-thread dev split: a sharper fusion that leans on exact words.
@@ -166,7 +176,10 @@ export class HybridRetriever {
     readonly limit?: number;
     readonly settings?: Partial<RetrievalSettings>;
     readonly now?: number;
+    /** Left out before ranking, so a self-probe does not shift every other rank by one. */
+    readonly excludeIds?: ReadonlySet<string>;
   }): RetrievalResult {
+    const keep = (id: string) => !input.excludeIds?.has(id);
     const settings = { ...DEFAULT_RETRIEVAL_SETTINGS, ...input.settings };
     const limit = Math.max(1, Math.min(input.limit ?? 8, 100));
     const now = input.now ?? this.#db.now();
@@ -189,6 +202,7 @@ export class HybridRetriever {
              WHERE memory_fts MATCH ? AND ${where} ORDER BY s LIMIT 200`,
           )
           .all(q, input.subject)
+          .filter((r) => keep(String(r.id)))
           .forEach((r, i) => ftsRanks.set(String(r.id), { rank: i, bm25: -Number(r.s) }));
       }
     }
@@ -201,7 +215,7 @@ export class HybridRetriever {
           `SELECT m.id, m.embedding FROM memories m WHERE ${where} AND m.embedding IS NOT NULL`,
         )
         .iterate(input.subject)) {
-        if (!(r.embedding instanceof Uint8Array)) continue;
+        if (!(r.embedding instanceof Uint8Array) || !keep(String(r.id))) continue;
         const c = cosineBytes(input.queryEmbedding, r.embedding);
         cosines.set(String(r.id), c);
         scored.push({ id: String(r.id), c });

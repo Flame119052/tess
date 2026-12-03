@@ -81,6 +81,7 @@ import * as TessSubscriptionAdapter from "./tess/TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./tess/TessToolRegistry.ts";
 import * as TessTraceRecorder from "./tess/TessTraceRecorder.ts";
 import * as TessRsiService from "./tess/rsi/TessRsiService.ts";
+import * as TessMindIdleScheduler from "./tess/mind/TessMindIdleScheduler.ts";
 import * as TessMindHttp from "./tess/mind/http.ts";
 import * as TessMindService from "./tess/mind/TessMindService.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
@@ -990,6 +991,13 @@ const layerTessIntent = TessIntentDecisionService.layer.pipe(
 );
 const layerTessRsi = Layer.unwrap(
   Effect.map(ServerConfig.ServerConfig, (config) => TessRsiService.layer(config.stateDir)),
+).pipe(Layer.provide(layerTessMind));
+const layerTessMindIdle = TessMindIdleScheduler.layer.pipe(
+  Layer.provide(layerTessMind),
+  Layer.provide(layerTessRsi),
+  Layer.provide(TessSessionLifecycle.layer),
+  Layer.provide(layerHostPowerMonitor),
+  Layer.provide(layerBackground),
 );
 const layerTessRuntime = Layer.mergeAll(
   layerTessRuntimeCore,
@@ -1005,6 +1013,7 @@ const layerTessRuntime = Layer.mergeAll(
   layerTessContext,
   layerTessIntent,
   layerTessRsi,
+  layerTessMindIdle,
 );
 
 const layerMakeRoutes = Layer.mergeAll(

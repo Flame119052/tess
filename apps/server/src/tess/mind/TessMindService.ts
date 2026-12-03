@@ -18,6 +18,16 @@ import {
   classifyTurn,
   DEFAULT_CONTEXT_POLICY,
   DEFAULT_RETRIEVAL_SETTINGS,
+  sanitizeRetrievalSettings,
+  policyNeighbors,
+  policySettingsJson,
+  policyVerdict,
+  scorePolicyProbe,
+  summarizePolicy,
+  type PolicyProbe,
+  type PolicyScore,
+  type PolicySettings,
+  type RetrievalCache,
   DREAM_V2_SYSTEM_PROMPT,
   dreamV2Prompt,
   parseDreamV2,
@@ -32,7 +42,6 @@ import {
   type MindErasureResult,
   type MindStores,
   type MoodReading,
-  type RetrievalSettings,
 } from "@t3tools/tess-kernel";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -78,6 +87,23 @@ export interface TessMindContextInput {
   readonly sessionStart: boolean;
   readonly sessionSummary?: string | null;
   readonly dreamBriefing?: string | null;
+}
+
+export interface TessMindPolicyTune {
+  /** The settings scored as the baseline, in the form proposals carry as `before`. */
+  readonly before: string;
+  readonly probes: { readonly cheap: number; readonly gate: number };
+  readonly baseline: { readonly cheap: PolicyScore; readonly gate: PolicyScore };
+  readonly variants: ReadonlyArray<{
+    readonly label: string;
+    readonly settings: string;
+    readonly cheap: PolicyScore;
+    readonly gate: PolicyScore | null;
+    readonly verdict: ReturnType<typeof policyVerdict>;
+  }>;
+  readonly bestIndex: number | null;
+  readonly stoppedByKillSwitch: boolean;
+  readonly ms: number;
 }
 
 export class TessMindService extends Context.Service<
@@ -144,6 +170,23 @@ export class TessMindService extends Context.Service<
       readonly reset?: boolean;
       readonly expectedRevision: number;
     }) => Effect.Effect<TessMindSettings, TessMindError>;
+    /** Ids of raw owner turns that can serve as self-probes; never their text. */
+    readonly policyProbeIds: Effect.Effect<ReadonlyArray<string>, TessMindError>;
+    /** Scores one-knob neighbours of the current settings on sealed probe ids. Writes nothing. */
+    readonly tunePolicy: (input: {
+      readonly cheapIds: ReadonlyArray<string>;
+      readonly gateIds: ReadonlyArray<string>;
+      readonly maxVariants: number;
+      readonly offset: number;
+      readonly stopped: () => boolean;
+    }) => Effect.Effect<TessMindPolicyTune, TessMindError>;
+    /** Applies an approved knob change only if the settings are still exactly `expected`. */
+    readonly applyPolicy: (input: {
+      readonly expected: string;
+      readonly next: string;
+      readonly refId: string;
+      readonly summary: string;
+    }) => Effect.Effect<TessMindSettings, TessMindError>;
     readonly weekly: Effect.Effect<TessMindWeeklyPage, TessMindError>;
     readonly publish: (event: TessMindEvent) => Effect.Effect<void>;
     readonly events: Stream.Stream<TessMindEvent>;
@@ -159,15 +202,7 @@ const parseJson = <T>(text: string | undefined, fallback: T): T => {
   }
 };
 
-const sanitizeRetrieval = (r: RetrievalSettings): RetrievalSettings => ({
-  mode: r.mode === "fts" || r.mode === "vector" ? r.mode : "hybrid",
-  rrfK: Math.max(1, Math.min(200, Number(r.rrfK) || 60)),
-  vectorWeight: Math.max(0, Math.min(3, Number(r.vectorWeight) || 0)),
-  ftsWeight: Math.max(0, Math.min(3, Number(r.ftsWeight) || 0)),
-  episodicHalfLifeDays: Math.max(1, Math.min(3650, Number(r.episodicHalfLifeDays) || 120)),
-  minRelevance: Math.max(0, Math.min(0.95, Number(r.minRelevance) || 0)),
-  expandGraph: r.expandGraph !== false,
-});
+const sanitizeRetrieval = sanitizeRetrievalSettings;
 
 const embedderDir = (stateDir: string) =>
   process.env.T3_TESS_EMBEDDER_DIR ??
@@ -781,6 +816,127 @@ export const layer = Layer.effect(
       return view;
     });
 
+    const currentPolicy = readSettings.pipe(
+      Effect.map((s) => policySettingsJson({ contextPolicy: s.policy, retrieval: s.retrieval })),
+    );
+
+    const policyProbeIds = run((mind) => mind.policyProbes().probes.map((p) => p.id));
+
+    const tunePolicy: TessMindService["Service"]["tunePolicy"] = Effect.fn(
+      "TessMindService.tunePolicy",
+    )(function* (input) {
+      const started = yield* Clock.currentTimeMillis;
+      const current = yield* readSettings;
+      const base: PolicySettings = { contextPolicy: current.policy, retrieval: current.retrieval };
+      const { probes, sessionOf } = yield* run((mind) => mind.policyProbes());
+      const byId = new Map(probes.map((p) => [p.id, p]));
+      const pick = (ids: ReadonlyArray<string>) => ids.flatMap((id) => byId.get(id) ?? []);
+      const cheap = pick(input.cheapIds);
+      const gate = pick(input.gateIds);
+      const vectors = new Map<string, Float32Array | undefined>();
+      if (base.retrieval.mode !== "fts")
+        for (const p of [...cheap, ...gate]) vectors.set(p.id, yield* embedQuery(p.text));
+      const cache: RetrievalCache = new Map();
+      const score = Effect.fn("TessMindService.scorePolicy")(function* (
+        set: ReadonlyArray<PolicyProbe>,
+        settings: PolicySettings,
+      ) {
+        const results = [];
+        for (const probe of set) {
+          results.push(
+            yield* run((mind) =>
+              scorePolicyProbe({
+                retriever: mind.retriever,
+                probe,
+                queryEmbedding: vectors.get(probe.id),
+                settings,
+                sessionOf,
+                cache,
+              }),
+            ),
+          );
+          // Each probe is a synchronous scan; let live turns in between them.
+          yield* Effect.yieldNow;
+        }
+        return summarizePolicy(results);
+      });
+      const baseline = { cheap: yield* score(cheap, base), gate: yield* score(gate, base) };
+      const all = policyNeighbors(base);
+      const chosen = Array.from(
+        { length: Math.min(input.maxVariants, all.length) },
+        (_, i) => all[(input.offset + i) % all.length]!,
+      );
+      const variants: Array<TessMindPolicyTune["variants"][number]> = [];
+      let stoppedByKillSwitch = false;
+      for (const v of chosen) {
+        if (input.stopped()) {
+          stoppedByKillSwitch = true;
+          break;
+        }
+        const c = yield* score(cheap, v);
+        const cheapVerdict = policyVerdict(baseline.cheap, c, "cheap");
+        const g = cheapVerdict.accepted ? yield* score(gate, v) : null;
+        variants.push({
+          label: v.label,
+          settings: policySettingsJson(v),
+          cheap: c,
+          gate: g,
+          verdict: g ? policyVerdict(baseline.gate, g, "gate") : cheapVerdict,
+        });
+      }
+      let bestIndex: number | null = null;
+      variants.forEach((v, i) => {
+        if (
+          v.gate &&
+          v.verdict.accepted &&
+          (bestIndex === null || v.verdict.delta > variants[bestIndex]!.verdict.delta)
+        )
+          bestIndex = i;
+      });
+      return {
+        before: policySettingsJson(base),
+        probes: { cheap: cheap.length, gate: gate.length },
+        baseline,
+        variants,
+        bestIndex,
+        stoppedByKillSwitch,
+        ms: (yield* Clock.currentTimeMillis) - started,
+      } satisfies TessMindPolicyTune;
+    });
+
+    const applyPolicy: TessMindService["Service"]["applyPolicy"] = Effect.fn(
+      "TessMindService.applyPolicy",
+    )(function* (input) {
+      if ((yield* currentPolicy) !== input.expected)
+        return yield* new TessMindError({
+          code: "conflict",
+          detail: "Mind settings changed since this proposal was made.",
+        });
+      const next = parseJson<Partial<PolicySettings>>(input.next, {});
+      if (!next.contextPolicy || !next.retrieval)
+        return yield* new TessMindError({
+          code: "invalid",
+          detail: "Proposal settings are incomplete.",
+        });
+      yield* run((mind) => {
+        mind.kv.set(KV_POLICY, JSON.stringify(sanitizeContextPolicy(next.contextPolicy!)));
+        mind.kv.set(KV_RETRIEVAL, JSON.stringify(sanitizeRetrieval(next.retrieval!)));
+        mind.reviews.record({
+          system: "rsi",
+          refId: input.refId,
+          summary: input.summary,
+          before: input.expected,
+          after: input.next,
+          evidence: [],
+          actor: "rsi",
+          status: "applied",
+        });
+      });
+      const view = yield* settingsView;
+      yield* publish({ type: "settings_changed", revision: view.revision });
+      return view;
+    });
+
     const weekly = Effect.flatMap(Clock.currentTimeMillis, (now) =>
       run((mind): TessMindWeeklyPage => {
         const since = now - 7 * 86_400_000;
@@ -839,6 +995,9 @@ export const layer = Layer.effect(
       setRoles,
       settings: settingsView,
       updateSettings,
+      policyProbeIds,
+      tunePolicy,
+      applyPolicy,
       weekly,
       publish,
       events: Stream.fromPubSub(events),

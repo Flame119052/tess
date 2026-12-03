@@ -86,6 +86,7 @@ export {
 export {
   HybridRetriever,
   DEFAULT_RETRIEVAL_SETTINGS,
+  sanitizeRetrievalSettings,
   type RetrievalMode,
   type RetrievalSettings,
   type RetrievedMemory,
@@ -122,3 +123,18 @@ export {
   type MindStores,
 } from "./mind/MindStores.ts";
 export { classifyTurn, type TurnSignals } from "./mind/Signals.ts";
+export {
+  policyProbeSet,
+  splitProbeIds,
+  policyNeighbors,
+  scorePolicyProbe,
+  summarizePolicy,
+  policyVerdict,
+  policySettingsJson,
+  MIN_GATE_PROBES,
+  type PolicyProbe,
+  type PolicySettings,
+  type PolicyVariant,
+  type PolicyScore,
+  type RetrievalCache,
+} from "./mind/PolicyTuner.ts";

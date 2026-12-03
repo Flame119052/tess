@@ -16,7 +16,8 @@ import {
 } from "../../../packages/tess-kernel/src/index.ts";
 
 export const PRIVATE_ROOT = "/Volumes/DellSSD/tess-eval-private";
-export const SEALED_REAL_THREADS = `${PRIVATE_ROOT}/sealed/real-threads-v1.json`;
+/** Tuning only ever reads the dev split; v1 is retired as contaminated and test is run once. */
+export const SEALED_REAL_THREADS_DEV = `${PRIVATE_ROOT}/sealed/real-threads-v2-dev.json`;
 
 export interface SealedSet {
   readonly version: 1;
