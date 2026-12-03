@@ -168,6 +168,7 @@ const layerEntityTransportTest = Layer.succeed(
     heartbeat: () => Effect.void,
     writeLease: () => Effect.succeed({ accepted: true, highestGeneration: 0, reason: null }),
     writePin: () => Effect.succeed({ accepted: true, highestRevision: 0, reason: null }),
+    writeMembership: () => Effect.succeed({ accepted: true, highestEpoch: 0, reason: null }),
     installSnapshot: () => Effect.void,
     appendChanges: () => Effect.void,
     changesSince: () =>

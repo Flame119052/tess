@@ -141,6 +141,8 @@ const networkTransport = (network: Network): TessEntityTransportShape => {
     writeLease: (target, lease) =>
       call(target, "writeLease", (service) => service.peerWriteLease(lease)),
     writePin: (target, pin) => call(target, "writePin", (service) => service.peerWritePin(pin)),
+    writeMembership: (target, membership) =>
+      call(target, "writeMembership", (service) => service.peerWriteMembership(membership)),
     installSnapshot: (target, snapshot) =>
       call(target, "installSnapshot", (service) => service.peerInstallSnapshot(snapshot)),
     appendChanges: (target, changes) =>

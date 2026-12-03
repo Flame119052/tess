@@ -16,6 +16,15 @@ export const TESS_ENTITY_MOVE_PATH = "/api/tess/entity/move";
 export const TESS_ENTITY_PIN_PATH = "/api/tess/entity/pin";
 export const TESS_ENTITY_LOG_PATH = "/api/tess/entity/log";
 export const TESS_ENTITY_EVENTS_PATH = "/api/tess/entity/events";
+export const TESS_ENTITY_TAILSCALE_PATH = "/api/tess/entity/tailscale";
+export const TESS_ENTITY_TAILSCALE_CONNECT_PATH = "/api/tess/entity/tailscale/connect";
+export const TESS_ENTITY_TAILSCALE_PAIR_PATH = "/api/tess/entity/tailscale/pair";
+export const TESS_ENTITY_POLICY_PATH = "/api/tess/entity/policy";
+export const TESS_ENTITY_MEMBERSHIP_PATH = "/api/tess/entity/membership";
+export const TESS_ENTITY_AUTH_STATUS_PATH = "/api/tess/entity/auth/status";
+export const TESS_ENTITY_AUTH_REGISTER_PATH = "/api/tess/entity/auth/register";
+export const TESS_ENTITY_AUTH_CHALLENGE_PATH = "/api/tess/entity/auth/challenge";
+export const TESS_ENTITY_AUTH_VERIFY_PATH = "/api/tess/entity/auth/verify";
 
 export const TESS_ENTITY_PEER_HEARTBEAT_PATH = "/api/tess/entity/peer/heartbeat";
 export const TESS_ENTITY_PEER_SNAPSHOT_PATH = "/api/tess/entity/peer/snapshot";
@@ -25,6 +34,7 @@ export const TESS_ENTITY_PEER_LEASE_PATH = "/api/tess/entity/peer/lease";
 export const TESS_ENTITY_PEER_PIN_PATH = "/api/tess/entity/peer/pin";
 export const TESS_ENTITY_PEER_ACTIVATE_PATH = "/api/tess/entity/peer/activate";
 export const TESS_ENTITY_PEER_DEACTIVATE_PATH = "/api/tess/entity/peer/deactivate";
+export const TESS_ENTITY_PEER_MEMBERSHIP_PATH = "/api/tess/entity/peer/membership";
 
 export const TessEntityHostId = TrimmedNonEmptyString.check(Schema.isMaxLength(160));
 export type TessEntityHostId = typeof TessEntityHostId.Type;
@@ -63,6 +73,7 @@ export const TessEntityResourceUsage = Schema.Struct({
   load1: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
   load5: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
   load15: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  cpuCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   sampledAt: Schema.String,
 });
 export type TessEntityResourceUsage = typeof TessEntityResourceUsage.Type;
@@ -129,6 +140,7 @@ export const TessEntityLease = Schema.Struct({
   acquiredAt: Schema.String,
   expiresAt: Schema.String,
   voters: Schema.Array(TessEntityHostId),
+  membershipEpoch: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 export type TessEntityLease = typeof TessEntityLease.Type;
 
@@ -139,6 +151,15 @@ export const TessEntityPin = Schema.Struct({
   updatedAt: Schema.String,
 });
 export type TessEntityPin = typeof TessEntityPin.Type;
+
+/** A monotonically epoch-numbered voter set. Leases name their epoch so stale members cannot help an old configuration elect a second owner. */
+export const TessEntityMembership = Schema.Struct({
+  epoch: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  voters: Schema.Array(TessEntityHostId),
+  updatedAt: Schema.String,
+  reason: Schema.String.check(Schema.isMaxLength(500)),
+});
+export type TessEntityMembership = typeof TessEntityMembership.Type;
 
 export const TessMigrationPhase = Schema.Literals([
   "preparing",
@@ -320,6 +341,8 @@ export const TessEntityMigrationPolicy = Schema.Struct({
   releaseMemoryPercent: Schema.Finite,
   cooldownMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   overloadedSamplesRequired: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  updatedAt: Schema.String,
   lastAutomaticMoveAt: Schema.NullOr(Schema.String),
   overloadedSince: Schema.NullOr(Schema.String),
 });
@@ -335,6 +358,8 @@ export const defaultTessEntityMigrationPolicy: TessEntityMigrationPolicy = {
   releaseMemoryPercent: 80,
   cooldownMs: 10 * 60_000,
   overloadedSamplesRequired: 3,
+  revision: 0,
+  updatedAt: "1970-01-01T00:00:00.000Z",
   lastAutomaticMoveAt: null,
   overloadedSince: null,
 };
@@ -447,12 +472,13 @@ export const TessEntityStatus = Schema.Struct({
   localStateVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   migration: Schema.NullOr(TessMigrationRecord),
   follow: TessEntityClientFollow,
+  membership: Schema.optionalKey(TessEntityMembership),
   policy: Schema.optionalKey(TessEntityMigrationPolicy),
 });
 export type TessEntityStatus = typeof TessEntityStatus.Type;
 
 export const TessEntityMoveRequest = Schema.Struct({
-  targetHostId: TessEntityHostId,
+  targetHostId: Schema.optionalKey(TessEntityHostId),
   reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
 });
 export type TessEntityMoveRequest = typeof TessEntityMoveRequest.Type;
@@ -557,6 +583,30 @@ export const TessEntityPolicyResponse = Schema.Struct({
 });
 export type TessEntityPolicyResponse = typeof TessEntityPolicyResponse.Type;
 
+export const TessEntityMembershipRequest = Schema.Struct({
+  voters: Schema.Array(TessEntityHostId),
+  reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
+});
+export type TessEntityMembershipRequest = typeof TessEntityMembershipRequest.Type;
+
+export const TessEntityMembershipResponse = Schema.Struct({
+  membership: TessEntityMembership,
+  status: TessEntityStatus,
+});
+export type TessEntityMembershipResponse = typeof TessEntityMembershipResponse.Type;
+
+export const TessEntityWriteMembershipRequest = Schema.Struct({
+  membership: TessEntityMembership,
+});
+export type TessEntityWriteMembershipRequest = typeof TessEntityWriteMembershipRequest.Type;
+
+export const TessEntityWriteMembershipResponse = Schema.Struct({
+  accepted: Schema.Boolean,
+  highestEpoch: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  reason: Schema.NullOr(Schema.String),
+});
+export type TessEntityWriteMembershipResponse = typeof TessEntityWriteMembershipResponse.Type;
+
 export const TessEntityFallbackAuthMethod = Schema.Literals([
   "passkey",
   "password",
@@ -572,6 +622,30 @@ export const TessEntityAuthStatus = Schema.Struct({
   lockedUntil: Schema.NullOr(Schema.String),
 });
 export type TessEntityAuthStatus = typeof TessEntityAuthStatus.Type;
+
+export const TessEntityPasskeyAttestation = Schema.Struct({
+  credentialId: TrimmedNonEmptyString,
+  clientDataJSON: TrimmedNonEmptyString,
+  attestationObject: TrimmedNonEmptyString,
+});
+export type TessEntityPasskeyAttestation = typeof TessEntityPasskeyAttestation.Type;
+
+export const TessEntityPasskeyAssertion = Schema.Struct({
+  credentialId: TrimmedNonEmptyString,
+  clientDataJSON: TrimmedNonEmptyString,
+  authenticatorData: TrimmedNonEmptyString,
+  signature: TrimmedNonEmptyString,
+});
+export type TessEntityPasskeyAssertion = typeof TessEntityPasskeyAssertion.Type;
+
+export const TessEntityAuthRegisterRequest = Schema.Struct({
+  challengeId: TrimmedNonEmptyString,
+  method: TessEntityFallbackAuthMethod,
+  password: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
+  totpSecret: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128))),
+  passkeyAttestation: Schema.optionalKey(TessEntityPasskeyAttestation),
+});
+export type TessEntityAuthRegisterRequest = typeof TessEntityAuthRegisterRequest.Type;
 
 export const TessEntityAuthChallengeRequest = Schema.Struct({
   action: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
@@ -594,7 +668,7 @@ export const TessEntityAuthVerifyRequest = Schema.Struct({
   method: TessEntityFallbackAuthMethod,
   password: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
   totpCode: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(16))),
-  passkeyAssertion: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(8192))),
+  passkeyAssertion: Schema.optionalKey(TessEntityPasskeyAssertion),
 });
 export type TessEntityAuthVerifyRequest = typeof TessEntityAuthVerifyRequest.Type;
 
@@ -610,6 +684,8 @@ export const TessEntityHeartbeat = Schema.Struct({
   lease: Schema.NullOr(TessEntityLease),
   pin: TessEntityPin,
   migration: Schema.NullOr(TessMigrationRecord),
+  membership: Schema.optionalKey(TessEntityMembership),
+  policy: Schema.optionalKey(TessEntityMigrationPolicy),
 });
 export type TessEntityHeartbeat = typeof TessEntityHeartbeat.Type;
 

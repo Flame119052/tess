@@ -12,11 +12,13 @@ import * as ServerConfig from "../../config.ts";
 import * as DirectEndpoints from "../../environment/DirectEndpoints.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
+import * as TessRuntimeService from "../TessRuntimeService.ts";
 import {
   make as makeTessEntityService,
   TessEntityService,
   type TessEntityServiceConfig,
 } from "./TessEntityService.ts";
+import { makeLocalResourceSampler } from "./TessEntityResources.ts";
 
 const kindFor = (label: string, machine: string | undefined): TessEntityHostKind => {
   const value = `${label} ${machine ?? ""}`.toLowerCase();
@@ -114,7 +116,12 @@ export const layerProduction = Layer.effect(
       // unattended failover correctly refuses to gamble when only one side of a two-host split can vote.
       clusterSize: 3,
     };
-    const service = yield* makeTessEntityService(config);
+    const runtime = yield* TessRuntimeService.TessRuntimeService;
+    const service = yield* makeTessEntityService({
+      ...config,
+      sampleResources: makeLocalResourceSampler(),
+      hasActiveReply: runtime.hasActiveTurn,
+    });
     const links = yield* peerLinks.list.pipe(Effect.orElseSucceed(() => []));
     for (const link of links) {
       if (link.environmentId === descriptor.environmentId) continue;

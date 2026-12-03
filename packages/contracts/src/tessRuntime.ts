@@ -416,12 +416,24 @@ export const TessPendingConfirmation = Schema.Struct({
 });
 export type TessPendingConfirmation = typeof TessPendingConfirmation.Type;
 
+/** Hardware and secure-authenticator faculties belonging to the computer that asked for this turn, never the possibly headless active server. */
+export const TessCallingDeviceCapabilities = Schema.Struct({
+  microphone: Schema.Boolean,
+  camera: Schema.Boolean,
+  touchId: Schema.Boolean,
+  platformPasskey: Schema.Boolean,
+  hardwarePasskey: Schema.Boolean,
+  label: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
+});
+export type TessCallingDeviceCapabilities = typeof TessCallingDeviceCapabilities.Type;
+
 export const TessRuntimeTurnRequest = Schema.Struct({
   input: TrimmedNonEmptyString.check(Schema.isMaxLength(16_000)),
   sessionId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
   emotionCue: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(240))),
   modelOverride: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
   preferFast: Schema.optionalKey(Schema.Boolean),
+  callingDevice: Schema.optionalKey(TessCallingDeviceCapabilities),
 });
 export type TessRuntimeTurnRequest = typeof TessRuntimeTurnRequest.Type;
 
@@ -578,6 +590,7 @@ export const TessRuntimePortableActiveTurn = Schema.Struct({
   turnId: Schema.String,
   sessionId: Schema.String,
   inputPreview: Schema.String,
+  partialText: Schema.optionalKey(Schema.String),
 });
 export type TessRuntimePortableActiveTurn = typeof TessRuntimePortableActiveTurn.Type;
 

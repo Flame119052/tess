@@ -212,7 +212,12 @@ export const layerRuntimeStateProvider = Layer.effect(
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const interruptedTurns = yield* Ref.make<
-      ReadonlyArray<{ turnId: string; sessionId: string; inputPreview: string }>
+      ReadonlyArray<{
+        turnId: string;
+        sessionId: string;
+        inputPreview: string;
+        partialText?: string;
+      }>
     >([]);
 
     const captureKernel = kernel
@@ -262,6 +267,14 @@ export const layerRuntimeStateProvider = Layer.effect(
           .pipe(Effect.mapError((cause) => providerError("capture", cause)))
       ) {
         files.push({ relativePath: "sessions.jsonl", absolutePath: sessionsPath });
+      }
+      const fallbackAuthPath = path.join(tessDir, "entity", "fallback-auth.json");
+      if (
+        yield* fs
+          .exists(fallbackAuthPath)
+          .pipe(Effect.mapError((cause) => providerError("capture", cause)))
+      ) {
+        files.push({ relativePath: "entity/fallback-auth.json", absolutePath: fallbackAuthPath });
       }
       const archiveExists = yield* fs
         .exists(archiveDir)
@@ -346,7 +359,7 @@ export const layerRuntimeStateProvider = Layer.effect(
         sessionId: turn.sessionId,
         turnId: turn.turnId,
         input: turn.inputPreview,
-        partialText: "",
+        partialText: turn.partialText ?? "",
         interruptedAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs)),
         generation: 1,
         replayRequested: false,
@@ -384,6 +397,7 @@ export const layerRuntimeStateProvider = Layer.effect(
                 artifact.path === "mind.json" ||
                 artifact.path === "dream-journal.jsonl" ||
                 artifact.path === "rsi-ledger.jsonl" ||
+                artifact.path === "entity/fallback-auth.json" ||
                 archiveFile !== null;
               if (!safeArtifactPath(artifact.path) || !expectedPath) {
                 return yield* providerError("restore", `Unsafe artifact path ${artifact.path}`);
@@ -407,6 +421,7 @@ export const layerRuntimeStateProvider = Layer.effect(
           "mind.json",
           "dream-journal.jsonl",
           "rsi-ledger.jsonl",
+          "entity/fallback-auth.json",
         ]) {
           yield* fs.remove(path.join(tessDir, file), { force: true });
         }

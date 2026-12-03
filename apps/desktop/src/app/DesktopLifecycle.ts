@@ -1,3 +1,4 @@
+// @effect-diagnostics effectFnOpportunity:off -- shutdown orchestration intentionally uses small closures over one backend/auth/dialog triple.
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -9,6 +10,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
 import type * as Electron from "electron";
+import { HttpClient, HttpClientRequest } from "effect/http";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
@@ -22,6 +24,9 @@ import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopState from "./DesktopState.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
+import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
+import * as DesktopLocalEnvironmentAuth from "../backend/DesktopLocalEnvironmentAuth.ts";
+import * as ElectronDialog from "../electron/ElectronDialog.ts";
 
 export class DesktopLifecycleRelaunchError extends Schema.TaggedError<DesktopLifecycleRelaunchError>()(
   "DesktopLifecycleRelaunchError",
@@ -140,6 +145,104 @@ const exitIfShutdownStalled = Effect.fn("desktop.lifecycle.exitIfShutdownStalled
   yield* electronApp.exit(0);
 });
 
+interface TessShutdownStatus {
+  readonly activeHostId?: string | null;
+  readonly selfHostId?: string;
+  readonly policy?: { readonly shutdownGuardEnabled?: boolean };
+}
+
+const tessShutdownChoice = Effect.fn("desktop.lifecycle.tessShutdownChoice")(function* () {
+  const backendPoolOption = yield* Effect.serviceOption(DesktopBackendPool.DesktopBackendPool);
+  const dialogOption = yield* Effect.serviceOption(ElectronDialog.ElectronDialog);
+  const authOption = yield* Effect.serviceOption(
+    DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth,
+  );
+  const httpOption = yield* Effect.serviceOption(HttpClient.HttpClient);
+  if (
+    backendPoolOption._tag === "None" ||
+    dialogOption._tag === "None" ||
+    authOption._tag === "None" ||
+    httpOption._tag === "None"
+  ) {
+    return "allow" as const;
+  }
+  const primary = yield* backendPoolOption.value.primary;
+  const configOption = yield* primary.currentConfig;
+  if (configOption._tag === "None") return "allow" as const;
+  const token = yield* authOption.value.getBearerToken.pipe(Effect.orElseSucceed(() => null));
+  if (token === null) return "allow" as const;
+  const http = httpOption.value;
+  const execute = (request: HttpClientRequest.HttpClientRequest) =>
+    http.execute(request).pipe(Effect.orElseSucceed(() => null));
+  const readStatus = Effect.fn("desktop.lifecycle.readTessShutdownStatus")(function* () {
+    const response = yield* execute(
+      HttpClientRequest.bearerToken(
+        HttpClientRequest.get(
+          new URL("/api/tess/entity/status", configOption.value.httpBaseUrl).href,
+        ),
+        token,
+      ),
+    );
+    if (response === null || response.status !== 200) return null;
+    return (yield* response.json.pipe(
+      Effect.orElseSucceed((): unknown => null),
+    )) as TessShutdownStatus | null;
+  });
+
+  const status = yield* readStatus();
+  if (
+    status === null ||
+    status.policy?.shutdownGuardEnabled === false ||
+    status.activeHostId === null ||
+    status.activeHostId !== status.selfHostId
+  ) {
+    return "allow" as const;
+  }
+
+  const choice = yield* dialogOption.value
+    .showMessageBox({
+      type: "warning",
+      title: "Tess is active on this computer",
+      message: "Tess is active on this computer.",
+      detail:
+        "Shutdown is paused so Tess can save her partial work and move to another paired computer. macOS can delay application termination, but it cannot guarantee the machine will wait forever.",
+      buttons: ["Move Tess and shut down", "Shut down anyway", "Cancel"],
+      defaultId: 0,
+      cancelId: 2,
+      noLink: true,
+    })
+    .pipe(Effect.orElseSucceed(() => ({ response: 2 }) as Electron.MessageBoxReturnValue));
+  if (choice.response === 2) return "cancel" as const;
+  if (choice.response === 1) return "allow" as const;
+
+  const moveRequest = HttpClientRequest.bodyJsonUnsafe(
+    HttpClientRequest.bearerToken(
+      HttpClientRequest.post(new URL("/api/tess/entity/move", configOption.value.httpBaseUrl).href),
+      token,
+    ),
+    { reason: "The active computer is shutting down." },
+  );
+  yield* execute(moveRequest);
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    yield* Effect.sleep(500);
+    const moved = yield* readStatus();
+    if (moved !== null && moved.activeHostId !== moved.selfHostId) return "allow" as const;
+  }
+  const failed = yield* dialogOption.value
+    .showMessageBox({
+      type: "warning",
+      title: "Tess could not move",
+      message: "Tess could not move before shutdown.",
+      detail: "No paired voter accepted ownership in time. You can override and shut down anyway.",
+      buttons: ["Shut down anyway", "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    })
+    .pipe(Effect.orElseSucceed(() => ({ response: 1 }) as Electron.MessageBoxReturnValue));
+  return failed.response === 0 ? ("allow" as const) : ("cancel" as const);
+});
+
 function handleBeforeQuit(
   event: Electron.Event,
   runEffect: <A, E>(
@@ -170,6 +273,12 @@ function handleBeforeQuit(
       yield* startWaitingForShutdown(quit);
       yield* Ref.set(state.quitting, true);
       yield* logLifecycleInfo("before-quit received");
+      const tessChoice = yield* tessShutdownChoice();
+      if (tessChoice === "cancel") {
+        quit.phase = "running";
+        yield* Ref.set(state.quitting, false);
+        return;
+      }
       yield* requestDesktopShutdownAndWait(
         electronWindow.destroyAll.pipe(
           Effect.catchCause((cause) =>

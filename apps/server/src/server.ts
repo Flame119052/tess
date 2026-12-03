@@ -79,6 +79,7 @@ import * as TessSessionLifecycle from "./tess/TessSessionLifecycle.ts";
 import * as TessSubscriptionAdapter from "./tess/TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./tess/TessToolRegistry.ts";
 import * as TessTraceRecorder from "./tess/TessTraceRecorder.ts";
+import * as TessEntityAuthService from "./tess/entity/TessEntityAuthService.ts";
 import * as TessEntityRuntime from "./tess/entity/TessEntityRuntime.ts";
 import * as TessEntityStateProvider from "./tess/entity/TessEntityStateProvider.ts";
 import * as TessEntityTransport from "./tess/entity/TessEntityTransport.ts";
@@ -1071,6 +1072,7 @@ const layerMakeRoutes = Layer.mergeAll(
   // to sibling server services below.
   Layer.provideMerge(layerTessRuntime),
   Layer.provideMerge(layerTessEntity),
+  Layer.provideMerge(TessEntityAuthService.layer),
   Layer.provide(layerServerSettings),
   Layer.provide(PreviewAutomationBroker.layer),
   Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),

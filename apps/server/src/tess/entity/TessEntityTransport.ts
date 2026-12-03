@@ -6,6 +6,7 @@ import {
   TESS_ENTITY_PEER_DEACTIVATE_PATH,
   TESS_ENTITY_PEER_HEARTBEAT_PATH,
   TESS_ENTITY_PEER_LEASE_PATH,
+  TESS_ENTITY_PEER_MEMBERSHIP_PATH,
   TESS_ENTITY_PEER_PIN_PATH,
   TESS_ENTITY_PEER_SNAPSHOT_PATH,
   TessEntityAck,
@@ -20,8 +21,11 @@ import {
   type TessEntityInstallSnapshotRequest,
   type TessEntityLease,
   type TessEntityPin,
+  type TessEntityMembership,
   type TessEntitySnapshot,
   type TessEntityWriteLeaseResponse,
+  type TessEntityWriteMembershipResponse,
+  TessEntityWriteMembershipResponse as TessEntityWriteMembershipResponseSchema,
   TessEntityWriteLeaseResponse as TessEntityWriteLeaseResponseSchema,
   type TessEntityWritePinResponse,
   TessEntityWritePinResponse as TessEntityWritePinResponseSchema,
@@ -62,6 +66,10 @@ export interface TessEntityTransportShape {
     target: TessEntityHost,
     pin: TessEntityPin,
   ) => Effect.Effect<TessEntityWritePinResponse, TessEntityTransportError>;
+  readonly writeMembership: (
+    target: TessEntityHost,
+    membership: TessEntityMembership,
+  ) => Effect.Effect<TessEntityWriteMembershipResponse, TessEntityTransportError>;
   readonly installSnapshot: (
     target: TessEntityHost,
     snapshot: TessEntitySnapshot,
@@ -178,6 +186,14 @@ export const layerHttp = Layer.effect(
           TESS_ENTITY_PEER_PIN_PATH,
           { pin },
           TessEntityWritePinResponseSchema,
+        ),
+      writeMembership: (target, membership) =>
+        post(
+          "writeMembership",
+          target,
+          TESS_ENTITY_PEER_MEMBERSHIP_PATH,
+          { membership },
+          TessEntityWriteMembershipResponseSchema,
         ),
       installSnapshot: (target, snapshot) =>
         ack("installSnapshot", target, TESS_ENTITY_PEER_SNAPSHOT_PATH, {

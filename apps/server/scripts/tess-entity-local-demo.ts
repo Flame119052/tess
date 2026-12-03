@@ -8,6 +8,7 @@ import {
   TESS_ENTITY_PEER_HEARTBEAT_PATH,
   TESS_ENTITY_PEER_LEASE_PATH,
   TESS_ENTITY_PEER_PIN_PATH,
+  TESS_ENTITY_PEER_MEMBERSHIP_PATH,
   TESS_ENTITY_PEER_SNAPSHOT_PATH,
   TessEntityActivateRequest,
   TessEntityAppendChangesRequest,
@@ -179,6 +180,8 @@ const makeDemoTransport = (): TessEntityTransport["Service"] => {
       }),
     writePin: (target, pin) =>
       post<TessEntityWritePinResponse>(target, "writePin", TESS_ENTITY_PEER_PIN_PATH, { pin }),
+    writeMembership: (target, membership) =>
+      post(target, "writeMembership", TESS_ENTITY_PEER_MEMBERSHIP_PATH, { membership }),
     installSnapshot: (target, snapshot) =>
       post(target, "installSnapshot", TESS_ENTITY_PEER_SNAPSHOT_PATH, { snapshot }).pipe(
         Effect.asVoid,

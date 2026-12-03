@@ -107,6 +107,7 @@ export class TessRuntimeService extends Context.Service<
     ) => Effect.Effect<TessRuntimeResetResponse>;
     readonly getConversation: (sessionId?: string) => Effect.Effect<TessConversationSnapshot>;
     readonly exportPortableState: Effect.Effect<TessRuntimePortableState>;
+    readonly hasActiveTurn: Effect.Effect<boolean>;
     readonly importPortableState: (state: TessRuntimePortableState) => Effect.Effect<void>;
     readonly quiesceForMigration: Effect.Effect<TessRuntimePortableState>;
     readonly setMigrationMode: (migrating: boolean) => Effect.Effect<void>;
@@ -147,6 +148,7 @@ interface ActiveTurnHandle {
   readonly turnId: string;
   readonly sessionId: string;
   readonly inputPreview: string;
+  readonly partialText: Ref.Ref<string>;
   readonly abort: Effect.Effect<void>;
 }
 
@@ -663,12 +665,15 @@ const make = Effect.gen(function* () {
           }),
         ),
         pendingConfirmations: [...pending.values()].map((entry) => entry.details),
-        activeTurns: [...activeTurns.values()].map(
-          (turn): TessRuntimePortableState["activeTurns"][number] => ({
-            turnId: turn.turnId,
-            sessionId: turn.sessionId,
-            inputPreview: turn.inputPreview,
-          }),
+        activeTurns: yield* Effect.forEach(
+          [...activeTurns.values()],
+          (turn): Effect.Effect<TessRuntimePortableState["activeTurns"][number]> =>
+            Effect.map(Ref.get(turn.partialText), (partialText) => ({
+              turnId: turn.turnId,
+              sessionId: turn.sessionId,
+              inputPreview: turn.inputPreview,
+              partialText,
+            })),
         ),
       } satisfies TessRuntimePortableState;
     },
@@ -707,12 +712,15 @@ const make = Effect.gen(function* () {
       const portable = yield* exportPortableState;
       return {
         ...portable,
-        activeTurns: [...activeBeforeAbort.values()].map(
-          (turn): TessRuntimePortableState["activeTurns"][number] => ({
-            turnId: turn.turnId,
-            sessionId: turn.sessionId,
-            inputPreview: turn.inputPreview,
-          }),
+        activeTurns: yield* Effect.forEach(
+          [...activeBeforeAbort.values()],
+          (turn): Effect.Effect<TessRuntimePortableState["activeTurns"][number]> =>
+            Effect.map(Ref.get(turn.partialText), (partialText) => ({
+              turnId: turn.turnId,
+              sessionId: turn.sessionId,
+              inputPreview: turn.inputPreview,
+              partialText,
+            })),
         ),
       } satisfies TessRuntimePortableState;
     },
@@ -964,6 +972,7 @@ const make = Effect.gen(function* () {
               layers,
             });
 
+            const partialTextRef = yield* Ref.make("");
             const executeTurn = Effect.gen(function* () {
               const priorMessages = (yield* Ref.get(sessionsRef)).get(sessionId)?.messages ?? [];
               const workingMessages: TessTraceMessage[] = [
@@ -1081,6 +1090,7 @@ const make = Effect.gen(function* () {
                     if (chunk.type === "text_delta") {
                       yield* markFirstToken;
                       stepText += chunk.text;
+                      yield* Ref.update(partialTextRef, (current) => current + chunk.text);
                       yield* emit({ type: "delta", turnId, text: chunk.text });
                       yield* emitSentences(sentenceStream.push(chunk.text));
                     } else if (chunk.type === "reasoning_delta") {
@@ -1695,6 +1705,7 @@ const make = Effect.gen(function* () {
                 turnId,
                 sessionId,
                 inputPreview: request.input.slice(0, 500),
+                partialText: partialTextRef,
                 abort: abortEffect,
               }),
             );
@@ -1709,6 +1720,7 @@ const make = Effect.gen(function* () {
     runTurn,
     confirmAction,
     abortTurn,
+    hasActiveTurn: Effect.map(Ref.get(activeTurnsRef), (turns) => turns.size > 0),
     resetConversation,
     getConversation,
     exportPortableState,

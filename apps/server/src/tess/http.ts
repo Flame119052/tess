@@ -38,6 +38,15 @@ import {
   TESS_ENTITY_HOSTS_PATH,
   TESS_ENTITY_MOVE_PATH,
   TESS_ENTITY_PIN_PATH,
+  TESS_ENTITY_POLICY_PATH,
+  TESS_ENTITY_MEMBERSHIP_PATH,
+  TESS_ENTITY_TAILSCALE_PATH,
+  TESS_ENTITY_TAILSCALE_CONNECT_PATH,
+  TESS_ENTITY_TAILSCALE_PAIR_PATH,
+  TESS_ENTITY_AUTH_STATUS_PATH,
+  TESS_ENTITY_AUTH_REGISTER_PATH,
+  TESS_ENTITY_AUTH_CHALLENGE_PATH,
+  TESS_ENTITY_AUTH_VERIFY_PATH,
   TESS_ENTITY_LOG_PATH,
   TESS_ENTITY_EVENTS_PATH,
   TESS_ENTITY_PEER_HEARTBEAT_PATH,
@@ -46,6 +55,7 @@ import {
   TESS_ENTITY_PEER_CHANGES_SINCE_PATH,
   TESS_ENTITY_PEER_LEASE_PATH,
   TESS_ENTITY_PEER_PIN_PATH,
+  TESS_ENTITY_PEER_MEMBERSHIP_PATH,
   TESS_ENTITY_PEER_ACTIVATE_PATH,
   TESS_ENTITY_PEER_DEACTIVATE_PATH,
   TessRuntimeAbortRequest,
@@ -79,9 +89,16 @@ import {
   TessEntityInstallSnapshotRequest,
   TessEntityMoveRequest,
   TessEntityPinRequest,
+  TessEntityPolicyRequest,
+  TessEntityMembershipRequest,
+  TessEntityTailscalePairRequest,
+  TessEntityAuthRegisterRequest,
+  TessEntityAuthChallengeRequest,
+  TessEntityAuthVerifyRequest,
   TessEntityEvent,
   TessEntityWriteLeaseRequest,
   TessEntityWritePinRequest,
+  TessEntityWriteMembershipRequest,
   TessEntityActivateRequest,
   TessEntityDeactivateRequest,
 } from "@t3tools/contracts";
@@ -104,7 +121,9 @@ import * as TessProactiveService from "./TessProactiveService.ts";
 import * as TessProfileService from "./TessProfileService.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
 import * as TessSessionArchiveService from "./TessSessionArchiveService.ts";
+import * as TessEntityAuthServiceModule from "./entity/TessEntityAuthService.ts";
 import * as TessEntityServiceModule from "./entity/TessEntityService.ts";
+import { readTailscalePeers } from "@t3tools/tailscale";
 
 // One voice turn's text plus its emotion cue; nothing here needs a large body.
 const MAX_RUNTIME_BODY_BYTES = 64 * 1024;
@@ -157,9 +176,16 @@ const decodeLimit = Schema.decodeUnknownOption(
 
 const decodeEntityMove = Schema.decodeUnknownEffect(TessEntityMoveRequest);
 const decodeEntityPin = Schema.decodeUnknownEffect(TessEntityPinRequest);
+const decodeEntityPolicy = Schema.decodeUnknownEffect(TessEntityPolicyRequest);
+const decodeEntityMembership = Schema.decodeUnknownEffect(TessEntityMembershipRequest);
+const decodeEntityTailscalePair = Schema.decodeUnknownEffect(TessEntityTailscalePairRequest);
+const decodeEntityAuthRegister = Schema.decodeUnknownEffect(TessEntityAuthRegisterRequest);
+const decodeEntityAuthChallenge = Schema.decodeUnknownEffect(TessEntityAuthChallengeRequest);
+const decodeEntityAuthVerify = Schema.decodeUnknownEffect(TessEntityAuthVerifyRequest);
 const decodeEntityHeartbeat = Schema.decodeUnknownEffect(TessEntityHeartbeat);
 const decodeEntityLease = Schema.decodeUnknownEffect(TessEntityWriteLeaseRequest);
 const decodeEntityWritePin = Schema.decodeUnknownEffect(TessEntityWritePinRequest);
+const decodeEntityWriteMembership = Schema.decodeUnknownEffect(TessEntityWriteMembershipRequest);
 const decodeEntitySnapshot = Schema.decodeUnknownEffect(TessEntityInstallSnapshotRequest);
 const decodeEntityChanges = Schema.decodeUnknownEffect(TessEntityAppendChangesRequest);
 const decodeEntityChangesSince = Schema.decodeUnknownEffect(TessEntityChangesSinceRequest);
@@ -928,6 +954,203 @@ const entityPinRoute = (entity: TessEntityServiceModule.TessEntityService["Servi
     }),
   );
 
+const entityPolicyRoute = (entity: TessEntityServiceModule.TessEntityService["Service"]) =>
+  HttpRouter.add(
+    "POST",
+    TESS_ENTITY_POLICY_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admit;
+      if (refused) return refused;
+      const body = yield* readBody(decodeEntityPolicy);
+      if (body === undefined) return invalidBody("invalid_request");
+      return yield* entity.setPolicy(body).pipe(
+        Effect.map((response) => HttpServerResponse.jsonUnsafe(response, { headers: NO_STORE })),
+        Effect.catchTags({
+          TessEntityError: (error) => Effect.succeed(entityErrorResponse(error)),
+        }),
+      );
+    }),
+  );
+
+const entityMembershipRoute = (entity: TessEntityServiceModule.TessEntityService["Service"]) =>
+  HttpRouter.add(
+    "POST",
+    TESS_ENTITY_MEMBERSHIP_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admit;
+      if (refused) return refused;
+      const body = yield* readBody(decodeEntityMembership);
+      if (body === undefined) return invalidBody("invalid_request");
+      return yield* entity.setMembership(body).pipe(
+        Effect.map((response) => HttpServerResponse.jsonUnsafe(response, { headers: NO_STORE })),
+        Effect.catchTags({
+          TessEntityError: (error) => Effect.succeed(entityErrorResponse(error)),
+        }),
+      );
+    }),
+  );
+
+const tailnetHost = (node: {
+  readonly id: string;
+  readonly hostName: string;
+  readonly os: string;
+  readonly platform: "mac" | "windows" | "linux" | "server" | "box" | "unknown";
+  readonly addresses: ReadonlyArray<string>;
+  readonly online: boolean;
+}) => ({
+  hostId: `tailscale-${node.id}`,
+  environmentId: null,
+  kind: node.platform === "unknown" ? ("other" as const) : node.platform,
+  label: node.hostName,
+  urls: node.addresses.slice(0, 1).map((address) => `http://${address}:13773`),
+  capabilities: {
+    microphone: node.platform === "mac" || node.platform === "windows",
+    camera: node.platform === "mac" || node.platform === "windows",
+    screen: node.platform !== "server" && node.platform !== "box",
+    touchId: node.platform === "mac",
+    localModels: false,
+    foregroundComputerControl: node.platform !== "server" && node.platform !== "box",
+    backgroundWorkspace: true,
+    visibleBrowser: node.platform !== "server" && node.platform !== "box",
+    headlessBrowser: true,
+    workers: true,
+  },
+  machine: {
+    platform: node.platform,
+    os: node.os,
+    tailscaleNodeId: node.id,
+    tailscaleName: node.hostName,
+    addresses: node.addresses,
+    installState: "install_offered" as const,
+    voter: false,
+  },
+  reachable: node.online,
+  stateVersion: 0,
+  lastSeenAt: null,
+});
+
+const entityTailscaleStatusRoute = HttpRouter.add(
+  "GET",
+  TESS_ENTITY_TAILSCALE_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    return yield* readTailscalePeers().pipe(
+      Effect.map((nodes) =>
+        HttpServerResponse.jsonUnsafe({ connected: true, nodes }, { headers: NO_STORE }),
+      ),
+      Effect.orElseSucceed(() =>
+        HttpServerResponse.jsonUnsafe(
+          { connected: false, nodes: [], error: "tailscale_status_unavailable" },
+          { headers: NO_STORE },
+        ),
+      ),
+    );
+  }),
+);
+
+const entityTailscaleConnectRoute = HttpRouter.add(
+  "POST",
+  TESS_ENTITY_TAILSCALE_CONNECT_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    return yield* readTailscalePeers().pipe(
+      Effect.map((nodes) =>
+        HttpServerResponse.jsonUnsafe({ connected: true, nodes }, { headers: NO_STORE }),
+      ),
+      Effect.orElseSucceed(() =>
+        HttpServerResponse.jsonUnsafe(
+          { connected: false, nodes: [], error: "tailscale_status_unavailable" },
+          { headers: NO_STORE },
+        ),
+      ),
+    );
+  }),
+);
+
+const entityTailscalePairRoute = (entity: TessEntityServiceModule.TessEntityService["Service"]) =>
+  HttpRouter.add(
+    "POST",
+    TESS_ENTITY_TAILSCALE_PAIR_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admit;
+      if (refused) return refused;
+      const body = yield* readBody(decodeEntityTailscalePair);
+      if (body === undefined || !body.consent) return invalidBody("explicit_consent_required");
+      const nodes = yield* readTailscalePeers().pipe(Effect.orElseSucceed(() => []));
+      const node = nodes.find((entry) => entry.id === body.nodeId);
+      if (node === undefined) return refusal(404, "tailscale_node_not_found");
+      return yield* entity.registerHost(tailnetHost(node)).pipe(
+        Effect.map((host) => HttpServerResponse.jsonUnsafe({ host }, { headers: NO_STORE })),
+        Effect.catchTags({
+          TessEntityError: (error) => Effect.succeed(entityErrorResponse(error)),
+        }),
+      );
+    }),
+  );
+
+const entityAuthStatusRoute = HttpRouter.add(
+  "GET",
+  TESS_ENTITY_AUTH_STATUS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const auth = yield* TessEntityAuthServiceModule.TessEntityAuthService;
+    return yield* auth.status.pipe(
+      Effect.map((status) => HttpServerResponse.jsonUnsafe(status, { headers: NO_STORE })),
+    );
+  }),
+);
+
+const entityAuthRegisterRoute = HttpRouter.add(
+  "POST",
+  TESS_ENTITY_AUTH_REGISTER_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeEntityAuthRegister);
+    if (body === undefined) return invalidBody("invalid_request");
+    const auth = yield* TessEntityAuthServiceModule.TessEntityAuthService;
+    return yield* auth.register(body).pipe(
+      Effect.map((status) => HttpServerResponse.jsonUnsafe(status, { headers: NO_STORE })),
+      Effect.catch((error) => Effect.succeed(refusal(403, error.message))),
+    );
+  }),
+);
+
+const entityAuthChallengeRoute = HttpRouter.add(
+  "POST",
+  TESS_ENTITY_AUTH_CHALLENGE_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeEntityAuthChallenge);
+    if (body === undefined) return invalidBody("invalid_request");
+    const auth = yield* TessEntityAuthServiceModule.TessEntityAuthService;
+    return yield* auth.challenge(body).pipe(
+      Effect.map((response) => HttpServerResponse.jsonUnsafe(response, { headers: NO_STORE })),
+      Effect.catch((error) => Effect.succeed(refusal(403, error.message))),
+    );
+  }),
+);
+
+const entityAuthVerifyRoute = HttpRouter.add(
+  "POST",
+  TESS_ENTITY_AUTH_VERIFY_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeEntityAuthVerify);
+    if (body === undefined) return invalidBody("invalid_request");
+    const auth = yield* TessEntityAuthServiceModule.TessEntityAuthService;
+    return yield* auth.verify(body).pipe(
+      Effect.map((response) => HttpServerResponse.jsonUnsafe(response, { headers: NO_STORE })),
+      Effect.catch((error) => Effect.succeed(refusal(403, error.message))),
+    );
+  }),
+);
+
 const entityLogRoute = (entity: TessEntityServiceModule.TessEntityService["Service"]) =>
   HttpRouter.add(
     "GET",
@@ -1001,6 +1224,24 @@ const entityPeerPinRoute = (entity: TessEntityServiceModule.TessEntityService["S
       const body = yield* readEntityBody(decodeEntityWritePin);
       if (body === undefined) return invalidBody("invalid_request");
       return yield* entity.peerWritePin(body.pin).pipe(
+        Effect.map((response) => HttpServerResponse.jsonUnsafe(response, { headers: NO_STORE })),
+        Effect.catchTags({
+          TessEntityError: (error) => Effect.succeed(entityErrorResponse(error)),
+        }),
+      );
+    }),
+  );
+
+const entityPeerMembershipRoute = (entity: TessEntityServiceModule.TessEntityService["Service"]) =>
+  HttpRouter.add(
+    "POST",
+    TESS_ENTITY_PEER_MEMBERSHIP_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitPeer;
+      if (refused) return refused;
+      const body = yield* readEntityBody(decodeEntityWriteMembership);
+      if (body === undefined) return invalidBody("invalid_request");
+      return yield* entity.peerWriteMembership(body.membership).pipe(
         Effect.map((response) => HttpServerResponse.jsonUnsafe(response, { headers: NO_STORE })),
         Effect.catchTags({
           TessEntityError: (error) => Effect.succeed(entityErrorResponse(error)),
@@ -1119,11 +1360,21 @@ const entityRoutes = Layer.unwrap(
       entityHostsRoute(entity),
       entityMoveRoute(entity),
       entityPinRoute(entity),
+      entityPolicyRoute(entity),
+      entityMembershipRoute(entity),
+      entityTailscaleStatusRoute,
+      entityTailscaleConnectRoute,
+      entityTailscalePairRoute(entity),
+      entityAuthStatusRoute,
+      entityAuthRegisterRoute,
+      entityAuthChallengeRoute,
+      entityAuthVerifyRoute,
       entityLogRoute(entity),
       entityEventsRoute(entity),
       entityPeerHeartbeatRoute(entity),
       entityPeerLeaseRoute(entity),
       entityPeerPinRoute(entity),
+      entityPeerMembershipRoute(entity),
       entityPeerSnapshotRoute(entity),
       entityPeerChangesRoute(entity),
       entityPeerChangesSinceRoute(entity),

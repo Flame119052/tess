@@ -710,6 +710,14 @@
     "./tessSessionReply": {
       "types": "./src/tessSessionReply.ts",
       "import": "./src/tessSessionReply.ts"
+    },
+    "./argon2id": {
+      "types": "./src/argon2id.ts",
+      "import": "./src/argon2id.ts"
+    },
+    "./tessPasskeys": {
+      "types": "./src/tessPasskeys.ts",
+      "import": "./src/tessPasskeys.ts"
     }
   },
   "scripts": {
@@ -719,6 +727,7 @@
   "dependencies": {
     "@noble/curves": "catalog:",
     "@noble/hashes": "catalog:",
+    "@oslojs/webauthn": "1.0.0",
     "@t3tools/contracts": "workspace:*",
     "effect": "catalog:",
     "ffi-rs": "1.3.2",

@@ -3,8 +3,11 @@ import {
   TessEntityChange,
   TessEntityHost,
   TessEntityLease,
+  TessEntityMembership,
+  TessEntityMigrationPolicy,
   TessEntityPin,
   TessMigrationRecord,
+  defaultTessEntityMigrationPolicy,
 } from "@t3tools/contracts";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -22,6 +25,8 @@ export interface TessEntityStoredState {
   readonly generationCuts: ReadonlyArray<TessEntityGenerationCut>;
   readonly lease: TessEntityLease | null;
   readonly pin: TessEntityPin;
+  readonly membership: TessEntityMembership;
+  readonly policy: TessEntityMigrationPolicy;
   readonly hosts: ReadonlyArray<TessEntityHost>;
   readonly changes: ReadonlyArray<TessEntityChange>;
   readonly migrations: ReadonlyArray<TessMigrationRecord>;
@@ -39,6 +44,8 @@ const StoredStateSchema = Schema.Struct({
   ),
   lease: Schema.NullOr(TessEntityLease),
   pin: TessEntityPin,
+  membership: Schema.optionalKey(TessEntityMembership),
+  policy: Schema.optionalKey(TessEntityMigrationPolicy),
   hosts: Schema.Array(TessEntityHost),
   changes: Schema.Array(TessEntityChange),
   migrations: Schema.Array(TessMigrationRecord),
@@ -56,6 +63,8 @@ export const initialTessEntityStoredState = (input: {
   generationCuts: [],
   lease: null,
   pin: { hostId: null, reason: null, revision: 0, updatedAt: input.nowIso },
+  membership: { epoch: 0, voters: [], updatedAt: input.nowIso, reason: "Bootstrap membership." },
+  policy: { ...defaultTessEntityMigrationPolicy, updatedAt: input.nowIso },
   hosts: [],
   changes: [],
   migrations: [],
@@ -83,7 +92,16 @@ export class TessEntityStore {
     if (!NodeFS.existsSync(this.#path)) return fallback;
     const parsed: unknown = JSON.parse(NodeFS.readFileSync(this.#path, "utf8"));
     const decoded = decodeStoredState(parsed);
-    return decoded;
+    return {
+      ...decoded,
+      membership: decoded.membership ?? {
+        epoch: 0,
+        voters: [],
+        updatedAt: "1970-01-01T00:00:00.000Z",
+        reason: "Bootstrap membership.",
+      },
+      policy: decoded.policy ?? defaultTessEntityMigrationPolicy,
+    };
   }
 
   write(state: TessEntityStoredState): void {
