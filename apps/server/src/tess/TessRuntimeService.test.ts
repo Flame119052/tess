@@ -134,6 +134,7 @@ const destructiveTool: TessToolRegistry.TessToolDefinition = {
     additionalProperties: false,
   },
   riskLevel: "destructive",
+  confirmationAssurance: "voiceFaceTouchId",
   describeConfirmation: (args) => `Delete thread ${String(args.threadId)} permanently?`,
   execute: (args) =>
     Effect.succeed({ output: JSON.stringify({ deleted: true, threadId: args.threadId }) }),
@@ -515,12 +516,14 @@ describe("TessRuntimeService", () => {
                 events.push(event);
                 if (event.type !== "confirmation_required") return;
                 expect(event.summary).toContain("thread-1");
+                expect(event.assurance).toBe("voiceFaceTouchId");
                 const pending = yield* runtime.status.pipe(
                   Effect.map((status) => status.pendingConfirmations),
                 );
                 expect(pending.map((entry) => entry.confirmationId)).toEqual([
                   event.confirmationId,
                 ]);
+                expect(pending[0]?.assurance).toBe("voiceFaceTouchId");
                 const confirmed = yield* runtime.confirmAction({
                   confirmationId: event.confirmationId,
                   approved: true,

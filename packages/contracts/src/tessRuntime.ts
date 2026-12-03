@@ -36,6 +36,9 @@ export type TessRuntimeProviderMode = typeof TessRuntimeProviderMode.Type;
 export const TessToolRiskLevel = Schema.Literals(["read", "reversible", "destructive"]);
 export type TessToolRiskLevel = typeof TessToolRiskLevel.Type;
 
+export const TessConfirmationAssurance = Schema.Literals(["voiceFaceTouchId"]);
+export type TessConfirmationAssurance = typeof TessConfirmationAssurance.Type;
+
 export const TessTurnOutcome = Schema.Literals(["completed", "aborted", "denied", "error"]);
 export type TessTurnOutcome = typeof TessTurnOutcome.Type;
 
@@ -206,6 +209,7 @@ export const TessPendingConfirmation = Schema.Struct({
   toolName: TrimmedNonEmptyString,
   argumentsJson: Schema.String,
   summary: Schema.String,
+  assurance: Schema.optionalKey(TessConfirmationAssurance),
   createdAt: Schema.String,
 });
 export type TessPendingConfirmation = typeof TessPendingConfirmation.Type;
@@ -302,6 +306,7 @@ export const TessRuntimeStreamEvent = Schema.Union([
     toolName: Schema.String,
     argumentsJson: Schema.String,
     summary: Schema.String,
+    assurance: Schema.optionalKey(TessConfirmationAssurance),
   }),
   Schema.Struct({
     type: Schema.Literal("done"),

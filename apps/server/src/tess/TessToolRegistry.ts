@@ -1,6 +1,7 @@
 import {
   CommandId,
   MessageId,
+  type TessConfirmationAssurance,
   type TessToolRiskLevel,
   ThreadId,
   isOrchestrationV2WorkActive,
@@ -60,6 +61,7 @@ export interface TessToolDefinition {
   readonly description: string;
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly riskLevel: TessToolRiskLevel;
+  readonly confirmationAssurance?: TessConfirmationAssurance;
   readonly describeConfirmation?: (args: Readonly<Record<string, unknown>>) => string;
   readonly execute: (
     args: Readonly<Record<string, unknown>>,

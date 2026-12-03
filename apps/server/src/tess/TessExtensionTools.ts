@@ -83,7 +83,7 @@ const act = (
     say,
   );
 
-const makeTessExtensionTools = (
+export const makeTessExtensionTools = (
   service: BrowserExtensionService["Service"],
 ): ReadonlyArray<TessToolRegistry.TessToolDefinition> => [
   {
@@ -169,6 +169,7 @@ const makeTessExtensionTools = (
       ["ref"],
     ),
     riskLevel: "destructive",
+    confirmationAssurance: "voiceFaceTouchId",
     describeConfirmation: (args) =>
       `Click ${String(args.ref ?? "that control")} in your real browser? This can submit or change something.`,
     execute: (args) =>
@@ -198,6 +199,7 @@ const makeTessExtensionTools = (
       ["ref", "text"],
     ),
     riskLevel: "destructive",
+    confirmationAssurance: "voiceFaceTouchId",
     describeConfirmation: (args) =>
       args.submit === true
         ? `Type into ${String(args.ref ?? "the field")} in your real browser and submit it?`

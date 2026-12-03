@@ -727,6 +727,9 @@ const make = Effect.gen(function* () {
                       toolName,
                       argumentsJson,
                       summary,
+                      ...(maybeTool.value.confirmationAssurance === undefined
+                        ? {}
+                        : { assurance: maybeTool.value.confirmationAssurance }),
                       createdAt: new Date(yield* Clock.currentTimeMillis).toISOString(),
                     };
                     ownedConfirmationIds.add(confirmationId);
@@ -744,6 +747,9 @@ const make = Effect.gen(function* () {
                       toolName,
                       argumentsJson,
                       summary,
+                      ...(maybeTool.value.confirmationAssurance === undefined
+                        ? {}
+                        : { assurance: maybeTool.value.confirmationAssurance }),
                     });
 
                     const decision = yield* Deferred.await(decisionDeferred).pipe(
