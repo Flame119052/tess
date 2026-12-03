@@ -38,6 +38,14 @@ import {
   TESS_RUNTIME_STATUS_PATH,
   TESS_RUNTIME_TRACES_PATH,
   TESS_RUNTIME_TURN_PATH,
+  TESS_RSI_APPROVAL_DECISION_PATH,
+  TESS_RSI_APPROVAL_PAGE_PATH,
+  TESS_RSI_CAPABILITIES_PATH,
+  TESS_RSI_CYCLE_PATH,
+  TESS_RSI_EVENTS_PATH,
+  TESS_RSI_KILL_SWITCH_PATH,
+  TESS_RSI_ROLLBACK_PATH,
+  TESS_RSI_STATUS_PATH,
   TessRuntimeAbortRequest,
   TessIntentDecisionRequest,
   TessMemoryEditRequest,
@@ -67,6 +75,11 @@ import {
   TessRuntimeSessionRespondRequest,
   TessRuntimeStreamEvent,
   TessRuntimeTurnRequest,
+  TessRsiApprovalDecisionRequest,
+  TessRsiEvent,
+  TessRsiKillSwitchRequest,
+  TessRsiRollbackRequest,
+  TessRsiStartCycleRequest,
 } from "@t3tools/contracts";
 import * as ByteSize from "effect/ByteSize";
 import * as Clock from "effect/Clock";
@@ -89,6 +102,7 @@ import * as TessDreamService from "./TessDreamService.ts";
 import * as TessProactiveService from "./TessProactiveService.ts";
 import * as TessProfileService from "./TessProfileService.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
+import * as TessRsiService from "./rsi/TessRsiService.ts";
 
 // One voice turn's text plus its emotion cue; nothing here needs a large body.
 const MAX_RUNTIME_BODY_BYTES = 64 * 1024;
@@ -115,6 +129,10 @@ const decodeProfileUpdate = Schema.decodeUnknownEffect(TessProfileUpdateRequest)
 const decodeLiveEnabled = Schema.decodeUnknownEffect(TessLiveActivitySetEnabledRequest);
 const decodeLiveAction = Schema.decodeUnknownEffect(TessLiveActivityActionRequest);
 const decodeContextPreview = Schema.decodeUnknownEffect(TessContextPreviewRequest);
+const decodeRsiStartCycle = Schema.decodeUnknownEffect(TessRsiStartCycleRequest);
+const decodeRsiApprovalDecision = Schema.decodeUnknownEffect(TessRsiApprovalDecisionRequest);
+const decodeRsiKillSwitch = Schema.decodeUnknownEffect(TessRsiKillSwitchRequest);
+const decodeRsiRollback = Schema.decodeUnknownEffect(TessRsiRollbackRequest);
 const encodeStreamEvent = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(TessRuntimeStreamEvent)),
 );
@@ -139,6 +157,7 @@ const encodeProfileEvent = Schema.encodeEffect(
 const encodeLiveEvent = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(TessLiveActivityEvent)),
 );
+const encodeRsiEvent = Schema.encodeEffect(Schema.fromJsonString(Schema.toCodecJson(TessRsiEvent)));
 const decodeLimit = Schema.decodeUnknownOption(
   Schema.NumberFromString.check(Schema.isBetween({ minimum: 1, maximum: 500 })),
 );
@@ -917,6 +936,117 @@ const contextPreviewRoute = HttpRouter.add(
   }),
 );
 
+const rsiErrorStatus = (error: TessRsiService.TessRsiServiceError) => {
+  if (error.code === "proposal_not_found") return 404;
+  if (error.code === "kill_switch_engaged" || error.code === "already_running") return 409;
+  return 500;
+};
+
+const rsiJson = <A>(effect: Effect.Effect<A, TessRsiService.TessRsiServiceError>) =>
+  effect.pipe(
+    Effect.map((value) => HttpServerResponse.jsonUnsafe(value, { headers: NO_STORE })),
+    Effect.catchTags({
+      TessRsiServiceError: (error) => Effect.succeed(refusal(rsiErrorStatus(error), error.code)),
+    }),
+  );
+
+const rsiStatusRoute = HttpRouter.add(
+  "GET",
+  TESS_RSI_STATUS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const service = yield* TessRsiService.TessRsiService;
+    return yield* rsiJson(service.status());
+  }),
+);
+
+const rsiCycleRoute = HttpRouter.add(
+  "POST",
+  TESS_RSI_CYCLE_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeRsiStartCycle);
+    if (body === undefined) return invalidBody("invalid_request");
+    const service = yield* TessRsiService.TessRsiService;
+    return yield* rsiJson(service.startCycle(body));
+  }),
+);
+
+const rsiApprovalPageRoute = HttpRouter.add(
+  "GET",
+  TESS_RSI_APPROVAL_PAGE_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const service = yield* TessRsiService.TessRsiService;
+    return yield* rsiJson(service.approvalPage());
+  }),
+);
+
+const rsiApprovalDecisionRoute = HttpRouter.add(
+  "POST",
+  TESS_RSI_APPROVAL_DECISION_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeRsiApprovalDecision);
+    if (body === undefined) return invalidBody("invalid_request");
+    const service = yield* TessRsiService.TessRsiService;
+    return yield* rsiJson(service.decideApproval(body));
+  }),
+);
+
+const rsiKillSwitchRoute = HttpRouter.add(
+  "POST",
+  TESS_RSI_KILL_SWITCH_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeRsiKillSwitch);
+    if (body === undefined) return invalidBody("invalid_request");
+    const service = yield* TessRsiService.TessRsiService;
+    return yield* rsiJson(service.setKillSwitch(body));
+  }),
+);
+
+const rsiRollbackRoute = HttpRouter.add(
+  "POST",
+  TESS_RSI_ROLLBACK_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeRsiRollback);
+    if (body === undefined) return invalidBody("invalid_request");
+    const service = yield* TessRsiService.TessRsiService;
+    return yield* rsiJson(service.rollback(body));
+  }),
+);
+
+const rsiCapabilitiesRoute = HttpRouter.add(
+  "GET",
+  TESS_RSI_CAPABILITIES_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const service = yield* TessRsiService.TessRsiService;
+    const capabilities = yield* service.capabilities();
+    return HttpServerResponse.jsonUnsafe({ capabilities }, { headers: NO_STORE });
+  }),
+);
+
+const rsiEventsRoute = HttpRouter.add(
+  "GET",
+  TESS_RSI_EVENTS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const service = yield* TessRsiService.TessRsiService;
+    return eventStreamResponse(service.events, encodeRsiEvent);
+  }),
+);
+
 /** Tess's fast server-side agent runtime: status, turns as server-sent events, confirmations. */
 export const layer = Layer.mergeAll(
   statusRoute,
@@ -961,4 +1091,12 @@ export const layer = Layer.mergeAll(
   liveActionRoute("restore", TESS_RUNTIME_LIVE_RESTORE_PATH),
   liveEventsRoute,
   contextPreviewRoute,
+  rsiStatusRoute,
+  rsiCycleRoute,
+  rsiApprovalPageRoute,
+  rsiApprovalDecisionRoute,
+  rsiKillSwitchRoute,
+  rsiRollbackRoute,
+  rsiCapabilitiesRoute,
+  rsiEventsRoute,
 );

@@ -33,6 +33,13 @@ import {
   TESS_RUNTIME_STATUS_PATH,
   TESS_RUNTIME_TRACES_PATH,
   TESS_RUNTIME_TURN_PATH,
+  TESS_RSI_APPROVAL_DECISION_PATH,
+  TESS_RSI_APPROVAL_PAGE_PATH,
+  TESS_RSI_CAPABILITIES_PATH,
+  TESS_RSI_CYCLE_PATH,
+  TESS_RSI_KILL_SWITCH_PATH,
+  TESS_RSI_ROLLBACK_PATH,
+  TESS_RSI_STATUS_PATH,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Effect from "effect/Effect";
@@ -51,6 +58,7 @@ import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
 import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
 import * as TessTraceRecorder from "./TessTraceRecorder.ts";
+import * as TessRsiService from "./rsi/TessRsiService.ts";
 
 interface Reply {
   /** One model response's SSE frames, as the provider would send them. */
@@ -228,6 +236,7 @@ const withServer = <A, E>(
     const layerRoutes = TessHttp.layer.pipe(
       Layer.provideMerge(layerRuntime),
       Layer.provideMerge(layerTessRuntimeTestSupport),
+      Layer.provideMerge(TessRsiService.layer(`${directory}/rsi`)),
       Layer.provideMerge(
         input.unauthenticated === true
           ? layerUnauthenticated
@@ -768,6 +777,68 @@ describe("Tess runtime routes", () => {
         expect(profileEvents.status).toBe(200);
         const liveEvents = yield* Effect.promise(() => call(TESS_RUNTIME_LIVE_EVENTS_PATH));
         expect(liveEvents.status).toBe(200);
+      }),
+    ),
+  );
+
+  it.effect("serves RSI approval data and refuses it without the operate scope", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const status = yield* Effect.promise(() => call(TESS_RSI_STATUS_PATH));
+        expect(status.status).toBe(200);
+        const cycle = yield* Effect.promise(() =>
+          postJson(TESS_RSI_CYCLE_PATH, { maxVariants: 6 }, call),
+        );
+        expect(cycle.status).toBe(200);
+        const cycleBody = (yield* Effect.promise(() => cycle.json())) as {
+          readonly proposals: ReadonlyArray<{ readonly id: string; readonly status: string }>;
+          readonly variants: ReadonlyArray<unknown>;
+        };
+        expect(cycleBody.variants).toHaveLength(6);
+        expect(cycleBody.proposals).toHaveLength(3);
+        const proposal = cycleBody.proposals[0];
+
+        const page = yield* Effect.promise(() => call(TESS_RSI_APPROVAL_PAGE_PATH));
+        expect(page.status).toBe(200);
+        const pageBody = (yield* Effect.promise(() => page.json())) as {
+          readonly pendingProposals: ReadonlyArray<{ readonly id: string }>;
+          readonly capabilities: ReadonlyArray<unknown>;
+        };
+        expect(pageBody.pendingProposals.map((entry) => entry.id)).toContain(proposal.id);
+        expect(pageBody.capabilities.length).toBeGreaterThanOrEqual(7);
+
+        const approved = yield* Effect.promise(() =>
+          postJson(
+            TESS_RSI_APPROVAL_DECISION_PATH,
+            { proposalId: proposal.id, approved: true },
+            call,
+          ),
+        );
+        expect(approved.status).toBe(200);
+        const rolledBack = yield* Effect.promise(() =>
+          postJson(TESS_RSI_ROLLBACK_PATH, { proposalId: proposal.id }, call),
+        );
+        expect(rolledBack.status).toBe(200);
+        const rollbackBody = (yield* Effect.promise(() => rolledBack.json())) as {
+          readonly proposal: { readonly status: string };
+        };
+        expect(rollbackBody.proposal.status).toBe("rolled_back");
+
+        const capabilities = yield* Effect.promise(() => call(TESS_RSI_CAPABILITIES_PATH));
+        expect(capabilities.status).toBe(200);
+      }),
+    ),
+  );
+
+  it.effect("refuses RSI routes without the operate scope", () =>
+    withServer({ replies: [], scopes: [AuthOrchestrationReadScope] }, ({ call }) =>
+      Effect.gen(function* () {
+        const status = yield* Effect.promise(() => call(TESS_RSI_STATUS_PATH));
+        expect(status.status).toBe(403);
+        const kill = yield* Effect.promise(() =>
+          postJson(TESS_RSI_KILL_SWITCH_PATH, { engaged: true }, call),
+        );
+        expect(kill.status).toBe(403);
       }),
     ),
   );

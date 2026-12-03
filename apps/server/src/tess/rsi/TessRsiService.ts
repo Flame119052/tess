@@ -1,0 +1,512 @@
+import type {
+  TessRsiApprovalDecisionRequest,
+  TessRsiApprovalDecisionResponse,
+  TessRsiApprovalPage,
+  TessRsiCapabilityRow,
+  TessRsiCycleState,
+  TessRsiEvent,
+  TessRsiKillSwitchRequest,
+  TessRsiKillSwitchResponse,
+  TessRsiProposal,
+  TessRsiRollbackRequest,
+  TessRsiRollbackResponse,
+  TessRsiStartCycleRequest,
+  TessRsiStartCycleResponse,
+  TessRsiStatusResponse,
+  TessRsiVariant,
+} from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+
+import * as TessRsiArchive from "./TessRsiArchive.ts";
+import * as TessRsiEngine from "./TessRsiEngine.ts";
+import * as TessRsiLedger from "./TessRsiLedger.ts";
+import { defaultTessRsiBudget } from "./TessRsiSafety.ts";
+import * as TessRsiSealedEvalStore from "./TessRsiSealedEvalStore.ts";
+
+export class TessRsiServiceError extends Schema.TaggedError<TessRsiServiceError>()(
+  "TessRsiServiceError",
+  {
+    code: Schema.Literals([
+      "already_running",
+      "kill_switch_engaged",
+      "proposal_not_found",
+      "proposal_not_applied",
+      "engine_failed",
+      "archive_failed",
+      "ledger_failed",
+    ]),
+    detail: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return `Tess RSI failed (${this.code}): ${this.detail}`;
+  }
+}
+
+interface RsiState {
+  readonly running: boolean;
+  readonly killSwitchEngaged: boolean;
+  readonly activeCycle: TessRsiCycleState | null;
+  readonly recentCycles: ReadonlyArray<TessRsiCycleState>;
+  readonly proposals: ReadonlyArray<TessRsiProposal>;
+  readonly budget: ReturnType<typeof defaultTessRsiBudget>;
+  readonly overlays: Readonly<Record<string, string>>;
+}
+
+const initialState = (): RsiState => ({
+  running: false,
+  killSwitchEngaged: false,
+  activeCycle: null,
+  recentCycles: [],
+  proposals: [],
+  budget: defaultTessRsiBudget(),
+  overlays: {},
+});
+
+const tessRsiCapabilityTable = (): ReadonlyArray<TessRsiCapabilityRow> => [
+  {
+    layer: "tess-tool-descriptions",
+    signalSource: "synthetic replay only; real traces intentionally unavailable",
+    candidateType: "structured tool-description text variants",
+    gate: "deterministic proxy replay, budget, artifact safety, adversarial reviewer",
+    rollback: "real rollback of the isolated RSI overlay; no product file is patched",
+    autonomy: "sandboxed-cycle",
+    status: "simulated",
+    notes:
+      "Pipeline and state transitions are real; model behavior and generation are deterministic v1 substitutes.",
+  },
+  {
+    layer: "rsi-engine",
+    signalSource: "sealed meta-eval registered",
+    candidateType: "engine configuration proposals",
+    gate: "same immutable gate plus meta-eval; self-editing disabled",
+    rollback: "proposal-only",
+    autonomy: "proposal-only",
+    status: "proposal-only",
+    notes:
+      "The improver is a governed target, never a candidate-controlled writer of its scorer or gate.",
+  },
+  {
+    layer: "kstack-harness",
+    signalSource: "read-only research input",
+    candidateType: "owner-facing proposal text",
+    gate: "explicit owner approval outside the repo",
+    rollback: "proposal-only",
+    autonomy: "proposal-only",
+    status: "proposal-only",
+    notes: "No kstack file is changed by this system.",
+  },
+  {
+    layer: "tess-agent",
+    signalSource: "future trusted runtime signals",
+    candidateType: "prompt/context/routing proposals",
+    gate: "future runtime replay and real-surface verification",
+    rollback: "branch/checkpoint required",
+    autonomy: "disabled",
+    status: "unavailable",
+    notes: "Not enabled in v1 because real trace access and runtime replay are not yet safe.",
+  },
+  {
+    layer: "tess-memory",
+    signalSource: "future kernel privacy-preserving signals",
+    candidateType: "memory policy proposals",
+    gate: "future kernel invariant and privacy tests",
+    rollback: "database migration rollback required",
+    autonomy: "disabled",
+    status: "unavailable",
+    notes: "Memory policy is explicitly out of scope for autonomous v1 changes.",
+  },
+  {
+    layer: "tess-voice",
+    signalSource: "future synthetic acoustic/latency evals",
+    candidateType: "voice prompt/model-routing proposals",
+    gate: "future acoustic quality and latency evals",
+    rollback: "model/config rollback required",
+    autonomy: "disabled",
+    status: "unavailable",
+    notes: "No voice weights or voice-lab files are touched.",
+  },
+  {
+    layer: "t3-app",
+    signalSource: "future product verification traces",
+    candidateType: "small app behavior proposals",
+    gate: "future app tests plus real client verification",
+    rollback: "branch revert required",
+    autonomy: "disabled",
+    status: "unavailable",
+    notes: "No app code is modified by RSI v1.",
+  },
+];
+
+export class TessRsiService extends Context.Service<
+  TessRsiService,
+  {
+    readonly status: () => Effect.Effect<TessRsiStatusResponse, TessRsiServiceError>;
+    readonly startCycle: (
+      request: TessRsiStartCycleRequest,
+    ) => Effect.Effect<TessRsiStartCycleResponse, TessRsiServiceError>;
+    readonly approvalPage: () => Effect.Effect<TessRsiApprovalPage, TessRsiServiceError>;
+    readonly decideApproval: (
+      request: TessRsiApprovalDecisionRequest,
+    ) => Effect.Effect<TessRsiApprovalDecisionResponse, TessRsiServiceError>;
+    readonly setKillSwitch: (
+      request: TessRsiKillSwitchRequest,
+    ) => Effect.Effect<TessRsiKillSwitchResponse, TessRsiServiceError>;
+    readonly rollback: (
+      request: TessRsiRollbackRequest,
+    ) => Effect.Effect<TessRsiRollbackResponse, TessRsiServiceError>;
+    readonly capabilities: () => Effect.Effect<ReadonlyArray<TessRsiCapabilityRow>>;
+    readonly events: Stream.Stream<TessRsiEvent>;
+  }
+>()("t3/tess/rsi/TessRsiService") {}
+
+const nowIso = Effect.map(Clock.currentTimeMillis, (ms) =>
+  DateTime.formatIso(DateTime.makeUnsafe(ms)),
+);
+
+const make = Effect.fn("TessRsiService.make")(function* () {
+  const engine = yield* TessRsiEngine.TessRsiEngine;
+  const archive = yield* TessRsiArchive.TessRsiArchive;
+  const ledger = yield* TessRsiLedger.TessRsiLedger;
+  const stateRef = yield* Ref.make(initialState());
+  const pubsub = yield* PubSub.unbounded<TessRsiEvent>();
+  let killSwitchEngaged = false;
+
+  const publish = (event: TessRsiEvent) => PubSub.publish(pubsub, event).pipe(Effect.ignore);
+
+  const serviceError = (code: TessRsiServiceError["code"], detail: string, cause?: unknown) =>
+    new TessRsiServiceError({ code, detail, ...(cause !== undefined ? { cause } : {}) });
+
+  const status: TessRsiService["Service"]["status"] = Effect.fn("TessRsiService.status")(
+    function* () {
+      const state = yield* Ref.get(stateRef);
+      const variants = yield* archive
+        .list()
+        .pipe(
+          Effect.mapError((cause) =>
+            serviceError("archive_failed", "Could not read the RSI archive.", cause),
+          ),
+        );
+      return {
+        enabled: true,
+        running: state.running,
+        killSwitchEngaged: state.killSwitchEngaged,
+        activeCycle: state.activeCycle,
+        budget: state.budget,
+        archiveSize: variants.length,
+        proposalCount: state.proposals.length,
+      } satisfies TessRsiStatusResponse;
+    },
+  );
+
+  const startCycle: TessRsiService["Service"]["startCycle"] = Effect.fn(
+    "TessRsiService.startCycle",
+  )(function* (request) {
+    const state = yield* Ref.get(stateRef);
+    if (state.killSwitchEngaged) {
+      return yield* serviceError("kill_switch_engaged", "The RSI kill switch is engaged.");
+    }
+    if (state.running) {
+      return yield* serviceError("already_running", "An RSI cycle is already running.");
+    }
+    yield* Ref.update(stateRef, (current) => ({ ...current, running: true }));
+    const result = yield* engine
+      .runCycle({
+        maxVariants: request.maxVariants,
+        killSwitchEngaged: () => killSwitchEngaged,
+      })
+      .pipe(
+        Effect.mapError((cause) => serviceError("engine_failed", "The RSI cycle failed.", cause)),
+        Effect.ensuring(Ref.update(stateRef, (current) => ({ ...current, running: false }))),
+      );
+
+    const at = yield* nowIso;
+    yield* publish({
+      type: "cycle_started",
+      at,
+      cycleId: result.cycle.id,
+      layer: result.cycle.layer,
+      target: result.cycle.target,
+    });
+    for (const variant of result.variants) {
+      if (variant.expensiveScore !== null) {
+        yield* publish({
+          type: "variant_scored",
+          at,
+          cycleId: result.cycle.id,
+          variantId: variant.id,
+          stage: "expensive",
+          score: variant.expensiveScore,
+        });
+      }
+    }
+    for (const proposal of result.proposals) {
+      yield* publish({
+        type: "proposal_created",
+        at,
+        cycleId: result.cycle.id,
+        proposalId: proposal.id,
+        variantId: proposal.variantId,
+      });
+    }
+    yield* publish({
+      type: "cycle_completed",
+      at,
+      cycleId: result.cycle.id,
+      variantsGenerated: result.variants.length,
+      proposalsCreated: result.proposals.length,
+    });
+
+    yield* Ref.update(stateRef, (current) => ({
+      ...current,
+      activeCycle: null,
+      recentCycles: [result.cycle, ...current.recentCycles].slice(0, 10),
+      proposals: [...result.proposals, ...current.proposals],
+      budget: {
+        ...current.budget,
+        usedVariants: current.budget.usedVariants + result.variants.length,
+        usedProposals: current.budget.usedProposals + result.proposals.length,
+        usedCostUnits:
+          current.budget.usedCostUnits +
+          result.variants.reduce((total, variant) => total + variant.costUnits, 0),
+        usedRuntimeMs:
+          current.budget.usedRuntimeMs +
+          result.variants.reduce((total, variant) => total + variant.latencyMs, 0),
+      },
+    }));
+    return {
+      cycle: result.cycle,
+      variants: [...result.variants],
+      proposals: [...result.proposals],
+    } satisfies TessRsiStartCycleResponse;
+  });
+
+  const approvalPage: TessRsiService["Service"]["approvalPage"] = Effect.fn(
+    "TessRsiService.approvalPage",
+  )(function* () {
+    const state = yield* Ref.get(stateRef);
+    const variants = yield* archive
+      .list()
+      .pipe(
+        Effect.mapError((cause) =>
+          serviceError("archive_failed", "Could not read the RSI archive.", cause),
+        ),
+      );
+    const counts = new Map<TessRsiVariant["status"], number>();
+    for (const variant of variants)
+      counts.set(variant.status, (counts.get(variant.status) ?? 0) + 1);
+    const bestVariants = variants
+      .filter((variant) => variant.expensiveScore !== null)
+      .sort(
+        (left, right) =>
+          (right.expensiveScore?.passRate ?? 0) - (left.expensiveScore?.passRate ?? 0),
+      )
+      .slice(0, 5);
+    return {
+      generatedAt: yield* nowIso,
+      killSwitchEngaged: state.killSwitchEngaged,
+      activeCycle: state.activeCycle,
+      recentCycles: state.recentCycles.slice(0, 5),
+      budget: state.budget,
+      pendingProposals: state.proposals.filter((proposal) => proposal.status === "pending"),
+      recentProposals: state.proposals.slice(0, 10),
+      archiveCounts: [...counts.entries()].map(([status, count]) => ({ status, count })),
+      bestVariants,
+      capabilities: tessRsiCapabilityTable(),
+    } satisfies TessRsiApprovalPage;
+  });
+
+  const decideApproval: TessRsiService["Service"]["decideApproval"] = Effect.fn(
+    "TessRsiService.decideApproval",
+  )(function* (request) {
+    const state = yield* Ref.get(stateRef);
+    const proposal = state.proposals.find((entry) => entry.id === request.proposalId);
+    if (proposal === undefined) {
+      return yield* serviceError(
+        "proposal_not_found",
+        `Proposal ${request.proposalId} was not found.`,
+      );
+    }
+    const at = yield* nowIso;
+    const next: TessRsiProposal = {
+      ...proposal,
+      status: request.approved ? "applied" : "rejected",
+      resolvedAt: at,
+      approver: "owner",
+    };
+    yield* Ref.update(stateRef, (current) => ({
+      ...current,
+      proposals: current.proposals.map((entry) => (entry.id === proposal.id ? next : entry)),
+      overlays: request.approved
+        ? { ...current.overlays, [proposal.artifact.toolName]: proposal.artifact.after }
+        : current.overlays,
+    }));
+    if (request.approved) {
+      const variant = yield* archive
+        .get(proposal.variantId)
+        .pipe(
+          Effect.mapError((cause) =>
+            serviceError("archive_failed", "Could not read the approved variant.", cause),
+          ),
+        );
+      yield* archive
+        .appendRevision({ ...variant, status: "applied" })
+        .pipe(
+          Effect.mapError((cause) =>
+            serviceError("archive_failed", "Could not archive approval.", cause),
+          ),
+        );
+    }
+    yield* ledger
+      .append({
+        type: request.approved ? "proposal_applied" : "proposal_rejected",
+        actor: "owner",
+        payload: {
+          proposalId: proposal.id,
+          variantId: proposal.variantId,
+          reason: request.reason ?? null,
+          rollbackCommand: proposal.rollbackCommand,
+        },
+      })
+      .pipe(
+        Effect.mapError((cause) =>
+          serviceError("ledger_failed", "Could not record the approval decision.", cause),
+        ),
+      );
+    yield* publish({ type: "proposal_resolved", at, proposalId: proposal.id, status: next.status });
+    return { proposal: next } satisfies TessRsiApprovalDecisionResponse;
+  });
+
+  const setKillSwitch: TessRsiService["Service"]["setKillSwitch"] = Effect.fn(
+    "TessRsiService.setKillSwitch",
+  )(function* (request) {
+    killSwitchEngaged = request.engaged;
+    yield* Ref.update(stateRef, (current) => ({
+      ...current,
+      killSwitchEngaged: request.engaged,
+    }));
+    if (request.engaged) {
+      const at = yield* nowIso;
+      yield* ledger
+        .append({
+          type: "kill_switch_engaged",
+          actor: "owner",
+          payload: { reason: request.reason ?? null },
+        })
+        .pipe(
+          Effect.mapError((cause) =>
+            serviceError("ledger_failed", "Could not record the kill switch.", cause),
+          ),
+        );
+      yield* publish({
+        type: "kill_switch_engaged",
+        at,
+        reason: request.reason ?? "owner engaged the kill switch",
+      });
+    }
+    return { killSwitchEngaged: request.engaged } satisfies TessRsiKillSwitchResponse;
+  });
+
+  const rollback: TessRsiService["Service"]["rollback"] = Effect.fn("TessRsiService.rollback")(
+    function* (request) {
+      const state = yield* Ref.get(stateRef);
+      const proposal = state.proposals.find((entry) => entry.id === request.proposalId);
+      if (proposal === undefined) {
+        return yield* serviceError(
+          "proposal_not_found",
+          `Proposal ${request.proposalId} was not found.`,
+        );
+      }
+      if (proposal.status !== "applied") {
+        return yield* serviceError(
+          "proposal_not_applied",
+          `Proposal ${request.proposalId} is ${proposal.status}, not applied.`,
+        );
+      }
+      const at = yield* nowIso;
+      const restoredArtifact = {
+        ...proposal.artifact,
+        before: proposal.artifact.after,
+        after: proposal.artifact.before,
+      };
+      const rolledBack: TessRsiProposal = {
+        ...proposal,
+        status: "rolled_back",
+        resolvedAt: at,
+      };
+      yield* Ref.update(stateRef, (current) => ({
+        ...current,
+        proposals: current.proposals.map((entry) =>
+          entry.id === proposal.id ? rolledBack : entry,
+        ),
+        overlays: { ...current.overlays, [proposal.artifact.toolName]: proposal.artifact.before },
+      }));
+      const variant = yield* archive
+        .get(proposal.variantId)
+        .pipe(
+          Effect.mapError((cause) =>
+            serviceError("archive_failed", "Could not read the rollback variant.", cause),
+          ),
+        );
+      yield* archive
+        .appendRevision({ ...variant, status: "rolled_back" })
+        .pipe(
+          Effect.mapError((cause) =>
+            serviceError("archive_failed", "Could not archive rollback.", cause),
+          ),
+        );
+      yield* ledger
+        .append({
+          type: "rollback_completed",
+          actor: "owner",
+          payload: {
+            proposalId: proposal.id,
+            variantId: proposal.variantId,
+            restoredTool: proposal.artifact.toolName,
+          },
+        })
+        .pipe(
+          Effect.mapError((cause) =>
+            serviceError("ledger_failed", "Could not record rollback.", cause),
+          ),
+        );
+      yield* publish({
+        type: "rollback_completed",
+        at,
+        proposalId: proposal.id,
+        variantId: proposal.variantId,
+      });
+      return { proposal: rolledBack, restoredArtifact } satisfies TessRsiRollbackResponse;
+    },
+  );
+
+  return TessRsiService.of({
+    status,
+    startCycle,
+    approvalPage,
+    decideApproval,
+    setKillSwitch,
+    rollback,
+    capabilities: () => Effect.succeed(tessRsiCapabilityTable()),
+    events: Stream.fromPubSub(pubsub),
+  });
+});
+
+export const layer = (stateDir: string) => {
+  const rsiDir = `${stateDir}/tess/rsi`;
+  return Layer.effect(TessRsiService, make()).pipe(
+    Layer.provideMerge(TessRsiEngine.layer),
+    Layer.provideMerge(TessRsiSealedEvalStore.layer(`${rsiDir}/sealed`)),
+    Layer.provideMerge(TessRsiArchive.layer(`${rsiDir}/variants.jsonl`)),
+    Layer.provideMerge(TessRsiLedger.layer(`${rsiDir}/ledger.jsonl`)),
+  );
+};
