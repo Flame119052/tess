@@ -14,6 +14,7 @@ import {
   TESS_RUNTIME_MEMORY_FORGET_PATH,
   TESS_RUNTIME_MEMORY_PATH,
   TESS_RUNTIME_MEMORY_PIN_PATH,
+  TESS_RUNTIME_POLICY_PATH,
   TESS_RUNTIME_PROFILE_EVENTS_PATH,
   TESS_RUNTIME_PROFILE_PATH,
   TESS_RUNTIME_PROFILE_RESET_PATH,
@@ -243,6 +244,18 @@ const statusRoute = HttpRouter.add(
         TessRuntimeError: (error) => Effect.succeed(refusal(500, error.code)),
       }),
     );
+  }),
+);
+
+const policyRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_POLICY_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const runtime = yield* TessRuntimeService.TessRuntimeService;
+    const policy = yield* runtime.riskPolicy;
+    return HttpServerResponse.jsonUnsafe(policy, { headers: NO_STORE });
   }),
 );
 
@@ -1145,6 +1158,7 @@ const tessRuntimeMiddleware = HttpRouter.middleware<{
 const runtimeRoutes = Layer.mergeAll(
   statusRoute,
   turnRoute,
+  policyRoute,
   confirmRoute,
   abortRoute,
   resetRoute,

@@ -19,6 +19,7 @@ import {
   forgetTessRuntimeMemory,
   getTessRuntimeLiveActivity,
   getTessRuntimeProfile,
+  getTessRuntimeRiskPolicy,
   getTessRuntimeStatus,
   interpretTessSessionReply,
   listTessRuntimeMemories,
@@ -219,6 +220,27 @@ describe("Tess runtime client", () => {
 
     await expect(getTessRuntimeStatus(prepared(bearer), fetchMock)).resolves.toEqual(status);
     expect(fetchMock.mock.calls[0]![0]).toBe("https://tess.example.test/api/tess/runtime/status");
+  });
+
+  it("reads the risky-action policy as JSON", async () => {
+    const policy = {
+      policy: [
+        {
+          riskLevel: "destructive",
+          confirmation: "owner_presence",
+          challenge: "blink",
+          summary: "Deletes, overwrites, revokes, or otherwise destroys data.",
+          examples: ["delete files"],
+        },
+      ],
+      tools: [{ name: "delete_file", description: "Delete a file", riskLevel: "destructive" }],
+    };
+    const fetchMock = vi.fn<Fetch>(async () => Response.json(policy));
+
+    await expect(getTessRuntimeRiskPolicy(prepared(bearer), fetchMock)).resolves.toEqual(policy);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("https://tess.example.test/api/tess/runtime/policy");
+    expect(init?.method).toBe("GET");
   });
 
   it("pins a session open through the maintain route", async () => {

@@ -124,6 +124,7 @@ import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.t
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as Keybindings from "./keybindings.ts";
+import * as IdentityVerification from "./identity/IdentityVerificationService.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
@@ -1590,6 +1591,7 @@ export const layerWsRpc = (
       const storageCleanup = yield* StorageCleanup.StorageCleanup;
       const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const identityVerification = yield* IdentityVerification.IdentityVerificationService;
       const hostEnvironment = yield* HostProcess.Environment;
       const secretResolver = yield* SecretResolver.SecretResolver;
       const peerLinks = yield* PeerLinks.PeerLinks;
@@ -2873,6 +2875,14 @@ export const layerWsRpc = (
               : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch);
             return ServerSettings.redactServerSettingsForClient(settings, settingsClient);
           }),
+        [WS_METHODS.identityStatus]: (_input) => identityVerification.status,
+        [WS_METHODS.identityEnroll]: (input) => identityVerification.enroll(input),
+        [WS_METHODS.identityVerify]: (input) => identityVerification.verify(input),
+        [WS_METHODS.identityReset]: (_input) => identityVerification.reset,
+        [WS_METHODS.identityCancel]: (input) => identityVerification.cancel(input),
+        [WS_METHODS.identitySubscribe]: (_input) => Stream.unwrap(identityVerification.subscribe),
+        [WS_METHODS.identityEventsSubscribe]: (_input) =>
+          Stream.unwrap(identityVerification.subscribeEvents),
         [WS_METHODS.serverDiscoverSourceControl]: (_input) => sourceControlDiscovery.discover,
         [WS_METHODS.serverCheckSecretSource]: (input) => secretCheck.check(input.source),
         [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>

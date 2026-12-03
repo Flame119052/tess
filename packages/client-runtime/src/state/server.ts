@@ -1533,6 +1533,41 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverPrepareTriage,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
+    identityStatus: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:identity-status",
+      tag: WS_METHODS.identityStatus,
+      staleTimeMs: 5_000,
+    }),
+    identityRequests: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:identity-requests",
+      tag: WS_METHODS.identitySubscribe,
+      idleTtlMs: 0,
+    }),
+    identityEvents: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:identity-events",
+      tag: WS_METHODS.identityEventsSubscribe,
+      idleTtlMs: 0,
+    }),
+    identityEnroll: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:identity-enroll",
+      tag: WS_METHODS.identityEnroll,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
+    identityVerify: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:identity-verify",
+      tag: WS_METHODS.identityVerify,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
+    identityReset: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:identity-reset",
+      tag: WS_METHODS.identityReset,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
+    identityCancel: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:identity-cancel",
+      tag: WS_METHODS.identityCancel,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
     databaseStorage,
     databaseCompactionRecommendations,
     reclaimDatabaseSpace: createEnvironmentRpcCommand(runtime, {

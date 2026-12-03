@@ -17,6 +17,7 @@ export {
   forgetTessRuntimeMemory,
   getTessRuntimeLiveActivity,
   getTessRuntimeProfile,
+  getTessRuntimeRiskPolicy,
   getTessRuntimeStatus,
   listTessRuntimeMemories,
   listTessRuntimeProactiveSuggestions,

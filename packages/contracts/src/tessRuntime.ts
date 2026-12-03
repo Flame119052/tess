@@ -1,6 +1,11 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  IdentityVerificationChallenge,
+  IdentityVerificationFailureReason,
+  IdentityVerificationMethod,
+} from "./identity.ts";
 import { SettingsSecretValue } from "./settingsSecretValue.ts";
 
 export const TESS_RUNTIME_STATUS_PATH = "/api/tess/runtime/status";
@@ -9,6 +14,7 @@ export const TESS_RUNTIME_CONFIRM_PATH = "/api/tess/runtime/confirm";
 export const TESS_RUNTIME_ABORT_PATH = "/api/tess/runtime/abort";
 export const TESS_RUNTIME_RESET_PATH = "/api/tess/runtime/reset";
 export const TESS_RUNTIME_TRACES_PATH = "/api/tess/runtime/traces";
+export const TESS_RUNTIME_POLICY_PATH = "/api/tess/runtime/policy";
 export const TESS_RUNTIME_SESSION_MAINTAIN_PATH = "/api/tess/runtime/session/maintain";
 export const TESS_RUNTIME_SESSION_RESPOND_PATH = "/api/tess/runtime/session/respond";
 export const TESS_RUNTIME_SESSION_EVENTS_PATH = "/api/tess/runtime/session/events";
@@ -58,8 +64,169 @@ export const TessRuntimeProviderMode = Schema.Literals([
 ]);
 export type TessRuntimeProviderMode = typeof TessRuntimeProviderMode.Type;
 
-export const TessToolRiskLevel = Schema.Literals(["read", "reversible", "destructive"]);
+export const TessToolRiskLevel = Schema.Literals([
+  "read",
+  "reversible",
+  "sensitive",
+  "destructive",
+]);
 export type TessToolRiskLevel = typeof TessToolRiskLevel.Type;
+
+/** Whether a risk class may run directly or must be attested by the device owner first. */
+export const TessRiskConfirmation = Schema.Literals(["none", "owner_presence"]);
+export type TessRiskConfirmation = typeof TessRiskConfirmation.Type;
+
+export const TessConfirmationLayer = Schema.Literals(["voice", "face", "touchid"]);
+export type TessConfirmationLayer = typeof TessConfirmationLayer.Type;
+
+export const TessConfirmationLayerRequirement = Schema.Literals(["always", "when_face_absent"]);
+export type TessConfirmationLayerRequirement = typeof TessConfirmationLayerRequirement.Type;
+
+export const TessConfirmationLayerPolicy = Schema.Struct({
+  layer: TessConfirmationLayer,
+  requirement: TessConfirmationLayerRequirement,
+  summary: Schema.String,
+});
+export type TessConfirmationLayerPolicy = typeof TessConfirmationLayerPolicy.Type;
+
+/**
+ * Owner presence is a layered decision, not a fallback chain the server can silently skip.
+ * Voice always comes first; Touch ID is only a substitute for a face that could not be present
+ * at all, never for a face that was present and failed verification.
+ */
+export const TESS_CONFIRMATION_LAYER_POLICY = [
+  {
+    layer: "voice",
+    requirement: "always",
+    summary: "The owner answers yes out loud; speaker matching is enforced when available.",
+  },
+  {
+    layer: "face",
+    requirement: "always",
+    summary: "Beyond-Glance proves the owner is present for the exact action.",
+  },
+  {
+    layer: "touchid",
+    requirement: "when_face_absent",
+    summary: "Touch ID is used only when there is no camera, no face in frame, or no enrollment.",
+  },
+] as const satisfies ReadonlyArray<{
+  readonly layer: TessConfirmationLayer;
+  readonly requirement: TessConfirmationLayerRequirement;
+  readonly summary: string;
+}>;
+
+export const TessRiskPolicyEntry = Schema.Struct({
+  riskLevel: TessToolRiskLevel,
+  confirmation: TessRiskConfirmation,
+  confirmationLayers: Schema.Array(TessConfirmationLayerPolicy),
+  challenge: IdentityVerificationChallenge,
+  summary: Schema.String,
+  examples: Schema.Array(Schema.String),
+});
+export type TessRiskPolicyEntry = typeof TessRiskPolicyEntry.Type;
+
+/**
+ * The risky-action policy is data so server, MCP, and UI render the same boundary. `sensitive`
+ * actions act for the owner outside the local workspace; `destructive` actions destroy or overwrite.
+ */
+export const TESS_TOOL_RISK_POLICY = [
+  {
+    riskLevel: "read",
+    confirmation: "none",
+    confirmationLayers: [],
+    challenge: "none",
+    summary: "Reads state or returns information without changing anything.",
+    examples: ["read a file", "inspect status", "search the workspace"],
+  },
+  {
+    riskLevel: "reversible",
+    confirmation: "none",
+    confirmationLayers: [],
+    challenge: "none",
+    summary: "Changes local state in a way Tess can undo or the owner can easily reverse.",
+    examples: ["edit a draft", "rename a local artifact"],
+  },
+  {
+    riskLevel: "sensitive",
+    confirmation: "owner_presence",
+    confirmationLayers: TESS_CONFIRMATION_LAYER_POLICY,
+    challenge: "none",
+    summary:
+      "Acts externally or submits something for the owner, so presence must be proven first.",
+    examples: [
+      "send a message",
+      "push commits",
+      "run a shell command",
+      "make a purchase",
+      "submit a form on screen",
+    ],
+  },
+  {
+    riskLevel: "destructive",
+    confirmation: "owner_presence",
+    confirmationLayers: TESS_CONFIRMATION_LAYER_POLICY,
+    challenge: "blink",
+    summary: "Deletes, overwrites, revokes, or otherwise destroys data.",
+    examples: ["delete files", "drop data", "revoke access"],
+  },
+] as const satisfies ReadonlyArray<{
+  readonly riskLevel: TessToolRiskLevel;
+  readonly confirmation: TessRiskConfirmation;
+  readonly confirmationLayers: ReadonlyArray<TessConfirmationLayerPolicy>;
+  readonly challenge: IdentityVerificationChallenge;
+  readonly summary: string;
+  readonly examples: ReadonlyArray<string>;
+}>;
+
+/** The answer Tess heard out loud. The server never treats this alone as owner presence. */
+export const TessVoiceHeard = Schema.Literals(["yes", "no"]);
+export type TessVoiceHeard = typeof TessVoiceHeard.Type;
+
+/** Speaker verification state: unavailable means the future speaker module is not installed yet. */
+export const TessSpeakerMatch = Schema.Literals(["matched", "mismatched", "unavailable"]);
+export type TessSpeakerMatch = typeof TessSpeakerMatch.Type;
+
+/** Small plug-in boundary for the future SpeakerIdentityPolicy module. */
+export const TessVoiceConfirmationResult = Schema.Struct({
+  heard: TessVoiceHeard,
+  speakerMatch: TessSpeakerMatch,
+});
+export type TessVoiceConfirmationResult = typeof TessVoiceConfirmationResult.Type;
+
+export const TessConfirmationMethod = Schema.Literals(["face", "touchid", "spoken"]);
+export type TessConfirmationMethod = typeof TessConfirmationMethod.Type;
+
+export const TessConfirmationOutcome = Schema.Literals([
+  "approved",
+  "denied",
+  "cancelled",
+  "failed",
+]);
+export type TessConfirmationOutcome = typeof TessConfirmationOutcome.Type;
+
+export const TessConfirmationFailureReason = Schema.Union([
+  IdentityVerificationFailureReason,
+  Schema.Literals(["speaker_mismatched", "touchid_unavailable"]),
+]);
+export type TessConfirmationFailureReason = typeof TessConfirmationFailureReason.Type;
+
+export const TessConfirmationLayerTrace = Schema.Struct({
+  layer: TessConfirmationLayer,
+  outcome: Schema.Literals(["passed", "failed", "unavailable"]),
+  speakerMatch: Schema.optionalKey(TessSpeakerMatch),
+  failureReason: Schema.optionalKey(TessConfirmationFailureReason),
+  detail: Schema.optionalKey(Schema.String),
+  finishedAt: Schema.String,
+});
+export type TessConfirmationLayerTrace = typeof TessConfirmationLayerTrace.Type;
+
+export const TessConfirmationRefusal = Schema.Literals([
+  "not_found",
+  "verification_in_progress",
+  "verification_locked",
+]);
+export type TessConfirmationRefusal = typeof TessConfirmationRefusal.Type;
 
 export const TessTurnOutcome = Schema.Literals(["completed", "aborted", "denied", "error"]);
 export type TessTurnOutcome = typeof TessTurnOutcome.Type;
@@ -239,6 +406,11 @@ export const TessPendingConfirmation = Schema.Struct({
   callId: TrimmedNonEmptyString,
   toolName: TrimmedNonEmptyString,
   argumentsJson: Schema.String,
+  actionFingerprint: TrimmedNonEmptyString,
+  currentLayer: TessConfirmationLayer,
+  layers: Schema.Array(TessConfirmationLayerPolicy),
+  challenge: IdentityVerificationChallenge,
+  verificationRequestId: Schema.NullOr(TrimmedNonEmptyString),
   summary: Schema.String,
   createdAt: Schema.String,
 });
@@ -262,6 +434,9 @@ export type TessRuntimeConfirmRequest = typeof TessRuntimeConfirmRequest.Type;
 
 export const TessRuntimeConfirmResponse = Schema.Struct({
   resolved: Schema.Boolean,
+  refusal: Schema.NullOr(TessConfirmationRefusal),
+  method: Schema.NullOr(TessConfirmationMethod),
+  voice: Schema.NullOr(TessVoiceConfirmationResult),
 });
 export type TessRuntimeConfirmResponse = typeof TessRuntimeConfirmResponse.Type;
 
@@ -322,7 +497,33 @@ export const TessRuntimeStreamEvent = Schema.Union([
     callId: Schema.String,
     toolName: Schema.String,
     argumentsJson: Schema.String,
+    actionFingerprint: Schema.String,
+    currentLayer: TessConfirmationLayer,
+    layers: Schema.Array(TessConfirmationLayerPolicy),
+    challenge: IdentityVerificationChallenge,
+    verificationRequestId: Schema.NullOr(Schema.String),
     summary: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("confirmation_layer_started"),
+    turnId: Schema.String,
+    confirmationId: Schema.String,
+    callId: Schema.String,
+    toolName: Schema.String,
+    layer: TessConfirmationLayer,
+    verificationRequestId: Schema.NullOr(Schema.String),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("confirmation_resolved"),
+    turnId: Schema.String,
+    confirmationId: Schema.String,
+    callId: Schema.String,
+    toolName: Schema.String,
+    outcome: TessConfirmationOutcome,
+    method: Schema.NullOr(TessConfirmationMethod),
+    failureReason: Schema.NullOr(TessConfirmationFailureReason),
+    layers: Schema.Array(TessConfirmationLayerTrace),
+    detail: Schema.NullOr(Schema.String),
   }),
   Schema.Struct({
     type: Schema.Literal("done"),
@@ -417,9 +618,27 @@ export const TessTurnTraceMeta = Schema.Struct({
 });
 export type TessTurnTraceMeta = typeof TessTurnTraceMeta.Type;
 
+export const TessTurnConfirmationTrace = Schema.Struct({
+  confirmationId: Schema.String,
+  toolName: Schema.String,
+  actionFingerprint: Schema.String,
+  outcome: TessConfirmationOutcome,
+  method: Schema.NullOr(TessConfirmationMethod),
+  verificationMethod: Schema.NullOr(IdentityVerificationMethod),
+  failureReason: Schema.NullOr(TessConfirmationFailureReason),
+  layers: Schema.Array(TessConfirmationLayerTrace).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  decidedAt: Schema.String,
+});
+export type TessTurnConfirmationTrace = typeof TessTurnConfirmationTrace.Type;
+
 export const TessTurnTrace = Schema.Struct({
   messages: Schema.Array(TessTraceMessage),
   tools: Schema.Array(TessTraceToolDefinition),
+  confirmations: Schema.Array(TessTurnConfirmationTrace).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   meta: TessTurnTraceMeta,
 });
 export type TessTurnTrace = typeof TessTurnTrace.Type;
@@ -471,6 +690,19 @@ export const TessSessionCloseTrace = Schema.Struct({
   prewarmed: Schema.Boolean,
 });
 export type TessSessionCloseTrace = typeof TessSessionCloseTrace.Type;
+
+export const TessRuntimeToolPolicy = Schema.Struct({
+  name: Schema.String,
+  description: Schema.String,
+  riskLevel: TessToolRiskLevel,
+});
+export type TessRuntimeToolPolicy = typeof TessRuntimeToolPolicy.Type;
+
+export const TessRuntimeRiskPolicyResponse = Schema.Struct({
+  policy: Schema.Array(TessRiskPolicyEntry),
+  tools: Schema.Array(TessRuntimeToolPolicy),
+});
+export type TessRuntimeRiskPolicyResponse = typeof TessRuntimeRiskPolicyResponse.Type;
 
 export const TessRuntimeTracesResponse = Schema.Struct({
   traces: Schema.Array(TessTurnTrace),
