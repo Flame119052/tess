@@ -147,7 +147,7 @@ const exitIfShutdownStalled = Effect.fn("desktop.lifecycle.exitIfShutdownStalled
 
 interface TessShutdownStatus {
   readonly activeHostId?: string | null;
-  readonly selfHostId?: string;
+  readonly localHostId?: string;
   readonly policy?: { readonly shutdownGuardEnabled?: boolean };
 }
 
@@ -194,7 +194,7 @@ const tessShutdownChoice = Effect.fn("desktop.lifecycle.tessShutdownChoice")(fun
     status === null ||
     status.policy?.shutdownGuardEnabled === false ||
     status.activeHostId === null ||
-    status.activeHostId !== status.selfHostId
+    status.activeHostId !== status.localHostId
   ) {
     return "allow" as const;
   }
@@ -226,7 +226,7 @@ const tessShutdownChoice = Effect.fn("desktop.lifecycle.tessShutdownChoice")(fun
   for (let attempt = 0; attempt < 12; attempt += 1) {
     yield* Effect.sleep(500);
     const moved = yield* readStatus();
-    if (moved !== null && moved.activeHostId !== moved.selfHostId) return "allow" as const;
+    if (moved !== null && moved.activeHostId !== moved.localHostId) return "allow" as const;
   }
   const failed = yield* dialogOption.value
     .showMessageBox({
