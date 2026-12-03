@@ -253,6 +253,7 @@ const openTab = async (action) => {
   tab = await chrome.tabs.get(tab.id);
   rememberTab(sessionId, tab.id, shared);
   const groupId = shared ? undefined : await groupTab(tab);
+  await showControlOverlay(tab.id, sessionId);
   return {
     tabId: tab.id,
     windowId: tab.windowId,
@@ -356,12 +357,69 @@ function typePageRef(ref, text, submit) {
   return { ok: true };
 }
 
+function showTessControlOverlay(sessionId) {
+  const existing = document.getElementById("tess-control-overlay");
+  if (existing) return { ok: true, alreadyVisible: true };
+  const root = document.createElement("div");
+  root.id = "tess-control-overlay";
+  root.style.cssText =
+    "position:fixed;top:12px;right:12px;z-index:2147483647;display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:999px;background:#2e1065;color:white;border:1px solid rgba(255,255,255,.35);box-shadow:0 8px 24px rgba(0,0,0,.28);font:12px -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;";
+  const label = document.createElement("span");
+  label.textContent = "Tess is driving";
+  const stop = document.createElement("button");
+  stop.type = "button";
+  stop.textContent = "Stop";
+  stop.style.cssText =
+    "border:0;border-radius:999px;padding:3px 8px;background:#dc2626;color:white;font:inherit;cursor:pointer;";
+  stop.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    void chrome.runtime.sendMessage({ type: "pageStopSession", sessionId });
+  });
+  root.append(label, stop);
+  document.documentElement.appendChild(root);
+  return { ok: true };
+}
+
+function removeTessControlOverlay() {
+  document.getElementById("tess-control-overlay")?.remove();
+  return { ok: true };
+}
+
 const executeInTab = async (tabId, func, args = []) => {
   const [result] = await chrome.scripting.executeScript({ target: { tabId }, func, args });
   if (result?.result && typeof result.result === "object" && result.result.ok === false) {
     throw new Error(result.result.error || "The page action failed.");
   }
   return result?.result ?? {};
+};
+
+const showControlOverlay = async (tabId, sessionId) => {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: showTessControlOverlay,
+      args: [sessionId],
+    });
+  } catch {}
+};
+
+const hideControlOverlay = async (tabId) => {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: removeTessControlOverlay,
+    });
+  } catch {}
+};
+
+const controlledActionTab = async (action) => {
+  const tabId = assertControlledTab(action);
+  const owner = tabOwners.get(tabId);
+  if (owner && sessionRecord(owner.sessionId).handoff !== true) {
+    await showControlOverlay(tabId, owner.sessionId);
+  }
+  return tabId;
 };
 
 const captureTab = async (tabId) => {
@@ -389,7 +447,10 @@ const stopSession = async (sessionId) => {
     } catch {}
     forgetTab(tabId);
   }
-  for (const tabId of Array.from(record.sharedTabs)) forgetTab(tabId);
+  for (const tabId of Array.from(record.sharedTabs)) {
+    await hideControlOverlay(tabId);
+    forgetTab(tabId);
+  }
   controlledSessions.delete(sessionId);
   await setBadge();
   return { ok: true };
@@ -400,15 +461,15 @@ const executeAction = async (action) => {
     case "open":
       return openTab(action);
     case "read": {
-      const tabId = assertControlledTab(action);
+      const tabId = await controlledActionTab(action);
       return executeInTab(tabId, collectPageSnapshot);
     }
     case "click": {
-      const tabId = assertControlledTab(action);
+      const tabId = await controlledActionTab(action);
       return executeInTab(tabId, clickPageRef, [String(action.ref)]);
     }
     case "type": {
-      const tabId = assertControlledTab(action);
+      const tabId = await controlledActionTab(action);
       return executeInTab(tabId, typePageRef, [
         String(action.ref),
         String(action.text || ""),
@@ -416,7 +477,7 @@ const executeAction = async (action) => {
       ]);
     }
     case "scroll": {
-      const tabId = assertControlledTab(action);
+      const tabId = await controlledActionTab(action);
       return executeInTab(
         tabId,
         (deltaX, deltaY) => {
@@ -427,7 +488,7 @@ const executeAction = async (action) => {
       );
     }
     case "screenshot": {
-      const tabId = assertControlledTab(action);
+      const tabId = await controlledActionTab(action);
       return captureTab(tabId);
     }
     case "handoff": {
@@ -436,13 +497,17 @@ const executeAction = async (action) => {
       if (tab?.windowId) await chrome.windows.update(tab.windowId, { focused: true });
       const owner = tabOwners.get(tabId);
       if (owner) sessionRecord(owner.sessionId).handoff = true;
+      await hideControlOverlay(tabId);
       await chrome.action.setBadgeText({ text: "YOU" });
       return { ok: true, handedOff: true };
     }
     case "continue": {
       const tabId = assertControlledTab(action);
       const owner = tabOwners.get(tabId);
-      if (owner) sessionRecord(owner.sessionId).handoff = false;
+      if (owner) {
+        sessionRecord(owner.sessionId).handoff = false;
+        await showControlOverlay(tabId, owner.sessionId);
+      }
       await setBadge();
       return { ok: true, continued: true };
     }
@@ -527,6 +592,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (message.type === "popupReconnect") return await reconnect();
       if (message.type === "popupUnpair") return await unpair();
       if (message.type === "popupStopAll") return await stopAll();
+      if (message.type === "pageStopSession" && typeof message.sessionId === "string") {
+        await stopSession(message.sessionId);
+        try {
+          send({ type: "userStop", sessionId: message.sessionId });
+        } catch {}
+        return publicState();
+      }
       return publicState();
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error), ...publicState() };
