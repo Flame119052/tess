@@ -1,5 +1,9 @@
 import {
   detectEnvironmentSpeechVad,
+  getEnvironmentWakeStatus,
+  getEnvironmentWakeStreamUrl,
+  openWakeWordStream,
+  saveEnvironmentWakeRecording,
   transcribeEnvironmentPcm,
 } from "@t3tools/client-runtime/voice-input";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
@@ -16,8 +20,8 @@ const SAMPLE_RATE = 16_000;
 const SILENCE_HOLD_MS = 650;
 const MAX_UTTERANCE_SAMPLES = SAMPLE_RATE * 5;
 const MIN_UTTERANCE_SAMPLES = SAMPLE_RATE * 0.35;
-// The worklet posts half-second chunks, so two chunks keep the "T" that opened the gate.
-const PREROLL_CHUNKS = 2;
+// Four half-second chunks keep two seconds of opt-in wake context plus the consonant that opened the gate.
+const PREROLL_CHUNKS = 4;
 
 export type Utterance = { readonly pcm: Float32Array; readonly peakLevel: number };
 
@@ -28,6 +32,7 @@ export async function startUtteranceCapture(input: {
   readonly getGate: () => number;
   readonly isPaused: () => boolean;
   readonly onLevel: (level: number) => void;
+  readonly onPcm?: (pcm: Float32Array) => void;
   readonly onUtterance: (utterance: Utterance) => void;
   readonly onError: (message: string) => void;
 }): Promise<UtteranceCaptureHandle> {
@@ -98,6 +103,7 @@ export async function startUtteranceCapture(input: {
     }
     if (data instanceof Float32Array) {
       if (input.isPaused()) return;
+      input.onPcm?.(data);
       if (speaking) {
         utteranceChunks.push(data);
         utteranceSamples += data.length;
@@ -172,6 +178,36 @@ export async function startWakeWordListener(input: {
   let evaluating = false;
   // A segment that ends while the last one is still transcribing waits here instead of being lost.
   let pending: Float32Array | null = null;
+  let wakeStream: ReturnType<typeof openWakeWordStream> | null = null;
+  let onnxActive = false;
+  let lastOnnxWakeAt = 0;
+
+  try {
+    const wakeStatus = await runEnvironmentSpeech(getEnvironmentWakeStatus(input.prepared), {
+      signal,
+    });
+    if (!signal.aborted && wakeStatus.settings.modelPath.trim().length > 0) {
+      const url = await runEnvironmentSpeech(getEnvironmentWakeStreamUrl(input.prepared), {
+        signal,
+      });
+      wakeStream = openWakeWordStream({
+        url,
+        signal,
+        canSend: () => !signal.aborted && !input.isPaused(),
+        onReady: ({ activeBackend }) => {
+          onnxActive = activeBackend === "openwakeword_onnx";
+        },
+        onWake: () => {
+          if (onnxActive) lastOnnxWakeAt = Date.now();
+        },
+        onError: () => {
+          onnxActive = false;
+        },
+      });
+    }
+  } catch {
+    wakeStream = null;
+  }
 
   const evaluate = async (pcm: Float32Array) => {
     evaluating = true;
@@ -183,12 +219,26 @@ export async function startWakeWordListener(input: {
         signal,
       });
       if (text === null || signal.aborted || input.isPaused()) return;
-      const match = matchWakeWord(text, {
+      const textMatch = matchWakeWord(text, {
         sensitivity: input.getSensitivity(),
         aliases: input.getAliases(),
       });
-      if (match.matched) {
+      const onnxWake = onnxActive && Date.now() - lastOnnxWakeAt <= 6_000;
+      const match =
+        onnxActive && onnxWake && !textMatch.matched
+          ? {
+              matched: true as const,
+              wakePhrase: "Tess",
+              command: text.trim(),
+              isStandalone: text.trim().length === 0,
+            }
+          : textMatch;
+      if (match.matched && (!onnxActive || onnxWake)) {
         pending = null;
+        const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+        void runEnvironmentSpeech(saveEnvironmentWakeRecording(input.prepared, bytes), {
+          signal,
+        }).catch(() => undefined);
         input.onWake(match);
       }
     } catch {
@@ -205,6 +255,7 @@ export async function startWakeWordListener(input: {
     getGate: input.getGate,
     isPaused: input.isPaused,
     onLevel: input.onLevel,
+    onPcm: (pcm) => wakeStream?.feed(pcm),
     onError: input.onError,
     onUtterance: ({ pcm }) => {
       if (signal.aborted || input.isPaused()) return;
@@ -217,6 +268,7 @@ export async function startWakeWordListener(input: {
     stop: () => {
       controller.abort();
       pending = null;
+      wakeStream?.close();
       capture.stop();
     },
   };

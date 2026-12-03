@@ -1,4 +1,5 @@
 import {
+  analyzeEnvironmentProsody,
   getEnvironmentSpeechStatus,
   getEnvironmentTtsStatus,
   transcribeEnvironmentPcm,
@@ -99,7 +100,7 @@ async function captureSpokenCommand(input: {
   readonly sensitivity: WakeWordSensitivity;
   readonly aliases: readonly string[];
   readonly onLevel: (level: number) => void;
-  readonly onResult: (text: string) => void;
+  readonly onResult: (text: string, emotionCue?: string) => void;
   readonly onError: (message: string) => void;
 }): Promise<CommandCaptureHandle> {
   const controller = new AbortController();
@@ -146,7 +147,7 @@ async function captureSpokenCommand(input: {
       offset += chunk.length;
     }
     const bytes = new Uint8Array(merged.buffer, merged.byteOffset, merged.byteLength);
-    const result = await runEnvironmentSpeech(
+    const transcription = runEnvironmentSpeech(
       transcribeEnvironmentPcm(input.prepared, bytes, input.options, () => !signal.aborted),
       { signal },
     ).catch((error: unknown) => {
@@ -155,12 +156,16 @@ async function captureSpokenCommand(input: {
       }
       return null;
     });
+    const prosody = runEnvironmentSpeech(analyzeEnvironmentProsody(input.prepared, bytes), {
+      signal,
+    }).catch(() => null);
+    const [result, affect] = await Promise.all([transcription, prosody]);
     if (result && !cancelled) {
       const stripped = matchWakeWord(result.text, {
         sensitivity: input.sensitivity,
         aliases: input.aliases,
       });
-      input.onResult(stripped.matched ? stripped.command : result.text.trim());
+      input.onResult(stripped.matched ? stripped.command : result.text.trim(), affect?.emotionCue);
     }
   };
 
@@ -481,7 +486,11 @@ export function useTessVoiceCoordinator() {
    * runtime could not answer, so the caller falls back to the coordinator thread.
    */
   const runFastTessTurn = useStableCallback(
-    async (command: string, connection: PreparedConnection): Promise<boolean> => {
+    async (
+      command: string,
+      connection: PreparedConnection,
+      emotionCue?: string,
+    ): Promise<boolean> => {
       const status =
         fastStatusRef.current ?? (await getTessRuntimeStatus(connection).catch(() => null));
       fastStatusRef.current = status;
@@ -499,7 +508,12 @@ export function useTessVoiceCoordinator() {
       try {
         stream = await streamTessRuntimeTurn({
           prepared: connection,
-          request: { input: command, sessionId: DEFAULT_TESS_SESSION_ID, preferFast: true },
+          request: {
+            input: command,
+            sessionId: DEFAULT_TESS_SESSION_ID,
+            preferFast: true,
+            ...(emotionCue ? { emotionCue } : {}),
+          },
         });
       } catch {
         // The runtime could not start, so the thread below still answers the command.
@@ -526,7 +540,7 @@ export function useTessVoiceCoordinator() {
     },
   );
 
-  const sendCommandToTess = useStableCallback(async (rawCommand: string) => {
+  const sendCommandToTess = useStableCallback(async (rawCommand: string, emotionCue?: string) => {
     const command = rawCommand.trim();
     if (!command) {
       dispatch({ type: "CANCEL_LISTENING" });
@@ -565,7 +579,7 @@ export function useTessVoiceCoordinator() {
       settings.tessAutoSpeakResponses &&
       runtimeConnection !== null
     ) {
-      const answered = await runFastTessTurn(command, runtimeConnection);
+      const answered = await runFastTessTurn(command, runtimeConnection, emotionCue);
       if (answered) return;
     }
 
@@ -686,9 +700,9 @@ export function useTessVoiceCoordinator() {
       sensitivity: current.tessWakeWordSensitivity,
       aliases: tessWakeAliases(current),
       onLevel: setLevel,
-      onResult: (command) => {
+      onResult: (command, emotionCue) => {
         commandCaptureRef.current = null;
-        void sendCommandToTess(command);
+        void sendCommandToTess(command, emotionCue);
       },
       onError: (message) => {
         commandCaptureRef.current = null;

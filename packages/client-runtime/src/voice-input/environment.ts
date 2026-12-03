@@ -2,7 +2,7 @@ import { encodeSpeechPcmRequest } from "@t3tools/shared/speech";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { CloudSpeechError, SPEECH_STREAM_PATH } from "@t3tools/contracts";
+import { CloudSpeechError, SPEECH_STREAM_PATH, WAKE_WORD_STREAM_PATH } from "@t3tools/contracts";
 import type {
   CloudSpeechModelId,
   CloudSpeechProvider,
@@ -14,6 +14,12 @@ import type {
   SpeechModelUnloadTimeout,
   SpeechTranscriptionOptions,
   SpeechPostProcessingOptions,
+  EnvironmentPersonalSpeechModelRequest,
+  FailoverHostHeartbeat,
+  ParseExpressiveSpeechRequest,
+  SpeakerAuthorityRequest,
+  SpeakerVerificationRequest,
+  TessWakeModelSettingsPatch,
 } from "@t3tools/contracts";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
@@ -176,6 +182,27 @@ export const getEnvironmentSpeechStreamUrl = (prepared: PreparedConnection) => {
   }).pipe(
     Effect.map(({ ticket }) => {
       const url = new URL(SPEECH_STREAM_PATH, endpoint);
+      url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+      url.searchParams.set("wsTicket", Redacted.value(ticket));
+      return url.toString();
+    }),
+  );
+};
+
+export const getEnvironmentWakeStreamUrl = (prepared: PreparedConnection) => {
+  let endpoint = prepared.httpBaseUrl;
+  return request({
+    group: "auth",
+    prepared,
+    method: "POST",
+    path: (urls) => {
+      endpoint = urls.webSocketTicketFor({ params: { use: "media" } });
+      return endpoint;
+    },
+    run: ({ client, headers }) => client.webSocketTicketFor({ headers, params: { use: "media" } }),
+  }).pipe(
+    Effect.map(({ ticket }) => {
+      const url = new URL(WAKE_WORD_STREAM_PATH, endpoint);
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
       url.searchParams.set("wsTicket", Redacted.value(ticket));
       return url.toString();
@@ -438,4 +465,134 @@ export const synthesizeEnvironmentTts = (
     ...(canSend ? { canSend } : {}),
     timeoutMs: 60_000,
     run: ({ client, headers }) => client.synthesizeTts({ headers, payload }),
+  });
+
+export const getEnvironmentWakeStatus = (prepared: PreparedConnection) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "GET",
+    path: (urls) => urls.wakeStatus(),
+    run: ({ client, headers }) => client.wakeStatus({ headers }),
+  });
+
+export const updateEnvironmentWakeSettings = (
+  prepared: PreparedConnection,
+  patch: TessWakeModelSettingsPatch,
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.updateWakeSettings(),
+    run: ({ client, headers }) => client.updateWakeSettings({ headers, payload: patch }),
+  });
+
+export const saveEnvironmentWakeRecording = (prepared: PreparedConnection, pcm: Uint8Array) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.saveWakeRecording(),
+    timeoutMs: 15_000,
+    run: ({ client, headers }) => client.saveWakeRecording({ headers, payload: pcm }),
+  });
+
+export const clearEnvironmentWakeRecordings = (prepared: PreparedConnection) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.clearWakeRecordings(),
+    run: ({ client, headers }) => client.clearWakeRecordings({ headers }),
+  });
+
+export const selectEnvironmentPersonalSpeechModel = (
+  prepared: PreparedConnection,
+  payload: EnvironmentPersonalSpeechModelRequest,
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.selectPersonalSpeechModel(),
+    run: ({ client, headers }) => client.selectPersonalSpeechModel({ headers, payload }),
+  });
+
+export const analyzeEnvironmentProsody = (prepared: PreparedConnection, pcm: Uint8Array) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.analyzeProsody(),
+    timeoutMs: 15_000,
+    run: ({ client, headers }) => client.analyzeProsody({ headers, payload: pcm }),
+  });
+
+export const parseEnvironmentExpressiveSpeech = (
+  prepared: PreparedConnection,
+  payload: ParseExpressiveSpeechRequest,
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.parseExpressiveSpeech(),
+    run: ({ client, headers }) => client.parseExpressiveSpeech({ headers, payload }),
+  });
+
+export const verifyEnvironmentSpeaker = (
+  prepared: PreparedConnection,
+  pcm: Uint8Array,
+  query: SpeakerVerificationRequest,
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.verifySpeaker({ query }),
+    timeoutMs: 20_000,
+    run: ({ client, headers }) => client.verifySpeaker({ headers, query, payload: pcm }),
+  });
+
+export const evaluateEnvironmentSpeakerAuthority = (
+  prepared: PreparedConnection,
+  payload: SpeakerAuthorityRequest,
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.evaluateSpeakerAuthority(),
+    run: ({ client, headers }) => client.evaluateSpeakerAuthority({ headers, payload }),
+  });
+
+export const getEnvironmentFailoverStatus = (prepared: PreparedConnection) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "GET",
+    path: (urls) => urls.failoverStatus(),
+    run: ({ client, headers }) => client.failoverStatus({ headers }),
+  });
+
+export const sendEnvironmentFailoverHeartbeat = (
+  prepared: PreparedConnection,
+  payload: FailoverHostHeartbeat,
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.failoverHeartbeat(),
+    run: ({ client, headers }) => client.failoverHeartbeat({ headers, payload }),
+  });
+
+export const resetEnvironmentFailover = (prepared: PreparedConnection) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.resetFailover(),
+    run: ({ client, headers }) => client.resetFailover({ headers }),
   });
