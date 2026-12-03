@@ -37,11 +37,6 @@ export function sha256File(filePath: string): string {
   return hash.digest("hex");
 }
 
-/**
- * Resolves a personal fine-tuned GGUF speech model on the host (Issue #8).
- * Verifies existence, `.gguf` extension, non-empty size, and exact SHA-256 digest;
- * falls back cleanly to the shipped catalog default on any mismatch or missing file.
- */
 export function resolvePersonalSpeechModel(
   config: PersonalSpeechModelConfig | null | undefined,
 ): ResolvedSpeechModel {
@@ -52,6 +47,16 @@ export function resolvePersonalSpeechModel(
       resolvedPath: null,
       sha256: null,
       fallbackReason: config ? "personal_model_disabled" : null,
+    };
+  }
+
+  if (!config.localPath.trim()) {
+    return {
+      activeModelId: config.fallbackCatalogId,
+      source: "catalog_default",
+      resolvedPath: null,
+      sha256: null,
+      fallbackReason: "personal_model_path_missing",
     };
   }
 

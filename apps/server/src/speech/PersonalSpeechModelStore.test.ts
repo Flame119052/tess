@@ -53,6 +53,14 @@ it("falls back to stock when personal selection is disabled", () => {
   });
 });
 
+it("falls back with an explicit reason when personal selection has no model path", () => {
+  expect(resolvePersonalSpeechModel(config())).toMatchObject({
+    activeModelId: "stock-parakeet",
+    source: "catalog_default",
+    fallbackReason: "personal_model_path_missing",
+  });
+});
+
 it("falls back with explicit reasons for missing, invalid, empty, and mismatched model files", () => {
   const dir = tempDir();
   const missing = resolvePersonalSpeechModel(

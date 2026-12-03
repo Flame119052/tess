@@ -107,7 +107,8 @@ const emptyFailover: FailoverMemory = {
 
 const transitionFor = (memory: FailoverMemory): FailoverStatus["transition"] => {
   if (!memory.lease) return "uninitialized";
-  if (memory.lastReason.includes("failed_over")) return "vps_takeover";
+  if (memory.lastReason.includes("failed_over") || memory.lastReason.includes("failover"))
+    return "vps_takeover";
   if (memory.lastReason.includes("waiting_for_home")) return "awaiting_home_return";
   return "stable";
 };
@@ -177,9 +178,11 @@ const make = Effect.gen(function* () {
           "--python",
           "3.11",
           "--with",
-          "sherpa-onnx",
+          "sherpa-onnx==1.13.2",
           "--with",
-          "soundfile",
+          "soundfile==0.14.0",
+          "--with",
+          "numpy==2.2.6",
           "python",
           speakerSidecarPath,
           "--model",
