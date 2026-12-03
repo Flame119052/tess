@@ -6,6 +6,7 @@ import {
   getTessRuntimeStatus,
   interpretTessSessionReply,
   maintainTessRuntimeSession,
+  requestPinsSessionOpen,
   respondToTessRuntimeSession,
   streamTessRuntimeSessionEvents,
   streamTessRuntimeTurn,
@@ -284,5 +285,7 @@ describe("Tess runtime client", () => {
     expect(interpretTessSessionReply("You can wrap up when idle.")).toBe("end");
     expect(interpretTessSessionReply("Yes, go ahead.")).toBe("end");
     expect(interpretTessSessionReply("What's the weather like?")).toBeNull();
+    expect(requestPinsSessionOpen("Keep this session open.")).toBe(true);
+    expect(requestPinsSessionOpen("Keep going.")).toBe(false);
   });
 });

@@ -117,6 +117,7 @@ describe("Tess subscription prompt", () => {
     expect(prompt.startsWith(constitution)).toBe(true);
     expect(prompt).toContain("Tools you may call:");
     expect(prompt).toContain("- get_current_time: Reads the clock.");
+    expect(prompt).toContain("<tess_tool_call>");
     // No repository, file-editing, or shell boilerplate rides along with a voice session.
     for (const boilerplate of ["apply_patch", "cwd", "working directory", "diff", "git commit"]) {
       expect(prompt).not.toContain(boilerplate);

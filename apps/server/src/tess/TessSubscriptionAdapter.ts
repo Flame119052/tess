@@ -1,5 +1,5 @@
 import { type TessRuntimeSubscriptionStatus, ProviderInstanceId } from "@t3tools/contracts";
-import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -9,6 +9,8 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import type { ProviderTessCapability } from "@t3tools/provider-core/server/tess";
+import { TESS_TEXT_TOOL_PROTOCOL } from "@t3tools/provider-core/server/tess";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import type { TessModelStreamChunk } from "./TessModelClient.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
@@ -67,6 +69,8 @@ export interface TessSubscriptionInstanceSummary {
   readonly driverKind: string;
   readonly enabled: boolean;
   readonly modelIds: ReadonlyArray<string>;
+  /** Provider-owned voice-turn capability. Absence is an explicit unsupported state. */
+  readonly tess?: ProviderTessCapability;
 }
 
 /**
@@ -186,6 +190,8 @@ export function buildTessSubscriptionPrompt(input: {
       [
         "Tools you may call:",
         ...input.tools.map((tool) => `- ${tool.name}: ${tool.description}`),
+        "",
+        TESS_TEXT_TOOL_PROTOCOL,
       ].join("\n"),
     );
   }
@@ -243,7 +249,7 @@ const make = Effect.fn("TessSubscriptionAdapter.make")(function* (driver: TessSu
       sessionId: input.sessionId,
       providerInstanceId: input.providerInstanceId,
       model: input.model,
-      warmedAt: new Date(yield* Clock.currentTimeMillis).toISOString(),
+      warmedAt: DateTime.formatIso(yield* DateTime.now),
       promptHash: "",
       turns: 0,
     };
@@ -333,6 +339,7 @@ const make = Effect.fn("TessSubscriptionAdapter.make")(function* (driver: TessSu
 });
 
 const decodeProviderInstanceId = Schema.decodeUnknownOption(ProviderInstanceId);
+const isTessSubscriptionError = Schema.is(TessSubscriptionError);
 
 /** The adapter over an injected driver: tests pass a fake, production the registry driver. */
 export const layerWithDriver = (driver: TessSubscriptionDriver) =>
@@ -354,14 +361,13 @@ export const layerFromProviderInstanceRegistry = Layer.effect(
         if (Option.isNone(decoded)) return undefined;
         const instance = yield* registry.getInstance(decoded.value);
         if (instance === undefined) return undefined;
-        const snapshot = yield* instance.snapshot.getSnapshot.pipe(
-          Effect.catch(() => Effect.succeed(undefined)),
-        );
+        const snapshot = yield* instance.snapshot.getSnapshot;
         return {
           instanceId: instance.instanceId,
           driverKind: instance.driverKind,
           enabled: instance.enabled,
           modelIds: snapshot?.models.map((model) => model.slug) ?? [],
+          ...(instance.tess === undefined ? {} : { tess: instance.tess }),
         } satisfies TessSubscriptionInstanceSummary;
       }),
     });
@@ -420,16 +426,51 @@ export const createProviderRegistryDriver = (input: {
       request: TessSubscriptionSessionRequest,
     ) {
       const instance = yield* resolve(request);
-      if (input.transport === undefined) {
-        return yield* new TessSubscriptionError({
-          code: "transport_unavailable",
-          detail: `No provider driver has registered a Tess CLI transport for "${instance.driverKind}".`,
+      if (input.transport !== undefined) {
+        return yield* input.transport.openSession({
+          ...request,
+          driverKind: instance.driverKind,
         });
       }
-      return yield* input.transport.openSession({
-        ...request,
-        driverKind: instance.driverKind,
-      });
+      if (instance.tess === undefined) {
+        return yield* new TessSubscriptionError({
+          code: "transport_unavailable",
+          detail: `The provider "${instance.driverKind}" is not supported for Tess voice turns.`,
+        });
+      }
+      const session = yield* instance.tess.openSession(request).pipe(
+        Effect.mapError((cause) =>
+          isTessSubscriptionError(cause)
+            ? cause
+            : new TessSubscriptionError({
+                code: "session_failed",
+                detail: `The ${instance.driverKind} provider could not start its Tess session.`,
+                cause,
+              }),
+        ),
+      );
+      return {
+        stream: ({ text }) =>
+          session.stream({ text }).pipe(
+            Stream.mapError((cause) =>
+              isTessSubscriptionError(cause)
+                ? cause
+                : new TessSubscriptionError({
+                    code: "session_failed",
+                    detail: `The ${instance.driverKind} provider Tess session failed.`,
+                    cause,
+                  }),
+            ),
+          ),
+        close: session.close.pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("A provider Tess session did not close cleanly.", {
+              cause,
+              providerInstanceId: instance.instanceId,
+            }),
+          ),
+        ),
+      } satisfies TessSubscriptionSession;
     }),
   };
 };
