@@ -933,6 +933,12 @@ const layerTessDream = TessDreamService.layer.pipe(
   Layer.provide(TessKernel.layer),
   Layer.provide(layerTessMemory),
   Layer.provide(TessModelClient.layer),
+  Layer.provide(TessSubscriptionAdapter.layerFromProviderInstanceRegistry),
+  Layer.provide(TessSessionLifecycle.layer),
+  Layer.provide(layerHostPowerMonitor),
+  Layer.provide(layerBackground),
+  Layer.provide(layerServerSettings),
+  Layer.provide(SecretResolver.layer),
 );
 const layerTessProfile = TessProfileService.layer.pipe(Layer.provide(TessKernel.layer));
 const layerTessLive = TessLiveAwarenessService.layer;

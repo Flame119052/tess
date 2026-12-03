@@ -3,6 +3,10 @@ import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
+import * as Ref from "effect/Ref";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Stream from "effect/Stream";
 import * as ServerConfig from "../config.ts";
@@ -11,6 +15,10 @@ import * as TessModelClient from "./TessModelClient.ts";
 import * as TessKernel from "./TessKernelService.ts";
 import * as TessMemory from "./TessMemoryService.ts";
 import * as TessDream from "./TessDreamService.ts";
+import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
+import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
+import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
+import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 
 const layerTest = TessDream.layer.pipe(
   Layer.provideMerge(TessMemory.layer),
@@ -84,7 +92,12 @@ it.effect("runs deterministic dreaming with model provenance and exposes cancell
     const kernel = yield* TessKernel.TessKernelService;
     const service = yield* TessDream.TessDreamService;
     const state = yield* service.control;
-    yield* service.setSettings({ ...state.settings, enabled: true, idleMs: 60_000 });
+    yield* service.setSettings({
+      ...state.settings,
+      enabled: true,
+      allowRemote: false,
+      idleMs: 60_000,
+    });
     const older = yield* kernel.run((stores) =>
       stores.memory.remember({
         kind: "semantic",
@@ -205,5 +218,211 @@ it.effect("uses the configured remote model only when remote dreaming is allowed
       expect(dream.changes[0]?.text).toBe("Inference: synthetic remote reflection");
       expect(dream.changes[0]?.sources.length).toBeGreaterThan(0);
     }).pipe(Effect.provide(layerRemote), Effect.scoped);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("uses Tess's configured subscription model for dreaming and closes its session", () =>
+  Effect.gen(function* () {
+    let sourceId = "";
+    let usedModel = "";
+    let closed = false;
+    const adapter = Layer.mock(TessSubscriptionAdapter.TessSubscriptionAdapter)({
+      streamTurn: (request) => {
+        usedModel = request.model;
+        return Stream.fromIterable([
+          {
+            type: "text_delta" as const,
+            text: JSON.stringify({
+              proposals: [
+                {
+                  operation: "upsert_memory",
+                  subject: "owner",
+                  scope: "project",
+                  text: "Inference: synthetic preference",
+                  reason: "synthetic evidence",
+                  sourceIds: [sourceId],
+                  layer: "semantic",
+                },
+              ],
+            }),
+          },
+        ]);
+      },
+      closeSession: () =>
+        Effect.sync(() => {
+          closed = true;
+          return true;
+        }),
+    });
+    const layerSubscription = TessDream.layer.pipe(
+      Layer.provideMerge(TessMemory.layer),
+      Layer.provideMerge(TessKernel.layer),
+      Layer.provide(
+        ServerSettings.ServerSettingsService.layerTest({
+          tessRuntime: {
+            enabled: true,
+            providerMode: "subscription-cli",
+            subscriptionProviderInstanceId: "synthetic",
+            subscriptionModel: "subscription-model",
+          },
+        }),
+      ),
+      Layer.provide(adapter),
+      Layer.provide(ServerConfig.layerTest(".", { prefix: "t3-tess-subscription-dream-" })),
+      Layer.provide(NodeServices.layer),
+    );
+    yield* Effect.gen(function* () {
+      const kernel = yield* TessKernel.TessKernelService;
+      const service = yield* TessDream.TessDreamService;
+      const settings = (yield* service.control).settings;
+      yield* service.setSettings({ ...settings, enabled: true, allowRemote: true, idleMs: 60_000 });
+      sourceId = yield* kernel.run((stores) =>
+        stores.memory.remember({
+          kind: "episodic",
+          text: "Synthetic source",
+          scope: "project",
+          provenance: "session:1",
+          subject: "owner",
+        }),
+      );
+      const result = yield* service.run({ force: true });
+      expect(result.model).toBe("subscription-cli:subscription-model");
+      expect(result.dreamId).not.toBeNull();
+      expect(usedModel).toBe("subscription-model");
+      expect(closed).toBe(true);
+    }).pipe(Effect.provide(layerSubscription), Effect.scoped);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("requires fresh machine and session idle evidence for scheduled dreaming", () =>
+  Effect.gen(function* () {
+    const idle = yield* Ref.make(false);
+    const power = Layer.mock(HostPowerMonitor.HostPowerMonitor)({
+      snapshot: Ref.get(idle).pipe(
+        Effect.map((value) => ({
+          source: "electron-main" as const,
+          idle: value ? ("true" as const) : ("false" as const),
+          idleSeconds: value ? 120 : 0,
+          locked: "false" as const,
+          suspended: false,
+          onBattery: "false" as const,
+          lowPowerMode: "false" as const,
+          thermalState: "nominal" as const,
+          stale: false,
+          updatedAt: DateTime.makeUnsafe(0),
+        })),
+      ),
+    });
+    const session = Layer.mock(TessSessionLifecycle.TessSessionLifecycle)({
+      status: () =>
+        Effect.succeed({
+          sessionId: "default",
+          state: "active",
+          maintainSession: false,
+          idleMs: 120_000,
+          inactivityTimeoutMs: 900_000,
+          endPromptGraceMs: 25_000,
+          promptExpiresAt: null,
+        }),
+    });
+    const layerIdle = TessDream.layer.pipe(
+      Layer.provideMerge(TessMemory.layer),
+      Layer.provideMerge(TessKernel.layer),
+      Layer.provide(power),
+      Layer.provide(session),
+      Layer.provide(
+        Layer.mock(BackgroundPolicy.BackgroundPolicy)({ shouldRunHostWork: Effect.succeed(true) }),
+      ),
+      Layer.provide(ServerConfig.layerTest(".", { prefix: "t3-tess-idle-dream-" })),
+      Layer.provide(NodeServices.layer),
+    );
+    yield* Effect.gen(function* () {
+      const kernel = yield* TessKernel.TessKernelService;
+      const service = yield* TessDream.TessDreamService;
+      const settings = (yield* service.control).settings;
+      yield* service.setSettings({
+        ...settings,
+        enabled: true,
+        allowRemote: false,
+        idleMs: 60_000,
+      });
+      yield* kernel.run((stores) =>
+        stores.memory.remember({
+          kind: "episodic",
+          text: "synthetic source",
+          scope: "project",
+          provenance: "session:1",
+          subject: "owner",
+        }),
+      );
+      expect((yield* service.run()).reason).toBe("not_idle");
+      yield* Ref.set(idle, true);
+      expect((yield* service.run()).status).toBe("completed");
+    }).pipe(Effect.provide(layerIdle), Effect.scoped);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("turning dreaming off interrupts a running subscription request", () =>
+  Effect.gen(function* () {
+    const started = yield* Deferred.make<void>();
+    const neverFinished = yield* Deferred.make<void>();
+    let closed = false;
+    const adapter = Layer.mock(TessSubscriptionAdapter.TessSubscriptionAdapter)({
+      streamTurn: () =>
+        Stream.unwrap(
+          Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Deferred.await(neverFinished)),
+            Effect.as(Stream.empty),
+          ),
+        ),
+      closeSession: () =>
+        Effect.sync(() => {
+          closed = true;
+          return true;
+        }),
+    });
+    const layerSubscription = TessDream.layer.pipe(
+      Layer.provideMerge(TessMemory.layer),
+      Layer.provideMerge(TessKernel.layer),
+      Layer.provide(
+        ServerSettings.ServerSettingsService.layerTest({
+          tessRuntime: {
+            enabled: true,
+            providerMode: "subscription-cli",
+            subscriptionProviderInstanceId: "synthetic",
+            subscriptionModel: "subscription-model",
+          },
+        }),
+      ),
+      Layer.provide(adapter),
+      Layer.provide(ServerConfig.layerTest(".", { prefix: "t3-tess-cancel-dream-" })),
+      Layer.provide(NodeServices.layer),
+    );
+    yield* Effect.gen(function* () {
+      const kernel = yield* TessKernel.TessKernelService;
+      const service = yield* TessDream.TessDreamService;
+      const settings = (yield* service.control).settings;
+      yield* service.setSettings({ ...settings, enabled: true, allowRemote: true, idleMs: 60_000 });
+      yield* kernel.run((stores) =>
+        stores.memory.remember({
+          kind: "episodic",
+          text: "Synthetic source",
+          scope: "project",
+          provenance: "session:1",
+          subject: "owner",
+        }),
+      );
+      const worker = yield* Effect.forkChild(service.run({ force: true }));
+      yield* Deferred.await(started);
+      yield* service.setSettings({
+        ...settings,
+        enabled: false,
+        allowRemote: true,
+        idleMs: 60_000,
+      });
+      expect((yield* Fiber.join(worker)).status).toBe("cancelled");
+      expect(closed).toBe(true);
+      expect(yield* service.list).toEqual([]);
+    }).pipe(Effect.provide(layerSubscription), Effect.scoped);
   }).pipe(Effect.scoped),
 );
