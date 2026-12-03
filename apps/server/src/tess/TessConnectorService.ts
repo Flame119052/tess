@@ -383,7 +383,7 @@ const make = Effect.fn("TessConnectorService.make")(function* () {
     );
     const resolved = values.map((value) => {
       if (typeof value === "string") return value;
-      return byKey.get(`${value.provider} ${value.reference}`);
+      return byKey.get(`${value.provider}\u0000${value.reference}`);
     });
     const missing = values.some(
       (value, index) =>
