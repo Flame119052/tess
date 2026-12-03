@@ -2,6 +2,7 @@ import {
   createOwnerCapability,
   GenomeStore,
   MemoryStore,
+  ProfileStore,
   TessDatabase,
 } from "@t3tools/tess-kernel";
 import * as Config from "effect/Config";
@@ -15,6 +16,7 @@ import { ServerConfig } from "../config.ts";
 interface Stores {
   readonly memory: MemoryStore;
   readonly genome: GenomeStore;
+  readonly profile: ProfileStore;
 }
 export class TessOperationError extends Schema.TaggedError<TessOperationError>()(
   "TessOperationError",
@@ -51,6 +53,7 @@ export const layer = Layer.effect(
         Effect.map((db): Stores => ({
           memory: new MemoryStore(db),
           genome: new GenomeStore(db, createOwnerCapability()),
+          profile: new ProfileStore(db),
         })),
         Effect.provideService(Scope.Scope, scope),
       ),

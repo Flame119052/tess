@@ -42,6 +42,44 @@ interface Turn {
   fleetDelta?: string;
   /** The latest local utterances, compacted before this turn is sent to the model. */
   recentTranscript?: string;
+  /** Ordered by priority and limited per source before the mode cap is applied. */
+  sources?: readonly ContextSource[];
+}
+
+export interface ContextSource {
+  readonly name: string;
+  readonly text: string;
+  readonly priority: number;
+  readonly budget: number;
+}
+
+const byteLength = (text: string) => Buffer.byteLength(text);
+
+export function budgetContextSources(
+  sources: readonly ContextSource[],
+  totalBytes: number,
+): { readonly text: string; readonly usedBytes: number } {
+  const ordered = sources
+    .map((source, index) => ({ source, index }))
+    .filter(({ source }) => source.text.trim().length > 0 && source.budget > 0)
+    .toSorted((a, b) => b.source.priority - a.source.priority || a.index - b.index);
+  const lines: string[] = [];
+  let used = 0;
+  for (const { source } of ordered) {
+    const remaining = totalBytes - used;
+    if (remaining <= 0) break;
+    const allotted = Math.min(source.budget, remaining);
+    const label = `${source.name}: `;
+    const body = fit(
+      source.text.replace(/\s+/g, " ").trim(),
+      Math.max(0, allotted - byteLength(label)),
+    );
+    if (!body) continue;
+    const line = `${label}${body}`;
+    lines.push(line);
+    used += byteLength(line) + 1;
+  }
+  return { text: lines.join("\n"), usedBytes: used };
 }
 
 export function rollingHistory<T extends { text: string }>(
@@ -122,6 +160,12 @@ export class ContextAssembler {
       tail.push(
         `Recent: ${fit(turn.recentTranscript.replace(/\s+/g, " "), turn.mode === "voice" ? 120 : 300)}`,
       );
+    if (turn.sources !== undefined) {
+      const base = tail.join("\n");
+      const remaining = Math.max(0, caps[turn.mode] - byteLength(base) - 1);
+      const budgeted = budgetContextSources(turn.sources, remaining);
+      if (budgeted.text) tail.push(budgeted.text);
+    }
     return {
       prefix: this.prefix,
       prefixHash: this.prefixHash,

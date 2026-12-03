@@ -4,6 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, beforeEach, expect, it } from "vite-plus/test";
 import {
+  budgetContextSources,
   ContextAssembler,
   createOwnerCapability,
   fileOverlaps,
@@ -11,6 +12,7 @@ import {
   GenomeStore,
   HashChainLedger,
   MemoryStore,
+  ProfileStore,
   renderIdentityFiles,
   rollingHistory,
   TessDatabase,
@@ -190,6 +192,76 @@ it("pins private context, freezes the public identity, and caps UTF-8 tails on e
   }
   expect(rollingHistory([{ text: "1234567" }], 10, false).freshContext).toBe(true);
   expect(rollingHistory([{ text: "recent" }], 100, true).history).toEqual([]);
+});
+
+it("stores a scrubbed owner profile with editable and resettable revisions", () => {
+  const profiles = new ProfileStore(db);
+  const initial = profiles.current();
+  expect(initial.profile).toEqual({
+    preferredAnswerLength: null,
+    tone: null,
+    names: {},
+    vocabulary: [],
+    likes: [],
+    dislikes: [],
+  });
+  const updated = profiles.update({
+    preferredAnswerLength: "short",
+    tone: "direct",
+    names: { Lira: "the study control center" },
+    vocabulary: ["Lira"],
+    likes: ["concise answers"],
+  });
+  expect(updated.revision).toBe(initial.revision + 1);
+  expect(updated.profile.names.Lira).toBe("the study control center");
+  expect(profiles.current().profile.preferredAnswerLength).toBe("short");
+  const replaced = profiles.replace({
+    preferredAnswerLength: "detailed",
+    tone: "warm",
+    names: { Tess: "the local assistant" },
+    vocabulary: ["Tess"],
+    likes: [],
+    dislikes: ["noise"],
+  });
+  expect(replaced.profile.vocabulary).toEqual(["Tess"]);
+  expect(replaced.profile.likes).toEqual([]);
+  const reset = profiles.reset();
+  expect(reset.profile.names).toEqual({});
+  expect(reset.revision).toBe(replaced.revision + 1);
+  expect(new HashChainLedger(db).verifyChain()).toBe(true);
+});
+
+it("allocates context bytes by priority before source order", () => {
+  const result = budgetContextSources(
+    [
+      { name: "Projects", text: "project details", priority: 40, budget: 80 },
+      { name: "Conversation", text: "latest exchange", priority: 100, budget: 80 },
+      { name: "Memory", text: "remembered fact", priority: 90, budget: 40 },
+    ],
+    70,
+  );
+  expect(result.text.indexOf("Conversation:")).toBe(0);
+  expect(result.text).toContain("Memory:");
+  expect(result.text).not.toContain("project details");
+  expect(result.usedBytes).toBeLessThanOrEqual(71);
+  const assembler = new ContextAssembler({
+    ...new GenomeStore(db, createOwnerCapability()).current(),
+    retentionOk: true,
+    project: "p",
+    ownerProfile: "owner",
+    projectSummary: "",
+    openProposals: 0,
+  });
+  const assembled = assembler.assemble({
+    mode: "voice",
+    retentionOk: true,
+    sources: [
+      { name: "Low", text: "low priority", priority: 1, budget: 100 },
+      { name: "High", text: "high priority", priority: 100, budget: 100 },
+    ],
+  });
+  expect(assembled.tail).toContain("High: high priority");
+  expect(Buffer.byteLength(assembled.tail)).toBeLessThanOrEqual(350);
 });
 
 it("represents ten active threads, reports only fleet changes and compares paths within a repo", () => {

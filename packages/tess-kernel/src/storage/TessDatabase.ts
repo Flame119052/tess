@@ -32,6 +32,10 @@ const schema = `
     status TEXT NOT NULL CHECK(status IN ('open','expired','ratified','dismissed'))
   ) STRICT;
   CREATE UNIQUE INDEX IF NOT EXISTS one_candidate ON proposals(scope, preference) WHERE status='open';
+  CREATE TABLE IF NOT EXISTS owner_profile (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), body TEXT NOT NULL,
+    revision INTEGER NOT NULL, updated INTEGER NOT NULL
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS genomes (hash TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
   CREATE TABLE IF NOT EXISTS genome_head (singleton INTEGER PRIMARY KEY CHECK(singleton=1), hash TEXT NOT NULL REFERENCES genomes(hash)) STRICT;
   CREATE TABLE IF NOT EXISTS audit_ledger (

@@ -14,6 +14,8 @@ const actions = [
   "ratify",
   "dismiss",
   "rollback",
+  "profile_update",
+  "profile_reset",
 ] as const;
 type Action = (typeof actions)[number];
 
