@@ -187,7 +187,7 @@ export class MemoryStore {
     const limit = Math.max(1, Math.min(input?.limit ?? 10_000, 10_000));
     return this.#db.sql
       .prepare(`SELECT ${columns} FROM memories m WHERE (? IS NULL OR subject=?)
-      ORDER BY created ASC, id LIMIT ?`)
+      ORDER BY created ASC, m.rowid LIMIT ?`)
       .all(input?.subject ?? null, input?.subject ?? null, limit)
       .map(record);
   }
