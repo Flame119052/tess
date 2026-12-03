@@ -1,0 +1,245 @@
+import {
+  type TessMemoryEvent,
+  type TessMemoryItem,
+  type TessMemoryForgetRequest,
+  type TessMemoryForgetResponse,
+} from "@t3tools/contracts";
+import { containsSecretLike } from "@t3tools/tess-kernel";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import * as Stream from "effect/Stream";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import { TessKernelService } from "./TessKernelService.ts";
+
+export const TESS_OWNER_MEMORY_SCOPE = "tess/owner";
+
+export class TessMemoryError extends Schema.TaggedError<TessMemoryError>()("TessMemoryError", {
+  code: Schema.Literals([
+    "kernel_unavailable",
+    "secret_detected",
+    "memory_not_found",
+    "invalid_forget_confirmation",
+    "operation_failed",
+  ]),
+  detail: Schema.String,
+}) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+const memoryFailure = (detail = "Tess memory is unavailable.") =>
+  new TessMemoryError({ code: "kernel_unavailable", detail });
+
+const rejectSecrets = (fields: ReadonlyArray<string>) =>
+  fields.some(containsSecretLike)
+    ? Effect.fail(
+        new TessMemoryError({
+          code: "secret_detected",
+          detail: "That looks like a secret, so Tess will not remember it.",
+        }),
+      )
+    : Effect.void;
+
+export class TessMemoryService extends Context.Service<
+  TessMemoryService,
+  {
+    readonly save: (input: {
+      readonly text: string;
+      readonly kind?: "semantic" | "episodic";
+      readonly provenance?: string;
+      readonly confidence?: number;
+      readonly scope?: string;
+    }) => Effect.Effect<{ readonly id: string }, TessMemoryError>;
+    readonly list: (input?: {
+      readonly query?: string;
+      readonly scope?: string;
+      readonly limit?: number;
+      readonly includeSuperseded?: boolean;
+    }) => Effect.Effect<ReadonlyArray<TessMemoryItem>, TessMemoryError>;
+    readonly edit: (input: {
+      readonly id: string;
+      readonly text: string;
+    }) => Effect.Effect<{ readonly updated: true }, TessMemoryError>;
+    readonly pin: (input: {
+      readonly id: string;
+      readonly pinned: boolean;
+    }) => Effect.Effect<{ readonly updated: true }, TessMemoryError>;
+    readonly forget: (
+      input: TessMemoryForgetRequest,
+    ) => Effect.Effect<TessMemoryForgetResponse, TessMemoryError>;
+    /** Conservative turn capture: explicit memories, owner facts, and stated decisions only. */
+    readonly captureTurn: (input: {
+      readonly input: string;
+      readonly provenance: string;
+    }) => Effect.Effect<ReadonlyArray<string>, TessMemoryError>;
+    readonly events: Stream.Stream<TessMemoryEvent>;
+  }
+>()("t3/tess/TessMemoryService") {}
+
+export const layer = Layer.effect(
+  TessMemoryService,
+  Effect.gen(function* () {
+    const kernel = yield* TessKernelService;
+    const events = yield* PubSub.unbounded<TessMemoryEvent>();
+    const publish = (event: Omit<TessMemoryEvent, "type">) =>
+      PubSub.publish(events, { type: "memories_changed", ...event }).pipe(Effect.ignore);
+    const run = <A>(operation: Parameters<typeof kernel.run<A>>[0]) =>
+      kernel.run(operation).pipe(Effect.mapError(() => memoryFailure()));
+
+    const locate = Effect.fn("TessMemoryService.locate")(function* (id: string) {
+      const memory = yield* run((stores) => stores.memory.locate(id));
+      if (memory === null) {
+        return yield* new TessMemoryError({
+          code: "memory_not_found",
+          detail: "Tess does not have that memory.",
+        });
+      }
+      return memory;
+    });
+
+    const save: TessMemoryService["Service"]["save"] = Effect.fn("TessMemoryService.save")(
+      function* (input) {
+        const provenance = input.provenance ?? "owner";
+        yield* rejectSecrets([input.text, provenance]);
+        const id = yield* run((stores) =>
+          stores.memory.remember({
+            text: input.text,
+            kind: input.kind ?? "semantic",
+            scope: input.scope ?? TESS_OWNER_MEMORY_SCOPE,
+            provenance,
+            confidence: input.confidence,
+          }),
+        );
+        yield* publish({ reason: "saved", memoryId: id });
+        return { id };
+      },
+    );
+
+    const list: TessMemoryService["Service"]["list"] = Effect.fn("TessMemoryService.list")(
+      function* (input) {
+        const limit = input?.limit ?? 50;
+        const includeSuperseded = input?.includeSuperseded ?? false;
+        if (input?.query !== undefined && input.query.trim().length > 0) {
+          return yield* run((stores) =>
+            input.scope === undefined
+              ? stores.memory.recallAll({
+                  query: input.query ?? "",
+                  limit,
+                  includeSuperseded,
+                })
+              : stores.memory.recall({
+                  scope: input.scope,
+                  query: input.query ?? "",
+                  limit,
+                  includeSuperseded,
+                }),
+          );
+        }
+        return yield* run((stores) =>
+          input?.scope === undefined
+            ? stores.memory.listAll(limit, includeSuperseded)
+            : stores.memory.list(input.scope, limit, includeSuperseded),
+        );
+      },
+    );
+
+    const edit: TessMemoryService["Service"]["edit"] = Effect.fn("TessMemoryService.edit")(
+      function* (input) {
+        yield* rejectSecrets([input.text]);
+        const memory = yield* locate(input.id);
+        yield* run((stores) => stores.memory.edit(memory.scope, input.id, input.text));
+        yield* publish({ reason: "edited", memoryId: input.id });
+        return { updated: true as const };
+      },
+    );
+
+    const pin: TessMemoryService["Service"]["pin"] = Effect.fn("TessMemoryService.pin")(
+      function* (input) {
+        const memory = yield* locate(input.id);
+        yield* run((stores) => stores.memory.pin(memory.scope, input.id, input.pinned));
+        yield* publish({ reason: "pinned", memoryId: input.id });
+        return { updated: true as const };
+      },
+    );
+
+    const forget: TessMemoryService["Service"]["forget"] = Effect.fn("TessMemoryService.forget")(
+      function* (input) {
+        const selector =
+          input.selector.type === "all"
+            ? ({ all: true } as const)
+            : input.selector.type === "id"
+              ? ({ id: input.selector.id } as const)
+              : ({ query: input.selector.query } as const);
+        const result = yield* run((stores) =>
+          stores.memory.forget(null, selector, input.phase, "owner-http"),
+        ).pipe(
+          Effect.mapError((error) =>
+            error.code === "kernel_unavailable"
+              ? new TessMemoryError({
+                  code: "invalid_forget_confirmation",
+                  detail: "Preview the matching memories again before confirming.",
+                })
+              : error,
+          ),
+        );
+        if (result.phase === "confirm") {
+          yield* publish({ reason: "forgotten", memoryId: null, deleted: result.deleted });
+        }
+        return result;
+      },
+    );
+
+    const captureTurn: TessMemoryService["Service"]["captureTurn"] = Effect.fn(
+      "TessMemoryService.captureTurn",
+    )(function* (input) {
+      const candidates: string[] = [];
+      const remember = input.input.match(
+        /(?:remember(?: that)?|note that)[:\s]+([^.!?\n]{4,240})/i,
+      );
+      if (remember?.[1]) candidates.push(remember[1]);
+      for (const match of input.input.matchAll(
+        /\bmy\s+([\p{L}\p{N} _-]{2,80}?)\s+(?:is|are)\s+([^.!?\n]{2,160})/giu,
+      )) {
+        candidates.push(`Krish's ${match[1]?.trim()} is ${match[2]?.trim()}`);
+      }
+      for (const match of input.input.matchAll(
+        /\b(?:we decided|decision)[:\s]+([^.!?\n]{4,240})/gi,
+      )) {
+        candidates.push(`Decision: ${match[1]?.trim()}`);
+      }
+      const unique = [
+        ...new Set(candidates.map((text) => text.trim()).filter((text) => text.length >= 4)),
+      ].slice(0, 3);
+      if (unique.length === 0) return [];
+      const existing = yield* list({ limit: 100 }).pipe(Effect.orElseSucceed(() => []));
+      const existingText = new Set(existing.map((memory) => memory.text.trim().toLowerCase()));
+      const ids: string[] = [];
+      for (const text of unique) {
+        if (existingText.has(text.toLowerCase())) continue;
+        const saved = yield* save({
+          text,
+          kind: "semantic",
+          provenance: input.provenance,
+          confidence: 0.8,
+        }).pipe(Effect.result);
+        if (Result.isSuccess(saved)) ids.push(saved.success.id);
+      }
+      if (ids.length > 0) yield* publish({ reason: "saved", memoryId: ids[0] ?? null });
+      return ids;
+    });
+
+    return TessMemoryService.of({
+      save,
+      list,
+      edit,
+      pin,
+      forget,
+      captureTurn,
+      events: Stream.fromPubSub(events),
+    });
+  }),
+);

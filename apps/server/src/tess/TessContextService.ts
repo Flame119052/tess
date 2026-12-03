@@ -1,0 +1,197 @@
+import type { TessTraceMessage } from "@t3tools/contracts";
+import { ContextAssembler } from "@t3tools/tess-kernel";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import { ProjectService } from "../project/ProjectService.ts";
+import { ThreadSearch } from "../orchestration-v2/ThreadSearch.ts";
+import { TessKernelService } from "./TessKernelService.ts";
+import { TESS_OWNER_MEMORY_SCOPE } from "./TessMemoryService.ts";
+
+export class TessContextError extends Schema.TaggedError<TessContextError>()("TessContextError", {
+  detail: Schema.String,
+}) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+export interface TessAssembledContext {
+  readonly text: string;
+  readonly retentionOk: boolean;
+  readonly memoryIds: ReadonlyArray<string>;
+  readonly projectIds: ReadonlyArray<string>;
+  readonly threadIds: ReadonlyArray<string>;
+}
+
+const stopWords = new Set([
+  "the",
+  "and",
+  "that",
+  "this",
+  "what",
+  "when",
+  "where",
+  "with",
+  "about",
+  "tess",
+  "you",
+  "your",
+  "are",
+  "was",
+  "were",
+  "have",
+  "been",
+  "for",
+]);
+
+function searchText(input: string, transcript: ReadonlyArray<string>) {
+  const source = [input, ...transcript.slice(-3)].join(" ").toLowerCase();
+  const words = [
+    ...new Set(
+      (source.match(/[\p{L}\p{N}_-]{3,}/gu) ?? [])
+        .filter((word) => !stopWords.has(word))
+        .slice(0, 10),
+    ),
+  ];
+  return words.join(" ").slice(0, 240);
+}
+
+function transcriptLines(messages: ReadonlyArray<TessTraceMessage>, input: string) {
+  const lines = messages.flatMap((message) =>
+    typeof message.content === "string" && message.content.trim()
+      ? [`${message.role === "user" ? "Krish" : "Tess"}: ${message.content.replace(/\s+/g, " ")}`]
+      : [],
+  );
+  lines.push(`Krish: ${input.replace(/\s+/g, " ")}`);
+  return lines.slice(-6).join(" | ");
+}
+
+function messageContentText(message: TessTraceMessage) {
+  return typeof message.content === "string" ? message.content : "";
+}
+
+export class TessContextService extends Context.Service<
+  TessContextService,
+  {
+    readonly assemble: (input: {
+      readonly input: string;
+      readonly messages: ReadonlyArray<TessTraceMessage>;
+      readonly providerInstanceId: string;
+      readonly model: string;
+      readonly mode?: "voice" | "chat" | "briefing";
+    }) => Effect.Effect<TessAssembledContext>;
+  }
+>()("t3/tess/TessContextService") {}
+
+export const emptyContext: TessAssembledContext = {
+  text: "",
+  retentionOk: false,
+  memoryIds: [],
+  projectIds: [],
+  threadIds: [],
+};
+
+export const layer = Layer.effect(
+  TessContextService,
+  Effect.gen(function* () {
+    const kernel = yield* TessKernelService;
+    const threadSearch = yield* ThreadSearch;
+    const projects = yield* ProjectService;
+
+    const assemble: TessContextService["Service"]["assemble"] = Effect.fn(
+      "TessContextService.assemble",
+    )(function* ({ input, messages, providerInstanceId, model, mode = "voice" }) {
+      const retentionOk = kernel.retentionOk(providerInstanceId, model);
+      const transcript = messages.map(messageContentText).filter((text) => text.trim().length > 0);
+      const query = searchText(input, transcript);
+      const hasQuery = query.length > 0;
+
+      const memoryEffect = kernel
+        .run((stores) => {
+          const current = stores.genome.current();
+          const memories =
+            retentionOk && hasQuery ? stores.memory.recallAll({ query, limit: 4 }).slice(0, 4) : [];
+          return { current, memories, openProposals: stores.genome.inbox().length };
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      const threadsEffect = hasQuery
+        ? threadSearch
+            .searchThreads({ query, limit: 3 })
+            .pipe(Effect.orElseSucceed(() => ({ matches: [] })))
+        : Effect.succeed({ matches: [] });
+      const projectsEffect = hasQuery
+        ? projects.listShells().pipe(Effect.orElseSucceed(() => []))
+        : Effect.succeed([]);
+
+      const [kernelResult, threadResult, projectShells] = yield* Effect.all(
+        [memoryEffect, threadsEffect, projectsEffect],
+        { concurrency: "unbounded" },
+      );
+      if (kernelResult === null) return emptyContext;
+
+      const terms = new Set(query.split(/\s+/).filter(Boolean));
+      const matchedProjects = projectShells
+        .filter((project) => {
+          if (project.archivedAt != null) return false;
+          const haystack =
+            `${project.title} ${project.workspaceRoot} ${project.repositoryIdentity?.repo ?? ""}`.toLowerCase();
+          return [...terms].some((term) => haystack.includes(term));
+        })
+        .slice(0, 2);
+      const projectById = new Map(projectShells.map((project) => [project.id, project] as const));
+      const hitProjectIds = [...new Set(threadResult.matches.map((hit) => hit.projectId))].slice(
+        0,
+        2,
+      );
+      const selectedProjects = [
+        ...matchedProjects,
+        ...hitProjectIds.flatMap((id) => {
+          const project = projectById.get(id);
+          return project !== undefined && !matchedProjects.some((item) => item.id === id)
+            ? [project]
+            : [];
+        }),
+      ].slice(0, 2);
+
+      const projectLines = selectedProjects.map(
+        (project) =>
+          `${project.title} (${project.repositoryIdentity?.repo ?? project.workspaceRoot})`,
+      );
+      const threadLines = threadResult.matches.map((hit) => {
+        const project = projectById.get(hit.projectId);
+        const snippet =
+          "snippet" in hit && typeof hit.snippet === "string" ? `, ${hit.snippet}` : "";
+        return `${hit.title} [${project?.title ?? hit.projectId}]${snippet}`;
+      });
+      const assembler = new ContextAssembler({
+        genome: kernelResult.current.genome,
+        genomeGeneration: kernelResult.current.genomeGeneration,
+        retentionOk,
+        project: selectedProjects[0]?.id ?? TESS_OWNER_MEMORY_SCOPE,
+        ownerProfile: "Owner: Krish. Prefer concise, direct answers.",
+        projectSummary: "",
+        openProposals: kernelResult.openProposals,
+      });
+      const assembled = assembler.assemble({
+        mode,
+        retentionOk,
+        memories: kernelResult.memories,
+        projects: projectLines,
+        threads: threadLines,
+        recentTranscript: transcriptLines(messages.slice(-8), input),
+      });
+      const text = [assembled.privateBlock, assembled.tail].filter(Boolean).join("\n");
+      return {
+        text,
+        retentionOk,
+        memoryIds: kernelResult.memories.map((memory) => memory.id),
+        projectIds: selectedProjects.map((project) => project.id),
+        threadIds: threadResult.matches.map((hit) => hit.threadId),
+      } satisfies TessAssembledContext;
+    });
+
+    return TessContextService.of({ assemble });
+  }),
+);

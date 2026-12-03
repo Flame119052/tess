@@ -1,0 +1,77 @@
+import { expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import * as ServerSettings from "../serverSettings.ts";
+import * as TessProactiveService from "./TessProactiveService.ts";
+
+const withProactive = <A, E>(
+  proactiveEnabled: boolean,
+  body: (service: TessProactiveService.TessProactiveService["Service"]) => Effect.Effect<A, E>,
+) =>
+  Effect.gen(function* () {
+    const service = yield* TessProactiveService.TessProactiveService;
+    return yield* body(service);
+  }).pipe(
+    Effect.provide(TessProactiveService.layer),
+    Effect.provide(
+      ServerSettings.layerTest({
+        tessRuntime: {
+          enabled: true,
+          baseUrl: "https://api.test/v1",
+          model: "test-model",
+          proactiveEnabled,
+          proactiveRateLimitMs: 60_000,
+        },
+      }),
+    ),
+    Effect.scoped,
+  );
+
+it.effect(
+  "is off by configuration, suggests without acting, rate-limits, dismisses and restores",
+  () =>
+    withProactive(true, (service) =>
+      Effect.gen(function* () {
+        const events = yield* Queue.unbounded<unknown>();
+        yield* Stream.runForEach(service.events, (event) => Queue.offer(events, event)).pipe(
+          Effect.forkScoped,
+        );
+        yield* Effect.yieldNow;
+        const first = yield* service.evaluate({ input: "the build is failing again" });
+        expect(first.enabled).toBe(true);
+        expect(first.suggestion?.text).toContain("Want me to check");
+        const limited = yield* service.evaluate({ input: "the deployment failed" });
+        expect(limited).toMatchObject({ rateLimited: true, suggestion: null });
+        yield* TestClock.adjust("61 seconds");
+        const duplicate = yield* service.evaluate({ input: "the build is failing again" });
+        expect(duplicate.suggestion).toBeNull();
+        const id = first.suggestion?.id;
+        if (id === undefined) throw new Error("Expected a suggestion");
+        const dismissed = yield* service.dismiss(id);
+        expect(dismissed.dismissedAt).not.toBeNull();
+        expect((yield* service.list()).suggestions).toEqual([]);
+        expect((yield* service.list({ includeDismissed: true })).suggestions).toHaveLength(1);
+        const restored = yield* service.restore(id);
+        expect(restored.dismissedAt).toBeNull();
+        expect((yield* service.list()).suggestions[0]?.id).toBe(id);
+        expect(yield* Queue.take(events)).toMatchObject({ type: "suggestion_created" });
+        expect(yield* Queue.take(events)).toMatchObject({ type: "suggestion_dismissed" });
+        expect(yield* Queue.take(events)).toMatchObject({ type: "suggestion_restored" });
+      }),
+    ),
+);
+
+it.effect("does not create suggestions while proactive mode is off", () =>
+  withProactive(false, (service) =>
+    Effect.gen(function* () {
+      expect(yield* service.evaluate({ input: "the build is failing" })).toEqual({
+        enabled: false,
+        rateLimited: false,
+        suggestion: null,
+      });
+      expect((yield* service.list()).enabled).toBe(false);
+    }),
+  ),
+);
