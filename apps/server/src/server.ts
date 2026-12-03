@@ -63,6 +63,7 @@ import { speechHttpApiLayer } from "./speech/http.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
 // tess: Tess's fast server-side agent runtime
 import * as TessBrainService from "./tess/TessBrainService.ts";
+import * as TessConnectorService from "./tess/TessConnectorService.ts";
 import * as TessHttp from "./tess/http.ts";
 import * as TessModelClient from "./tess/TessModelClient.ts";
 import * as TessRuntimeService from "./tess/TessRuntimeService.ts";
@@ -913,7 +914,10 @@ const layerCommandReadiness = HttpRouter.middleware(
 
 // tess: the fast runtime with its model client, tools, trace log, idle-session lifecycle, and the
 // subscription adapter that runs turns through an already-connected provider CLI.
-const layerTessSubscription = TessSubscriptionAdapter.layerFromProviderInstanceRegistry;
+const layerTessConnectors = TessConnectorService.layer;
+const layerTessSubscription = TessSubscriptionAdapter.layerFromProviderInstanceRegistry.pipe(
+  Layer.provideMerge(layerTessConnectors),
+);
 const layerTessBrain = TessBrainService.layer.pipe(Layer.provideMerge(layerTessSubscription));
 const layerTessRuntime = TessRuntimeService.layer.pipe(
   Layer.provide(TessModelClient.layer),
@@ -1000,7 +1004,7 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
   // tess: one fast runtime whose tools read the same thread and project services as the rest.
-  Layer.provide(layerTessRuntime),
+  Layer.provide(Layer.mergeAll(layerTessRuntime, layerTessConnectors)),
   Layer.provide(layerServerSettings),
   Layer.provide(PreviewAutomationBroker.layer),
   Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),

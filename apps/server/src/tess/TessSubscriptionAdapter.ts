@@ -9,11 +9,15 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
-import type { ProviderTessCapability } from "@t3tools/provider-core/server/tess";
+import type {
+  ProviderTessCapability,
+  ProviderTessMcpServer,
+} from "@t3tools/provider-core/server/tess";
 import { TESS_TEXT_TOOL_PROTOCOL } from "@t3tools/provider-core/server/tess";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import type { TessModelStreamChunk } from "./TessModelClient.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
+import * as TessConnectorService from "./TessConnectorService.ts";
 
 export class TessSubscriptionError extends Schema.TaggedError<TessSubscriptionError>()(
   "TessSubscriptionError",
@@ -49,6 +53,8 @@ export interface TessSubscriptionSessionRequest {
   /** Tess's voice-first constitution plus its tool manifest. Never a coding-agent prompt. */
   readonly systemPrompt: string;
   readonly tools: ReadonlyArray<TessSubscriptionTool>;
+  /** Tess-owned MCP connectors for the official CLI to attach; never part of the prompt text. */
+  readonly mcpServers?: ReadonlyArray<ProviderTessMcpServer>;
 }
 
 /**
@@ -202,10 +208,13 @@ export function buildTessSubscriptionPrompt(input: {
 export function tessSubscriptionPromptHash(input: {
   readonly systemPrompt: string;
   readonly tools: ReadonlyArray<TessSubscriptionTool>;
+  readonly mcpServers?: ReadonlyArray<ProviderTessMcpServer>;
 }): string {
   const material = [
     input.systemPrompt,
     ...input.tools.map((tool) => `${tool.name}\u0000${tool.description}`),
+    // Credential material is hashed only to invalidate a warm process after rotation; it is never emitted.
+    JSON.stringify(input.mcpServers ?? []),
   ].join("\n");
   let hash = 0x811c9dc5;
   for (let index = 0; index < material.length; index += 1) {
@@ -221,6 +230,7 @@ interface WarmEntry {
 }
 
 const make = Effect.fn("TessSubscriptionAdapter.make")(function* (driver: TessSubscriptionDriver) {
+  const connectorService = yield* Effect.serviceOption(TessConnectorService.TessConnectorService);
   const warmRef = yield* Ref.make<ReadonlyMap<string, WarmEntry>>(new Map());
   const lock = yield* Semaphore.make(1);
 
@@ -242,6 +252,22 @@ const make = Effect.fn("TessSubscriptionAdapter.make")(function* (driver: TessSu
     ),
   );
 
+  const resolveMcpServers = Effect.fn("TessSubscriptionAdapter.resolveMcpServers")(function* (
+    input: TessSubscriptionSessionRequest,
+  ) {
+    if (input.mcpServers !== undefined) return input.mcpServers;
+    if (connectorService._tag === "None") return [];
+    return yield* connectorService.value.exportMcpServers.pipe(
+      Effect.mapError(
+        (error) =>
+          new TessSubscriptionError({
+            code: "session_failed",
+            detail: `Tess connectors could not be prepared: ${error.detail}`,
+          }),
+      ),
+    );
+  });
+
   const openInto = Effect.fn("TessSubscriptionAdapter.openInto")(function* (
     input: TessSubscriptionSessionRequest,
   ) {
@@ -249,6 +275,7 @@ const make = Effect.fn("TessSubscriptionAdapter.make")(function* (driver: TessSu
     // agent a longer prompt than Tess's constitution and its own manifest.
     const session = yield* driver.openSession({
       ...input,
+      mcpServers: input.mcpServers ?? [],
       systemPrompt: buildTessSubscriptionPrompt({
         systemPrompt: input.systemPrompt,
         tools: input.tools,
@@ -268,9 +295,12 @@ const make = Effect.fn("TessSubscriptionAdapter.make")(function* (driver: TessSu
   const prewarm: TessSubscriptionAdapter["Service"]["prewarm"] = (input) =>
     lock.withPermits(1)(
       Effect.gen(function* () {
+        const mcpServers = yield* resolveMcpServers(input);
+        const sessionInput = { ...input, mcpServers };
         const promptHash = tessSubscriptionPromptHash({
-          systemPrompt: input.systemPrompt,
-          tools: input.tools,
+          systemPrompt: sessionInput.systemPrompt,
+          tools: sessionInput.tools,
+          mcpServers,
         });
         const current = (yield* Ref.get(warmRef)).get(input.sessionId);
         if (
@@ -281,8 +311,9 @@ const make = Effect.fn("TessSubscriptionAdapter.make")(function* (driver: TessSu
         ) {
           return current.state;
         }
-        // A reused session keeps its warm process only while its prompt and model are unchanged.
-        const opened = yield* openInto(input);
+        // Connector identity, scope, or credential rotation changes this hash, so the official CLI
+        // process is reopened instead of silently keeping its old MCP environment.
+        const opened = yield* openInto(sessionInput);
         const warmed: WarmEntry = { ...opened, state: { ...opened.state, promptHash } };
         yield* Ref.update(warmRef, (current) => new Map(current).set(input.sessionId, warmed));
         yield* closeEntry(current);
