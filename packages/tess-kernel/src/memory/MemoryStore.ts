@@ -14,11 +14,18 @@ export interface RememberInput {
   supersedes?: string;
   embedding?: Float32Array;
   subject?: MemorySubject;
+  layer?: MemoryLayer;
 }
 export type MemorySubject = "owner" | "unknown" | `guest:${string}`;
+export type MemoryLayer = "episodic" | "semantic" | "procedural" | "profile";
 export type ForgetSelector = { id: string } | { query: string } | { all: true };
 const columns =
-  "m.id,m.kind,m.text,m.scope,m.provenance,m.confidence,m.pinned,m.created,m.supersededBy,m.revision,m.subject";
+  "m.id,m.kind,m.text,m.scope,m.provenance,m.confidence,m.pinned,m.created,m.supersededBy,m.revision,m.subject,m.layer";
+const readLayer = (value: NodeSqlite.SQLOutputValue | undefined): MemoryLayer => {
+  if (value === "episodic" || value === "semantic" || value === "procedural" || value === "profile")
+    return value;
+  throw new Error("Invalid stored memory layer.");
+};
 const record = (r: Row) => ({
   id: String(r.id),
   text: String(r.text),
@@ -26,6 +33,7 @@ const record = (r: Row) => ({
   scope: String(r.scope),
   provenance: String(r.provenance),
   subject: String(r.subject),
+  layer: readLayer(r.layer),
   confidence: Number(r.confidence),
   pinned: r.pinned === 1,
   created: Number(r.created),
@@ -75,6 +83,10 @@ export class MemoryStore {
     const scope = clean(input.scope);
     const text = clean(input.text);
     const subject = input.subject ?? "unknown";
+    const layer = input.layer ?? input.kind;
+    if (!(["episodic", "semantic", "procedural", "profile"] as readonly string[]).includes(layer)) {
+      throw new Error("Invalid memory layer.");
+    }
     if (subject !== "owner" && subject !== "unknown" && !/^guest:[^\s:]+$/.test(subject)) {
       throw new Error("Invalid memory subject.");
     }
@@ -90,7 +102,7 @@ export class MemoryStore {
       }
       this.#db.sql
         .prepare(
-          "INSERT INTO memories(id,kind,text,scope,provenance,confidence,created,embedding,subject) VALUES(?,?,?,?,?,?,?,?,?)",
+          "INSERT INTO memories(id,kind,text,scope,provenance,confidence,created,embedding,subject,layer) VALUES(?,?,?,?,?,?,?,?,?,?)",
         )
         .run(
           id,
@@ -102,6 +114,7 @@ export class MemoryStore {
           this.#db.now(),
           input.embedding && text === input.text ? vectorBytes(input.embedding) : null,
           subject,
+          layer,
         );
       this.#ledger.append("remember", id);
     });

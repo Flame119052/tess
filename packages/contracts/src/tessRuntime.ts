@@ -454,6 +454,8 @@ export type TessRuntimeTracesResponse = typeof TessRuntimeTracesResponse.Type;
 
 export const TessMemoryKind = Schema.Literals(["semantic", "episodic"]);
 export type TessMemoryKind = typeof TessMemoryKind.Type;
+export const TessMemoryLayer = Schema.Literals(["episodic", "semantic", "procedural", "profile"]);
+export type TessMemoryLayer = typeof TessMemoryLayer.Type;
 
 export const TessMemoryItem = Schema.Struct({
   id: Schema.String,
@@ -462,6 +464,7 @@ export const TessMemoryItem = Schema.Struct({
   scope: Schema.String,
   provenance: Schema.String,
   subject: Schema.String.check(Schema.isPattern(/^(?:owner|unknown|guest:[^\s:]+)$/)),
+  layer: TessMemoryLayer,
   confidence: Schema.Finite,
   pinned: Schema.Boolean,
   created: Schema.Finite,
@@ -477,6 +480,7 @@ export type TessMemoryListResponse = typeof TessMemoryListResponse.Type;
 export const TessMemorySaveRequest = Schema.Struct({
   text: TrimmedNonEmptyString.check(Schema.isMaxLength(8_000)),
   kind: Schema.optionalKey(TessMemoryKind),
+  layer: Schema.optionalKey(TessMemoryLayer),
   provenance: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
   scope: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(300))),
   confidence: Schema.optionalKey(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),

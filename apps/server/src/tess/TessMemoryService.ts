@@ -1,6 +1,7 @@
 import {
   type TessMemoryEvent,
   type TessMemoryItem,
+  type TessMemoryLayer,
   type TessMemoryForgetRequest,
   type TessMemoryForgetResponse,
 } from "@t3tools/contracts";
@@ -50,6 +51,7 @@ export class TessMemoryService extends Context.Service<
     readonly save: (input: {
       readonly text: string;
       readonly kind?: "semantic" | "episodic";
+      readonly layer?: TessMemoryLayer;
       readonly provenance?: string;
       readonly confidence?: number;
       readonly scope?: string;
@@ -113,6 +115,7 @@ export const layer = Layer.effect(
             kind: input.kind ?? "semantic",
             scope: input.scope ?? TESS_OWNER_MEMORY_SCOPE,
             provenance,
+            ...(input.layer !== undefined ? { layer: input.layer } : {}),
             ...(input.confidence !== undefined ? { confidence: input.confidence } : {}),
           }),
         );

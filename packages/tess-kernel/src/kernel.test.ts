@@ -161,7 +161,15 @@ it("migrates old memories to unknown and isolates subjects before ranking and su
   try {
     const memories = new MemoryStore(migrated);
     expect(memories.locate("old")?.subject).toBe("unknown");
+    expect(memories.locate("old")?.layer).toBe("semantic");
     const owner = memories.remember({ ...base, text: "tea preference", subject: "owner" });
+    const profile = memories.remember({
+      ...base,
+      text: "uses a screen reader",
+      subject: "owner",
+      layer: "profile",
+    });
+    expect(memories.locate(profile)?.layer).toBe("profile");
     memories.remember({ ...base, text: "tea preference", subject: "guest:one" });
     expect(memories.recallAll({ query: "tea", subject: "owner" }).map((item) => item.id)).toEqual([
       owner,

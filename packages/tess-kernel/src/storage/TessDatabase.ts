@@ -9,7 +9,7 @@ const schema = `
     text TEXT NOT NULL, scope TEXT NOT NULL, provenance TEXT NOT NULL,
     confidence REAL NOT NULL CHECK(confidence BETWEEN 0 AND 1), pinned INTEGER NOT NULL DEFAULT 0,
     created INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 1, supersededBy TEXT, embedding BLOB,
-    subject TEXT NOT NULL DEFAULT 'unknown'
+    subject TEXT NOT NULL DEFAULT 'unknown', layer TEXT NOT NULL DEFAULT 'semantic'
   ) STRICT;
   CREATE INDEX IF NOT EXISTS memory_scope ON memories(scope, supersededBy);
   CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(text, content='memories', content_rowid='rowid');
@@ -76,6 +76,11 @@ export class TessDatabase {
         const columns = this.sql.prepare("PRAGMA table_info(memories)").all();
         if (!columns.some((column) => column.name === "subject")) {
           this.sql.exec("ALTER TABLE memories ADD COLUMN subject TEXT NOT NULL DEFAULT 'unknown'");
+        }
+        if (!columns.some((column) => column.name === "layer")) {
+          this.sql.exec(
+            "ALTER TABLE memories ADD COLUMN layer TEXT NOT NULL DEFAULT 'semantic'; UPDATE memories SET layer=kind;",
+          );
         }
       });
     } catch (error) {
