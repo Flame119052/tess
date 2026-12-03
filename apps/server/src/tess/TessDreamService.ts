@@ -7,7 +7,14 @@ import type {
   TessDreamControlState,
   TessDreamRunResult,
 } from "@t3tools/contracts";
-import { planDream } from "@t3tools/tess-kernel";
+import {
+  DREAM_MODEL_SYSTEM_PROMPT,
+  dreamModelUserPrompt,
+  parseDreamModelProposals,
+  planDream,
+  type DreamPlannerMemory,
+} from "@t3tools/tess-kernel";
+import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -19,10 +26,13 @@ import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { BackgroundPolicy } from "../background/BackgroundPolicy.ts";
 import { HostPowerMonitor } from "../background/HostPowerMonitor.ts";
 import { TessKernelService } from "./TessKernelService.ts";
 import { TessMemoryService } from "./TessMemoryService.ts";
+import { TessModelClient } from "./TessModelClient.ts";
 import { TessSessionLifecycle } from "./TessSessionLifecycle.ts";
 
 const LOCAL_DREAM_MODEL = "local-rule-based-v1";
@@ -73,6 +83,9 @@ export const layer = Layer.effect(
     const kernel = yield* TessKernelService;
     const memory = yield* TessMemoryService;
     const lifecycleOption = yield* Effect.serviceOption(TessSessionLifecycle);
+    const settingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+    const secretResolverOption = yield* Effect.serviceOption(SecretResolver.SecretResolver);
+    const modelClientOption = yield* Effect.serviceOption(TessModelClient);
     const powerOption = yield* Effect.serviceOption(HostPowerMonitor);
     const policyOption = yield* Effect.serviceOption(BackgroundPolicy);
     const events = yield* PubSub.unbounded<TessDreamEvent>();
@@ -125,6 +138,68 @@ export const layer = Layer.effect(
       return { machineIdleMs, sessionIdleMs: session?.idleMs ?? 0 };
     });
 
+    const planWithModel = Effect.fn("TessDreamService.planWithModel")(function* (input: {
+      readonly memories: ReadonlyArray<DreamPlannerMemory>;
+      readonly outputTokens: number;
+      readonly allowRemote: boolean;
+      readonly now: number;
+    }): Effect.Effect<{
+      readonly proposals: ReturnType<typeof planDream>;
+      readonly model: string;
+    }> {
+      const local = {
+        proposals: planDream({ memories: input.memories, now: input.now }),
+        model: LOCAL_DREAM_MODEL,
+      };
+      if (
+        !input.allowRemote ||
+        Option.isNone(settingsOption) ||
+        Option.isNone(secretResolverOption) ||
+        Option.isNone(modelClientOption)
+      )
+        return local;
+      const settings = yield* settingsOption.value.getSettings.pipe(Effect.option);
+      if (Option.isNone(settings)) return local;
+      const config = settings.value.tessRuntime;
+      if (
+        config.providerMode === "subscription-cli" ||
+        !config.enabled ||
+        config.baseUrl.trim().length === 0 ||
+        config.model.trim().length === 0
+      )
+        return local;
+      const apiKey = config.apiKey
+        ? yield* requireSettingsSecret(secretResolverOption.value, config.apiKey).pipe(
+            Effect.orElseSucceed(() => ""),
+          )
+        : "";
+      const chunks = yield* modelClientOption.value
+        .streamChat({
+          providerMode: config.providerMode,
+          baseUrl: config.baseUrl,
+          apiKey,
+          model: config.fastModel.trim() || config.model,
+          systemPrompt: DREAM_MODEL_SYSTEM_PROMPT,
+          messages: [{ role: "user", content: dreamModelUserPrompt(input.memories) }],
+          tools: [],
+          maxTokens: input.outputTokens,
+        })
+        .pipe(Stream.runCollect, Effect.option);
+      if (Option.isNone(chunks)) return local;
+      const output = Array.from(chunks.value)
+        .flatMap((chunk) => (chunk.type === "text_delta" ? [chunk.text] : []))
+        .join("");
+      const parsed = yield* Effect.try({
+        try: () => parseDreamModelProposals(output, input.memories),
+        catch: () => undefined,
+      }).pipe(Effect.option);
+      if (Option.isNone(parsed) || parsed.value.length === 0) return local;
+      return {
+        proposals: parsed.value,
+        model: `${config.providerMode}:${config.fastModel.trim() || config.model}`,
+      };
+    });
+
     const run = Effect.fn("TessDreamService.run")(function* (input?: { force?: boolean }) {
       const force = input?.force ?? false;
       const state = yield* control;
@@ -165,8 +240,8 @@ export const layer = Layer.effect(
         .run((stores) =>
           stores.dreamControl.claim({
             inputBytes,
-            model: LOCAL_DREAM_MODEL,
-            remote: false,
+            model: state.settings.allowRemote ? "remote-or-local-dream" : LOCAL_DREAM_MODEL,
+            remote: state.settings.allowRemote,
             machineIdleMs: idle.machineIdleMs,
             sessionIdleMs: idle.sessionIdleMs,
           }),
@@ -181,9 +256,17 @@ export const layer = Layer.effect(
       };
       yield* Ref.set(activeRef, active);
       const outcomeRef = yield* Ref.make<"completed" | "failed" | "cancelled">("failed");
+      const modelRef = yield* Ref.make<string | null>(null);
 
       const work = Effect.gen(function* () {
-        const proposals = planDream({ memories: dreamInput, now }).slice(
+        const planned = yield* planWithModel({
+          memories: dreamInput,
+          outputTokens: reservation.outputTokens,
+          allowRemote: state.settings.allowRemote,
+          now,
+        });
+        yield* Ref.set(modelRef, planned.model);
+        const proposals = planned.proposals.slice(
           0,
           Math.max(1, Math.min(20, reservation.outputTokens)),
         );
@@ -191,7 +274,7 @@ export const layer = Layer.effect(
           proposals.length === 0
             ? null
             : yield* kernel
-                .run((stores) => stores.dreams.propose(LOCAL_DREAM_MODEL, proposals))
+                .run((stores) => stores.dreams.propose(planned.model, proposals))
                 .pipe(Effect.mapError(conflict));
         yield* Ref.set(outcomeRef, "completed");
         return {
@@ -199,7 +282,7 @@ export const layer = Layer.effect(
           reason: null,
           dreamId,
           proposals: dreamId === null ? 0 : proposals.length,
-          model: LOCAL_DREAM_MODEL,
+          model: planned.model,
         } satisfies TessDreamRunResult;
       });
 
@@ -221,9 +304,14 @@ export const layer = Layer.effect(
             );
             const cancelled = yield* Ref.get(cancelledRef);
             const outcome = yield* Ref.get(outcomeRef);
+            const model = yield* Ref.get(modelRef);
             yield* kernel
               .run((stores) =>
-                stores.dreamControl.finish(reservation.id, cancelled ? "cancelled" : outcome),
+                stores.dreamControl.finish(
+                  reservation.id,
+                  cancelled ? "cancelled" : outcome,
+                  model ?? undefined,
+                ),
               )
               .pipe(Effect.ignore);
             yield* publish;

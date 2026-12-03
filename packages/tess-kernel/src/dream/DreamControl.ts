@@ -126,13 +126,13 @@ export class DreamControl {
     });
   }
 
-  finish(id: string, outcome: "completed" | "failed" | "cancelled") {
+  finish(id: string, outcome: "completed" | "failed" | "cancelled", model?: string) {
     this.#db.transaction(() => {
       const result = this.#db.sql
         .prepare(
-          "UPDATE dream_settings SET active_id=NULL,lease_until=NULL,last_status=? WHERE singleton=1 AND active_id=?",
+          "UPDATE dream_settings SET active_id=NULL,lease_until=NULL,last_status=?,last_model=COALESCE(?,last_model) WHERE singleton=1 AND active_id=?",
         )
-        .run(outcome, id);
+        .run(outcome, model ?? null, id);
       if (!result.changes) throw new Error("Dream lease changed.");
     });
   }

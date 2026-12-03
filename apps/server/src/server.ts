@@ -929,6 +929,7 @@ const layerTessPersonalMemory = TessPersonalMemoryService.layer.pipe(
 const layerTessDream = TessDreamService.layer.pipe(
   Layer.provide(TessKernel.layer),
   Layer.provide(layerTessMemory),
+  Layer.provide(TessModelClient.layer),
 );
 const layerTessProfile = TessProfileService.layer.pipe(Layer.provide(TessKernel.layer));
 const layerTessLive = TessLiveAwarenessService.layer;
