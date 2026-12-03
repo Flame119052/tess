@@ -32,6 +32,8 @@ import * as CloudSpeech from "./CloudSpeech.ts";
 import * as SpeechService from "./SpeechService.ts";
 import * as TtsService from "./TtsService.ts";
 import * as VoiceMemoryCoordinator from "./VoiceMemoryCoordinator.ts";
+import * as VoiceModulesService from "./VoiceModulesService.ts";
+import * as WakeWordService from "./WakeWordService.ts";
 
 const MAX_TRANSCRIBE_BODY_BYTES = SpeechService.MAX_SPEECH_BYTES + SPEECH_MAX_OPTIONS_BYTES + 4;
 const parseAudio = Option.liftThrowable(decodeSpeechPcmRequest);
@@ -97,6 +99,8 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
     const postProcessing = yield* SpeechPostProcessing.SpeechPostProcessing;
     const tts = yield* TtsService.TtsService;
     const memory = yield* VoiceMemoryCoordinator.VoiceMemoryCoordinator;
+    const voiceModules = yield* VoiceModulesService.VoiceModulesService;
+    const wake = yield* WakeWordService.WakeWordService;
     const guard = Effect.fnUntraced(function* (
       endpoint: string,
       scope: AuthEnvironmentScope = AuthOrchestrationOperateScope,
@@ -339,6 +343,90 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
         Effect.fn("environment.voice.synthesizeTts")(function* (args) {
           yield* guard(args.endpoint.name);
           return yield* tts.synthesize(args.payload).pipe(mapTtsError);
+        }),
+      )
+      .handle(
+        "wakeStatus",
+        Effect.fn("environment.voice.wakeStatus")(function* (args) {
+          yield* guard(args.endpoint.name);
+          return yield* wake.status;
+        }),
+      )
+      .handle(
+        "updateWakeSettings",
+        Effect.fn("environment.voice.updateWakeSettings")(function* (args) {
+          yield* guard(args.endpoint.name, AuthSettingsWriteScope);
+          return yield* wake.updateSettings(args.payload);
+        }),
+      )
+      .handle(
+        "saveWakeRecording",
+        Effect.fn("environment.voice.saveWakeRecording")(function* (args) {
+          yield* guard(args.endpoint.name);
+          return yield* wake.saveRecording(args.payload);
+        }),
+      )
+      .handle(
+        "clearWakeRecordings",
+        Effect.fn("environment.voice.clearWakeRecordings")(function* (args) {
+          yield* guard(args.endpoint.name);
+          return yield* wake.clearRecordings();
+        }),
+      )
+      .handle(
+        "selectPersonalSpeechModel",
+        Effect.fn("environment.voice.selectPersonalSpeechModel")(function* (args) {
+          yield* guard(args.endpoint.name, AuthSettingsWriteScope);
+          return yield* speech.selectPersonalModel(args.payload).pipe(mapSpeechError);
+        }),
+      )
+      .handle(
+        "analyzeProsody",
+        Effect.fn("environment.voice.analyzeProsody")(function* (args) {
+          yield* guard(args.endpoint.name);
+          return yield* voiceModules.analyzeProsody(args.payload);
+        }),
+      )
+      .handle(
+        "parseExpressiveSpeech",
+        Effect.fn("environment.voice.parseExpressiveSpeech")(function* (args) {
+          yield* guard(args.endpoint.name);
+          return yield* voiceModules.parseExpressive(args.payload);
+        }),
+      )
+      .handle(
+        "verifySpeaker",
+        Effect.fn("environment.voice.verifySpeaker")(function* (args) {
+          yield* guard(args.endpoint.name);
+          return yield* voiceModules.verifySpeaker(args.payload, args.query);
+        }),
+      )
+      .handle(
+        "evaluateSpeakerAuthority",
+        Effect.fn("environment.voice.evaluateSpeakerAuthority")(function* (args) {
+          yield* guard(args.endpoint.name);
+          return yield* voiceModules.evaluateAuthority(args.payload);
+        }),
+      )
+      .handle(
+        "failoverStatus",
+        Effect.fn("environment.voice.failoverStatus")(function* (args) {
+          yield* guard(args.endpoint.name);
+          return yield* voiceModules.failoverStatus;
+        }),
+      )
+      .handle(
+        "failoverHeartbeat",
+        Effect.fn("environment.voice.failoverHeartbeat")(function* (args) {
+          yield* guard(args.endpoint.name);
+          return yield* voiceModules.recordFailoverHeartbeat(args.payload);
+        }),
+      )
+      .handle(
+        "resetFailover",
+        Effect.fn("environment.voice.resetFailover")(function* (args) {
+          yield* guard(args.endpoint.name);
+          return yield* voiceModules.resetFailover;
         }),
       );
   }),
