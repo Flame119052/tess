@@ -1,11 +1,18 @@
 export {
   abortTessRuntimeTurn,
+  addTessRuntimeConnector,
+  authorizeTessRuntimeConnector,
   confirmTessRuntimeAction,
   getTessRuntimeBrain,
   getTessRuntimeStatus,
+  listTessRuntimeConnectors,
+  removeTessRuntimeConnector,
+  setTessRuntimeConnectorEnabled,
   maintainTessRuntimeSession,
   respondToTessRuntimeSession,
+  streamTessRuntimeConnectorEvents,
   streamTessRuntimeSessionEvents,
+  updateTessRuntimeConnectorScope,
   setTessRuntimeBrain,
   streamTessRuntimeTurn,
   TessRuntimeClientError,
@@ -16,6 +23,7 @@ export {
 } from "@t3tools/shared/tessSessionReply";
 export type {
   TessRuntimeClientErrorCode,
+  TessRuntimeConnectorEventStream,
   TessRuntimeSessionEventStream,
   TessRuntimeTurnStream,
 } from "./runtime.ts";

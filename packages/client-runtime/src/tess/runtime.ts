@@ -3,14 +3,28 @@ import {
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_BRAIN_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
+  TESS_RUNTIME_CONNECTOR_REMOVE_PATH,
+  TESS_RUNTIME_CONNECTOR_ENABLED_PATH,
+  TESS_RUNTIME_CONNECTOR_SCOPE_PATH,
+  TESS_RUNTIME_CONNECTOR_AUTHORIZE_PATH,
+  TESS_RUNTIME_CONNECTORS_EVENTS_PATH,
+  TESS_RUNTIME_CONNECTORS_PATH,
   TESS_RUNTIME_SESSION_EVENTS_PATH,
   TESS_RUNTIME_SESSION_MAINTAIN_PATH,
   TESS_RUNTIME_SESSION_RESPOND_PATH,
   TESS_RUNTIME_STATUS_PATH,
   TESS_RUNTIME_TURN_PATH,
+  TessConnectorEvent,
   TessRuntimeSessionEvent,
   TessRuntimeStreamEvent,
   type TessRuntimeAbortResponse,
+  type TessConnectorScopeRequest,
+  type TessConnectorRemoveRequest,
+  type TessConnectorMutationResponse,
+  type TessConnectorListResponse,
+  type TessConnectorEnabledRequest,
+  type TessConnectorAuthorizeRequest,
+  type TessConnectorAddRequest,
   type TessRuntimeBrainCatalog,
   type TessRuntimeBrainSelection,
   type TessRuntimeConfirmRequest,
@@ -54,10 +68,12 @@ export class TessRuntimeClientError extends Schema.TaggedError<TessRuntimeClient
 
 export type TessRuntimeClientErrorCode = TessRuntimeClientError["code"];
 
+const isTessRuntimeClientError = Schema.is(TessRuntimeClientError);
 const decodeEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessRuntimeStreamEvent));
 const decodeSessionEvent = Schema.decodeUnknownOption(
   Schema.fromJsonString(TessRuntimeSessionEvent),
 );
+const decodeConnectorEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessConnectorEvent));
 
 type Fetch = typeof globalThis.fetch;
 
@@ -347,6 +363,132 @@ export const respondToTessRuntimeSession = (
     request,
     fetchFn,
   ) as Promise<TessRuntimeSessionRespondResponse>;
+
+/** Lists Tess-owned MCP connectors and the small catalog of supported first-time setup recipes. */
+export const listTessRuntimeConnectors = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessConnectorListResponse> =>
+  call(
+    prepared,
+    TESS_RUNTIME_CONNECTORS_PATH,
+    { method: "GET" },
+    fetchFn,
+  ) as Promise<TessConnectorListResponse>;
+
+/** Adds a connector from the catalog or a custom stdio/HTTP MCP server definition. */
+export const addTessRuntimeConnector = (
+  prepared: PreparedConnection,
+  request: TessConnectorAddRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessConnectorMutationResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_CONNECTORS_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessConnectorMutationResponse>;
+
+/** Stores connector credentials as T3 secret values; secret material is never put in prompts. */
+export const authorizeTessRuntimeConnector = (
+  prepared: PreparedConnection,
+  request: TessConnectorAuthorizeRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessConnectorMutationResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_CONNECTOR_AUTHORIZE_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessConnectorMutationResponse>;
+
+/** Narrows or widens what a connector may expose; filesystem roots are part of that scope. */
+export const updateTessRuntimeConnectorScope = (
+  prepared: PreparedConnection,
+  request: TessConnectorScopeRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessConnectorMutationResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_CONNECTOR_SCOPE_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessConnectorMutationResponse>;
+
+/** Temporarily detaches a connector without deleting its credentials or scope. */
+export const setTessRuntimeConnectorEnabled = (
+  prepared: PreparedConnection,
+  request: TessConnectorEnabledRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessConnectorMutationResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_CONNECTOR_ENABLED_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessConnectorMutationResponse>;
+
+/** Reverse action for adding a connector: removes its configuration and stored credential reference. */
+export const removeTessRuntimeConnector = (
+  prepared: PreparedConnection,
+  request: TessConnectorRemoveRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessConnectorMutationResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_CONNECTOR_REMOVE_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessConnectorMutationResponse>;
+
+export interface TessRuntimeConnectorEventStream {
+  readonly events: AsyncIterable<TessConnectorEvent>;
+  readonly abort: () => void;
+}
+
+/** Connector lifecycle events for a management UI: added, updated, and removed. */
+export const streamTessRuntimeConnectorEvents = async (input: {
+  readonly prepared: PreparedConnection;
+  readonly signal?: AbortSignal;
+  readonly fetch?: Fetch;
+}): Promise<TessRuntimeConnectorEventStream> => {
+  const fetchFn = input.fetch ?? globalThis.fetch;
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (input.signal?.aborted) controller.abort();
+  input.signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    const response = await fetchFn(urlFor(input.prepared, TESS_RUNTIME_CONNECTORS_EVENTS_PATH), {
+      ...requestInitFor(input.prepared),
+      method: "GET",
+      signal: controller.signal,
+    });
+    if (!response.ok || response.body === null) {
+      throw new TessRuntimeClientError({
+        code: "rejected",
+        detail: `The Tess fast runtime answered ${response.status}.`,
+        status: response.status,
+      });
+    }
+    return {
+      events: (async function* () {
+        yield* readEvents(response.body!, controller.signal, decodeConnectorEvent);
+      })(),
+      abort: () => controller.abort(),
+    };
+  } catch (cause) {
+    input.signal?.removeEventListener("abort", onAbort);
+    if (isTessRuntimeClientError(cause)) throw cause;
+    if (controller.signal.aborted) return { events: emptyConnectorEvents(), abort: () => {} };
+    throw new TessRuntimeClientError({
+      code: "unreachable",
+      detail: "Could not reach the Tess fast runtime.",
+      cause,
+    });
+  }
+};
+
+async function* emptyConnectorEvents(): AsyncGenerator<TessConnectorEvent> {}
 
 export interface TessRuntimeSessionEventStream {
   readonly events: AsyncIterable<TessRuntimeSessionEvent>;

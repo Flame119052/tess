@@ -3,13 +3,20 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { BearerConnectionTarget } from "../connection/model.ts";
 import type { PreparedConnection } from "../connection/model.ts";
 import {
+  addTessRuntimeConnector,
+  authorizeTessRuntimeConnector,
   getTessRuntimeBrain,
   getTessRuntimeStatus,
+  listTessRuntimeConnectors,
+  removeTessRuntimeConnector,
+  setTessRuntimeConnectorEnabled,
   interpretTessSessionReply,
   maintainTessRuntimeSession,
   requestPinsSessionOpen,
   respondToTessRuntimeSession,
+  streamTessRuntimeConnectorEvents,
   streamTessRuntimeSessionEvents,
+  updateTessRuntimeConnectorScope,
   setTessRuntimeBrain,
   streamTessRuntimeTurn,
   TessRuntimeClientError,
@@ -370,6 +377,118 @@ describe("Tess runtime client", () => {
     expect(init?.method).toBe("GET");
     // The cookie client sends no authorization header; the desktop path holds the cookie.
     expect(new Headers(init?.headers).get("authorization")).toBeNull();
+  });
+
+  it("calls every connector lifecycle helper with its route and payload", async () => {
+    const connector = {
+      id: "github",
+      presetId: "github",
+      label: "GitHub",
+      transport: "http" as const,
+      enabled: true,
+      authorization: "authorized" as const,
+      capabilities: ["read" as const, "search" as const],
+      toolAllowlist: [],
+      requiredSecrets: ["token"],
+      args: [],
+      env: {},
+      url: "https://api.githubcopilot.com/mcp/",
+      headers: {},
+      authConfigured: true,
+      createdAt: "2026-05-01T10:00:00.000Z",
+      updatedAt: "2026-05-01T10:00:00.000Z",
+    };
+    const mutation = { connector, connectors: [connector] };
+    const fetchMock = vi.fn<Fetch>(async () =>
+      Response.json({
+        connectors: [connector],
+        catalog: [
+          {
+            presetId: "github",
+            label: "GitHub",
+            description: "GitHub MCP",
+            transport: "http",
+            capabilities: ["read", "search"],
+            requiredSecrets: ["token"],
+            configurableRoots: false,
+          },
+        ],
+        ...mutation,
+      }),
+    );
+
+    await listTessRuntimeConnectors(prepared(bearer), fetchMock);
+    await addTessRuntimeConnector(prepared(bearer), { presetId: "github" }, fetchMock);
+    await authorizeTessRuntimeConnector(
+      prepared(bearer),
+      { id: "github", secrets: { token: "github-secret" } },
+      fetchMock,
+    );
+    await updateTessRuntimeConnectorScope(
+      prepared(bearer),
+      { id: "github", capabilities: ["read"], toolAllowlist: ["get_issue"] },
+      fetchMock,
+    );
+    await setTessRuntimeConnectorEnabled(
+      prepared(bearer),
+      { id: "github", enabled: false },
+      fetchMock,
+    );
+    await removeTessRuntimeConnector(prepared(bearer), { id: "github" }, fetchMock);
+
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://tess.example.test/api/tess/runtime/connectors",
+      "https://tess.example.test/api/tess/runtime/connectors",
+      "https://tess.example.test/api/tess/runtime/connectors/authorize",
+      "https://tess.example.test/api/tess/runtime/connectors/scope",
+      "https://tess.example.test/api/tess/runtime/connectors/enabled",
+      "https://tess.example.test/api/tess/runtime/connectors/remove",
+    ]);
+    expect(JSON.parse(String(fetchMock.mock.calls[2]![1]?.body))).toEqual({
+      id: "github",
+      secrets: { token: "github-secret" },
+    });
+  });
+
+  it("reads connector lifecycle events as they arrive", async () => {
+    const fetchMock = vi.fn<Fetch>(async () =>
+      sseResponse([
+        {
+          type: "connector_added",
+          connector: {
+            id: "github",
+            presetId: "github",
+            label: "GitHub",
+            transport: "http",
+            enabled: true,
+            authorization: "authorized",
+            capabilities: ["read"],
+            toolAllowlist: [],
+            requiredSecrets: ["token"],
+            args: [],
+            env: {},
+            url: "https://api.githubcopilot.com/mcp/",
+            headers: {},
+            authConfigured: true,
+            createdAt: "2026-05-01T10:00:00.000Z",
+            updatedAt: "2026-05-01T10:00:00.000Z",
+          },
+        },
+        { type: "connector_removed", id: "github", label: "GitHub" },
+      ]),
+    );
+
+    const stream = await streamTessRuntimeConnectorEvents({
+      prepared: prepared(bearer),
+      fetch: fetchMock,
+    });
+    expect(await collect(stream.events)).toEqual([
+      expect.objectContaining({ type: "connector_added" }),
+      { type: "connector_removed", id: "github", label: "GitHub" },
+    ]);
+    expect(fetchMock.mock.calls[0]![0]).toBe(
+      "https://tess.example.test/api/tess/runtime/connectors/events",
+    );
   });
 
   it("reads a spoken answer the same way the server does", () => {
