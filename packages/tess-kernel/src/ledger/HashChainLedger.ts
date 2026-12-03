@@ -10,6 +10,7 @@ const actions = [
   "edit",
   "pin",
   "forget",
+  "erase",
   "observe",
   "propose",
   "ratify",

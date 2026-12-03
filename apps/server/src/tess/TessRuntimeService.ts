@@ -17,6 +17,10 @@ import {
   type TessRuntimeStatus,
   type TessRuntimeStreamEvent,
   type TessRuntimeTurnRequest,
+  type TessTurnQueueActionRequest,
+  type TessTurnQueueEntry,
+  type TessTurnQueueEvent,
+  type TessTurnQueueState,
   type TessSessionStatus,
   type TessTraceMessage,
   type TessTraceToolCall,
@@ -35,6 +39,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -62,6 +67,7 @@ export class TessRuntimeError extends Schema.TaggedError<TessRuntimeError>()("Te
     "settings_failed",
     "model_failed",
     "trace_failed",
+    "cancelled",
   ]),
   detail: Schema.String,
   cause: Schema.optional(Schema.Defect()),
@@ -106,6 +112,11 @@ export class TessRuntimeService extends Context.Service<
      * Subscribe before forking, or the first event can be missed.
      */
     readonly sessionEvents: Stream.Stream<TessRuntimeSessionEvent>;
+    readonly turnQueueState: Effect.Effect<TessTurnQueueState>;
+    readonly actOnTurnQueue: (
+      request: TessTurnQueueActionRequest,
+    ) => Effect.Effect<TessTurnQueueState, TessRuntimeError>;
+    readonly turnQueueEvents: Stream.Stream<TessTurnQueueEvent>;
   }
 >()("t3/tess/TessRuntimeService") {}
 
@@ -123,6 +134,18 @@ interface ActiveTurnHandle {
   readonly turnId: string;
   readonly sessionId: string;
   readonly abort: Effect.Effect<void>;
+}
+
+interface QueuedTurn {
+  readonly queueId: string;
+  readonly turnId: string;
+  readonly sessionId: string;
+  readonly channel: "typed" | "voice";
+  readonly inputPreview: string;
+  readonly stashed: boolean;
+  readonly sendNow: boolean;
+  readonly enqueuedAtMs: number;
+  readonly gate: Deferred.Deferred<void, TessRuntimeError>;
 }
 
 interface PendingConfirmationEntry {
@@ -226,6 +249,9 @@ const make = Effect.gen(function* () {
   const activeTurnsRef = yield* Ref.make(new Map<string, ActiveTurnHandle>());
   const pendingConfirmationsRef = yield* Ref.make(new Map<string, PendingConfirmationEntry>());
   const sessionArchiveRef = yield* Ref.make(new Map<string, ActiveSessionArchive>());
+  const turnQueueRef = yield* Ref.make<ReadonlyArray<QueuedTurn & { readonly running: boolean }>>([]);
+  const activeQueueTurnRef = yield* Ref.make<string | null>(null);
+  const turnQueuePubSub = yield* PubSub.unbounded<TessTurnQueueEvent>();
 
   let idCounter = 0;
   const nextId = (prefix: string) => {
@@ -286,6 +312,112 @@ const make = Effect.gen(function* () {
       next.delete(logicalSessionId);
       return next;
     });
+  });
+
+  const queueSnapshot = Effect.fn("TessRuntimeService.queueSnapshot")(function* () {
+    const settings = yield* settingsService.getSettings.pipe(Effect.orElseSucceed(() => null));
+    const priority = settings?.tessRuntime.turnQueuePriority ?? "typed_first";
+    const rows = yield* Ref.get(turnQueueRef);
+    const activeTurnId = yield* Ref.get(activeQueueTurnRef);
+    const entries = rows.map((row, index) => ({
+      queueId: row.queueId,
+      sessionId: row.sessionId,
+      channel: row.channel,
+      inputPreview: row.inputPreview,
+      status: row.running ? ("running" as const) : ("queued" as const),
+      stashed: row.stashed,
+      sendNow: row.sendNow,
+      position: index + 1,
+      enqueuedAt: DateTime.formatIso(DateTime.makeUnsafe(row.enqueuedAtMs)),
+    }) satisfies TessTurnQueueEntry);
+    return { priority, activeTurnId, entries } satisfies TessTurnQueueState;
+  });
+  const publishQueue = Effect.gen(function* () {
+    const state = yield* queueSnapshot();
+    yield* PubSub.publish(turnQueuePubSub, { type: "queue_changed", state }).pipe(Effect.ignore);
+  });
+  const scheduleTurnQueue = Effect.fn("TessRuntimeService.scheduleTurnQueue")(function* () {
+    const active = yield* Ref.get(activeQueueTurnRef);
+    if (active !== null) return;
+    const settings = yield* settingsService.getSettings.pipe(Effect.orElseSucceed(() => null));
+    const priority = settings?.tessRuntime.turnQueuePriority ?? "typed_first";
+    const rows = yield* Ref.get(turnQueueRef);
+    const voiceWaiting = rows.some((row) => !row.running && row.channel === "voice" && !row.stashed);
+    const candidates = rows.filter((row) => !row.running && !(row.stashed && voiceWaiting));
+    const rank = (row: (typeof candidates)[number]) =>
+      (row.sendNow ? 0 : 10) +
+      ((priority === "typed_first" ? row.channel === "typed" : row.channel === "voice") ? 0 : 1);
+    const selected = candidates.toSorted((a, b) => rank(a) - rank(b) || a.enqueuedAtMs - b.enqueuedAtMs)[0];
+    if (selected === undefined) return;
+    yield* Ref.update(turnQueueRef, (current) => current.map((row) => row.queueId === selected.queueId ? { ...row, running: true } : row));
+    yield* Ref.set(activeQueueTurnRef, selected.turnId);
+    yield* Deferred.succeed(selected.gate, undefined);
+    yield* publishQueue;
+  });
+  const enqueueTurnGate = Effect.fn("TessRuntimeService.enqueueTurnGate")(function* (input: {
+    readonly turnId: string;
+    readonly sessionId: string;
+    readonly channel: "typed" | "voice";
+    readonly input: string;
+    readonly sendNow?: boolean;
+  }) {
+    const gate = yield* Deferred.make<void, TessRuntimeError>();
+    const row = {
+      queueId: `queue_${input.turnId}`,
+      turnId: input.turnId,
+      sessionId: input.sessionId,
+      channel: input.channel,
+      inputPreview: input.input.replace(/\s+/g, " ").trim().slice(0, 120),
+      stashed: false,
+      sendNow: input.sendNow ?? false,
+      enqueuedAtMs: clock.currentTimeMillisUnsafe(),
+      running: false,
+      gate,
+    };
+    yield* Ref.update(turnQueueRef, (rows) => [...rows, row]);
+    yield* publishQueue;
+    yield* scheduleTurnQueue();
+    yield* Deferred.await(gate);
+  });
+  const completeTurnGate = Effect.fn("TessRuntimeService.completeTurnGate")(function* (turnId: string) {
+    yield* Ref.update(turnQueueRef, (rows) => rows.filter((row) => row.turnId !== turnId));
+    yield* Ref.update(activeQueueTurnRef, (active) => active === turnId ? null : active);
+    yield* publishQueue;
+    yield* scheduleTurnQueue();
+  });
+  const actOnTurnQueue: TessRuntimeService["Service"]["actOnTurnQueue"] = Effect.fn(
+    "TessRuntimeService.actOnTurnQueue",
+  )(function* (request) {
+    const rows = yield* Ref.get(turnQueueRef);
+    const row = rows.find((entry) => entry.queueId === request.queueId);
+    if (row === undefined) return yield* queueSnapshot();
+    if (request.action === "cancel") {
+      yield* Ref.update(turnQueueRef, (current) => current.filter((entry) => entry.queueId !== row.queueId));
+      if (!row.running) yield* Deferred.fail(row.gate, new TessRuntimeError({ code: "cancelled", detail: "The queued turn was cancelled." })).pipe(Effect.ignore);
+      if (row.running) yield* abortTurn({ sessionId: row.sessionId });
+      yield* PubSub.publish(turnQueuePubSub, { type: "queue_item_cancelled", queueId: row.queueId }).pipe(Effect.ignore);
+    } else if (request.action === "send_now" || request.action === "stash" || request.action === "unstash") {
+      yield* Ref.update(turnQueueRef, (current) => current.map((entry) => entry.queueId === row.queueId ? {
+        ...entry,
+        sendNow: request.action === "send_now" ? true : entry.sendNow,
+        stashed: request.action === "stash" ? true : request.action === "unstash" ? false : entry.stashed,
+      } : entry));
+    } else {
+      const index = rows.findIndex((entry) => entry.queueId === row.queueId);
+      const swap = request.action === "move_up" ? index - 1 : index + 1;
+      if (swap >= 0 && swap < rows.length) {
+        yield* Ref.update(turnQueueRef, (current) => {
+          const next = [...current];
+          const a = next[index]!;
+          next[index] = next[swap]!;
+          next[swap] = a;
+          return next;
+        });
+      }
+    }
+    yield* publishQueue;
+    yield* scheduleTurnQueue();
+    return yield* queueSnapshot();
   });
 
   const readConfig = Effect.fn("TessRuntimeService.readConfig")(function* () {
@@ -628,10 +760,16 @@ const make = Effect.gen(function* () {
                 config,
               );
 
+        const channel = request.channel ?? (request.speaker?.type === "voice" ? "voice" : "typed");
+        yield* enqueueTurnGate({
+          turnId,
+          sessionId,
+          channel,
+          input: request.input,
+          ...(request.sendNow !== undefined ? { sendNow: request.sendNow } : {}),
+        });
         // A turn proves the owner is here, so it restarts the idle window.
         yield* lifecycle.noteActivity(sessionId);
-        // Instant barge-in: abort any in-flight turn on the same session before starting a new one.
-        yield* abortTurn({ sessionId });
 
         return Stream.callback<TessRuntimeStreamEvent, TessRuntimeError>((queue) =>
           Effect.gen(function* () {
@@ -787,13 +925,14 @@ const make = Effect.gen(function* () {
                 const speechFilter = new TessNeverSayFilter(forbiddenPhrases);
                 const reasoningFilter = new TessNeverSayFilter(forbiddenPhrases);
                 const directionExtractor = new TessSpeechDirectionExtractor();
-                const emitVisibleText = (text: string) =>
-                  Effect.gen(function* () {
-                    if (text.length === 0) return;
-                    stepText += text;
-                    yield* emit({ type: "delta", turnId, text });
-                    yield* emitSentences(sentenceStream.push(text));
-                  });
+                const emitVisibleText = Effect.fn("TessRuntimeService.emitVisibleText")(function* (
+                  text: string,
+                ) {
+                  if (text.length === 0) return;
+                  stepText += text;
+                  yield* emit({ type: "delta", turnId, text });
+                  yield* emitSentences(sentenceStream.push(text));
+                });
                 const toolCallsByIndex = new Map<
                   number,
                   { id: string; name: string; arguments: string }
@@ -1156,6 +1295,7 @@ const make = Effect.gen(function* () {
                           Effect.logWarning("Failed to write Tess turn trace.", { cause, turnId }),
                         ),
                       );
+                    yield* completeTurnGate(turnId).pipe(Effect.ignore);
                     yield* Queue.end(queue);
                   }),
                 ),
@@ -1191,6 +1331,9 @@ const make = Effect.gen(function* () {
     get sessionEvents() {
       return lifecycle.events;
     },
+    turnQueueState: queueSnapshot(),
+    actOnTurnQueue,
+    turnQueueEvents: Stream.fromPubSub(turnQueuePubSub),
   });
 });
 
