@@ -1,5 +1,6 @@
 import { synthesizeEnvironmentTts } from "@t3tools/client-runtime/voice-input";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
+import { parseExpressiveSpeech, toKokoroSegmentOptions } from "@t3tools/shared/expressiveSpeech";
 import { splitTtsSentences } from "@t3tools/shared/tts";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
 
@@ -14,6 +15,40 @@ const IDLE_STATE: TtsPlaybackState = {
   currentSentence: "",
   pendingSentences: 0,
 };
+
+type TtsSpeechUnit = {
+  readonly text: string;
+  readonly rate: number;
+  readonly pauseBeforeMs: number;
+};
+
+function speechUnits(text: string, baseRate: number): readonly TtsSpeechUnit[] {
+  const units: TtsSpeechUnit[] = [];
+  for (const segment of parseExpressiveSpeech(text).segments) {
+    const kokoro = toKokoroSegmentOptions(segment, baseRate);
+    splitTtsSentences(kokoro.text).forEach((sentence, index) => {
+      units.push({
+        text: sentence,
+        rate: kokoro.speed,
+        pauseBeforeMs: index === 0 ? kokoro.pauseBeforeMs : 0,
+      });
+    });
+  }
+  return units;
+}
+
+function waitForPause(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (ms <= 0) return Promise.resolve(!signal.aborted);
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve(!signal.aborted);
+    }
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
 
 /** One streaming reply's speech: sentences go in as they arrive, and it ends when `finish` does. */
 export interface TtsSentenceStream {
@@ -133,7 +168,7 @@ export class TtsPlaybackController {
       readonly rate?: number;
     },
   ): Promise<void> {
-    const sentences = splitTtsSentences(text);
+    const sentences = speechUnits(text, options.rate ?? 1.0);
     if (sentences.length === 0) return;
 
     this.cancel();
@@ -141,15 +176,15 @@ export class TtsPlaybackController {
     const controller = new AbortController();
     this.activeAbort = controller;
 
-    const fetchSentence = (sentence: string): Promise<Uint8Array | null> => {
+    const fetchSentence = (unit: TtsSpeechUnit): Promise<Uint8Array | null> => {
       if (!options.prepared || controller.signal.aborted) return Promise.resolve(null);
       return runEnvironmentSpeech(
         synthesizeEnvironmentTts(
           options.prepared,
           {
-            text: sentence,
+            text: unit.text,
             ...(options.voiceId ? { voiceId: options.voiceId } : {}),
-            ...(options.rate !== undefined ? { rate: options.rate } : {}),
+            rate: unit.rate,
           },
           () => !controller.signal.aborted,
         ),
@@ -164,7 +199,7 @@ export class TtsPlaybackController {
         const sentence = sentences[index]!;
         this.publish({
           speaking: true,
-          currentSentence: sentence,
+          currentSentence: sentence.text,
           pendingSentences: sentences.length - index - 1,
         });
 
@@ -174,13 +209,14 @@ export class TtsPlaybackController {
 
         const wavBytes = await currentFetch;
         if (runId !== this.generation || controller.signal.aborted) return;
+        if (!(await waitForPause(sentence.pauseBeforeMs, controller.signal))) return;
 
         if (wavBytes && wavBytes.byteLength > 44) {
           const played = await this.playWav(wavBytes, controller.signal);
           if (played) continue;
         }
         if (runId !== this.generation || controller.signal.aborted) return;
-        await this.speakWithBrowserFallback(sentence, options.rate ?? 1.0, controller.signal);
+        await this.speakWithBrowserFallback(sentence.text, sentence.rate, controller.signal);
       }
     } finally {
       if (runId === this.generation) {
@@ -203,20 +239,20 @@ export class TtsPlaybackController {
     const runId = this.generation;
     const controller = new AbortController();
     this.activeAbort = controller;
-    const queue: string[] = [];
+    const queue: TtsSpeechUnit[] = [];
     let running: Promise<void> | null = null;
     let closed = false;
 
     const live = () => runId === this.generation && !controller.signal.aborted;
-    const synthesize = (sentence: string): Promise<Uint8Array | null> => {
+    const synthesize = (unit: TtsSpeechUnit): Promise<Uint8Array | null> => {
       if (!options.prepared || !live()) return Promise.resolve(null);
       return runEnvironmentSpeech(
         synthesizeEnvironmentTts(
           options.prepared,
           {
-            text: sentence,
+            text: unit.text,
             ...(options.voiceId ? { voiceId: options.voiceId } : {}),
-            ...(options.rate !== undefined ? { rate: options.rate } : {}),
+            rate: unit.rate,
           },
           () => !controller.signal.aborted,
         ),
@@ -224,9 +260,10 @@ export class TtsPlaybackController {
       ).catch(() => null);
     };
 
-    const play = async (sentence: string): Promise<void> => {
-      const wavBytes = await synthesize(sentence);
+    const play = async (unit: TtsSpeechUnit): Promise<void> => {
+      const wavBytes = await synthesize(unit);
       if (!live()) return;
+      if (!(await waitForPause(unit.pauseBeforeMs, controller.signal))) return;
       if (
         wavBytes &&
         wavBytes.byteLength > 44 &&
@@ -235,7 +272,7 @@ export class TtsPlaybackController {
         return;
       }
       if (!live()) return;
-      await this.speakWithBrowserFallback(sentence, options.rate ?? 1.0, controller.signal);
+      await this.speakWithBrowserFallback(unit.text, unit.rate, controller.signal);
     };
 
     const drain = (): Promise<void> => {
@@ -246,7 +283,7 @@ export class TtsPlaybackController {
             const sentence = queue.shift()!;
             this.publish({
               speaking: true,
-              currentSentence: sentence,
+              currentSentence: sentence.text,
               pendingSentences: queue.length,
             });
             await play(sentence);
@@ -267,7 +304,7 @@ export class TtsPlaybackController {
     return {
       push: (sentence) => {
         if (closed || !live()) return;
-        const parts = splitTtsSentences(sentence.trim());
+        const parts = speechUnits(sentence.trim(), options.rate ?? 1.0);
         if (parts.length === 0) return;
         queue.push(...parts);
         void drain();

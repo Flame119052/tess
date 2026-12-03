@@ -56,6 +56,9 @@ import {
 import { PullRequestMergeMethod } from "./pullRequest.ts";
 import {
   CloudSpeechModelId,
+  DEFAULT_PERSONAL_SPEECH_MODEL_SETTINGS,
+  PersonalSpeechModelSettings,
+  PersonalSpeechModelSettingsPatch,
   SpeechAcceleration,
   SpeechCorrectionCue,
   SpeechCustomWords,
@@ -63,6 +66,11 @@ import {
   SpeechModelUnloadTimeout,
   SpeechPostProcessingPromptSettings,
 } from "./speech.ts";
+import {
+  DEFAULT_TESS_WAKE_MODEL_SETTINGS,
+  TessWakeModelSettings,
+  TessWakeModelSettingsPatch,
+} from "./voiceModules.ts";
 import {
   DEFAULT_TTS_MODEL_ID,
   DEFAULT_TTS_RATE,
@@ -1484,6 +1492,12 @@ export const ServerSettings = Schema.Struct({
   speechModelId: Schema.String.pipe(
     Schema.withDecodingDefault(Effect.succeed("handy-computer/parakeet-unified-en-0.6b-gguf")),
   ),
+  speechPersonalModel: PersonalSpeechModelSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_PERSONAL_SPEECH_MODEL_SETTINGS)),
+  ),
+  tessWakeModel: TessWakeModelSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_WAKE_MODEL_SETTINGS)),
+  ),
   speechAcceleration: SpeechAcceleration.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
   speechModelUnloadTimeout: SpeechModelUnloadTimeout.pipe(
     Schema.withDecodingDefault(Effect.succeed("min_15")),
@@ -1966,6 +1980,8 @@ export const ServerSettingsPatch = Schema.Struct({
     }),
   ),
   speechModelId: Schema.optionalKey(Schema.String),
+  speechPersonalModel: Schema.optionalKey(PersonalSpeechModelSettingsPatch),
+  tessWakeModel: Schema.optionalKey(TessWakeModelSettingsPatch),
   speechAcceleration: Schema.optionalKey(SpeechAcceleration),
   speechModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
   ttsModelId: Schema.optionalKey(TtsModelId),
