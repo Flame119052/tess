@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - standalone kernel storage runs outside Effect services.
 import * as NodeCrypto from "node:crypto";
 import { HashChainLedger, sha256 } from "../ledger/HashChainLedger.ts";
 import { redact } from "../memory/redact.ts";

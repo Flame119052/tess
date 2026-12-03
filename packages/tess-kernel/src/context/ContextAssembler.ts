@@ -66,7 +66,8 @@ export function budgetContextSources(
   const lines: string[] = [];
   let used = 0;
   for (const { source } of ordered) {
-    const remaining = totalBytes - used;
+    const separatorBytes = lines.length > 0 ? 1 : 0;
+    const remaining = totalBytes - used - separatorBytes;
     if (remaining <= 0) break;
     const allotted = Math.min(source.budget, remaining);
     const label = `${source.name}: `;
@@ -77,7 +78,7 @@ export function budgetContextSources(
     if (!body) continue;
     const line = `${label}${body}`;
     lines.push(line);
-    used += byteLength(line) + 1;
+    used += separatorBytes + byteLength(line);
   }
   return { text: lines.join("\n"), usedBytes: used };
 }

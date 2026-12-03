@@ -512,7 +512,8 @@ it("allocates context bytes by priority before source order", () => {
   expect(result.text.indexOf("Conversation:")).toBe(0);
   expect(result.text).toContain("Memory:");
   expect(result.text).not.toContain("project details");
-  expect(result.usedBytes).toBeLessThanOrEqual(71);
+  expect(result.usedBytes).toBeLessThanOrEqual(70);
+  expect(Buffer.byteLength(result.text)).toBe(result.usedBytes);
   const assembler = new ContextAssembler({
     ...new GenomeStore(db, createOwnerCapability()).current(),
     retentionOk: true,
@@ -625,7 +626,7 @@ it("derives aliases only from accepted sourced dream memory", () => {
     {
       subject: "owner",
       scope: base.scope,
-      text: "beta means migration API",
+      text: "beta means project:migration-api",
       reason: "explicit alias evidence",
       sourceIds: [source],
       layer: "semantic",
@@ -635,7 +636,7 @@ it("derives aliases only from accepted sourced dream memory", () => {
   const change = journal.list(dream).changes[0];
   const result = journal.accept(String(change?.id));
   expect(personal.resolveAlias({ phrase: "beta", scope: base.scope, subject: "owner" })).toEqual([
-    { id: expect.any(String), entityId: "migration API", sourceId: result },
+    { id: expect.any(String), entityId: "project:migration-api", sourceId: result },
   ]);
   journal.rollback(dream);
   expect(personal.resolveAlias({ phrase: "beta", scope: base.scope, subject: "owner" })).toEqual(

@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - standalone kernel storage runs outside Effect services.
 import * as NodeCrypto from "node:crypto";
 import type * as NodeSqlite from "node:sqlite";
 import { HashChainLedger } from "../ledger/HashChainLedger.ts";
@@ -259,7 +260,7 @@ export class DreamJournal {
     readonly sourceId: string;
   }) {
     const match = input.text.match(
-      /^([\p{L}\p{N} _-]{2,60})\s+(?:means|stands for)\s+([\p{L}\p{N}._ /-]{2,120})\.?$/iu,
+      /^([\p{L}\p{N} _-]{2,60})\s+(?:means|stands for)\s+([\p{L}\p{N}:._ /-]{2,120})\.?$/iu,
     );
     if (!match?.[1] || !match[2]) return;
     const phrase = match[1].trim().toLocaleLowerCase("en-US");

@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - standalone kernel storage runs outside Effect services.
 // @effect-diagnostics globalDate:off - Formats persisted timestamps without reading the clock.
 import * as NodeCrypto from "node:crypto";
 import { HashChainLedger } from "../ledger/HashChainLedger.ts";
