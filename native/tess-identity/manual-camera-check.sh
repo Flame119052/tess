@@ -2,8 +2,9 @@
 set -eu
 
 # Manual owner check for the real camera path. Each run keeps its results in
-# ~/Library/Logs/tess-identity-check/<time>/ so they can be checked afterwards; it never reads or
-# writes T3 Code's live user database.
+# ~/Library/Logs/tess-identity-check/<time>/ so they can be checked afterwards. Enrollment is saved
+# to the real owner profile in this Mac's Keychain (service com.t3code.tess.identity); the helper
+# has no separate test store. It never reads or writes T3 Code's live user database.
 cd "$(dirname "$0")"
 
 if [ "$(uname -s)" != "Darwin" ]; then
@@ -32,8 +33,8 @@ EOF
 fi
 
 run_dir="$HOME/Library/Logs/tess-identity-check/$(date +%Y%m%d-%H%M%S)"
-state_dir="$run_dir/enrollment-store"
-mkdir -p "$state_dir"
+state_dir="$run_dir"
+mkdir -p "$run_dir"
 result() {
   echo "$1" > "$run_dir/result.txt"
 }
@@ -70,6 +71,7 @@ run_helper() {
 echo "Using helper: $binary"
 echo "Using model:  $model_path"
 echo "Saving results to: $run_dir"
+echo "Enrollment is saved to the owner face profile in this Mac's Keychain."
 echo
 
 status_json="$(run_helper status none)"
