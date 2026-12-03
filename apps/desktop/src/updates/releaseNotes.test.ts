@@ -110,6 +110,7 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
         "Link machines (beta).",
         "## Fixes",
         ...fixes,
+        "- test(server): reproduce an internal regression (#99)",
         "<details>",
         "<summary>Full changelog</summary>",
         "* fix: raw entry by @human in https://github.com/pingdotgg/t3code/pull/1",
@@ -153,13 +154,14 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
   });
 
   it("does not count Markdown or HTML section headings as changes", () => {
-    const changes = Array.from({ length: 8 }, (_, index) => `Change ${index + 1}`);
+    const newChanges = Array.from({ length: 8 }, (_, index) => `New change ${index + 1}`);
+    const oldChanges = Array.from({ length: 8 }, (_, index) => `Old change ${index + 1}`);
     const result = normalizeDesktopUpdateReleaseNotes(
       [
-        { version: "1.2.4", note: ["### Features", ...changes].join("\n- ") },
+        { version: "1.2.4", note: ["### Features", ...newChanges].join("\n- ") },
         {
           version: "1.2.3",
-          note: `<h3>Fixes</h3><ul>${changes.map((change) => `<li>${change}</li>`).join("")}</ul>`,
+          note: `<h3>Fixes</h3><ul>${oldChanges.map((change) => `<li>${change}</li>`).join("")}</ul>`,
         },
       ],
       "1.2.4",
@@ -167,8 +169,29 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
     );
 
     expect(result.releaseNotes).toEqual([
-      { version: "1.2.4", items: changes.toReversed(), totalItems: 8 },
-      { version: "1.2.3", items: changes.toReversed(), totalItems: 8 },
+      { version: "1.2.4", items: newChanges.toReversed(), totalItems: 8 },
+      { version: "1.2.3", items: oldChanges.toReversed(), totalItems: 8 },
+    ]);
+  });
+
+  it("drops repeated items from older skipped releases", () => {
+    const result = normalizeDesktopUpdateReleaseNotes(
+      [
+        { version: "1.2.4", note: "- fix: shared change\n- fix: newest change" },
+        { version: "1.2.3", note: "- fix: shared change\n- fix: older change" },
+        { version: "1.2.2", note: "- fix: shared change" },
+      ],
+      "1.2.4",
+      "latest",
+    );
+
+    expect(result.releaseNotes).toEqual([
+      {
+        version: "1.2.4",
+        items: ["fix: newest change", "fix: shared change"],
+        totalItems: 2,
+      },
+      { version: "1.2.3", items: ["fix: older change"], totalItems: 1 },
     ]);
   });
 

@@ -242,38 +242,21 @@ jobs:
           cat SHA256SUMS
           ls -la
 
+      - name: Setup Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: package.json
+
       # The app's update hover shows these bullets, so the release carries the commits it adds.
       - name: Write release notes
         env:
           VERSION: ${{ inputs.version }}
           SOURCE_COMMIT: ${{ inputs.commit }}
         run: |
-          tag="v$VERSION"
-          # The newest Nightly tag this commit contains, which is the release before this one.
-          previous=""
-          while read -r candidate; do
-            [[ -n "$candidate" ]] || continue
-            [[ "$candidate" == "$tag" ]] && continue
-            if git merge-base --is-ancestor "$candidate^{commit}" "$SOURCE_COMMIT" 2>/dev/null; then
-              previous="$candidate"
-              break
-            fi
-          done < <(git tag --list 'v*-nightly.*' --sort=-v:refname)
-
-          if [[ -n "$previous" ]]; then
-            echo "Notes cover $previous..$SOURCE_COMMIT."
-            mapfile -t subjects < <(git log --no-merges -n 50 --reverse --format='%s' "${previous}..${SOURCE_COMMIT}")
-          else
-            echo "No earlier Nightly tag; notes cover the last 20 commits."
-            mapfile -t subjects < <(git log --no-merges -n 20 --reverse --format='%s' "$SOURCE_COMMIT")
-          fi
-          # Release notes reach the app as a markdown list; one bullet per commit subject.
-          if (( ${#subjects[@]} == 0 )); then
-            subjects=("Built from $SOURCE_COMMIT.")
-          fi
-          for subject in "${subjects[@]}"; do
-            printf -- '- %s\n' "$subject"
-          done > notes.md
+          node scripts/write-fork-release-notes.ts \
+            --version "$VERSION" \
+            --commit "$SOURCE_COMMIT" \
+            --output notes.md
           cat notes.md
 
       - name: Create release

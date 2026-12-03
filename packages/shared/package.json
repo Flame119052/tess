@@ -87,6 +87,10 @@
       "types": "./src/logging.ts",
       "import": "./src/logging.ts"
     },
+    "./releaseNoteItems": {
+      "types": "./src/releaseNoteItems.ts",
+      "import": "./src/releaseNoteItems.ts"
+    },
     "./releaseResource": {
       "types": "./src/releaseResource.ts",
       "import": "./src/releaseResource.ts"

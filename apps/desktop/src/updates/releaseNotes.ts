@@ -1,6 +1,7 @@
 import type { DesktopUpdateChannel, DesktopUpdateReleaseNote } from "@t3tools/contracts";
 
 import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
+import { isUserFacingReleaseNoteItem, releaseNoteItemKey } from "@t3tools/shared/releaseNoteItems";
 
 interface ElectronReleaseNoteInfo {
   readonly version: string;
@@ -121,7 +122,8 @@ function extractReleaseNoteSummary(summary: string): ExtractedReleaseNoteItems {
       continue;
     }
     if (/^[-*]\s+/.test(line)) {
-      items.push(line.replace(/^[-*]\s+/, ""));
+      const item = line.replace(/^[-*]\s+/, "");
+      if (isUserFacingReleaseNoteItem(item)) items.push(item);
     } else {
       intro.push(plain);
     }
@@ -141,8 +143,7 @@ function extractReleaseNoteItems(note: string | null | undefined): ExtractedRele
   // Generated summaries fold GitHub's full list under this exact <details> block.
   const summaryEnd = note.search(/<details>\s*<summary>\s*Full changelog\s*<\/summary>/i);
   if (summaryEnd >= 0) return extractReleaseNoteSummary(note.slice(0, summaryEnd));
-  const items: string[] = [];
-  let totalItems = 0;
+  const itemsByKey = new Map<string, string>();
   for (const rawLine of stripMarkup(note).split("\n")) {
     const item = rawLine
       .trim()
@@ -153,11 +154,13 @@ function extractReleaseNoteItems(note: string | null | undefined): ExtractedRele
     if (normalized === "new contributors" || normalized === "full changelog") break;
     if (/^#{1,6}\s+/.test(item)) continue;
     if (isIgnoredReleaseNoteLine(item)) continue;
-    totalItems += 1;
-    items.push(truncateReleaseNoteItem(item));
-    if (items.length > MAX_RELEASE_NOTE_ITEMS_PER_GROUP) items.shift();
+    if (!isUserFacingReleaseNoteItem(item)) continue;
+    const key = releaseNoteItemKey(item);
+    itemsByKey.delete(key);
+    itemsByKey.set(key, truncateReleaseNoteItem(item));
   }
-  return { items: items.toReversed(), totalItems };
+  const items = [...itemsByKey.values()].toReversed();
+  return { items, totalItems: items.length };
 }
 
 // The update feed dates only the offered version; prerelease versions carry their UTC build day.
@@ -205,14 +208,28 @@ export function normalizeDesktopUpdateReleaseNotes(
         : []
   ).filter((entry) => desktopUpdateChannelOf(entry.version) === channel);
 
+  const seenItems = new Set<string>();
   const normalizedNotes = rawNotes.flatMap((entry) => {
     const note = extractReleaseNoteItems(entry.note);
-    if (note.totalItems === 0 && !note.stats) return [];
+    const items = note.items.filter((item) => {
+      const key = releaseNoteItemKey(item);
+      if (seenItems.has(key)) return false;
+      seenItems.add(key);
+      return true;
+    });
+    const totalItems = Math.max(0, note.totalItems - (note.items.length - items.length));
+    if (totalItems === 0 && !note.stats) return [];
     const releasedAt = resolveReleasedAt(entry.version, fallbackVersion, releaseDate);
+    const visibleItems =
+      note.stats === undefined && note.intro === undefined
+        ? items.slice(0, MAX_RELEASE_NOTE_ITEMS_PER_GROUP)
+        : items;
     return [
       {
         version: entry.version,
         ...note,
+        items: visibleItems,
+        totalItems,
         ...(releasedAt ? { releasedAt } : {}),
       },
     ];
