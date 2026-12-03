@@ -23,6 +23,15 @@ export const TESS_RUNTIME_PROACTIVE_SUGGESTIONS_PATH = "/api/tess/runtime/proact
 export const TESS_RUNTIME_PROACTIVE_DISMISS_PATH = "/api/tess/runtime/proactive/dismiss";
 export const TESS_RUNTIME_PROACTIVE_RESTORE_PATH = "/api/tess/runtime/proactive/restore";
 export const TESS_RUNTIME_PROACTIVE_EVENTS_PATH = "/api/tess/runtime/proactive/events";
+export const TESS_RUNTIME_PROFILE_PATH = "/api/tess/runtime/profile";
+export const TESS_RUNTIME_PROFILE_RESET_PATH = "/api/tess/runtime/profile/reset";
+export const TESS_RUNTIME_PROFILE_EVENTS_PATH = "/api/tess/runtime/profile/events";
+export const TESS_RUNTIME_LIVE_PATH = "/api/tess/runtime/live";
+export const TESS_RUNTIME_LIVE_ENABLED_PATH = "/api/tess/runtime/live/enabled";
+export const TESS_RUNTIME_LIVE_DISMISS_PATH = "/api/tess/runtime/live/dismiss";
+export const TESS_RUNTIME_LIVE_RESTORE_PATH = "/api/tess/runtime/live/restore";
+export const TESS_RUNTIME_LIVE_EVENTS_PATH = "/api/tess/runtime/live/events";
+export const TESS_RUNTIME_CONTEXT_PREVIEW_PATH = "/api/tess/runtime/context/preview";
 
 export const DEFAULT_TESS_SESSION_ID = "default";
 const DEFAULT_TESS_MAX_TOOL_STEPS = 8;
@@ -468,6 +477,7 @@ export const TessMemorySaveRequest = Schema.Struct({
   text: TrimmedNonEmptyString.check(Schema.isMaxLength(8_000)),
   kind: Schema.optionalKey(TessMemoryKind),
   provenance: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
+  scope: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(300))),
   confidence: Schema.optionalKey(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
 });
 export type TessMemorySaveRequest = typeof TessMemorySaveRequest.Type;
@@ -563,6 +573,7 @@ export type TessProactiveSuggestionsResponse = typeof TessProactiveSuggestionsRe
 export const TessProactiveEvaluateRequest = Schema.Struct({
   input: TrimmedNonEmptyString.check(Schema.isMaxLength(4_000)),
   sessionId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
+  liveActivity: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1_000))),
 });
 export type TessProactiveEvaluateRequest = typeof TessProactiveEvaluateRequest.Type;
 
@@ -608,3 +619,126 @@ export const TessMemoryEvent = Schema.Struct({
   deleted: Schema.optionalKey(Schema.Int),
 });
 export type TessMemoryEvent = typeof TessMemoryEvent.Type;
+
+export const TessAnswerLength = Schema.Literals(["short", "balanced", "detailed"]);
+export type TessAnswerLength = typeof TessAnswerLength.Type;
+
+export const TessOwnerProfile = Schema.Struct({
+  preferredAnswerLength: Schema.NullOr(TessAnswerLength),
+  tone: Schema.NullOr(Schema.String.check(Schema.isMaxLength(80))),
+  names: Schema.Record(Schema.String, Schema.String),
+  vocabulary: Schema.Array(Schema.String.check(Schema.isMaxLength(160))),
+  likes: Schema.Array(Schema.String.check(Schema.isMaxLength(160))),
+  dislikes: Schema.Array(Schema.String.check(Schema.isMaxLength(160))),
+});
+export type TessOwnerProfile = typeof TessOwnerProfile.Type;
+
+export const TessStoredOwnerProfile = Schema.Struct({
+  profile: TessOwnerProfile,
+  revision: Schema.Int,
+  updatedAt: Schema.String,
+});
+export type TessStoredOwnerProfile = typeof TessStoredOwnerProfile.Type;
+
+export const TessProfileResponse = Schema.Struct({
+  profile: TessStoredOwnerProfile,
+});
+export type TessProfileResponse = typeof TessProfileResponse.Type;
+
+export const TessProfileUpdateRequest = Schema.Struct({
+  preferredAnswerLength: Schema.optionalKey(Schema.NullOr(TessAnswerLength)),
+  tone: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(80)))),
+  names: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  vocabulary: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMaxLength(160)))),
+  likes: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMaxLength(160)))),
+  dislikes: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMaxLength(160)))),
+});
+export type TessProfileUpdateRequest = typeof TessProfileUpdateRequest.Type;
+
+export const TessProfileEvent = Schema.Struct({
+  type: Schema.Literal("profile_changed"),
+  reason: Schema.Literals(["updated", "reset", "learned"]),
+  profile: TessStoredOwnerProfile,
+});
+export type TessProfileEvent = typeof TessProfileEvent.Type;
+
+export const TessLiveActivityKind = Schema.Literals([
+  "thread_focus",
+  "thread_updated",
+  "agent_started",
+  "agent_finished",
+  "turn_completed",
+  "turn_failed",
+  "ci_passing",
+  "ci_failing",
+  "ci_pending",
+]);
+export type TessLiveActivityKind = typeof TessLiveActivityKind.Type;
+
+export const TessLiveActivityItem = Schema.Struct({
+  id: Schema.String,
+  kind: TessLiveActivityKind,
+  summary: Schema.String,
+  threadId: Schema.NullOr(Schema.String),
+  projectId: Schema.NullOr(Schema.String),
+  occurredAt: Schema.String,
+  sequence: Schema.Int,
+  dismissedAt: Schema.NullOr(Schema.String),
+});
+export type TessLiveActivityItem = typeof TessLiveActivityItem.Type;
+
+export const TessLiveActivityState = Schema.Struct({
+  enabled: Schema.Boolean,
+  focusedThreadId: Schema.NullOr(Schema.String),
+  focusedProjectId: Schema.NullOr(Schema.String),
+  runningAgents: Schema.Int,
+  items: Schema.Array(TessLiveActivityItem),
+});
+export type TessLiveActivityState = typeof TessLiveActivityState.Type;
+
+export const TessLiveActivityStateResponse = Schema.Struct({
+  state: TessLiveActivityState,
+});
+export type TessLiveActivityStateResponse = typeof TessLiveActivityStateResponse.Type;
+
+export const TessLiveActivitySetEnabledRequest = Schema.Struct({
+  enabled: Schema.Boolean,
+});
+export type TessLiveActivitySetEnabledRequest = typeof TessLiveActivitySetEnabledRequest.Type;
+
+export const TessLiveActivityActionRequest = Schema.Struct({
+  activityId: TrimmedNonEmptyString,
+});
+export type TessLiveActivityActionRequest = typeof TessLiveActivityActionRequest.Type;
+
+export const TessLiveActivityActionResponse = Schema.Struct({
+  updated: Schema.Boolean,
+  item: Schema.NullOr(TessLiveActivityItem),
+});
+export type TessLiveActivityActionResponse = typeof TessLiveActivityActionResponse.Type;
+
+export const TessLiveActivityEvent = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("activity_created"), item: TessLiveActivityItem }),
+  Schema.Struct({ type: Schema.Literal("activity_dismissed"), item: TessLiveActivityItem }),
+  Schema.Struct({ type: Schema.Literal("activity_restored"), item: TessLiveActivityItem }),
+  Schema.Struct({ type: Schema.Literal("state_changed"), state: TessLiveActivityState }),
+]);
+export type TessLiveActivityEvent = typeof TessLiveActivityEvent.Type;
+
+export const TessContextPreviewRequest = Schema.Struct({
+  input: TrimmedNonEmptyString.check(Schema.isMaxLength(4_000)),
+  sessionId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
+  mode: Schema.optionalKey(Schema.Literals(["voice", "chat", "briefing"])),
+});
+export type TessContextPreviewRequest = typeof TessContextPreviewRequest.Type;
+
+export const TessContextPreviewResponse = Schema.Struct({
+  text: Schema.String,
+  retentionOk: Schema.Boolean,
+  memoryIds: Schema.Array(Schema.String),
+  projectIds: Schema.Array(Schema.String),
+  threadIds: Schema.Array(Schema.String),
+  assemblyMs: Schema.Finite,
+  sourceBytes: Schema.Int,
+});
+export type TessContextPreviewResponse = typeof TessContextPreviewResponse.Type;
