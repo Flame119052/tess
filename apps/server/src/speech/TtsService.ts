@@ -8,6 +8,7 @@ import {
   type EnvironmentTtsSynthesizeRequest,
   type SpeechModelUnloadTimeout,
 } from "@t3tools/contracts";
+import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -39,6 +40,7 @@ import * as TtsModelStore from "./TtsModelStore.ts";
 import { loadNativeTtsWorker, synthesizeWithMacOsSay, type LoadedTtsWorker } from "./ttsWorker.ts";
 import * as VoiceMemoryCoordinator from "./VoiceMemoryCoordinator.ts";
 import { interpretTtsDirection } from "./expressiveDirection.ts";
+import { buildKokoroDirectionPlan, withKokoroBlendVoicePath } from "./kokoroDirection.ts";
 import { PythonJsonLinesProcess } from "./pythonJsonLines.ts";
 
 export class TtsOperationError extends Schema.TaggedError<TtsOperationError>()(
@@ -116,6 +118,7 @@ const expressiveSidecarPath = NodeURL.fileURLToPath(
 
 const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
+  const featureFlags = yield* FeatureFlags.FeatureFlags;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const store = yield* TtsModelStore.TtsModelStore;
   const memory = yield* VoiceMemoryCoordinator.VoiceMemoryCoordinator;
@@ -260,8 +263,18 @@ const make = Effect.gen(function* () {
       .updateSettings(patch)
       .pipe(Effect.mapError((cause) => new TtsOperationError({ operation, cause })));
 
+  const modelAvailable = (definition: TtsModelDefinition) =>
+    !isExternalMlxTtsEngine(definition.engine) || featureFlags.experimentalExpressiveTts;
+
+  const selectableModel = (modelId: string): TtsModelDefinition | undefined => {
+    const definition = getTtsModel(modelId);
+    return definition && modelAvailable(definition) ? definition : undefined;
+  };
+
   const selectedModel = (modelId: string): TtsModelDefinition =>
-    getTtsModel(modelId) ?? getTtsModel(DEFAULT_TTS_MODEL_ID)!;
+    selectableModel(modelId) ?? getTtsModel(DEFAULT_TTS_MODEL_ID)!;
+
+  const listedModels = TTS_MODELS.filter(modelAvailable);
 
   const isModelReady = (definition: TtsModelDefinition): Effect.Effect<boolean> => {
     if (definition.engine === "system") return Effect.succeed(systemFallbackAvailable);
@@ -278,7 +291,7 @@ const make = Effect.gen(function* () {
   ): Effect.fn.Return<TtsModelsPayload> {
     const selected = selectedModel(selectedId);
     const models = yield* Effect.forEach(
-      TTS_MODELS,
+      listedModels,
       (definition) =>
         Effect.all([isModelReady(definition), linkedFrom(definition)]).pipe(
           Effect.map(([ready, linked]): EnvironmentTtsModel => {
@@ -494,7 +507,7 @@ const make = Effect.gen(function* () {
   });
 
   const downloadFiber = Effect.fn("TtsService.downloadFiber")(function* (modelId: string) {
-    const definition = getTtsModel(modelId);
+    const definition = selectableModel(modelId);
     if (!definition) return yield* new TtsModelNotFoundError({ modelId });
     if (definition.engine === "system") {
       const done = yield* Effect.void.pipe(Effect.forkIn(scope));
@@ -650,6 +663,20 @@ const make = Effect.gen(function* () {
         }
 
         const voicePath = yield* ensureVoiceFile(definition, voiceId);
+        let renderPlan =
+          definition.engine === "kokoro-onnx" && settings.ttsDirectionEnabled
+            ? buildKokoroDirectionPlan({ text, direction: request.direction, voiceId })
+            : undefined;
+        if (renderPlan) {
+          const blendVoiceId = renderPlan.segments.find((segment) => segment.voiceBlend)?.voiceBlend
+            ?.voiceId;
+          const blendVoicePath = blendVoiceId
+            ? Option.getOrUndefined(
+                yield* ensureVoiceFile(definition, blendVoiceId).pipe(Effect.option),
+              )
+            : undefined;
+          renderPlan = withKokoroBlendVoicePath(renderPlan, blendVoicePath);
+        }
         // Serialize ONNX worker requests so concurrent sentence prefetching stays ordered and cancellable.
         return yield* synthesisLock.withPermits(1)(
           Effect.gen(function* () {
@@ -666,7 +693,13 @@ const make = Effect.gen(function* () {
                 };
                 signal.addEventListener("abort", onAbort, { once: true });
                 try {
-                  return await loaded.synthesize({ text, voiceId, voicePath, rate });
+                  return await loaded.synthesize({
+                    text,
+                    voiceId,
+                    voicePath,
+                    rate,
+                    ...(renderPlan ? { renderPlan } : {}),
+                  });
                 } finally {
                   signal.removeEventListener("abort", onAbort);
                 }
@@ -703,7 +736,7 @@ const make = Effect.gen(function* () {
         return yield* Effect.failCause(exit.cause);
       }
       if (!cancelled) {
-        const definition = getTtsModel(modelId);
+        const definition = selectableModel(modelId);
         if (definition) {
           const settings = yield* readSettings("model download");
           yield* writeSettings("model download", {
@@ -719,7 +752,7 @@ const make = Effect.gen(function* () {
       exclusive(
         "model selection",
         Effect.gen(function* () {
-          const definition = getTtsModel(modelId);
+          const definition = selectableModel(modelId);
           if (!definition) return yield* new TtsModelNotFoundError({ modelId });
           if (definition.engine !== "system" && !(yield* isModelReady(definition))) {
             return yield* new TtsModelNotFoundError({ modelId });
@@ -745,7 +778,7 @@ const make = Effect.gen(function* () {
       exclusive(
         "model removal",
         Effect.gen(function* () {
-          const definition = getTtsModel(modelId);
+          const definition = selectableModel(modelId);
           if (!definition) return yield* new TtsModelNotFoundError({ modelId });
           if (definition.engine === "system") return;
           if (loadedModelId === modelId) yield* unloadWorker;
@@ -764,7 +797,7 @@ const make = Effect.gen(function* () {
             const replacement = Option.getOrUndefined(
               Option.fromNullishOr(
                 (yield* Effect.forEach(
-                  TTS_MODELS.filter((candidate) => candidate.id !== modelId),
+                  listedModels.filter((candidate) => candidate.id !== modelId),
                   (candidate) =>
                     isModelReady(candidate).pipe(Effect.map((ready) => ({ candidate, ready }))),
                 )).find(({ ready }) => ready)?.candidate,

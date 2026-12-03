@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import { DEFAULT_TTS_MODEL_ID, VOICE_MEMORY_BUDGET_BYTES } from "@t3tools/contracts";
+import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -20,8 +21,15 @@ const mocks = vi.hoisted(() => {
   const wav = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0, 0, 0]);
   const workerDispose = vi.fn(async () => undefined);
   const workerSynthesize = vi.fn(
-    async (_input: { text: string; voiceId: string; voicePath: string; rate: number }) => wav,
+    async (_input: {
+      text: string;
+      voiceId: string;
+      voicePath: string;
+      rate: number;
+      renderPlan?: unknown;
+    }) => wav,
   );
+  const pythonStart = vi.fn();
   const loadNativeTtsWorker = vi.fn(async () => ({
     engine: "kokoro-onnx" as const,
     synthesize: workerSynthesize,
@@ -37,6 +45,7 @@ const mocks = vi.hoisted(() => {
     workerSynthesize,
     loadNativeTtsWorker,
     synthesizeWithMacOsSay,
+    pythonStart,
     installedFiles: new Set<string>(),
   };
 });
@@ -44,6 +53,10 @@ const mocks = vi.hoisted(() => {
 vi.mock("./ttsWorker.ts", () => ({
   loadNativeTtsWorker: mocks.loadNativeTtsWorker,
   synthesizeWithMacOsSay: mocks.synthesizeWithMacOsSay,
+}));
+
+vi.mock("./pythonJsonLines.ts", () => ({
+  PythonJsonLinesProcess: { start: mocks.pythonStart },
 }));
 
 const storeLayer = Layer.succeed(
@@ -69,16 +82,22 @@ const storeLayer = Layer.succeed(
   }),
 );
 
-const makeLayer = (platform: NodeJS.Platform = "darwin") => {
+const makeLayer = (
+  platform: NodeJS.Platform = "darwin",
+  flags: Partial<FeatureFlags.FeatureFlagValues> = {},
+  settings: Parameters<typeof ServerSettings.layerTest>[0] = {},
+) => {
   const base = Layer.mergeAll(
     NodeServices.layer,
     VoiceMemoryCoordinator.layer,
+    FeatureFlags.layerTest(flags),
     storeLayer,
     ServerSettings.layerTest({
       ttsModelId: DEFAULT_TTS_MODEL_ID,
       ttsVoiceId: "af_heart",
       ttsRate: 1.0,
       ttsModelUnloadTimeout: "min_2",
+      ...settings,
     }),
     Layer.succeed(HostProcess.Platform, platform),
   );
@@ -191,5 +210,81 @@ it.effect("allows selecting the zero-RAM system voice model explicitly", () =>
     const updated = yield* tts.selectModel(SYSTEM_TTS_MODEL_ID);
     const system = updated.models.find((model) => model.id === SYSTEM_TTS_MODEL_ID);
     expect(system?.active).toBe(true);
+  }).pipe(Effect.provide(makeLayer("darwin"))),
+);
+
+it.effect("hides experimental expressive engines and never starts their sidecars by default", () =>
+  Effect.gen(function* () {
+    const tts = yield* TtsService.TtsService;
+    const modelIds = (yield* tts.models).models.map((model) => model.id);
+    expect(modelIds).not.toContain("ResembleAI/chatterbox-nano-mlx");
+    expect(modelIds).not.toContain("mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit");
+
+    const selectExit = yield* Effect.exit(tts.selectModel("ResembleAI/chatterbox-nano-mlx"));
+    const downloadExit = yield* Effect.exit(tts.downloadModel("ResembleAI/chatterbox-nano-mlx"));
+    const removeExit = yield* Effect.exit(tts.removeModel("ResembleAI/chatterbox-nano-mlx"));
+    expect(Exit.isFailure(selectExit)).toBe(true);
+    expect(Exit.isFailure(downloadExit)).toBe(true);
+    expect(Exit.isFailure(removeExit)).toBe(true);
+
+    yield* tts.synthesize({ text: "Do not load hidden weights." });
+    expect(mocks.pythonStart).not.toHaveBeenCalled();
+  }).pipe(
+    Effect.provide(makeLayer("darwin", {}, { ttsModelId: "ResembleAI/chatterbox-nano-mlx" })),
+  ),
+);
+
+it.effect("exposes experimental expressive engines only when the development flag is on", () =>
+  Effect.gen(function* () {
+    const tts = yield* TtsService.TtsService;
+    const modelIds = (yield* tts.models).models.map((model) => model.id);
+    expect(modelIds).toContain("ResembleAI/chatterbox-nano-mlx");
+    expect(modelIds).toContain("mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit");
+  }).pipe(Effect.provide(makeLayer("darwin", { experimentalExpressiveTts: true }))),
+);
+
+it.effect("passes a bounded render plan to the Kokoro worker for private speech direction", () =>
+  Effect.gen(function* () {
+    mocks.installedFiles.add("kokoro-82m-v1.0-q8f16.onnx");
+    mocks.installedFiles.add("kokoro-af_heart.bin");
+
+    const tts = yield* TtsService.TtsService;
+    yield* tts.synthesize({
+      text: "Okay. I'm here, and listening.",
+      direction: "tired but warm, let it sit",
+    });
+
+    expect(mocks.workerSynthesize).toHaveBeenCalledTimes(1);
+    const input = mocks.workerSynthesize.mock.calls[0]?.[0] as {
+      renderPlan?: {
+        direction: string;
+        leadingSilenceMs: number;
+        trailingSilenceMs: number;
+        segments: ReadonlyArray<{ text: string; rateScale: number; trailingSilenceMs: number }>;
+      };
+    };
+    expect(input.renderPlan?.direction).toBe("tired but warm, let it sit");
+    expect(input.renderPlan?.trailingSilenceMs).toBe(300);
+    expect(input.renderPlan?.segments).toHaveLength(2);
+    expect(input.renderPlan?.segments[0]?.rateScale).toBeLessThan(1);
+    expect(input.renderPlan?.segments[0]?.trailingSilenceMs).toBeGreaterThan(0);
+    expect(mocks.installedFiles.has("kokoro-af_nova.bin")).toBe(true);
+  }).pipe(Effect.provide(makeLayer("darwin"))),
+);
+
+it.effect("omits the render plan when direction control is disabled", () =>
+  Effect.gen(function* () {
+    mocks.installedFiles.add("kokoro-82m-v1.0-q8f16.onnx");
+    mocks.installedFiles.add("kokoro-af_heart.bin");
+
+    const tts = yield* TtsService.TtsService;
+    yield* tts.updateSettings({ directionEnabled: false });
+    yield* tts.synthesize({
+      text: "Okay. I'm here, and listening.",
+      direction: "tired but warm, let it sit",
+    });
+
+    const input = mocks.workerSynthesize.mock.calls[0]?.[0] as { renderPlan?: unknown };
+    expect(input.renderPlan).toBeUndefined();
   }).pipe(Effect.provide(makeLayer("darwin"))),
 );

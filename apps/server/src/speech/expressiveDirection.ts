@@ -83,6 +83,24 @@ const DIRECTION_CUES: readonly DirectionCue[] = [
     rateScale: 0.96,
   },
   {
+    id: "careful",
+    pattern: /\b(?:careful|carefully|serious|seriously|measured|deliberate|deliberately)\b/gu,
+    exaggeration: 0.35,
+    rateScale: 0.96,
+    trailingBeatMs: 100,
+  },
+  {
+    id: "focused",
+    pattern: /\b(?:focused|steady|concise|plainly|plain)\b/gu,
+    exaggeration: 0.35,
+  },
+  {
+    id: "bright",
+    pattern: /\b(?:amused|light|lighthearted|pleased|bright|playful|warmly amused)\b/gu,
+    exaggeration: 0.6,
+    rateScale: 1.02,
+  },
+  {
     id: "let-it-sit",
     pattern: /\blet (?:it|that|this) (?:sit|land|breathe|hang)\b/gu,
     trailingBeatMs: 350,
@@ -165,17 +183,26 @@ function matchDirectionCueIds(normalized: string): readonly string[] {
   );
 }
 
+export function directionHasCue(normalizedDirection: string, cueId: string): boolean {
+  const cue = DIRECTION_CUES.find((candidate) => candidate.id === cueId);
+  return cue !== undefined && hasUnnegatedMatch(normalizedDirection, cue.pattern);
+}
+
+export function directionHasAnyCue(normalizedDirection: string): boolean {
+  return DIRECTION_CUES.some((cue) => hasUnnegatedMatch(normalizedDirection, cue.pattern));
+}
+
 function extractParalinguisticTags(normalized: string): readonly ParalinguisticTag[] {
   return TAG_PATTERNS.filter(([, pattern]) => hasUnnegatedMatch(normalized, pattern))
     .map(([tag]) => tag)
     .slice(0, MAX_TAGS);
 }
 
-function isRestrainedDirection(normalized: string): boolean {
+export function isRestrainedDirection(normalized: string): boolean {
   return hasUnnegatedMatch(normalized, RESTRAINT_PATTERN);
 }
 
-function isSoftenedDirection(normalized: string): boolean {
+export function isSoftenedDirection(normalized: string): boolean {
   return hasUnnegatedMatch(normalized, SOFTENER_PATTERN);
 }
 
