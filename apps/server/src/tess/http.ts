@@ -2,6 +2,7 @@ import {
   AuthOrchestrationOperateScope,
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
+  TESS_RUNTIME_POLICY_PATH,
   TESS_RUNTIME_RESET_PATH,
   TESS_RUNTIME_SESSION_EVENTS_PATH,
   TESS_RUNTIME_SESSION_MAINTAIN_PATH,
@@ -96,6 +97,18 @@ const statusRoute = HttpRouter.add(
         TessRuntimeError: (error) => Effect.succeed(refusal(500, error.code)),
       }),
     );
+  }),
+);
+
+const policyRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_POLICY_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const runtime = yield* TessRuntimeService.TessRuntimeService;
+    const policy = yield* runtime.riskPolicy;
+    return HttpServerResponse.jsonUnsafe(policy, { headers: NO_STORE });
   }),
 );
 
@@ -243,6 +256,7 @@ const sessionEventsRoute = HttpRouter.add(
 export const layer = Layer.mergeAll(
   statusRoute,
   turnRoute,
+  policyRoute,
   confirmRoute,
   abortRoute,
   resetRoute,

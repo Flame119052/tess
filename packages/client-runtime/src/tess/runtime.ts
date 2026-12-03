@@ -2,6 +2,7 @@ import {
   DEFAULT_TESS_SESSION_ID,
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
+  TESS_RUNTIME_POLICY_PATH,
   TESS_RUNTIME_SESSION_EVENTS_PATH,
   TESS_RUNTIME_SESSION_MAINTAIN_PATH,
   TESS_RUNTIME_SESSION_RESPOND_PATH,
@@ -12,6 +13,7 @@ import {
   type TessRuntimeAbortResponse,
   type TessRuntimeConfirmRequest,
   type TessRuntimeConfirmResponse,
+  type TessRuntimeRiskPolicyResponse,
   type TessRuntimeSessionMaintainRequest,
   type TessRuntimeSessionMaintainResponse,
   type TessRuntimeSessionRespondRequest,
@@ -149,6 +151,17 @@ export const getTessRuntimeStatus = (
     { method: "GET" },
     fetchFn,
   ) as Promise<TessRuntimeStatus>;
+
+export const getTessRuntimeRiskPolicy = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessRuntimeRiskPolicyResponse> =>
+  call(
+    prepared,
+    TESS_RUNTIME_POLICY_PATH,
+    { method: "GET" },
+    fetchFn,
+  ) as Promise<TessRuntimeRiskPolicyResponse>;
 
 export const confirmTessRuntimeAction = (
   prepared: PreparedConnection,

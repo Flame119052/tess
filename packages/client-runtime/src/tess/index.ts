@@ -1,6 +1,7 @@
 export {
   abortTessRuntimeTurn,
   confirmTessRuntimeAction,
+  getTessRuntimeRiskPolicy,
   getTessRuntimeStatus,
   maintainTessRuntimeSession,
   respondToTessRuntimeSession,
@@ -8,10 +9,7 @@ export {
   streamTessRuntimeTurn,
   TessRuntimeClientError,
 } from "./runtime.ts";
-export {
-  interpretTessSessionReply,
-  requestPinsSessionOpen,
-} from "@t3tools/shared/tessSessionReply";
+export { interpretTessSessionReply } from "@t3tools/shared/tessSessionReply";
 export type {
   TessRuntimeClientErrorCode,
   TessRuntimeSessionEventStream,

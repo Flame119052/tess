@@ -8,6 +8,7 @@ import {
   type AuthEnvironmentScope,
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
+  TESS_RUNTIME_POLICY_PATH,
   TESS_RUNTIME_RESET_PATH,
   TESS_RUNTIME_SESSION_EVENTS_PATH,
   TESS_RUNTIME_SESSION_MAINTAIN_PATH,
@@ -20,10 +21,12 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as HttpRouter from "effect/http/HttpRouter";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as IdentityVerification from "../identity/IdentityVerificationService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TessHttp from "./http.ts";
 import * as TessModelClient from "./TessModelClient.ts";
@@ -65,6 +68,46 @@ const destructiveTool: TessToolRegistry.TessToolDefinition = {
   execute: (args) =>
     Effect.succeed({ output: JSON.stringify({ deleted: true, threadId: args.threadId }) }),
 };
+
+const unavailableIdentityStatus = {
+  supported: false,
+  platform: "darwin",
+  helperAvailable: false,
+  enrolled: false,
+  cameraPermission: "unknown" as const,
+  cameraAvailable: false,
+  touchIdAvailable: false,
+  modelAvailable: false,
+  settings: { similarityThreshold: 0.68, touchIdFallbackEnabled: true },
+  lockedUntil: null,
+};
+
+// Routes do not camera-test here: this is a deterministic already-verified face attestation.
+const layerFacePassIdentity = Layer.succeed(
+  IdentityVerification.IdentityVerificationService,
+  IdentityVerification.IdentityVerificationService.of({
+    status: Effect.succeed(unavailableIdentityStatus),
+    enroll: () => Effect.succeed({ status: unavailableIdentityStatus, enrolled: false }),
+    verify: (input) =>
+      Effect.succeed({
+        verified: true as const,
+        requestId: input.requestId ?? "identity-request-test",
+        attestationId: `attestation-${input.requestId ?? "test"}`,
+        method: "face" as const,
+        action: input.action,
+        nonce: "nonce-test",
+        confidence: 0.91,
+        verifiedAt: "2026-12-03T00:00:00.000Z",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+        signature: "signature-test",
+      }),
+    reset: Effect.succeed({ status: unavailableIdentityStatus, reset: false }),
+    cancel: (input) => Effect.succeed({ requestId: input.requestId, cancelled: false }),
+    subscribe: Effect.succeed(Stream.empty),
+    subscribeEvents: Effect.succeed(Stream.empty),
+    consumeAttestation: () => Effect.succeed(true),
+  }),
+);
 
 const layerAuth = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
   Layer.mock(EnvironmentAuth.EnvironmentAuth)({
@@ -205,6 +248,7 @@ const withServer = <A, E>(
         }),
       ),
       Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+      Layer.provide(layerFacePassIdentity),
     );
     const layerRoutes = TessHttp.layer.pipe(
       Layer.provideMerge(layerRuntime),
@@ -313,6 +357,28 @@ describe("Tess runtime routes", () => {
     ),
   );
 
+  it.effect("reports the risky-action policy to an authenticated client", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() => call(TESS_RUNTIME_POLICY_PATH));
+        expect(response.status).toBe(200);
+        const policy = (yield* Effect.promise(() => response.json())) as {
+          readonly policy: ReadonlyArray<Record<string, unknown>>;
+          readonly tools: ReadonlyArray<Record<string, unknown>>;
+        };
+        expect(policy.policy.map((entry) => [entry.riskLevel, entry.confirmation])).toEqual([
+          ["read", "none"],
+          ["reversible", "none"],
+          ["sensitive", "owner_presence"],
+          ["destructive", "owner_presence"],
+        ]);
+        expect(policy.tools).toContainEqual(
+          expect.objectContaining({ name: "delete_thread", riskLevel: "destructive" }),
+        );
+      }),
+    ),
+  );
+
   it.effect("streams a tool-calling turn to the client as server-sent events", () =>
     withServer(
       {
@@ -382,7 +448,12 @@ describe("Tess runtime routes", () => {
               call,
             ),
           );
-          expect(yield* Effect.promise(() => confirmed.json())).toEqual({ resolved: true });
+          expect(yield* Effect.promise(() => confirmed.json())).toEqual({
+            resolved: true,
+            refusal: null,
+            method: "spoken",
+            voice: { heard: "yes", speakerMatch: "unavailable" },
+          });
 
           const rest = yield* Effect.promise(async () => {
             const collected: StreamEvent[] = [];
