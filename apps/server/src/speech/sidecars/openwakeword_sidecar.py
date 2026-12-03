@@ -36,7 +36,8 @@ def main() -> int:
         write_json({"ok": False, "error": f"dependency_missing: {exc}"})
         return 1
 
-    download_models()
+    # Tess ships its own wake model; download only the shared preprocessors, not every official wake model.
+    download_models(model_names=["__external_custom_model__"])
     model = Model(wakeword_models=[args.model], inference_framework="onnx")
     write_json({"ok": True, "ready": True, "model": args.model, "frame_samples": FRAME_SAMPLES, "sample_rate": SAMPLE_RATE})
 

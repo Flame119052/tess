@@ -21,9 +21,15 @@ export class PythonJsonLinesProcess {
   private startupResolve!: (value: Record<string, unknown>) => void;
   private startupReject!: (error: Error) => void;
   private startupSettled = false;
+  private readonly startupTimer: NodeJS.Timeout;
   readonly startup: Promise<Record<string, unknown>>;
 
-  private constructor(command: string, args: readonly string[], cwd: string) {
+  private constructor(
+    command: string,
+    args: readonly string[],
+    cwd: string,
+    startupTimeoutMs: number,
+  ) {
     this.child = NodeChildProcess.spawn(command, [...args], {
       cwd,
       stdio: ["pipe", "pipe", "pipe"],
@@ -32,6 +38,11 @@ export class PythonJsonLinesProcess {
       this.startupResolve = resolve;
       this.startupReject = reject;
     });
+    this.startupTimer = setTimeout(() => {
+      this.failStartup(new Error(`Python sidecar startup timed out after ${startupTimeoutMs}ms.`));
+      this.child.kill("SIGTERM");
+    }, startupTimeoutMs);
+    this.startupTimer.unref();
     this.child.stdout!.setEncoding("utf8");
     this.child.stderr!.setEncoding("utf8");
     this.child.stdout!.on("data", (chunk: string) => this.acceptStdout(chunk));
@@ -51,8 +62,8 @@ export class PythonJsonLinesProcess {
     });
   }
 
-  static start(command: string, args: readonly string[], cwd: string) {
-    return new PythonJsonLinesProcess(command, args, cwd);
+  static start(command: string, args: readonly string[], cwd: string, startupTimeoutMs = 120_000) {
+    return new PythonJsonLinesProcess(command, args, cwd, startupTimeoutMs);
   }
 
   request(payload: Record<string, unknown>, timeoutMs = 5_000): Promise<Record<string, unknown>> {
@@ -112,6 +123,7 @@ export class PythonJsonLinesProcess {
     }
     if (!this.startupSettled) {
       this.startupSettled = true;
+      clearTimeout(this.startupTimer);
       if (record.ok === true) this.startupResolve(record);
       else
         this.startupReject(
@@ -136,6 +148,7 @@ export class PythonJsonLinesProcess {
   private failStartup(error: Error) {
     if (this.startupSettled) return;
     this.startupSettled = true;
+    clearTimeout(this.startupTimer);
     this.startupReject(error);
   }
 
