@@ -63,6 +63,9 @@ import { speechHttpApiLayer } from "./speech/http.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
 // tess: Tess's fast server-side agent runtime
 import * as TessHttp from "./tess/http.ts";
+import { layerTessWorkerToolRegistration } from "./tess/TessWorkerTools.ts";
+import * as TessWorkerService from "./tess/TessWorkerService.ts";
+import * as TessWorkersHttp from "./tess/workersHttp.ts";
 import * as TessModelClient from "./tess/TessModelClient.ts";
 import * as TessRuntimeService from "./tess/TessRuntimeService.ts";
 import * as TessSessionLifecycle from "./tess/TessSessionLifecycle.ts";
@@ -912,8 +915,12 @@ const layerCommandReadiness = HttpRouter.middleware(
 
 // tess: the fast runtime with its model client, tools, trace log, idle-session lifecycle, and the
 // subscription adapter that runs turns through an already-connected provider CLI.
-const layerTessRuntime = TessRuntimeService.layer.pipe(
+const layerTessRuntime = Layer.mergeAll(
+  TessRuntimeService.layer,
+  layerTessWorkerToolRegistration,
+).pipe(
   Layer.provide(TessModelClient.layer),
+  Layer.provide(TessWorkerService.layer),
   Layer.provide(TessToolRegistry.layer),
   Layer.provide(TessTraceRecorder.layer),
   Layer.provide(TessSessionLifecycle.layer),
@@ -950,6 +957,7 @@ const layerMakeRoutes = Layer.mergeAll(
     speechStreamRouteLayer,
     // tess: Tess's fast agent runtime routes
     TessHttp.layer,
+    TessWorkersHttp.layer,
   ),
   McpHttpServer.layer.pipe(
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
