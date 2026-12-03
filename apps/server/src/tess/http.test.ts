@@ -6,6 +6,8 @@ import {
   AuthOrchestrationOperateScope,
   AuthSessionId,
   type AuthEnvironmentScope,
+  TessConnectorListResponse,
+  TessConnectorMutationResponse,
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_BRAIN_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
@@ -25,7 +27,9 @@ import {
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as PlatformError from "effect/PlatformError";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as HttpRouter from "effect/http/HttpRouter";
 
@@ -125,6 +129,9 @@ const layerProvider = (replies: ReadonlyArray<Reply>) =>
 
 type StreamEvent = Record<string, unknown> & { readonly type: string };
 
+const decodeConnectorList = Schema.decodeUnknownSync(TessConnectorListResponse);
+const decodeConnectorMutation = Schema.decodeUnknownSync(TessConnectorMutationResponse);
+
 /** Reads `data:` frames from a turn response, one call at a time. */
 const readSse = (response: Response) => {
   const reader = response.body!.getReader();
@@ -163,8 +170,8 @@ const withServer = <A, E>(
     readonly enabled?: boolean;
     readonly unauthenticated?: boolean;
   },
-  body: (served: Served) => Effect.Effect<A, E>,
-): Effect.Effect<A, E> =>
+  body: (served: Served) => Effect.Effect<A, E, FileSystem.FileSystem>,
+): Effect.Effect<A, E | PlatformError.PlatformError> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const directory = yield* fs.makeTempDirectoryScoped({ prefix: "tess-http-" });
@@ -713,7 +720,7 @@ describe("Tess runtime routes", () => {
         );
         expect(eventsResponse.status).toBe(200);
         expect(eventsResponse.headers.get("content-type")).toContain("text/event-stream");
-        yield* Effect.promise(() => eventsResponse.body?.cancel());
+        yield* Effect.promise(() => eventsResponse.body?.cancel() ?? Promise.resolve());
       }),
     ),
   );
@@ -723,10 +730,7 @@ describe("Tess runtime routes", () => {
       Effect.gen(function* () {
         const empty = yield* Effect.promise(() => call(TESS_RUNTIME_CONNECTORS_PATH));
         expect(empty.status).toBe(200);
-        const emptyBody = (yield* Effect.promise(() => empty.json())) as {
-          connectors: Array<unknown>;
-          catalog: Array<{ presetId: string }>;
-        };
+        const emptyBody = decodeConnectorList(yield* Effect.promise(() => empty.json()));
         expect(emptyBody.connectors).toEqual([]);
         expect(emptyBody.catalog.map((entry) => entry.presetId)).toEqual([
           "filesystem",
@@ -734,12 +738,14 @@ describe("Tess runtime routes", () => {
           "brave-search",
         ]);
 
-        const addedFile = yield* Effect.promise(() =>
-          postJson(
-            TESS_RUNTIME_CONNECTORS_PATH,
-            { presetId: "filesystem", filesystemRoots: ["/notes", "/notes"] },
-            call,
-          ).then((response) => response.json()),
+        const addedFile = decodeConnectorMutation(
+          yield* Effect.promise(() =>
+            postJson(
+              TESS_RUNTIME_CONNECTORS_PATH,
+              { presetId: "filesystem", filesystemRoots: ["/notes", "/notes"] },
+              call,
+            ).then((response) => response.json()),
+          ),
         );
         expect(addedFile.connector).toMatchObject({
           id: "filesystem",
@@ -752,17 +758,19 @@ describe("Tess runtime routes", () => {
           "/notes",
         ]);
 
-        const scoped = yield* Effect.promise(() =>
-          postJson(
-            TESS_RUNTIME_CONNECTOR_SCOPE_PATH,
-            {
-              id: "filesystem",
-              capabilities: ["read"],
-              toolAllowlist: ["read_file"],
-              filesystemRoots: ["/notes/review"],
-            },
-            call,
-          ).then((response) => response.json()),
+        const scoped = decodeConnectorMutation(
+          yield* Effect.promise(() =>
+            postJson(
+              TESS_RUNTIME_CONNECTOR_SCOPE_PATH,
+              {
+                id: "filesystem",
+                capabilities: ["read"],
+                toolAllowlist: ["read_file"],
+                filesystemRoots: ["/notes/review"],
+              },
+              call,
+            ).then((response) => response.json()),
+          ),
         );
         expect(scoped.connector.args).toEqual([
           "-y",
@@ -775,12 +783,14 @@ describe("Tess runtime routes", () => {
             response.json(),
           ),
         );
-        const authorized = yield* Effect.promise(() =>
-          postJson(
-            TESS_RUNTIME_CONNECTOR_AUTHORIZE_PATH,
-            { id: "github", secrets: { token: "github-secret" } },
-            call,
-          ).then((response) => response.json()),
+        const authorized = decodeConnectorMutation(
+          yield* Effect.promise(() =>
+            postJson(
+              TESS_RUNTIME_CONNECTOR_AUTHORIZE_PATH,
+              { id: "github", secrets: { token: "github-secret" } },
+              call,
+            ).then((response) => response.json()),
+          ),
         );
         expect(authorized.connector).toMatchObject({
           id: "github",
@@ -789,12 +799,14 @@ describe("Tess runtime routes", () => {
         });
         expect(JSON.stringify(authorized)).not.toContain("github-secret");
 
-        const disabled = yield* Effect.promise(() =>
-          postJson(
-            TESS_RUNTIME_CONNECTOR_ENABLED_PATH,
-            { id: "github", enabled: false },
-            call,
-          ).then((response) => response.json()),
+        const disabled = decodeConnectorMutation(
+          yield* Effect.promise(() =>
+            postJson(
+              TESS_RUNTIME_CONNECTOR_ENABLED_PATH,
+              { id: "github", enabled: false },
+              call,
+            ).then((response) => response.json()),
+          ),
         );
         expect(disabled.connector.enabled).toBe(false);
 
@@ -803,12 +815,12 @@ describe("Tess runtime routes", () => {
             response.json(),
           ),
         );
-        const listed = yield* Effect.promise(() =>
-          call(TESS_RUNTIME_CONNECTORS_PATH).then((response) => response.json()),
+        const listed = decodeConnectorList(
+          yield* Effect.promise(() =>
+            call(TESS_RUNTIME_CONNECTORS_PATH).then((response) => response.json()),
+          ),
         );
-        expect(listed.connectors.map((connector: { id: string }) => connector.id)).toEqual([
-          "filesystem",
-        ]);
+        expect(listed.connectors.map((connector) => connector.id)).toEqual(["filesystem"]);
       }),
     ),
   );

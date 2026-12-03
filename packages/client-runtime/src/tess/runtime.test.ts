@@ -428,7 +428,6 @@ describe("Tess runtime client", () => {
     const mutation = { connector, connectors: [connector] };
     const fetchMock = vi.fn<Fetch>(async () =>
       Response.json({
-        connectors: [connector],
         catalog: [
           {
             presetId: "github",

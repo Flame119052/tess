@@ -270,9 +270,11 @@ describe("ClaudeTess", () => {
       expect(options?.pathToClaudeCodeExecutable).toBe("/usr/local/bin/claude");
 
       const canUseTool = options?.canUseTool;
-      if (canUseTool === undefined) throw new Error("Claude connector permissions were not wired.");
+      if (canUseTool === undefined) {
+        return yield* Effect.die("Claude connector permissions were not wired.");
+      }
       const permissionOptions = {
-        signal: new AbortController().signal,
+        signal: yield* Effect.abortSignal,
         toolUseID: "tool-use-1",
         requestId: "permission-request-1",
       };
