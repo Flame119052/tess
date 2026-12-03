@@ -1,4 +1,5 @@
 import {
+  createMindStores,
   createOwnerCapability,
   DreamJournal,
   DreamControl,
@@ -7,6 +8,7 @@ import {
   PersonalMemoryStore,
   ProfileStore,
   TessDatabase,
+  type MindStores,
 } from "@t3tools/tess-kernel";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
@@ -23,6 +25,7 @@ interface Stores {
   readonly personal: PersonalMemoryStore;
   readonly genome: GenomeStore;
   readonly profile: ProfileStore;
+  readonly mind: MindStores;
 }
 export class TessOperationError extends Schema.TaggedError<TessOperationError>()(
   "TessOperationError",
@@ -56,14 +59,18 @@ export const layer = Layer.effect(
         }),
         (db) => Effect.sync(() => db.close()),
       ).pipe(
-        Effect.map((db): Stores => ({
-          memory: new MemoryStore(db),
-          dreams: new DreamJournal(db),
-          dreamControl: new DreamControl(db),
-          personal: new PersonalMemoryStore(db),
-          genome: new GenomeStore(db, createOwnerCapability()),
-          profile: new ProfileStore(db),
-        })),
+        Effect.map((db): Stores => {
+          const personal = new PersonalMemoryStore(db);
+          return {
+            memory: new MemoryStore(db),
+            dreams: new DreamJournal(db),
+            dreamControl: new DreamControl(db),
+            personal,
+            genome: new GenomeStore(db, createOwnerCapability()),
+            profile: new ProfileStore(db),
+            mind: createMindStores(db, personal),
+          };
+        }),
         Effect.provideService(Scope.Scope, scope),
       ),
     );

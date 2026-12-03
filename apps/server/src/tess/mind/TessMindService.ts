@@ -1,0 +1,818 @@
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
+import {
+  TessMindErrorCode,
+  type TessMindContextPreview,
+  type TessMindDreamResult,
+  type TessMindEvent,
+  type TessMindMoodReading,
+  type TessMindPersona,
+  type TessMindRoleConfig,
+  type TessMindRoles,
+  type TessMindSettings,
+  type TessMindWeeklyPage,
+} from "@t3tools/contracts";
+import {
+  classifyTurn,
+  DEFAULT_CONTEXT_POLICY,
+  DEFAULT_RETRIEVAL_SETTINGS,
+  DREAM_V2_SYSTEM_PROMPT,
+  dreamV2Prompt,
+  parseDreamV2,
+  planContext,
+  sanitizeContextPolicy,
+  type ContextCandidate,
+  type ContextPlan,
+  type ContextPolicyKnobs,
+  type MemorySubject,
+  type MindStores,
+  type MoodReading,
+  type RetrievalSettings,
+} from "@t3tools/tess-kernel";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+
+import { ServerConfig } from "../../config.ts";
+import { TessKernelService } from "../TessKernelService.ts";
+import { TessLiveAwarenessService } from "../TessLiveAwarenessService.ts";
+import { TESS_OWNER_MEMORY_SCOPE } from "../TessMemoryService.ts";
+import { TessEmbedder } from "./TessEmbedder.ts";
+import { defaultRoles, makeRoleCaller } from "./TessMindModels.ts";
+
+export class TessMindError extends Schema.TaggedError<TessMindError>()("TessMindError", {
+  code: TessMindErrorCode,
+  detail: Schema.String,
+}) {
+  override get message(): string {
+    return `${this.code}: ${this.detail}`;
+  }
+}
+
+const KV_ROLES = "mind.roles";
+const KV_POLICY = "mind.contextPolicy";
+const KV_RETRIEVAL = "mind.retrieval";
+const KV_DREAM_PROMPT = "mind.dreamPrompt";
+const KV_MOOD = "mind.mood.latest";
+const usageKey = (day: string) => `mind.usage.${day}`;
+const MOOD_FRESH_MS = 10 * 60_000;
+const DREAM_BATCH = 60;
+
+export interface TessMindContextInput {
+  readonly input: string;
+  readonly windowText: string;
+  readonly mode: "voice" | "chat" | "briefing";
+  readonly subject: MemorySubject;
+  readonly sessionStart: boolean;
+  readonly sessionSummary?: string | null;
+  readonly dreamBriefing?: string | null;
+}
+
+export class TessMindService extends Context.Service<
+  TessMindService,
+  {
+    readonly ingestTurn: (input: {
+      readonly sessionId: string;
+      readonly messageId?: string;
+      readonly subject: MemorySubject;
+      readonly source: "typed" | "voice";
+      readonly userText: string;
+      readonly recentUserTexts: ReadonlyArray<string>;
+      readonly assistantText?: string;
+      readonly outcome?: "success" | "failure" | "cancelled";
+    }) => Effect.Effect<void>;
+    readonly voiceAffect: (input: {
+      readonly subject: MemorySubject;
+      readonly features: Readonly<Record<string, number | null>>;
+      readonly senseVoiceEmotion?: string | null;
+    }) => Effect.Effect<TessMindMoodReading, TessMindError>;
+    readonly contextPlan: (
+      input: TessMindContextInput,
+    ) => Effect.Effect<ContextPlan & { readonly ms: number }>;
+    readonly contextPreview: (
+      input: Omit<TessMindContextInput, "windowText">,
+    ) => Effect.Effect<TessMindContextPreview>;
+    readonly search: (input: {
+      readonly query: string;
+      readonly limit?: number;
+      readonly subject: MemorySubject;
+    }) => Effect.Effect<
+      {
+        readonly hits: ReadonlyArray<{
+          id: string;
+          text: string;
+          layer: string;
+          relevance: number;
+          eventAt: number | null;
+        }>;
+        readonly facts: ReadonlyArray<ReturnType<MindStores["graph"]["factsAbout"]>[number]>;
+        readonly resolved: ReadonlyArray<string>;
+      },
+      TessMindError
+    >;
+    readonly dream: (input: { readonly force?: boolean }) => Effect.Effect<TessMindDreamResult>;
+    readonly backfillEmbeddings: (limit: number) => Effect.Effect<number>;
+    readonly persona: Effect.Effect<TessMindPersona, TessMindError>;
+    readonly run: <A>(op: (mind: MindStores) => A) => Effect.Effect<A, TessMindError>;
+    readonly roles: Effect.Effect<TessMindRoles, TessMindError>;
+    readonly setRoles: (
+      roles: ReadonlyArray<TessMindRoleConfig>,
+      expectedRevision: number,
+    ) => Effect.Effect<TessMindRoles, TessMindError>;
+    readonly settings: Effect.Effect<TessMindSettings, TessMindError>;
+    readonly updateSettings: (input: {
+      readonly contextPolicy?: string;
+      readonly retrieval?: string;
+      readonly dreamPrompt?: string;
+      readonly reset?: boolean;
+      readonly expectedRevision: number;
+    }) => Effect.Effect<TessMindSettings, TessMindError>;
+    readonly weekly: Effect.Effect<TessMindWeeklyPage, TessMindError>;
+    readonly publish: (event: TessMindEvent) => Effect.Effect<void>;
+    readonly events: Stream.Stream<TessMindEvent>;
+  }
+>()("t3/tess/mind/TessMindService") {}
+
+const parseJson = <T>(text: string | undefined, fallback: T): T => {
+  if (!text) return fallback;
+  try {
+    return { ...fallback, ...(JSON.parse(text) as Partial<T>) };
+  } catch {
+    return fallback;
+  }
+};
+
+const sanitizeRetrieval = (r: RetrievalSettings): RetrievalSettings => ({
+  mode: r.mode === "fts" || r.mode === "vector" ? r.mode : "hybrid",
+  rrfK: Math.max(1, Math.min(200, Number(r.rrfK) || 60)),
+  vectorWeight: Math.max(0, Math.min(3, Number(r.vectorWeight) || 0)),
+  ftsWeight: Math.max(0, Math.min(3, Number(r.ftsWeight) || 0)),
+  episodicHalfLifeDays: Math.max(1, Math.min(3650, Number(r.episodicHalfLifeDays) || 120)),
+  minRelevance: Math.max(0, Math.min(0.95, Number(r.minRelevance) || 0)),
+  expandGraph: r.expandGraph !== false,
+});
+
+const embedderDir = (stateDir: string) =>
+  process.env.T3_TESS_EMBEDDER_DIR ??
+  NodePath.join(stateDir, "tess", "models", "bge-small-en-v1.5");
+
+export const layer = Layer.effect(
+  TessMindService,
+  Effect.gen(function* () {
+    const kernel = yield* TessKernelService;
+    const { stateDir } = yield* ServerConfig;
+    const liveOption = yield* Effect.serviceOption(TessLiveAwarenessService);
+    const callRole = yield* makeRoleCaller;
+    const events = yield* PubSub.unbounded<TessMindEvent>();
+    const dreaming = yield* Ref.make(false);
+    const fail = (code: typeof TessMindErrorCode.Type) => (error: unknown) =>
+      new TessMindError({
+        code,
+        detail: error instanceof Error ? error.message : String(error),
+      });
+
+    const run = <A>(op: (mind: MindStores) => A) =>
+      kernel.run((stores) => op(stores.mind)).pipe(Effect.mapError(fail("unavailable")));
+
+    // The embedder is optional: without its model files Tess keeps working on FTS alone.
+    const embedder = yield* Effect.cached(
+      Effect.tryPromise({
+        try: () => {
+          const dir = embedderDir(stateDir);
+          if (!NodeFS.existsSync(NodePath.join(dir, "tokenizer.json")))
+            return Promise.resolve(null);
+          return TessEmbedder.load(dir);
+        },
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null)),
+    );
+    const embedQuery = (text: string) =>
+      embedder.pipe(
+        Effect.flatMap((e) =>
+          e
+            ? Effect.tryPromise(() => e.embedQuery(text)).pipe(
+                Effect.orElseSucceed(() => undefined),
+              )
+            : Effect.succeed(undefined),
+        ),
+      );
+
+    const publish = (event: TessMindEvent) => PubSub.publish(events, event).pipe(Effect.ignore);
+
+    const readSettings = run((mind) => {
+      const policy = mind.kv.get(KV_POLICY);
+      const retrieval = mind.kv.get(KV_RETRIEVAL);
+      const prompt = mind.kv.get(KV_DREAM_PROMPT);
+      return {
+        policy: sanitizeContextPolicy(
+          parseJson<ContextPolicyKnobs>(policy?.value, DEFAULT_CONTEXT_POLICY),
+        ),
+        retrieval: sanitizeRetrieval(parseJson(retrieval?.value, DEFAULT_RETRIEVAL_SETTINGS)),
+        dreamPrompt: prompt?.value || DREAM_V2_SYSTEM_PROMPT,
+        revision: (policy?.revision ?? 0) + (retrieval?.revision ?? 0) + (prompt?.revision ?? 0),
+      };
+    });
+
+    const roles = run((mind) => {
+      const stored = mind.kv.get(KV_ROLES);
+      if (!stored) return defaultRoles();
+      const parsed = JSON.parse(stored.value) as TessMindRoles["roles"];
+      const byRole = new Map(parsed.map((r) => [r.role, r]));
+      return {
+        revision: stored.revision,
+        roles: defaultRoles().roles.map((d) => byRole.get(d.role) ?? d),
+      };
+    });
+
+    const recordUsage = (completion: { inputTokens: number; outputTokens: number }) =>
+      run((mind) => {
+        const day = new Date().toISOString().slice(0, 10);
+        const current = parseJson(mind.kv.get(usageKey(day))?.value, {
+          calls: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+        });
+        mind.kv.set(
+          usageKey(day),
+          JSON.stringify({
+            calls: current.calls + 1,
+            inputTokens: current.inputTokens + completion.inputTokens,
+            outputTokens: current.outputTokens + completion.outputTokens,
+          }),
+        );
+      }).pipe(Effect.ignore);
+
+    const ingestTurn: TessMindService["Service"]["ingestTurn"] = Effect.fn(
+      "TessMindService.ingestTurn",
+    )(function* (input) {
+      const signals = classifyTurn({
+        text: input.userText,
+        recentUserTexts: input.recentUserTexts,
+      });
+      const appraisal = yield* kernel
+        .run((stores) => {
+          const { mind, memory } = stores;
+          const provenance = {
+            source: input.source,
+            sessionId: input.sessionId,
+            messageId: input.messageId,
+          };
+          const user = mind.events.append({
+            kind: "turn.user",
+            subject: input.subject,
+            provenance,
+            payload: { text: input.userText.slice(0, 2000) },
+          });
+          const flag = (
+            kind: Parameters<typeof mind.events.append>[0]["kind"],
+            payload: Record<string, unknown> = {},
+          ) =>
+            mind.events.append({
+              kind,
+              subject: input.subject,
+              provenance,
+              payload: { turn: user.id, ...payload },
+            });
+          if (signals.correction) flag("signal.correction", { text: input.userText.slice(0, 400) });
+          if (signals.repeat) flag("signal.repeat");
+          if (signals.cancel || input.outcome === "cancelled") flag("signal.cancel");
+          if (input.outcome === "failure") flag("signal.failure");
+          if (input.outcome === "success") flag("signal.success");
+          if (input.assistantText)
+            mind.events.append({
+              kind: "turn.assistant",
+              subject: input.subject,
+              provenance,
+              payload: { text: input.assistantText.slice(0, 2000), turn: user.id },
+            });
+          // Episodes carry provenance; only a verified owner turn may become owner memory.
+          const episode = memory.remember({
+            text: `${input.source === "voice" ? "Said" : "Typed"}: ${input.userText.slice(0, 600)}${input.assistantText ? ` → Tess: ${input.assistantText.slice(0, 300)}` : ""}`,
+            kind: "episodic",
+            layer: "episodic",
+            scope: TESS_OWNER_MEMORY_SCOPE,
+            provenance: `${input.source}:${input.sessionId}`,
+            subject: input.subject,
+            confidence: 0.6,
+          });
+          mind.retriever.setMeta(episode, {
+            eventAt: Date.now(),
+            sessionId: input.sessionId,
+            messageId: input.messageId ?? null,
+            source: input.source,
+          });
+          if (input.subject !== "unknown") {
+            const evidence = [episode];
+            if (signals.lengthPreference)
+              mind.owner.observe({
+                facet: "answer_style",
+                key: "length",
+                statement:
+                  signals.lengthPreference === "short"
+                    ? "Prefers short answers"
+                    : "Prefers detailed answers",
+                subject: input.subject,
+                evidence,
+                confidence: 0.6,
+              });
+            for (const like of signals.likes)
+              mind.owner.observe({
+                facet: "preference",
+                key: like,
+                statement: `Likes ${like}`,
+                subject: input.subject,
+                evidence,
+                confidence: 0.7,
+              });
+            for (const dislike of signals.dislikes)
+              mind.owner.observe({
+                facet: "annoyance",
+                key: dislike,
+                statement: `Dislikes ${dislike}`,
+                subject: input.subject,
+                evidence,
+                confidence: 0.7,
+              });
+          }
+          const event = signals.correction
+            ? "owner_correction"
+            : input.outcome === "failure"
+              ? signals.repeat
+                ? "repeat_failure"
+                : "task_failure"
+              : input.outcome === "success"
+                ? "task_success"
+                : signals.praise
+                  ? "praise"
+                  : null;
+          if (event) mind.persona.appraise(event, input.userText.slice(0, 80));
+          return { episode, event };
+        })
+        .pipe(Effect.option);
+      if (Option.isSome(appraisal)) {
+        const e = yield* embedder;
+        if (e) {
+          const vector = yield* Effect.tryPromise(() => e.embedPassages([input.userText])).pipe(
+            Effect.option,
+          );
+          if (Option.isSome(vector))
+            yield* run((mind) =>
+              mind.retriever.setEmbedding(appraisal.value.episode, vector.value[0]!),
+            ).pipe(Effect.ignore);
+        }
+        if (appraisal.value.event) {
+          const p = yield* persona.pipe(Effect.option);
+          if (Option.isSome(p)) yield* publish({ type: "persona_changed", persona: p.value });
+        }
+      }
+    });
+
+    const latestMood = run((mind) => {
+      const stored = mind.kv.get(KV_MOOD);
+      if (!stored) return null;
+      const parsed = JSON.parse(stored.value) as { at: number; reading: MoodReading };
+      return Date.now() - parsed.at <= MOOD_FRESH_MS ? parsed.reading : null;
+    });
+
+    const persona = Effect.gen(function* () {
+      const mood = yield* latestMood.pipe(Effect.orElseSucceed(() => null));
+      return yield* run((mind) => ({
+        ...mind.persona.read({ ownerMood: mood }),
+        expressiveness: mind.persona.expressiveness,
+      }));
+    });
+
+    const voiceAffect: TessMindService["Service"]["voiceAffect"] = (input) =>
+      run((mind) => {
+        const reading = mind.mood.observe(input.subject, {
+          features: input.features,
+          senseVoiceEmotion: input.senseVoiceEmotion ?? null,
+        });
+        mind.events.append({
+          kind: "voice.affect",
+          subject: input.subject,
+          provenance: { source: "voice" },
+          payload: { status: reading.status, cues: reading.cues, arousalZ: reading.arousalZ },
+        });
+        if (input.subject === "owner")
+          mind.kv.set(KV_MOOD, JSON.stringify({ at: Date.now(), reading }));
+        return reading;
+      });
+
+    const contextPlan: TessMindService["Service"]["contextPlan"] = Effect.fn(
+      "TessMindService.contextPlan",
+    )(function* (input) {
+      const started = Date.now();
+      const settings = yield* readSettings.pipe(Effect.option);
+      const knobs = Option.isSome(settings) ? settings.value.policy : DEFAULT_CONTEXT_POLICY;
+      const retrieval = Option.isSome(settings)
+        ? settings.value.retrieval
+        : DEFAULT_RETRIEVAL_SETTINGS;
+      const personal = input.subject !== "unknown";
+      const [queryEmbedding, now, mood] = yield* Effect.all(
+        [
+          personal && retrieval.mode !== "fts"
+            ? embedQuery(input.input)
+            : Effect.succeed(undefined),
+          personal && Option.isSome(liveOption)
+            ? liveOption.value
+                .contextSummary({ limit: input.mode === "voice" ? 2 : 4 })
+                .pipe(Effect.orElseSucceed(() => ""))
+            : Effect.succeed(""),
+          latestMood.pipe(Effect.orElseSucceed(() => null)),
+        ],
+        { concurrency: "unbounded" },
+      );
+      const candidates = yield* run((mind) => {
+        const out: ContextCandidate[] = [];
+        const reading = mind.persona.read({ ownerMood: input.subject === "owner" ? mood : null });
+        out.push({ slot: "tess_state", id: "tess_state", text: reading.line, subject: "system" });
+        if (!personal) return out;
+        if (now)
+          out.push({
+            slot: "now",
+            id: "now",
+            text: now,
+            subject: input.subject,
+            observedAt: Date.now(),
+          });
+        if (mood && input.subject === "owner")
+          out.push({
+            slot: "owner_mood",
+            id: "owner_mood",
+            text: `${mood.cues.join(", ")}${mood.inference ? `; ${mood.inference}` : ""}`,
+            subject: "owner",
+            notable: mood.status === "notable",
+          });
+        const card = mind.owner.card({ maxBytes: input.mode === "voice" ? 120 : 420 });
+        if (card.text)
+          out.push({
+            slot: "profile",
+            id: "owner_card",
+            text: card.text,
+            subject: "owner",
+            sourceIds: card.traitIds,
+          });
+        if (input.sessionSummary)
+          out.push({
+            slot: "session_summary",
+            id: "session_summary",
+            text: input.sessionSummary,
+            subject: input.subject,
+          });
+        if (input.dreamBriefing)
+          out.push({
+            slot: "dream_briefing",
+            id: "dream_briefing",
+            text: input.dreamBriefing,
+            subject: input.subject,
+          });
+        const result = mind.retriever.retrieve({
+          query: input.input,
+          queryEmbedding,
+          subject: input.subject,
+          limit: 8,
+          settings: retrieval,
+        });
+        for (const m of result.memories)
+          out.push({
+            slot: "memories",
+            id: m.id,
+            text: m.text,
+            subject: input.subject,
+            relevance: m.relevance,
+            observedAt: m.eventAt ?? m.created,
+          });
+        for (const f of result.facts)
+          out.push({
+            slot: "graph",
+            id: f.id,
+            text: f.fact,
+            subject: input.subject,
+            relevance: 0.8,
+            observedAt: f.validFrom ?? f.recorded,
+          });
+        for (const s of mind.skills.match(input.input, input.subject, 1))
+          out.push({
+            slot: "skills",
+            id: s.id,
+            text: `${s.name}: ${s.steps.join(" → ")}${s.failures ? ` (failed ${s.failures}× before)` : ""}`,
+            subject: input.subject,
+            relevance: 0.7,
+          });
+        return out;
+      }).pipe(Effect.orElseSucceed((): ContextCandidate[] => []));
+      const plan = planContext({
+        mode: input.mode,
+        turnSubject: input.subject,
+        isSessionStart: input.sessionStart,
+        windowText: input.windowText,
+        candidates,
+        knobs,
+        now: Date.now(),
+      });
+      return { ...plan, ms: Date.now() - started };
+    });
+
+    const contextPreview: TessMindService["Service"]["contextPreview"] = (input) =>
+      contextPlan({ ...input, windowText: "" }).pipe(
+        Effect.map((plan) => ({
+          text: plan.sources.map((s) => `${s.name}: ${s.text}`).join("\n"),
+          bytes: plan.bytes,
+          decisions: plan.decisions,
+          ms: plan.ms,
+        })),
+      );
+
+    const search: TessMindService["Service"]["search"] = Effect.fn("TessMindService.search")(
+      function* (input) {
+        const settings = yield* readSettings;
+        const embedding =
+          settings.retrieval.mode !== "fts" ? yield* embedQuery(input.query) : undefined;
+        return yield* run((mind) => {
+          const result = mind.retriever.retrieve({
+            query: input.query,
+            queryEmbedding: embedding,
+            subject: input.subject,
+            limit: input.limit ?? 6,
+            settings: {
+              ...settings.retrieval,
+              minRelevance: Math.min(settings.retrieval.minRelevance, 0.4),
+            },
+          });
+          return {
+            hits: result.memories.map((m) => ({
+              id: m.id,
+              text: m.text,
+              layer: m.layer,
+              relevance: Number(m.relevance.toFixed(3)),
+              eventAt: m.eventAt,
+            })),
+            facts: result.facts,
+            resolved: result.expandedTerms,
+          };
+        });
+      },
+    );
+
+    const backfillEmbeddings: TessMindService["Service"]["backfillEmbeddings"] = Effect.fn(
+      "TessMindService.backfillEmbeddings",
+    )(function* (limit: number) {
+      const e = yield* embedder;
+      if (!e) return 0;
+      const missing = yield* run((mind) => mind.retriever.missingEmbeddings(limit)).pipe(
+        Effect.orElseSucceed(() => []),
+      );
+      if (missing.length === 0) return 0;
+      const vectors = yield* Effect.tryPromise(() =>
+        e.embedPassages(missing.map((m) => m.text)),
+      ).pipe(Effect.option);
+      if (Option.isNone(vectors)) return 0;
+      yield* run((mind) =>
+        missing.forEach((m, i) => mind.retriever.setEmbedding(m.id, vectors.value[i]!)),
+      ).pipe(Effect.ignore);
+      return missing.length;
+    });
+
+    const dream: TessMindService["Service"]["dream"] = Effect.fn("TessMindService.dream")(
+      function* (input) {
+        const started = Date.now();
+        const result = (
+          status: TessMindDreamResult["status"],
+          extra: Partial<TessMindDreamResult>,
+        ): TessMindDreamResult => ({
+          status,
+          model: "none",
+          sources: 0,
+          applied: 0,
+          rejected: 0,
+          skipped: 0,
+          ms: Date.now() - started,
+          detail: null,
+          ...extra,
+        });
+        if (yield* Ref.getAndSet(dreaming, true))
+          return result("skipped", { detail: "already dreaming" });
+        return yield* Effect.gen(function* () {
+          const ready = yield* kernel
+            .run((stores) => {
+              const control = stores.dreamControl.get();
+              if (!control.settings.enabled && !input.force) return null;
+              if (control.status === "running") return null;
+              return {
+                allowRemote: control.settings.allowRemote,
+                rows: stores.memory.listAll(100, false, false, "owner"),
+              };
+            })
+            .pipe(Effect.orElseSucceed(() => null));
+          if (!ready) return result("skipped", { detail: "dreaming is off" });
+          const settings = yield* readSettings;
+          const roleList = yield* roles;
+          const config = roleList.roles.find((r) => r.role === "dream")!;
+          const sources = ready.rows
+            .toSorted((a, b) => b.created - a.created)
+            .slice(0, DREAM_BATCH)
+            .toSorted((a, b) => a.created - b.created)
+            .map((m) => ({ id: m.id, text: m.text, at: m.created, layer: m.layer }));
+          if (sources.length < 2) return result("skipped", { detail: "not enough new memories" });
+          const completion = yield* callRole({
+            config,
+            system: settings.dreamPrompt,
+            user: dreamV2Prompt(sources),
+            maxTokens: 1500,
+            allowRemote: ready.allowRemote,
+          });
+          if (!completion)
+            return result("failed", {
+              sources: sources.length,
+              detail: "no dream model available",
+            });
+          yield* recordUsage(completion);
+          const parsed = parseDreamV2(completion.text, sources);
+          const applied = yield* run((mind) => {
+            const outcome = mind.dream.apply({
+              ops: parsed.ops,
+              subject: "owner",
+              scope: TESS_OWNER_MEMORY_SCOPE,
+              actor: `dream:${completion.model}`,
+            });
+            mind.events.append({
+              kind: "dream.run",
+              subject: "owner",
+              provenance: { source: "dream" },
+              payload: {
+                model: completion.model,
+                sources: sources.length,
+                applied: outcome.applied.length,
+                rejected: parsed.rejected.length,
+                skipped: outcome.skipped.length,
+              },
+            });
+            return outcome;
+          });
+          for (const entry of applied.applied) yield* publish({ type: "review_changed", entry });
+          const done = result("completed", {
+            model: completion.model,
+            sources: sources.length,
+            applied: applied.applied.length,
+            rejected: parsed.rejected.length,
+            skipped: applied.skipped.length,
+          });
+          yield* publish({ type: "dream_finished", result: done });
+          return done;
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.succeed(
+              result("failed", { detail: error instanceof Error ? error.message : String(error) }),
+            ),
+          ),
+          Effect.ensuring(Ref.set(dreaming, false)),
+        );
+      },
+    );
+
+    const setRoles: TessMindService["Service"]["setRoles"] = Effect.fn("TessMindService.setRoles")(
+      function* (list: ReadonlyArray<TessMindRoleConfig>, expectedRevision: number) {
+        for (const r of list)
+          if (
+            r.backend === "local" &&
+            !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/.test(r.localBaseUrl)
+          )
+            return yield* new TessMindError({
+              code: "invalid",
+              detail: "Local role endpoints must be loopback.",
+            });
+        yield* run((mind) => mind.kv.set(KV_ROLES, JSON.stringify(list), expectedRevision)).pipe(
+          Effect.mapError(
+            () =>
+              new TessMindError({
+                code: "conflict",
+                detail: "Roles changed since they were read.",
+              }),
+          ),
+        );
+        return yield* roles;
+      },
+    );
+
+    const settingsView = readSettings.pipe(
+      Effect.map((s) => ({
+        contextPolicy: JSON.stringify(s.policy),
+        retrieval: JSON.stringify(s.retrieval),
+        dreamPrompt: s.dreamPrompt,
+        revision: s.revision,
+      })),
+    );
+
+    const updateSettings: TessMindService["Service"]["updateSettings"] = Effect.fn(
+      "TessMindService.updateSettings",
+    )(function* (input: Parameters<TessMindService["Service"]["updateSettings"]>[0]) {
+      const current = yield* readSettings;
+      if (current.revision !== input.expectedRevision)
+        return yield* new TessMindError({
+          code: "conflict",
+          detail: "Settings changed since they were read.",
+        });
+      yield* run((mind) => {
+        const before = JSON.stringify({ policy: current.policy, retrieval: current.retrieval });
+        if (input.reset) {
+          mind.kv.set(KV_POLICY, JSON.stringify(DEFAULT_CONTEXT_POLICY));
+          mind.kv.set(KV_RETRIEVAL, JSON.stringify(DEFAULT_RETRIEVAL_SETTINGS));
+          mind.kv.set(KV_DREAM_PROMPT, "");
+        }
+        if (input.contextPolicy !== undefined)
+          mind.kv.set(
+            KV_POLICY,
+            JSON.stringify(
+              sanitizeContextPolicy(parseJson(input.contextPolicy, DEFAULT_CONTEXT_POLICY)),
+            ),
+          );
+        if (input.retrieval !== undefined)
+          mind.kv.set(
+            KV_RETRIEVAL,
+            JSON.stringify(
+              sanitizeRetrieval(parseJson(input.retrieval, DEFAULT_RETRIEVAL_SETTINGS)),
+            ),
+          );
+        if (input.dreamPrompt !== undefined) mind.kv.set(KV_DREAM_PROMPT, input.dreamPrompt);
+        mind.reviews.record({
+          system: input.contextPolicy !== undefined ? "context-policy" : "retrieval",
+          refId: `settings:${Date.now()}`,
+          summary: input.reset ? "Reset mind settings to defaults" : "Owner changed mind settings",
+          before,
+          after: null,
+          evidence: [],
+          actor: "owner",
+          status: "accepted",
+        });
+      });
+      const view = yield* settingsView;
+      yield* publish({ type: "settings_changed", revision: view.revision });
+      return view;
+    });
+
+    const weekly = run((mind): TessMindWeeklyPage => {
+      const since = Date.now() - 7 * 86_400_000;
+      const counts = mind.events.counts(since);
+      const skills = mind.skills.list("owner");
+      const traits = mind.owner.list("owner");
+      const usage = { calls: 0, inputTokens: 0, outputTokens: 0 };
+      for (let d = 0; d < 7; d++) {
+        const day = new Date(Date.now() - d * 86_400_000).toISOString().slice(0, 10);
+        const u = parseJson(mind.kv.get(usageKey(day))?.value, {
+          calls: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+        });
+        usage.calls += u.calls;
+        usage.inputTokens += u.inputTokens;
+        usage.outputTokens += u.outputTokens;
+      }
+      const missing = mind.retriever.missingEmbeddings(10_000).length;
+      return {
+        since,
+        events: counts,
+        reviews: mind.reviews.counts(since),
+        corrections: counts["signal.correction"] ?? 0,
+        tasksCompleted: counts["signal.success"] ?? 0,
+        graph: mind.graph.stats("owner"),
+        skills: {
+          active: skills.filter((s) => s.status === "active").length,
+          candidate: skills.filter((s) => s.status === "candidate").length,
+        },
+        traits: {
+          inferred: traits.filter((t) => t.status === "inferred").length,
+          confirmed: traits.filter((t) => t.status === "confirmed").length,
+        },
+        embeddings: { indexed: 0, missing },
+        modelCalls: usage,
+        ledgerOk: mind.events.verify().ok,
+      };
+    });
+
+    return TessMindService.of({
+      ingestTurn,
+      voiceAffect: (input) => voiceAffect(input),
+      contextPlan,
+      contextPreview,
+      search,
+      dream,
+      backfillEmbeddings,
+      persona,
+      run,
+      roles,
+      setRoles,
+      settings: settingsView,
+      updateSettings,
+      weekly,
+      publish,
+      events: Stream.fromPubSub(events),
+    });
+  }),
+);

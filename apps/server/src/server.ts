@@ -79,6 +79,8 @@ import * as TessSubscriptionAdapter from "./tess/TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./tess/TessToolRegistry.ts";
 import * as TessTraceRecorder from "./tess/TessTraceRecorder.ts";
 import * as TessRsiService from "./tess/rsi/TessRsiService.ts";
+import * as TessMindHttp from "./tess/mind/http.ts";
+import * as TessMindService from "./tess/mind/TessMindService.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
@@ -967,8 +969,15 @@ const layerTessIntent = TessIntentDecisionService.layer.pipe(
 const layerTessRsi = Layer.unwrap(
   Effect.map(ServerConfig.ServerConfig, (config) => TessRsiService.layer(config.stateDir)),
 );
+const layerTessMind = TessMindService.layer.pipe(
+  Layer.provide(TessKernel.layer),
+  Layer.provide(layerTessLive),
+  Layer.provide(TessModelClient.layer),
+  Layer.provide(TessSubscriptionAdapter.layerFromProviderInstanceRegistry),
+);
 const layerTessRuntime = Layer.mergeAll(
   layerTessRuntimeCore,
+  layerTessMind,
   layerTessMemory,
   layerTessPersonalMemory,
   layerTessDream,
@@ -1011,6 +1020,7 @@ const layerMakeRoutes = Layer.mergeAll(
     speechStreamRouteLayer,
     // tess: Tess's fast agent runtime routes
     TessHttp.layer,
+    TessMindHttp.layer,
   ),
   McpHttpServer.layer.pipe(
     Layer.provide(TessKernel.layer), // tess: database lifetime belongs to this server.

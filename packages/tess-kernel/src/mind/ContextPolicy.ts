@@ -1,0 +1,344 @@
+import type { ContextSource } from "../context/ContextAssembler.ts";
+import type { MemorySubject } from "../memory/MemoryStore.ts";
+
+/** Slots the policy may inject automatically. Everything else is pulled on demand through tools. */
+export const CONTEXT_SLOTS = [
+  "now",
+  "tess_state",
+  "owner_mood",
+  "profile",
+  "session_summary",
+  "memories",
+  "graph",
+  "skills",
+  "dream_briefing",
+] as const;
+export type ContextSlot = (typeof CONTEXT_SLOTS)[number];
+
+export type ContextMode = "voice" | "chat" | "briefing";
+
+/** When a slot is allowed to fire. */
+export type SlotTrigger =
+  | "every_turn"
+  | "session_start"
+  | "relevant" // only when an item clears the relevance threshold for this turn's query
+  | "notable"; // only when the source flags itself as notable (e.g. mood differs from baseline)
+
+export interface SlotKnobs {
+  readonly enabled: boolean;
+  readonly trigger: SlotTrigger;
+  readonly voiceBytes: number;
+  readonly textBytes: number;
+  readonly minRelevance: number;
+  readonly halfLifeHours: number;
+  readonly priority: number;
+  readonly maxItems: number;
+}
+
+export interface ContextPolicyKnobs {
+  readonly slots: Readonly<Record<ContextSlot, SlotKnobs>>;
+  readonly voiceTotalBytes: number;
+  readonly textTotalBytes: number;
+  /** Word-trigram containment above which an item counts as already in the window. */
+  readonly dedupThreshold: number;
+}
+
+const slot = (k: Partial<SlotKnobs> & Pick<SlotKnobs, "trigger" | "priority">): SlotKnobs => ({
+  enabled: true,
+  voiceBytes: 80,
+  textBytes: 240,
+  minRelevance: 0,
+  halfLifeHours: 0,
+  maxItems: 1,
+  ...k,
+});
+
+export const DEFAULT_CONTEXT_POLICY: ContextPolicyKnobs = {
+  slots: {
+    now: slot({
+      trigger: "every_turn",
+      priority: 100,
+      voiceBytes: 80,
+      textBytes: 200,
+      halfLifeHours: 0.5,
+    }),
+    tess_state: slot({ trigger: "every_turn", priority: 95, voiceBytes: 90, textBytes: 140 }),
+    owner_mood: slot({
+      trigger: "notable",
+      priority: 85,
+      voiceBytes: 70,
+      textBytes: 120,
+      halfLifeHours: 0.2,
+    }),
+    profile: slot({ trigger: "every_turn", priority: 90, voiceBytes: 120, textBytes: 420 }),
+    session_summary: slot({
+      trigger: "session_start",
+      priority: 88,
+      voiceBytes: 120,
+      textBytes: 320,
+      halfLifeHours: 72,
+    }),
+    memories: slot({
+      trigger: "relevant",
+      priority: 80,
+      voiceBytes: 150,
+      textBytes: 600,
+      minRelevance: 0.62,
+      halfLifeHours: 24 * 180,
+      maxItems: 4,
+    }),
+    graph: slot({
+      trigger: "relevant",
+      priority: 75,
+      voiceBytes: 80,
+      textBytes: 260,
+      minRelevance: 0.5,
+      maxItems: 4,
+    }),
+    skills: slot({
+      trigger: "relevant",
+      priority: 70,
+      voiceBytes: 0,
+      textBytes: 260,
+      minRelevance: 0.5,
+      maxItems: 1,
+    }),
+    dream_briefing: slot({
+      trigger: "session_start",
+      priority: 60,
+      voiceBytes: 0,
+      textBytes: 300,
+      halfLifeHours: 36,
+    }),
+  },
+  voiceTotalBytes: 520,
+  textTotalBytes: 2200,
+  dedupThreshold: 0.6,
+};
+
+export interface ContextCandidate {
+  readonly slot: ContextSlot;
+  readonly id: string;
+  readonly text: string;
+  readonly subject: MemorySubject | "system";
+  /** 0..1 relevance to this turn; required for "relevant" slots. */
+  readonly relevance?: number;
+  readonly observedAt?: number;
+  readonly notable?: boolean;
+  readonly sourceIds?: readonly string[];
+}
+
+export interface ContextDecision {
+  readonly slot: ContextSlot;
+  readonly id: string;
+  readonly included: boolean;
+  readonly reason:
+    | "included"
+    | "slot_disabled"
+    | "not_triggered"
+    | "wrong_subject"
+    | "below_relevance"
+    | "stale"
+    | "duplicate_of_window"
+    | "duplicate_of_selected"
+    | "over_item_cap"
+    | "over_budget";
+  readonly bytes: number;
+}
+
+export interface ContextPlan {
+  readonly sources: readonly ContextSource[];
+  readonly decisions: readonly ContextDecision[];
+  readonly bytes: number;
+  readonly includedIds: readonly string[];
+}
+
+const words = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+const trigrams = (text: string) => {
+  const w = words(text);
+  const out = new Set<string>();
+  if (w.length < 3) {
+    if (w.length) out.add(w.join(" "));
+    return out;
+  }
+  for (let i = 0; i + 2 < w.length; i++) out.add(`${w[i]} ${w[i + 1]} ${w[i + 2]}`);
+  return out;
+};
+/** How much of `item` already appears in `window` (0..1). */
+export function containment(item: string, window: ReadonlySet<string>) {
+  const grams = trigrams(item);
+  if (grams.size === 0) return 0;
+  let hit = 0;
+  for (const g of grams) if (window.has(g)) hit++;
+  return hit / grams.size;
+}
+
+const clampKnob = (n: number, lo: number, hi: number) =>
+  Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : lo;
+
+/** Clamps tuned knobs into safe ranges so no proposal can blow the voice budget or disable gating. */
+export function sanitizeContextPolicy(knobs: ContextPolicyKnobs): ContextPolicyKnobs {
+  return {
+    voiceTotalBytes: clampKnob(knobs.voiceTotalBytes, 200, 900),
+    textTotalBytes: clampKnob(knobs.textTotalBytes, 600, 6000),
+    dedupThreshold: clampKnob(knobs.dedupThreshold, 0.3, 0.95),
+    slots: Object.fromEntries(
+      CONTEXT_SLOTS.map((name) => {
+        const s = knobs.slots[name] ?? DEFAULT_CONTEXT_POLICY.slots[name];
+        return [
+          name,
+          {
+            enabled: s.enabled,
+            trigger: s.trigger,
+            voiceBytes: clampKnob(s.voiceBytes, 0, 400),
+            textBytes: clampKnob(s.textBytes, 0, 1500),
+            minRelevance: clampKnob(s.minRelevance, 0, 0.95),
+            halfLifeHours: clampKnob(s.halfLifeHours, 0, 24 * 365),
+            priority: clampKnob(s.priority, 0, 100),
+            maxItems: Math.round(clampKnob(s.maxItems, 0, 8)),
+          },
+        ];
+      }),
+    ) as Record<ContextSlot, SlotKnobs>,
+  };
+}
+
+/**
+ * Decides what enters Tess's context window this turn. It never injects another subject's
+ * items into a turn, drops what the window already holds, applies per-slot triggers, relevance
+ * floors, staleness and byte budgets, and explains every decision. Its output is handed to the
+ * kernel's ContextAssembler as `sources`; it does not assemble prompts itself.
+ */
+export function planContext(input: {
+  readonly mode: ContextMode;
+  readonly turnSubject: MemorySubject;
+  readonly isSessionStart: boolean;
+  readonly windowText: string;
+  readonly candidates: readonly ContextCandidate[];
+  readonly knobs?: ContextPolicyKnobs;
+  readonly now: number;
+}): ContextPlan {
+  const knobs = sanitizeContextPolicy(input.knobs ?? DEFAULT_CONTEXT_POLICY);
+  const voice = input.mode === "voice";
+  const total = voice ? knobs.voiceTotalBytes : knobs.textTotalBytes;
+  const windowGrams = trigrams(input.windowText);
+  const selectedGrams = new Set<string>();
+  const decisions: ContextDecision[] = [];
+  const bySlot = new Map<ContextSlot, { lines: string[]; ids: string[]; bytes: number }>();
+
+  const ordered = input.candidates
+    .map((c, index) => ({ c, index }))
+    .toSorted(
+      (a, b) =>
+        knobs.slots[b.c.slot].priority - knobs.slots[a.c.slot].priority ||
+        (b.c.relevance ?? 0) - (a.c.relevance ?? 0) ||
+        a.index - b.index,
+    );
+  let used = 0;
+  for (const { c } of ordered) {
+    const s = knobs.slots[c.slot];
+    const bytes = Buffer.byteLength(c.text);
+    const decide = (reason: ContextDecision["reason"]) =>
+      decisions.push({ slot: c.slot, id: c.id, included: reason === "included", reason, bytes });
+    const slotBudget = voice ? s.voiceBytes : s.textBytes;
+    if (!s.enabled || slotBudget <= 0 || s.maxItems === 0) {
+      decide("slot_disabled");
+      continue;
+    }
+    // Personal items only ever reach a turn by the same subject; unknown speakers get none.
+    if (
+      c.subject !== "system" &&
+      (input.turnSubject === "unknown" || c.subject !== input.turnSubject)
+    ) {
+      decide("wrong_subject");
+      continue;
+    }
+    if (
+      (s.trigger === "session_start" && !input.isSessionStart) ||
+      (s.trigger === "notable" && !c.notable)
+    ) {
+      decide("not_triggered");
+      continue;
+    }
+    let relevance = c.relevance ?? (s.trigger === "relevant" ? 0 : 1);
+    if (s.halfLifeHours > 0 && c.observedAt !== undefined) {
+      const ageH = Math.max(0, input.now - c.observedAt) / 3_600_000;
+      const decay = 0.5 ** (ageH / s.halfLifeHours);
+      if (s.trigger !== "relevant" && decay < 0.25) {
+        decide("stale");
+        continue;
+      }
+      relevance *= 0.7 + 0.3 * decay;
+    }
+    if (s.trigger === "relevant" && relevance < s.minRelevance) {
+      decide("below_relevance");
+      continue;
+    }
+    if (containment(c.text, windowGrams) >= knobs.dedupThreshold) {
+      decide("duplicate_of_window");
+      continue;
+    }
+    if (containment(c.text, selectedGrams) >= knobs.dedupThreshold) {
+      decide("duplicate_of_selected");
+      continue;
+    }
+    const entry = bySlot.get(c.slot) ?? { lines: [], ids: [], bytes: 0 };
+    if (entry.lines.length >= s.maxItems) {
+      decide("over_item_cap");
+      continue;
+    }
+    const lineBytes = bytes + (entry.lines.length ? 3 : 0);
+    const label = entry.lines.length === 0 ? Buffer.byteLength(`${slotLabel(c.slot)}: `) + 1 : 0;
+    if (entry.bytes + lineBytes > slotBudget || used + lineBytes + label > total) {
+      decide("over_budget");
+      continue;
+    }
+    entry.lines.push(c.text.replace(/\s+/g, " ").trim());
+    entry.ids.push(c.id);
+    entry.bytes += lineBytes;
+    used += lineBytes + label;
+    bySlot.set(c.slot, entry);
+    for (const g of trigrams(c.text)) selectedGrams.add(g);
+    decide("included");
+  }
+  const sources: ContextSource[] = [...bySlot.entries()].map(([name, entry]) => ({
+    name: slotLabel(name),
+    text: entry.lines.join(" | "),
+    priority: knobs.slots[name].priority,
+    budget: (voice ? knobs.slots[name].voiceBytes : knobs.slots[name].textBytes) + 24,
+  }));
+  return {
+    sources,
+    decisions,
+    bytes: used,
+    includedIds: decisions.filter((d) => d.included).map((d) => d.id),
+  };
+}
+
+export function slotLabel(slot: ContextSlot): string {
+  switch (slot) {
+    case "now":
+      return "Now";
+    case "tess_state":
+      return "Tess";
+    case "owner_mood":
+      return "Krish's voice";
+    case "profile":
+      return "About Krish";
+    case "session_summary":
+      return "Previous session";
+    case "memories":
+      return "Memory";
+    case "graph":
+      return "Known facts";
+    case "skills":
+      return "Skill";
+    case "dream_briefing":
+      return "Briefing";
+  }
+}

@@ -1,4 +1,48 @@
 import {
+  TESS_MIND_APPRAISE_PATH,
+  TESS_MIND_CONTEXT_PREVIEW_PATH,
+  TESS_MIND_DREAM_PATH,
+  TESS_MIND_EVENTS_PATH,
+  TESS_MIND_EXPRESSIVENESS_PATH,
+  TESS_MIND_GRAPH_PATH,
+  TESS_MIND_PERSONA_PATH,
+  TESS_MIND_REVIEW_DECISION_PATH,
+  TESS_MIND_REVIEWS_PATH,
+  TESS_MIND_ROLES_PATH,
+  TESS_MIND_SEARCH_PATH,
+  TESS_MIND_SETTINGS_PATH,
+  TESS_MIND_SKILL_RETIRE_PATH,
+  TESS_MIND_SKILLS_PATH,
+  TESS_MIND_TRAIT_DECISION_PATH,
+  TESS_MIND_TRAITS_PATH,
+  TESS_MIND_VOICE_AFFECT_PATH,
+  TESS_MIND_WEEKLY_PATH,
+  TessMindEvent,
+  type TessMindAppraiseRequest,
+  type TessMindContextPreview,
+  type TessMindContextPreviewRequest,
+  type TessMindDreamRequest,
+  type TessMindDreamResult,
+  type TessMindExpressivenessRequest,
+  type TessMindGraphRequest,
+  type TessMindGraphResponse,
+  type TessMindMoodReading,
+  type TessMindPersona,
+  type TessMindReviewDecisionRequest,
+  type TessMindReviewEntry,
+  type TessMindReviewStatus,
+  type TessMindRoles,
+  type TessMindRolesUpdateRequest,
+  type TessMindSearchRequest,
+  type TessMindSearchResponse,
+  type TessMindSettings,
+  type TessMindSettingsUpdateRequest,
+  type TessMindSkill,
+  type TessMindSkillRetireRequest,
+  type TessMindTrait,
+  type TessMindTraitDecisionRequest,
+  type TessMindVoiceAffectRequest,
+  type TessMindWeeklyPage,
   DEFAULT_TESS_SESSION_ID,
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
@@ -1048,4 +1092,105 @@ export const streamTessRuntimeSessionArchiveEvents = (input: {
     path: TESS_RUNTIME_SESSION_ARCHIVE_EVENTS_PATH,
     decode: decodeArchiveEvent,
     empty: emptyTypedEvents<TessSessionArchiveEvent>,
+  });
+
+const decodeMindEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessMindEvent));
+
+const mindGet =
+  <A>(path: string) =>
+  (prepared: PreparedConnection, fetchFn: Fetch = globalThis.fetch): Promise<A> =>
+    call(prepared, path, { method: "GET" }, fetchFn) as Promise<A>;
+const mindPost =
+  <Request, A>(path: string) =>
+  (prepared: PreparedConnection, request: Request, fetchFn: Fetch = globalThis.fetch): Promise<A> =>
+    postJson(prepared, path, request, fetchFn) as Promise<A>;
+type Req<S extends { readonly Type: unknown }> = S["Type"];
+
+export const getTessMindRoles = mindGet<TessMindRoles>(TESS_MIND_ROLES_PATH);
+export const setTessMindRoles = mindPost<Req<typeof TessMindRolesUpdateRequest>, TessMindRoles>(
+  TESS_MIND_ROLES_PATH,
+);
+export const listTessMindReviews = (
+  prepared: PreparedConnection,
+  status?: Req<typeof TessMindReviewStatus>,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<{ readonly entries: ReadonlyArray<Req<typeof TessMindReviewEntry>> }> =>
+  mindGet<{ readonly entries: ReadonlyArray<Req<typeof TessMindReviewEntry>> }>(
+    status
+      ? `${TESS_MIND_REVIEWS_PATH}?${new URLSearchParams({ status })}`
+      : TESS_MIND_REVIEWS_PATH,
+  )(prepared, fetchFn);
+/** Accept, reject, or roll back one journal entry. Rollback is the reverse of every applied change. */
+export const decideTessMindReview = mindPost<
+  Req<typeof TessMindReviewDecisionRequest>,
+  Req<typeof TessMindReviewEntry>
+>(TESS_MIND_REVIEW_DECISION_PATH);
+export const listTessMindTraits = (
+  prepared: PreparedConnection,
+  options: { readonly subject?: string; readonly includeRetired?: boolean } = {},
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<{ readonly traits: ReadonlyArray<TessMindTrait> }> =>
+  mindGet<{ readonly traits: ReadonlyArray<TessMindTrait> }>(
+    `${TESS_MIND_TRAITS_PATH}?${new URLSearchParams({
+      subject: options.subject ?? "owner",
+      ...(options.includeRetired ? { all: "1" } : {}),
+    })}`,
+  )(prepared, fetchFn);
+export const decideTessMindTrait = mindPost<
+  Req<typeof TessMindTraitDecisionRequest>,
+  TessMindTrait
+>(TESS_MIND_TRAIT_DECISION_PATH);
+export const getTessMindGraph = mindPost<
+  Req<typeof TessMindGraphRequest>,
+  Req<typeof TessMindGraphResponse>
+>(TESS_MIND_GRAPH_PATH);
+export const listTessMindSkills = mindGet<{
+  readonly skills: ReadonlyArray<Req<typeof TessMindSkill>>;
+}>(TESS_MIND_SKILLS_PATH);
+export const retireTessMindSkill = mindPost<
+  Req<typeof TessMindSkillRetireRequest>,
+  { readonly retired: string }
+>(TESS_MIND_SKILL_RETIRE_PATH);
+export const getTessMindPersona = mindGet<TessMindPersona>(TESS_MIND_PERSONA_PATH);
+export const appraiseTessMindPersona = mindPost<
+  Req<typeof TessMindAppraiseRequest>,
+  TessMindPersona
+>(TESS_MIND_APPRAISE_PATH);
+export const setTessMindExpressiveness = mindPost<
+  Req<typeof TessMindExpressivenessRequest>,
+  TessMindPersona
+>(TESS_MIND_EXPRESSIVENESS_PATH);
+export const reportTessMindVoiceAffect = mindPost<
+  Req<typeof TessMindVoiceAffectRequest>,
+  TessMindMoodReading
+>(TESS_MIND_VOICE_AFFECT_PATH);
+export const searchTessMind = mindPost<
+  Req<typeof TessMindSearchRequest>,
+  Req<typeof TessMindSearchResponse>
+>(TESS_MIND_SEARCH_PATH);
+export const previewTessMindContext = mindPost<
+  Req<typeof TessMindContextPreviewRequest>,
+  TessMindContextPreview
+>(TESS_MIND_CONTEXT_PREVIEW_PATH);
+export const getTessMindSettings = mindGet<TessMindSettings>(TESS_MIND_SETTINGS_PATH);
+export const updateTessMindSettings = mindPost<
+  Req<typeof TessMindSettingsUpdateRequest>,
+  TessMindSettings
+>(TESS_MIND_SETTINGS_PATH);
+export const runTessMindDream = mindPost<Req<typeof TessMindDreamRequest>, TessMindDreamResult>(
+  TESS_MIND_DREAM_PATH,
+);
+export const getTessMindWeekly = mindGet<TessMindWeeklyPage>(TESS_MIND_WEEKLY_PATH);
+
+export type TessMindEventStream = TessRuntimeEventStream<TessMindEvent>;
+export const streamTessMindEvents = (input: {
+  readonly prepared: PreparedConnection;
+  readonly signal?: AbortSignal;
+  readonly fetch?: Fetch;
+}): Promise<TessMindEventStream> =>
+  openTessEventStream({
+    ...input,
+    path: TESS_MIND_EVENTS_PATH,
+    decode: decodeMindEvent,
+    empty: emptyTypedEvents<TessMindEvent>,
   });

@@ -11,6 +11,8 @@
     "pr-content": "node --env-file-if-exists=../.env pr-content/run.ts",
     "voice-cleanup": "node --env-file-if-exists=../.env voice-cleanup/run.ts",
     "tess-memory": "node tess-memory/run.ts",
+    "tess-mind:embedder-parity": "node tess-mind/embedder-parity.ts",
+    "tess-mind:longmemeval": "node tess-mind/longmemeval.ts",
     "test-signal": "node --env-file-if-exists=../.env test-signal/run.ts",
     "workflow-authoring": "node --env-file-if-exists=../.env workflow-authoring/run.ts",
     "typecheck": "effect-tsgo tsrs --noEmit",

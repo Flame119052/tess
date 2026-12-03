@@ -1,0 +1,591 @@
+// @effect-diagnostics nodeBuiltinImport:off - standalone kernel tests use node:fs temp dirs.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
+import { MemoryStore } from "../memory/MemoryStore.ts";
+import { PersonalMemoryStore } from "../memory/PersonalMemoryStore.ts";
+import { TessDatabase } from "../storage/TessDatabase.ts";
+import { DEFAULT_CONTEXT_POLICY, planContext, type ContextCandidate } from "./ContextPolicy.ts";
+import { MindEventLog } from "./EventLog.ts";
+import { HybridRetriever } from "./HybridRetriever.ts";
+import { KnowledgeGraph } from "./KnowledgeGraph.ts";
+import { MoodBaseline } from "./MoodBaseline.ts";
+import { OwnerModel } from "./OwnerModel.ts";
+import { Persona } from "./Persona.ts";
+import { MindReviewJournal } from "./ReviewJournal.ts";
+import { SkillLibrary } from "./SkillLibrary.ts";
+
+const dirs: string[] = [];
+let clock = Date.UTC(2026, 11, 3, 12);
+function fresh() {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "tess-mind-"));
+  dirs.push(dir);
+  return new TessDatabase(dir, () => clock);
+}
+afterEach(() => {
+  for (const dir of dirs.splice(0)) NodeFS.rmSync(dir, { recursive: true, force: true });
+});
+
+describe("MindEventLog", () => {
+  it("chains events, scrubs secrets, and detects tampering", () => {
+    const db = fresh();
+    const log = new MindEventLog(db);
+    log.append({
+      kind: "signal.correction",
+      subject: "owner",
+      provenance: { source: "typed", sessionId: "s1" },
+      payload: { said: "use sk-abcdefghijklmnopqrstuvwxyz0123456789 here" },
+    });
+    log.append({
+      kind: "turn.user",
+      subject: "owner",
+      provenance: { source: "voice" },
+      payload: {},
+    });
+    expect(log.verify()).toEqual({ ok: true, checked: 2 });
+    expect(JSON.stringify(log.list())).not.toContain("sk-abcdefghijklmnop");
+    expect(() => db.sql.exec("UPDATE mind_events SET payload='{}' WHERE seq=1")).toThrow(
+      /append only/,
+    );
+    expect(() => db.sql.exec("DELETE FROM mind_events")).toThrow(/append only/);
+    db.sql.exec("DROP TRIGGER mind_events_no_update");
+    db.sql.exec(`UPDATE mind_events SET payload='{"said":"edited"}' WHERE seq=1`);
+    expect(log.verify()).toMatchObject({ ok: false, brokenAt: 1 });
+  });
+});
+
+describe("KnowledgeGraph", () => {
+  it("closes contradicted facts by valid time and reopens them on revert", () => {
+    const graph = new KnowledgeGraph(fresh());
+    const krish = graph.upsertEntity({ kind: "person", name: "Krish", subject: "owner" }).entity;
+    const vim = graph.upsertEntity({ kind: "tool", name: "Neovim", subject: "owner" }).entity;
+    const zed = graph.upsertEntity({ kind: "tool", name: "Zed", subject: "owner" }).entity;
+    const first = graph.addFact({
+      src: krish.id,
+      rel: "uses editor",
+      dst: vim.id,
+      fact: "Krish edits in Neovim",
+      subject: "owner",
+      validFrom: Date.UTC(2026, 0, 1),
+      sources: ["m1"],
+      exclusive: true,
+    });
+    const second = graph.addFact({
+      src: krish.id,
+      rel: "uses editor",
+      dst: zed.id,
+      fact: "Krish switched to Zed",
+      subject: "owner",
+      validFrom: Date.UTC(2026, 10, 1),
+      sources: ["m2"],
+      exclusive: true,
+    });
+    expect(second.invalidated).toEqual([first.fact.id]);
+    expect(graph.factsAbout(krish.id).map((f) => f.dst)).toEqual([zed.id]);
+    expect(graph.factsAbout(krish.id, { asOf: Date.UTC(2026, 5, 1) }).map((f) => f.dst)).toEqual([
+      vim.id,
+    ]);
+    graph.revertFact(second.fact.id);
+    expect(graph.factsAbout(krish.id).map((f) => f.dst)).toEqual([vim.id]);
+  });
+
+  it("does not let a late, older fact close a newer one", () => {
+    const graph = new KnowledgeGraph(fresh());
+    const a = graph.upsertEntity({ kind: "person", name: "A", subject: "owner" }).entity;
+    const x = graph.upsertEntity({ kind: "place", name: "Berlin", subject: "owner" }).entity;
+    const y = graph.upsertEntity({ kind: "place", name: "Lisbon", subject: "owner" }).entity;
+    graph.addFact({
+      src: a.id,
+      rel: "lives in",
+      dst: y.id,
+      fact: "A lives in Lisbon",
+      subject: "owner",
+      validFrom: 200,
+      sources: ["n"],
+      exclusive: true,
+    });
+    const late = graph.addFact({
+      src: a.id,
+      rel: "lives in",
+      dst: x.id,
+      fact: "A lived in Berlin",
+      subject: "owner",
+      validFrom: 100,
+      sources: ["o"],
+      exclusive: true,
+    });
+    expect(late.invalidated).toEqual([]);
+  });
+
+  it("resolves aliases per subject and reports ambiguity instead of guessing", () => {
+    const db = fresh();
+    const graph = new KnowledgeGraph(db);
+    const personal = new PersonalMemoryStore(db);
+    const memory = new MemoryStore(db);
+    const src = memory.remember({
+      text: "src",
+      kind: "semantic",
+      scope: "s",
+      provenance: "t",
+      subject: "owner",
+    });
+    const verity = graph.upsertEntity({
+      kind: "project",
+      name: "study-command-center",
+      subject: "owner",
+    }).entity;
+    const lira = graph.upsertEntity({ kind: "project", name: "Lira-Dev", subject: "owner" }).entity;
+    personal.addAlias({
+      phrase: "that system",
+      entityId: verity.id,
+      scope: "s",
+      subject: "owner",
+      sourceId: src,
+    });
+    expect(graph.resolve("that system", "owner")).toMatchObject({
+      status: "resolved",
+      via: "alias",
+    });
+    expect(graph.resolve("that system", "guest:sam")).toEqual({ status: "none" });
+    personal.addAlias({
+      phrase: "the app",
+      entityId: verity.id,
+      scope: "s",
+      subject: "owner",
+      sourceId: src,
+    });
+    personal.addAlias({
+      phrase: "the app",
+      entityId: lira.id,
+      scope: "s",
+      subject: "owner",
+      sourceId: src,
+    });
+    expect(graph.resolve("the app", "owner").status).toBe("ambiguous");
+    expect(graph.mentionedIn("how is that system doing?", "owner").map((e) => e.id)).toEqual([
+      verity.id,
+    ]);
+  });
+});
+
+describe("SkillLibrary", () => {
+  it("keeps failures beside successes and activates only on repeated success", () => {
+    const skills = new SkillLibrary(fresh());
+    const base = {
+      name: "ship fork build",
+      subject: "owner" as const,
+      trigger: "ship the fork build to the mac",
+      steps: ["run t3-ship", "check signing"],
+    };
+    const one = skills.promote({ ...base, outcome: "success", note: "worked", source: "t1" });
+    expect(one.skill.status).toBe("candidate");
+    skills.promote({ ...base, outcome: "failure", note: "cert expired", source: "t2" });
+    const three = skills.promote({
+      ...base,
+      outcome: "success",
+      note: "worked again",
+      source: "t3",
+    });
+    expect(three.skill.status).toBe("candidate");
+    const four = skills.promote({ ...base, outcome: "success", note: "again", source: "t4" });
+    expect(four.skill).toMatchObject({ status: "active", successes: 3, failures: 1 });
+    expect(skills.match("can you ship the fork build", "owner").map((s) => s.id)).toEqual([
+      four.skill.id,
+    ]);
+    skills.revertEvidence(four.evidenceId);
+    expect(skills.get(four.skill.id)?.status).toBe("candidate");
+  });
+});
+
+describe("OwnerModel", () => {
+  it("marks inferences, reinforces with new evidence, isolates guests, refuses inferred relationships", () => {
+    const model = new OwnerModel(fresh());
+    const a = model.observe({
+      facet: "answer_style",
+      key: "length",
+      statement: "Prefers short answers",
+      subject: "owner",
+      evidence: ["e1"],
+      confidence: 0.6,
+    });
+    expect(a.change).toBe("created");
+    const b = model.observe({
+      facet: "answer_style",
+      key: "length",
+      statement: "prefers short answers",
+      subject: "owner",
+      evidence: ["e2"],
+      confidence: 0.6,
+    });
+    expect(b.change).toBe("reinforced");
+    expect(b.trait.confidence).toBeCloseTo(0.84);
+    model.observe({
+      facet: "preference",
+      key: "editor",
+      statement: "Likes Emacs",
+      subject: "guest:sam",
+      evidence: ["g1"],
+      confidence: 0.9,
+    });
+    const card = model.card({ maxBytes: 200 });
+    expect(card.text).toBe("Prefers short answers (inferred)");
+    expect(() =>
+      model.observe({
+        facet: "relationship",
+        key: "sam",
+        statement: "Sam is his manager",
+        subject: "owner",
+        evidence: ["e3"],
+        confidence: 0.9,
+      }),
+    ).toThrow(/never inferred/);
+    const c = model.observe({
+      facet: "answer_style",
+      key: "length",
+      statement: "Prefers detailed answers",
+      subject: "owner",
+      evidence: ["e4"],
+      confidence: 0.7,
+    });
+    expect(c.change).toBe("superseded");
+    model.revert(c.trait.id);
+    expect(model.predict("answer_style", "length")?.statement).toBe("Prefers short answers");
+  });
+});
+
+describe("MoodBaseline and Persona", () => {
+  it("reads his voice relative to his own baseline", () => {
+    const mood = new MoodBaseline(fresh());
+    const reading0 = mood.observe("owner", { features: { estimatedSyllablesPerSec: 4 } });
+    expect(reading0.status).toBe("insufficient-baseline");
+    for (let i = 0; i < 12; i++)
+      mood.observe("owner", {
+        features: { estimatedSyllablesPerSec: 4 + (i % 3) * 0.2, rmsDb: -20 + (i % 2) },
+        senseVoiceEmotion: "angry",
+      });
+    const slow = mood.read("owner", {
+      features: { estimatedSyllablesPerSec: 2.5, rmsDb: -26 },
+      senseVoiceEmotion: "angry",
+    });
+    expect(slow.status).toBe("notable");
+    expect(slow.cues).toEqual(expect.arrayContaining(["slower than usual", "quieter than usual"]));
+    // He triggers "angry" all the time; it is just his voice, not a cue.
+    expect(slow.cues.join(" ")).not.toContain("angry");
+    expect(slow.inference).toMatch(/inferred/);
+  });
+
+  it("feels her own state and does not mirror his", () => {
+    const db = fresh();
+    const persona = new Persona(db);
+    persona.appraise("absurd_success", "a one-line hack fixed the flaky build");
+    const tired = {
+      status: "notable" as const,
+      samples: 20,
+      cues: ["slower than usual"],
+      arousalZ: -1.8,
+      inference: "maybe lower energy",
+    };
+    const reading = persona.read({ ownerMood: tired });
+    expect(reading.emotion).toBe("amused");
+    expect(reading.line).toContain("do not mirror");
+    expect(reading.intensity).toBeLessThanOrEqual(0.6);
+    persona.appraise("risky_action", "about to force-push");
+    expect(persona.read().emotion).toBe("careful");
+    clock += 60 * 60_000;
+    expect(persona.read().emotion).toBe("dry");
+  });
+});
+
+describe("ReviewJournal", () => {
+  it("routes rollback through the owning subsystem and checks revisions", () => {
+    const db = fresh();
+    const graph = new KnowledgeGraph(db);
+    const journal = new MindReviewJournal(db);
+    journal.register("graph", { revert: (id) => graph.revertFact(id) });
+    const a = graph.upsertEntity({ kind: "person", name: "K", subject: "owner" }).entity;
+    const b = graph.upsertEntity({ kind: "tool", name: "Zed", subject: "owner" }).entity;
+    const fact = graph.addFact({
+      src: a.id,
+      rel: "uses",
+      dst: b.id,
+      fact: "K uses Zed",
+      subject: "owner",
+      sources: ["m"],
+    });
+    const entry = journal.record({
+      system: "graph",
+      refId: fact.fact.id,
+      summary: "K uses Zed",
+      evidence: ["m"],
+      actor: "dream",
+      status: "applied",
+    });
+    expect(() =>
+      journal.decide({ id: entry.id, decision: "rollback", expectedRevision: 9 }),
+    ).toThrow(/changed/);
+    const rolled = journal.decide({ id: entry.id, decision: "rollback", expectedRevision: 1 });
+    expect(rolled.status).toBe("rolled_back");
+    expect(graph.fact(fact.fact.id)).toBeNull();
+    expect(() =>
+      journal.decide({ id: entry.id, decision: "rollback", expectedRevision: 2 }),
+    ).toThrow(/Cannot/);
+  });
+});
+
+describe("HybridRetriever", () => {
+  it("keeps subjects apart, hides superseded memories, and expands graph aliases", () => {
+    const db = fresh();
+    const memory = new MemoryStore(db);
+    const graph = new KnowledgeGraph(db);
+    const retriever = new HybridRetriever(db, graph);
+    const old = memory.remember({
+      text: "Krish's editor is Neovim",
+      kind: "semantic",
+      scope: "s",
+      provenance: "t",
+      subject: "owner",
+    });
+    memory.remember({
+      text: "Krish's editor is Zed",
+      kind: "semantic",
+      scope: "s",
+      provenance: "t",
+      subject: "owner",
+      supersedes: old,
+    });
+    memory.remember({
+      text: "Sam's editor is Emacs",
+      kind: "semantic",
+      scope: "s",
+      provenance: "t",
+      subject: "guest:sam",
+    });
+    const result = retriever.retrieve({
+      query: "which editor",
+      subject: "owner",
+      settings: { mode: "fts", minRelevance: 0 },
+    });
+    expect(result.memories.map((m) => m.text)).toEqual(["Krish's editor is Zed"]);
+  });
+});
+
+describe("planContext", () => {
+  const now = Date.UTC(2026, 11, 3, 12);
+  const c = (
+    x: Partial<ContextCandidate> & Pick<ContextCandidate, "slot" | "id" | "text">,
+  ): ContextCandidate => ({ subject: "owner", ...x });
+
+  it("never injects guest or unknown-subject items, and gives unknown speakers nothing personal", () => {
+    const candidates = [
+      c({ slot: "memories", id: "m1", text: "Krish's offsite is in Lisbon", relevance: 0.9 }),
+      c({
+        slot: "memories",
+        id: "g1",
+        text: "Sam's offsite is in Rome",
+        relevance: 0.95,
+        subject: "guest:sam",
+      }),
+      c({
+        slot: "now",
+        id: "now",
+        text: "T3 Code · tess/personality-rsi · 12m",
+        subject: "system",
+      }),
+    ];
+    const owner = planContext({
+      mode: "voice",
+      turnSubject: "owner",
+      isSessionStart: false,
+      windowText: "",
+      candidates,
+      now,
+    });
+    expect(owner.includedIds.toSorted()).toEqual(["m1", "now"]);
+    expect(owner.decisions.find((d) => d.id === "g1")?.reason).toBe("wrong_subject");
+    const unknown = planContext({
+      mode: "voice",
+      turnSubject: "unknown",
+      isSessionStart: false,
+      windowText: "",
+      candidates,
+      now,
+    });
+    expect(unknown.includedIds).toEqual(["now"]);
+  });
+
+  it("applies relevance floors, triggers, dedup against the window, and the voice budget", () => {
+    const long = "x".repeat(400);
+    const plan = planContext({
+      mode: "voice",
+      turnSubject: "owner",
+      isSessionStart: false,
+      windowText: "Krish: remind me, the offsite moved to Lisbon in March",
+      candidates: [
+        c({
+          slot: "memories",
+          id: "dup",
+          text: "The offsite moved to Lisbon in March",
+          relevance: 0.9,
+        }),
+        c({ slot: "memories", id: "low", text: "Krish likes oat milk", relevance: 0.3 }),
+        c({ slot: "session_summary", id: "sum", text: "Last time: RSI design" }),
+        c({ slot: "owner_mood", id: "mood", text: "slower than usual", notable: false }),
+        c({ slot: "profile", id: "big", text: long }),
+        c({ slot: "profile", id: "card", text: "Terse; no filler" }),
+      ],
+      now,
+    });
+    const reasons = Object.fromEntries(plan.decisions.map((d) => [d.id, d.reason]));
+    expect(reasons).toMatchObject({
+      dup: "duplicate_of_window",
+      low: "below_relevance",
+      sum: "not_triggered",
+      mood: "not_triggered",
+      big: "over_budget",
+      card: "included",
+    });
+    expect(plan.bytes).toBeLessThanOrEqual(DEFAULT_CONTEXT_POLICY.voiceTotalBytes);
+  });
+});
+
+describe("DreamV2", () => {
+  it("validates model ops, applies them reversibly, and refuses uncited or backwards changes", async () => {
+    const { parseDreamV2, DreamApplier } = await import("./DreamV2.ts");
+    const db = fresh();
+    const memory = new MemoryStore(db);
+    const mem = (text: string, at: number) => {
+      clock = at;
+      return {
+        id: memory.remember({
+          text,
+          kind: "episodic",
+          scope: "s",
+          provenance: "t",
+          subject: "owner",
+        }),
+        text,
+        at,
+        layer: "episodic",
+      };
+    };
+    const m1 = mem("I moved the offsite to Berlin", Date.UTC(2026, 0, 1));
+    const m2 = mem("Offsite is now in Lisbon, not Berlin", Date.UTC(2026, 5, 1));
+    const m3 = mem(
+      "study-command-center is the VERITY app; I call it that system",
+      Date.UTC(2026, 5, 2),
+    );
+    const sources = [m1, m2, m3];
+    const output = JSON.stringify({
+      ops: [
+        { op: "supersede", old: "m1", current: "m2", reason: "moved" },
+        { op: "supersede", old: "m2", current: "m1", reason: "backwards" },
+        {
+          op: "entity",
+          kind: "project",
+          name: "study-command-center",
+          aliases: ["that system", "verity"],
+          summary: "VERITY app",
+          sources: ["m3"],
+        },
+        {
+          op: "fact",
+          src: "Krish",
+          rel: "offsite in",
+          dst: "Lisbon",
+          fact: "Offsite is in Lisbon",
+          validFrom: "2026-06-01",
+          exclusive: true,
+          sources: ["m2"],
+        },
+        { op: "trait", facet: "relationship", key: "x", statement: "y", sources: ["m1"] },
+        {
+          op: "trait",
+          facet: "preference",
+          key: "venue",
+          statement: "Krish prefers Lisbon",
+          sources: ["m9"],
+        },
+      ],
+    });
+    const parsed = parseDreamV2(`noise ${output} trailing`, sources);
+    expect(parsed.ops.map((o) => o.op)).toEqual(["supersede", "entity", "fact"]);
+    expect(parsed.rejected.map((r) => r.reason)).toEqual([
+      "supersession goes back in time",
+      "bad facet",
+      "uncited",
+    ]);
+    const graph = new KnowledgeGraph(db);
+    const journal = new MindReviewJournal(db);
+    const applier = new DreamApplier(db, {
+      graph,
+      skills: new SkillLibrary(db),
+      owner: new OwnerModel(db),
+      personal: new PersonalMemoryStore(db),
+      journal,
+    });
+    const result = applier.apply({
+      ops: parsed.ops,
+      subject: "owner",
+      scope: "s",
+      actor: "dream:test",
+    });
+    expect(result.skipped).toEqual([]);
+    expect(graph.resolve("that system", "owner")).toMatchObject({ status: "resolved" });
+    const retriever = new HybridRetriever(db, graph);
+    expect(
+      retriever
+        .retrieve({
+          query: "offsite",
+          subject: "owner",
+          settings: { mode: "fts", minRelevance: 0 },
+        })
+        .memories.map((m) => m.id),
+    ).toEqual([m2.id]);
+    const supersede = result.applied.find((e) => e.system === "dream")!;
+    journal.decide({ id: supersede.id, decision: "reject", expectedRevision: 1 });
+    expect(
+      retriever
+        .retrieve({
+          query: "offsite",
+          subject: "owner",
+          settings: { mode: "fts", minRelevance: 0 },
+        })
+        .memories.map((m) => m.id)
+        .toSorted(),
+    ).toEqual([m1.id, m2.id].toSorted());
+  });
+});
+
+describe("classifyTurn", () => {
+  it("detects corrections, repeats, cancels, length asks and stated preferences", async () => {
+    const { classifyTurn } = await import("./Signals.ts");
+    expect(
+      classifyTurn({ text: "No, I meant the other repo", recentUserTexts: [] }).correction,
+    ).toBe(true);
+    expect(
+      classifyTurn({
+        text: "open the tess memory design doc please",
+        recentUserTexts: ["can you open the tess memory design doc"],
+      }).repeat,
+    ).toBe(true);
+    expect(classifyTurn({ text: "never mind", recentUserTexts: [] }).cancel).toBe(true);
+    expect(
+      classifyTurn({ text: "that's way too long, tl;dr please", recentUserTexts: [] })
+        .lengthPreference,
+    ).toBe("short");
+    const prefs = classifyTurn({
+      text: "I prefer pnpm over npm. I hate filler words!",
+      recentUserTexts: [],
+    });
+    expect(prefs.likes).toEqual(["pnpm over npm"]);
+    expect(prefs.dislikes).toEqual(["filler words"]);
+    expect(classifyTurn({ text: "Nothing special here", recentUserTexts: [] })).toMatchObject({
+      correction: false,
+      cancel: false,
+      repeat: false,
+    });
+  });
+});

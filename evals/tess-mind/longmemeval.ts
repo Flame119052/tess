@@ -1,0 +1,241 @@
+// LongMemEval_S subset through Tess's real kernel retrieval: recall_any@k per search mode, then
+// QA by a local model over each mode's top-k plus an oracle-evidence control, judged by a local
+// model from another family. Usage: longmemeval.ts [--per-type 10] [--k 10] [--no-qa]
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
+
+import { TessEmbedder } from "../../apps/server/src/tess/mind/TessEmbedder.ts";
+import type { RetrievalMode } from "../../packages/tess-kernel/src/index.ts";
+import { buildIndex, readAnswer, retrieveTop, type HaystackItem } from "./lib/memoryIndex.ts";
+import {
+  judgeAnswer,
+  LOCAL_ANSWERER,
+  LOCAL_JUDGE,
+  mapLimit,
+  newUsage,
+  percentile,
+} from "./lib/model.ts";
+
+const { values } = NodeUtil.parseArgs({
+  options: {
+    "per-type": { type: "string", default: "10" },
+    k: { type: "string", default: "10" },
+    "no-qa": { type: "boolean", default: false },
+    data: {
+      type: "string",
+      default: "/Volumes/DellSSD/tess-bench/longmemeval/longmemeval_s_cleaned.json",
+    },
+    out: { type: "string", default: "/Volumes/DellSSD/tess-bench/results" },
+  },
+});
+const perType = Number(values["per-type"]);
+const K = Number(values.k);
+
+interface Turn {
+  role: "user" | "assistant";
+  content: string;
+  has_answer?: boolean;
+}
+interface Item {
+  question_id: string;
+  question_type: string;
+  question: string;
+  question_date: string;
+  answer: string | number;
+  answer_session_ids: string[];
+  haystack_dates: string[];
+  haystack_session_ids: string[];
+  haystack_sessions: Turn[][];
+}
+
+const parseDate = (s: string) => {
+  const m = s.match(/(\d{4})\/(\d{2})\/(\d{2})\D*?(\d{2}):(\d{2})/);
+  if (!m) return Date.parse(s);
+  return Date.UTC(+m[1]!, +m[2]! - 1, +m[3]!, +m[4]!, +m[5]!);
+};
+const hash = (s: string) => NodeCrypto.createHash("sha1").update(s).digest("hex");
+
+const all = JSON.parse(NodeFS.readFileSync(values.data!, "utf8")) as Item[];
+const byType = new Map<string, Item[]>();
+for (const item of all) {
+  const key = `${item.question_type}${item.question_id.endsWith("_abs") ? "_abs" : ""}`;
+  byType.set(key, [...(byType.get(key) ?? []), item]);
+}
+const subset = [...byType.entries()]
+  .toSorted(([a], [b]) => a.localeCompare(b))
+  .flatMap(([type, items]) =>
+    items
+      .toSorted((a, b) => hash(a.question_id).localeCompare(hash(b.question_id)))
+      .slice(0, type.endsWith("_abs") ? Math.max(1, Math.round(perType / 3)) : perType),
+  );
+console.error(`LongMemEval subset: ${subset.length} questions`);
+
+const embedder = await TessEmbedder.load("/Volumes/DellSSD/tess-models/bge-small-en-v1.5");
+const modes: RetrievalMode[] = ["fts", "vector", "hybrid"];
+const usage = newUsage();
+
+function rounds(item: Item): HaystackItem[] {
+  const out: HaystackItem[] = [];
+  item.haystack_sessions.forEach((session, s) => {
+    const sid = item.haystack_session_ids[s]!;
+    const at = parseDate(item.haystack_dates[s]!);
+    for (let i = 0; i < session.length; i++) {
+      const turn = session[i]!;
+      if (turn.role !== "user") continue;
+      const reply = session[i + 1]?.role === "assistant" ? session[i + 1]!.content : "";
+      out.push({
+        key: `${sid}#${i}`,
+        group: sid,
+        at: at + i * 1000,
+        text: `user: ${turn.content.slice(0, 1200)}${reply ? ` | assistant: ${reply.slice(0, 900)}` : ""}`,
+      });
+    }
+  });
+  return out;
+}
+
+interface Row {
+  id: string;
+  type: string;
+  abstention: boolean;
+  retrieval: Record<string, { at5: boolean; at10: boolean; ms: number }>;
+  qa: Record<string, { correct: boolean; answer: string; promptTokens: number }>;
+  embedMs: number;
+  haystack: number;
+}
+
+const rows: Row[] = [];
+for (const [n, item] of subset.entries()) {
+  const qStarted = performance.now();
+  const items = rounds(item);
+  const index = await buildIndex(items, embedder);
+  const evidence = new Set(item.answer_session_ids);
+  const today = parseDate(item.question_date);
+  const abstention = item.question_id.endsWith("_abs");
+  const row: Row = {
+    id: item.question_id,
+    type: item.question_type,
+    abstention,
+    retrieval: {},
+    qa: {},
+    embedMs: index.embedMs,
+    haystack: items.length,
+  };
+  const tops: Record<string, { text: string; at: number }[]> = {};
+  for (const mode of modes) {
+    const r = await retrieveTop(index, embedder, item.question, mode, K, today);
+    const groups = r.items.map((x) => x.item.group);
+    row.retrieval[mode] = {
+      at5: groups.slice(0, 5).some((g) => evidence.has(g)),
+      at10: groups.slice(0, 10).some((g) => evidence.has(g)),
+      ms: r.ms,
+    };
+    tops[mode] = r.items.map((x) => ({ text: x.item.text, at: x.item.at }));
+  }
+  index.close();
+  if (!values["no-qa"]) {
+    const oracle = items
+      .filter((x) => evidence.has(x.group))
+      .map((x) => ({ text: x.text, at: x.at }));
+    const arms: [string, { text: string; at: number }[]][] = [
+      ["fts", tops.fts!],
+      ["hybrid", tops.hybrid!],
+      ["oracle", oracle],
+    ];
+    const answers = await mapLimit(arms, 1, async ([arm, memories]) => {
+      const a = await readAnswer(LOCAL_ANSWERER, {
+        question: item.question,
+        today,
+        memories,
+        usage,
+      });
+      const correct = await judgeAnswer(
+        LOCAL_JUDGE,
+        { question: item.question, gold: String(item.answer), answer: a.answer, abstention },
+        usage,
+      );
+      return [
+        arm,
+        { correct, answer: a.answer.slice(0, 300), promptTokens: a.promptTokens },
+      ] as const;
+    });
+    for (const [arm, result] of answers) row.qa[arm] = result;
+  }
+  rows.push(row);
+  console.error(
+    `[${n + 1}/${subset.length}] ${item.question_type}${abstention ? "_abs" : ""} ` +
+      modes.map((m) => `${m}@10=${row.retrieval[m]!.at10 ? 1 : 0}`).join(" ") +
+      (values["no-qa"]
+        ? ""
+        : " " +
+          Object.entries(row.qa)
+            .map(([a, r]) => `${a}=${r.correct ? 1 : 0}`)
+            .join(" ")) +
+      ` embed=${Math.round(index.embedMs)}ms total=${Math.round(performance.now() - qStarted)}ms`,
+  );
+}
+
+const mean = (xs: boolean[]) => (xs.length ? xs.filter(Boolean).length / xs.length : 0);
+const answerable = rows.filter((r) => !r.abstention);
+const types = [...new Set(rows.map((r) => r.type))].toSorted();
+const summary = {
+  benchmark: "LongMemEval_S cleaned (stratified subset)",
+  questions: rows.length,
+  k: K,
+  embedder: embedder.info,
+  answerModel: LOCAL_ANSWERER.name,
+  judgeModel: LOCAL_JUDGE.name,
+  retrieval: Object.fromEntries(
+    modes.map((m) => [
+      m,
+      {
+        recallAny5: mean(answerable.map((r) => r.retrieval[m]!.at5)),
+        recallAny10: mean(answerable.map((r) => r.retrieval[m]!.at10)),
+        p50ms: percentile(
+          rows.map((r) => r.retrieval[m]!.ms),
+          50,
+        ),
+        p95ms: percentile(
+          rows.map((r) => r.retrieval[m]!.ms),
+          95,
+        ),
+      },
+    ]),
+  ),
+  qa: values["no-qa"]
+    ? null
+    : Object.fromEntries(
+        ["fts", "hybrid", "oracle"].map((arm) => [
+          arm,
+          {
+            overall: mean(rows.map((r) => r.qa[arm]!.correct)),
+            byType: Object.fromEntries(
+              types.map((t) => [
+                t,
+                mean(rows.filter((r) => r.type === t).map((r) => r.qa[arm]!.correct)),
+              ]),
+            ),
+            abstention: mean(rows.filter((r) => r.abstention).map((r) => r.qa[arm]!.correct)),
+            meanPromptTokens: Math.round(
+              rows.reduce((s, r) => s + r.qa[arm]!.promptTokens, 0) / Math.max(1, rows.length),
+            ),
+          },
+        ]),
+      ),
+  embedMsPerQuestionP50: percentile(
+    rows.map((r) => r.embedMs),
+    50,
+  ),
+  haystackRoundsP50: percentile(
+    rows.map((r) => r.haystack),
+    50,
+  ),
+  usage,
+};
+NodeFS.mkdirSync(values.out!, { recursive: true });
+const file = NodePath.join(values.out!, `longmemeval-${Date.now()}.json`);
+NodeFS.writeFileSync(file, JSON.stringify({ summary, rows }, null, 2));
+console.log(JSON.stringify(summary, null, 2));
+console.error(`wrote ${file}`);

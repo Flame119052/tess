@@ -34,3 +34,83 @@ export {
   type ContextSource,
 } from "./context/ContextAssembler.ts";
 export { fleetDigest, fileOverlaps, type FleetEntry } from "./fleet/FleetDigest.ts";
+export {
+  loadWordPieceVocab,
+  normalizeBert,
+  preTokenizeBert,
+  wordPieceIds,
+  type WordPieceVocab,
+} from "./retrieval/WordPiece.ts";
+export { ensureMindSchema } from "./mind/schema.ts";
+export {
+  MindEventLog,
+  MIND_EVENT_KINDS,
+  type MindEvent,
+  type MindEventKind,
+  type MindProvenance,
+} from "./mind/EventLog.ts";
+export {
+  MindReviewJournal,
+  MindReviewConflict,
+  type MindReviewEntry,
+  type MindReviewSystem,
+  type MindReviewStatus,
+  type MindReviewDecision,
+  type MindReviewHandler,
+} from "./mind/ReviewJournal.ts";
+export {
+  KnowledgeGraph,
+  ENTITY_KINDS,
+  type EntityKind,
+  type GraphEntity,
+  type GraphFact,
+  type ResolveResult,
+} from "./mind/KnowledgeGraph.ts";
+export { SkillLibrary, SKILL_ACTIVATION_SUCCESSES, type Skill } from "./mind/SkillLibrary.ts";
+export { OwnerModel, TRAIT_FACETS, type Trait, type TraitFacet } from "./mind/OwnerModel.ts";
+export {
+  MoodBaseline,
+  MIN_BASELINE_SAMPLES,
+  type MoodReading,
+  type VoiceAffectInput,
+} from "./mind/MoodBaseline.ts";
+export {
+  Persona,
+  APPRAISAL_EVENTS,
+  TESS_EMOTIONS,
+  TESS_CHARACTER,
+  type AppraisalEvent,
+  type TessEmotion,
+  type PersonaReading,
+} from "./mind/Persona.ts";
+export {
+  HybridRetriever,
+  DEFAULT_RETRIEVAL_SETTINGS,
+  type RetrievalMode,
+  type RetrievalSettings,
+  type RetrievedMemory,
+} from "./mind/HybridRetriever.ts";
+export {
+  planContext,
+  sanitizeContextPolicy,
+  containment,
+  slotLabel,
+  CONTEXT_SLOTS,
+  DEFAULT_CONTEXT_POLICY,
+  type ContextSlot,
+  type ContextCandidate,
+  type ContextDecision,
+  type ContextPlan,
+  type ContextPolicyKnobs,
+  type SlotKnobs,
+} from "./mind/ContextPolicy.ts";
+export {
+  DreamApplier,
+  DREAM_V2_SYSTEM_PROMPT,
+  dreamV2Prompt,
+  parseDreamV2,
+  type DreamOp,
+  type DreamSourceMemory,
+} from "./mind/DreamV2.ts";
+export { createMindStores, type MindStores } from "./mind/MindStores.ts";
+export { classifyTurn, type TurnSignals } from "./mind/Signals.ts";

@@ -8,6 +8,26 @@ import {
   actOnTessDream,
   getTessDream,
   getTessDreamSettings,
+  decideTessMindReview,
+  appraiseTessMindPersona,
+  decideTessMindTrait,
+  getTessMindGraph,
+  getTessMindPersona,
+  getTessMindRoles,
+  getTessMindSettings,
+  getTessMindWeekly,
+  listTessMindSkills,
+  listTessMindTraits,
+  reportTessMindVoiceAffect,
+  retireTessMindSkill,
+  runTessMindDream,
+  searchTessMind,
+  setTessMindExpressiveness,
+  setTessMindRoles,
+  updateTessMindSettings,
+  listTessMindReviews,
+  previewTessMindContext,
+  streamTessMindEvents,
   listTessDreams,
   setTessDreamSettings,
   streamTessDreamEvents,
@@ -134,6 +154,113 @@ describe("Tess runtime client", () => {
     ).toEqual({ updated: true });
     const events = await streamTessDreamEvents({ prepared: connection, fetch: fetchMock });
     expect(await collect(events.events)).toEqual([{ type: "dream_changed" }]);
+  });
+  it("drives the mind routes and listens for mind events", async () => {
+    const entry = { id: "r1", system: "graph", refId: "f1", summary: "s", status: "rolled_back" };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(Response.json({ entries: [] }))
+      .mockResolvedValueOnce(Response.json(entry))
+      .mockResolvedValueOnce(Response.json({ text: "", bytes: 0, decisions: [], ms: 1 }))
+      .mockResolvedValueOnce(sseResponse([{ type: "settings_changed", revision: 2 }]));
+    const connection = prepared(bearer);
+    await listTessMindReviews(connection, "applied", fetchMock);
+    expect(String(fetchMock.mock.calls[0]![0])).toContain("/api/tess/mind/reviews?status=applied");
+    const decided = await decideTessMindReview(
+      connection,
+      { id: "r1", decision: "rollback", expectedRevision: 0 },
+      fetchMock,
+    );
+    expect(decided.status).toBe("rolled_back");
+    expect(JSON.parse(String(fetchMock.mock.calls[1]![1]!.body))).toMatchObject({
+      decision: "rollback",
+    });
+    expect(
+      (await previewTessMindContext(connection, { input: "hi", mode: "voice" }, fetchMock)).bytes,
+    ).toBe(0);
+    const events = await streamTessMindEvents({ prepared: connection, fetch: fetchMock });
+    expect(await collect(events.events)).toEqual([{ type: "settings_changed", revision: 2 }]);
+  });
+  it.each([
+    ["GET", "/api/tess/mind/roles", (c: PreparedConnection, f: Fetch) => getTessMindRoles(c, f)],
+    [
+      "POST",
+      "/api/tess/mind/roles",
+      (c: PreparedConnection, f: Fetch) =>
+        setTessMindRoles(c, { roles: [], expectedRevision: 0 }, f),
+    ],
+    [
+      "GET",
+      "/api/tess/mind/traits?subject=owner&all=1",
+      (c: PreparedConnection, f: Fetch) => listTessMindTraits(c, { includeRetired: true }, f),
+    ],
+    [
+      "POST",
+      "/api/tess/mind/traits/decide",
+      (c: PreparedConnection, f: Fetch) =>
+        decideTessMindTrait(c, { id: "t", decision: "reject", expectedRevision: 1 }, f),
+    ],
+    [
+      "POST",
+      "/api/tess/mind/graph",
+      (c: PreparedConnection, f: Fetch) => getTessMindGraph(c, { entity: "mum" }, f),
+    ],
+    ["GET", "/api/tess/mind/skills", (c: PreparedConnection, f: Fetch) => listTessMindSkills(c, f)],
+    [
+      "POST",
+      "/api/tess/mind/skills/retire",
+      (c: PreparedConnection, f: Fetch) => retireTessMindSkill(c, { id: "s" }, f),
+    ],
+    [
+      "GET",
+      "/api/tess/mind/persona",
+      (c: PreparedConnection, f: Fetch) => getTessMindPersona(c, f),
+    ],
+    [
+      "POST",
+      "/api/tess/mind/persona/appraise",
+      (c: PreparedConnection, f: Fetch) =>
+        appraiseTessMindPersona(c, { event: "praise", reason: "r" }, f),
+    ],
+    [
+      "POST",
+      "/api/tess/mind/persona/expressiveness",
+      (c: PreparedConnection, f: Fetch) => setTessMindExpressiveness(c, { value: 0.5 }, f),
+    ],
+    [
+      "POST",
+      "/api/tess/mind/voice-affect",
+      (c: PreparedConnection, f: Fetch) =>
+        reportTessMindVoiceAffect(c, { subject: "owner", features: {} }, f),
+    ],
+    [
+      "POST",
+      "/api/tess/mind/search",
+      (c: PreparedConnection, f: Fetch) => searchTessMind(c, { query: "q" }, f),
+    ],
+    [
+      "GET",
+      "/api/tess/mind/settings",
+      (c: PreparedConnection, f: Fetch) => getTessMindSettings(c, f),
+    ],
+    [
+      "POST",
+      "/api/tess/mind/settings",
+      (c: PreparedConnection, f: Fetch) =>
+        updateTessMindSettings(c, { reset: true, expectedRevision: 0 }, f),
+    ],
+    [
+      "POST",
+      "/api/tess/mind/dream",
+      (c: PreparedConnection, f: Fetch) => runTessMindDream(c, {}, f),
+    ],
+    ["GET", "/api/tess/mind/weekly", (c: PreparedConnection, f: Fetch) => getTessMindWeekly(c, f)],
+  ] as const)("%s %s", async (method, path, invoke) => {
+    const fetchMock = vi.fn<Fetch>().mockResolvedValueOnce(Response.json({}));
+    await invoke(prepared(bearer), fetchMock);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toMatch(new RegExp(`${path.replace(/[?]/g, "\\?")}$`));
+    expect(init?.method).toBe(method);
   });
   it("submits a revision-bound correction", async () => {
     const fetchMock = vi.fn<Fetch>().mockResolvedValueOnce(Response.json({ id: "new-memory" }));
