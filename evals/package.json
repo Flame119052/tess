@@ -15,6 +15,7 @@
     "tess-mind:longmemeval": "node tess-mind/longmemeval.ts",
     "tess-mind:context": "node tess-mind/context-before-after.ts",
     "tess-mind:real-threads": "node tess-mind/real-threads.ts",
+    "tess-mind:persona": "node tess-mind/persona-mirroring.ts",
     "test-signal": "node --env-file-if-exists=../.env test-signal/run.ts",
     "workflow-authoring": "node --env-file-if-exists=../.env workflow-authoring/run.ts",
     "typecheck": "effect-tsgo tsrs --noEmit",
