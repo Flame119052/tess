@@ -23,7 +23,11 @@ import {
   setTessRsiKillSwitch,
   updateTessPersonalMemory,
 } from "@t3tools/client-runtime/tess-runtime";
-import type { TessDreamJournal, TessMindContextPreview } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type TessDreamJournal,
+  type TessMindContextPreview,
+} from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { msg, T, useGT, Var } from "gt-react";
 import { useEffect, useState } from "react";
@@ -31,7 +35,7 @@ import { useEffect, useState } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { m } from "../../i18n/messages";
 import { usePrimaryEnvironmentId } from "../../state/environments";
-import { usePreparedConnection } from "../../state/session";
+import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -83,6 +87,7 @@ export function TessMindSettingsPanel() {
   const gt = useGT();
   const environmentId = usePrimaryEnvironmentId();
   const prepared = Option.getOrNull(usePreparedConnection(environmentId));
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const [tab, setTab] = useState<Tab>("memory");
   return (
     <SettingsPageContainer>
@@ -104,6 +109,12 @@ export function TessMindSettingsPanel() {
         <T>
           <p className="text-muted-foreground text-sm">
             Connect to your T3 Code server to see what Tess knows.
+          </p>
+        </T>
+      ) : !canOperate ? (
+        <T>
+          <p className="text-muted-foreground text-sm">
+            Tess's memory needs operate access to this server.
           </p>
         </T>
       ) : tab === "memory" ? (

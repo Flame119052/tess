@@ -11389,6 +11389,11 @@
     "i": 1,
     "c": "Connect to your T3 Code server to see what Tess knows."
   },
+  "86f0bc0e88b26d33": {
+    "t": "p",
+    "i": 1,
+    "c": "Tess's memory needs operate access to this server."
+  },
   "59f4d97e5213daf3": [
     "Changes go through the review journal; revision",
     " ",

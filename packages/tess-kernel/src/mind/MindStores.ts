@@ -39,6 +39,7 @@ export interface MindErasureResult {
   /** Memory rows are the memory store's to delete; the registry passes these ids on to it. */
   readonly memoryIds: readonly string[];
   readonly facts: number;
+  readonly entities: number;
   readonly traits: number;
   readonly reviews: number;
   readonly skillEvidence: number;
@@ -87,7 +88,24 @@ function eraseMind(db: TessDatabase, events: MindEventLog, input: MindErasure): 
       }
       return removed;
     };
+    const ends = db.sql
+      .prepare(
+        `SELECT src AS id FROM mind_edges WHERE EXISTS (SELECT 1 FROM json_each(sources) j WHERE j.value IN (SELECT value FROM json_each(?)))
+         UNION SELECT dst FROM mind_edges WHERE EXISTS (SELECT 1 FROM json_each(sources) j WHERE j.value IN (SELECT value FROM json_each(?)))`,
+      )
+      .all(list, list)
+      .map((r) => String(r.id));
     const facts = prune("mind_edges", "sources");
+    // An entity that only erased facts mentioned goes too, unless an alias he set points at it.
+    let entities = 0;
+    for (const id of ends)
+      entities += db.sql
+        .prepare(
+          `DELETE FROM mind_entities WHERE id=?
+           AND NOT EXISTS (SELECT 1 FROM mind_edges WHERE src=?1 OR dst=?1)
+           AND NOT EXISTS (SELECT 1 FROM memory_aliases WHERE entity_id=?1)`,
+        )
+        .run(id).changes as number;
     const traits = prune("mind_traits", "evidence");
     const reviews = prune("mind_reviews", "evidence");
     const touched = db.sql
@@ -113,7 +131,15 @@ function eraseMind(db: TessDatabase, events: MindEventLog, input: MindErasure): 
     db.sql
       .prepare("DELETE FROM mind_memory_meta WHERE memory_id IN (SELECT value FROM json_each(?))")
       .run(list);
-    return { eventBodies, memoryIds: [...gone], facts, traits, reviews, skillEvidence };
+    return {
+      eventBodies,
+      memoryIds: [...gone],
+      facts,
+      entities,
+      traits,
+      reviews,
+      skillEvidence,
+    };
   });
 }
 

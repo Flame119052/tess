@@ -206,25 +206,24 @@ export class MindEventLog {
     );
   }
 
-  /** Deletes event content by session or time range; the chain of ids and hashes stays valid. */
+  /** Deletes event content in any of the sessions or the time range; the chain stays valid. */
   erase(input: {
     readonly sessionIds?: readonly string[];
     readonly from?: number;
     readonly to?: number;
   }): number {
-    const sessions = input.sessionIds ?? [];
-    if (sessions.length === 0 && input.from === undefined && input.to === undefined) return 0;
+    const ranged = input.from !== undefined || input.to !== undefined;
     return Number(
       this.#db.sql
         .prepare(
           `DELETE FROM mind_log_bodies WHERE event_id IN (
              SELECT id FROM mind_log
-             WHERE (? = 0 OR session_id IN (SELECT value FROM json_each(?)))
-             AND at >= ? AND at <= ?)`,
+             WHERE session_id IN (SELECT value FROM json_each(?))
+             OR (? AND at >= ? AND at <= ?))`,
         )
         .run(
-          sessions.length,
-          JSON.stringify(sessions),
+          JSON.stringify(input.sessionIds ?? []),
+          ranged ? 1 : 0,
           input.from ?? 0,
           input.to ?? Number.MAX_SAFE_INTEGER,
         ).changes,

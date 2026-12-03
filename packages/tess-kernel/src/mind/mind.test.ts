@@ -141,15 +141,45 @@ describe("Mind erasure", () => {
 
     const result = mind.erase({ sessionIds: ["s1"] });
 
-    expect(result).toMatchObject({ eventBodies: 1, memoryIds: [secret], facts: 1, traits: 1 });
+    expect(result).toMatchObject({
+      eventBodies: 1,
+      memoryIds: [secret],
+      facts: 1,
+      entities: 2,
+      traits: 1,
+    });
     expect(mind.events.verify().ok).toBe(true);
     const tables = db.sql
       .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'mind_%'")
       .all()
       .map((r) => String(r.name));
     for (const table of tables)
-      expect(JSON.stringify(db.sql.prepare(`SELECT * FROM ${table}`).all())).not.toMatch(/clinic/);
+      expect(JSON.stringify(db.sql.prepare(`SELECT * FROM ${table}`).all())).not.toMatch(
+        /clinic|Porto/,
+      );
     expect(mind.owner.list("owner")[0]?.evidence).toEqual([kept]);
+  });
+
+  it("erases a session or a time range, not only their overlap", () => {
+    const db = fresh();
+    const log = new MindEventLog(db);
+    const at = (sessionId: string, when: number) =>
+      log.append({
+        kind: "turn.user",
+        subject: "owner",
+        provenance: { source: "voice", sessionId },
+        payload: { text: sessionId },
+        at: when,
+      });
+    at("s1", 1_000);
+    at("s2", 5_000);
+    at("s3", 9_000);
+    expect(log.erase({ sessionIds: ["s1"], from: 4_000, to: 6_000 })).toBe(2);
+    expect(log.list().map((e) => e.payload)).toEqual([
+      { erased: true },
+      { erased: true },
+      { text: "s3" },
+    ]);
   });
 });
 
