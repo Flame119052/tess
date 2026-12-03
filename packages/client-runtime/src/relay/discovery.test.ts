@@ -724,4 +724,33 @@ describe("RelayEnvironmentDiscovery", () => {
       }).pipe(Effect.provide(harness.layer), Effect.scoped);
     }),
   );
+
+  it.effect(
+    "does not read clerk tokens or contact the relay when RelayConnectivity is disabled",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+        yield* Effect.gen(function* () {
+          const discovery = yield* RelayEnvironmentDiscovery.RelayEnvironmentDiscovery;
+          yield* discovery.refresh;
+          yield* harness.wake("credentials-changed");
+          yield* Effect.yieldNow;
+
+          const state = yield* SubscriptionRef.get(discovery.state);
+          expect(state.environments.size).toBe(0);
+          expect(state.listed).toBe(false);
+          expect(yield* Ref.get(harness.listCalls)).toBe(0);
+          expect(yield* Ref.get(harness.statusCalls)).toBe(0);
+        }).pipe(
+          Effect.provide(
+            harness.layer.pipe(
+              Layer.provide(
+                Layer.succeed(ClientCapabilities.RelayConnectivity, { enabled: false }),
+              ),
+            ),
+          ),
+          Effect.scoped,
+        );
+      }),
+  );
 });

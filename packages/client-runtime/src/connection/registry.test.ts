@@ -2339,4 +2339,60 @@ describe("EnvironmentRegistry routes", () => {
       }).pipe(Effect.provide(harness.layer), Effect.scoped);
     }),
   );
+
+  it.effect(
+    "drops relay routes on startup, omits relay-only entries, and rejects new relay registrations when RelayConnectivity is disabled",
+    () =>
+      Effect.gen(function* () {
+        const mixedId = EnvironmentId.make("environment-mixed");
+        const tailscaleTarget = new BearerConnectionTarget({
+          environmentId: mixedId,
+          label: "Krish's iMac",
+          connectionId: "tailscale-imac",
+        });
+        const tailscaleProfile = new BearerConnectionProfile({
+          connectionId: tailscaleTarget.connectionId,
+          environmentId: mixedId,
+          label: "Krish's iMac",
+          httpBaseUrl: "https://imac.example.ts.net/",
+          wsBaseUrl: "wss://imac.example.ts.net/",
+          network: "tailscale",
+        });
+        const mixedRelayTarget = new RelayConnectionTarget({
+          environmentId: mixedId,
+          label: "Krish's iMac",
+        });
+        const harness = yield* makeHarness(
+          [mixedRelayTarget, tailscaleTarget, RELAY_TARGET],
+          [tailscaleProfile],
+          [[tailscaleTarget.connectionId, BEARER_CREDENTIAL]],
+        );
+
+        yield* Effect.gen(function* () {
+          const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+          const entries = yield* SubscriptionRef.get(registry.entries);
+          expect(entries.has(RELAY_TARGET.environmentId)).toBe(false);
+          const mixed = entries.get(mixedId);
+          expect(mixed?.target).toEqual(tailscaleTarget);
+          expect(mixed?.alternateRoutes ?? []).toEqual([]);
+
+          const error = yield* Effect.flip(
+            registry.register(new RelayConnectionRegistration({ target: RELAY_TARGET })),
+          );
+          expect(error).toMatchObject({
+            _tag: "ConnectionBlockedError",
+            reason: "configuration",
+          });
+        }).pipe(
+          Effect.provide(
+            harness.layer.pipe(
+              Layer.provide(
+                Layer.succeed(ClientCapabilities.RelayConnectivity, { enabled: false }),
+              ),
+            ),
+          ),
+          Effect.scoped,
+        );
+      }),
+  );
 });

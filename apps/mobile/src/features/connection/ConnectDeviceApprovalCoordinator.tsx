@@ -9,6 +9,7 @@ import {
 import { Fragment, useEffect, useEffectEvent } from "react";
 
 import * as Dialog from "../../components/ui/Dialog";
+import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { m } from "../../i18n/messages";
 import { loadPreferences, updatePreferences } from "../../persistence/imperative";
 import { authEnvironment } from "../../state/auth";
@@ -28,6 +29,11 @@ import {
  * and tells it about devices that got in on hosts that do not.
  */
 export function ConnectDeviceApprovalCoordinator() {
+  if (!hasCloudPublicConfig()) return null;
+  return <ConfiguredConnectDeviceApprovalCoordinator />;
+}
+
+function ConfiguredConnectDeviceApprovalCoordinator() {
   const { environments } = useEnvironments();
   const connected = environments.filter(
     (environment) =>

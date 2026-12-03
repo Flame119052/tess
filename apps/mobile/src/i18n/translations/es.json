@@ -5703,5 +5703,6 @@
   "201490988858b511": "retirada por {by}",
   "46d614fa7b4bf1e5": "Ejecuciones de flujos de trabajo",
   "a0501551e89b91e3": "Actualizar proveedores automáticamente",
-  "b6567df306a2039b": "Actualiza automáticamente las CLI de proveedores instaladas a la versión compatible más reciente en segundo plano cuando están inactivas."
+  "b6567df306a2039b": "Actualiza automáticamente las CLI de proveedores instaladas a la versión compatible más reciente en segundo plano cuando están inactivas.",
+  "1fb4b6adec9303c7": "T3 Connect no está disponible en esta compilación."
 }

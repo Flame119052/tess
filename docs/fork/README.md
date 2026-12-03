@@ -182,6 +182,13 @@ The fork release also includes the Linux server archive and AppImage.
 - `origin/main`: the fork on GitHub. `t3-ship` pushes `main` there, and `.github/workflows/upstream-sync.yml` merges
   Theo's `main` into it daily; `t3-ship sync` brings that back.
 
+## T3 Connect is off in fork builds
+
+Fork releases leave T3 Connect's build-time public config (`T3CODE_CLERK_PUBLISHABLE_KEY`, `T3CODE_CLERK_JWT_TEMPLATE`,
+`T3CODE_CLERK_CLI_OAUTH_CLIENT_ID`, `T3CODE_RELAY_URL`) blank in `.github/workflows/fork-release.yml`. When those are
+blank, server, desktop, web, and mobile keep Connect dormant (no `cloudflared` tunnel, no Clerk bridge, no relay
+discovery or relay routes, and Connect UI hidden) while direct and Tailscale pairing continue to work normally.
+
 ## Testing a fix
 
 Krish uses one app: **T3 Code (Nightly)**. His real threads live only there, in `~/.t3/userdata`.

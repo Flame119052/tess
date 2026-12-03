@@ -24,6 +24,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as Schema from "effect/Schema";
 
 import * as CloudLink from "../cloud/CloudLink.ts";
+import { CloudPublicConfigAccess } from "../cloud/publicConfig.ts";
 import * as ServerConfig from "../config.ts";
 import { makeDpopKey } from "./dpop.testkit.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -59,6 +60,7 @@ const notLinked: EnvironmentCloudLinkStateResult = {
 const makeLayerRoutes = (
   capture: (auth: EnvironmentAuth.EnvironmentAuth["Service"]) => void,
   linkState: EnvironmentCloudLinkStateResult,
+  cloudEnabled = true,
 ) =>
   Layer.mergeAll(
     Layer.effectDiscard(
@@ -73,6 +75,7 @@ const makeLayerRoutes = (
           Layer.provide(
             Layer.mock(CloudLink.CloudLink)({ linkState: () => Effect.succeed(linkState) }),
           ),
+          Layer.provide(Layer.succeed(CloudPublicConfigAccess, { enabled: cloudEnabled })),
         ),
       ),
       Layer.provide(AuthHttp.layerAuthenticatedAuth),
@@ -112,14 +115,19 @@ type Handler = (request: Request) => Effect.Effect<Response>;
 const withRoutes = <A, E>(
   use: (handler: Handler, auth: EnvironmentAuth.EnvironmentAuth["Service"]) => Effect.Effect<A, E>,
   linkState = notLinked,
+  cloudEnabled = true,
 ) =>
   Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;
     const context = Context.make(SecureRandom.SecureRandom, random);
     let routerAuth: EnvironmentAuth.EnvironmentAuth["Service"] | undefined;
-    const layerRoutes = makeLayerRoutes((auth) => {
-      routerAuth = auth;
-    }, linkState);
+    const layerRoutes = makeLayerRoutes(
+      (auth) => {
+        routerAuth = auth;
+      },
+      linkState,
+      cloudEnabled,
+    );
     return yield* Effect.acquireUseRelease(
       Effect.sync(() => HttpRouter.toWebHandler(layerRoutes, { disableLogger: true })),
       (web) =>
@@ -828,6 +836,32 @@ it.effect(
       const peerLink = yield* handoff("box.example.ts.net", true);
       expect(peerLink.location).toBe(`/connect-agent?${peerLink.query}`);
     }),
+);
+
+it.effect("keeps MCP approval local when CloudPublicConfigAccess is disabled", () =>
+  withRoutes(
+    (handler) =>
+      Effect.gen(function* () {
+        const registered = yield* handler(
+          at("/oauth/mcp/register", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: encodeJson({
+              client_name: "Agent",
+              redirect_uris: [REDIRECT],
+              token_endpoint_auth_method: "none",
+            }),
+          }),
+        ).pipe(Effect.flatMap(json<{ client_id: string }>));
+        const query = new URLSearchParams(
+          authorizeParams(registered.client_id, "http://localhost:51234/callback"),
+        );
+        const response = yield* handler(at(`/oauth/mcp/authorize?${query}`));
+        expect(response.headers.get("location")).toBe(`/connect-agent?${query.toString()}`);
+      }),
+    { ...notLinked, linked: true, cloudUserId: "user_1", tunnelHostname: "box.example.ts.net" },
+    false,
+  ),
 );
 
 it.live("one-click approves only access the browser session holds the scopes for", () =>
