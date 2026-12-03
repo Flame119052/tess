@@ -86,6 +86,32 @@ it.effect("persists full session messages and traces through close, list, and re
   ),
 );
 
+it.effect("keeps every message and trace when turn writes finish concurrently", () =>
+  withArchive((archive) =>
+    Effect.gen(function* () {
+      const turns = Array.from({ length: 8 }, (_, index) => trace(`turn-concurrent-${index}`));
+      yield* Effect.forEach(
+        turns,
+        (turnTrace) =>
+          archive.recordTurn({
+            sessionId: "default-concurrent",
+            logicalSessionId: "default",
+            startedAtMs: 1_000,
+            turnMessages: turnTrace.messages,
+            trace: turnTrace,
+          }),
+        { concurrency: "unbounded" },
+      );
+
+      const stored = yield* archive.read("default-concurrent");
+      expect(stored.traces.map((entry) => entry.meta.run_id).toSorted()).toEqual(
+        turns.map((entry) => entry.meta.run_id).toSorted(),
+      );
+      expect(stored.messages).toHaveLength(turns.length * 2);
+    }),
+  ),
+);
+
 it.effect("deletes an archive only through the explicit delete operation", () =>
   withArchive((archive, directory) =>
     Effect.gen(function* () {

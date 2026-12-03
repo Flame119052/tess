@@ -16,6 +16,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
@@ -90,6 +91,7 @@ const makeWithDirectory = Effect.fn("TessSessionArchiveService.makeWithDirectory
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const events = yield* PubSub.unbounded<TessSessionArchiveEvent>();
+  const archiveWrites = yield* Semaphore.make(1);
 
   const failure = (detail: string, cause?: unknown) =>
     new TessSessionArchiveError({
@@ -153,8 +155,8 @@ const makeWithDirectory = Effect.fn("TessSessionArchiveService.makeWithDirectory
       }),
     );
 
-  const recordTurn: TessSessionArchiveService["Service"]["recordTurn"] = Effect.fn(
-    "TessSessionArchiveService.recordTurn",
+  const recordTurnOne: TessSessionArchiveService["Service"]["recordTurn"] = Effect.fn(
+    "TessSessionArchiveService.recordTurnOne",
   )(function* (input) {
     const nowMs = yield* Clock.currentTimeMillis;
     const existing = yield* readOption(input.sessionId);
@@ -184,8 +186,12 @@ const makeWithDirectory = Effect.fn("TessSessionArchiveService.makeWithDirectory
     });
   });
 
-  const close: TessSessionArchiveService["Service"]["close"] = Effect.fn(
-    "TessSessionArchiveService.close",
+  const recordTurn: TessSessionArchiveService["Service"]["recordTurn"] = Effect.fn(
+    "TessSessionArchiveService.recordTurn",
+  )((input) => archiveWrites.withPermit(recordTurnOne(input)));
+
+  const closeOne: TessSessionArchiveService["Service"]["close"] = Effect.fn(
+    "TessSessionArchiveService.closeOne",
   )(function* (input) {
     const existing = yield* readOption(input.sessionId);
     const base: TessSessionArchiveRecord = Option.isSome(existing)
@@ -213,6 +219,10 @@ const makeWithDirectory = Effect.fn("TessSessionArchiveService.makeWithDirectory
       summary: input.summary,
     });
   });
+
+  const close: TessSessionArchiveService["Service"]["close"] = Effect.fn(
+    "TessSessionArchiveService.close",
+  )((input) => archiveWrites.withPermit(closeOne(input)));
 
   const list: TessSessionArchiveService["Service"]["list"] = Effect.gen(function* () {
     const entries = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed(() => []));
