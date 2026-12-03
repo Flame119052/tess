@@ -1,9 +1,10 @@
 import type { TessTraceMessage } from "@t3tools/contracts";
-import { ContextAssembler } from "@t3tools/tess-kernel";
+import { ContextAssembler, slotLabel } from "@t3tools/tess-kernel";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { ProjectService } from "../project/ProjectService.ts";
 import { ThreadSearch } from "../orchestration-v2/ThreadSearch.ts";
@@ -13,6 +14,7 @@ import { TessLiveAwarenessService } from "./TessLiveAwarenessService.ts";
 import { TessProfileService } from "./TessProfileService.ts";
 import { TessSessionArchiveService } from "./TessSessionArchiveService.ts";
 import { TESS_OWNER_MEMORY_SCOPE } from "./TessMemoryService.ts";
+import { TessMindService } from "./mind/TessMindService.ts";
 
 export class TessContextError extends Schema.TaggedError<TessContextError>()("TessContextError", {
   detail: Schema.String,
@@ -113,6 +115,7 @@ export const layer = Layer.effect(
     const live = yield* TessLiveAwarenessService;
     const archives = yield* TessSessionArchiveService;
     const activity = yield* TessActivityAwarenessService;
+    const mind = yield* Effect.serviceOption(TessMindService);
 
     const assemble: TessContextService["Service"]["assemble"] = Effect.fn(
       "TessContextService.assemble",
@@ -211,6 +214,28 @@ export const layer = Layer.effect(
         { concurrency: "unbounded" },
       );
       if (kernelResult === null) return emptyContext;
+      // The mind's policy replaces plain keyword memories with budgeted, deduped slots; the
+      // kernel keeps owning Now, activity, live and session sources, so those are not repeated.
+      const plan =
+        retentionOk && Option.isSome(mind)
+          ? yield* mind.value.contextPlan({
+              input,
+              windowText: [
+                ...transcript.slice(-8),
+                previousSession ?? "",
+                kernelResult.profileCard,
+                kernelResult.contextBriefing,
+              ].join("\n"),
+              mode,
+              subject: "owner",
+              sessionStart: messages.length === 0,
+            })
+          : null;
+      const mindSources = (plan?.sources ?? []).filter(
+        (source) => source.name !== slotLabel("now"),
+      );
+      const mindMemoryIds =
+        plan?.decisions.flatMap((d) => (d.included && d.slot === "memories" ? [d.id] : [])) ?? [];
 
       const terms = new Set(query.split(/\s+/).filter(Boolean));
       const matchedProjects = projectShells
@@ -281,11 +306,12 @@ export const layer = Layer.effect(
       const assembled = assembler.assemble({
         mode,
         retentionOk,
-        memories: kernelResult.memories,
+        memories: plan === null ? kernelResult.memories : [],
         projects: projectLines,
         threads: threadLines,
         recentTranscript: transcriptLines(messages.slice(-8), input),
         sources: [
+          ...mindSources,
           {
             name: "Precomputed context",
             text: kernelResult.contextBriefing,
@@ -325,7 +351,7 @@ export const layer = Layer.effect(
         retentionOk,
         assemblyMs: Math.max(0, finishedMs - startedMs),
         sourceBytes: Buffer.byteLength(text),
-        memoryIds: kernelResult.memories.map((memory) => memory.id),
+        memoryIds: plan === null ? kernelResult.memories.map((memory) => memory.id) : mindMemoryIds,
         projectIds: selectedProjects.map((project) => project.id),
         threadIds: threadResult.matches.map((hit) => hit.threadId),
       } satisfies TessAssembledContext;

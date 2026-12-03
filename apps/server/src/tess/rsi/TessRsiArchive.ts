@@ -43,31 +43,27 @@ const make = Effect.fn("TessRsiArchive.make")(function* (archivePath: string) {
   const lock = yield* Semaphore.make(1);
 
   const list: TessRsiArchive["Service"]["list"] = Effect.fn("TessRsiArchive.list")(function* () {
-    const exists = yield* fs
-      .exists(archivePath)
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new TessRsiArchiveError({
-              code: "read_failed",
-              detail: "Could not inspect the archive.",
-              cause,
-            }),
-        ),
-      );
+    const exists = yield* fs.exists(archivePath).pipe(
+      Effect.mapError(
+        (cause) =>
+          new TessRsiArchiveError({
+            code: "read_failed",
+            detail: "Could not inspect the archive.",
+            cause,
+          }),
+      ),
+    );
     if (!exists) return [];
-    const raw = yield* fs
-      .readFileString(archivePath)
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new TessRsiArchiveError({
-              code: "read_failed",
-              detail: "Could not read the archive.",
-              cause,
-            }),
-        ),
-      );
+    const raw = yield* fs.readFileString(archivePath).pipe(
+      Effect.mapError(
+        (cause) =>
+          new TessRsiArchiveError({
+            code: "read_failed",
+            detail: "Could not read the archive.",
+            cause,
+          }),
+      ),
+    );
     const latest = new Map<string, typeof TessRsiVariant.Type>();
     for (const line of raw.split("\n")) {
       if (line.trim().length === 0) continue;

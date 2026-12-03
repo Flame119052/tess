@@ -945,12 +945,19 @@ const layerTessActivityAwareness = TessActivityAwarenessService.layer.pipe(
   Layer.provide(layerTessMemory),
 );
 const layerTessProactive = TessProactiveService.layer.pipe(Layer.provide(layerTessLive));
+const layerTessMind = TessMindService.layer.pipe(
+  Layer.provide(TessKernel.layer),
+  Layer.provide(layerTessLive),
+  Layer.provide(TessModelClient.layer),
+  Layer.provide(TessSubscriptionAdapter.layerFromProviderInstanceRegistry),
+);
 const layerTessContext = TessContextService.layer.pipe(
   Layer.provide(TessKernel.layer),
   Layer.provide(layerTessProfile),
   Layer.provide(layerTessLive),
   Layer.provide(layerTessSessionArchives),
   Layer.provide(layerTessActivityAwareness),
+  Layer.provide(layerTessMind),
 );
 const layerTessRuntimeCore = TessRuntimeService.layer.pipe(
   Layer.provide(TessModelClient.layer),
@@ -963,6 +970,7 @@ const layerTessRuntimeCore = TessRuntimeService.layer.pipe(
   Layer.provide(layerTessProfile),
   Layer.provide(layerTessProactive),
   Layer.provide(layerTessSessionArchives),
+  Layer.provide(layerTessMind),
 );
 const layerTessIntentModel = TessIntentDecisionService.layerTessIntentModel.pipe(
   Layer.provide(TessModelClient.layer),
@@ -975,12 +983,6 @@ const layerTessIntent = TessIntentDecisionService.layer.pipe(
 );
 const layerTessRsi = Layer.unwrap(
   Effect.map(ServerConfig.ServerConfig, (config) => TessRsiService.layer(config.stateDir)),
-);
-const layerTessMind = TessMindService.layer.pipe(
-  Layer.provide(TessKernel.layer),
-  Layer.provide(layerTessLive),
-  Layer.provide(TessModelClient.layer),
-  Layer.provide(TessSubscriptionAdapter.layerFromProviderInstanceRegistry),
 );
 const layerTessRuntime = Layer.mergeAll(
   layerTessRuntimeCore,

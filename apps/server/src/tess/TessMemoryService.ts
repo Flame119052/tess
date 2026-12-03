@@ -27,7 +27,7 @@ export type TessSpeakerSignal =
     }
   | { readonly type: "guest"; readonly profileId: string };
 
-const subjectFromSignal = (signal: TessSpeakerSignal | undefined): MemorySubject => {
+export const subjectFromSignal = (signal: TessSpeakerSignal | undefined): MemorySubject => {
   if (
     signal?.type === "typed_owner" ||
     (signal?.type === "voice" && signal.isOwner && signal.source === "host_mic")

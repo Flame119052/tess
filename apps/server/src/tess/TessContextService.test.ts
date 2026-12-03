@@ -14,6 +14,7 @@ import * as TessKernel from "./TessKernelService.ts";
 import * as TessLiveAwarenessService from "./TessLiveAwarenessService.ts";
 import * as TessProfileService from "./TessProfileService.ts";
 import * as TessSessionArchiveService from "./TessSessionArchiveService.ts";
+import * as TessMindService from "./mind/TessMindService.ts";
 
 const projectId = ProjectId.make("project:tess");
 const threadId = ThreadId.make("thread:tess-runtime");
@@ -51,41 +52,52 @@ const layerActivity = Layer.mock(TessActivityAwarenessService.TessActivityAwaren
   status: Effect.succeed(activityStatus),
 });
 
-const layerContextOnly = TessContextService.layer.pipe(
+const layerMind = TessMindService.layer.pipe(
   Layer.provide(layerKernel),
-  Layer.provide(layerProfile),
-  Layer.provide(TessLiveAwarenessService.layerState),
-  Layer.provide(layerNoArchivedSessions),
-  Layer.provide(layerActivity),
-  Layer.provide(
-    Layer.mock(ThreadSearch)({
-      searchThreads: () =>
-        Effect.succeed({
-          matches: [
+  Layer.provide(ServerConfig.layerTest(".", { prefix: "t3-tess-mind-" })),
+  Layer.provide(NodeServices.layer),
+);
+const withContextDeps = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
+  layer.pipe(
+    Layer.provide(layerKernel),
+    Layer.provide(layerProfile),
+    Layer.provide(TessLiveAwarenessService.layerState),
+    Layer.provide(layerNoArchivedSessions),
+    Layer.provide(layerActivity),
+    Layer.provide(
+      Layer.mock(ThreadSearch)({
+        searchThreads: () =>
+          Effect.succeed({
+            matches: [
+              {
+                threadId,
+                projectId,
+                title: "Tess runtime kernel",
+                source: "title" as const,
+              },
+            ],
+          }),
+      }),
+    ),
+    Layer.provide(
+      Layer.mock(ProjectService)({
+        listShells: () =>
+          Effect.succeed([
             {
-              threadId,
-              projectId,
-              title: "Tess runtime kernel",
-              source: "title" as const,
+              id: projectId,
+              title: "T3 Code",
+              workspaceRoot: "/work/t3code",
+              archivedAt: null,
+              repositoryIdentity: { canonicalKey: "github.com/Flame119052/t3code" },
             },
-          ],
-        }),
-    }),
-  ),
-  Layer.provide(
-    Layer.mock(ProjectService)({
-      listShells: () =>
-        Effect.succeed([
-          {
-            id: projectId,
-            title: "T3 Code",
-            workspaceRoot: "/work/t3code",
-            archivedAt: null,
-            repositoryIdentity: { canonicalKey: "github.com/Flame119052/t3code" },
-          },
-        ] as unknown as ReadonlyArray<never>),
-    }),
-  ),
+          ] as unknown as ReadonlyArray<never>),
+      }),
+    ),
+  );
+const layerContextOnly = withContextDeps(TessContextService.layer);
+const layerTestWithMind = Layer.mergeAll(
+  withContextDeps(TessContextService.layer.pipe(Layer.provide(layerMind))),
+  layerKernel,
 );
 const layerTest = Layer.mergeAll(
   layerContextOnly,
@@ -278,4 +290,38 @@ it.effect("drops foreground activity and private memory when retention is not ap
     expect(assembled.text).not.toContain("Recent activity:");
     expect(assembled.text).not.toContain("Memory:");
   }).pipe(Effect.provide(layerTest), Effect.scoped),
+);
+
+it.effect("plans owner context through the mind and never injects a guest's memory", () =>
+  Effect.gen(function* () {
+    const kernel = yield* TessKernel.TessKernelService;
+    const ownerId = yield* kernel.run((stores) => {
+      stores.memory.remember({
+        text: "Sam's vault code for Maya's flat is 4411",
+        kind: "episodic",
+        scope: "tess/owner",
+        provenance: "test",
+        subject: "guest:sam",
+      });
+      return stores.memory.remember({
+        text: "Krish's sister Maya lives in Lisbon",
+        kind: "semantic",
+        scope: "tess/owner",
+        provenance: "test",
+        subject: "owner",
+      });
+    });
+    const contexts = yield* TessContextService.TessContextService;
+    const assembled = yield* contexts.assemble({
+      input: "where does Maya live these days",
+      messages: [],
+      providerInstanceId: "codex",
+      model: "gpt-5",
+      mode: "chat",
+    });
+    expect(assembled.text).toContain("Lisbon");
+    expect(assembled.text).not.toContain("4411");
+    expect(assembled.text).toContain("Tess:");
+    expect(assembled.memoryIds).toContain(ownerId);
+  }).pipe(Effect.provide(layerTestWithMind), Effect.scoped),
 );

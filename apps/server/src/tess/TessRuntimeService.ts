@@ -53,6 +53,7 @@ import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
 import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
 import * as TessTraceRecorder from "./TessTraceRecorder.ts";
+import { TessMindService } from "./mind/TessMindService.ts";
 
 export class TessRuntimeError extends Schema.TaggedError<TessRuntimeError>()("TessRuntimeError", {
   code: Schema.Literals([
@@ -217,6 +218,7 @@ const make = Effect.gen(function* () {
   const subscription = yield* TessSubscriptionAdapter.TessSubscriptionAdapter;
   const contextService = yield* TessContextService.TessContextService;
   const memoryService = yield* TessMemoryService.TessMemoryService;
+  const mind = yield* Effect.serviceOption(TessMindService);
   const proactiveService = yield* TessProactiveService.TessProactiveService;
   const sessionArchives = yield* TessSessionArchiveService.TessSessionArchiveService;
   const clock = yield* Clock.Clock;
@@ -1121,6 +1123,28 @@ const make = Effect.gen(function* () {
                           }),
                         ),
                       );
+                    if (Option.isSome(mind)) {
+                      const history = (yield* Ref.get(sessionsRef)).get(sessionId)?.messages ?? [];
+                      yield* mind.value.ingestTurn({
+                        sessionId,
+                        messageId: turnId,
+                        subject: TessMemoryService.subjectFromSignal(request.speaker),
+                        source: request.speaker?.type === "voice" ? "voice" : "typed",
+                        userText: request.input,
+                        recentUserTexts: history
+                          .filter((m) => m.role === "user" && m.content !== request.input)
+                          .slice(-5)
+                          .map((m) => (typeof m.content === "string" ? m.content : "")),
+                        assistantText: finalText,
+                        ...(outcome === "aborted"
+                          ? { outcome: "cancelled" as const }
+                          : outcome === "error" || outcome === "denied"
+                            ? { outcome: "failure" as const }
+                            : toolsUsed.size > 0
+                              ? { outcome: "success" as const }
+                              : {}),
+                      });
+                    }
                     yield* clearOwnedConfirmations;
                     // The turn itself is proof the owner is still here.
                     yield* lifecycle.noteActivity(sessionId).pipe(Effect.ignore);

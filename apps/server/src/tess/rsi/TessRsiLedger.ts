@@ -77,31 +77,27 @@ const make = Effect.fn("TessRsiLedger.make")(function* (ledgerPath: string) {
   const lock = yield* Semaphore.make(1);
 
   const readEntries = Effect.fn("TessRsiLedger.readEntries")(function* () {
-    const exists = yield* fs
-      .exists(ledgerPath)
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new TessRsiLedgerError({
-              code: "read_failed",
-              detail: "Could not inspect the ledger.",
-              cause,
-            }),
-        ),
-      );
+    const exists = yield* fs.exists(ledgerPath).pipe(
+      Effect.mapError(
+        (cause) =>
+          new TessRsiLedgerError({
+            code: "read_failed",
+            detail: "Could not inspect the ledger.",
+            cause,
+          }),
+      ),
+    );
     if (!exists) return [] as ReadonlyArray<TessRsiLedgerEntry>;
-    const raw = yield* fs
-      .readFileString(ledgerPath)
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new TessRsiLedgerError({
-              code: "read_failed",
-              detail: "Could not read the ledger.",
-              cause,
-            }),
-        ),
-      );
+    const raw = yield* fs.readFileString(ledgerPath).pipe(
+      Effect.mapError(
+        (cause) =>
+          new TessRsiLedgerError({
+            code: "read_failed",
+            detail: "Could not read the ledger.",
+            cause,
+          }),
+      ),
+    );
     return raw
       .split("\n")
       .filter((line) => line.trim().length > 0)
@@ -127,30 +123,26 @@ const make = Effect.fn("TessRsiLedger.make")(function* (ledgerPath: string) {
             previousHash: previous?.hash ?? GENESIS_HASH,
           };
           const entry = { ...base, hash: hashBase(base) } satisfies TessRsiLedgerEntry;
-          yield* fs
-            .makeDirectory(path.dirname(ledgerPath), { recursive: true })
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new TessRsiLedgerError({
-                    code: "write_failed",
-                    detail: "Could not create the ledger directory.",
-                    cause,
-                  }),
-              ),
-            );
-          yield* fs
-            .writeFileString(ledgerPath, `${JSON.stringify(entry)}\n`, { flag: "a" })
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new TessRsiLedgerError({
-                    code: "write_failed",
-                    detail: "Could not append to the ledger.",
-                    cause,
-                  }),
-              ),
-            );
+          yield* fs.makeDirectory(path.dirname(ledgerPath), { recursive: true }).pipe(
+            Effect.mapError(
+              (cause) =>
+                new TessRsiLedgerError({
+                  code: "write_failed",
+                  detail: "Could not create the ledger directory.",
+                  cause,
+                }),
+            ),
+          );
+          yield* fs.writeFileString(ledgerPath, `${JSON.stringify(entry)}\n`, { flag: "a" }).pipe(
+            Effect.mapError(
+              (cause) =>
+                new TessRsiLedgerError({
+                  code: "write_failed",
+                  detail: "Could not append to the ledger.",
+                  cause,
+                }),
+            ),
+          );
           return entry;
         }),
       );
