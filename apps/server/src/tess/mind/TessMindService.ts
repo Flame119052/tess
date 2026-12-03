@@ -59,7 +59,7 @@ import { TessKernelService } from "../TessKernelService.ts";
 import { TessLiveAwarenessService } from "../TessLiveAwarenessService.ts";
 import { TESS_OWNER_MEMORY_SCOPE } from "../TessMemoryService.ts";
 import { TessEmbedder } from "./TessEmbedder.ts";
-import { defaultRoles, makeRoleCaller } from "./TessMindModels.ts";
+import { defaultRoles, judgeFamilyConflict, makeRoleCaller } from "./TessMindModels.ts";
 
 export class TessMindError extends Schema.TaggedError<TessMindError>()("TessMindError", {
   code: TessMindErrorCode,
@@ -737,6 +737,8 @@ export const layer = Layer.effect(
 
     const setRoles: TessMindService["Service"]["setRoles"] = Effect.fn("TessMindService.setRoles")(
       function* (list: ReadonlyArray<TessMindRoleConfig>, expectedRevision: number) {
+        const conflict = judgeFamilyConflict(list);
+        if (conflict) return yield* new TessMindError({ code: "invalid", detail: conflict });
         for (const r of list)
           if (
             r.backend === "local" &&

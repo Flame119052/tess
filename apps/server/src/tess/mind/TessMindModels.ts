@@ -14,16 +14,39 @@ import { TessSubscriptionAdapter } from "../TessSubscriptionAdapter.ts";
 
 const DEFAULT_LOCAL_BASE_URL = "http://127.0.0.1:18431/v1";
 
+const TERRA = { providerInstanceId: "codex", model: "gpt-6.1-terra" };
+const SWE = { providerInstanceId: "acpRegistry_devin", model: "swe-2-1-medium" };
+
+/**
+ * Frontier roles on the owner's subscriptions, with loopback models as the last resort. The judge
+ * is a different family from every role it grades, in both tiers (SWE-2.1 vs Terra, Llama vs Qwen).
+ */
 export const defaultRoles = (): TessMindRoles => ({
   revision: 0,
   roles: (["dream", "scout", "researcher", "reviewer", "judge"] as const).map((role) => ({
     role,
-    // The judge must not share the answerer's family; locally that is a different model.
-    backend: role === "judge" ? "local" : "brain",
+    backend: "subscription",
+    ...(role === "judge" ? SWE : TERRA),
     localBaseUrl: role === "judge" ? "http://127.0.0.1:18432/v1" : DEFAULT_LOCAL_BASE_URL,
     localModel: "",
   })),
 });
+
+/** Why a role list breaks the judge rule, or null when the judge's family is its own. */
+export function judgeFamilyConflict(roles: ReadonlyArray<TessMindRoleConfig>): string | null {
+  const judge = roles.find((r) => r.role === "judge");
+  if (!judge || judge.backend === "off") return null;
+  const family = (r: TessMindRoleConfig) =>
+    r.backend === "subscription"
+      ? `sub:${r.providerInstanceId ?? ""}/${r.model ?? ""}`
+      : r.backend === "local"
+        ? `local:${r.localBaseUrl}/${r.localModel}`
+        : "brain";
+  const clash = roles.find(
+    (r) => r.role !== "judge" && r.backend !== "off" && family(r) === family(judge),
+  );
+  return clash ? `The judge must not be the same model as the ${clash.role} role it grades.` : null;
+}
 
 export interface RoleCompletion {
   readonly text: string;
@@ -84,6 +107,38 @@ export const makeRoleCaller = Effect.gen(function* () {
       text: text.value,
       model: `local:${config.localModel || config.localBaseUrl}`,
       backend: "local",
+      inputTokens: estimateTokens(system + user),
+      outputTokens: estimateTokens(text.value),
+      ms: performance.now() - started,
+    } satisfies RoleCompletion;
+  });
+
+  const viaSubscription = Effect.fn("TessMindModels.viaSubscription")(function* (
+    config: TessMindRoleConfig,
+    system: string,
+    user: string,
+  ) {
+    const instance = config.providerInstanceId?.trim();
+    const model = config.model?.trim();
+    if (Option.isNone(subscriptionOption) || !instance || !model) return null;
+    const started = performance.now();
+    const sessionId = `tess-mind-${config.role}-${NodeCrypto.createHash("sha256").update(system).digest("hex").slice(0, 10)}`;
+    const text = yield* collectText(
+      subscriptionOption.value.streamTurn({
+        sessionId,
+        providerInstanceId: instance,
+        model,
+        systemPrompt: system,
+        tools: [],
+        text: user,
+      }),
+    ).pipe(Effect.option);
+    yield* subscriptionOption.value.closeSession(sessionId).pipe(Effect.ignore);
+    if (Option.isNone(text) || !text.value.trim()) return null;
+    return {
+      text: text.value,
+      model: `${instance}/${model}`,
+      backend: "brain-subscription",
       inputTokens: estimateTokens(system + user),
       outputTokens: estimateTokens(text.value),
       ms: performance.now() - started,
@@ -171,6 +226,10 @@ export const makeRoleCaller = Effect.gen(function* () {
   }): Effect.Effect<RoleCompletion | null> =>
     Effect.gen(function* () {
       if (input.config.backend === "off") return null;
+      if (input.config.backend === "subscription" && input.allowRemote) {
+        const sub = yield* viaSubscription(input.config, input.system, input.user);
+        if (sub) return sub;
+      }
       if (input.config.backend === "brain" && input.allowRemote) {
         const brain = yield* viaBrain(input.config.role, input.system, input.user, input.maxTokens);
         if (brain) return brain;

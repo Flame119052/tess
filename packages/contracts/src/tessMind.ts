@@ -12,7 +12,8 @@ export const TessMindRole = Schema.Literals(["dream", "scout", "researcher", "re
 export type TessMindRole = typeof TessMindRole.Type;
 
 /** `brain` = whatever brain Krish configured (API or subscription CLI); `local` = loopback model. */
-export const TessMindRoleBackend = Schema.Literals(["brain", "local", "off"]);
+/** `subscription` runs the role on its own provider instance and model, e.g. Codex or Devin ACP. */
+export const TessMindRoleBackend = Schema.Literals(["subscription", "brain", "local", "off"]);
 export type TessMindRoleBackend = typeof TessMindRoleBackend.Type;
 
 export const TessMindRoleConfig = Schema.Struct({
@@ -21,6 +22,8 @@ export const TessMindRoleConfig = Schema.Struct({
   /** Loopback OpenAI-compatible endpoint used by `local` and as the fallback for `brain`. */
   localBaseUrl: Schema.String.check(Schema.isMaxLength(300)),
   localModel: Schema.String.check(Schema.isMaxLength(300)),
+  providerInstanceId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+  model: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
 });
 export type TessMindRoleConfig = typeof TessMindRoleConfig.Type;
 
