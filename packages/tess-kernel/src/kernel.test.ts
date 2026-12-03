@@ -20,6 +20,7 @@ import {
   renderIdentityFiles,
   rollingHistory,
   planDream,
+  parseDreamModelProposals,
   TessDatabase,
 } from "./index.ts";
 
@@ -35,6 +36,58 @@ afterEach(() => {
 });
 const base = { kind: "semantic" as const, scope: "project", provenance: "thread" };
 const recall = (query: string) => store.recall({ scope: base.scope, query });
+
+it("keeps dream evidence inside its scope and labels model interpretations", () => {
+  const left = store.remember({ ...base, subject: "owner", text: "Krish's editor is Cursor" });
+  const right = store.remember({
+    ...base,
+    subject: "owner",
+    scope: "other",
+    text: "Krish's editor is Vim",
+  });
+  const journal = new DreamJournal(db);
+  expect(() =>
+    journal.propose("synthetic", [
+      {
+        scope: "project",
+        subject: "owner",
+        text: "A claim",
+        reason: "test",
+        sourceIds: [left, right],
+      },
+    ]),
+  ).toThrow("Dream evidence is unavailable");
+  const memories = store.listAll(20, false);
+  expect(
+    planDream({ memories, now: db.now() }).some(
+      (proposal) => proposal.targetId === left || proposal.targetId === right,
+    ),
+  ).toBe(false);
+  const common = {
+    operation: "upsert_memory",
+    scope: "project",
+    subject: "owner",
+    reason: "test",
+    sourceIds: [left],
+    layer: "profile",
+  };
+  const parsed = parseDreamModelProposals(
+    JSON.stringify({
+      proposals: [
+        { ...common, text: "Krish's editor is Emacs" },
+        { ...common, text: "Inference: Krish may prefer Cursor" },
+        { ...common, text: "Krish's editor is Cursor" },
+        { ...common, text: "Krish's editor is Cursor", targetId: right },
+        { ...common, text: "Krish's editor is Cursor", operation: "invalid" },
+      ],
+    }),
+    memories,
+  );
+  expect(parsed.map((proposal) => [proposal.text, proposal.layer])).toEqual([
+    ["Inference: Krish may prefer Cursor", "procedural"],
+    ["Krish's editor is Cursor", "profile"],
+  ]);
+});
 
 it("enforces dream idle, remote, concurrency, rate and daily input budgets", () => {
   let now = 1_800_000_000_000;

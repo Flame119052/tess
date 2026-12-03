@@ -122,9 +122,10 @@ export function planDream(input: {
   for (const memory of current) {
     const fact = factFrom(memory);
     if (!fact) continue;
-    facts.set(fact.key, [...(facts.get(fact.key) ?? []), fact]);
+    const key = `${memory.scope}\u0000${fact.key}`;
+    facts.set(key, [...(facts.get(key) ?? []), fact]);
   }
-  let contradictionSources: string[] = [];
+  const contradictionSources = new Map<string, string[]>();
   for (const group of facts.values()) {
     const ordered = group.toSorted(
       (a, b) => a.memory.created - b.memory.created || a.memory.id.localeCompare(b.memory.id),
@@ -139,7 +140,10 @@ export function planDream(input: {
       olderDifferent.find((fact) => fact.memory.layer !== "episodic")?.memory ??
       olderDifferent[0]?.memory;
     if (!target) continue;
-    contradictionSources.push(...ordered.map((fact) => fact.memory.id));
+    contradictionSources.set(target.scope, [
+      ...(contradictionSources.get(target.scope) ?? []),
+      ...ordered.map((fact) => fact.memory.id),
+    ]);
     proposals.push({
       operation: "upsert_memory",
       subject: "owner",
@@ -181,13 +185,15 @@ export function planDream(input: {
 
   const inferenceText =
     "Inference: Krish's preferences can change; Tess should use the newest dated evidence and preserve the older value as history.";
-  const evidenceIds = [...new Set(contradictionSources)].slice(0, 8);
-  const inferenceExists = current.some(
-    (memory) => memory.subject === "owner" && normalize(memory.text) === normalize(inferenceText),
-  );
-  if (evidenceIds.length >= 2 && !inferenceExists) {
-    const scope = current.find((memory) => evidenceIds.includes(memory.id))?.scope;
-    if (scope) {
+  for (const [scope, sources] of contradictionSources) {
+    const evidenceIds = [...new Set(sources)].slice(0, 8);
+    const inferenceExists = current.some(
+      (memory) =>
+        memory.subject === "owner" &&
+        memory.scope === scope &&
+        normalize(memory.text) === normalize(inferenceText),
+    );
+    if (evidenceIds.length >= 2 && !inferenceExists) {
       proposals.push({
         operation: "upsert_memory",
         subject: "owner",
