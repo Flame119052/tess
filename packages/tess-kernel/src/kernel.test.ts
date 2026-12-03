@@ -20,6 +20,7 @@ import {
   renderIdentityFiles,
   rollingHistory,
   planDream,
+  parseDreamModelProposals,
   TessDatabase,
 } from "./index.ts";
 
@@ -35,6 +36,100 @@ afterEach(() => {
 });
 const base = { kind: "semantic" as const, scope: "project", provenance: "thread" };
 const recall = (query: string) => store.recall({ scope: base.scope, query });
+
+it("does not store secret-shaped guest identifiers or conversational secrets", () => {
+  expect(() =>
+    store.remember({ ...base, text: "guest note", subject: "guest:sk-proj-syntheticKey12345" }),
+  ).toThrow("Invalid memory subject");
+  const id = store.remember({ ...base, text: "my password is syntheticSecret123" });
+  expect(store.locate(id)?.text).toBe("[redacted]");
+});
+
+it("keeps aliases in their source scope and omits archived profile lines", () => {
+  const personal = new PersonalMemoryStore(db);
+  const source = store.remember({
+    ...base,
+    subject: "owner",
+    layer: "profile",
+    text: "beta means project:one",
+  });
+  expect(() =>
+    personal.addAlias({
+      phrase: "beta",
+      entityId: "project:one",
+      scope: "other",
+      subject: "owner",
+      sourceId: source,
+    }),
+  ).toThrow("Alias source is unavailable");
+  personal.addAlias({
+    phrase: "beta",
+    entityId: "project:one",
+    scope: "project",
+    subject: "owner",
+    sourceId: source,
+  });
+  expect(
+    personal.resolveAlias({ phrase: "beta", scope: "project", subject: "owner" }),
+  ).toHaveLength(1);
+  db.sql.prepare("UPDATE memories SET archived=1 WHERE id=?").run(source);
+  expect(personal.resolveAlias({ phrase: "beta", scope: "project", subject: "owner" })).toEqual([]);
+  expect(personal.listAliases()).toEqual([]);
+  expect(personal.profileCard(600).text).toBe("");
+});
+
+it("keeps dream evidence inside its scope and labels model interpretations", () => {
+  const left = store.remember({ ...base, subject: "owner", text: "Krish's editor is Cursor" });
+  const right = store.remember({
+    ...base,
+    subject: "owner",
+    scope: "other",
+    text: "Krish's editor is Vim",
+  });
+  const journal = new DreamJournal(db);
+  expect(() =>
+    journal.propose("synthetic", [
+      {
+        scope: "project",
+        subject: "owner",
+        text: "A claim",
+        reason: "test",
+        sourceIds: [left, right],
+      },
+    ]),
+  ).toThrow("Dream evidence is unavailable");
+  const memories = store.listAll(20, false);
+  expect(
+    planDream({ memories, now: db.now() }).some(
+      (proposal) => proposal.targetId === left || proposal.targetId === right,
+    ),
+  ).toBe(false);
+  const common = {
+    operation: "upsert_memory",
+    scope: "project",
+    subject: "owner",
+    reason: "test",
+    sourceIds: [left],
+    layer: "profile",
+  };
+  const parsed = parseDreamModelProposals(
+    JSON.stringify({
+      proposals: [
+        { ...common, text: "Krish's editor is Emacs" },
+        { ...common, text: "editor is Cursor" },
+        { ...common, text: "Inference: Krish may prefer Cursor" },
+        { ...common, text: "Krish's editor is Cursor" },
+        { ...common, text: "Krish's editor is Cursor", targetId: right },
+        { ...common, text: "Krish's editor is Cursor", operation: "invalid" },
+      ],
+    }),
+    memories,
+  );
+  expect(parsed.map((proposal) => [proposal.text, proposal.layer])).toEqual([
+    ["Inference: Krish may prefer Cursor", "procedural"],
+    ["Krish's editor is Cursor", "profile"],
+  ]);
+});
 
 it("enforces dream idle, remote, concurrency, rate and daily input budgets", () => {
   let now = 1_800_000_000_000;

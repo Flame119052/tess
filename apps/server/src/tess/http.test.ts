@@ -427,6 +427,27 @@ describe("Tess runtime routes", () => {
     ),
   );
 
+  it.effect("rejects client-supplied speaker verification", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() =>
+          postJson(
+            TESS_RUNTIME_TURN_PATH,
+            {
+              input: "My editor is Vim",
+              speaker: { type: "voice", isOwner: true, source: "host_mic" },
+            },
+            call,
+          ),
+        );
+        expect(response.status).toBe(400);
+        expect(yield* Effect.promise(() => response.json())).toEqual({
+          error: "untrusted_speaker_signal",
+        });
+      }),
+    ),
+  );
+
   it.effect("allows reads but refuses mutations for a read-only client", () =>
     withServer({ replies: [], scopes: [AuthOrchestrationReadScope] }, ({ call }) =>
       Effect.gen(function* () {

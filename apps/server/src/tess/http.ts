@@ -274,6 +274,7 @@ const turnRoute = HttpRouter.add(
     if (refused) return refused;
     const body = yield* readBody(decodeTurn);
     if (body === undefined) return invalidBody("invalid_request");
+    if (body.speaker !== undefined) return invalidBody("untrusted_speaker_signal");
     const runtime = yield* TessRuntimeService.TessRuntimeService;
     const status = yield* runtime.status.pipe(Effect.option);
     if (Option.isNone(status)) return refusal(500, "status_unavailable");
@@ -539,7 +540,7 @@ const memoryExportRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_MEMORY_EXPORT_PATH,
   Effect.gen(function* () {
-    const refused = yield* admitOperate;
+    const refused = yield* admitRead;
     if (refused) return refused;
     const memory = yield* TessMemoryService.TessMemoryService;
     const personal = yield* TessPersonalMemoryService.TessPersonalMemoryService;
@@ -564,7 +565,7 @@ const capabilitiesRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_CAPABILITIES_PATH,
   Effect.gen(function* () {
-    const refused = yield* admitOperate;
+    const refused = yield* admitRead;
     if (refused) return refused;
     return HttpServerResponse.jsonUnsafe(
       { capabilities: TESS_RUNTIME_CAPABILITIES },
@@ -588,7 +589,7 @@ const personalMemoryGetRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_PERSONAL_MEMORY_PATH,
   Effect.gen(function* () {
-    const refused = yield* admitOperate;
+    const refused = yield* admitRead;
     if (refused) return refused;
     const service = yield* TessPersonalMemoryService.TessPersonalMemoryService;
     return yield* service.state.pipe(
@@ -622,7 +623,7 @@ const personalMemoryEventsRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_PERSONAL_MEMORY_EVENTS_PATH,
   Effect.gen(function* () {
-    const refused = yield* admitOperate;
+    const refused = yield* admitRead;
     if (refused) return refused;
     const service = yield* TessPersonalMemoryService.TessPersonalMemoryService;
     return eventStreamResponse(service.events, encodePersonalMemoryEvent);
@@ -633,7 +634,7 @@ const dreamSettingsGetRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_DREAM_SETTINGS_PATH,
   Effect.gen(function* () {
-    const refused = yield* admitOperate;
+    const refused = yield* admitRead;
     if (refused) return refused;
     const service = yield* TessDreamService.TessDreamService;
     return yield* service.control.pipe(
@@ -662,7 +663,7 @@ const dreamsGetRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_DREAMS_PATH,
   Effect.gen(function* () {
-    const refused = yield* admitOperate;
+    const refused = yield* admitRead;
     if (refused) return refused;
     const request = yield* HttpServerRequest.HttpServerRequest;
     const dreamId = queryParams(request.url).get("id");
@@ -722,7 +723,7 @@ const dreamsEventsRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_DREAMS_EVENTS_PATH,
   Effect.gen(function* () {
-    const refused = yield* admitOperate;
+    const refused = yield* admitRead;
     if (refused) return refused;
     const service = yield* TessDreamService.TessDreamService;
     return eventStreamResponse(service.events, encodeDreamEvent);

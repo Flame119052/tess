@@ -31,13 +31,20 @@ if (!Number.isSafeInteger(noise) || noise < 0) {
 
 interface EvalCase {
   readonly id: string;
-  readonly suite: "longmemeval" | "locomo" | "prefeval" | "isolation" | "reference";
+  readonly suite: "longmemeval" | "locomo" | "prefeval" | "isolation" | "reference" | "correction";
   readonly query: string;
   readonly expected: string;
   readonly forbidden?: string;
 }
 
 const cases: ReadonlyArray<EvalCase> = [
+  {
+    id: "immediate-correction-hides-old-value",
+    suite: "correction",
+    query: "What is Krish's favorite beverage?",
+    expected: "coffee",
+    forbidden: "tea",
+  },
   {
     id: "multi-session-project-recall",
     suite: "longmemeval",
@@ -130,6 +137,16 @@ remember("Decision: Tess memory must stay inspectable and reversible", {
 remember("Lira means project:study-command-center", { createdDaysAgo: 3 });
 remember("project:study-command-center stores VERITY planner state", { createdDaysAgo: 3 });
 remember("Ava's editor is Emacs", { subject: "guest:ava", createdDaysAgo: 2 });
+const correctedSource = remember("Krish's favorite beverage is tea", { layer: "profile" });
+const currentRevision = store.locate(correctedSource)?.revision;
+if (currentRevision === undefined) throw new Error("Synthetic correction source missing.");
+store.correct({
+  scope,
+  id: correctedSource,
+  expectedRevision: currentRevision,
+  text: "Krish's favorite beverage is coffee",
+  provenance: "synthetic-correction",
+});
 for (let index = 0; index < noise; index += 1) {
   remember(`Filler note ${index} zqxvplm`, { createdDaysAgo: 31 + (index % 20) });
 }
@@ -232,7 +249,7 @@ const budgeted = budgetContextSources(
 );
 const result = {
   fixture: "synthetic-only; no user data paths are read",
-  corpus: { seedMemories: 7, noiseMemories: noise },
+  corpus: { seedMemories: 9, noiseMemories: noise },
   dreamId,
   acceptedChanges: journal.list(dreamId).changes.filter((change) => change.status === "accepted")
     .length,

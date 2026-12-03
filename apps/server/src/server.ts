@@ -932,14 +932,21 @@ const layerTessPersonalMemory = TessPersonalMemoryService.layer.pipe(
   Layer.provide(TessKernel.layer),
   Layer.provide(layerTessMemory),
 );
+const layerTessSessionArchives = TessSessionArchiveService.layer;
 const layerTessDream = TessDreamService.layer.pipe(
   Layer.provide(TessKernel.layer),
   Layer.provide(layerTessMemory),
   Layer.provide(TessModelClient.layer),
+  Layer.provide(TessSubscriptionAdapter.layerFromProviderInstanceRegistry),
+  Layer.provide(TessSessionLifecycle.layer),
+  Layer.provide(layerTessSessionArchives),
+  Layer.provide(layerHostPowerMonitor),
+  Layer.provide(layerBackground),
+  Layer.provide(layerServerSettings),
+  Layer.provide(SecretResolver.layer),
 );
 const layerTessProfile = TessProfileService.layer.pipe(Layer.provide(TessKernel.layer));
 const layerTessLive = TessLiveAwarenessService.layer;
-const layerTessSessionArchives = TessSessionArchiveService.layer;
 const layerTessActivityAwareness = TessActivityAwarenessService.layer.pipe(
   Layer.provide(TessActivityCapture.layer),
   Layer.provide(layerTessMemory),

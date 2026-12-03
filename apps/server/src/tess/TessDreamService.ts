@@ -35,8 +35,23 @@ import { TessKernelService } from "./TessKernelService.ts";
 import { TessMemoryService } from "./TessMemoryService.ts";
 import { TessModelClient } from "./TessModelClient.ts";
 import { TessSessionLifecycle } from "./TessSessionLifecycle.ts";
+import { TessSubscriptionAdapter } from "./TessSubscriptionAdapter.ts";
+import { TessSessionArchiveService } from "./TessSessionArchiveService.ts";
+import { scrubTessText } from "./TessTracePrivacy.ts";
 
 const LOCAL_DREAM_MODEL = "local-rule-based-v1";
+
+function isLocalModelEndpoint(value: string) {
+  try {
+    const url = new URL(value);
+    return (
+      (url.protocol === "http:" || url.protocol === "https:") &&
+      (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]")
+    );
+  } catch {
+    return false;
+  }
+}
 
 export class TessDreamError extends Schema.TaggedError<TessDreamError>()("TessDreamError", {
   code: Schema.Literals(["unavailable", "conflict_or_missing"]),
@@ -84,9 +99,11 @@ export const layer = Layer.effect(
     const kernel = yield* TessKernelService;
     const memory = yield* TessMemoryService;
     const lifecycleOption = yield* Effect.serviceOption(TessSessionLifecycle);
+    const archivesOption = yield* Effect.serviceOption(TessSessionArchiveService);
     const settingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
     const secretResolverOption = yield* Effect.serviceOption(SecretResolver.SecretResolver);
     const modelClientOption = yield* Effect.serviceOption(TessModelClient);
+    const subscriptionOption = yield* Effect.serviceOption(TessSubscriptionAdapter);
     const powerOption = yield* Effect.serviceOption(HostPowerMonitor);
     const policyOption = yield* Effect.serviceOption(BackgroundPolicy);
     const events = yield* PubSub.unbounded<TessDreamEvent>();
@@ -103,9 +120,17 @@ export const layer = Layer.effect(
     const setSettings = Effect.fn("TessDreamService.setSettings")(function* (
       settings: TessDreamSettings,
     ) {
+      const previous = yield* control;
       const state = yield* kernel
         .run((stores) => stores.dreamControl.update(settings))
         .pipe(Effect.mapError(unavailable));
+      if (!settings.enabled || (previous.settings.allowRemote && !settings.allowRemote)) {
+        const active = yield* Ref.get(activeRef);
+        if (active !== null) {
+          yield* Ref.set(active.cancelled, true);
+          yield* Deferred.succeed(active.cancel, undefined);
+        }
+      }
       yield* publish;
       return state;
     });
@@ -126,17 +151,20 @@ export const layer = Layer.effect(
       const hostPolicyAllows = Option.isSome(policyOption)
         ? yield* policyOption.value.shouldRunHostWork.pipe(Effect.orElseSucceed(() => false))
         : power !== null;
-      const machineIdleMs = !hostPolicyAllows
-        ? 0
-        : power?.idleSeconds != null
-          ? Math.max(0, power.idleSeconds * 1000)
-          : power?.idle === true
-            ? Number.MAX_SAFE_INTEGER
+      const machineIdleMs =
+        !hostPolicyAllows ||
+        power === null ||
+        power.stale ||
+        power.suspended ||
+        power.idle !== "true"
+          ? 0
+          : power?.idleSeconds != null
+            ? Math.max(0, power.idleSeconds * 1000)
             : 0;
-      const session = Option.isSome(lifecycleOption)
-        ? yield* lifecycleOption.value.status().pipe(Effect.orElseSucceed(() => null))
-        : null;
-      return { machineIdleMs, sessionIdleMs: session?.idleMs ?? 0 };
+      const sessionIdleMs = Option.isSome(lifecycleOption)
+        ? yield* lifecycleOption.value.minimumIdleMs.pipe(Effect.orElseSucceed(() => 0))
+        : 0;
+      return { machineIdleMs, sessionIdleMs };
     });
 
     const planWithModel = Effect.fn("TessDreamService.planWithModel")(function* (input: {
@@ -145,31 +173,82 @@ export const layer = Layer.effect(
       readonly outputTokens: number;
       readonly allowRemote: boolean;
       readonly now: number;
-    }): Effect.Effect<{
-      readonly proposals: ReturnType<typeof planDream>;
-      readonly model: string;
-    }> {
+      readonly leaseId: string;
+    }): Effect.Effect<
+      {
+        readonly proposals: ReturnType<typeof planDream>;
+        readonly model: string;
+        readonly remote: boolean;
+      },
+      TessDreamError
+    > {
       const local = {
         proposals: planDream({ memories: input.memories, aliases: input.aliases, now: input.now }),
         model: LOCAL_DREAM_MODEL,
+        remote: false,
       };
-      if (
-        !input.allowRemote ||
-        Option.isNone(settingsOption) ||
-        Option.isNone(secretResolverOption) ||
-        Option.isNone(modelClientOption)
-      )
-        return local;
+      if (Option.isNone(settingsOption)) {
+        if (!input.allowRemote) return local;
+        return yield* new TessDreamError({ code: "unavailable" });
+      }
       const settings = yield* settingsOption.value.getSettings.pipe(Effect.option);
-      if (Option.isNone(settings)) return local;
+      if (Option.isNone(settings)) return yield* new TessDreamError({ code: "unavailable" });
       const config = settings.value.tessRuntime;
       if (
-        config.providerMode === "subscription-cli" ||
-        !config.enabled ||
-        config.baseUrl.trim().length === 0 ||
-        config.model.trim().length === 0
+        !input.allowRemote &&
+        (config.providerMode === "subscription-cli" || !isLocalModelEndpoint(config.baseUrl))
       )
         return local;
+      if (!config.enabled) return yield* new TessDreamError({ code: "unavailable" });
+      const prompt = dreamModelUserPrompt(input.memories);
+      if (config.providerMode === "subscription-cli") {
+        if (
+          Option.isNone(subscriptionOption) ||
+          !config.subscriptionProviderInstanceId.trim() ||
+          !config.subscriptionModel.trim()
+        )
+          return yield* new TessDreamError({ code: "unavailable" });
+        const subscription = subscriptionOption.value;
+        const sessionId = `tess-dream-${input.leaseId}`;
+        const chunks = yield* subscription
+          .streamTurn({
+            sessionId,
+            providerInstanceId: config.subscriptionProviderInstanceId.trim(),
+            model: config.subscriptionModel.trim(),
+            systemPrompt: DREAM_MODEL_SYSTEM_PROMPT,
+            tools: [],
+            text: `${prompt}\n\nLimit the response to ${input.outputTokens} tokens.`,
+          })
+          .pipe(
+            Stream.take(1024),
+            Stream.runCollect,
+            Effect.timeout(Duration.minutes(2)),
+            Effect.ensuring(subscription.closeSession(sessionId).pipe(Effect.ignore)),
+            Effect.option,
+          );
+        if (Option.isNone(chunks)) return yield* new TessDreamError({ code: "unavailable" });
+        const output = Array.from(chunks.value)
+          .flatMap((chunk) => (chunk.type === "text_delta" ? [chunk.text] : []))
+          .join("");
+        if (Buffer.byteLength(output) > input.outputTokens * 16)
+          return yield* new TessDreamError({ code: "unavailable" });
+        const parsed = yield* Effect.try({
+          try: () => parseDreamModelProposals(output, input.memories),
+          catch: () => new TessDreamError({ code: "unavailable" }),
+        });
+        return {
+          proposals: parsed,
+          model: `subscription-cli:${config.subscriptionModel.trim()}`,
+          remote: true,
+        };
+      }
+      if (
+        Option.isNone(secretResolverOption) ||
+        Option.isNone(modelClientOption) ||
+        !config.baseUrl.trim() ||
+        !config.model.trim()
+      )
+        return yield* new TessDreamError({ code: "unavailable" });
       const apiKey = config.apiKey
         ? yield* requireSettingsSecret(secretResolverOption.value, config.apiKey).pipe(
             Effect.orElseSucceed(() => ""),
@@ -180,25 +259,33 @@ export const layer = Layer.effect(
           providerMode: config.providerMode,
           baseUrl: config.baseUrl,
           apiKey,
-          model: config.fastModel.trim() || config.model,
+          model: config.model.trim(),
           systemPrompt: DREAM_MODEL_SYSTEM_PROMPT,
-          messages: [{ role: "user", content: dreamModelUserPrompt(input.memories) }],
+          messages: [{ role: "user", content: prompt }],
           tools: [],
           maxTokens: input.outputTokens,
         })
-        .pipe(Stream.runCollect, Effect.option);
-      if (Option.isNone(chunks)) return local;
+        .pipe(
+          Stream.take(1024),
+          Stream.runCollect,
+          Effect.timeout(Duration.minutes(2)),
+          Effect.option,
+        );
+      if (Option.isNone(chunks)) return yield* new TessDreamError({ code: "unavailable" });
       const output = Array.from(chunks.value)
         .flatMap((chunk) => (chunk.type === "text_delta" ? [chunk.text] : []))
         .join("");
+      if (Buffer.byteLength(output) > input.outputTokens * 16)
+        return yield* new TessDreamError({ code: "unavailable" });
       const parsed = yield* Effect.try({
         try: () => parseDreamModelProposals(output, input.memories),
         catch: () => undefined,
       }).pipe(Effect.option);
-      if (Option.isNone(parsed) || parsed.value.length === 0) return local;
+      if (Option.isNone(parsed)) return yield* new TessDreamError({ code: "unavailable" });
       return {
         proposals: parsed.value,
-        model: `${config.providerMode}:${config.fastModel.trim() || config.model}`,
+        model: `${config.providerMode}:${config.model.trim()}`,
+        remote: !isLocalModelEndpoint(config.baseUrl),
       };
     });
 
@@ -211,25 +298,6 @@ export const layer = Layer.effect(
         .run((stores) => stores.memory.listAll(100, false))
         .pipe(Effect.mapError(unavailable));
       if (memories.length === 0) return skipped("no_memories");
-      const dreamInput = memories.map((memory) => ({
-        id: memory.id,
-        text: memory.text,
-        kind: memory.kind,
-        scope: memory.scope,
-        subject: memory.subject,
-        layer: memory.layer,
-        confidence: memory.confidence,
-        pinned: memory.pinned,
-        created: memory.created,
-        supersededBy: memory.supersededBy,
-        archived: memory.archived,
-      }));
-      const aliases = yield* kernel
-        .run((stores) => stores.personal.listAliases())
-        .pipe(Effect.mapError(unavailable));
-      const inputBytes = Buffer.byteLength(JSON.stringify(dreamInput));
-      if (state.usedInputBytes + inputBytes > state.settings.dailyInputBytes)
-        return skipped("daily_input_budget_exhausted");
       const now = yield* Clock.currentTimeMillis;
       if (
         state.lastStarted !== null &&
@@ -240,6 +308,50 @@ export const layer = Layer.effect(
       const idle = yield* idleEvidence(force, state.settings.idleMs);
       if (idle.machineIdleMs < state.settings.idleMs || idle.sessionIdleMs < state.settings.idleMs)
         return skipped("not_idle");
+      const excerpts = new Map<string, string>();
+      if (Option.isSome(archivesOption)) {
+        const archive = archivesOption.value;
+        const sessions = yield* archive.list.pipe(Effect.orElseSucceed(() => []));
+        const wanted = new Set(memories.map((memory) => memory.provenance));
+        for (const session of sessions.slice(0, 3)) {
+          const record = yield* archive.read(session.sessionId).pipe(Effect.option);
+          if (Option.isNone(record)) continue;
+          for (const trace of record.value.traces.slice(-100)) {
+            const key = `turn:${trace.meta.run_id}`;
+            if (!wanted.has(key) || excerpts.has(key)) continue;
+            const message = trace.messages.find((candidate) => candidate.role === "user");
+            if (message) excerpts.set(key, scrubTessText(message.content).slice(0, 1000));
+          }
+        }
+      }
+      const dreamInput = memories.map((memory) => {
+        const sourceExcerpt = excerpts.get(memory.provenance);
+        return {
+          id: memory.id,
+          text: memory.text,
+          kind: memory.kind,
+          scope: memory.scope,
+          subject: memory.subject,
+          layer: memory.layer,
+          confidence: memory.confidence,
+          pinned: memory.pinned,
+          created: memory.created,
+          supersededBy: memory.supersededBy,
+          archived: memory.archived,
+          provenance: memory.provenance,
+          ...(sourceExcerpt !== undefined ? { sourceExcerpt } : {}),
+        };
+      });
+      const aliases = yield* kernel
+        .run((stores) => stores.personal.listAliases())
+        .pipe(Effect.mapError(unavailable));
+      const inputBytes = Math.max(
+        Buffer.byteLength(JSON.stringify(dreamInput)),
+        Buffer.byteLength(DREAM_MODEL_SYSTEM_PROMPT) +
+          Buffer.byteLength(dreamModelUserPrompt(dreamInput)),
+      );
+      if (state.usedInputBytes + inputBytes > state.settings.dailyInputBytes)
+        return skipped("daily_input_budget_exhausted");
 
       const reservation = yield* kernel
         .run((stores) =>
@@ -264,14 +376,46 @@ export const layer = Layer.effect(
       const modelRef = yield* Ref.make<string | null>(null);
 
       const work = Effect.gen(function* () {
+        const currentSettings = (yield* control).settings;
+        if (
+          !currentSettings.enabled ||
+          (state.settings.allowRemote && !currentSettings.allowRemote)
+        ) {
+          yield* Ref.set(outcomeRef, "cancelled");
+          return {
+            status: "cancelled" as const,
+            reason: "conditions_changed",
+            dreamId: null,
+            proposals: 0,
+            model: null,
+          } satisfies TessDreamRunResult;
+        }
         const planned = yield* planWithModel({
           memories: dreamInput,
           aliases,
           outputTokens: reservation.outputTokens,
           allowRemote: state.settings.allowRemote,
           now,
+          leaseId: reservation.id,
         });
         yield* Ref.set(modelRef, planned.model);
+        const currentControl = yield* control;
+        const freshIdle = yield* idleEvidence(force, currentControl.settings.idleMs);
+        if (
+          !currentControl.settings.enabled ||
+          (!currentControl.settings.allowRemote && planned.remote) ||
+          freshIdle.machineIdleMs < currentControl.settings.idleMs ||
+          freshIdle.sessionIdleMs < currentControl.settings.idleMs
+        ) {
+          yield* Ref.set(outcomeRef, "cancelled");
+          return {
+            status: "cancelled" as const,
+            reason: "conditions_changed",
+            dreamId: null,
+            proposals: 0,
+            model: planned.model,
+          } satisfies TessDreamRunResult;
+        }
         const proposals = planned.proposals.slice(
           0,
           Math.max(1, Math.min(20, reservation.outputTokens)),
@@ -355,6 +499,7 @@ export const layer = Layer.effect(
           else stores.dreams.rollback(action.dreamId);
         })
         .pipe(Effect.mapError(conflict));
+      if (action.type === "accept" || action.type === "rollback") yield* memory.notifyDreamChanged;
       yield* publish;
     });
 

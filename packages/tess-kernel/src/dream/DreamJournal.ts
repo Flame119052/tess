@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import type * as NodeSqlite from "node:sqlite";
 import { HashChainLedger } from "../ledger/HashChainLedger.ts";
 import type { MemoryLayer, MemorySubject } from "../memory/MemoryStore.ts";
-import { redact } from "../memory/redact.ts";
+import { containsSecretLike, redact } from "../memory/redact.ts";
 import type { TessDatabase } from "../storage/TessDatabase.ts";
 
 export type DreamOperation = "upsert_memory" | "archive_memory";
@@ -23,7 +23,8 @@ export type DreamProposal = {
 type Row = Record<string, NodeSqlite.SQLOutputValue>;
 
 const clean = (value: string, limit: number) => {
-  const result = redact(value).trim();
+  const redacted = redact(value).trim();
+  const result = containsSecretLike(redacted) ? "[redacted]" : redacted;
   if (!result || result.length > limit) throw new Error("Invalid dream field.");
   return result;
 };
@@ -114,9 +115,9 @@ export class DreamJournal {
         const sources = sourceIds.map((id) => {
           const row = this.#db.sql
             .prepare(
-              "SELECT id,revision FROM memories WHERE id=? AND subject=? AND supersededBy IS NULL AND archived=0",
+              "SELECT id,revision FROM memories WHERE id=? AND subject=? AND scope=? AND supersededBy IS NULL AND archived=0",
             )
-            .get(id, proposal.subject);
+            .get(id, proposal.subject, proposal.scope);
           if (!row) throw new Error("Dream evidence is unavailable.");
           return { id: String(row.id), revision: Number(row.revision) };
         });
@@ -248,8 +249,8 @@ export class DreamJournal {
       .prepare(`SELECT COUNT(*) AS count FROM json_each(?) source
       LEFT JOIN memories m ON m.id=json_extract(source.value,'$.id')
       WHERE m.id IS NULL OR m.revision != json_extract(source.value,'$.revision')
-        OR m.subject != ? OR m.supersededBy IS NOT NULL OR m.archived != 0`)
-      .get(String(change.sources), String(change.subject));
+        OR m.subject != ? OR m.scope != ? OR m.supersededBy IS NOT NULL OR m.archived != 0`)
+      .get(String(change.sources), String(change.subject), String(change.scope));
     if (Number(stale?.count) !== 0) throw new Error("Dream evidence changed.");
   }
 

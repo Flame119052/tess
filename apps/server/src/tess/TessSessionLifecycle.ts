@@ -75,6 +75,7 @@ export class TessSessionLifecycle extends Context.Service<
   {
     /** The current window for a session: state, idle time, and any open end prompt. */
     readonly status: (sessionId?: string) => Effect.Effect<TessSessionStatus>;
+    readonly minimumIdleMs: Effect.Effect<number>;
     /** A turn, a spoken word, anything that proves the owner is still here. */
     readonly noteActivity: (sessionId?: string) => Effect.Effect<TessSessionStatus>;
     /** "keep this session open" pins the session: no prompt, no inactivity end. */
@@ -122,6 +123,16 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
   yield* Effect.addFinalizer(() => PubSub.shutdown(changes));
 
   const nowMs = () => clock.currentTimeMillisUnsafe();
+  const startedAtMs = nowMs();
+  const minimumIdleMs = Effect.gen(function* () {
+    const sessions = yield* Ref.get(sessionsRef);
+    const active = [...sessions.values()].filter((session) => session.state !== "ended");
+    const lastActivityMs =
+      active.length === 0
+        ? startedAtMs
+        : Math.max(...active.map((session) => session.lastActivityMs));
+    return Math.max(0, nowMs() - lastActivityMs);
+  });
 
   const put = (current: ReadonlyMap<string, SessionRecord>, record: SessionRecord) =>
     new Map(current).set(record.sessionId, record);
@@ -415,6 +426,7 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
 
   return TessSessionLifecycle.of({
     status,
+    minimumIdleMs,
     noteActivity,
     setMaintainSession,
     respond,

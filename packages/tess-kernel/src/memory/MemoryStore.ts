@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import type * as NodeSqlite from "node:sqlite";
 import { HashChainLedger } from "../ledger/HashChainLedger.ts";
 import type { TessDatabase } from "../storage/TessDatabase.ts";
-import { redact } from "./redact.ts";
+import { containsSecretLike, redact } from "./redact.ts";
 
 type Row = Record<string, NodeSqlite.SQLOutputValue>;
 export interface RememberInput {
@@ -50,7 +50,8 @@ const match = (q: string) =>
     .map((s) => `"${s}"`)
     .join(" OR ");
 const clean = (s: string) => {
-  const text = redact(s).trim();
+  const redacted = redact(s).trim();
+  const text = containsSecretLike(redacted) ? "[redacted]" : redacted;
   if (!text || text.length > 65_536) throw new Error("Invalid memory field.");
   return text;
 };
@@ -91,7 +92,10 @@ export class MemoryStore {
     if (!(["episodic", "semantic", "procedural", "profile"] as readonly string[]).includes(layer)) {
       throw new Error("Invalid memory layer.");
     }
-    if (subject !== "owner" && subject !== "unknown" && !/^guest:[^\s:]+$/.test(subject)) {
+    if (
+      containsSecretLike(subject) ||
+      (subject !== "owner" && subject !== "unknown" && !/^guest:[^\s:]+$/.test(subject))
+    ) {
       throw new Error("Invalid memory subject.");
     }
     const id = NodeCrypto.randomUUID();

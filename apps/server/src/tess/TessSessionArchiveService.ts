@@ -20,6 +20,8 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
+import { containsSecretLike } from "@t3tools/tess-kernel";
+import { scrubTessMessage, scrubTessText, scrubTessTrace } from "./TessTracePrivacy.ts";
 
 export class TessSessionArchiveError extends Schema.TaggedError<TessSessionArchiveError>()(
   "TessSessionArchiveError",
@@ -104,8 +106,14 @@ const makeWithDirectory = Effect.fn("TessSessionArchiveService.makeWithDirectory
   const write = Effect.fn("TessSessionArchiveService.write")(function* (
     record: TessSessionArchiveRecord,
   ) {
+    if (containsSecretLike(record.sessionId) || containsSecretLike(record.logicalSessionId)) {
+      return yield* failure("Tess cannot save an archive with a secret in its identifier.");
+    }
     const normalized: TessSessionArchiveRecord = {
       ...record,
+      summary: record.summary === null ? null : scrubTessText(record.summary),
+      messages: record.messages.map(scrubTessMessage),
+      traces: record.traces.map(scrubTessTrace),
       messageCount: record.messages.length,
       traceCount: record.traces.length,
     };
