@@ -72,7 +72,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const kernel = yield* TessKernel.TessKernelService;
-      yield* kernel.run((stores) =>
+      const sourceMemory = yield* kernel.run((stores) =>
         stores.memory.remember({
           text: "Krish's Tess runtime kernel lives in the T3 Code project",
           kind: "semantic",
@@ -81,6 +81,22 @@ it.effect(
           subject: "owner",
         }),
       );
+      yield* kernel.run((stores) => {
+        const dream = stores.dreams.propose("synthetic-dream", [
+          {
+            subject: "owner",
+            scope: "tess/owner",
+            text: "Krish uses dated evidence for ownership facts",
+            reason: "Synthetic cache derivation test.",
+            sourceIds: [sourceMemory],
+            layer: "profile",
+          },
+        ]);
+        if (dream === null) throw new Error("Expected dream");
+        const change = stores.dreams.list(dream).changes[0];
+        if (!change) throw new Error("Expected dream change");
+        stores.dreams.accept(change.id);
+      });
       yield* kernel.run((stores) => {
         stores.memory.remember({
           text: "prefers accessible examples",
@@ -140,5 +156,14 @@ it.effect(
       expect(assembled.assemblyMs).toBeGreaterThanOrEqual(0);
       expect(assembled.assemblyMs).toBeLessThan(100);
       expect(assembled.sourceBytes).toBe(Buffer.byteLength(assembled.text));
+      const chat = yield* contexts.assemble({
+        input: "the system I was talking about",
+        messages: [],
+        providerInstanceId: "codex",
+        model: "gpt-5",
+        mode: "chat",
+      });
+      expect(chat.text).toContain("Precomputed context:");
+      expect(chat.text).toContain("Krish uses dated evidence");
     }).pipe(Effect.provide(layerTest), Effect.scoped),
 );

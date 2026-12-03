@@ -139,7 +139,19 @@ export const layer = Layer.effect(
           const profileCard = retentionOk
             ? stores.personal.profileCard(mode === "voice" ? 180 : 600).text
             : "";
-          return { current, memories, profileCard, openProposals: stores.genome.inbox().length };
+          const contextBriefing = retentionOk
+            ? (stores.dreams.latestContextBriefing({
+                subject: "owner",
+                scope: TESS_OWNER_MEMORY_SCOPE,
+              })?.text ?? "")
+            : "";
+          return {
+            current,
+            memories,
+            profileCard,
+            contextBriefing,
+            openProposals: stores.genome.inbox().length,
+          };
         })
         .pipe(Effect.orElseSucceed(() => null));
       const threadsEffect = hasQuery
@@ -236,6 +248,12 @@ export const layer = Layer.effect(
         threads: threadLines,
         recentTranscript: transcriptLines(messages.slice(-8), input),
         sources: [
+          {
+            name: "Precomputed context",
+            text: kernelResult.contextBriefing,
+            priority: 70,
+            budget: mode === "voice" ? 100 : 360,
+          },
           {
             name: "Live activity",
             text: liveSummary,
