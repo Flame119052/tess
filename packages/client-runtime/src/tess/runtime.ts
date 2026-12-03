@@ -1,6 +1,16 @@
 import {
   DEFAULT_TESS_SESSION_ID,
   TESS_RUNTIME_ABORT_PATH,
+  TESS_RUNTIME_ACTIVITY_PATH,
+  TESS_RUNTIME_ACTIVITY_LIST_PATH,
+  TESS_RUNTIME_ACTIVITY_PAUSE_PATH,
+  TESS_RUNTIME_ACTIVITY_RESUME_PATH,
+  TESS_RUNTIME_ACTIVITY_EXCLUDE_PATH,
+  TESS_RUNTIME_ACTIVITY_INCLUDE_PATH,
+  TESS_RUNTIME_ACTIVITY_DELETE_PATH,
+  TESS_RUNTIME_ACTIVITY_DEEP_LOOK_PATH,
+  TESS_RUNTIME_ACTIVITY_ROLLUP_PATH,
+  TESS_RUNTIME_ACTIVITY_EVENTS_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
   TESS_RUNTIME_CONTEXT_PREVIEW_PATH,
   TESS_RUNTIME_INTENT_PATH,
@@ -33,8 +43,13 @@ import {
   TESS_RUNTIME_SESSION_EVENTS_PATH,
   TESS_RUNTIME_SESSION_MAINTAIN_PATH,
   TESS_RUNTIME_SESSION_RESPOND_PATH,
+  TESS_RUNTIME_SESSIONS_PATH,
+  TESS_RUNTIME_SESSION_READ_PATH,
+  TESS_RUNTIME_SESSION_DELETE_PATH,
+  TESS_RUNTIME_SESSION_ARCHIVE_EVENTS_PATH,
   TESS_RUNTIME_STATUS_PATH,
   TESS_RUNTIME_TURN_PATH,
+  TessActivityEvent,
   TessLiveActivityEvent,
   TessMemoryEvent,
   TessPersonalMemoryEvent,
@@ -42,7 +57,18 @@ import {
   TessProactiveEvent,
   TessProfileEvent,
   TessRuntimeSessionEvent,
+  TessSessionArchiveEvent,
   TessRuntimeStreamEvent,
+  type TessActivityAppRuleRequest,
+  type TessActivityDeepLookRequest,
+  type TessActivityDeepLookResponse,
+  type TessActivityDeleteRequest,
+  type TessActivityDeleteResponse,
+  type TessActivityListRequest,
+  type TessActivityListResponse,
+  type TessActivityPauseRequest,
+  type TessActivityRollupResponse,
+  type TessActivityStatusResponse,
   type TessIntentDecisionRequest,
   type TessIntentDecisionResponse,
   type TessMemoryEditRequest,
@@ -83,6 +109,10 @@ import {
   type TessRuntimeSessionRespondResponse,
   type TessRuntimeStatus,
   type TessRuntimeTurnRequest,
+  type TessSessionArchiveDeleteRequest,
+  type TessSessionArchiveDeleteResponse,
+  type TessSessionArchiveListResponse,
+  type TessSessionArchiveReadResponse,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -128,6 +158,10 @@ const decodePersonalMemoryEvent = Schema.decodeUnknownOption(
 );
 const decodeDreamEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessDreamEvent));
 const decodeLiveEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessLiveActivityEvent));
+const decodeActivityEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessActivityEvent));
+const decodeArchiveEvent = Schema.decodeUnknownOption(
+  Schema.fromJsonString(TessSessionArchiveEvent),
+);
 
 type Fetch = typeof globalThis.fetch;
 
@@ -877,6 +911,154 @@ export const previewTessRuntimeContext = (
     fetchFn,
   ) as Promise<TessContextPreviewResponse>;
 
+/** Lists Tess's own archived sessions. Lifecycle compaction preserves these on local disk. */
+export const listTessRuntimeSessions = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessSessionArchiveListResponse> =>
+  call(
+    prepared,
+    TESS_RUNTIME_SESSIONS_PATH,
+    { method: "GET" },
+    fetchFn,
+  ) as Promise<TessSessionArchiveListResponse>;
+
+/** Reads one archived Tess session, including the complete transcript and turn traces. */
+export const readTessRuntimeSession = (
+  prepared: PreparedConnection,
+  request: TessSessionArchiveDeleteRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessSessionArchiveReadResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_SESSION_READ_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessSessionArchiveReadResponse>;
+
+/** The only deletion path for archived history: explicit, owner-triggered, and separate from lifecycle close. */
+export const deleteTessRuntimeSession = (
+  prepared: PreparedConnection,
+  request: TessSessionArchiveDeleteRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessSessionArchiveDeleteResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_SESSION_DELETE_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessSessionArchiveDeleteResponse>;
+
+/** Tess's local activity timeline and permission/degradation state. */
+export const getTessRuntimeActivity = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessActivityStatusResponse> =>
+  call(
+    prepared,
+    TESS_RUNTIME_ACTIVITY_PATH,
+    { method: "GET" },
+    fetchFn,
+  ) as Promise<TessActivityStatusResponse>;
+
+export const listTessRuntimeActivity = (
+  prepared: PreparedConnection,
+  request: TessActivityListRequest = {},
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessActivityListResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_ACTIVITY_LIST_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessActivityListResponse>;
+
+/** Pause is a reverse action: it stops new samples without deleting the existing timeline. */
+export const pauseTessRuntimeActivity = (
+  prepared: PreparedConnection,
+  request: TessActivityPauseRequest = {},
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessActivityStatusResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_ACTIVITY_PAUSE_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessActivityStatusResponse>;
+
+export const resumeTessRuntimeActivity = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessActivityStatusResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_ACTIVITY_RESUME_PATH,
+    {},
+    fetchFn,
+  ) as Promise<TessActivityStatusResponse>;
+
+export const excludeTessRuntimeActivityApp = (
+  prepared: PreparedConnection,
+  request: TessActivityAppRuleRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessActivityStatusResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_ACTIVITY_EXCLUDE_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessActivityStatusResponse>;
+
+/** Include reverses an app exclusion; it never restores entries already deleted. */
+export const includeTessRuntimeActivityApp = (
+  prepared: PreparedConnection,
+  request: TessActivityAppRuleRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessActivityStatusResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_ACTIVITY_INCLUDE_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessActivityStatusResponse>;
+
+/** Explicit owner deletion for a range, or for everything only when `all` is true. */
+export const deleteTessRuntimeActivity = (
+  prepared: PreparedConnection,
+  request: TessActivityDeleteRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessActivityDeleteResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_ACTIVITY_DELETE_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessActivityDeleteResponse>;
+
+/** On-demand deep capture. Nothing is kept unless `keep` is true. */
+export const deepLookTessRuntimeActivity = (
+  prepared: PreparedConnection,
+  request: TessActivityDeepLookRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessActivityDeepLookResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_ACTIVITY_DEEP_LOOK_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessActivityDeepLookResponse>;
+
+export const rollupTessRuntimeActivity = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessActivityRollupResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_ACTIVITY_ROLLUP_PATH,
+    {},
+    fetchFn,
+  ) as Promise<TessActivityRollupResponse>;
+
 interface TessRuntimeEventStream<Event> {
   readonly events: AsyncIterable<Event>;
   readonly abort: () => void;
@@ -938,6 +1120,8 @@ export type TessRuntimeProfileEventStream = TessRuntimeEventStream<TessProfileEv
 export type TessPersonalMemoryEventStream = TessRuntimeEventStream<TessPersonalMemoryEvent>;
 export type TessDreamEventStream = TessRuntimeEventStream<TessDreamEvent>;
 export type TessRuntimeLiveActivityEventStream = TessRuntimeEventStream<TessLiveActivityEvent>;
+export type TessRuntimeSessionArchiveEventStream = TessRuntimeEventStream<TessSessionArchiveEvent>;
+export type TessRuntimeActivityEventStream = TessRuntimeEventStream<TessActivityEvent>;
 
 export const streamTessRuntimeProfileEvents = (input: {
   readonly prepared: PreparedConnection;
@@ -985,4 +1169,28 @@ export const streamTessRuntimeLiveActivityEvents = (input: {
     path: TESS_RUNTIME_LIVE_EVENTS_PATH,
     decode: decodeLiveEvent,
     empty: emptyTypedEvents<TessLiveActivityEvent>,
+  });
+
+export const streamTessRuntimeSessionArchiveEvents = (input: {
+  readonly prepared: PreparedConnection;
+  readonly signal?: AbortSignal;
+  readonly fetch?: Fetch;
+}): Promise<TessRuntimeSessionArchiveEventStream> =>
+  openTessEventStream({
+    ...input,
+    path: TESS_RUNTIME_SESSION_ARCHIVE_EVENTS_PATH,
+    decode: decodeArchiveEvent,
+    empty: emptyTypedEvents<TessSessionArchiveEvent>,
+  });
+
+export const streamTessRuntimeActivityEvents = (input: {
+  readonly prepared: PreparedConnection;
+  readonly signal?: AbortSignal;
+  readonly fetch?: Fetch;
+}): Promise<TessRuntimeActivityEventStream> =>
+  openTessEventStream({
+    ...input,
+    path: TESS_RUNTIME_ACTIVITY_EVENTS_PATH,
+    decode: decodeActivityEvent,
+    empty: emptyTypedEvents<TessActivityEvent>,
   });

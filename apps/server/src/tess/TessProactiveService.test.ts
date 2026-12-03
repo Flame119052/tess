@@ -3,6 +3,7 @@ import { type ApplicationStoredEvent, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Layer from "effect/Layer";
@@ -15,7 +16,7 @@ const withProactive = <A, E>(
   body: (
     service: TessProactiveService.TessProactiveService["Service"],
     live: TessLiveAwarenessService.TessLiveAwarenessService["Service"],
-  ) => Effect.Effect<A, E>,
+  ) => Effect.Effect<A, E, Scope.Scope>,
 ) =>
   Effect.gen(function* () {
     const service = yield* TessProactiveService.TessProactiveService;
@@ -24,20 +25,22 @@ const withProactive = <A, E>(
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
-        TessProactiveService.layer.pipe(Layer.provide(TessLiveAwarenessService.layerState)),
+        TessProactiveService.layer.pipe(
+          Layer.provide(TessLiveAwarenessService.layerState),
+          Layer.provide(
+            ServerSettings.layerTest({
+              tessRuntime: {
+                enabled: true,
+                baseUrl: "https://api.test/v1",
+                model: "test-model",
+                proactiveEnabled,
+                proactiveRateLimitMs: 60_000,
+              },
+            }),
+          ),
+        ),
         TessLiveAwarenessService.layerState,
       ),
-    ),
-    Effect.provide(
-      ServerSettings.layerTest({
-        tessRuntime: {
-          enabled: true,
-          baseUrl: "https://api.test/v1",
-          model: "test-model",
-          proactiveEnabled,
-          proactiveRateLimitMs: 60_000,
-        },
-      }),
     ),
     Effect.scoped,
   );

@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 import * as ServerConfig from "../../../config.ts";
 import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as TessKernel from "../../../tess/TessKernelService.ts";
+import * as TessSessionArchiveService from "../../../tess/TessSessionArchiveService.ts";
 import { layerTessRuntimeTestSupport } from "../../../tess/testSupport.ts";
 import { layerInProcessMcpServer, toolkitRegistration } from "../../McpHttpServer.ts";
 import { McpInvocationContext } from "../../McpInvocationContext.ts";
@@ -57,6 +58,7 @@ const harness = (allow: boolean) =>
     ),
     Layer.provide(TessKernel.layer),
     Layer.provide(layerTessRuntimeTestSupport),
+    Layer.provideMerge(TessSessionArchiveService.layer),
     Layer.provide(
       ConfigProvider.layer(
         ConfigProvider.fromUnknown(allow ? { T3_TESS_RETENTION_OK: '[["codex","gpt-5"]]' } : {}),
@@ -113,6 +115,68 @@ it.effect(
       expect(
         (yield* call("tess_live_activity_restore", { activityId: "live-test" })).structuredContent,
       ).toMatchObject({ updated: true });
+      expect((yield* call("tess_activity_status", {})).structuredContent).toHaveProperty("status");
+      expect((yield* call("tess_activity_list", { limit: 10 })).structuredContent).toEqual({
+        entries: [],
+      });
+      expect(
+        (yield* call("tess_activity_pause", { durationMs: 60_000 })).structuredContent,
+      ).toHaveProperty("status");
+      expect((yield* call("tess_activity_resume", {})).structuredContent).toHaveProperty("status");
+      expect(
+        (yield* call("tess_activity_exclude_app", { app: "com.apple.Safari" })).structuredContent,
+      ).toHaveProperty("status");
+      expect(
+        (yield* call("tess_activity_include_app", { app: "com.apple.Safari" })).structuredContent,
+      ).toHaveProperty("status");
+      expect((yield* call("tess_activity_delete", { all: true })).structuredContent).toEqual({
+        deleted: 0,
+      });
+      expect(
+        (yield* call("tess_activity_deep_look", { keep: false, maxChars: 500 })).structuredContent,
+      ).toMatchObject({ kept: false, memoryId: null });
+      expect((yield* call("tess_activity_rollup", {})).structuredContent).toEqual({
+        created: false,
+        summary: null,
+        memoryId: null,
+        eventCount: 0,
+      });
+
+      const archives = yield* TessSessionArchiveService.TessSessionArchiveService;
+      yield* archives.recordTurn({
+        sessionId: "default-test",
+        logicalSessionId: "default",
+        startedAtMs: 1,
+        turnMessages: [{ role: "user", content: "What were we doing?" }],
+        trace: {
+          messages: [{ role: "user", content: "What were we doing?" }],
+          tools: [],
+          meta: {
+            thread_id: "tess-runtime:default",
+            title: "Tess",
+            run_id: "turn-test",
+            provider_instance: "tess-runtime:test",
+            label: null,
+            model: "test-model",
+            outcome: "completed",
+            started_at: "1970-01-01T00:00:00.000Z",
+            first_token_ms: null,
+            first_sentence_ms: null,
+            total_ms: 1,
+          },
+        },
+      });
+      expect((yield* call("tess_sessions_list", {})).structuredContent).toMatchObject({
+        sessions: [{ sessionId: "default-test", logicalSessionId: "default" }],
+      });
+      expect(
+        (yield* call("tess_sessions_read", { sessionId: "default-test" })).structuredContent,
+      ).toMatchObject({ session: { sessionId: "default-test", messageCount: 1, traceCount: 1 } });
+      expect(
+        (yield* call("tess_sessions_delete", { sessionId: "default-test" })).structuredContent,
+      ).toEqual({ deleted: true });
+      expect((yield* call("tess_sessions_list", {})).structuredContent).toEqual({ sessions: [] });
+
       const selector = { id };
       const preview = yield* call("tess_memory_forget", { selector, step: { phase: "preview" } });
       const { token } = yield* decodeToken(preview.structuredContent);

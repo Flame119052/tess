@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as TessActivityAwarenessService from "./TessActivityAwarenessService.ts";
 import * as TessContextService from "./TessContextService.ts";
 import * as TessIntentDecisionService from "./TessIntentDecisionService.ts";
 import * as TessLiveAwarenessService from "./TessLiveAwarenessService.ts";
@@ -103,6 +104,61 @@ const tessTestLiveAwarenessService: TessLiveAwarenessService.TessLiveAwarenessSe
   events: Stream.empty,
 };
 
+const emptyActivityStatus = {
+  settings: {
+    enabled: true,
+    pausedUntil: null,
+    excludedApps: [],
+    retentionDays: 7,
+  },
+  recording: true,
+  permission: "granted" as const,
+  permissionDetail: null,
+  storageBytes: 0,
+  eventCount: 0,
+  lastEventAt: null,
+  lastWriteAt: null,
+  latestActivity: null,
+  nowText: null,
+  recentText: null,
+  lastRollupAt: null,
+  rollupCount: 0,
+};
+const tessTestActivityAwarenessService: TessActivityAwarenessService.TessActivityAwarenessService["Service"] =
+  {
+    status: Effect.succeed(emptyActivityStatus),
+    list: () => Effect.succeed({ entries: [] }),
+    ingest: () => Effect.void,
+    pause: () => Effect.succeed(emptyActivityStatus),
+    resume: () => Effect.succeed(emptyActivityStatus),
+    exclude: () => Effect.succeed(emptyActivityStatus),
+    include: () => Effect.succeed(emptyActivityStatus),
+    deleteRange: () => Effect.succeed({ deleted: 0 }),
+    deepLook: () =>
+      Effect.succeed({
+        capture: {
+          capturedAt: "1970-01-01T00:00:00.000Z",
+          appName: "Test App",
+          bundleId: "test.app",
+          windowTitle: "Test window",
+          urlHost: null,
+          urlPath: null,
+          source: "accessibility" as const,
+          accessibilityText: "test capture",
+          ocrText: null,
+          screenshotUsed: false,
+          secureInputSkipped: false,
+          permission: "granted" as const,
+          truncated: false,
+        },
+        kept: false,
+        memoryId: null,
+      }),
+    rollupNow: () =>
+      Effect.succeed({ created: false, summary: null, memoryId: null, eventCount: 0 }),
+    events: Stream.empty,
+  };
+
 const tessTestIntentDecisionService: TessIntentDecisionService.TessIntentDecisionService["Service"] =
   {
     decide: (input) =>
@@ -119,6 +175,7 @@ export const makeTessRuntimeTestSupport = (overrides?: {
   readonly proactive?: Partial<TessProactiveService.TessProactiveService["Service"]>;
   readonly profile?: Partial<TessProfileService.TessProfileService["Service"]>;
   readonly live?: Partial<TessLiveAwarenessService.TessLiveAwarenessService["Service"]>;
+  readonly activity?: Partial<TessActivityAwarenessService.TessActivityAwarenessService["Service"]>;
   readonly intent?: Partial<TessIntentDecisionService.TessIntentDecisionService["Service"]>;
 }) =>
   Layer.mergeAll(
@@ -183,6 +240,10 @@ export const makeTessRuntimeTestSupport = (overrides?: {
     Layer.succeed(TessLiveAwarenessService.TessLiveAwarenessService, {
       ...tessTestLiveAwarenessService,
       ...overrides?.live,
+    }),
+    Layer.succeed(TessActivityAwarenessService.TessActivityAwarenessService, {
+      ...tessTestActivityAwarenessService,
+      ...overrides?.activity,
     }),
     Layer.succeed(TessIntentDecisionService.TessIntentDecisionService, {
       ...tessTestIntentDecisionService,

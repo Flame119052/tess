@@ -5,14 +5,17 @@ import {
   type OrchestrationV2ThreadShellSnapshot,
   ProjectId,
   ThreadId,
+  type TessRuntimeSessionEvent,
   type TessRuntimeStreamEvent,
   type TessTraceMessage,
+  type ServerSettingsError,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as PlatformError from "effect/PlatformError";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -25,9 +28,11 @@ import type { ActiveThreadListEntry } from "../orchestration-v2/ProjectionStore.
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as TessContextService from "./TessContextService.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
 import { layerTessRuntimeTestSupport, makeTessRuntimeTestSupport } from "./testSupport.ts";
+import * as TessSessionArchiveService from "./TessSessionArchiveService.ts";
 import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
 import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
@@ -191,6 +196,7 @@ const lifecycleConfig = {
 interface RuntimeOptions {
   readonly steps: ReadonlyArray<Step>;
   readonly tracesPath: string;
+  readonly archiveDirectory: string;
   readonly tools?: ReadonlyArray<TessToolRegistry.TessToolDefinition>;
   readonly enabled?: boolean;
   readonly registryLayer?: Layer.Layer<TessToolRegistry.TessToolRegistry>;
@@ -229,6 +235,7 @@ const layerRuntime = (options: RuntimeOptions, requests: Requests) =>
         ),
     ),
     Layer.provide(TessTraceRecorder.layerWithPath(options.tracesPath)),
+    Layer.provideMerge(TessSessionArchiveService.layerWithDirectory(options.archiveDirectory)),
     Layer.provide(TessSessionLifecycle.layerWithConfig(Effect.succeed(lifecycleConfig))),
     Layer.provide(TessSubscriptionAdapter.layerWithDriver(options.driver ?? unavailableDriver)),
     Layer.provide(
@@ -247,6 +254,8 @@ const layerRuntime = (options: RuntimeOptions, requests: Requests) =>
 
 interface RuntimeFixture {
   readonly runtime: TessRuntimeService.TessRuntimeService["Service"];
+  readonly archives: TessSessionArchiveService.TessSessionArchiveService["Service"];
+  readonly archiveDirectory: string;
   readonly tracesPath: string;
   /** Session closes are logged beside the turn traces. */
   readonly sessionsPath: string;
@@ -255,21 +264,31 @@ interface RuntimeFixture {
 }
 
 /** Runs `body` with a fast runtime built from `options` and a trace log in a temporary folder. */
-const withRuntime = <A, E>(
-  options: Omit<RuntimeOptions, "tracesPath">,
-  body: (fixture: RuntimeFixture) => Effect.Effect<A, E>,
-): Effect.Effect<A, E> =>
+const withRuntime = <A, E, R>(
+  options: Omit<RuntimeOptions, "tracesPath" | "archiveDirectory">,
+  body: (fixture: RuntimeFixture) => Effect.Effect<A, E, R>,
+): Effect.Effect<A, E | PlatformError.PlatformError | ServerSettingsError, R> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const directory = yield* fs.makeTempDirectoryScoped({ prefix: "tess-runtime-" });
     const tracesPath = `${directory}/traces.jsonl`;
     const requests = yield* Ref.make<ReadonlyArray<TessModelClient.TessModelChatRequest>>([]);
-    const context = yield* Layer.build(layerRuntime({ ...options, tracesPath }, requests));
-    const runtime = Context.get(context, TessRuntimeService.TessRuntimeService);
-    const sessionsPath = `${directory}/sessions.jsonl`;
-    return yield* body({ runtime, tracesPath, sessionsPath, requests, fs }).pipe(
-      Effect.provide(context),
+    const archiveDirectory = `${directory}/archives`;
+    const context = yield* Layer.build(
+      layerRuntime({ ...options, tracesPath, archiveDirectory }, requests),
     );
+    const runtime = Context.get(context, TessRuntimeService.TessRuntimeService);
+    const archives = Context.get(context, TessSessionArchiveService.TessSessionArchiveService);
+    const sessionsPath = `${directory}/sessions.jsonl`;
+    return yield* body({
+      runtime,
+      archives,
+      archiveDirectory,
+      tracesPath,
+      sessionsPath,
+      requests,
+      fs,
+    }).pipe(Effect.provide(context));
   }).pipe(
     Effect.scoped,
     // The trace log and the temporary folder are the only host services a turn needs.
@@ -377,7 +396,8 @@ describe("TessRuntimeService", () => {
           expect(sent).toHaveLength(2);
           const followUp: ReadonlyArray<TessTraceMessage> = sent[1]!.messages;
           const assistantTurn = followUp.find(
-            (message) => message.role === "assistant" && message.tool_calls !== undefined,
+            (message): message is Extract<TessTraceMessage, { readonly role: "assistant" }> =>
+              message.role === "assistant" && message.tool_calls !== undefined,
           );
           const toolTurn = followUp.findLast((message) => message.role === "tool");
           expect(assistantTurn?.tool_calls?.[0]?.function.name).toBe("get_current_time");
@@ -690,89 +710,116 @@ describe("TessRuntimeService", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.effect(
-    "ends a session after fifteen quiet minutes, clears its history, and warms the next one",
-    () =>
-      Effect.gen(function* () {
-        const cli = yield* makeFakeCli();
-        const sessionMemories = yield* Ref.make<ReadonlyArray<string>>([]);
-        const supportLayer = makeTessRuntimeTestSupport({
-          memory: {
-            save: (input) =>
-              Ref.update(sessionMemories, (seen) => [...seen, input.text]).pipe(
-                Effect.as({ id: "session-memory" }),
+  it.effect("ends a session after fifteen quiet minutes, archives it, and warms the next one", () =>
+    Effect.gen(function* () {
+      const cli = yield* makeFakeCli();
+      const sessionMemories = yield* Ref.make<ReadonlyArray<string>>([]);
+      const contextCalls = yield* Ref.make<
+        ReadonlyArray<{ readonly messageCount: number; readonly sessionId?: string | undefined }>
+      >([]);
+      const supportLayer = makeTessRuntimeTestSupport({
+        context: {
+          assemble: (input) =>
+            Ref.update(contextCalls, (seen) => [
+              ...seen,
+              { messageCount: input.messages.length, sessionId: input.sessionId },
+            ]).pipe(Effect.as(TessContextService.emptyContext)),
+        },
+        memory: {
+          save: (input) =>
+            Ref.update(sessionMemories, (seen) => [...seen, input.text]).pipe(
+              Effect.as({ id: "session-memory" }),
+            ),
+        },
+      });
+      yield* withRuntime(
+        { steps: [], settings: subscriptionSettings, driver: cli.driver, supportLayer },
+        ({ runtime, archives, sessionsPath, fs }) =>
+          Effect.gen(function* () {
+            const events: TessRuntimeStreamEvent[] = [];
+            yield* runtime
+              .runTurn({ input: "What time is it?" })
+              .pipe(Stream.runForEach(collect(events)));
+            expect(
+              yield* runtime.status.pipe(Effect.map((status) => status.messageCount)),
+            ).toBeGreaterThan(0);
+
+            const sessionEvents = yield* collectSessionEvents(runtime);
+            yield* awaitSettled;
+
+            // A turn counts as activity, so the fifteen minutes start from its end.
+            yield* TestClock.adjust("15 minutes");
+            yield* awaitSettled;
+            const prompt = yield* Queue.take(sessionEvents);
+            expect(prompt).toMatchObject({
+              type: "session_end_prompt",
+              sessionId: "default",
+              prompt:
+                "We've been quiet for 15 minutes. Alright if I end this session and start fresh next time?",
+            });
+            expect(yield* runtime.status.pipe(Effect.map((status) => status.session.state))).toBe(
+              "awaiting_end_decision",
+            );
+
+            const answered = yield* runtime.respondToSession({ action: "end" });
+            expect(answered).toMatchObject({
+              sessionId: "default",
+              action: "end",
+              state: "ended",
+              ended: true,
+            });
+            expect(yield* Queue.take(sessionEvents)).toMatchObject({
+              type: "session_ended",
+              reason: "user",
+            });
+
+            // The active window rotated, while its full archive stayed readable on disk.
+            expect(yield* runtime.status.pipe(Effect.map((status) => status.messageCount))).toBe(0);
+            expect(yield* Ref.get(cli.closed)).toBe(1);
+            expect(yield* Ref.get(cli.opened)).toHaveLength(2);
+
+            const archived = yield* archives.list;
+            expect(archived).toHaveLength(1);
+            expect(archived[0]).toMatchObject({
+              logicalSessionId: "default",
+              state: "ended",
+              endReason: "user",
+              messageCount: 2,
+              traceCount: 1,
+            });
+            const stored = yield* archives.read(archived[0]!.sessionId);
+            expect(stored.messages).toEqual([
+              { role: "user", content: "What time is it?" },
+              { role: "assistant", content: "It's quarter past three." },
+            ]);
+            expect(stored.traces[0]?.messages).toEqual(stored.messages);
+            expect(stored.summary).toContain("Krish discussed What time is it?");
+
+            const closes = (yield* fs.readFileString(sessionsPath))
+              .split("\n")
+              .filter(Boolean)
+              .map((line) => JSON.parse(line) as Record<string, unknown>);
+            expect(closes).toHaveLength(1);
+            expect(closes[0]).toMatchObject({
+              kind: "session_close",
+              session_id: "default",
+              reason: "user",
+              prewarmed: true,
+              cleared_messages: 2,
+            });
+            expect(closes[0]!.duration_ms).toBeGreaterThanOrEqual(FIFTEEN_MINUTES);
+            expect(yield* Ref.get(sessionMemories)).toEqual([
+              expect.stringContaining(
+                "Previous Tess session summary: Krish discussed What time is it?",
               ),
-          },
-        });
-        yield* withRuntime(
-          { steps: [], settings: subscriptionSettings, driver: cli.driver, supportLayer },
-          ({ runtime, sessionsPath, fs }) =>
-            Effect.gen(function* () {
-              const events: TessRuntimeStreamEvent[] = [];
-              yield* runtime
-                .runTurn({ input: "What time is it?" })
-                .pipe(Stream.runForEach(collect(events)));
-              expect(
-                yield* runtime.status.pipe(Effect.map((status) => status.messageCount)),
-              ).toBeGreaterThan(0);
+            ]);
 
-              const sessionEvents = yield* collectSessionEvents(runtime);
-              yield* awaitSettled;
-
-              // A turn counts as activity, so the fifteen minutes start from its end.
-              yield* TestClock.adjust("15 minutes");
-              yield* awaitSettled;
-              const prompt = yield* Queue.take(sessionEvents);
-              expect(prompt).toMatchObject({
-                type: "session_end_prompt",
-                sessionId: "default",
-                prompt:
-                  "We've been quiet for 15 minutes. Alright if I end this session and start fresh next time?",
-              });
-              expect(yield* runtime.status.pipe(Effect.map((status) => status.session.state))).toBe(
-                "awaiting_end_decision",
-              );
-
-              const answered = yield* runtime.respondToSession({ action: "end" });
-              expect(answered).toMatchObject({
-                sessionId: "default",
-                action: "end",
-                state: "ended",
-                ended: true,
-              });
-              expect(yield* Queue.take(sessionEvents)).toMatchObject({
-                type: "session_ended",
-                reason: "user",
-              });
-
-              // The history is gone and a fresh session was warmed in its place.
-              expect(yield* runtime.status.pipe(Effect.map((status) => status.messageCount))).toBe(
-                0,
-              );
-              expect(yield* Ref.get(cli.closed)).toBe(1);
-              expect(yield* Ref.get(cli.opened)).toHaveLength(2);
-
-              const closes = (yield* fs.readFileString(sessionsPath))
-                .split("\n")
-                .filter(Boolean)
-                .map((line) => JSON.parse(line) as Record<string, unknown>);
-              expect(closes).toHaveLength(1);
-              expect(closes[0]).toMatchObject({
-                kind: "session_close",
-                session_id: "default",
-                reason: "user",
-                prewarmed: true,
-                cleared_messages: 2,
-              });
-              expect(closes[0]!.duration_ms).toBeGreaterThanOrEqual(FIFTEEN_MINUTES);
-              expect(yield* Ref.get(sessionMemories)).toEqual([
-                expect.stringContaining(
-                  "Previous Tess session summary: Krish discussed What time is it?",
-                ),
-              ]);
-            }),
-        );
-      }).pipe(Effect.scoped),
+            yield* runtime.runTurn({ input: "What were we doing?" }).pipe(Stream.runDrain);
+            const calls = yield* Ref.get(contextCalls);
+            expect(calls.at(-1)).toEqual({ messageCount: 0, sessionId: "default" });
+          }),
+      );
+    }).pipe(Effect.scoped),
   );
 
   it.effect(
@@ -902,8 +949,11 @@ describe("TessRuntimeService", () => {
       const cli = yield* makeFakeCli();
       yield* withRuntime(
         { steps: [], settings: subscriptionSettings, driver: cli.driver },
-        ({ runtime, sessionsPath, fs }) =>
+        ({ runtime, archives, sessionsPath, fs }) =>
           Effect.gen(function* () {
+            yield* runtime
+              .runTurn({ input: "What system were we discussing?" })
+              .pipe(Stream.runDrain);
             const sessionEvents = yield* collectSessionEvents(runtime);
             // An unpinned window counts from now, so the timer exists before the clock moves.
             yield* runtime.maintainSession({ maintainSession: false });
@@ -926,6 +976,25 @@ describe("TessRuntimeService", () => {
               .filter(Boolean)
               .map((line) => JSON.parse(line) as Record<string, unknown>);
             expect(closes[0]).toMatchObject({ reason: "grace_expired", prewarmed: true });
+
+            // No answer compacted the old window instead of deleting it, and rotated active memory.
+            expect(status.messageCount).toBe(0);
+            const archived = yield* archives.list;
+            expect(archived).toHaveLength(1);
+            expect(archived[0]).toMatchObject({
+              logicalSessionId: "default",
+              state: "ended",
+              endReason: "grace_expired",
+              messageCount: 2,
+              traceCount: 1,
+            });
+            const stored = yield* archives.read(archived[0]!.sessionId);
+            expect(stored.messages).toEqual([
+              { role: "user", content: "What system were we discussing?" },
+              { role: "assistant", content: "It's quarter past three." },
+            ]);
+            expect(stored.traces).toHaveLength(1);
+            expect(stored.summary).toContain("Krish discussed What system were we discussing?");
           }),
       );
     }).pipe(Effect.scoped),

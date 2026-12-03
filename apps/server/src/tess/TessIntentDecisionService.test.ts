@@ -14,7 +14,7 @@ const withDecisions = <A, E>(
     readonly decide: TessIntentDecisionService.TessIntentDecisionService["Service"]["decide"];
     readonly prompts: Ref.Ref<ReadonlyArray<string>>;
     readonly tracesPath: string;
-  }) => Effect.Effect<A, E>,
+  }) => Effect.Effect<A, E, FileSystem.FileSystem>,
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

@@ -11,36 +11,50 @@ import {
   listTessDreams,
   setTessDreamSettings,
   streamTessDreamEvents,
+  deepLookTessRuntimeActivity,
+  deleteTessRuntimeActivity,
+  deleteTessRuntimeSession,
   dismissTessRuntimeLiveActivity,
+  excludeTessRuntimeActivityApp,
   dismissTessRuntimeProactiveSuggestion,
   editTessRuntimeMemory,
   evaluateTessRuntimeProactive,
   exportTessRuntimeMemory,
   forgetTessRuntimeMemory,
+  getTessRuntimeActivity,
   getTessRuntimeLiveActivity,
   getTessRuntimeProfile,
   getTessRuntimeStatus,
   getTessRuntimeCapabilities,
   getTessPersonalMemory,
   interpretTessSessionReply,
+  includeTessRuntimeActivityApp,
+  listTessRuntimeActivity,
   listTessRuntimeMemories,
   listTessRuntimeProactiveSuggestions,
+  listTessRuntimeSessions,
   maintainTessRuntimeSession,
+  pauseTessRuntimeActivity,
   pinTessRuntimeMemory,
   previewTessRuntimeContext,
+  readTessRuntimeSession,
   requestPinsSessionOpen,
   respondToTessRuntimeSession,
   resetTessRuntimeProfile,
+  resumeTessRuntimeActivity,
+  rollupTessRuntimeActivity,
   restoreTessRuntimeLiveActivity,
   restoreTessRuntimeProactiveSuggestion,
   saveTessRuntimeMemory,
   setTessRuntimeLiveActivityEnabled,
+  streamTessRuntimeActivityEvents,
   streamTessRuntimeLiveActivityEvents,
   streamTessRuntimeMemoryEvents,
   streamTessRuntimeProfileEvents,
   streamTessPersonalMemoryEvents,
   streamTessRuntimeProactiveEvents,
   streamTessRuntimeSessionEvents,
+  streamTessRuntimeSessionArchiveEvents,
   streamTessRuntimeTurn,
   updateTessRuntimeProfile,
   updateTessPersonalMemory,
@@ -708,5 +722,172 @@ describe("Tess runtime client", () => {
       "https://tess.example.test/api/tess/runtime/profile/events",
       "https://tess.example.test/api/tess/runtime/live/events",
     ]);
+  });
+
+  it("calls Tess activity routes and reads activity events", async () => {
+    const status = {
+      settings: { enabled: true, pausedUntil: null, excludedApps: [], retentionDays: 7 },
+      recording: true,
+      permission: "granted",
+      permissionDetail: null,
+      storageBytes: 128,
+      eventCount: 1,
+      lastEventAt: "2026-05-01T10:00:00.000Z",
+      lastWriteAt: "2026-05-01T10:00:01.000Z",
+      latestActivity: null,
+      nowText: "Now: Safari · 2m",
+      recentText: null,
+      lastRollupAt: null,
+      rollupCount: 0,
+    };
+    const entry = {
+      id: "activity-1",
+      occurredAt: "2026-05-01T10:00:00.000Z",
+      lastSeenAt: "2026-05-01T10:02:00.000Z",
+      dwellMs: 120_000,
+      appName: "Safari",
+      bundleId: "com.apple.Safari",
+      windowTitle: "Tess",
+      urlHost: "github.com",
+      urlPath: "/Flame119052/t3code",
+      source: "accessibility",
+    };
+    const capture = {
+      capturedAt: "2026-05-01T10:03:00.000Z",
+      appName: "Safari",
+      bundleId: "com.apple.Safari",
+      windowTitle: "Tess",
+      urlHost: "github.com",
+      urlPath: "/Flame119052/t3code",
+      source: "accessibility",
+      accessibilityText: "captured text",
+      ocrText: null,
+      screenshotUsed: false,
+      secureInputSkipped: false,
+      permission: "granted",
+      truncated: false,
+    };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(Response.json({ status }))
+      .mockResolvedValueOnce(Response.json({ entries: [entry] }))
+      .mockResolvedValueOnce(Response.json({ status }))
+      .mockResolvedValueOnce(Response.json({ status }))
+      .mockResolvedValueOnce(Response.json({ status }))
+      .mockResolvedValueOnce(Response.json({ status }))
+      .mockResolvedValueOnce(Response.json({ deleted: 1 }))
+      .mockResolvedValueOnce(Response.json({ capture, kept: false, memoryId: null }))
+      .mockResolvedValueOnce(
+        Response.json({ created: true, summary: "summary", memoryId: "memory-1", eventCount: 1 }),
+      )
+      .mockResolvedValueOnce(sseResponse([{ type: "activity_recorded", entry }]));
+    const connection = prepared(bearer);
+
+    await expect(getTessRuntimeActivity(connection, fetchMock)).resolves.toEqual({ status });
+    await expect(listTessRuntimeActivity(connection, { limit: 5 }, fetchMock)).resolves.toEqual({
+      entries: [entry],
+    });
+    await expect(
+      pauseTessRuntimeActivity(connection, { durationMs: 60_000 }, fetchMock),
+    ).resolves.toEqual({ status });
+    await expect(resumeTessRuntimeActivity(connection, fetchMock)).resolves.toEqual({ status });
+    await expect(
+      excludeTessRuntimeActivityApp(connection, { app: "Safari" }, fetchMock),
+    ).resolves.toEqual({ status });
+    await expect(
+      includeTessRuntimeActivityApp(connection, { app: "Safari" }, fetchMock),
+    ).resolves.toEqual({ status });
+    await expect(deleteTessRuntimeActivity(connection, { all: true }, fetchMock)).resolves.toEqual({
+      deleted: 1,
+    });
+    await expect(
+      deepLookTessRuntimeActivity(connection, { keep: false, maxChars: 500 }, fetchMock),
+    ).resolves.toEqual({ capture, kept: false, memoryId: null });
+    await expect(rollupTessRuntimeActivity(connection, fetchMock)).resolves.toEqual({
+      created: true,
+      summary: "summary",
+      memoryId: "memory-1",
+      eventCount: 1,
+    });
+    const events = await streamTessRuntimeActivityEvents({
+      prepared: connection,
+      fetch: fetchMock,
+    });
+    await expect(collect(events.events)).resolves.toEqual([
+      expect.objectContaining({ type: "activity_recorded" }),
+    ]);
+
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://tess.example.test/api/tess/runtime/activity",
+      "https://tess.example.test/api/tess/runtime/activity/list",
+      "https://tess.example.test/api/tess/runtime/activity/pause",
+      "https://tess.example.test/api/tess/runtime/activity/resume",
+      "https://tess.example.test/api/tess/runtime/activity/exclude",
+      "https://tess.example.test/api/tess/runtime/activity/include",
+      "https://tess.example.test/api/tess/runtime/activity/delete",
+      "https://tess.example.test/api/tess/runtime/activity/deep-look",
+      "https://tess.example.test/api/tess/runtime/activity/rollup",
+      "https://tess.example.test/api/tess/runtime/activity/events",
+    ]);
+  });
+
+  it("calls Tess session archive routes and reads archive events", async () => {
+    const summary = {
+      sessionId: "default-archive",
+      logicalSessionId: "default",
+      state: "ended",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:15:00.000Z",
+      endedAt: "2026-01-01T00:15:00.000Z",
+      endReason: "grace_expired",
+      summary: "Previous Tess session summary: Krish discussed Tess.",
+      messageCount: 2,
+      traceCount: 1,
+    };
+    const record = {
+      ...summary,
+      messages: [
+        { role: "user", content: "What were we doing?" },
+        { role: "assistant", content: "Tess." },
+      ],
+      traces: [],
+    };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(Response.json({ sessions: [summary] }))
+      .mockResolvedValueOnce(Response.json({ session: record }))
+      .mockResolvedValueOnce(Response.json({ deleted: true }))
+      .mockResolvedValueOnce(sseResponse([{ type: "session_archived", session: summary }]));
+    const connection = prepared(bearer);
+
+    await expect(listTessRuntimeSessions(connection, fetchMock)).resolves.toEqual({
+      sessions: [summary],
+    });
+    await expect(
+      readTessRuntimeSession(connection, { sessionId: summary.sessionId }, fetchMock),
+    ).resolves.toEqual({ session: record });
+    await expect(
+      deleteTessRuntimeSession(connection, { sessionId: summary.sessionId }, fetchMock),
+    ).resolves.toEqual({ deleted: true });
+    const events = await streamTessRuntimeSessionArchiveEvents({
+      prepared: connection,
+      fetch: fetchMock,
+    });
+    await expect(collect(events.events)).resolves.toEqual([
+      expect.objectContaining({ type: "session_archived" }),
+    ]);
+
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://tess.example.test/api/tess/runtime/sessions",
+      "https://tess.example.test/api/tess/runtime/sessions/read",
+      "https://tess.example.test/api/tess/runtime/sessions/delete",
+      "https://tess.example.test/api/tess/runtime/sessions/events",
+    ]);
+    expect(JSON.parse(String(fetchMock.mock.calls[1]![1]?.body))).toEqual({
+      sessionId: summary.sessionId,
+    });
+    expect(JSON.parse(String(fetchMock.mock.calls[2]![1]?.body))).toEqual({
+      sessionId: summary.sessionId,
+    });
   });
 });

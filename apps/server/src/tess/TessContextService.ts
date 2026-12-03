@@ -7,9 +7,11 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { ProjectService } from "../project/ProjectService.ts";
 import { ThreadSearch } from "../orchestration-v2/ThreadSearch.ts";
+import { TessActivityAwarenessService } from "./TessActivityAwarenessService.ts";
 import { TessKernelService } from "./TessKernelService.ts";
 import { TessLiveAwarenessService } from "./TessLiveAwarenessService.ts";
 import { TessProfileService } from "./TessProfileService.ts";
+import { TessSessionArchiveService } from "./TessSessionArchiveService.ts";
 import { TESS_OWNER_MEMORY_SCOPE } from "./TessMemoryService.ts";
 
 export class TessContextError extends Schema.TaggedError<TessContextError>()("TessContextError", {
@@ -86,6 +88,7 @@ export class TessContextService extends Context.Service<
       readonly providerInstanceId: string;
       readonly model: string;
       readonly mode?: "voice" | "chat" | "briefing";
+      readonly sessionId?: string;
     }) => Effect.Effect<TessAssembledContext>;
   }
 >()("t3/tess/TessContextService") {}
@@ -108,10 +111,12 @@ export const layer = Layer.effect(
     const projects = yield* ProjectService;
     const profiles = yield* TessProfileService;
     const live = yield* TessLiveAwarenessService;
+    const archives = yield* TessSessionArchiveService;
+    const activity = yield* TessActivityAwarenessService;
 
     const assemble: TessContextService["Service"]["assemble"] = Effect.fn(
       "TessContextService.assemble",
-    )(function* ({ input, messages, providerInstanceId, model, mode = "voice" }) {
+    )(function* ({ input, messages, providerInstanceId, model, mode = "voice", sessionId }) {
       const startedMs = yield* Clock.currentTimeMillis;
       const retentionOk = kernel.retentionOk(providerInstanceId, model);
       const transcript = messages.map(messageContentText).filter((text) => text.trim().length > 0);
@@ -177,12 +182,34 @@ export const layer = Layer.effect(
       const liveEffect = live
         .contextSummary({ limit: mode === "voice" ? 3 : 5 })
         .pipe(Effect.orElseSucceed(() => ""));
+      const previousSessionEffect =
+        messages.length === 0
+          ? archives.latestSummary(sessionId).pipe(Effect.orElseSucceed(() => null))
+          : Effect.succeed(null);
+      const activityEffect = retentionOk
+        ? activity.status.pipe(Effect.orElseSucceed(() => null))
+        : Effect.succeed(null);
 
-      const [kernelResult, threadResult, projectShells, ownerProfile, liveSummary] =
-        yield* Effect.all(
-          [memoryEffect, threadsEffect, projectsEffect, profileEffect, liveEffect],
-          { concurrency: "unbounded" },
-        );
+      const [
+        kernelResult,
+        threadResult,
+        projectShells,
+        ownerProfile,
+        liveSummary,
+        previousSession,
+        activityStatus,
+      ] = yield* Effect.all(
+        [
+          memoryEffect,
+          threadsEffect,
+          projectsEffect,
+          profileEffect,
+          liveEffect,
+          previousSessionEffect,
+          activityEffect,
+        ],
+        { concurrency: "unbounded" },
+      );
       if (kernelResult === null) return emptyContext;
 
       const terms = new Set(query.split(/\s+/).filter(Boolean));
@@ -264,6 +291,24 @@ export const layer = Layer.effect(
             text: kernelResult.contextBriefing,
             priority: 70,
             budget: mode === "voice" ? 100 : 360,
+          },
+          {
+            name: "Now",
+            text: activityStatus?.nowText?.replace(/^Now:\s*/, "") ?? "",
+            priority: 100,
+            budget: mode === "voice" ? 80 : 200,
+          },
+          {
+            name: "Recent activity",
+            text: mode === "voice" ? "" : (activityStatus?.recentText ?? ""),
+            priority: 70,
+            budget: mode === "voice" ? 0 : 300,
+          },
+          {
+            name: "Previous session",
+            text: previousSession ?? "",
+            priority: 90,
+            budget: mode === "voice" ? 140 : 320,
           },
           {
             name: "Live activity",

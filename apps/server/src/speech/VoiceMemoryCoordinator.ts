@@ -117,16 +117,14 @@ const make = Effect.sync(() => {
     return buildSnapshot();
   });
 
-  const unloadAll: VoiceMemoryCoordinator["Service"]["unloadAll"] = Effect.fn(
-    "VoiceMemoryCoordinator.unloadAll",
-  )(function* () {
+  const unloadAll: VoiceMemoryCoordinator["Service"]["unloadAll"] = Effect.gen(function* () {
     for (const slot of ["stt", "tts", "vad"] as const) {
       const target = slots[slot];
       if (!target.loaded || target.active || !target.unload) continue;
       yield* target.unload().pipe(Effect.ignore);
     }
     return buildSnapshot();
-  });
+  }).pipe(Effect.withSpan("VoiceMemoryCoordinator.unloadAll"));
 
   return VoiceMemoryCoordinator.of({
     report,

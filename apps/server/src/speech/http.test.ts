@@ -367,6 +367,7 @@ effectIt.effect.each([
         transcribe,
         startStream: () => Effect.fail(error),
         removeModel: () => Effect.fail(error),
+        detectSpeech: () => Effect.fail(error),
       });
       const api = HttpApi.make("environment").add(EnvironmentVoiceHttpApi);
       const { handler, dispose } = HttpRouter.toWebHandler(

@@ -1,9 +1,11 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import { fleetDigest } from "@t3tools/tess-kernel";
 import * as Effect from "effect/Effect";
+import { TessActivityAwarenessService } from "../../../tess/TessActivityAwarenessService.ts";
 import { TessKernelService } from "../../../tess/TessKernelService.ts";
 import { TessLiveAwarenessService } from "../../../tess/TessLiveAwarenessService.ts";
 import { TessProfileService } from "../../../tess/TessProfileService.ts";
+import { TessSessionArchiveService } from "../../../tess/TessSessionArchiveService.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { assertLiveCaller, readCaller, unavailable } from "../../threadAccess.ts";
 import { TessToolkit } from "./tools.ts";
@@ -206,5 +208,118 @@ export const layer = McpToolAccess.toLayer(TessToolkit, {
         const live = yield* TessLiveAwarenessService;
         return yield* live.restore(p.activityId).pipe(Effect.mapError(failed));
       }),
+  ),
+  tess_activity_status: McpToolAccess.readsAsCaller(() =>
+    Effect.gen(function* () {
+      yield* access;
+      const activity = yield* TessActivityAwarenessService;
+      return yield* activity.status.pipe(
+        Effect.map((status) => ({ status })),
+        Effect.mapError(failed),
+      );
+    }),
+  ),
+  tess_activity_list: McpToolAccess.readsAsCaller((p) =>
+    Effect.gen(function* () {
+      yield* access;
+      const activity = yield* TessActivityAwarenessService;
+      return yield* activity.list(p).pipe(Effect.mapError(failed));
+    }),
+  ),
+  tess_activity_pause: McpToolAccess.writesOwnerWork("pause Tess activity awareness", (p) =>
+    Effect.gen(function* () {
+      yield* access;
+      const activity = yield* TessActivityAwarenessService;
+      return yield* activity.pause(p.durationMs).pipe(
+        Effect.map((status) => ({ status })),
+        Effect.mapError(failed),
+      );
+    }),
+  ),
+  tess_activity_resume: McpToolAccess.writesOwnerWork("resume Tess activity awareness", () =>
+    Effect.gen(function* () {
+      yield* access;
+      const activity = yield* TessActivityAwarenessService;
+      return yield* activity.resume().pipe(
+        Effect.map((status) => ({ status })),
+        Effect.mapError(failed),
+      );
+    }),
+  ),
+  tess_activity_exclude_app: McpToolAccess.writesOwnerWork(
+    "exclude an app from Tess activity awareness",
+    (p) =>
+      Effect.gen(function* () {
+        yield* access;
+        const activity = yield* TessActivityAwarenessService;
+        return yield* activity.exclude(p.app).pipe(
+          Effect.map((status) => ({ status })),
+          Effect.mapError(failed),
+        );
+      }),
+  ),
+  tess_activity_include_app: McpToolAccess.writesOwnerWork(
+    "include an app in Tess activity awareness",
+    (p) =>
+      Effect.gen(function* () {
+        yield* access;
+        const activity = yield* TessActivityAwarenessService;
+        return yield* activity.include(p.app).pipe(
+          Effect.map((status) => ({ status })),
+          Effect.mapError(failed),
+        );
+      }),
+  ),
+  tess_activity_delete: McpToolAccess.writesOwnerWork("delete Tess activity history", (p) =>
+    Effect.gen(function* () {
+      yield* access;
+      const activity = yield* TessActivityAwarenessService;
+      return yield* activity.deleteRange(p).pipe(Effect.mapError(failed));
+    }),
+  ),
+  tess_activity_deep_look: McpToolAccess.writesOwnerWork(
+    "read the focused window with Tess activity awareness",
+    (p) =>
+      Effect.gen(function* () {
+        yield* access;
+        const activity = yield* TessActivityAwarenessService;
+        return yield* activity
+          .deepLook({ keep: p.keep ?? false, maxChars: p.maxChars ?? 4_000 })
+          .pipe(Effect.mapError(failed));
+      }),
+  ),
+  tess_activity_rollup: McpToolAccess.writesOwnerWork("roll up Tess activity history", () =>
+    Effect.gen(function* () {
+      yield* access;
+      const activity = yield* TessActivityAwarenessService;
+      return yield* activity.rollupNow().pipe(Effect.mapError(failed));
+    }),
+  ),
+  tess_sessions_list: McpToolAccess.readsAsCaller(() =>
+    Effect.gen(function* () {
+      yield* access;
+      const archives = yield* TessSessionArchiveService;
+      return yield* archives.list.pipe(
+        Effect.map((sessions) => ({ sessions })),
+        Effect.mapError(failed),
+      );
+    }),
+  ),
+  tess_sessions_read: McpToolAccess.readsAsCaller((p) =>
+    Effect.gen(function* () {
+      yield* access;
+      const archives = yield* TessSessionArchiveService;
+      return yield* archives.read(p.sessionId).pipe(
+        Effect.map((session) => ({ session })),
+        Effect.mapError(failed),
+      );
+    }),
+  ),
+  tess_sessions_delete: McpToolAccess.writesOwnerWork("delete an archived Tess session", (p) =>
+    Effect.gen(function* () {
+      yield* access;
+      const archives = yield* TessSessionArchiveService;
+      return yield* archives.delete(p.sessionId).pipe(Effect.mapError(failed));
+    }),
   ),
 });

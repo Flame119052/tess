@@ -14,6 +14,7 @@ import {
 } from "@t3tools/shared/tessSessionReply";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -41,7 +42,7 @@ export function buildSessionEndPrompt(inactivityTimeoutMs: number): string {
   return `We've been quiet for ${quiet}. Alright if I end this session and start fresh next time?`;
 }
 
-/** What the runtime does when a session closes: clear its history and warm a fresh session. */
+/** What the runtime does when a session closes: archive it, rotate memory, and warm a fresh session. */
 export interface TessSessionEndedOutcome {
   readonly sessionId: string;
   readonly reason: TessSessionEndReason;
@@ -166,11 +167,13 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
       inactivityTimeoutMs: config.inactivityTimeoutMs,
       endPromptGraceMs: config.endPromptGraceMs,
       promptExpiresAt:
-        record?.promptExpiresAtMs == null ? null : new Date(record.promptExpiresAtMs).toISOString(),
+        record?.promptExpiresAtMs == null
+          ? null
+          : DateTime.formatIso(DateTime.makeUnsafe(record.promptExpiresAtMs)),
     } satisfies TessSessionStatus;
   });
 
-  /** Closes a session, publishes the event, then runs the runtime's cleanup in place. */
+  /** Closes a session, runs the runtime's archive and rotation cleanup, then publishes the event. */
   const endRecord = Effect.fn("TessSessionLifecycle.endRecord")(function* (input: {
     readonly sessionId: string;
     readonly reason: TessSessionEndReason;
@@ -194,11 +197,6 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
     });
     if (ended === undefined) return false;
     yield* cancelTimer(input.sessionId);
-    yield* PubSub.publish(changes, {
-      type: "session_ended",
-      sessionId: input.sessionId,
-      reason: input.reason,
-    });
     const handler = yield* Ref.get(endedHandlerRef);
     yield* handler({
       sessionId: input.sessionId,
@@ -207,13 +205,18 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
       endedAtMs: ended.endedAt,
       durationMs: Math.max(0, ended.endedAt - ended.record.startedAtMs),
     }).pipe(
-      Effect.catch((cause) =>
+      Effect.catchCause((cause) =>
         Effect.logWarning("Tess session close handler failed.", {
           cause,
           sessionId: input.sessionId,
         }),
       ),
     );
+    yield* PubSub.publish(changes, {
+      type: "session_ended",
+      sessionId: input.sessionId,
+      reason: input.reason,
+    });
     return true;
   });
 
@@ -254,7 +257,7 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
       prompt: buildSessionEndPrompt(config.inactivityTimeoutMs),
       inactivityTimeoutMs: config.inactivityTimeoutMs,
       endPromptGraceMs: config.endPromptGraceMs,
-      expiresAt: new Date(prompt.expiresAtMs).toISOString(),
+      expiresAt: DateTime.formatIso(DateTime.makeUnsafe(prompt.expiresAtMs)),
     });
     yield* Effect.sleep(Duration.millis(Math.max(0, config.endPromptGraceMs)));
     // This fiber owns the timer entry: clearing it must not interrupt the cleanup below.
@@ -404,6 +407,12 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
     } satisfies TessSessionRespondResult;
   });
 
+  const registerEndedHandler = Effect.fn("TessSessionLifecycle.registerEndedHandler")(function* (
+    handler: TessSessionEndedHandler,
+  ) {
+    yield* Ref.set(endedHandlerRef, handler);
+  });
+
   return TessSessionLifecycle.of({
     status,
     noteActivity,
@@ -413,7 +422,7 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
     get events() {
       return Stream.fromPubSub(changes);
     },
-    registerEndedHandler: (handler) => Ref.set(endedHandlerRef, handler),
+    registerEndedHandler,
   });
 });
 

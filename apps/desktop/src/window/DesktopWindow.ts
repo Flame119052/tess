@@ -1,4 +1,5 @@
 import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -1115,7 +1116,10 @@ export const make = Effect.gen(function* () {
       },
     );
     loadApplication();
-    if (environment.isDevelopment && process.env.T3CODE_NO_DEVTOOLS !== "1") {
+    const devToolsOverride = yield* Config.String("T3CODE_NO_DEVTOOLS").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    if (environment.isDevelopment && devToolsOverride !== "1") {
       window.webContents.openDevTools({ mode: "detach" });
     }
 
