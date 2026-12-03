@@ -374,12 +374,47 @@ const crossSeeds: ReadonlyArray<CaseSeed> = [
   };
 });
 
+const cheapCaseIds = new Set([
+  "time-pos-1",
+  "time-neg-1",
+  "list-pos-1",
+  "list-neg-1",
+  "summary-pos-1",
+  "summary-neg-1",
+  "cross-1",
+  "cross-2",
+]);
+const heldoutCaseIds = new Set([
+  "time-pos-6",
+  "time-neg-5",
+  "time-none-2",
+  "list-pos-6",
+  "list-neg-5",
+  "list-none-2",
+  "summary-pos-6",
+  "summary-neg-5",
+  "summary-none-2",
+  "cross-10",
+  "cross-11",
+  "cross-12",
+  "cross-13",
+]);
+
+const operationalSplit = (entry: TessRsiReplayCase): TessRsiReplayCase => ({
+  ...entry,
+  split: cheapCaseIds.has(entry.id)
+    ? "cheap"
+    : heldoutCaseIds.has(entry.id)
+      ? "heldout"
+      : "expensive",
+});
+
 export const syntheticTessReplayCases: ReadonlyArray<TessRsiReplayCase> = [
   ...timeSeeds.map((seed, index) => makeCase(seed, index, 2, 8)),
   ...listSeeds.map((seed, index) => makeCase(seed, index, 2, 8)),
   ...summarySeeds.map((seed, index) => makeCase(seed, index, 2, 8)),
   ...crossSeeds.map((seed, index) => makeCase(seed, index, 2, 7)),
-];
+].map(operationalSplit);
 
 const normalize = (value: string) => value.toLocaleLowerCase();
 

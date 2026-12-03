@@ -17,6 +17,10 @@ describe("TessRsiReplay", () => {
     expect(syntheticTessReplayCases.filter((entry) => entry.split === "heldout")).toHaveLength(13);
     expect(new Set(syntheticTessReplayCases.map((entry) => entry.id)).size).toBe(52);
     expect(syntheticTessReplayCases.every((entry) => entry.passChecks.length > 0)).toBe(true);
+    const cheapIds = syntheticTessReplayCases.flatMap((entry) =>
+      entry.split === "cheap" ? [entry.id] : [],
+    );
+    expect(cheapIds).toEqual(expect.arrayContaining(["time-neg-1", "list-neg-1", "summary-neg-1"]));
   });
 
   it("scores the baseline deterministically and finds boundary failures", () => {
