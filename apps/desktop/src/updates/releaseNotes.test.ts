@@ -46,6 +46,46 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
     });
   });
 
+  it("filters internal fork noise from the real 20261202.1834 notes", () => {
+    const result = normalizeDesktopUpdateReleaseNotes(
+      `<ul>
+<li>fix(fork): fork releases carry T3 Connect&#39;s public sign-in config</li>
+<li>fix(fork): t3-ship remembers launch checks that failed</li>
+<li>fix(fork): a failed release typecheck names its failing tasks</li>
+<li>fix(desktop): t3-ship handoff tests typecheck again</li>
+<li>fix(fork): release typecheck runs one package at a time so it stops running out of memory</li>
+<li>test(server): reproduce stale peer loopback routes</li>
+<li>fix(server): remove stale peer loopback routes</li>
+<li>fix(client-runtime): provider sync keeps which ACP agent a provider runs and skips machine-only agents</li>
+<li>fix(server): a malformed saved peer route cannot break route filtering</li>
+<li>test(providers): reproduce passive probe regressions</li>
+<li>fix(providers): keep ACP health checks passive and diagnosable</li>
+<li>fix(provider-devin): move usage scans off the event loop</li>
+<li>fix(providers): keep periodic provider checks as before; fix sync, scan and peer-route review findings</li>
+</ul>`,
+      "0.1.12-nightly.20261202.1834",
+      "nightly",
+    );
+
+    expect(result).toEqual({
+      releaseNotes: [
+        {
+          version: "0.1.12-nightly.20261202.1834",
+          releasedAt: "2026-12-02",
+          items: [
+            "fix(provider-devin): move usage scans off the event loop",
+            "fix(providers): keep ACP health checks passive and diagnosable",
+            "fix(server): a malformed saved peer route cannot break route filtering",
+            "fix(client-runtime): provider sync keeps which ACP agent a provider runs and skips machine-only agents",
+            "fix(server): remove stale peer loopback routes",
+          ],
+          totalItems: 5,
+        },
+      ],
+      omittedReleaseCount: 0,
+    });
+  });
+
   it("excludes a GitHub HTML contributor section", () => {
     const result = normalizeDesktopUpdateReleaseNotes(
       "<h2>What's Changed</h2><ul><li>Older fix</li><li>Newer fix</li></ul>" +
