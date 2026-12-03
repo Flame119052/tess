@@ -125,7 +125,10 @@ export const layer = Layer.effect(
             retentionOk && hasQuery
               ? stores.memory.recallAll({ query, limit: 4, subject: "owner" })
               : [];
-          return { current, memories, openProposals: stores.genome.inbox().length };
+          const profileCard = retentionOk
+            ? stores.personal.profileCard(mode === "voice" ? 180 : 600).text
+            : "";
+          return { current, memories, profileCard, openProposals: stores.genome.inbox().length };
         })
         .pipe(Effect.orElseSucceed(() => null));
       const threadsEffect = hasQuery
@@ -187,7 +190,7 @@ export const layer = Layer.effect(
         genomeGeneration: kernelResult.current.genomeGeneration,
         retentionOk,
         project: selectedProjects[0]?.id ?? TESS_OWNER_MEMORY_SCOPE,
-        ownerProfile:
+        ownerProfile: [
           ownerProfile === null
             ? "Owner: Krish."
             : [
@@ -207,6 +210,10 @@ export const layer = Layer.effect(
               ]
                 .filter((line): line is string => line !== null)
                 .join(" "),
+          kernelResult.profileCard,
+        ]
+          .filter(Boolean)
+          .join("\n"),
         projectSummary: "",
         openProposals: kernelResult.openProposals,
       });

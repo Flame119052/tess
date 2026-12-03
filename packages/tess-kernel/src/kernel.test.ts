@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vite-plus/test";
 import { DreamJournal } from "./dream/DreamJournal.ts";
+import { PersonalMemoryStore } from "./memory/PersonalMemoryStore.ts";
 import {
   budgetContextSources,
   ContextAssembler,
@@ -32,6 +33,72 @@ afterEach(() => {
 });
 const base = { kind: "semantic" as const, scope: "project", provenance: "thread" };
 const recall = (query: string) => store.recall({ scope: base.scope, query });
+
+it("keeps aliases subject-scoped and returns ambiguity instead of choosing", () => {
+  const personal = new PersonalMemoryStore(db);
+  const owner = store.remember({
+    ...base,
+    text: "project aliases; never mention private topic",
+    subject: "owner",
+  });
+  const guest = store.remember({ ...base, text: "guest alias", subject: "guest:one" });
+  personal.addAlias({
+    phrase: "the system",
+    entityId: "project:a",
+    scope: "project",
+    subject: "owner",
+    sourceId: owner,
+  });
+  personal.addAlias({
+    phrase: "the system",
+    entityId: "project:b",
+    scope: "project",
+    subject: "owner",
+    sourceId: owner,
+  });
+  personal.addAlias({
+    phrase: "the system",
+    entityId: "project:c",
+    scope: "project",
+    subject: "guest:one",
+    sourceId: guest,
+  });
+  expect(
+    personal
+      .resolveAlias({ phrase: "The System", scope: "project", subject: "owner" })
+      .map((alias) => alias.entityId),
+  ).toEqual(["project:a", "project:b"]);
+  expect(
+    personal.resolveAlias({ phrase: "the system", scope: "project", subject: "unknown" }),
+  ).toEqual([]);
+  expect(() => personal.addNeverSay({ phrase: "private topic", sourceId: guest })).toThrow();
+  personal.addNeverSay({ phrase: "private topic", sourceId: owner });
+  const preview = store.forget(base.scope, { id: owner }, { phase: "preview" });
+  if (preview.phase !== "preview") throw new Error("Expected preview");
+  store.forget(base.scope, { id: owner }, { phase: "confirm", token: preview.token });
+  expect(
+    personal.resolveAlias({ phrase: "the system", scope: "project", subject: "owner" }),
+  ).toEqual([]);
+  expect(personal.listNeverSay()).toEqual([]);
+  expect(
+    personal.resolveAlias({ phrase: "the system", scope: "project", subject: "guest:one" }),
+  ).toHaveLength(1);
+});
+
+it("builds a dated profile card solely from owner entries within its byte budget", () => {
+  const personal = new PersonalMemoryStore(db);
+  store.remember({ ...base, text: "prefers short answers", layer: "profile", subject: "owner" });
+  store.remember({
+    ...base,
+    text: "guest likes long answers",
+    layer: "profile",
+    subject: "guest:one",
+  });
+  const card = personal.profileCard(100);
+  expect(card.text).toMatch(/^\d{4}-\d{2}-\d{2}: prefers short answers$/);
+  expect(card.bytes).toBe(Buffer.byteLength(card.text));
+  expect(personal.profileCard(4).text).toBe("");
+});
 
 it("forgets dream descendants and journal text with a confirmation bound to the full impact", () => {
   const journal = new DreamJournal(db);

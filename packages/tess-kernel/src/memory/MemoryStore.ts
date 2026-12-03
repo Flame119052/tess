@@ -313,6 +313,16 @@ export class MemoryStore {
           "SELECT id,text,revision FROM memories WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id",
         )
         .all(idsJson);
+      const aliases = this.#db.sql
+        .prepare(
+          "SELECT * FROM memory_aliases WHERE source_id IN (SELECT value FROM json_each(?)) ORDER BY id",
+        )
+        .all(idsJson);
+      const rules = this.#db.sql
+        .prepare(
+          "SELECT * FROM memory_never_say WHERE source_id IN (SELECT value FROM json_each(?)) ORDER BY id",
+        )
+        .all(idsJson);
       const token = NodeCrypto.createHmac("sha256", this.#key)
         .update(
           JSON.stringify([
@@ -321,6 +331,8 @@ export class MemoryStore {
             selector,
             rows.map((r) => [r.id, r.revision]),
             changes,
+            aliases,
+            rules,
           ]),
         )
         .digest("hex");
@@ -344,6 +356,12 @@ export class MemoryStore {
       this.#db.sql
         .prepare("DELETE FROM dream_changes WHERE id IN (SELECT value FROM json_each(?))")
         .run(JSON.stringify(changes.map((change) => change.id)));
+      this.#db.sql
+        .prepare("DELETE FROM memory_aliases WHERE source_id IN (SELECT value FROM json_each(?))")
+        .run(idsJson);
+      this.#db.sql
+        .prepare("DELETE FROM memory_never_say WHERE source_id IN (SELECT value FROM json_each(?))")
+        .run(idsJson);
       this.#db.sql.exec(
         "DELETE FROM dream_runs WHERE NOT EXISTS (SELECT 1 FROM dream_changes WHERE dream_id=dream_runs.id)",
       );

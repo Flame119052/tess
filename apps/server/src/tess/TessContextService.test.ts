@@ -81,6 +81,24 @@ it.effect(
           subject: "owner",
         }),
       );
+      yield* kernel.run((stores) => {
+        stores.memory.remember({
+          text: "prefers accessible examples",
+          kind: "semantic",
+          layer: "profile",
+          scope: "tess/owner",
+          provenance: "test",
+          subject: "owner",
+        });
+        stores.memory.remember({
+          text: "guest private preference",
+          kind: "semantic",
+          layer: "profile",
+          scope: "tess/owner",
+          provenance: "test",
+          subject: "guest:test",
+        });
+      });
       const profiles = yield* TessProfileService.TessProfileService;
       yield* profiles.update({ tone: "direct", names: { "study app": "Lira" } });
       const live = yield* TessLiveAwarenessService.TessLiveAwarenessService;
@@ -109,6 +127,8 @@ it.effect(
       expect(assembled.projectIds).toEqual([projectId]);
       expect(assembled.threadIds).toEqual([threadId]);
       expect(assembled.text).toContain("Memory: Krish's Tess runtime kernel");
+      expect(assembled.text).toContain("prefers accessible examples");
+      expect(assembled.text).not.toContain("guest private preference");
       expect(assembled.text).toContain("Project: T3 Code");
       expect(assembled.text).toContain("Thread: Tess runtime kernel");
       expect(assembled.text).toContain("Recent: Krish: We were talking");

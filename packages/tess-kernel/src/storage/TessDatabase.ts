@@ -48,6 +48,15 @@ const schema = `
     status TEXT NOT NULL CHECK(status IN ('pending','accepted','rejected','rolled_back')),
     result_id TEXT, result_revision INTEGER, previous_text TEXT
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS memory_aliases (
+    id TEXT PRIMARY KEY, phrase TEXT NOT NULL, entity_id TEXT NOT NULL, scope TEXT NOT NULL,
+    subject TEXT NOT NULL, source_id TEXT NOT NULL, created INTEGER NOT NULL,
+    UNIQUE(phrase,entity_id,scope,subject)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS memory_never_say (
+    id TEXT PRIMARY KEY, phrase TEXT NOT NULL, source_id TEXT NOT NULL, created INTEGER NOT NULL,
+    UNIQUE(phrase)
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS genomes (hash TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
   CREATE TABLE IF NOT EXISTS genome_head (singleton INTEGER PRIMARY KEY CHECK(singleton=1), hash TEXT NOT NULL REFERENCES genomes(hash)) STRICT;
   CREATE TABLE IF NOT EXISTS audit_ledger (
