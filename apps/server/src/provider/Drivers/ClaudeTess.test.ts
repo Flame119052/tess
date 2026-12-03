@@ -250,6 +250,7 @@ describe("ClaudeTess", () => {
           command: "npx",
           args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp/notes"],
           env: { CONNECTOR_ENV: "stdio-secret" },
+          alwaysLoad: true,
         },
         github: {
           type: "http",
@@ -259,6 +260,7 @@ describe("ClaudeTess", () => {
         },
       });
       expect(options?.strictMcpConfig).toBe(true);
+      expect(options?.permissionMode).toBe("default");
       expect(options?.settingSources).toEqual([]);
       expect(options?.systemPrompt).toEqual({
         type: "custom",
@@ -266,6 +268,37 @@ describe("ClaudeTess", () => {
         snapshot: true,
       });
       expect(options?.pathToClaudeCodeExecutable).toBe("/usr/local/bin/claude");
+
+      const canUseTool = options?.canUseTool;
+      if (canUseTool === undefined) throw new Error("Claude connector permissions were not wired.");
+      const permissionOptions = {
+        signal: new AbortController().signal,
+        toolUseID: "tool-use-1",
+        requestId: "permission-request-1",
+      };
+      const decisionFor = (toolName: string, mcpServer?: { name: string; source: string }) =>
+        Effect.promise(() =>
+          canUseTool(
+            toolName,
+            {},
+            {
+              ...permissionOptions,
+              ...(mcpServer === undefined ? {} : { mcpServer }),
+            },
+          ),
+        );
+      expect(yield* decisionFor("mcp__files__read_file")).toEqual({ behavior: "allow" });
+      expect(yield* decisionFor("mcp__files__write_file")).toEqual({
+        behavior: "deny",
+        message: 'Tess connector "files" is not scoped to use "write_file".',
+      });
+      expect(
+        yield* decisionFor("mcp__github__get_issue", { name: "github", source: "dynamic" }),
+      ).toEqual({ behavior: "allow" });
+      expect(yield* decisionFor("Bash")).toEqual({
+        behavior: "deny",
+        message: "Tess only allows tools from its configured MCP connectors.",
+      });
     }),
   );
 
@@ -281,6 +314,8 @@ describe("ClaudeTess", () => {
       expect(options).not.toHaveProperty("skills");
       expect(options).not.toHaveProperty("mcpServers");
       expect(options).not.toHaveProperty("strictMcpConfig");
+      expect(options).not.toHaveProperty("permissionMode");
+      expect(options).not.toHaveProperty("canUseTool");
       expect(options).not.toHaveProperty("settingSources");
       expect(options).not.toHaveProperty("systemPrompt");
     }),

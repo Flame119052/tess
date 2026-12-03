@@ -10,6 +10,7 @@ import {
   flushTessTextToolProtocol,
   initialTessTextToolProtocolState,
   type ProviderTessCapability,
+  type ProviderTessMcpServer,
   type ProviderTessModelStreamChunk,
   type ProviderTessSession,
   type TextProtocolState,
@@ -128,16 +129,57 @@ const claudeMcpServers = (
             command: server.command,
             args: [...server.args],
             env: { ...server.env },
+            // Tess connector tools should be direct voice-turn tools, not hidden behind tool search.
+            alwaysLoad: true,
           }
         : {
             type: "http" as const,
             url: server.url,
             headers: { ...server.headers },
-            // Tess connector tools should be direct voice-turn tools, not hidden behind tool search.
             alwaysLoad: true,
           },
     ]),
   );
+
+// Claude normalizes MCP server names in fully-qualified tool names this way.
+const normalizeClaudeMcpServerName = (name: string) => name.replace(/[^a-zA-Z0-9_-]/g, "_");
+
+const claudeConnectorName = (
+  toolName: string,
+  servers: ReadonlyArray<ProviderTessMcpServer>,
+  reportedName: string | undefined,
+) => {
+  if (reportedName !== undefined) return reportedName;
+  const matches = servers.filter((server) =>
+    toolName.startsWith(`mcp__${normalizeClaudeMcpServerName(server.name)}__`),
+  );
+  return matches.length === 1 ? matches[0]?.name : undefined;
+};
+
+/** Connector tool scopes are execution policy too, not just configuration metadata. */
+const claudeCanUseConnectorTool = (
+  servers: ReadonlyArray<ProviderTessMcpServer>,
+): NonNullable<ClaudeQueryOptions["canUseTool"]> => {
+  const byName = new Map(servers.map((server) => [server.name, new Set(server.enabledTools)]));
+  return async (toolName, _input, options) => {
+    const serverName = claudeConnectorName(toolName, servers, options.mcpServer?.name);
+    const server = serverName === undefined ? undefined : byName.get(serverName);
+    if (serverName === undefined || server === undefined) {
+      return {
+        behavior: "deny" as const,
+        message: "Tess only allows tools from its configured MCP connectors.",
+      };
+    }
+    if (server.size === 0) return { behavior: "allow" as const };
+    const prefix = `mcp__${normalizeClaudeMcpServerName(serverName)}__`;
+    const exposedName = toolName.startsWith(prefix) ? toolName.slice(prefix.length) : toolName;
+    if (server.has(exposedName) || server.has(toolName)) return { behavior: "allow" as const };
+    return {
+      behavior: "deny" as const,
+      message: `Tess connector "${serverName}" is not scoped to use "${exposedName}".`,
+    };
+  };
+};
 
 /** Claude's streaming-input SDK process, narrowed to Tess's voice-only surface. */
 export const makeClaudeTessCapability = Effect.fn("makeClaudeTessCapability")(function* (
@@ -154,6 +196,7 @@ export const makeClaudeTessCapability = Effect.fn("makeClaudeTessCapability")(fu
   ) {
     const promptQueue = new AsyncUserMessageQueue();
     const lean = input.configuration !== "default";
+    const connectorServers = request.mcpServers ?? [];
     const options: ClaudeQueryOptions = {
       model: request.model,
       cwd: input.cwd,
@@ -163,8 +206,10 @@ export const makeClaudeTessCapability = Effect.fn("makeClaudeTessCapability")(fu
         ? {
             tools: [],
             skills: [],
-            mcpServers: claudeMcpServers(request.mcpServers ?? []),
+            mcpServers: claudeMcpServers(connectorServers),
             strictMcpConfig: true,
+            permissionMode: "default" as const,
+            canUseTool: claudeCanUseConnectorTool(connectorServers),
             // Tess owns the whole persona. The Claude Code preset would reintroduce coding-agent instructions.
             systemPrompt: { type: "custom" as const, prompt: request.systemPrompt, snapshot: true },
             // The merged instance env already carries endpoint settings; project hooks and skills stay out.
