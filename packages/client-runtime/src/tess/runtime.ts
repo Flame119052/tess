@@ -33,6 +33,10 @@ import {
   TESS_RUNTIME_SESSION_EVENTS_PATH,
   TESS_RUNTIME_SESSION_MAINTAIN_PATH,
   TESS_RUNTIME_SESSION_RESPOND_PATH,
+  TESS_RUNTIME_SESSIONS_PATH,
+  TESS_RUNTIME_SESSION_READ_PATH,
+  TESS_RUNTIME_SESSION_DELETE_PATH,
+  TESS_RUNTIME_SESSION_ARCHIVE_EVENTS_PATH,
   TESS_RUNTIME_STATUS_PATH,
   TESS_RUNTIME_TURN_PATH,
   TessLiveActivityEvent,
@@ -42,6 +46,7 @@ import {
   TessProactiveEvent,
   TessProfileEvent,
   TessRuntimeSessionEvent,
+  TessSessionArchiveEvent,
   TessRuntimeStreamEvent,
   type TessIntentDecisionRequest,
   type TessIntentDecisionResponse,
@@ -83,6 +88,10 @@ import {
   type TessRuntimeSessionRespondResponse,
   type TessRuntimeStatus,
   type TessRuntimeTurnRequest,
+  type TessSessionArchiveDeleteRequest,
+  type TessSessionArchiveDeleteResponse,
+  type TessSessionArchiveListResponse,
+  type TessSessionArchiveReadResponse,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -128,6 +137,9 @@ const decodePersonalMemoryEvent = Schema.decodeUnknownOption(
 );
 const decodeDreamEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessDreamEvent));
 const decodeLiveEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessLiveActivityEvent));
+const decodeArchiveEvent = Schema.decodeUnknownOption(
+  Schema.fromJsonString(TessSessionArchiveEvent),
+);
 
 type Fetch = typeof globalThis.fetch;
 
@@ -877,6 +889,44 @@ export const previewTessRuntimeContext = (
     fetchFn,
   ) as Promise<TessContextPreviewResponse>;
 
+/** Lists Tess's own archived sessions. Lifecycle compaction preserves these on local disk. */
+export const listTessRuntimeSessions = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessSessionArchiveListResponse> =>
+  call(
+    prepared,
+    TESS_RUNTIME_SESSIONS_PATH,
+    { method: "GET" },
+    fetchFn,
+  ) as Promise<TessSessionArchiveListResponse>;
+
+/** Reads one archived Tess session, including the complete transcript and turn traces. */
+export const readTessRuntimeSession = (
+  prepared: PreparedConnection,
+  request: TessSessionArchiveDeleteRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessSessionArchiveReadResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_SESSION_READ_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessSessionArchiveReadResponse>;
+
+/** The only deletion path for archived history: explicit, owner-triggered, and separate from lifecycle close. */
+export const deleteTessRuntimeSession = (
+  prepared: PreparedConnection,
+  request: TessSessionArchiveDeleteRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessSessionArchiveDeleteResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_SESSION_DELETE_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessSessionArchiveDeleteResponse>;
+
 interface TessRuntimeEventStream<Event> {
   readonly events: AsyncIterable<Event>;
   readonly abort: () => void;
@@ -938,6 +988,7 @@ export type TessRuntimeProfileEventStream = TessRuntimeEventStream<TessProfileEv
 export type TessPersonalMemoryEventStream = TessRuntimeEventStream<TessPersonalMemoryEvent>;
 export type TessDreamEventStream = TessRuntimeEventStream<TessDreamEvent>;
 export type TessRuntimeLiveActivityEventStream = TessRuntimeEventStream<TessLiveActivityEvent>;
+export type TessRuntimeSessionArchiveEventStream = TessRuntimeEventStream<TessSessionArchiveEvent>;
 
 export const streamTessRuntimeProfileEvents = (input: {
   readonly prepared: PreparedConnection;
@@ -985,4 +1036,16 @@ export const streamTessRuntimeLiveActivityEvents = (input: {
     path: TESS_RUNTIME_LIVE_EVENTS_PATH,
     decode: decodeLiveEvent,
     empty: emptyTypedEvents<TessLiveActivityEvent>,
+  });
+
+export const streamTessRuntimeSessionArchiveEvents = (input: {
+  readonly prepared: PreparedConnection;
+  readonly signal?: AbortSignal;
+  readonly fetch?: Fetch;
+}): Promise<TessRuntimeSessionArchiveEventStream> =>
+  openTessEventStream({
+    ...input,
+    path: TESS_RUNTIME_SESSION_ARCHIVE_EVENTS_PATH,
+    decode: decodeArchiveEvent,
+    empty: emptyTypedEvents<TessSessionArchiveEvent>,
   });

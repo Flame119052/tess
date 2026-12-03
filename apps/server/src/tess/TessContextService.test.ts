@@ -12,6 +12,7 @@ import * as TessContextService from "./TessContextService.ts";
 import * as TessKernel from "./TessKernelService.ts";
 import * as TessLiveAwarenessService from "./TessLiveAwarenessService.ts";
 import * as TessProfileService from "./TessProfileService.ts";
+import * as TessSessionArchiveService from "./TessSessionArchiveService.ts";
 
 const projectId = ProjectId.make("project:tess");
 const threadId = ThreadId.make("thread:tess-runtime");
@@ -26,10 +27,16 @@ const layerKernel = TessKernel.layer.pipe(
   Layer.provide(NodeServices.layer),
 );
 const layerProfile = TessProfileService.layer.pipe(Layer.provide(layerKernel));
+const layerNoArchivedSessions = Layer.mock(TessSessionArchiveService.TessSessionArchiveService)({
+  latestSummary: () =>
+    Effect.succeed("Previous Tess session summary: Krish discussed the runtime kernel."),
+});
+
 const layerContextOnly = TessContextService.layer.pipe(
   Layer.provide(layerKernel),
   Layer.provide(layerProfile),
   Layer.provide(TessLiveAwarenessService.layerState),
+  Layer.provide(layerNoArchivedSessions),
   Layer.provide(
     Layer.mock(ThreadSearch)({
       searchThreads: () =>
@@ -213,5 +220,21 @@ it.effect("resolves scoped owner aliases when retrieving vague references", () =
     });
     expect(assembled.memoryIds).toContain(target);
     expect(assembled.text).toContain("project:study-command-center");
+  }).pipe(Effect.provide(layerTest), Effect.scoped),
+);
+
+it.effect("carries the previous session summary into the first turn of a new session", () =>
+  Effect.gen(function* () {
+    const contexts = yield* TessContextService.TessContextService;
+    const assembled = yield* contexts.assemble({
+      input: "what were we doing?",
+      messages: [],
+      providerInstanceId: "codex",
+      model: "gpt-5",
+      sessionId: "default",
+    });
+    expect(assembled.text).toContain(
+      "Previous session: Previous Tess session summary: Krish discussed the runtime kernel.",
+    );
   }).pipe(Effect.provide(layerTest), Effect.scoped),
 );

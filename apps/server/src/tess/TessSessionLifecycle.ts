@@ -41,7 +41,7 @@ export function buildSessionEndPrompt(inactivityTimeoutMs: number): string {
   return `We've been quiet for ${quiet}. Alright if I end this session and start fresh next time?`;
 }
 
-/** What the runtime does when a session closes: clear its history and warm a fresh session. */
+/** What the runtime does when a session closes: archive it, rotate memory, and warm a fresh session. */
 export interface TessSessionEndedOutcome {
   readonly sessionId: string;
   readonly reason: TessSessionEndReason;
@@ -170,7 +170,7 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
     } satisfies TessSessionStatus;
   });
 
-  /** Closes a session, publishes the event, then runs the runtime's cleanup in place. */
+  /** Closes a session, runs the runtime's archive and rotation cleanup, then publishes the event. */
   const endRecord = Effect.fn("TessSessionLifecycle.endRecord")(function* (input: {
     readonly sessionId: string;
     readonly reason: TessSessionEndReason;
@@ -194,11 +194,6 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
     });
     if (ended === undefined) return false;
     yield* cancelTimer(input.sessionId);
-    yield* PubSub.publish(changes, {
-      type: "session_ended",
-      sessionId: input.sessionId,
-      reason: input.reason,
-    });
     const handler = yield* Ref.get(endedHandlerRef);
     yield* handler({
       sessionId: input.sessionId,
@@ -214,6 +209,11 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
         }),
       ),
     );
+    yield* PubSub.publish(changes, {
+      type: "session_ended",
+      sessionId: input.sessionId,
+      reason: input.reason,
+    });
     return true;
   });
 

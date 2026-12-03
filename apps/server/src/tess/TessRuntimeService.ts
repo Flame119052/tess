@@ -48,6 +48,7 @@ import * as TessMemoryService from "./TessMemoryService.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import { TessNeverSayFilter } from "./TessNeverSayFilter.ts";
 import * as TessProactiveService from "./TessProactiveService.ts";
+import * as TessSessionArchiveService from "./TessSessionArchiveService.ts";
 import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
 import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
@@ -110,6 +111,11 @@ export class TessRuntimeService extends Context.Service<
 interface SessionHistory {
   readonly messages: ReadonlyArray<TessTraceMessage>;
   readonly updatedAt: string;
+}
+
+interface ActiveSessionArchive {
+  readonly sessionId: string;
+  readonly startedAtMs: number;
 }
 
 interface ActiveTurnHandle {
@@ -212,17 +218,74 @@ const make = Effect.gen(function* () {
   const contextService = yield* TessContextService.TessContextService;
   const memoryService = yield* TessMemoryService.TessMemoryService;
   const proactiveService = yield* TessProactiveService.TessProactiveService;
+  const sessionArchives = yield* TessSessionArchiveService.TessSessionArchiveService;
   const clock = yield* Clock.Clock;
 
   const sessionsRef = yield* Ref.make(new Map<string, SessionHistory>());
   const activeTurnsRef = yield* Ref.make(new Map<string, ActiveTurnHandle>());
   const pendingConfirmationsRef = yield* Ref.make(new Map<string, PendingConfirmationEntry>());
+  const sessionArchiveRef = yield* Ref.make(new Map<string, ActiveSessionArchive>());
 
   let idCounter = 0;
   const nextId = (prefix: string) => {
     idCounter += 1;
     return `${prefix}_${clock.currentTimeMillisUnsafe().toString(36)}_${idCounter}`;
   };
+
+  const ensureSessionArchive = (logicalSessionId: string, startedAtMs: number) =>
+    Ref.modify(sessionArchiveRef, (current) => {
+      const existing = current.get(logicalSessionId);
+      if (existing !== undefined) return [existing, current] as const;
+      const created: ActiveSessionArchive = {
+        sessionId: `${logicalSessionId}-${startedAtMs.toString(36)}`,
+        startedAtMs,
+      };
+      return [created, new Map(current).set(logicalSessionId, created)] as const;
+    });
+
+  const closeSessionArchive = Effect.fn("TessRuntimeService.closeSessionArchive")(function* (
+    logicalSessionId: string,
+    reason: "user" | "grace_expired" | "manual",
+    startedAtMs: number,
+    endedAtMs: number,
+  ) {
+    const archive = yield* ensureSessionArchive(logicalSessionId, startedAtMs);
+    const closingMessages = (yield* Ref.get(sessionsRef)).get(logicalSessionId)?.messages ?? [];
+    const summary = summarizeSessionMessages(closingMessages);
+    if (summary !== null) {
+      yield* memoryService
+        .save({
+          text: summary,
+          kind: "episodic",
+          provenance: `session:${archive.sessionId}`,
+          confidence: 0.7,
+        })
+        .pipe(Effect.ignore);
+    }
+    yield* sessionArchives
+      .close({
+        sessionId: archive.sessionId,
+        logicalSessionId,
+        startedAtMs: archive.startedAtMs,
+        endedAtMs,
+        reason,
+        summary,
+      })
+      .pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Failed to persist the Tess session archive.", {
+            cause,
+            sessionId: archive.sessionId,
+          }),
+        ),
+      );
+    yield* Ref.update(sessionArchiveRef, (current) => {
+      if (!current.has(logicalSessionId)) return current;
+      const next = new Map(current);
+      next.delete(logicalSessionId);
+      return next;
+    });
+  });
 
   const readConfig = Effect.fn("TessRuntimeService.readConfig")(function* () {
     const settings = yield* settingsService.getSettings.pipe(
@@ -312,21 +375,15 @@ const make = Effect.gen(function* () {
       return [existing.messages.length, next] as const;
     });
 
-  // A closed session is forgotten and, in subscription mode, a fresh one is warmed in its place.
+  // A closed session rotates out of memory and, in subscription mode, a fresh one is warmed in its place.
   yield* lifecycle.registerEndedHandler(
     Effect.fn("TessRuntimeService.sessionEnded")(function* (outcome) {
-      const closingMessages = (yield* Ref.get(sessionsRef)).get(outcome.sessionId)?.messages ?? [];
-      const summary = summarizeSessionMessages(closingMessages);
-      if (summary !== null) {
-        yield* memoryService
-          .save({
-            text: summary,
-            kind: "episodic",
-            provenance: `session:${outcome.sessionId}`,
-            confidence: 0.7,
-          })
-          .pipe(Effect.ignore);
-      }
+      yield* closeSessionArchive(
+        outcome.sessionId,
+        outcome.reason,
+        outcome.startedAtMs,
+        outcome.endedAtMs,
+      );
       const clearedMessages = yield* clearSessionHistory(outcome.sessionId);
       const config = yield* readConfig().pipe(Effect.option);
       const prewarmed = Option.isSome(config)
@@ -629,6 +686,7 @@ const make = Effect.gen(function* () {
                   providerInstanceId,
                   model: routed.model,
                   mode: "voice",
+                  sessionId,
                 })
                 .pipe(Effect.orElseSucceed(() => TessContextService.emptyContext));
               const systemPrompt = buildTessSystemPrompt({
@@ -651,28 +709,40 @@ const make = Effect.gen(function* () {
               // Subscription turns reuse the running CLI session, so only new text is sent each step.
               const stepSource = (
                 text: string,
-              ): Stream.Stream<TessModelClient.TessModelStreamChunk, TessRuntimeError> =>
-                (mode === "subscription-cli"
-                  ? subscription.streamTurn({ ...subscriptionWarmRequest, text })
-                  : modelClient.streamChat({
-                      providerMode: mode,
-                      baseUrl: config.baseUrl,
-                      apiKey,
-                      model: routed.model,
-                      systemPrompt,
-                      messages: workingMessages,
-                      tools: modelTools,
-                    })
-                ).pipe(
-                  Stream.mapError(
-                    (error) =>
-                      new TessRuntimeError({
-                        code: "model_failed",
-                        detail: error.detail,
-                        cause: error,
-                      }),
-                  ),
-                );
+              ): Stream.Stream<TessModelClient.TessModelStreamChunk, TessRuntimeError> => {
+                if (mode === "subscription-cli") {
+                  return subscription.streamTurn({ ...subscriptionWarmRequest, text }).pipe(
+                    Stream.mapError(
+                      (error) =>
+                        new TessRuntimeError({
+                          code: "model_failed",
+                          detail: error.detail,
+                          cause: error,
+                        }),
+                    ),
+                  );
+                }
+                return modelClient
+                  .streamChat({
+                    providerMode: mode,
+                    baseUrl: config.baseUrl,
+                    apiKey,
+                    model: routed.model,
+                    systemPrompt,
+                    messages: workingMessages,
+                    tools: modelTools,
+                  })
+                  .pipe(
+                    Stream.mapError(
+                      (error) =>
+                        new TessRuntimeError({
+                          code: "model_failed",
+                          detail: error.detail,
+                          cause: error,
+                        }),
+                    ),
+                  );
+              };
 
               const sentenceStream = createTessSentenceStream();
               const forbiddenPhrases = yield* memoryService.neverSay.pipe(
@@ -1037,6 +1107,23 @@ const make = Effect.gen(function* () {
                         total_ms: totalMs,
                       },
                     };
+                    const archive = yield* ensureSessionArchive(sessionId, startedMs);
+                    yield* sessionArchives
+                      .recordTurn({
+                        sessionId: archive.sessionId,
+                        logicalSessionId: sessionId,
+                        startedAtMs: archive.startedAtMs,
+                        turnMessages,
+                        trace,
+                      })
+                      .pipe(
+                        Effect.catch((cause) =>
+                          Effect.logWarning("Failed to persist the Tess session transcript.", {
+                            cause,
+                            sessionId: archive.sessionId,
+                          }),
+                        ),
+                      );
                     yield* clearOwnedConfirmations;
                     // The turn itself is proof the owner is still here.
                     yield* lifecycle.noteActivity(sessionId).pipe(Effect.ignore);

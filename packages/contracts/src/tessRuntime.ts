@@ -40,6 +40,10 @@ export const TESS_RUNTIME_LIVE_DISMISS_PATH = "/api/tess/runtime/live/dismiss";
 export const TESS_RUNTIME_LIVE_RESTORE_PATH = "/api/tess/runtime/live/restore";
 export const TESS_RUNTIME_LIVE_EVENTS_PATH = "/api/tess/runtime/live/events";
 export const TESS_RUNTIME_CONTEXT_PREVIEW_PATH = "/api/tess/runtime/context/preview";
+export const TESS_RUNTIME_SESSIONS_PATH = "/api/tess/runtime/sessions";
+export const TESS_RUNTIME_SESSION_READ_PATH = "/api/tess/runtime/sessions/read";
+export const TESS_RUNTIME_SESSION_DELETE_PATH = "/api/tess/runtime/sessions/delete";
+export const TESS_RUNTIME_SESSION_ARCHIVE_EVENTS_PATH = "/api/tess/runtime/sessions/events";
 
 export const DEFAULT_TESS_SESSION_ID = "default";
 const DEFAULT_TESS_MAX_TOOL_STEPS = 8;
@@ -1057,3 +1061,51 @@ export const TessContextPreviewResponse = Schema.Struct({
   sourceBytes: Schema.Int,
 });
 export type TessContextPreviewResponse = typeof TessContextPreviewResponse.Type;
+
+export const TessSessionArchiveSummary = Schema.Struct({
+  sessionId: Schema.String,
+  logicalSessionId: Schema.String,
+  state: Schema.Literals(["active", "ended"]),
+  startedAt: Schema.String,
+  updatedAt: Schema.String,
+  endedAt: Schema.NullOr(Schema.String),
+  endReason: Schema.NullOr(TessSessionEndReason),
+  summary: Schema.NullOr(Schema.String),
+  messageCount: Schema.Int,
+  traceCount: Schema.Int,
+});
+export type TessSessionArchiveSummary = typeof TessSessionArchiveSummary.Type;
+
+export const TessSessionArchiveRecord = Schema.Struct({
+  ...TessSessionArchiveSummary.fields,
+  messages: Schema.Array(TessTraceMessage),
+  traces: Schema.Array(TessTurnTrace),
+});
+export type TessSessionArchiveRecord = typeof TessSessionArchiveRecord.Type;
+
+export const TessSessionArchiveListResponse = Schema.Struct({
+  sessions: Schema.Array(TessSessionArchiveSummary),
+});
+export type TessSessionArchiveListResponse = typeof TessSessionArchiveListResponse.Type;
+
+export const TessSessionArchiveReadResponse = Schema.Struct({
+  session: TessSessionArchiveRecord,
+});
+export type TessSessionArchiveReadResponse = typeof TessSessionArchiveReadResponse.Type;
+
+export const TessSessionArchiveDeleteRequest = Schema.Struct({
+  sessionId: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+});
+export type TessSessionArchiveDeleteRequest = typeof TessSessionArchiveDeleteRequest.Type;
+
+export const TessSessionArchiveDeleteResponse = Schema.Struct({
+  deleted: Schema.Boolean,
+});
+export type TessSessionArchiveDeleteResponse = typeof TessSessionArchiveDeleteResponse.Type;
+
+export const TessSessionArchiveEvent = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("session_saved"), session: TessSessionArchiveSummary }),
+  Schema.Struct({ type: Schema.Literal("session_archived"), session: TessSessionArchiveSummary }),
+  Schema.Struct({ type: Schema.Literal("session_deleted"), sessionId: Schema.String }),
+]);
+export type TessSessionArchiveEvent = typeof TessSessionArchiveEvent.Type;
