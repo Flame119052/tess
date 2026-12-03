@@ -1,4 +1,4 @@
-import type { TessRuntimeProviderMode, TessTraceMessage } from "@t3tools/contracts";
+import type { TessTraceMessage } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -20,6 +20,8 @@ export class TessModelClientError extends Schema.TaggedError<TessModelClientErro
   }
 }
 
+export type TessApiProviderMode = "openai-compatible" | "anthropic";
+
 export interface TessModelToolSpec {
   readonly name: string;
   readonly description: string;
@@ -39,7 +41,7 @@ export type TessModelStreamChunk =
   | { readonly type: "finish"; readonly finishReason: string | null };
 
 export interface TessModelChatRequest {
-  readonly providerMode: TessRuntimeProviderMode;
+  readonly providerMode: TessApiProviderMode;
   readonly baseUrl: string;
   readonly apiKey: string;
   readonly model: string;

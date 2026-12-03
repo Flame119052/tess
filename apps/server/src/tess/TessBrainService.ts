@@ -6,6 +6,7 @@ import {
   type TessRuntimeBrainProvider,
   type TessRuntimeBrainSelection,
   type TessRuntimeConfig,
+  type ServerProviderModel,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -33,16 +34,7 @@ export class TessBrainError extends Schema.TaggedError<TessBrainError>()("TessBr
   }
 }
 
-const modelChoices = (
-  models: ReadonlyArray<{
-    readonly slug: string;
-    readonly name: string;
-    readonly isDefault?: boolean;
-    readonly isCustom: boolean;
-    readonly isLegacy?: boolean;
-    readonly supportsTextGeneration?: boolean;
-  }>,
-) =>
+const modelChoices = (models: ReadonlyArray<ServerProviderModel>) =>
   models
     .filter((model) => model.supportsTextGeneration !== false)
     .map((model) => ({
@@ -198,9 +190,11 @@ const make = Effect.gen(function* () {
     automatic,
   });
 
-  const resolveConfig = Effect.fn("TessBrainService.resolveConfig")(function* (
+  const resolveConfig: (
     config: TessRuntimeConfig,
-  ) {
+  ) => Effect.Effect<TessRuntimeConfig, TessBrainError> = Effect.fn(
+    "TessBrainService.resolveConfig",
+  )(function* (config: TessRuntimeConfig) {
     if (!usesSubscriptionSelection(config)) return config;
     const selected = selectTessBrainProvider(
       yield* providers(),
@@ -210,7 +204,7 @@ const make = Effect.gen(function* () {
     if (selected === undefined) return config;
     return {
       ...config,
-      providerMode: "subscription-cli",
+      providerMode: "subscription-cli" as const,
       subscriptionProviderInstanceId: selected.provider.instanceId,
       subscriptionModel: selected.model,
     };
@@ -224,7 +218,7 @@ const make = Effect.gen(function* () {
           config.subscriptionModel.trim(),
         )
       : undefined;
-    const resolved =
+    const resolved: TessRuntimeConfig =
       selected === undefined
         ? config
         : {
@@ -247,7 +241,11 @@ const make = Effect.gen(function* () {
     return catalogWith(yield* readConfig(), yield* providers());
   })();
 
-  const setBrain = Effect.fn("TessBrainService.setBrain")(function* (selection) {
+  const setBrain: (
+    selection: TessRuntimeBrainSelection,
+  ) => Effect.Effect<TessRuntimeBrainCatalog, TessBrainError> = Effect.fn(
+    "TessBrainService.setBrain",
+  )(function* (selection: TessRuntimeBrainSelection) {
     const patch: {
       providerMode: typeof selection.providerMode;
       subscriptionProviderInstanceId?: string;
@@ -340,13 +338,15 @@ export const layerTest = Layer.succeed(
     catalog: Effect.fail(
       new TessBrainError({ code: "catalog_failed", detail: "Tess brain catalog is not wired." }),
     ),
-    setBrain: () =>
+    setBrain: Effect.fn("TessBrainService.setBrain")(() =>
       Effect.fail(
         new TessBrainError({
           code: "settings_failed",
           detail: "Tess brain settings are not wired.",
         }),
       ),
-    resolveConfig: (config) => Effect.succeed(config),
+    ),
+    resolveConfig: (config: TessRuntimeConfig): Effect.Effect<TessRuntimeConfig, TessBrainError> =>
+      Effect.succeed(config),
   }),
 );
