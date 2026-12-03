@@ -21,7 +21,7 @@ export type MemorySubject = "owner" | "unknown" | `guest:${string}`;
 export type MemoryLayer = "episodic" | "semantic" | "procedural" | "profile";
 export type ForgetSelector = { id: string } | { query: string } | { all: true };
 const columns =
-  "m.id,m.kind,m.text,m.scope,m.provenance,m.confidence,m.pinned,m.created,m.supersededBy,m.revision,m.subject,m.layer";
+  "m.id,m.kind,m.text,m.scope,m.provenance,m.confidence,m.pinned,m.created,m.supersededBy,m.revision,m.subject,m.layer,m.archived";
 const readLayer = (value: NodeSqlite.SQLOutputValue | undefined): MemoryLayer => {
   if (value === "episodic" || value === "semantic" || value === "procedural" || value === "profile")
     return value;
@@ -40,6 +40,7 @@ const record = (r: Row) => ({
   created: Number(r.created),
   supersededBy: r.supersededBy === null ? null : String(r.supersededBy),
   revision: Number(r.revision),
+  archived: r.archived === 1,
 });
 const limitOf = (n = 20) => (Number.isSafeInteger(n) ? Math.max(1, Math.min(n, 100)) : 20);
 const match = (q: string) =>
@@ -191,7 +192,7 @@ export class MemoryStore {
       subject?: MemorySubject;
     },
   ) {
-    const where = `${scope === null ? "1=1" : "m.scope=?"} ${input.subject === undefined ? "" : "AND m.subject=?"} ${input.includeSuperseded ? "" : "AND m.supersededBy IS NULL"}`;
+    const where = `${scope === null ? "1=1" : "m.scope=?"} AND m.archived=0 ${input.subject === undefined ? "" : "AND m.subject=?"} ${input.includeSuperseded ? "" : "AND m.supersededBy IS NULL"}`;
     const scopeArgs = [
       ...(scope === null ? [] : [scope]),
       ...(input.subject === undefined ? [] : [input.subject]),
@@ -415,6 +416,11 @@ export class MemoryStore {
         .run(idsJson);
       this.#db.sql
         .prepare("DELETE FROM memory_never_say WHERE source_id IN (SELECT value FROM json_each(?))")
+        .run(idsJson);
+      this.#db.sql
+        .prepare(`DELETE FROM memory_context_cache WHERE EXISTS (
+          SELECT 1 FROM json_each(memory_context_cache.sources) source
+          WHERE json_extract(source.value,'$.id') IN (SELECT value FROM json_each(?)))`)
         .run(idsJson);
       this.#db.sql.exec(
         "DELETE FROM dream_runs WHERE NOT EXISTS (SELECT 1 FROM dream_changes WHERE dream_id=dream_runs.id)",

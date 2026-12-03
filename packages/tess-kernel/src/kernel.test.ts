@@ -19,6 +19,7 @@ import {
   ProfileStore,
   renderIdentityFiles,
   rollingHistory,
+  planDream,
   TessDatabase,
 } from "./index.ts";
 
@@ -151,6 +152,7 @@ it("forgets dream descendants and journal text with a confirmation bound to the 
       sourceIds: [source],
     },
   ]);
+  if (dream === null) throw new Error("Expected dream");
   const derived = journal.accept(String(journal.list(dream).changes[0]?.id));
   const next = journal.propose("model", [
     {
@@ -161,6 +163,7 @@ it("forgets dream descendants and journal text with a confirmation bound to the 
       sourceIds: [derived],
     },
   ]);
+  if (next === null) throw new Error("Expected dream");
   const second = journal.accept(String(journal.list(next).changes[0]?.id));
   const unrelated = store.remember({ ...base, text: "unrelated", subject: "owner" });
   const selector = { id: source };
@@ -211,6 +214,7 @@ it("journals sourced dream changes and rolls them back without overwriting later
       targetId: source,
     },
   ]);
+  if (dream === null) throw new Error("Expected dream");
   const change = journal.list(dream).changes[0];
   expect(change).toBeDefined();
   const result = journal.accept(String(change?.id));
@@ -229,6 +233,7 @@ it("journals sourced dream changes and rolls them back without overwriting later
       sourceIds: [source],
     },
   ]);
+  if (second === null) throw new Error("Expected dream");
   const secondChange = journal.list(second).changes[0];
   const secondResult = journal.accept(String(secondChange?.id));
   store.edit(base.scope, secondResult, "prefers water");
@@ -247,6 +252,7 @@ it("refuses dream evidence belonging to a different subject or changed after pro
   const dream = journal.propose("model", [
     { subject: "guest:one", scope: base.scope, text: "tea", reason: "test", sourceIds: [guest] },
   ]);
+  if (dream === null) throw new Error("Expected dream");
   store.edit(base.scope, guest, "prefers coffee");
   expect(() => journal.accept(String(journal.list(dream).changes[0]?.id))).toThrow(
     "Dream evidence changed",
@@ -543,4 +549,95 @@ it("represents ten active threads, reports only fleet changes and compares paths
   expect(fleetDigest(entries, entries)).toBe("");
   expect(fleetDigest(entries.slice(1), entries)).toMatch(/^done /);
   expect(fileOverlaps(entries)).toHaveLength(1);
+});
+
+it("plans dated contradiction corrections and precomputes context only after acceptance", () => {
+  const journal = new DreamJournal(db);
+  const older = store.remember({
+    ...base,
+    text: "Krish's editor is VS Code",
+    subject: "owner",
+    layer: "profile",
+  });
+  const newer = store.remember({
+    ...base,
+    kind: "episodic",
+    layer: "episodic",
+    text: "Krish's editor is Cursor",
+    subject: "owner",
+  });
+  db.sql.prepare("UPDATE memories SET created=? WHERE id=?").run(db.now() - 60_000, older);
+  const proposals = planDream({ memories: store.listAll(100, true), now: db.now() });
+  const correction = proposals.find((proposal) => proposal.targetId === older);
+  expect(correction?.text).toBe("Krish's editor is Cursor");
+  expect(correction?.sourceIds).toEqual([older, newer]);
+  expect(proposals.some((proposal) => proposal.text?.startsWith("Inference:"))).toBe(true);
+  expect(journal.latestContextBriefing({ subject: "owner", scope: base.scope })).toBeNull();
+  const dream = journal.propose("local-rule-based-v1", proposals);
+  expect(dream).not.toBeNull();
+  if (dream === null) throw new Error("Expected dream");
+  const change = journal.list(dream).changes.find((entry) => entry.targetId === older);
+  expect(change).toBeDefined();
+  const accepted = journal.accept(String(change?.id));
+  expect(store.locate(older)?.supersededBy).toBe(accepted);
+  expect(store.locate(accepted)?.layer).toBe("profile");
+  const briefing = journal.latestContextBriefing({ subject: "owner", scope: base.scope });
+  expect(briefing?.text).toContain("Krish's editor is Cursor");
+  expect(briefing?.sources.map((source) => source.id)).toContain(accepted);
+});
+
+it("archives old episodic memory through review and restores it on rollback", () => {
+  const journal = new DreamJournal(db);
+  const old = store.remember({
+    ...base,
+    kind: "episodic",
+    layer: "episodic",
+    text: "temporary meeting note",
+    subject: "owner",
+    confidence: 0.8,
+  });
+  db.sql.prepare("UPDATE memories SET created=? WHERE id=?").run(db.now() - 31 * 86_400_000, old);
+  const proposals = planDream({ memories: store.listAll(100, true), now: db.now() });
+  const archive = proposals.find(
+    (proposal) => proposal.operation === "archive_memory" && proposal.targetId === old,
+  );
+  expect(archive).toBeDefined();
+  if (!archive) throw new Error("Expected archive proposal");
+  const dream = journal.propose("local-rule-based-v1", [archive]);
+  if (dream === null) throw new Error("Expected dream");
+  const change = journal.list(dream).changes[0];
+  expect(change?.operation).toBe("archive_memory");
+  journal.accept(String(change?.id));
+  expect(store.locate(old)?.archived).toBe(true);
+  expect(recall("temporary meeting note")).toEqual([]);
+  expect(store.list(base.scope, 10, false).map((memory) => memory.id)).toContain(old);
+  journal.rollback(dream);
+  expect(store.locate(old)?.archived).toBe(false);
+  expect(recall("temporary meeting note").map((memory) => memory.id)).toContain(old);
+});
+
+it("derives aliases only from accepted sourced dream memory", () => {
+  const journal = new DreamJournal(db);
+  const personal = new PersonalMemoryStore(db);
+  const source = store.remember({ ...base, text: "team uses beta", subject: "owner" });
+  const dream = journal.propose("local-rule-based-v1", [
+    {
+      subject: "owner",
+      scope: base.scope,
+      text: "beta means migration API",
+      reason: "explicit alias evidence",
+      sourceIds: [source],
+      layer: "semantic",
+    },
+  ]);
+  if (dream === null) throw new Error("Expected dream");
+  const change = journal.list(dream).changes[0];
+  const result = journal.accept(String(change?.id));
+  expect(personal.resolveAlias({ phrase: "beta", scope: base.scope, subject: "owner" })).toEqual([
+    { id: expect.any(String), entityId: "migration API", sourceId: result },
+  ]);
+  journal.rollback(dream);
+  expect(personal.resolveAlias({ phrase: "beta", scope: base.scope, subject: "owner" })).toEqual(
+    [],
+  );
 });

@@ -9,7 +9,8 @@ const schema = `
     text TEXT NOT NULL, scope TEXT NOT NULL, provenance TEXT NOT NULL,
     confidence REAL NOT NULL CHECK(confidence BETWEEN 0 AND 1), pinned INTEGER NOT NULL DEFAULT 0,
     created INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 1, supersededBy TEXT, embedding BLOB,
-    subject TEXT NOT NULL DEFAULT 'unknown', layer TEXT NOT NULL DEFAULT 'semantic'
+    subject TEXT NOT NULL DEFAULT 'unknown', layer TEXT NOT NULL DEFAULT 'semantic',
+    archived INTEGER NOT NULL DEFAULT 0
   ) STRICT;
   CREATE INDEX IF NOT EXISTS memory_scope ON memories(scope, supersededBy);
   CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(text, content='memories', content_rowid='rowid');
@@ -55,7 +56,13 @@ const schema = `
     subject TEXT NOT NULL, scope TEXT NOT NULL, text TEXT NOT NULL, reason TEXT NOT NULL,
     sources TEXT NOT NULL, target_id TEXT, target_revision INTEGER,
     status TEXT NOT NULL CHECK(status IN ('pending','accepted','rejected','rolled_back')),
-    result_id TEXT, result_revision INTEGER, previous_text TEXT, layer TEXT NOT NULL DEFAULT 'semantic'
+    result_id TEXT, result_revision INTEGER, previous_text TEXT, layer TEXT NOT NULL DEFAULT 'semantic',
+    operation TEXT NOT NULL DEFAULT 'upsert_memory'
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS memory_context_cache (
+    id TEXT PRIMARY KEY, subject TEXT NOT NULL, scope TEXT NOT NULL, text TEXT NOT NULL,
+    sources TEXT NOT NULL, dream_id TEXT, change_id TEXT, created INTEGER NOT NULL,
+    valid_until INTEGER NOT NULL, UNIQUE(subject,scope)
   ) STRICT;
   CREATE TABLE IF NOT EXISTS memory_aliases (
     id TEXT PRIMARY KEY, phrase TEXT NOT NULL, entity_id TEXT NOT NULL, scope TEXT NOT NULL,
@@ -100,10 +107,18 @@ export class TessDatabase {
             "ALTER TABLE memories ADD COLUMN layer TEXT NOT NULL DEFAULT 'semantic'; UPDATE memories SET layer=kind;",
           );
         }
+        if (!columns.some((column) => column.name === "archived")) {
+          this.sql.exec("ALTER TABLE memories ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
+        }
         const dreamColumns = this.sql.prepare("PRAGMA table_info(dream_changes)").all();
         if (!dreamColumns.some((column) => column.name === "layer")) {
           this.sql.exec(
             "ALTER TABLE dream_changes ADD COLUMN layer TEXT NOT NULL DEFAULT 'semantic'",
+          );
+        }
+        if (!dreamColumns.some((column) => column.name === "operation")) {
+          this.sql.exec(
+            "ALTER TABLE dream_changes ADD COLUMN operation TEXT NOT NULL DEFAULT 'upsert_memory'",
           );
         }
       });
