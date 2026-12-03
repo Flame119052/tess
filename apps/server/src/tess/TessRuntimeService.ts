@@ -47,7 +47,6 @@ import * as TessContextService from "./TessContextService.ts";
 import * as TessMemoryService from "./TessMemoryService.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessProactiveService from "./TessProactiveService.ts";
-import * as TessProfileService from "./TessProfileService.ts";
 import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
 import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
@@ -212,7 +211,6 @@ const make = Effect.gen(function* () {
   const contextService = yield* TessContextService.TessContextService;
   const memoryService = yield* TessMemoryService.TessMemoryService;
   const proactiveService = yield* TessProactiveService.TessProactiveService;
-  const profileService = yield* TessProfileService.TessProfileService;
   const clock = yield* Clock.Clock;
 
   const sessionsRef = yield* Ref.make(new Map<string, SessionHistory>());
@@ -929,7 +927,6 @@ const make = Effect.gen(function* () {
               yield* memoryService
                 .captureTurn({ input: request.input, provenance: `turn:${turnId}` })
                 .pipe(Effect.ignore);
-              yield* profileService.learn({ input: request.input }).pipe(Effect.ignore);
               yield* proactiveService
                 .evaluate({ input: request.input, sessionId })
                 .pipe(Effect.ignore);

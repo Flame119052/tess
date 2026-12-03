@@ -122,7 +122,9 @@ export const layer = Layer.effect(
         .run((stores) => {
           const current = stores.genome.current();
           const memories =
-            retentionOk && hasQuery ? stores.memory.recallAll({ query, limit: 4 }).slice(0, 4) : [];
+            retentionOk && hasQuery
+              ? stores.memory.recallAll({ query, limit: 4, subject: "owner" })
+              : [];
           return { current, memories, openProposals: stores.genome.inbox().length };
         })
         .pipe(Effect.orElseSucceed(() => null));

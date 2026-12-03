@@ -8,7 +8,8 @@ const schema = `
     id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK(kind IN ('episodic','semantic')),
     text TEXT NOT NULL, scope TEXT NOT NULL, provenance TEXT NOT NULL,
     confidence REAL NOT NULL CHECK(confidence BETWEEN 0 AND 1), pinned INTEGER NOT NULL DEFAULT 0,
-    created INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 1, supersededBy TEXT, embedding BLOB
+    created INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 1, supersededBy TEXT, embedding BLOB,
+    subject TEXT NOT NULL DEFAULT 'unknown'
   ) STRICT;
   CREATE INDEX IF NOT EXISTS memory_scope ON memories(scope, supersededBy);
   CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(text, content='memories', content_rowid='rowid');
@@ -59,7 +60,13 @@ export class TessDatabase {
     this.sql = new NodeSqlite.DatabaseSync(this.path);
     try {
       this.sql.exec("PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON;");
-      this.transaction(() => this.sql.exec(schema));
+      this.transaction(() => {
+        this.sql.exec(schema);
+        const columns = this.sql.prepare("PRAGMA table_info(memories)").all();
+        if (!columns.some((column) => column.name === "subject")) {
+          this.sql.exec("ALTER TABLE memories ADD COLUMN subject TEXT NOT NULL DEFAULT 'unknown'");
+        }
+      });
     } catch (error) {
       this.close();
       throw error;

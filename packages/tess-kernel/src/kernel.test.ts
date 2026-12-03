@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vite-plus/test";
 import {
   budgetContextSources,
@@ -30,6 +31,39 @@ afterEach(() => {
 });
 const base = { kind: "semantic" as const, scope: "project", provenance: "thread" };
 const recall = (query: string) => store.recall({ scope: base.scope, query });
+
+it("migrates old memories to unknown and isolates subjects before ranking and supersession", () => {
+  const legacyDir = NodePath.join(dir, "legacy");
+  NodeFS.mkdirSync(NodePath.join(legacyDir, "tess"), { recursive: true });
+  const legacy = new NodeSqlite.DatabaseSync(NodePath.join(legacyDir, "tess", "tess.sqlite"));
+  legacy.exec(`CREATE TABLE memories (id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, text TEXT NOT NULL,
+    scope TEXT NOT NULL, provenance TEXT NOT NULL, confidence REAL NOT NULL, pinned INTEGER NOT NULL DEFAULT 0,
+    created INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 1, supersededBy TEXT, embedding BLOB) STRICT;
+    INSERT INTO memories(id,kind,text,scope,provenance,confidence,created)
+    VALUES('old','semantic','tea preference','project','test',1,1);`);
+  legacy.close();
+  const migrated = new TessDatabase(legacyDir);
+  try {
+    const memories = new MemoryStore(migrated);
+    expect(memories.locate("old")?.subject).toBe("unknown");
+    const owner = memories.remember({ ...base, text: "tea preference", subject: "owner" });
+    memories.remember({ ...base, text: "tea preference", subject: "guest:one" });
+    expect(memories.recallAll({ query: "tea", subject: "owner" }).map((item) => item.id)).toEqual([
+      owner,
+    ]);
+    expect(() =>
+      memories.remember({
+        ...base,
+        text: "tea preference",
+        subject: "guest:one",
+        supersedes: owner,
+      }),
+    ).toThrow();
+    expect(memories.locate(owner)?.supersededBy).toBeNull();
+  } finally {
+    migrated.close();
+  }
+});
 
 it("redacts secrets in text, metadata and edits before they reach the DB or WAL", () => {
   const examples = [

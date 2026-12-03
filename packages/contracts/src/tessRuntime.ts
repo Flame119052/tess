@@ -461,6 +461,7 @@ export const TessMemoryItem = Schema.Struct({
   text: Schema.String,
   scope: Schema.String,
   provenance: Schema.String,
+  subject: Schema.String.check(Schema.isPattern(/^(?:owner|unknown|guest:[^\s:]+)$/)),
   confidence: Schema.Finite,
   pinned: Schema.Boolean,
   created: Schema.Finite,

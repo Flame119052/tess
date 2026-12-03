@@ -90,3 +90,14 @@ it.effect("refuses memory text and automatic captures that look secret-shaped", 
     }),
   ),
 );
+
+it.effect("does not attribute an unverified speaker's statement to the owner", () =>
+  withMemory((memory) =>
+    Effect.gen(function* () {
+      yield* memory.captureTurn({ input: "My editor is Emacs.", provenance: "turn:synthetic" });
+      const [item] = yield* memory.list();
+      expect(item?.subject).toBe("unknown");
+      expect(item?.text).toBe("Speaker's editor is Emacs");
+    }),
+  ),
+);

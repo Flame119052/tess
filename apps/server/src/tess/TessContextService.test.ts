@@ -78,6 +78,7 @@ it.effect(
           kind: "semantic",
           scope: "tess/owner",
           provenance: "test",
+          subject: "owner",
         }),
       );
       const profiles = yield* TessProfileService.TessProfileService;

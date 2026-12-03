@@ -838,9 +838,7 @@ describe("TessRuntimeService", () => {
             expect(yield* Ref.get(captured)).toEqual([
               "Remember that the Tess project uses t3code.",
             ]);
-            expect(yield* Ref.get(learned)).toEqual([
-              "Remember that the Tess project uses t3code.",
-            ]);
+            expect(yield* Ref.get(learned)).toEqual([]);
           }),
       );
     }).pipe(Effect.scoped),

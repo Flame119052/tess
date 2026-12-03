@@ -206,7 +206,7 @@ export const layer = Layer.effect(
       for (const match of input.input.matchAll(
         /\bmy\s+([\p{L}\p{N} _-]{2,80}?)\s+(?:is|are)\s+([^.!?\n]{2,160})/giu,
       )) {
-        candidates.push(`Krish's ${match[1]?.trim()} is ${match[2]?.trim()}`);
+        candidates.push(`Speaker's ${match[1]?.trim()} is ${match[2]?.trim()}`);
       }
       for (const match of input.input.matchAll(
         /\b(?:we decided|decision)[:\s]+([^.!?\n]{4,240})/gi,

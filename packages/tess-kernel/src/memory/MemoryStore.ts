@@ -13,16 +13,19 @@ export interface RememberInput {
   confidence?: number;
   supersedes?: string;
   embedding?: Float32Array;
+  subject?: MemorySubject;
 }
+export type MemorySubject = "owner" | "unknown" | `guest:${string}`;
 export type ForgetSelector = { id: string } | { query: string } | { all: true };
 const columns =
-  "m.id,m.kind,m.text,m.scope,m.provenance,m.confidence,m.pinned,m.created,m.supersededBy,m.revision";
+  "m.id,m.kind,m.text,m.scope,m.provenance,m.confidence,m.pinned,m.created,m.supersededBy,m.revision,m.subject";
 const record = (r: Row) => ({
   id: String(r.id),
   text: String(r.text),
   kind: r.kind === "semantic" ? ("semantic" as const) : ("episodic" as const),
   scope: String(r.scope),
   provenance: String(r.provenance),
+  subject: String(r.subject),
   confidence: Number(r.confidence),
   pinned: r.pinned === 1,
   created: Number(r.created),
@@ -71,19 +74,23 @@ export class MemoryStore {
   remember(input: RememberInput) {
     const scope = clean(input.scope);
     const text = clean(input.text);
+    const subject = input.subject ?? "unknown";
+    if (subject !== "owner" && subject !== "unknown" && !/^guest:[^\s:]+$/.test(subject)) {
+      throw new Error("Invalid memory subject.");
+    }
     const id = NodeCrypto.randomUUID();
     this.#db.transaction(() => {
       if (input.supersedes) {
         const result = this.#db.sql
           .prepare(
-            "UPDATE memories SET supersededBy=?,revision=revision+1 WHERE id=? AND scope=? AND supersededBy IS NULL",
+            "UPDATE memories SET supersededBy=?,revision=revision+1 WHERE id=? AND scope=? AND subject=? AND supersededBy IS NULL",
           )
-          .run(id, input.supersedes, scope);
+          .run(id, input.supersedes, scope, subject);
         if (!result.changes) throw new Error("No current memory to supersede.");
       }
       this.#db.sql
         .prepare(
-          "INSERT INTO memories(id,kind,text,scope,provenance,confidence,created,embedding) VALUES(?,?,?,?,?,?,?,?)",
+          "INSERT INTO memories(id,kind,text,scope,provenance,confidence,created,embedding,subject) VALUES(?,?,?,?,?,?,?,?,?)",
         )
         .run(
           id,
@@ -94,6 +101,7 @@ export class MemoryStore {
           input.confidence ?? 1,
           this.#db.now(),
           input.embedding && text === input.text ? vectorBytes(input.embedding) : null,
+          subject,
         );
       this.#ledger.append("remember", id);
     });
@@ -138,6 +146,7 @@ export class MemoryStore {
     embedding?: Float32Array;
     limit?: number;
     includeSuperseded?: boolean;
+    subject?: MemorySubject;
   }) {
     return this.#recallScoped(null, input);
   }
@@ -149,10 +158,14 @@ export class MemoryStore {
       embedding?: Float32Array;
       limit?: number;
       includeSuperseded?: boolean;
+      subject?: MemorySubject;
     },
   ) {
-    const where = `${scope === null ? "1=1" : "m.scope=?"} ${input.includeSuperseded ? "" : "AND m.supersededBy IS NULL"}`;
-    const scopeArgs = scope === null ? [] : [scope];
+    const where = `${scope === null ? "1=1" : "m.scope=?"} ${input.subject === undefined ? "" : "AND m.subject=?"} ${input.includeSuperseded ? "" : "AND m.supersededBy IS NULL"}`;
+    const scopeArgs = [
+      ...(scope === null ? [] : [scope]),
+      ...(input.subject === undefined ? [] : [input.subject]),
+    ];
     const query = match(input.query);
     const scores = new Map<string, number>();
     const fuse = (ids: string[]) =>
