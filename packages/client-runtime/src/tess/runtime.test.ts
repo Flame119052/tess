@@ -16,6 +16,10 @@ import {
   getTessMindRoles,
   getTessMindSettings,
   getTessMindWeekly,
+  getTessRsiApprovalPage,
+  decideTessRsiProposal,
+  setTessRsiKillSwitch,
+  rollbackTessRsiProposal,
   listTessMindSkills,
   listTessMindTraits,
   reportTessMindVoiceAffect,
@@ -265,6 +269,27 @@ describe("Tess runtime client", () => {
       (c: PreparedConnection, f: Fetch) => runTessMindDream(c, {}, f),
     ],
     ["GET", "/api/tess/mind/weekly", (c: PreparedConnection, f: Fetch) => getTessMindWeekly(c, f)],
+    [
+      "GET",
+      "/api/tess/rsi/approval-page",
+      (c: PreparedConnection, f: Fetch) => getTessRsiApprovalPage(c, f),
+    ],
+    [
+      "POST",
+      "/api/tess/rsi/approval-decision",
+      (c: PreparedConnection, f: Fetch) =>
+        decideTessRsiProposal(c, { proposalId: "p1", approved: false }, f),
+    ],
+    [
+      "POST",
+      "/api/tess/rsi/kill-switch",
+      (c: PreparedConnection, f: Fetch) => setTessRsiKillSwitch(c, { engaged: true }, f),
+    ],
+    [
+      "POST",
+      "/api/tess/rsi/rollback",
+      (c: PreparedConnection, f: Fetch) => rollbackTessRsiProposal(c, { proposalId: "p1" }, f),
+    ],
   ] as const)("%s %s", async (method, path, invoke) => {
     const fetchMock = vi.fn<Fetch>().mockResolvedValueOnce(Response.json({}));
     await invoke(prepared(bearer), fetchMock);

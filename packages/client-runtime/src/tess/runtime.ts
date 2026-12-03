@@ -17,6 +17,17 @@ import {
   TESS_MIND_TRAITS_PATH,
   TESS_MIND_VOICE_AFFECT_PATH,
   TESS_MIND_WEEKLY_PATH,
+  TESS_RSI_APPROVAL_DECISION_PATH,
+  TESS_RSI_APPROVAL_PAGE_PATH,
+  TESS_RSI_KILL_SWITCH_PATH,
+  TESS_RSI_ROLLBACK_PATH,
+  type TessRsiApprovalDecisionRequest,
+  type TessRsiApprovalDecisionResponse,
+  type TessRsiApprovalPage,
+  type TessRsiKillSwitchRequest,
+  type TessRsiKillSwitchResponse,
+  type TessRsiRollbackRequest,
+  type TessRsiRollbackResponse,
   TessMindEvent,
   type TessMindAppraiseRequest,
   type TessMindContextPreview,
@@ -1314,6 +1325,19 @@ export const runTessMindDream = mindPost<Req<typeof TessMindDreamRequest>, TessM
   TESS_MIND_DREAM_PATH,
 );
 export const getTessMindWeekly = mindGet<TessMindWeeklyPage>(TESS_MIND_WEEKLY_PATH);
+
+export const getTessRsiApprovalPage = mindGet<TessRsiApprovalPage>(TESS_RSI_APPROVAL_PAGE_PATH);
+export const decideTessRsiProposal = mindPost<
+  TessRsiApprovalDecisionRequest,
+  TessRsiApprovalDecisionResponse
+>(TESS_RSI_APPROVAL_DECISION_PATH);
+export const setTessRsiKillSwitch = mindPost<TessRsiKillSwitchRequest, TessRsiKillSwitchResponse>(
+  TESS_RSI_KILL_SWITCH_PATH,
+);
+/** The reverse of an applied proposal: restores the artifact it replaced. */
+export const rollbackTessRsiProposal = mindPost<TessRsiRollbackRequest, TessRsiRollbackResponse>(
+  TESS_RSI_ROLLBACK_PATH,
+);
 
 export type TessMindEventStream = TessRuntimeEventStream<TessMindEvent>;
 export const streamTessMindEvents = (input: {
