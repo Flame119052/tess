@@ -233,6 +233,15 @@ const make = Effect.fn("TessSubscriptionAdapter.make")(function* (driver: TessSu
   const closeEntry = (entry: WarmEntry | undefined) =>
     entry === undefined ? Effect.void : entry.session.close.pipe(Effect.ignore({ log: true }));
 
+  yield* Effect.addFinalizer(() =>
+    Ref.get(warmRef).pipe(
+      Effect.flatMap((entries) =>
+        Effect.forEach([...entries.values()], closeEntry, { discard: true }),
+      ),
+      Effect.flatMap(() => Ref.set(warmRef, new Map())),
+    ),
+  );
+
   const openInto = Effect.fn("TessSubscriptionAdapter.openInto")(function* (
     input: TessSubscriptionSessionRequest,
   ) {

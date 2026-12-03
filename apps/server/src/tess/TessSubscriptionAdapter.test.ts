@@ -1,6 +1,10 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import type { TessModelStreamChunk } from "./TessModelClient.ts";
@@ -221,6 +225,25 @@ describe("TessSubscriptionAdapter", () => {
       expect(yield* Ref.get(fake.turns)).toEqual([]);
       expect(yield* adapter.prewarm(sessionRequest("session-2"))).toEqual(warmed);
       expect(yield* Ref.get(fake.opened)).toHaveLength(1);
+    }),
+  );
+
+  it.effect("closes every warm provider session when its own service scope closes", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeDriver();
+      const scope = yield* Scope.make();
+      const context = yield* Layer.buildWithScope(
+        TessSubscriptionAdapter.layerWithDriver(fake.driver),
+        scope,
+      );
+      const adapter = Context.get(context, TessSubscriptionAdapter.TessSubscriptionAdapter);
+
+      yield* adapter.prewarm(sessionRequest("session-scoped"));
+      expect(yield* Ref.get(fake.opened)).toHaveLength(1);
+      expect(yield* Ref.get(fake.closed)).toBe(0);
+
+      yield* Scope.close(scope, Exit.void);
+      expect(yield* Ref.get(fake.closed)).toBe(1);
     }),
   );
 });
