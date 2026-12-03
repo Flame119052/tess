@@ -230,20 +230,21 @@ export interface DreamApplyResult {
  * Applies validated operations for one subject. Each change is applied immediately but stays
  * reversible: it gets a review-journal entry the owner can reject or roll back.
  */
+interface DreamStores {
+  readonly graph: KnowledgeGraph;
+  readonly skills: SkillLibrary;
+  readonly owner: OwnerModel;
+  readonly personal: PersonalMemoryStore;
+  readonly journal: MindReviewJournal;
+}
+
 export class DreamApplier {
   readonly #db: TessDatabase;
-  constructor(
-    db: TessDatabase,
-    readonly stores: {
-      readonly graph: KnowledgeGraph;
-      readonly skills: SkillLibrary;
-      readonly owner: OwnerModel;
-      readonly personal: PersonalMemoryStore;
-      readonly journal: MindReviewJournal;
-    },
-  ) {
+  readonly stores: DreamStores;
+  constructor(db: TessDatabase, stores: DreamStores) {
     ensureMindSchema(db);
     this.#db = db;
+    this.stores = stores;
     stores.journal.register("graph", { revert: (id) => stores.graph.revertFact(id) });
     stores.journal.register("skill", { revert: (id) => stores.skills.revertEvidence(id) });
     stores.journal.register("trait", { revert: (id) => stores.owner.revert(id) });

@@ -132,10 +132,10 @@ export async function readAnswer(
   },
 ): Promise<{ answer: string; raw: string; promptTokens: number; ms: number }> {
   const ordered = input.memories.toSorted((a, b) => a.at - b.at);
-  let budget = input.maxContextChars ?? 12_000;
+  let budget = input.maxContextChars ?? 16_000;
   const lines: string[] = [];
   for (const m of ordered) {
-    const line = `[${fmtDate(m.at)}] ${m.text.slice(0, 900)}`;
+    const line = `[${fmtDate(m.at)}] ${m.text.slice(0, 1600)}`;
     if (line.length > budget) break;
     lines.push(line);
     budget -= line.length;

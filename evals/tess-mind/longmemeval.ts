@@ -100,7 +100,19 @@ interface Row {
   id: string;
   type: string;
   abstention: boolean;
-  retrieval: Record<string, { at5: boolean; at10: boolean; ms: number }>;
+  retrieval: Record<
+    string,
+    {
+      at3: boolean;
+      at5: boolean;
+      at10: boolean;
+      all5: boolean;
+      all10: boolean;
+      firstRank: number;
+      groups: string[];
+      ms: number;
+    }
+  >;
   qa: Record<string, { correct: boolean; answer: string; promptTokens: number }>;
   embedMs: number;
   haystack: number;
@@ -127,9 +139,15 @@ for (const [n, item] of subset.entries()) {
   for (const mode of modes) {
     const r = await retrieveTop(index, embedder, item.question, mode, K, today);
     const groups = r.items.map((x) => x.item.group);
+    const allIn = (k: number) => [...evidence].every((g) => groups.slice(0, k).includes(g));
     row.retrieval[mode] = {
+      at3: groups.slice(0, 3).some((g) => evidence.has(g)),
       at5: groups.slice(0, 5).some((g) => evidence.has(g)),
       at10: groups.slice(0, 10).some((g) => evidence.has(g)),
+      all5: allIn(5),
+      all10: allIn(10),
+      firstRank: groups.findIndex((g) => evidence.has(g)),
+      groups,
       ms: r.ms,
     };
     tops[mode] = r.items.map((x) => ({ text: x.item.text, at: x.item.at }));
@@ -166,7 +184,9 @@ for (const [n, item] of subset.entries()) {
   rows.push(row);
   console.error(
     `[${n + 1}/${subset.length}] ${item.question_type}${abstention ? "_abs" : ""} ` +
-      modes.map((m) => `${m}@10=${row.retrieval[m]!.at10 ? 1 : 0}`).join(" ") +
+      modes
+        .map((m) => `${m}@5=${row.retrieval[m]!.at5 ? 1 : 0}/all${row.retrieval[m]!.all10 ? 1 : 0}`)
+        .join(" ") +
       (values["no-qa"]
         ? ""
         : " " +
@@ -193,6 +213,9 @@ const summary = {
       {
         recallAny5: mean(answerable.map((r) => r.retrieval[m]!.at5)),
         recallAny10: mean(answerable.map((r) => r.retrieval[m]!.at10)),
+        recallAny3: mean(answerable.map((r) => r.retrieval[m]!.at3)),
+        recallAll5: mean(answerable.map((r) => r.retrieval[m]!.all5)),
+        recallAll10: mean(answerable.map((r) => r.retrieval[m]!.all10)),
         p50ms: percentile(
           rows.map((r) => r.retrieval[m]!.ms),
           50,
