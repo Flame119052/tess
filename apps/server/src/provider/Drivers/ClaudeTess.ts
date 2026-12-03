@@ -14,6 +14,7 @@ import {
   type ProviderTessSession,
   type TextProtocolState,
 } from "@t3tools/provider-core/server/tess";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
@@ -95,7 +96,7 @@ class AsyncUserMessageQueue implements AsyncIterable<SDKUserMessage> {
 }
 
 interface ActiveClaudeTessTurn {
-  readonly queue: Queue.Queue<ProviderTessModelStreamChunk, unknown>;
+  readonly queue: Queue.Queue<ProviderTessModelStreamChunk, ClaudeTessError | Cause.Done>;
   parserState: TextProtocolState;
   sawStreamText: boolean;
   completed: boolean;
