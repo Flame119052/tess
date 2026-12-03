@@ -3,6 +3,7 @@ import {
   type TessConversationSnapshot,
   type TessPendingConfirmation,
   type TessRuntimeAbortRequest,
+  TessRuntimeClientAction,
   type TessRuntimeAbortResponse,
   type TessRuntimeConfig,
   type TessRuntimeConfirmRequest,
@@ -126,6 +127,20 @@ function parseToolArgs(raw: string): Readonly<Record<string, unknown>> {
       : {};
   } catch {
     return {};
+  }
+}
+
+const decodeClientAction = Schema.decodeUnknownOption(TessRuntimeClientAction);
+
+function parseClientAction(raw: string): TessRuntimeClientAction | undefined {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    const action = Reflect.get(parsed, "clientAction");
+    const decoded = decodeClientAction(action);
+    return Option.isSome(decoded) ? decoded.value : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -784,6 +799,11 @@ const make = Effect.gen(function* () {
                       );
                     toolOutput = result.output;
                     isError = result.isError === true;
+                  }
+
+                  const clientAction = parseClientAction(toolOutput);
+                  if (clientAction !== undefined) {
+                    yield* emit({ type: "client_action", turnId, action: clientAction });
                   }
 
                   yield* emit({

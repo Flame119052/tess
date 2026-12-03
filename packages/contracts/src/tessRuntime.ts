@@ -252,6 +252,14 @@ export const TessRuntimeResetResponse = Schema.Struct({
 });
 export type TessRuntimeResetResponse = typeof TessRuntimeResetResponse.Type;
 
+export const TessRuntimeClientAction = Schema.Struct({
+  type: Schema.Literal("open_thread"),
+  threadId: Schema.String,
+  projectId: Schema.String,
+  title: Schema.String,
+});
+export type TessRuntimeClientAction = typeof TessRuntimeClientAction.Type;
+
 export const TessRuntimeStreamEvent = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("delta"),
@@ -272,6 +280,11 @@ export const TessRuntimeStreamEvent = Schema.Union([
     name: Schema.String,
     argumentsJson: Schema.String,
     riskLevel: TessToolRiskLevel,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("client_action"),
+    turnId: Schema.String,
+    action: TessRuntimeClientAction,
   }),
   Schema.Struct({
     type: Schema.Literal("tool_result"),
