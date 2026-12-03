@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import { TessKernelService } from "../../../tess/TessKernelService.ts";
 import { TessLiveAwarenessService } from "../../../tess/TessLiveAwarenessService.ts";
 import { TessProfileService } from "../../../tess/TessProfileService.ts";
+import { TessSessionArchiveService } from "../../../tess/TessSessionArchiveService.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { assertLiveCaller, readCaller, unavailable } from "../../threadAccess.ts";
 import { TessToolkit } from "./tools.ts";
@@ -206,5 +207,32 @@ export const layer = McpToolAccess.toLayer(TessToolkit, {
         const live = yield* TessLiveAwarenessService;
         return yield* live.restore(p.activityId).pipe(Effect.mapError(failed));
       }),
+  ),
+  tess_sessions_list: McpToolAccess.readsAsCaller(() =>
+    Effect.gen(function* () {
+      yield* access;
+      const archives = yield* TessSessionArchiveService;
+      return yield* archives.list.pipe(
+        Effect.map((sessions) => ({ sessions })),
+        Effect.mapError(failed),
+      );
+    }),
+  ),
+  tess_sessions_read: McpToolAccess.readsAsCaller((p) =>
+    Effect.gen(function* () {
+      yield* access;
+      const archives = yield* TessSessionArchiveService;
+      return yield* archives.read(p.sessionId).pipe(
+        Effect.map((session) => ({ session })),
+        Effect.mapError(failed),
+      );
+    }),
+  ),
+  tess_sessions_delete: McpToolAccess.writesOwnerWork("delete an archived Tess session", (p) =>
+    Effect.gen(function* () {
+      yield* access;
+      const archives = yield* TessSessionArchiveService;
+      return yield* archives.delete(p.sessionId).pipe(Effect.mapError(failed));
+    }),
   ),
 });

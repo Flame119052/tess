@@ -1,10 +1,16 @@
-import { clampedPositiveInt, OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  clampedPositiveInt,
+  OrchestratorMcpFailure,
+  TessSessionArchiveRecord,
+  TessSessionArchiveSummary,
+} from "@t3tools/contracts";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as Schema from "effect/Schema";
 import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
 import { TessKernelService } from "../../../tess/TessKernelService.ts";
 import { TessLiveAwarenessService } from "../../../tess/TessLiveAwarenessService.ts";
 import { TessProfileService } from "../../../tess/TessProfileService.ts";
+import { TessSessionArchiveService } from "../../../tess/TessSessionArchiveService.ts";
 import { hiddenFromOutsideClients, McpInvocationContext } from "../../McpInvocationContext.ts";
 
 const common = {
@@ -16,6 +22,7 @@ const common = {
     TessKernelService,
     TessProfileService,
     TessLiveAwarenessService,
+    TessSessionArchiveService,
   ],
 };
 const kind = Schema.Literals(["episodic", "semantic"]);
@@ -72,6 +79,11 @@ const liveActionResult = Schema.Struct({
   updated: Schema.Boolean,
   item: Schema.NullOr(liveActivityItem),
 });
+const archiveSummary = TessSessionArchiveSummary;
+const archiveRecord = TessSessionArchiveRecord;
+const archiveListResult = Schema.Struct({ sessions: Schema.Array(archiveSummary) });
+const archiveReadResult = Schema.Struct({ session: archiveRecord });
+const archiveDeleteResult = Schema.Struct({ deleted: Schema.Boolean });
 // Schema.Struct({}) advertises {"not":{"type":"null"}}, which MCP rejects as an input schema.
 const noArguments = Schema.Record(Schema.String, Schema.Never);
 
@@ -228,4 +240,30 @@ export const TessToolkit = Toolkit.make(
     parameters: Schema.Struct({ activityId: Schema.String }),
     success: liveActionResult,
   }).annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
+  Tool.make("tess_sessions_list", {
+    ...common,
+    description:
+      "List Tess's archived local sessions. Lifecycle compaction preserves full history; nothing here is automatic deletion.",
+    parameters: noArguments,
+    success: archiveListResult,
+  })
+    .annotate(Tool.Readonly, true)
+    .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
+  Tool.make("tess_sessions_read", {
+    ...common,
+    description: "Read one archived Tess session, including its full transcript and turn traces.",
+    parameters: Schema.Struct({ sessionId: Schema.String.check(Schema.isMaxLength(160)) }),
+    success: archiveReadResult,
+  })
+    .annotate(Tool.Readonly, true)
+    .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
+  Tool.make("tess_sessions_delete", {
+    ...common,
+    description:
+      "Delete one archived Tess session only when the owner explicitly asks. This is permanent and is never part of session lifecycle cleanup.",
+    parameters: Schema.Struct({ sessionId: Schema.String.check(Schema.isMaxLength(160)) }),
+    success: archiveDeleteResult,
+  })
+    .annotate(Tool.Destructive, true)
+    .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
 );

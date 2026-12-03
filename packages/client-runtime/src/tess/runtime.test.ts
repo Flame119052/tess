@@ -4,6 +4,7 @@ import { BearerConnectionTarget } from "../connection/model.ts";
 import type { PreparedConnection } from "../connection/model.ts";
 import {
   decideTessRuntimeIntent,
+  deleteTessRuntimeSession,
   dismissTessRuntimeLiveActivity,
   dismissTessRuntimeProactiveSuggestion,
   editTessRuntimeMemory,
@@ -15,9 +16,11 @@ import {
   interpretTessSessionReply,
   listTessRuntimeMemories,
   listTessRuntimeProactiveSuggestions,
+  listTessRuntimeSessions,
   maintainTessRuntimeSession,
   pinTessRuntimeMemory,
   previewTessRuntimeContext,
+  readTessRuntimeSession,
   requestPinsSessionOpen,
   respondToTessRuntimeSession,
   resetTessRuntimeProfile,
@@ -30,6 +33,7 @@ import {
   streamTessRuntimeProfileEvents,
   streamTessRuntimeProactiveEvents,
   streamTessRuntimeSessionEvents,
+  streamTessRuntimeSessionArchiveEvents,
   streamTessRuntimeTurn,
   updateTessRuntimeProfile,
   TessRuntimeClientError,
@@ -585,5 +589,65 @@ describe("Tess runtime client", () => {
       "https://tess.example.test/api/tess/runtime/profile/events",
       "https://tess.example.test/api/tess/runtime/live/events",
     ]);
+  });
+
+  it("calls Tess session archive routes and reads archive events", async () => {
+    const summary = {
+      sessionId: "default-archive",
+      logicalSessionId: "default",
+      state: "ended",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:15:00.000Z",
+      endedAt: "2026-01-01T00:15:00.000Z",
+      endReason: "grace_expired",
+      summary: "Previous Tess session summary: Krish discussed Tess.",
+      messageCount: 2,
+      traceCount: 1,
+    };
+    const record = {
+      ...summary,
+      messages: [
+        { role: "user", content: "What were we doing?" },
+        { role: "assistant", content: "Tess." },
+      ],
+      traces: [],
+    };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(Response.json({ sessions: [summary] }))
+      .mockResolvedValueOnce(Response.json({ session: record }))
+      .mockResolvedValueOnce(Response.json({ deleted: true }))
+      .mockResolvedValueOnce(sseResponse([{ type: "session_archived", session: summary }]));
+    const connection = prepared(bearer);
+
+    await expect(listTessRuntimeSessions(connection, fetchMock)).resolves.toEqual({
+      sessions: [summary],
+    });
+    await expect(
+      readTessRuntimeSession(connection, { sessionId: summary.sessionId }, fetchMock),
+    ).resolves.toEqual({ session: record });
+    await expect(
+      deleteTessRuntimeSession(connection, { sessionId: summary.sessionId }, fetchMock),
+    ).resolves.toEqual({ deleted: true });
+    const events = await streamTessRuntimeSessionArchiveEvents({
+      prepared: connection,
+      fetch: fetchMock,
+    });
+    await expect(collect(events.events)).resolves.toEqual([
+      expect.objectContaining({ type: "session_archived" }),
+    ]);
+
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://tess.example.test/api/tess/runtime/sessions",
+      "https://tess.example.test/api/tess/runtime/sessions/read",
+      "https://tess.example.test/api/tess/runtime/sessions/delete",
+      "https://tess.example.test/api/tess/runtime/sessions/events",
+    ]);
+    expect(JSON.parse(String(fetchMock.mock.calls[1]![1]?.body))).toEqual({
+      sessionId: summary.sessionId,
+    });
+    expect(JSON.parse(String(fetchMock.mock.calls[2]![1]?.body))).toEqual({
+      sessionId: summary.sessionId,
+    });
   });
 });

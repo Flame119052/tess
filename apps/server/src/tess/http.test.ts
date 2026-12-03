@@ -25,6 +25,10 @@ import {
   TESS_RUNTIME_SESSION_EVENTS_PATH,
   TESS_RUNTIME_SESSION_MAINTAIN_PATH,
   TESS_RUNTIME_SESSION_RESPOND_PATH,
+  TESS_RUNTIME_SESSIONS_PATH,
+  TESS_RUNTIME_SESSION_READ_PATH,
+  TESS_RUNTIME_SESSION_DELETE_PATH,
+  TESS_RUNTIME_SESSION_ARCHIVE_EVENTS_PATH,
   TESS_RUNTIME_STATUS_PATH,
   TESS_RUNTIME_TRACES_PATH,
   TESS_RUNTIME_TURN_PATH,
@@ -42,6 +46,7 @@ import * as TessHttp from "./http.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
 import { layerTessRuntimeTestSupport } from "./testSupport.ts";
+import * as TessSessionArchiveService from "./TessSessionArchiveService.ts";
 import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
 import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
@@ -184,6 +189,7 @@ const withServer = <A, E>(
         ]),
       ),
       Layer.provide(TessTraceRecorder.layerWithPath(tracesPath)),
+      Layer.provideMerge(TessSessionArchiveService.layerWithDirectory(`${directory}/archives`)),
       // The idle window the session routes drive, and a driver that never opens a CLI here.
       Layer.provide(
         TessSessionLifecycle.layerWithConfig(
@@ -650,6 +656,60 @@ describe("Tess runtime routes", () => {
         expect(respond.status).toBe(403);
         const events = yield* Effect.promise(() => call(TESS_RUNTIME_SESSION_EVENTS_PATH));
         expect(events.status).toBe(403);
+      }),
+    ),
+  );
+
+  it.effect("lists, reads, deletes, and streams archived Tess sessions", () =>
+    withServer({ replies: [{ frames: [delta("Archived answer."), finished] }] }, ({ call }) =>
+      Effect.gen(function* () {
+        const turn = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_TURN_PATH, { input: "Archive this session." }, call),
+        );
+        expect(turn.status).toBe(200);
+        const turnEvents = yield* Effect.promise(() => readAll(turn));
+        expect(turnEvents.at(-1)).toMatchObject({ type: "done", outcome: "completed" });
+
+        const listed = yield* Effect.promise(() => call(TESS_RUNTIME_SESSIONS_PATH));
+        expect(listed.status).toBe(200);
+        const listBody = (yield* Effect.promise(() => listed.json())) as {
+          sessions: Array<Record<string, unknown>>;
+        };
+        expect(listBody.sessions).toHaveLength(1);
+        expect(listBody.sessions[0]).toMatchObject({
+          logicalSessionId: "default",
+          state: "active",
+          messageCount: 2,
+          traceCount: 1,
+        });
+        const sessionId = String(listBody.sessions[0]!.sessionId);
+
+        const read = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_SESSION_READ_PATH, { sessionId }, call),
+        );
+        expect(read.status).toBe(200);
+        const readBody = (yield* Effect.promise(() => read.json())) as {
+          session: { messages: Array<Record<string, unknown>>; traces: Array<unknown> };
+        };
+        expect(readBody.session.messages).toEqual([
+          { role: "user", content: "Archive this session." },
+          { role: "assistant", content: "Archived answer." },
+        ]);
+        expect(readBody.session.traces).toHaveLength(1);
+
+        const events = yield* Effect.promise(() => call(TESS_RUNTIME_SESSION_ARCHIVE_EVENTS_PATH));
+        expect(events.status).toBe(200);
+        expect(events.headers.get("content-type")).toContain("text/event-stream");
+        yield* Effect.promise(() => events.body!.cancel());
+
+        const deleted = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_SESSION_DELETE_PATH, { sessionId }, call),
+        );
+        expect(deleted.status).toBe(200);
+        const missing = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_SESSION_READ_PATH, { sessionId }, call),
+        );
+        expect(missing.status).toBe(404);
       }),
     ),
   );

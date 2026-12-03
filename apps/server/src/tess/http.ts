@@ -26,6 +26,10 @@ import {
   TESS_RUNTIME_SESSION_EVENTS_PATH,
   TESS_RUNTIME_SESSION_MAINTAIN_PATH,
   TESS_RUNTIME_SESSION_RESPOND_PATH,
+  TESS_RUNTIME_SESSIONS_PATH,
+  TESS_RUNTIME_SESSION_READ_PATH,
+  TESS_RUNTIME_SESSION_DELETE_PATH,
+  TESS_RUNTIME_SESSION_ARCHIVE_EVENTS_PATH,
   TESS_RUNTIME_STATUS_PATH,
   TESS_RUNTIME_TRACES_PATH,
   TESS_RUNTIME_TURN_PATH,
@@ -50,6 +54,8 @@ import {
   TessRuntimeSessionEvent,
   TessRuntimeSessionMaintainRequest,
   TessRuntimeSessionRespondRequest,
+  TessSessionArchiveDeleteRequest,
+  TessSessionArchiveEvent,
   TessRuntimeStreamEvent,
   TessRuntimeTurnRequest,
 } from "@t3tools/contracts";
@@ -71,6 +77,7 @@ import * as TessMemoryService from "./TessMemoryService.ts";
 import * as TessProactiveService from "./TessProactiveService.ts";
 import * as TessProfileService from "./TessProfileService.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
+import * as TessSessionArchiveService from "./TessSessionArchiveService.ts";
 
 // One voice turn's text plus its emotion cue; nothing here needs a large body.
 const MAX_RUNTIME_BODY_BYTES = 64 * 1024;
@@ -93,6 +100,7 @@ const decodeProfileUpdate = Schema.decodeUnknownEffect(TessProfileUpdateRequest)
 const decodeLiveEnabled = Schema.decodeUnknownEffect(TessLiveActivitySetEnabledRequest);
 const decodeLiveAction = Schema.decodeUnknownEffect(TessLiveActivityActionRequest);
 const decodeContextPreview = Schema.decodeUnknownEffect(TessContextPreviewRequest);
+const decodeArchiveSessionAction = Schema.decodeUnknownEffect(TessSessionArchiveDeleteRequest);
 const encodeStreamEvent = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(TessRuntimeStreamEvent)),
 );
@@ -110,6 +118,9 @@ const encodeProfileEvent = Schema.encodeEffect(
 );
 const encodeLiveEvent = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(TessLiveActivityEvent)),
+);
+const encodeArchiveEvent = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.toCodecJson(TessSessionArchiveEvent)),
 );
 const decodeLimit = Schema.decodeUnknownOption(
   Schema.NumberFromString.check(Schema.isBetween({ minimum: 1, maximum: 500 })),
@@ -647,6 +658,73 @@ const liveEventsRoute = HttpRouter.add(
   }),
 );
 
+const archiveRefusal = (error: TessSessionArchiveService.TessSessionArchiveError) =>
+  refusal(error.code === "not_found" ? 404 : 503, error.code);
+
+const sessionArchiveListRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_SESSIONS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const archives = yield* TessSessionArchiveService.TessSessionArchiveService;
+    return yield* archives.list.pipe(
+      Effect.map((sessions) => HttpServerResponse.jsonUnsafe({ sessions }, { headers: NO_STORE })),
+      Effect.catchTags({
+        TessSessionArchiveError: (error) => Effect.succeed(archiveRefusal(error)),
+      }),
+    );
+  }),
+);
+
+const sessionArchiveReadRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_SESSION_READ_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeArchiveSessionAction);
+    if (body === undefined) return invalidBody("invalid_request");
+    const archives = yield* TessSessionArchiveService.TessSessionArchiveService;
+    return yield* archives.read(body.sessionId).pipe(
+      Effect.map((session) => HttpServerResponse.jsonUnsafe({ session }, { headers: NO_STORE })),
+      Effect.catchTags({
+        TessSessionArchiveError: (error) => Effect.succeed(archiveRefusal(error)),
+      }),
+    );
+  }),
+);
+
+// The owner alone can delete archived history; lifecycle compaction never calls this route.
+const sessionArchiveDeleteRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_SESSION_DELETE_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeArchiveSessionAction);
+    if (body === undefined) return invalidBody("invalid_request");
+    const archives = yield* TessSessionArchiveService.TessSessionArchiveService;
+    return yield* archives.delete(body.sessionId).pipe(
+      Effect.map((deleted) => HttpServerResponse.jsonUnsafe(deleted, { headers: NO_STORE })),
+      Effect.catchTags({
+        TessSessionArchiveError: (error) => Effect.succeed(archiveRefusal(error)),
+      }),
+    );
+  }),
+);
+
+const sessionArchiveEventsRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_SESSION_ARCHIVE_EVENTS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const archives = yield* TessSessionArchiveService.TessSessionArchiveService;
+    return eventStreamResponse(archives.events, encodeArchiveEvent);
+  }),
+);
+
 const contextPreviewRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_CONTEXT_PREVIEW_PATH,
@@ -717,5 +795,9 @@ export const layer = Layer.mergeAll(
   liveActionRoute("dismiss", TESS_RUNTIME_LIVE_DISMISS_PATH),
   liveActionRoute("restore", TESS_RUNTIME_LIVE_RESTORE_PATH),
   liveEventsRoute,
+  sessionArchiveListRoute,
+  sessionArchiveReadRoute,
+  sessionArchiveDeleteRoute,
+  sessionArchiveEventsRoute,
   contextPreviewRoute,
 );
