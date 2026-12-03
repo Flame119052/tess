@@ -4,6 +4,13 @@ import { BearerConnectionTarget } from "../connection/model.ts";
 import type { PreparedConnection } from "../connection/model.ts";
 import {
   decideTessRuntimeIntent,
+  correctTessRuntimeMemory,
+  actOnTessDream,
+  getTessDream,
+  getTessDreamSettings,
+  listTessDreams,
+  setTessDreamSettings,
+  streamTessDreamEvents,
   deepLookTessRuntimeActivity,
   deleteTessRuntimeActivity,
   deleteTessRuntimeSession,
@@ -12,11 +19,14 @@ import {
   dismissTessRuntimeProactiveSuggestion,
   editTessRuntimeMemory,
   evaluateTessRuntimeProactive,
+  exportTessRuntimeMemory,
   forgetTessRuntimeMemory,
   getTessRuntimeActivity,
   getTessRuntimeLiveActivity,
   getTessRuntimeProfile,
   getTessRuntimeStatus,
+  getTessRuntimeCapabilities,
+  getTessPersonalMemory,
   interpretTessSessionReply,
   includeTessRuntimeActivityApp,
   listTessRuntimeActivity,
@@ -41,11 +51,13 @@ import {
   streamTessRuntimeLiveActivityEvents,
   streamTessRuntimeMemoryEvents,
   streamTessRuntimeProfileEvents,
+  streamTessPersonalMemoryEvents,
   streamTessRuntimeProactiveEvents,
   streamTessRuntimeSessionEvents,
   streamTessRuntimeSessionArchiveEvents,
   streamTessRuntimeTurn,
   updateTessRuntimeProfile,
+  updateTessPersonalMemory,
   TessRuntimeClientError,
 } from "./index.ts";
 
@@ -93,6 +105,80 @@ const collect = async (events: AsyncIterable<{ readonly type: string }>) => {
 };
 
 describe("Tess runtime client", () => {
+  it("gets and updates dream settings", async () => {
+    const settings = {
+      enabled: true,
+      allowRemote: false,
+      idleMs: 60000,
+      intervalMs: 60000,
+      dailyInputBytes: 1000,
+      outputTokens: 64,
+    };
+    const state = {
+      settings,
+      status: "idle",
+      usedInputBytes: 0,
+      lastStarted: null,
+      lastModel: null,
+    };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(Response.json(state))
+      .mockResolvedValueOnce(Response.json(state));
+    expect(await getTessDreamSettings(prepared(bearer), fetchMock)).toEqual(state);
+    expect(await setTessDreamSettings(prepared(bearer), settings, fetchMock)).toEqual(state);
+  });
+  it("loads dream journals, takes review actions and listens for updates", async () => {
+    const journal = { id: "dream-1", created: 1, model: "test", status: "ready", changes: [] };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(Response.json({ dreams: [journal] }))
+      .mockResolvedValueOnce(Response.json({ dream: journal }))
+      .mockResolvedValueOnce(Response.json({ updated: true }))
+      .mockResolvedValueOnce(sseResponse([{ type: "dream_changed" }]));
+    const connection = prepared(bearer);
+    expect((await listTessDreams(connection, fetchMock)).dreams).toHaveLength(1);
+    expect((await getTessDream(connection, "dream-1", fetchMock)).dream.id).toBe("dream-1");
+    expect(
+      await actOnTessDream(connection, { type: "rollback", dreamId: "dream-1" }, fetchMock),
+    ).toEqual({ updated: true });
+    const events = await streamTessDreamEvents({ prepared: connection, fetch: fetchMock });
+    expect(await collect(events.events)).toEqual([{ type: "dream_changed" }]);
+  });
+  it("submits a revision-bound correction", async () => {
+    const fetchMock = vi.fn<Fetch>().mockResolvedValueOnce(Response.json({ id: "new-memory" }));
+    const input = {
+      id: "old-memory",
+      text: "coffee",
+      provenance: "synthetic:1",
+      expectedRevision: 2,
+    };
+    await expect(correctTessRuntimeMemory(prepared(bearer), input, fetchMock)).resolves.toEqual({
+      id: "new-memory",
+    });
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      "https://tess.example.test/api/tess/runtime/memory/correct",
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual(input);
+  });
+  it("loads, updates, and subscribes to personal memory", async () => {
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ card: { text: "", bytes: 0 }, aliases: [], neverSay: [] }),
+      )
+      .mockResolvedValueOnce(Response.json({ updated: true }))
+      .mockResolvedValueOnce(sseResponse([{ type: "personal_memory_changed" }]));
+    const connection = prepared(bearer);
+    await expect(getTessPersonalMemory(connection, fetchMock)).resolves.toMatchObject({
+      aliases: [],
+    });
+    await expect(
+      updateTessPersonalMemory(connection, { type: "alias_remove", id: "alias-1" }, fetchMock),
+    ).resolves.toEqual({ updated: true });
+    const events = await streamTessPersonalMemoryEvents({ prepared: connection, fetch: fetchMock });
+    await expect(collect(events.events)).resolves.toEqual([{ type: "personal_memory_changed" }]);
+  });
   it("posts a turn with the session's bearer and reads its events", async () => {
     const fetchMock = vi.fn<Fetch>(async () =>
       sseResponse([
@@ -331,6 +417,9 @@ describe("Tess runtime client", () => {
       lastAccessed: null,
       supersededBy: null,
       revision: 1,
+      subject: "owner",
+      layer: "semantic",
+      archived: false,
     };
     const fetchMock = vi
       .fn<Fetch>()
@@ -345,11 +434,36 @@ describe("Tess runtime client", () => {
           count: 1,
           matches: [{ id: memory.id, snippet: memory.text }],
         }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          generatedAt: 2,
+          memories: [memory],
+          personalMemory: { card: { text: "", bytes: 0 }, aliases: [], neverSay: [] },
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          capabilities: [
+            {
+              id: "memory.export",
+              description: "Export memory.",
+              method: "GET",
+              path: "/api/tess/runtime/memory/export",
+              reverseAction: null,
+              destructive: false,
+            },
+          ],
+        }),
       );
     const connection = prepared(bearer);
 
     await expect(
-      listTessRuntimeMemories(connection, { query: "Lira" }, fetchMock),
+      listTessRuntimeMemories(
+        connection,
+        { query: "Lira", subject: "owner", includeArchived: true },
+        fetchMock,
+      ),
     ).resolves.toMatchObject({ memories: [memory] });
     await expect(
       saveTessRuntimeMemory(
@@ -376,12 +490,21 @@ describe("Tess runtime client", () => {
       ),
     ).resolves.toMatchObject({ phase: "preview", token: "token" });
 
+    await expect(exportTessRuntimeMemory(connection, fetchMock)).resolves.toMatchObject({
+      memories: [memory],
+    });
+    await expect(getTessRuntimeCapabilities(connection, fetchMock)).resolves.toMatchObject({
+      capabilities: [{ id: "memory.export" }],
+    });
+
     expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
-      "https://tess.example.test/api/tess/runtime/memory?query=Lira",
+      "https://tess.example.test/api/tess/runtime/memory?query=Lira&subject=owner&includeArchived=true",
       "https://tess.example.test/api/tess/runtime/memory",
       "https://tess.example.test/api/tess/runtime/memory/edit",
       "https://tess.example.test/api/tess/runtime/memory/pin",
       "https://tess.example.test/api/tess/runtime/memory/forget",
+      "https://tess.example.test/api/tess/runtime/memory/export",
+      "https://tess.example.test/api/tess/runtime/capabilities",
     ]);
     expect(JSON.parse(String(fetchMock.mock.calls[4]![1]?.body))).toEqual({
       selector: { type: "all" },

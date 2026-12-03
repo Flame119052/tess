@@ -16,6 +16,11 @@ import {
   TESS_RUNTIME_LIVE_PATH,
   TESS_RUNTIME_LIVE_RESTORE_PATH,
   TESS_RUNTIME_MEMORY_PATH,
+  TESS_RUNTIME_MEMORY_EXPORT_PATH,
+  TESS_RUNTIME_CAPABILITIES_PATH,
+  TESS_RUNTIME_MEMORY_CORRECT_PATH,
+  TESS_RUNTIME_PERSONAL_MEMORY_PATH,
+  TESS_RUNTIME_DREAMS_PATH,
   TESS_RUNTIME_PROFILE_EVENTS_PATH,
   TESS_RUNTIME_PROFILE_PATH,
   TESS_RUNTIME_PROFILE_RESET_PATH,
@@ -332,11 +337,61 @@ describe("Tess runtime routes", () => {
         );
         expect(saved.status).toBe(200);
         expect(yield* Effect.promise(() => saved.json())).toEqual({ id: "memory-test" });
+        const corrected = yield* Effect.promise(() =>
+          postJson(
+            TESS_RUNTIME_MEMORY_CORRECT_PATH,
+            { id: "memory-test", text: "coffee", provenance: "synthetic:1", expectedRevision: 1 },
+            call,
+          ),
+        );
+        expect(yield* Effect.promise(() => corrected.json())).toEqual({ id: "memory-corrected" });
         const memories = yield* Effect.promise(() =>
           call(`${TESS_RUNTIME_MEMORY_PATH}?query=concise`),
         );
         expect(memories.status).toBe(200);
         expect(yield* Effect.promise(() => memories.json())).toEqual({ memories: [] });
+        const personal = yield* Effect.promise(() => call(TESS_RUNTIME_PERSONAL_MEMORY_PATH));
+        expect(yield* Effect.promise(() => personal.json())).toEqual({
+          card: { text: "", bytes: 0 },
+          aliases: [],
+          neverSay: [],
+        });
+        const invalidPersonal = yield* Effect.promise(() =>
+          postJson(
+            TESS_RUNTIME_PERSONAL_MEMORY_PATH,
+            {
+              type: "alias_add",
+              phrase: "that",
+              entityId: "project:a",
+              scope: "global",
+              subject: "guest:",
+              sourceId: "one",
+            },
+            call,
+          ),
+        );
+        expect(invalidPersonal.status).toBe(400);
+        const validPersonal = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_PERSONAL_MEMORY_PATH, { type: "alias_remove", id: "one" }, call),
+        );
+        expect(validPersonal.status).toBe(200);
+        const exported = yield* Effect.promise(() => call(TESS_RUNTIME_MEMORY_EXPORT_PATH));
+        expect(exported.status).toBe(200);
+        expect(yield* Effect.promise(() => exported.json())).toMatchObject({
+          memories: [],
+          personalMemory: { card: { text: "", bytes: 0 }, aliases: [], neverSay: [] },
+        });
+        const capabilities = yield* Effect.promise(() => call(TESS_RUNTIME_CAPABILITIES_PATH));
+        expect(capabilities.status).toBe(200);
+        const capabilityBody = yield* Effect.promise(() => capabilities.json());
+        expect(JSON.stringify(capabilityBody)).toContain("memory.export");
+        expect(JSON.stringify(capabilityBody)).toContain("dreams.run_cancel");
+        const dreams = yield* Effect.promise(() => call(TESS_RUNTIME_DREAMS_PATH));
+        expect(yield* Effect.promise(() => dreams.json())).toEqual({ dreams: [] });
+        const invalidDream = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_DREAMS_PATH, { type: "rollback" }, call),
+        );
+        expect(invalidDream.status).toBe(400);
         const intent = yield* Effect.promise(() =>
           postJson(
             TESS_RUNTIME_INTENT_PATH,
@@ -358,6 +413,27 @@ describe("Tess runtime routes", () => {
         expect(yield* Effect.promise(() => suggestions.json())).toMatchObject({
           enabled: false,
           suggestions: [],
+        });
+      }),
+    ),
+  );
+
+  it.effect("rejects client-supplied speaker verification", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() =>
+          postJson(
+            TESS_RUNTIME_TURN_PATH,
+            {
+              input: "My editor is Vim",
+              speaker: { type: "voice", isOwner: true, source: "host_mic" },
+            },
+            call,
+          ),
+        );
+        expect(response.status).toBe(400);
+        expect(yield* Effect.promise(() => response.json())).toEqual({
+          error: "untrusted_speaker_signal",
         });
       }),
     ),

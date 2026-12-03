@@ -12,10 +12,19 @@ import {
   TESS_RUNTIME_LIVE_PATH,
   TESS_RUNTIME_LIVE_RESTORE_PATH,
   TESS_RUNTIME_MEMORY_EDIT_PATH,
+  TESS_RUNTIME_MEMORY_CORRECT_PATH,
   TESS_RUNTIME_MEMORY_EVENTS_PATH,
+  TESS_RUNTIME_MEMORY_EXPORT_PATH,
+  TESS_RUNTIME_CAPABILITIES_PATH,
   TESS_RUNTIME_MEMORY_FORGET_PATH,
   TESS_RUNTIME_MEMORY_PATH,
   TESS_RUNTIME_MEMORY_PIN_PATH,
+  TESS_RUNTIME_PERSONAL_MEMORY_PATH,
+  TESS_RUNTIME_PERSONAL_MEMORY_EVENTS_PATH,
+  TESS_RUNTIME_DREAMS_PATH,
+  TESS_RUNTIME_DREAMS_EVENTS_PATH,
+  TESS_RUNTIME_DREAM_SETTINGS_PATH,
+  TESS_RUNTIME_CAPABILITIES,
   TESS_RUNTIME_PROFILE_EVENTS_PATH,
   TESS_RUNTIME_PROFILE_PATH,
   TESS_RUNTIME_PROFILE_RESET_PATH,
@@ -48,10 +57,16 @@ import {
   TessRuntimeAbortRequest,
   TessIntentDecisionRequest,
   TessMemoryEditRequest,
+  TessMemoryCorrectRequest,
   TessMemoryEvent,
   TessMemoryForgetRequest,
   TessMemoryPinRequest,
   TessMemorySaveRequest,
+  TessPersonalMemoryAction,
+  TessPersonalMemoryEvent,
+  TessDreamAction,
+  TessDreamEvent,
+  TessDreamSettings,
   TessProactiveEvaluateRequest,
   TessProactiveEvent,
   TessProactiveSuggestionActionRequest,
@@ -78,6 +93,7 @@ import {
   TessRuntimeTurnRequest,
 } from "@t3tools/contracts";
 import * as ByteSize from "effect/ByteSize";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -93,6 +109,8 @@ import * as TessContextService from "./TessContextService.ts";
 import * as TessIntentDecisionService from "./TessIntentDecisionService.ts";
 import * as TessLiveAwarenessService from "./TessLiveAwarenessService.ts";
 import * as TessMemoryService from "./TessMemoryService.ts";
+import * as TessPersonalMemoryService from "./TessPersonalMemoryService.ts";
+import * as TessDreamService from "./TessDreamService.ts";
 import * as TessProactiveService from "./TessProactiveService.ts";
 import * as TessProfileService from "./TessProfileService.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
@@ -110,8 +128,12 @@ const decodeMaintain = Schema.decodeUnknownEffect(TessRuntimeSessionMaintainRequ
 const decodeRespond = Schema.decodeUnknownEffect(TessRuntimeSessionRespondRequest);
 const decodeMemorySave = Schema.decodeUnknownEffect(TessMemorySaveRequest);
 const decodeMemoryEdit = Schema.decodeUnknownEffect(TessMemoryEditRequest);
+const decodeMemoryCorrect = Schema.decodeUnknownEffect(TessMemoryCorrectRequest);
 const decodeMemoryPin = Schema.decodeUnknownEffect(TessMemoryPinRequest);
 const decodeMemoryForget = Schema.decodeUnknownEffect(TessMemoryForgetRequest);
+const decodePersonalMemoryAction = Schema.decodeUnknownEffect(TessPersonalMemoryAction);
+const decodeDreamAction = Schema.decodeUnknownEffect(TessDreamAction);
+const decodeDreamSettings = Schema.decodeUnknownEffect(TessDreamSettings);
 const decodeIntent = Schema.decodeUnknownEffect(TessIntentDecisionRequest);
 const decodeProactiveEvaluate = Schema.decodeUnknownEffect(TessProactiveEvaluateRequest);
 const decodeProactiveAction = Schema.decodeUnknownEffect(TessProactiveSuggestionActionRequest);
@@ -137,6 +159,12 @@ const encodeProactiveEvent = Schema.encodeEffect(
 );
 const encodeMemoryEvent = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(TessMemoryEvent)),
+);
+const encodePersonalMemoryEvent = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.toCodecJson(TessPersonalMemoryEvent)),
+);
+const encodeDreamEvent = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.toCodecJson(TessDreamEvent)),
 );
 const encodeProfileEvent = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(TessProfileEvent)),
@@ -227,6 +255,7 @@ const turnRoute = HttpRouter.add(
     if (refused) return refused;
     const body = yield* readBody(decodeTurn);
     if (body === undefined) return invalidBody("invalid_request");
+    if (body.speaker !== undefined) return invalidBody("untrusted_speaker_signal");
     const runtime = yield* TessRuntimeService.TessRuntimeService;
     const status = yield* runtime.status.pipe(Effect.option);
     if (Option.isNone(status)) return refusal(500, "status_unavailable");
@@ -367,7 +396,9 @@ const memoryRefusal = (error: TessMemoryService.TessMemoryError) =>
         ? 404
         : error.code === "invalid_forget_confirmation"
           ? 409
-          : 503,
+          : error.code === "invalid_subject"
+            ? 422
+            : 503,
     error.code,
   );
 
@@ -387,12 +418,15 @@ const memoryListRoute = HttpRouter.add(
     const memory = yield* TessMemoryService.TessMemoryService;
     const query = params.get("query") ?? undefined;
     const scope = params.get("scope") ?? undefined;
+    const subject = params.get("subject") ?? undefined;
     return yield* memory
       .list({
         ...(query !== undefined ? { query } : {}),
         ...(scope !== undefined ? { scope } : {}),
+        ...(subject !== undefined ? { subject } : {}),
         ...(limit !== undefined ? { limit } : {}),
         includeSuperseded: params.get("includeSuperseded") === "true",
+        includeArchived: params.get("includeArchived") === "true",
       })
       .pipe(
         Effect.map((memories) =>
@@ -435,6 +469,22 @@ const memoryEditRoute = HttpRouter.add(
   }),
 );
 
+const memoryCorrectRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_MEMORY_CORRECT_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const body = yield* readBody(decodeMemoryCorrect);
+    if (body === undefined) return invalidBody("invalid_request");
+    const memory = yield* TessMemoryService.TessMemoryService;
+    return yield* memory.correct(body).pipe(
+      Effect.map((result) => HttpServerResponse.jsonUnsafe(result, { headers: NO_STORE })),
+      Effect.catchTags({ TessMemoryError: (error) => Effect.succeed(memoryRefusal(error)) }),
+    );
+  }),
+);
+
 const memoryPinRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_MEMORY_PIN_PATH,
@@ -467,6 +517,44 @@ const memoryForgetRoute = HttpRouter.add(
   }),
 );
 
+const memoryExportRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_MEMORY_EXPORT_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitRead;
+    if (refused) return refused;
+    const memory = yield* TessMemoryService.TessMemoryService;
+    const personal = yield* TessPersonalMemoryService.TessPersonalMemoryService;
+    return yield* Effect.gen(function* () {
+      const memories = yield* memory.exportMemories();
+      const personalMemory = yield* personal.state;
+      const generatedAt = yield* Clock.currentTimeMillis;
+      return HttpServerResponse.jsonUnsafe(
+        { generatedAt, memories, personalMemory },
+        { headers: NO_STORE },
+      );
+    }).pipe(
+      Effect.catchTags({
+        TessMemoryError: (error) => Effect.succeed(memoryRefusal(error)),
+        TessPersonalMemoryError: () => Effect.succeed(refusal(503, "personal_memory_unavailable")),
+      }),
+    );
+  }),
+);
+
+const capabilitiesRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_CAPABILITIES_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitRead;
+    if (refused) return refused;
+    return HttpServerResponse.jsonUnsafe(
+      { capabilities: TESS_RUNTIME_CAPABILITIES },
+      { headers: NO_STORE },
+    );
+  }),
+);
+
 const memoryEventsRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_MEMORY_EVENTS_PATH,
@@ -475,6 +563,151 @@ const memoryEventsRoute = HttpRouter.add(
     if (refused) return refused;
     const memory = yield* TessMemoryService.TessMemoryService;
     return eventStreamResponse(memory.events, encodeMemoryEvent);
+  }),
+);
+
+const personalMemoryGetRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_PERSONAL_MEMORY_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitRead;
+    if (refused) return refused;
+    const service = yield* TessPersonalMemoryService.TessPersonalMemoryService;
+    return yield* service.state.pipe(
+      Effect.map((state) => HttpServerResponse.jsonUnsafe(state, { headers: NO_STORE })),
+      Effect.catchTags({
+        TessPersonalMemoryError: (error) => Effect.succeed(refusal(500, error.code)),
+      }),
+    );
+  }),
+);
+
+const personalMemoryActionRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_PERSONAL_MEMORY_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const body = yield* readBody(decodePersonalMemoryAction);
+    if (body === undefined) return invalidBody("invalid_request");
+    const service = yield* TessPersonalMemoryService.TessPersonalMemoryService;
+    return yield* service.act(body).pipe(
+      Effect.map(() => HttpServerResponse.jsonUnsafe({ updated: true }, { headers: NO_STORE })),
+      Effect.catchTags({
+        TessPersonalMemoryError: (error) => Effect.succeed(refusal(409, error.code)),
+      }),
+    );
+  }),
+);
+
+const personalMemoryEventsRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_PERSONAL_MEMORY_EVENTS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitRead;
+    if (refused) return refused;
+    const service = yield* TessPersonalMemoryService.TessPersonalMemoryService;
+    return eventStreamResponse(service.events, encodePersonalMemoryEvent);
+  }),
+);
+
+const dreamSettingsGetRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_DREAM_SETTINGS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitRead;
+    if (refused) return refused;
+    const service = yield* TessDreamService.TessDreamService;
+    return yield* service.control.pipe(
+      Effect.map((state) => HttpServerResponse.jsonUnsafe(state, { headers: NO_STORE })),
+      Effect.catchTags({ TessDreamError: (error) => Effect.succeed(refusal(503, error.code)) }),
+    );
+  }),
+);
+const dreamSettingsPostRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_DREAM_SETTINGS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const body = yield* readBody(decodeDreamSettings);
+    if (body === undefined) return invalidBody("invalid_request");
+    const service = yield* TessDreamService.TessDreamService;
+    return yield* service.setSettings(body).pipe(
+      Effect.map((state) => HttpServerResponse.jsonUnsafe(state, { headers: NO_STORE })),
+      Effect.catchTags({ TessDreamError: (error) => Effect.succeed(refusal(503, error.code)) }),
+    );
+  }),
+);
+
+const dreamsGetRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_DREAMS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitRead;
+    if (refused) return refused;
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const dreamId = queryParams(request.url).get("id");
+    const service = yield* TessDreamService.TessDreamService;
+    const result =
+      dreamId === null
+        ? service.list.pipe(Effect.map((dreams) => ({ dreams })))
+        : service.get(dreamId).pipe(Effect.map((dream) => ({ dream })));
+    return yield* result.pipe(
+      Effect.map((value) => HttpServerResponse.jsonUnsafe(value, { headers: NO_STORE })),
+      Effect.catchTags({
+        TessDreamError: (error) =>
+          Effect.succeed(refusal(error.code === "unavailable" ? 503 : 409, error.code)),
+      }),
+    );
+  }),
+);
+
+const dreamsActionRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_DREAMS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const body = yield* readBody(decodeDreamAction);
+    if (body === undefined) return invalidBody("invalid_request");
+    const service = yield* TessDreamService.TessDreamService;
+    if (body.type === "run") {
+      return yield* service.run({ force: body.force }).pipe(
+        Effect.map((result) => HttpServerResponse.jsonUnsafe(result, { headers: NO_STORE })),
+        Effect.catchTags({
+          TessDreamError: (error) =>
+            Effect.succeed(refusal(error.code === "unavailable" ? 503 : 409, error.code)),
+        }),
+      );
+    }
+    if (body.type === "cancel") {
+      return yield* service.cancel().pipe(
+        Effect.map((result) => HttpServerResponse.jsonUnsafe(result, { headers: NO_STORE })),
+        Effect.catchTags({
+          TessDreamError: (error) =>
+            Effect.succeed(refusal(error.code === "unavailable" ? 503 : 409, error.code)),
+        }),
+      );
+    }
+    return yield* service.act(body).pipe(
+      Effect.map(() => HttpServerResponse.jsonUnsafe({ updated: true }, { headers: NO_STORE })),
+      Effect.catchTags({
+        TessDreamError: (error) =>
+          Effect.succeed(refusal(error.code === "unavailable" ? 503 : 409, error.code)),
+      }),
+    );
+  }),
+);
+
+const dreamsEventsRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_DREAMS_EVENTS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitRead;
+    if (refused) return refused;
+    const service = yield* TessDreamService.TessDreamService;
+    return eventStreamResponse(service.events, encodeDreamEvent);
   }),
 );
 
@@ -961,9 +1194,20 @@ export const layer = Layer.mergeAll(
   memoryListRoute,
   memorySaveRoute,
   memoryEditRoute,
+  memoryCorrectRoute,
   memoryPinRoute,
   memoryForgetRoute,
+  memoryExportRoute,
+  capabilitiesRoute,
   memoryEventsRoute,
+  personalMemoryGetRoute,
+  personalMemoryActionRoute,
+  personalMemoryEventsRoute,
+  dreamsGetRoute,
+  dreamsActionRoute,
+  dreamsEventsRoute,
+  dreamSettingsGetRoute,
+  dreamSettingsPostRoute,
   intentRoute,
   proactiveListRoute,
   proactiveEvaluateRoute,

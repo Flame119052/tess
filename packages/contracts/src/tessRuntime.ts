@@ -14,8 +14,16 @@ export const TESS_RUNTIME_SESSION_RESPOND_PATH = "/api/tess/runtime/session/resp
 export const TESS_RUNTIME_SESSION_EVENTS_PATH = "/api/tess/runtime/session/events";
 export const TESS_RUNTIME_MEMORY_PATH = "/api/tess/runtime/memory";
 export const TESS_RUNTIME_MEMORY_EVENTS_PATH = "/api/tess/runtime/memory/events";
+export const TESS_RUNTIME_MEMORY_EXPORT_PATH = "/api/tess/runtime/memory/export";
+export const TESS_RUNTIME_CAPABILITIES_PATH = "/api/tess/runtime/capabilities";
 export const TESS_RUNTIME_MEMORY_EDIT_PATH = "/api/tess/runtime/memory/edit";
+export const TESS_RUNTIME_MEMORY_CORRECT_PATH = "/api/tess/runtime/memory/correct";
 export const TESS_RUNTIME_MEMORY_PIN_PATH = "/api/tess/runtime/memory/pin";
+export const TESS_RUNTIME_PERSONAL_MEMORY_PATH = "/api/tess/runtime/personal-memory";
+export const TESS_RUNTIME_PERSONAL_MEMORY_EVENTS_PATH = "/api/tess/runtime/personal-memory/events";
+export const TESS_RUNTIME_DREAMS_PATH = "/api/tess/runtime/dreams";
+export const TESS_RUNTIME_DREAMS_EVENTS_PATH = "/api/tess/runtime/dreams/events";
+export const TESS_RUNTIME_DREAM_SETTINGS_PATH = "/api/tess/runtime/dreams/settings";
 export const TESS_RUNTIME_MEMORY_FORGET_PATH = "/api/tess/runtime/memory/forget";
 export const TESS_RUNTIME_INTENT_PATH = "/api/tess/runtime/intent";
 export const TESS_RUNTIME_PROACTIVE_EVALUATE_PATH = "/api/tess/runtime/proactive/evaluate";
@@ -254,12 +262,28 @@ export const TessPendingConfirmation = Schema.Struct({
 });
 export type TessPendingConfirmation = typeof TessPendingConfirmation.Type;
 
+/** Trusted speaker evidence supplied by the input path; absent evidence never means owner. */
+export const TessSpeakerSignal = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("typed_owner") }),
+  Schema.Struct({
+    type: Schema.Literal("voice"),
+    isOwner: Schema.Boolean,
+    source: Schema.Literals(["host_mic", "remote_client", "unknown"]),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("guest"),
+    profileId: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
+  }),
+]);
+export type TessSpeakerSignal = typeof TessSpeakerSignal.Type;
+
 export const TessRuntimeTurnRequest = Schema.Struct({
   input: TrimmedNonEmptyString.check(Schema.isMaxLength(16_000)),
   sessionId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
   emotionCue: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(240))),
   modelOverride: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
   preferFast: Schema.optionalKey(Schema.Boolean),
+  speaker: Schema.optionalKey(TessSpeakerSignal),
 });
 export type TessRuntimeTurnRequest = typeof TessRuntimeTurnRequest.Type;
 
@@ -468,6 +492,8 @@ export type TessRuntimeTracesResponse = typeof TessRuntimeTracesResponse.Type;
 
 export const TessMemoryKind = Schema.Literals(["semantic", "episodic"]);
 export type TessMemoryKind = typeof TessMemoryKind.Type;
+export const TessMemoryLayer = Schema.Literals(["episodic", "semantic", "procedural", "profile"]);
+export type TessMemoryLayer = typeof TessMemoryLayer.Type;
 
 export const TessMemoryItem = Schema.Struct({
   id: Schema.String,
@@ -475,10 +501,14 @@ export const TessMemoryItem = Schema.Struct({
   text: Schema.String,
   scope: Schema.String,
   provenance: Schema.String,
+  subject: Schema.String.check(Schema.isPattern(/^(?:owner|unknown|guest:[^\s:]+)$/)),
+  layer: TessMemoryLayer,
   confidence: Schema.Finite,
   pinned: Schema.Boolean,
   created: Schema.Finite,
+  revision: Schema.Int,
   supersededBy: Schema.NullOr(Schema.String),
+  archived: Schema.Boolean,
 });
 export type TessMemoryItem = typeof TessMemoryItem.Type;
 
@@ -490,9 +520,13 @@ export type TessMemoryListResponse = typeof TessMemoryListResponse.Type;
 export const TessMemorySaveRequest = Schema.Struct({
   text: TrimmedNonEmptyString.check(Schema.isMaxLength(8_000)),
   kind: Schema.optionalKey(TessMemoryKind),
+  layer: Schema.optionalKey(TessMemoryLayer),
   provenance: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
   scope: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(300))),
   confidence: Schema.optionalKey(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
+  subject: Schema.optionalKey(
+    Schema.String.check(Schema.isPattern(/^(?:owner|unknown|guest:[^\s:]+)$/)),
+  ),
 });
 export type TessMemorySaveRequest = typeof TessMemorySaveRequest.Type;
 
@@ -506,6 +540,14 @@ export const TessMemoryEditRequest = Schema.Struct({
   text: TrimmedNonEmptyString.check(Schema.isMaxLength(8_000)),
 });
 export type TessMemoryEditRequest = typeof TessMemoryEditRequest.Type;
+
+export const TessMemoryCorrectRequest = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  text: TrimmedNonEmptyString.check(Schema.isMaxLength(8_000)),
+  provenance: TrimmedNonEmptyString.check(Schema.isMaxLength(500)),
+  expectedRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+});
+export type TessMemoryCorrectRequest = typeof TessMemoryCorrectRequest.Type;
 
 export const TessMemoryMutationResponse = Schema.Struct({
   updated: Schema.Boolean,
@@ -547,6 +589,136 @@ export const TessMemoryForgetResponse = Schema.Union([
   Schema.Struct({ phase: Schema.Literal("confirm"), deleted: Schema.Int }),
 ]);
 export type TessMemoryForgetResponse = typeof TessMemoryForgetResponse.Type;
+
+export const TessPersonalMemoryAction = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("alias_add"),
+    phrase: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
+    entityId: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
+    scope: TrimmedNonEmptyString.check(Schema.isMaxLength(300)),
+    subject: Schema.String.check(Schema.isPattern(/^(?:owner|unknown|guest:[^\s:]+)$/)),
+    sourceId: TrimmedNonEmptyString,
+  }),
+  Schema.Struct({ type: Schema.Literal("alias_remove"), id: TrimmedNonEmptyString }),
+  Schema.Struct({
+    type: Schema.Literal("never_say_add"),
+    phrase: TrimmedNonEmptyString.check(Schema.isMaxLength(500)),
+    sourceId: TrimmedNonEmptyString,
+  }),
+  Schema.Struct({ type: Schema.Literal("never_say_remove"), id: TrimmedNonEmptyString }),
+]);
+export type TessPersonalMemoryAction = typeof TessPersonalMemoryAction.Type;
+export const TessPersonalMemoryState = Schema.Struct({
+  card: Schema.Struct({ text: Schema.String, bytes: Schema.Int }),
+  aliases: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      phrase: Schema.String,
+      entityId: Schema.String,
+      scope: Schema.String,
+      subject: Schema.String,
+      sourceId: Schema.String,
+      created: Schema.Number,
+    }),
+  ),
+  neverSay: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      phrase: Schema.String,
+      sourceId: Schema.String,
+      created: Schema.Number,
+    }),
+  ),
+});
+export type TessPersonalMemoryState = typeof TessPersonalMemoryState.Type;
+export const TessPersonalMemoryEvent = Schema.Struct({
+  type: Schema.Literal("personal_memory_changed"),
+});
+export type TessPersonalMemoryEvent = typeof TessPersonalMemoryEvent.Type;
+
+/** Owner-controlled export of inspectable local memory state; no provider or remote service is involved. */
+export const TessMemoryExportResponse = Schema.Struct({
+  generatedAt: Schema.Finite,
+  memories: Schema.Array(TessMemoryItem),
+  personalMemory: TessPersonalMemoryState,
+});
+export type TessMemoryExportResponse = typeof TessMemoryExportResponse.Type;
+
+export const TessDreamSummary = Schema.Struct({
+  id: Schema.String,
+  created: Schema.Number,
+  model: Schema.String,
+  status: Schema.String,
+});
+export type TessDreamSummary = typeof TessDreamSummary.Type;
+export const TessDreamJournal = Schema.Struct({
+  id: Schema.String,
+  created: Schema.Number,
+  model: Schema.String,
+  status: Schema.String,
+  changes: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      operation: Schema.String,
+      subject: Schema.String,
+      scope: Schema.String,
+      text: Schema.String,
+      reason: Schema.String,
+      layer: Schema.String,
+      sources: Schema.Array(Schema.Struct({ id: Schema.String, revision: Schema.Number })),
+      targetId: Schema.NullOr(Schema.String),
+      targetRevision: Schema.NullOr(Schema.Number),
+      previousText: Schema.NullOr(Schema.String),
+      status: Schema.String,
+      resultId: Schema.NullOr(Schema.String),
+    }),
+  ),
+});
+export type TessDreamJournal = typeof TessDreamJournal.Type;
+export const TessDreamAction = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("accept"), changeId: TrimmedNonEmptyString }),
+  Schema.Struct({ type: Schema.Literal("reject"), changeId: TrimmedNonEmptyString }),
+  Schema.Struct({ type: Schema.Literal("rollback"), dreamId: TrimmedNonEmptyString }),
+  Schema.Struct({
+    type: Schema.Literal("run"),
+    force: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  }),
+  Schema.Struct({ type: Schema.Literal("cancel") }),
+]);
+export type TessDreamAction = typeof TessDreamAction.Type;
+export const TessDreamRunResult = Schema.Struct({
+  status: Schema.Literals(["completed", "skipped", "failed", "cancelled"]),
+  reason: Schema.NullOr(Schema.String),
+  dreamId: Schema.NullOr(Schema.String),
+  proposals: Schema.Int,
+  model: Schema.NullOr(Schema.String),
+});
+export type TessDreamRunResult = typeof TessDreamRunResult.Type;
+export const TessDreamActionResponse = Schema.Union([
+  Schema.Struct({ updated: Schema.Boolean }),
+  Schema.Struct({ cancelled: Schema.Boolean }),
+  TessDreamRunResult,
+]);
+export type TessDreamActionResponse = typeof TessDreamActionResponse.Type;
+export const TessDreamEvent = Schema.Struct({ type: Schema.Literal("dream_changed") });
+export type TessDreamEvent = typeof TessDreamEvent.Type;
+export const TessDreamSettings = Schema.Struct({
+  enabled: Schema.Boolean,
+  allowRemote: Schema.Boolean,
+  idleMs: Schema.Int.check(Schema.isBetween({ minimum: 60_000, maximum: 86_400_000 })),
+  intervalMs: Schema.Int.check(Schema.isBetween({ minimum: 60_000, maximum: 604_800_000 })),
+  dailyInputBytes: Schema.Int.check(Schema.isBetween({ minimum: 1000, maximum: 10_000_000 })),
+  outputTokens: Schema.Int.check(Schema.isBetween({ minimum: 64, maximum: 8192 })),
+});
+export type TessDreamSettings = typeof TessDreamSettings.Type;
+export const TessDreamControlState = Schema.Struct({
+  settings: TessDreamSettings,
+  status: Schema.String,
+  usedInputBytes: Schema.Int,
+  lastStarted: Schema.NullOr(Schema.Number),
+  lastModel: Schema.NullOr(Schema.String),
+});
+export type TessDreamControlState = typeof TessDreamControlState.Type;
 
 export const TessIntentDecisionKind = Schema.Literals(["act", "ignore", "ask"]);
 export type TessIntentDecisionKind = typeof TessIntentDecisionKind.Type;
@@ -628,11 +800,154 @@ export type TessProactiveEvent = typeof TessProactiveEvent.Type;
 
 export const TessMemoryEvent = Schema.Struct({
   type: Schema.Literal("memories_changed"),
-  reason: Schema.Literals(["saved", "edited", "pinned", "forgotten"]),
+  reason: Schema.Literals(["saved", "edited", "pinned", "forgotten", "dreamed"]),
   memoryId: Schema.NullOr(Schema.String),
   deleted: Schema.optionalKey(Schema.Int),
 });
 export type TessMemoryEvent = typeof TessMemoryEvent.Type;
+
+export const TessRuntimeCapability = Schema.Struct({
+  id: Schema.String,
+  description: Schema.String,
+  method: Schema.Literals(["GET", "POST", "SSE"]),
+  path: Schema.String,
+  reverseAction: Schema.NullOr(Schema.String),
+  destructive: Schema.Boolean,
+});
+export type TessRuntimeCapability = typeof TessRuntimeCapability.Type;
+export const TessRuntimeCapabilitiesResponse = Schema.Struct({
+  capabilities: Schema.Array(TessRuntimeCapability),
+});
+export type TessRuntimeCapabilitiesResponse = typeof TessRuntimeCapabilitiesResponse.Type;
+
+/** The memory/personalization control surface the UI can expose without probing implementation details. */
+export const TESS_RUNTIME_CAPABILITIES: ReadonlyArray<TessRuntimeCapability> = [
+  {
+    id: "memory.browse_search",
+    description: "Browse and locally search memories by text, scope, and subject.",
+    method: "GET",
+    path: TESS_RUNTIME_MEMORY_PATH,
+    reverseAction: null,
+    destructive: false,
+  },
+  {
+    id: "memory.save",
+    description: "Save an explicit memory with provenance, layer, scope, and subject.",
+    method: "POST",
+    path: TESS_RUNTIME_MEMORY_PATH,
+    reverseAction: "memory.forget",
+    destructive: false,
+  },
+  {
+    id: "memory.edit",
+    description: "Edit the current memory text; use correction to retain the previous value.",
+    method: "POST",
+    path: TESS_RUNTIME_MEMORY_EDIT_PATH,
+    reverseAction: "memory.correct",
+    destructive: false,
+  },
+  {
+    id: "memory.correct",
+    description:
+      "Correct a memory at an expected revision; the superseded value remains inspectable.",
+    method: "POST",
+    path: TESS_RUNTIME_MEMORY_CORRECT_PATH,
+    reverseAction: "memory.correct",
+    destructive: false,
+  },
+  {
+    id: "memory.pin",
+    description: "Pin or unpin a memory in local recall.",
+    method: "POST",
+    path: TESS_RUNTIME_MEMORY_PIN_PATH,
+    reverseAction: "memory.pin",
+    destructive: false,
+  },
+  {
+    id: "memory.forget",
+    description:
+      "Preview then confirm deletion of one memory, matching memories, or all stored memories and linked derivatives.",
+    method: "POST",
+    path: TESS_RUNTIME_MEMORY_FORGET_PATH,
+    reverseAction: null,
+    destructive: true,
+  },
+  {
+    id: "memory.export",
+    description: "Export local memory, profile-card, alias, and never-say state as JSON.",
+    method: "GET",
+    path: TESS_RUNTIME_MEMORY_EXPORT_PATH,
+    reverseAction: null,
+    destructive: false,
+  },
+  {
+    id: "personal.card_aliases_never_say",
+    description:
+      "Inspect and edit the dated profile-card inputs, scoped aliases, and never-say rules.",
+    method: "POST",
+    path: TESS_RUNTIME_PERSONAL_MEMORY_PATH,
+    reverseAction: "personal.remove",
+    destructive: false,
+  },
+  {
+    id: "dreams.review",
+    description: "List dream runs and inspect every sourced proposed change.",
+    method: "GET",
+    path: TESS_RUNTIME_DREAMS_PATH,
+    reverseAction: null,
+    destructive: false,
+  },
+  {
+    id: "dreams.accept_reject_rollback",
+    description:
+      "Accept or reject one dream change, or roll back a whole dream while results are unchanged.",
+    method: "POST",
+    path: TESS_RUNTIME_DREAMS_PATH,
+    reverseAction: "dreams.accept_reject_rollback",
+    destructive: false,
+  },
+  {
+    id: "dreams.run_cancel",
+    description: "Run bounded dream consolidation or cancel the active run.",
+    method: "POST",
+    path: TESS_RUNTIME_DREAMS_PATH,
+    reverseAction: "dreams.run_cancel",
+    destructive: false,
+  },
+  {
+    id: "dreams.settings",
+    description:
+      "Inspect and change the off switch, remote permission, idle requirement, rate limit, and budgets.",
+    method: "POST",
+    path: TESS_RUNTIME_DREAM_SETTINGS_PATH,
+    reverseAction: "dreams.settings",
+    destructive: false,
+  },
+  {
+    id: "memory.events",
+    description: "Subscribe to memory change events.",
+    method: "SSE",
+    path: TESS_RUNTIME_MEMORY_EVENTS_PATH,
+    reverseAction: null,
+    destructive: false,
+  },
+  {
+    id: "personal.events",
+    description: "Subscribe to profile-card, alias, and never-say events.",
+    method: "SSE",
+    path: TESS_RUNTIME_PERSONAL_MEMORY_EVENTS_PATH,
+    reverseAction: null,
+    destructive: false,
+  },
+  {
+    id: "dreams.events",
+    description: "Subscribe to dream journal, settings, and run status events.",
+    method: "SSE",
+    path: TESS_RUNTIME_DREAMS_EVENTS_PATH,
+    reverseAction: null,
+    destructive: false,
+  },
+];
 
 export const TessAnswerLength = Schema.Literals(["short", "balanced", "detailed"]);
 export type TessAnswerLength = typeof TessAnswerLength.Type;

@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
+import { scrubTessText, scrubTessTrace } from "./TessTracePrivacy.ts";
 
 export class TessTraceRecorderError extends Schema.TaggedError<TessTraceRecorderError>()(
   "TessTraceRecorderError",
@@ -56,7 +57,7 @@ const makeWithPath = Effect.fn("TessTraceRecorder.makeWithPath")(function* (trac
 
   const record: TessTraceRecorder["Service"]["record"] = Effect.fn("TessTraceRecorder.record")(
     function* (trace) {
-      const line = yield* encodeTraceJsonLine(trace).pipe(
+      const line = yield* encodeTraceJsonLine(scrubTessTrace(trace)).pipe(
         Effect.mapError(
           (cause) =>
             new TessTraceRecorderError({
@@ -87,7 +88,12 @@ const makeWithPath = Effect.fn("TessTraceRecorder.makeWithPath")(function* (trac
   const recordSessionClose: TessTraceRecorder["Service"]["recordSessionClose"] = Effect.fn(
     "TessTraceRecorder.recordSessionClose",
   )(function* (trace) {
-    const line = yield* encodeSessionCloseJsonLine(trace).pipe(
+    const line = yield* encodeSessionCloseJsonLine({
+      ...trace,
+      thread_id: scrubTessText(trace.thread_id),
+      run_id: scrubTessText(trace.run_id),
+      session_id: scrubTessText(trace.session_id),
+    }).pipe(
       Effect.mapError(
         (cause) =>
           new TessTraceRecorderError({

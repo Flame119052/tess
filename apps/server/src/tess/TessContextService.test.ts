@@ -99,14 +99,49 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const kernel = yield* TessKernel.TessKernelService;
-      yield* kernel.run((stores) =>
+      const sourceMemory = yield* kernel.run((stores) =>
         stores.memory.remember({
           text: "Krish's Tess runtime kernel lives in the T3 Code project",
           kind: "semantic",
           scope: "tess/owner",
           provenance: "test",
+          subject: "owner",
         }),
       );
+      yield* kernel.run((stores) => {
+        const dream = stores.dreams.propose("synthetic-dream", [
+          {
+            subject: "owner",
+            scope: "tess/owner",
+            text: "Krish uses dated evidence for ownership facts",
+            reason: "Synthetic cache derivation test.",
+            sourceIds: [sourceMemory],
+            layer: "profile",
+          },
+        ]);
+        if (dream === null) throw new Error("Expected dream");
+        const change = stores.dreams.list(dream).changes[0];
+        if (!change) throw new Error("Expected dream change");
+        stores.dreams.accept(change.id);
+      });
+      yield* kernel.run((stores) => {
+        stores.memory.remember({
+          text: "prefers accessible examples",
+          kind: "semantic",
+          layer: "profile",
+          scope: "tess/owner",
+          provenance: "test",
+          subject: "owner",
+        });
+        stores.memory.remember({
+          text: "guest private preference",
+          kind: "semantic",
+          layer: "profile",
+          scope: "tess/owner",
+          provenance: "test",
+          subject: "guest:test",
+        });
+      });
       const profiles = yield* TessProfileService.TessProfileService;
       yield* profiles.update({ tone: "direct", names: { "study app": "Lira" } });
       const live = yield* TessLiveAwarenessService.TessLiveAwarenessService;
@@ -135,6 +170,8 @@ it.effect(
       expect(assembled.projectIds).toEqual([projectId]);
       expect(assembled.threadIds).toEqual([threadId]);
       expect(assembled.text).toContain("Memory: Krish's Tess runtime kernel");
+      expect(assembled.text).toContain("prefers accessible examples");
+      expect(assembled.text).not.toContain("guest private preference");
       expect(assembled.text).toContain("Project: T3 Code");
       expect(assembled.text).toContain("Thread: Tess runtime kernel");
       expect(assembled.text).toContain("Recent: Krish: We were talking");
@@ -154,10 +191,60 @@ it.effect(
         model: "gpt-5",
         mode: "chat",
       });
+      expect(chat.text).toContain("Precomputed context:");
+      expect(chat.text).toContain("Krish uses dated evidence");
       expect(chat.text).toContain("Recent activity: Prev: Safari · Tess issue · 8m");
       expect(chat.text).toContain("Live activity:");
       expect(chat.text).toContain("CI is failing");
     }).pipe(Effect.provide(layerTest), Effect.scoped),
+);
+
+it.effect("resolves scoped owner aliases when retrieving vague references", () =>
+  Effect.gen(function* () {
+    const kernel = yield* TessKernel.TessKernelService;
+    const target = yield* kernel.run((stores) =>
+      stores.memory.remember({
+        text: "project:study-command-center stores VERITY planner state",
+        kind: "semantic",
+        scope: "tess/owner",
+        provenance: "test",
+        subject: "owner",
+      }),
+    );
+    yield* kernel.run((stores) => {
+      const source = stores.memory.remember({
+        text: "Lira means project:study-command-center",
+        kind: "semantic",
+        scope: "tess/owner",
+        provenance: "test",
+        subject: "owner",
+      });
+      stores.personal.addAlias({
+        phrase: "lira",
+        entityId: "project:study-command-center",
+        scope: "tess/owner",
+        subject: "owner",
+        sourceId: source,
+      });
+      stores.memory.remember({
+        text: "project:other-store keeps planner state",
+        kind: "semantic",
+        scope: "tess/owner",
+        provenance: "test",
+        subject: "owner",
+      });
+    });
+    const contexts = yield* TessContextService.TessContextService;
+    const assembled = yield* contexts.assemble({
+      input: "what is happening in Lira?",
+      messages: [],
+      providerInstanceId: "codex",
+      model: "gpt-5",
+      mode: "chat",
+    });
+    expect(assembled.memoryIds).toContain(target);
+    expect(assembled.text).toContain("project:study-command-center");
+  }).pipe(Effect.provide(layerTest), Effect.scoped),
 );
 
 it.effect("carries the previous session summary into the first turn of a new session", () =>

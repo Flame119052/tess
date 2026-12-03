@@ -6,6 +6,8 @@ import * as TessContextService from "./TessContextService.ts";
 import * as TessIntentDecisionService from "./TessIntentDecisionService.ts";
 import * as TessLiveAwarenessService from "./TessLiveAwarenessService.ts";
 import * as TessMemoryService from "./TessMemoryService.ts";
+import * as TessPersonalMemoryService from "./TessPersonalMemoryService.ts";
+import * as TessDreamService from "./TessDreamService.ts";
 import * as TessProactiveService from "./TessProactiveService.ts";
 import * as TessProfileService from "./TessProfileService.ts";
 
@@ -15,7 +17,9 @@ const tessTestContextService: TessContextService.TessContextService["Service"] =
 const tessTestMemoryService: TessMemoryService.TessMemoryService["Service"] = {
   save: () => Effect.succeed({ id: "memory-test" }),
   list: () => Effect.succeed([]),
+  exportMemories: () => Effect.succeed([]),
   edit: () => Effect.succeed({ updated: true as const }),
+  correct: () => Effect.succeed({ id: "memory-corrected" }),
   pin: () => Effect.succeed({ updated: true as const }),
   forget: () =>
     Effect.succeed({
@@ -25,6 +29,7 @@ const tessTestMemoryService: TessMemoryService.TessMemoryService["Service"] = {
       matches: [],
     }),
   captureTurn: () => Effect.succeed([]),
+  neverSay: Effect.succeed([]),
   events: Stream.empty,
 };
 const tessTestProactiveService: TessProactiveService.TessProactiveService["Service"] = {
@@ -181,6 +186,48 @@ export const makeTessRuntimeTestSupport = (overrides?: {
     Layer.succeed(TessMemoryService.TessMemoryService, {
       ...tessTestMemoryService,
       ...overrides?.memory,
+    }),
+    Layer.succeed(TessPersonalMemoryService.TessPersonalMemoryService, {
+      state: Effect.succeed({ card: { text: "", bytes: 0 }, aliases: [], neverSay: [] }),
+      act: () => Effect.void,
+      events: Stream.empty,
+    }),
+    Layer.succeed(TessDreamService.TessDreamService, {
+      list: Effect.succeed([]),
+      control: Effect.succeed({
+        settings: {
+          enabled: false,
+          allowRemote: true,
+          idleMs: 900000,
+          intervalMs: 3600000,
+          dailyInputBytes: 200000,
+          outputTokens: 1000,
+        },
+        status: "idle",
+        usedInputBytes: 0,
+        lastStarted: null,
+        lastModel: null,
+      }),
+      setSettings: (settings) =>
+        Effect.succeed({
+          settings,
+          status: "idle",
+          usedInputBytes: 0,
+          lastStarted: null,
+          lastModel: null,
+        }),
+      get: () => Effect.fail(new TessDreamService.TessDreamError({ code: "conflict_or_missing" })),
+      act: () => Effect.void,
+      run: () =>
+        Effect.succeed({
+          status: "skipped" as const,
+          reason: "disabled",
+          dreamId: null,
+          proposals: 0,
+          model: null,
+        }),
+      cancel: () => Effect.succeed({ cancelled: false }),
+      events: Stream.empty,
     }),
     Layer.succeed(TessProactiveService.TessProactiveService, {
       ...tessTestProactiveService,

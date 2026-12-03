@@ -126,9 +126,48 @@ export const layer = Layer.effect(
       const memoryEffect = kernel
         .run((stores) => {
           const current = stores.genome.current();
+          const forbidden = stores.personal
+            .listNeverSay()
+            .map((rule) => rule.phrase.toLocaleLowerCase("en-US"));
+          const aliasEntities = stores.personal
+            .listAliases()
+            .filter(
+              (alias) =>
+                alias.subject === "owner" &&
+                alias.scope === TESS_OWNER_MEMORY_SCOPE &&
+                query.toLocaleLowerCase("en-US").includes(alias.phrase),
+            )
+            .map((alias) => alias.entityId)
+            .slice(0, 4);
+          const retrievalQuery = [query, ...aliasEntities].filter(Boolean).join(" ");
           const memories =
-            retentionOk && hasQuery ? stores.memory.recallAll({ query, limit: 4 }).slice(0, 4) : [];
-          return { current, memories, openProposals: stores.genome.inbox().length };
+            retentionOk && hasQuery
+              ? stores.memory
+                  .recallAll({ query: retrievalQuery, limit: 100, subject: "owner" })
+                  .filter(
+                    (memory) =>
+                      !forbidden.some((phrase) =>
+                        memory.text.toLocaleLowerCase("en-US").includes(phrase),
+                      ),
+                  )
+                  .slice(0, 4)
+              : [];
+          const profileCard = retentionOk
+            ? stores.personal.profileCard(mode === "voice" ? 180 : 600).text
+            : "";
+          const contextBriefing = retentionOk
+            ? (stores.dreams.latestContextBriefing({
+                subject: "owner",
+                scope: TESS_OWNER_MEMORY_SCOPE,
+              })?.text ?? "")
+            : "";
+          return {
+            current,
+            memories,
+            profileCard,
+            contextBriefing,
+            openProposals: stores.genome.inbox().length,
+          };
         })
         .pipe(Effect.orElseSucceed(() => null));
       const threadsEffect = hasQuery
@@ -212,7 +251,7 @@ export const layer = Layer.effect(
         genomeGeneration: kernelResult.current.genomeGeneration,
         retentionOk,
         project: selectedProjects[0]?.id ?? TESS_OWNER_MEMORY_SCOPE,
-        ownerProfile:
+        ownerProfile: [
           ownerProfile === null
             ? "Owner: Krish."
             : [
@@ -232,6 +271,10 @@ export const layer = Layer.effect(
               ]
                 .filter((line): line is string => line !== null)
                 .join(" "),
+          kernelResult.profileCard,
+        ]
+          .filter(Boolean)
+          .join("\n"),
         projectSummary: "",
         openProposals: kernelResult.openProposals,
       });
@@ -243,6 +286,12 @@ export const layer = Layer.effect(
         threads: threadLines,
         recentTranscript: transcriptLines(messages.slice(-8), input),
         sources: [
+          {
+            name: "Precomputed context",
+            text: kernelResult.contextBriefing,
+            priority: 70,
+            budget: mode === "voice" ? 100 : 360,
+          },
           {
             name: "Now",
             text: activityStatus?.nowText?.replace(/^Now:\s*/, "") ?? "",

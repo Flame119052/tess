@@ -332,6 +332,28 @@ const collect = (events: TessRuntimeStreamEvent[]) => (event: TessRuntimeStreamE
   });
 
 describe("TessRuntimeService", () => {
+  it.effect("does not stream or speak forbidden phrases split across model chunks", () =>
+    withRuntime(
+      {
+        steps: [step(text("The pri"), text("vate topic is here."), finish)],
+        supportLayer: makeTessRuntimeTestSupport({
+          memory: { neverSay: Effect.succeed(["private topic"]) },
+        }),
+      },
+      ({ runtime }) =>
+        Effect.gen(function* () {
+          const events: TessRuntimeStreamEvent[] = [];
+          yield* runtime
+            .runTurn({ input: "Tell me something" })
+            .pipe(Stream.runForEach(collect(events)));
+          expect(JSON.stringify(events).toLowerCase()).not.toContain("private topic");
+          expect(doneOf(events).text).toBe("The [omitted] is here.");
+          expect(
+            events.filter((event) => event.type === "sentence").map((event) => event.text),
+          ).toEqual(["The [omitted] is here."]);
+        }),
+    ),
+  );
   it.effect("answers a tool call and speaks the reply in sentences", () =>
     withRuntime(
       {
@@ -838,6 +860,7 @@ describe("TessRuntimeService", () => {
     Effect.gen(function* () {
       const assembled = yield* Ref.make<ReadonlyArray<string>>([]);
       const captured = yield* Ref.make<ReadonlyArray<string>>([]);
+      const speakers = yield* Ref.make<ReadonlyArray<string>>([]);
       const learned = yield* Ref.make<ReadonlyArray<string>>([]);
       const supportLayer = makeTessRuntimeTestSupport({
         context: {
@@ -856,7 +879,10 @@ describe("TessRuntimeService", () => {
         },
         memory: {
           captureTurn: (input) =>
-            Ref.update(captured, (seen) => [...seen, input.input]).pipe(Effect.as(["memory-1"])),
+            Effect.all([
+              Ref.update(captured, (seen) => [...seen, input.input]),
+              Ref.update(speakers, (seen) => [...seen, input.speaker?.type ?? "missing"]),
+            ]).pipe(Effect.as(["memory-1"])),
         },
         profile: {
           learn: (input) =>
@@ -872,7 +898,10 @@ describe("TessRuntimeService", () => {
           Effect.gen(function* () {
             const events: TessRuntimeStreamEvent[] = [];
             yield* runtime
-              .runTurn({ input: "Remember that the Tess project uses t3code." })
+              .runTurn({
+                input: "Remember that the Tess project uses t3code.",
+                speaker: { type: "typed_owner" },
+              })
               .pipe(Stream.runForEach(collect(events)));
             expect(doneOf(events).outcome).toBe("completed");
             const sent = yield* Ref.get(requests);
@@ -885,9 +914,8 @@ describe("TessRuntimeService", () => {
             expect(yield* Ref.get(captured)).toEqual([
               "Remember that the Tess project uses t3code.",
             ]);
-            expect(yield* Ref.get(learned)).toEqual([
-              "Remember that the Tess project uses t3code.",
-            ]);
+            expect(yield* Ref.get(speakers)).toEqual(["typed_owner"]);
+            expect(yield* Ref.get(learned)).toEqual([]);
           }),
       );
     }).pipe(Effect.scoped),

@@ -8,7 +8,9 @@ const schema = `
     id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK(kind IN ('episodic','semantic')),
     text TEXT NOT NULL, scope TEXT NOT NULL, provenance TEXT NOT NULL,
     confidence REAL NOT NULL CHECK(confidence BETWEEN 0 AND 1), pinned INTEGER NOT NULL DEFAULT 0,
-    created INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 1, supersededBy TEXT, embedding BLOB
+    created INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 1, supersededBy TEXT, embedding BLOB,
+    subject TEXT NOT NULL DEFAULT 'unknown', layer TEXT NOT NULL DEFAULT 'semantic',
+    archived INTEGER NOT NULL DEFAULT 0
   ) STRICT;
   CREATE INDEX IF NOT EXISTS memory_scope ON memories(scope, supersededBy);
   CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(text, content='memories', content_rowid='rowid');
@@ -36,6 +38,41 @@ const schema = `
     singleton INTEGER PRIMARY KEY CHECK(singleton=1), body TEXT NOT NULL,
     revision INTEGER NOT NULL, updated INTEGER NOT NULL
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS dream_runs (
+    id TEXT PRIMARY KEY, created INTEGER NOT NULL, model TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('ready','rolled_back'))
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS dream_settings (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), enabled INTEGER NOT NULL DEFAULT 0,
+    allow_remote INTEGER NOT NULL DEFAULT 1, idle_ms INTEGER NOT NULL DEFAULT 900000,
+    interval_ms INTEGER NOT NULL DEFAULT 3600000, daily_input_bytes INTEGER NOT NULL DEFAULT 200000,
+    output_tokens INTEGER NOT NULL DEFAULT 1000, last_started INTEGER, budget_day INTEGER,
+    used_input_bytes INTEGER NOT NULL DEFAULT 0, active_id TEXT, lease_until INTEGER,
+    last_status TEXT NOT NULL DEFAULT 'idle', last_model TEXT
+  ) STRICT;
+  INSERT OR IGNORE INTO dream_settings(singleton) VALUES(1);
+  CREATE TABLE IF NOT EXISTS dream_changes (
+    id TEXT PRIMARY KEY, dream_id TEXT NOT NULL REFERENCES dream_runs(id),
+    subject TEXT NOT NULL, scope TEXT NOT NULL, text TEXT NOT NULL, reason TEXT NOT NULL,
+    sources TEXT NOT NULL, target_id TEXT, target_revision INTEGER,
+    status TEXT NOT NULL CHECK(status IN ('pending','accepted','rejected','rolled_back')),
+    result_id TEXT, result_revision INTEGER, previous_text TEXT, layer TEXT NOT NULL DEFAULT 'semantic',
+    operation TEXT NOT NULL DEFAULT 'upsert_memory'
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS memory_context_cache (
+    id TEXT PRIMARY KEY, subject TEXT NOT NULL, scope TEXT NOT NULL, text TEXT NOT NULL,
+    sources TEXT NOT NULL, dream_id TEXT, change_id TEXT, created INTEGER NOT NULL,
+    valid_until INTEGER NOT NULL, UNIQUE(subject,scope)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS memory_aliases (
+    id TEXT PRIMARY KEY, phrase TEXT NOT NULL, entity_id TEXT NOT NULL, scope TEXT NOT NULL,
+    subject TEXT NOT NULL, source_id TEXT NOT NULL, created INTEGER NOT NULL,
+    UNIQUE(phrase,entity_id,scope,subject)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS memory_never_say (
+    id TEXT PRIMARY KEY, phrase TEXT NOT NULL, source_id TEXT NOT NULL, created INTEGER NOT NULL,
+    UNIQUE(phrase)
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS genomes (hash TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
   CREATE TABLE IF NOT EXISTS genome_head (singleton INTEGER PRIMARY KEY CHECK(singleton=1), hash TEXT NOT NULL REFERENCES genomes(hash)) STRICT;
   CREATE TABLE IF NOT EXISTS audit_ledger (
@@ -59,7 +96,32 @@ export class TessDatabase {
     this.sql = new NodeSqlite.DatabaseSync(this.path);
     try {
       this.sql.exec("PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON;");
-      this.transaction(() => this.sql.exec(schema));
+      this.transaction(() => {
+        this.sql.exec(schema);
+        const columns = this.sql.prepare("PRAGMA table_info(memories)").all();
+        if (!columns.some((column) => column.name === "subject")) {
+          this.sql.exec("ALTER TABLE memories ADD COLUMN subject TEXT NOT NULL DEFAULT 'unknown'");
+        }
+        if (!columns.some((column) => column.name === "layer")) {
+          this.sql.exec(
+            "ALTER TABLE memories ADD COLUMN layer TEXT NOT NULL DEFAULT 'semantic'; UPDATE memories SET layer=kind;",
+          );
+        }
+        if (!columns.some((column) => column.name === "archived")) {
+          this.sql.exec("ALTER TABLE memories ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
+        }
+        const dreamColumns = this.sql.prepare("PRAGMA table_info(dream_changes)").all();
+        if (!dreamColumns.some((column) => column.name === "layer")) {
+          this.sql.exec(
+            "ALTER TABLE dream_changes ADD COLUMN layer TEXT NOT NULL DEFAULT 'semantic'",
+          );
+        }
+        if (!dreamColumns.some((column) => column.name === "operation")) {
+          this.sql.exec(
+            "ALTER TABLE dream_changes ADD COLUMN operation TEXT NOT NULL DEFAULT 'upsert_memory'",
+          );
+        }
+      });
     } catch (error) {
       this.close();
       throw error;

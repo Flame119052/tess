@@ -68,6 +68,8 @@ import * as TessContextService from "./tess/TessContextService.ts";
 import * as TessIntentDecisionService from "./tess/TessIntentDecisionService.ts";
 import * as TessLiveAwarenessService from "./tess/TessLiveAwarenessService.ts";
 import * as TessMemoryService from "./tess/TessMemoryService.ts";
+import * as TessPersonalMemoryService from "./tess/TessPersonalMemoryService.ts";
+import * as TessDreamService from "./tess/TessDreamService.ts";
 import * as TessProactiveService from "./tess/TessProactiveService.ts";
 import * as TessProfileService from "./tess/TessProfileService.ts";
 import * as TessActivityAwarenessService from "./tess/TessActivityAwarenessService.ts";
@@ -923,9 +925,25 @@ const layerCommandReadiness = HttpRouter.middleware(
 // tess: the fast runtime with its model client, tools, trace log, idle-session lifecycle, and the
 // subscription adapter that runs turns through an already-connected provider CLI.
 const layerTessMemory = TessMemoryService.layer.pipe(Layer.provide(TessKernel.layer));
+const layerTessPersonalMemory = TessPersonalMemoryService.layer.pipe(
+  Layer.provide(TessKernel.layer),
+  Layer.provide(layerTessMemory),
+);
+const layerTessSessionArchives = TessSessionArchiveService.layer;
+const layerTessDream = TessDreamService.layer.pipe(
+  Layer.provide(TessKernel.layer),
+  Layer.provide(layerTessMemory),
+  Layer.provide(TessModelClient.layer),
+  Layer.provide(TessSubscriptionAdapter.layerFromProviderInstanceRegistry),
+  Layer.provide(TessSessionLifecycle.layer),
+  Layer.provide(layerTessSessionArchives),
+  Layer.provide(layerHostPowerMonitor),
+  Layer.provide(layerBackground),
+  Layer.provide(layerServerSettings),
+  Layer.provide(SecretResolver.layer),
+);
 const layerTessProfile = TessProfileService.layer.pipe(Layer.provide(TessKernel.layer));
 const layerTessLive = TessLiveAwarenessService.layer;
-const layerTessSessionArchives = TessSessionArchiveService.layer;
 const layerTessActivityAwareness = TessActivityAwarenessService.layer.pipe(
   Layer.provide(TessActivityCapture.layer),
   Layer.provide(layerTessMemory),
@@ -962,6 +980,8 @@ const layerTessIntent = TessIntentDecisionService.layer.pipe(
 const layerTessRuntime = Layer.mergeAll(
   layerTessRuntimeCore,
   layerTessMemory,
+  layerTessPersonalMemory,
+  layerTessDream,
   layerTessProfile,
   layerTessLive,
   layerTessProactive,

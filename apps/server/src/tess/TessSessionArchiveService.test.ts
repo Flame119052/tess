@@ -86,6 +86,41 @@ it.effect("persists full session messages and traces through close, list, and re
   ),
 );
 
+it.effect("scrubs secret-shaped text before it reaches session archives", () =>
+  withArchive((archive, directory) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const secret = "sk-proj-syntheticKey12345";
+      const turn: TessTurnTrace = {
+        ...trace("turn-secret"),
+        messages: [
+          { role: "user", content: `My password is syntheticSecret123 and key ${secret}` },
+          { role: "assistant", content: `Received ${secret}` },
+        ],
+      };
+      yield* archive.recordTurn({
+        sessionId: "secret-test",
+        logicalSessionId: "default",
+        startedAtMs: 1_000,
+        turnMessages: turn.messages,
+        trace: turn,
+      });
+      yield* archive.close({
+        sessionId: "secret-test",
+        logicalSessionId: "default",
+        startedAtMs: 1_000,
+        endedAtMs: 2_000,
+        reason: "grace_expired",
+        summary: `Summary ${secret}`,
+      });
+      const bytes = yield* fs.readFileString(`${directory}/secret-test.json`);
+      expect(bytes).not.toContain(secret);
+      expect(bytes).not.toContain("syntheticSecret123");
+      expect(bytes).toContain("[redacted]");
+    }),
+  ),
+);
+
 it.effect("keeps every message and trace when turn writes finish concurrently", () =>
   withArchive((archive) =>
     Effect.gen(function* () {

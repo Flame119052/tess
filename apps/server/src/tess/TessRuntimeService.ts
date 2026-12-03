@@ -46,8 +46,8 @@ import { buildTessSystemPrompt } from "./TessConstitution.ts";
 import * as TessContextService from "./TessContextService.ts";
 import * as TessMemoryService from "./TessMemoryService.ts";
 import * as TessModelClient from "./TessModelClient.ts";
+import { TessNeverSayFilter } from "./TessNeverSayFilter.ts";
 import * as TessProactiveService from "./TessProactiveService.ts";
-import * as TessProfileService from "./TessProfileService.ts";
 import * as TessSessionArchiveService from "./TessSessionArchiveService.ts";
 import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
 import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
@@ -218,7 +218,6 @@ const make = Effect.gen(function* () {
   const contextService = yield* TessContextService.TessContextService;
   const memoryService = yield* TessMemoryService.TessMemoryService;
   const proactiveService = yield* TessProactiveService.TessProactiveService;
-  const profileService = yield* TessProfileService.TessProfileService;
   const sessionArchives = yield* TessSessionArchiveService.TessSessionArchiveService;
   const clock = yield* Clock.Clock;
 
@@ -743,6 +742,16 @@ const make = Effect.gen(function* () {
               };
 
               const sentenceStream = createTessSentenceStream();
+              const forbiddenPhrases = yield* memoryService.neverSay.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new TessRuntimeError({
+                      code: "model_failed",
+                      detail: "Tess could not load speech restrictions.",
+                      cause,
+                    }),
+                ),
+              );
               const emitSentences = (sentences: ReadonlyArray<string>) =>
                 Effect.forEach(
                   sentences,
@@ -771,6 +780,8 @@ const make = Effect.gen(function* () {
                 completedSteps += 1;
                 let stepText = "";
                 let stepReasoning = "";
+                const speechFilter = new TessNeverSayFilter(forbiddenPhrases);
+                const reasoningFilter = new TessNeverSayFilter(forbiddenPhrases);
                 const toolCallsByIndex = new Map<
                   number,
                   { id: string; name: string; arguments: string }
@@ -782,18 +793,21 @@ const make = Effect.gen(function* () {
                   Effect.gen(function* () {
                     if (chunk.type === "text_delta") {
                       yield* markFirstToken;
-                      stepText += chunk.text;
-                      yield* emit({ type: "delta", turnId, text: chunk.text });
-                      yield* emitSentences(sentenceStream.push(chunk.text));
+                      const safe = speechFilter.push(chunk.text);
+                      stepText += safe;
+                      if (safe) yield* emit({ type: "delta", turnId, text: safe });
+                      yield* emitSentences(sentenceStream.push(safe));
                     } else if (chunk.type === "reasoning_delta") {
                       yield* markFirstToken;
-                      stepReasoning += chunk.text;
-                      yield* emit({
-                        type: "delta",
-                        turnId,
-                        text: chunk.text,
-                        reasoning: true,
-                      });
+                      const safe = reasoningFilter.push(chunk.text);
+                      stepReasoning += safe;
+                      if (safe)
+                        yield* emit({
+                          type: "delta",
+                          turnId,
+                          text: safe,
+                          reasoning: true,
+                        });
                     } else if (chunk.type === "tool_call_delta") {
                       yield* markFirstToken;
                       const existing = toolCallsByIndex.get(chunk.index) ?? {
@@ -808,6 +822,17 @@ const make = Effect.gen(function* () {
                     }
                   }),
                 );
+
+                const remainingSpeech = speechFilter.flush();
+                const remainingReasoning = reasoningFilter.flush();
+                stepText += remainingSpeech;
+                stepReasoning += remainingReasoning;
+                if (remainingSpeech) {
+                  yield* emit({ type: "delta", turnId, text: remainingSpeech });
+                  yield* emitSentences(sentenceStream.push(remainingSpeech));
+                }
+                if (remainingReasoning)
+                  yield* emit({ type: "delta", turnId, text: remainingReasoning, reasoning: true });
 
                 // Flush any partial sentence accumulated during this model step.
                 yield* emitSentences(sentenceStream.flush());
@@ -994,9 +1019,12 @@ const make = Effect.gen(function* () {
                 new Map(current).set(sessionId, { messages: bounded, updatedAt: nowIso }),
               );
               yield* memoryService
-                .captureTurn({ input: request.input, provenance: `turn:${turnId}` })
+                .captureTurn({
+                  input: request.input,
+                  provenance: `turn:${turnId}`,
+                  ...(request.speaker !== undefined ? { speaker: request.speaker } : {}),
+                })
                 .pipe(Effect.ignore);
-              yield* profileService.learn({ input: request.input }).pipe(Effect.ignore);
               yield* proactiveService
                 .evaluate({ input: request.input, sessionId })
                 .pipe(Effect.ignore);
