@@ -8,8 +8,17 @@ import {
   type AuthEnvironmentScope,
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
+  TESS_RUNTIME_CONTEXT_PREVIEW_PATH,
   TESS_RUNTIME_INTENT_PATH,
+  TESS_RUNTIME_LIVE_DISMISS_PATH,
+  TESS_RUNTIME_LIVE_ENABLED_PATH,
+  TESS_RUNTIME_LIVE_EVENTS_PATH,
+  TESS_RUNTIME_LIVE_PATH,
+  TESS_RUNTIME_LIVE_RESTORE_PATH,
   TESS_RUNTIME_MEMORY_PATH,
+  TESS_RUNTIME_PROFILE_EVENTS_PATH,
+  TESS_RUNTIME_PROFILE_PATH,
+  TESS_RUNTIME_PROFILE_RESET_PATH,
   TESS_RUNTIME_PROACTIVE_EVALUATE_PATH,
   TESS_RUNTIME_PROACTIVE_SUGGESTIONS_PATH,
   TESS_RUNTIME_RESET_PATH,
@@ -641,6 +650,69 @@ describe("Tess runtime routes", () => {
         expect(respond.status).toBe(403);
         const events = yield* Effect.promise(() => call(TESS_RUNTIME_SESSION_EVENTS_PATH));
         expect(events.status).toBe(403);
+      }),
+    ),
+  );
+
+  it.effect("serves profile, live awareness, and context preview capabilities", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const profile = yield* Effect.promise(() => call(TESS_RUNTIME_PROFILE_PATH));
+        expect(profile.status).toBe(200);
+        const profileBody = (yield* Effect.promise(() => profile.json())) as Record<
+          string,
+          unknown
+        >;
+        expect(profileBody).toHaveProperty("profile");
+
+        const updated = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_PROFILE_PATH, { tone: "direct" }, call),
+        );
+        expect(updated.status).toBe(200);
+        const reset = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_PROFILE_RESET_PATH, {}, call),
+        );
+        expect(reset.status).toBe(200);
+
+        const live = yield* Effect.promise(() => call(TESS_RUNTIME_LIVE_PATH));
+        expect(live.status).toBe(200);
+        const liveBody = (yield* Effect.promise(() => live.json())) as Record<string, unknown>;
+        expect(liveBody).toMatchObject({ state: { enabled: true, runningAgents: 0 } });
+        const disabled = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_LIVE_ENABLED_PATH, { enabled: false }, call),
+        );
+        expect(disabled.status).toBe(200);
+        const dismissed = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_LIVE_DISMISS_PATH, { activityId: "live-test" }, call),
+        );
+        expect(dismissed.status).toBe(200);
+        const restored = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_LIVE_RESTORE_PATH, { activityId: "live-test" }, call),
+        );
+        expect(restored.status).toBe(200);
+
+        const preview = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_CONTEXT_PREVIEW_PATH, { input: "what just failed?" }, call),
+        );
+        expect(preview.status).toBe(200);
+        const previewBody = (yield* Effect.promise(() => preview.json())) as Record<
+          string,
+          unknown
+        >;
+        expect(previewBody).toMatchObject({
+          text: "",
+          retentionOk: false,
+          memoryIds: [],
+          projectIds: [],
+          threadIds: [],
+        });
+        expect(typeof previewBody.assemblyMs).toBe("number");
+        expect(typeof previewBody.sourceBytes).toBe("number");
+
+        const profileEvents = yield* Effect.promise(() => call(TESS_RUNTIME_PROFILE_EVENTS_PATH));
+        expect(profileEvents.status).toBe(200);
+        const liveEvents = yield* Effect.promise(() => call(TESS_RUNTIME_LIVE_EVENTS_PATH));
+        expect(liveEvents.status).toBe(200);
       }),
     ),
   );

@@ -66,8 +66,10 @@ import * as TessHttp from "./tess/http.ts";
 import * as TessModelClient from "./tess/TessModelClient.ts";
 import * as TessContextService from "./tess/TessContextService.ts";
 import * as TessIntentDecisionService from "./tess/TessIntentDecisionService.ts";
+import * as TessLiveAwarenessService from "./tess/TessLiveAwarenessService.ts";
 import * as TessMemoryService from "./tess/TessMemoryService.ts";
 import * as TessProactiveService from "./tess/TessProactiveService.ts";
+import * as TessProfileService from "./tess/TessProfileService.ts";
 import * as TessRuntimeService from "./tess/TessRuntimeService.ts";
 import * as TessSessionLifecycle from "./tess/TessSessionLifecycle.ts";
 import * as TessSubscriptionAdapter from "./tess/TessSubscriptionAdapter.ts";
@@ -918,7 +920,14 @@ const layerCommandReadiness = HttpRouter.middleware(
 // tess: the fast runtime with its model client, tools, trace log, idle-session lifecycle, and the
 // subscription adapter that runs turns through an already-connected provider CLI.
 const layerTessMemory = TessMemoryService.layer.pipe(Layer.provide(TessKernel.layer));
-const layerTessContext = TessContextService.layer.pipe(Layer.provide(TessKernel.layer));
+const layerTessProfile = TessProfileService.layer.pipe(Layer.provide(TessKernel.layer));
+const layerTessLive = TessLiveAwarenessService.layer;
+const layerTessProactive = TessProactiveService.layer.pipe(Layer.provide(layerTessLive));
+const layerTessContext = TessContextService.layer.pipe(
+  Layer.provide(TessKernel.layer),
+  Layer.provide(layerTessProfile),
+  Layer.provide(layerTessLive),
+);
 const layerTessRuntimeCore = TessRuntimeService.layer.pipe(
   Layer.provide(TessModelClient.layer),
   Layer.provide(TessToolRegistry.layer),
@@ -927,7 +936,8 @@ const layerTessRuntimeCore = TessRuntimeService.layer.pipe(
   Layer.provide(TessSubscriptionAdapter.layerFromProviderInstanceRegistry),
   Layer.provide(layerTessContext),
   Layer.provide(layerTessMemory),
-  Layer.provide(TessProactiveService.layer),
+  Layer.provide(layerTessProfile),
+  Layer.provide(layerTessProactive),
 );
 const layerTessIntentModel = TessIntentDecisionService.layerTessIntentModel.pipe(
   Layer.provide(TessModelClient.layer),
@@ -941,7 +951,9 @@ const layerTessIntent = TessIntentDecisionService.layer.pipe(
 const layerTessRuntime = Layer.mergeAll(
   layerTessRuntimeCore,
   layerTessMemory,
-  TessProactiveService.layer,
+  layerTessProfile,
+  layerTessLive,
+  layerTessProactive,
   layerTessIntent,
 );
 

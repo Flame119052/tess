@@ -1,5 +1,6 @@
 import type { TessTraceMessage } from "@t3tools/contracts";
 import { ContextAssembler } from "@t3tools/tess-kernel";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -7,6 +8,8 @@ import * as Schema from "effect/Schema";
 import { ProjectService } from "../project/ProjectService.ts";
 import { ThreadSearch } from "../orchestration-v2/ThreadSearch.ts";
 import { TessKernelService } from "./TessKernelService.ts";
+import { TessLiveAwarenessService } from "./TessLiveAwarenessService.ts";
+import { TessProfileService } from "./TessProfileService.ts";
 import { TESS_OWNER_MEMORY_SCOPE } from "./TessMemoryService.ts";
 
 export class TessContextError extends Schema.TaggedError<TessContextError>()("TessContextError", {
@@ -23,6 +26,8 @@ export interface TessAssembledContext {
   readonly memoryIds: ReadonlyArray<string>;
   readonly projectIds: ReadonlyArray<string>;
   readonly threadIds: ReadonlyArray<string>;
+  readonly assemblyMs: number;
+  readonly sourceBytes: number;
 }
 
 const stopWords = new Set([
@@ -91,6 +96,8 @@ export const emptyContext: TessAssembledContext = {
   memoryIds: [],
   projectIds: [],
   threadIds: [],
+  assemblyMs: 0,
+  sourceBytes: 0,
 };
 
 export const layer = Layer.effect(
@@ -99,10 +106,13 @@ export const layer = Layer.effect(
     const kernel = yield* TessKernelService;
     const threadSearch = yield* ThreadSearch;
     const projects = yield* ProjectService;
+    const profiles = yield* TessProfileService;
+    const live = yield* TessLiveAwarenessService;
 
     const assemble: TessContextService["Service"]["assemble"] = Effect.fn(
       "TessContextService.assemble",
     )(function* ({ input, messages, providerInstanceId, model, mode = "voice" }) {
+      const startedMs = yield* Clock.currentTimeMillis;
       const retentionOk = kernel.retentionOk(providerInstanceId, model);
       const transcript = messages.map(messageContentText).filter((text) => text.trim().length > 0);
       const query = searchText(input, transcript);
@@ -124,11 +134,16 @@ export const layer = Layer.effect(
       const projectsEffect = hasQuery
         ? projects.listShells().pipe(Effect.orElseSucceed(() => []))
         : Effect.succeed([]);
+      const profileEffect = profiles.get.pipe(Effect.orElseSucceed(() => null));
+      const liveEffect = live
+        .contextSummary({ limit: mode === "voice" ? 3 : 5 })
+        .pipe(Effect.orElseSucceed(() => ""));
 
-      const [kernelResult, threadResult, projectShells] = yield* Effect.all(
-        [memoryEffect, threadsEffect, projectsEffect],
-        { concurrency: "unbounded" },
-      );
+      const [kernelResult, threadResult, projectShells, ownerProfile, liveSummary] =
+        yield* Effect.all(
+          [memoryEffect, threadsEffect, projectsEffect, profileEffect, liveEffect],
+          { concurrency: "unbounded" },
+        );
       if (kernelResult === null) return emptyContext;
 
       const terms = new Set(query.split(/\s+/).filter(Boolean));
@@ -136,7 +151,7 @@ export const layer = Layer.effect(
         .filter((project) => {
           if (project.archivedAt != null) return false;
           const haystack =
-            `${project.title} ${project.workspaceRoot} ${project.repositoryIdentity?.repo ?? ""}`.toLowerCase();
+            `${project.title} ${project.workspaceRoot} ${project.repositoryIdentity?.canonicalKey ?? ""}`.toLowerCase();
           return [...terms].some((term) => haystack.includes(term));
         })
         .slice(0, 2);
@@ -157,7 +172,7 @@ export const layer = Layer.effect(
 
       const projectLines = selectedProjects.map(
         (project) =>
-          `${project.title} (${project.repositoryIdentity?.repo ?? project.workspaceRoot})`,
+          `${project.title} (${project.repositoryIdentity?.canonicalKey ?? project.workspaceRoot})`,
       );
       const threadLines = threadResult.matches.map((hit) => {
         const project = projectById.get(hit.projectId);
@@ -170,7 +185,26 @@ export const layer = Layer.effect(
         genomeGeneration: kernelResult.current.genomeGeneration,
         retentionOk,
         project: selectedProjects[0]?.id ?? TESS_OWNER_MEMORY_SCOPE,
-        ownerProfile: "Owner: Krish. Prefer concise, direct answers.",
+        ownerProfile:
+          ownerProfile === null
+            ? "Owner: Krish."
+            : [
+                "Owner: Krish.",
+                ownerProfile.profile.preferredAnswerLength === null
+                  ? null
+                  : `Prefers ${ownerProfile.profile.preferredAnswerLength} answers.`,
+                ownerProfile.profile.tone === null
+                  ? null
+                  : `Preferred tone: ${ownerProfile.profile.tone}.`,
+                ...Object.entries(ownerProfile.profile.names).map(
+                  ([name, meaning]) => `${name} means ${meaning}.`,
+                ),
+                ...ownerProfile.profile.vocabulary.map((word) => `Uses the word ${word}.`),
+                ...ownerProfile.profile.likes.map((like) => `Likes ${like}.`),
+                ...ownerProfile.profile.dislikes.map((dislike) => `Dislikes ${dislike}.`),
+              ]
+                .filter((line): line is string => line !== null)
+                .join(" "),
         projectSummary: "",
         openProposals: kernelResult.openProposals,
       });
@@ -181,11 +215,22 @@ export const layer = Layer.effect(
         projects: projectLines,
         threads: threadLines,
         recentTranscript: transcriptLines(messages.slice(-8), input),
+        sources: [
+          {
+            name: "Live activity",
+            text: liveSummary,
+            priority: 80,
+            budget: mode === "voice" ? 100 : 240,
+          },
+        ],
       });
       const text = [assembled.privateBlock, assembled.tail].filter(Boolean).join("\n");
+      const finishedMs = yield* Clock.currentTimeMillis;
       return {
         text,
         retentionOk,
+        assemblyMs: Math.max(0, finishedMs - startedMs),
+        sourceBytes: Buffer.byteLength(text),
         memoryIds: kernelResult.memories.map((memory) => memory.id),
         projectIds: selectedProjects.map((project) => project.id),
         threadIds: threadResult.matches.map((hit) => hit.threadId),

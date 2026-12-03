@@ -1,20 +1,33 @@
 import { expect, it } from "@effect/vitest";
+import { type ApplicationStoredEvent, ThreadId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as Layer from "effect/Layer";
+import * as TessLiveAwarenessService from "./TessLiveAwarenessService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TessProactiveService from "./TessProactiveService.ts";
 
 const withProactive = <A, E>(
   proactiveEnabled: boolean,
-  body: (service: TessProactiveService.TessProactiveService["Service"]) => Effect.Effect<A, E>,
+  body: (
+    service: TessProactiveService.TessProactiveService["Service"],
+    live: TessLiveAwarenessService.TessLiveAwarenessService["Service"],
+  ) => Effect.Effect<A, E>,
 ) =>
   Effect.gen(function* () {
     const service = yield* TessProactiveService.TessProactiveService;
-    return yield* body(service);
+    const live = yield* TessLiveAwarenessService.TessLiveAwarenessService;
+    return yield* body(service, live);
   }).pipe(
-    Effect.provide(TessProactiveService.layer),
+    Effect.provide(
+      Layer.mergeAll(
+        TessProactiveService.layer.pipe(Layer.provide(TessLiveAwarenessService.layerState)),
+        TessLiveAwarenessService.layerState,
+      ),
+    ),
     Effect.provide(
       ServerSettings.layerTest({
         tessRuntime: {
@@ -61,6 +74,27 @@ it.effect(
         expect(yield* Queue.take(events)).toMatchObject({ type: "suggestion_restored" });
       }),
     ),
+);
+
+it.effect("uses live CI activity as a suggest-only proactive signal", () =>
+  withProactive(true, (service, live) =>
+    Effect.gen(function* () {
+      yield* live.ingest({
+        sequence: 1,
+        commandId: null,
+        event: {
+          type: "thread.pull-request-link-updated",
+          threadId: ThreadId.make("thread-live-ci"),
+          occurredAt: DateTime.makeUnsafe(0),
+          payload: { number: 12, snapshot: { checksState: "failing" } },
+        },
+      } as unknown as ApplicationStoredEvent);
+      const result = yield* service.evaluate({ input: "anything new?" });
+      expect(result.suggestion?.text).toBe(
+        "I noticed the build may be failing. Want me to check what broke?",
+      );
+    }),
+  ),
 );
 
 it.effect("does not create suggestions while proactive mode is off", () =>

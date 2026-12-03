@@ -1,7 +1,8 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ProjectId, ThreadId } from "@t3tools/contracts";
+import { type ApplicationStoredEvent, ProjectId, ThreadId } from "@t3tools/contracts";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ServerConfig from "../config.ts";
@@ -9,6 +10,8 @@ import { ThreadSearch } from "../orchestration-v2/ThreadSearch.ts";
 import { ProjectService } from "../project/ProjectService.ts";
 import * as TessContextService from "./TessContextService.ts";
 import * as TessKernel from "./TessKernelService.ts";
+import * as TessLiveAwarenessService from "./TessLiveAwarenessService.ts";
+import * as TessProfileService from "./TessProfileService.ts";
 
 const projectId = ProjectId.make("project:tess");
 const threadId = ThreadId.make("thread:tess-runtime");
@@ -22,8 +25,11 @@ const layerKernel = TessKernel.layer.pipe(
   Layer.provide(ServerConfig.layerTest(".", { prefix: "t3-tess-context-" })),
   Layer.provide(NodeServices.layer),
 );
+const layerProfile = TessProfileService.layer.pipe(Layer.provide(layerKernel));
 const layerContextOnly = TessContextService.layer.pipe(
   Layer.provide(layerKernel),
+  Layer.provide(layerProfile),
+  Layer.provide(TessLiveAwarenessService.layerState),
   Layer.provide(
     Layer.mock(ThreadSearch)({
       searchThreads: () =>
@@ -48,13 +54,18 @@ const layerContextOnly = TessContextService.layer.pipe(
             title: "T3 Code",
             workspaceRoot: "/work/t3code",
             archivedAt: null,
-            repositoryIdentity: { repo: "Flame119052/t3code" },
+            repositoryIdentity: { canonicalKey: "github.com/Flame119052/t3code" },
           },
         ] as unknown as ReadonlyArray<never>),
     }),
   ),
 );
-const layerTest = Layer.mergeAll(layerContextOnly, layerKernel);
+const layerTest = Layer.mergeAll(
+  layerContextOnly,
+  layerKernel,
+  layerProfile,
+  TessLiveAwarenessService.layerState,
+);
 
 it.effect(
   "assembles memory, project, thread and recent transcript context within the voice budget",
@@ -69,6 +80,19 @@ it.effect(
           provenance: "test",
         }),
       );
+      const profiles = yield* TessProfileService.TessProfileService;
+      yield* profiles.update({ tone: "direct", names: { "study app": "Lira" } });
+      const live = yield* TessLiveAwarenessService.TessLiveAwarenessService;
+      yield* live.ingest({
+        sequence: 1,
+        commandId: null,
+        event: {
+          type: "thread.pull-request-link-updated",
+          threadId,
+          occurredAt: DateTime.makeUnsafe(0),
+          payload: { number: 12, snapshot: { checksState: "failing" } },
+        },
+      } as unknown as ApplicationStoredEvent);
       const contexts = yield* TessContextService.TessContextService;
       const assembled = yield* contexts.assemble({
         input: "the system I was talking about",
@@ -87,6 +111,13 @@ it.effect(
       expect(assembled.text).toContain("Project: T3 Code");
       expect(assembled.text).toContain("Thread: Tess runtime kernel");
       expect(assembled.text).toContain("Recent: Krish: We were talking");
+      expect(assembled.text).toContain("Preferred tone: direct");
+      expect(assembled.text).toContain("Live activity:");
+      expect(assembled.text).toContain("CI is failing");
       expect(Buffer.byteLength(assembled.text)).toBeLessThanOrEqual(1_200);
+      expect(Number.isFinite(assembled.assemblyMs)).toBe(true);
+      expect(assembled.assemblyMs).toBeGreaterThanOrEqual(0);
+      expect(assembled.assemblyMs).toBeLessThan(100);
+      expect(assembled.sourceBytes).toBe(Buffer.byteLength(assembled.text));
     }).pipe(Effect.provide(layerTest), Effect.scoped),
 );

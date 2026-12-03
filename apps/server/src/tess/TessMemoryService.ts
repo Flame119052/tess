@@ -86,7 +86,9 @@ export const layer = Layer.effect(
     const kernel = yield* TessKernelService;
     const events = yield* PubSub.unbounded<TessMemoryEvent>();
     const publish = (event: Omit<TessMemoryEvent, "type">) =>
-      PubSub.publish(events, { type: "memories_changed", ...event }).pipe(Effect.ignore);
+      PubSub.publish(events, { type: "memories_changed", ...event } satisfies TessMemoryEvent).pipe(
+        Effect.ignore,
+      );
     const run = <A>(operation: Parameters<typeof kernel.run<A>>[0]) =>
       kernel.run(operation).pipe(Effect.mapError(() => memoryFailure()));
 
@@ -111,7 +113,7 @@ export const layer = Layer.effect(
             kind: input.kind ?? "semantic",
             scope: input.scope ?? TESS_OWNER_MEMORY_SCOPE,
             provenance,
-            confidence: input.confidence,
+            ...(input.confidence !== undefined ? { confidence: input.confidence } : {}),
           }),
         );
         yield* publish({ reason: "saved", memoryId: id });

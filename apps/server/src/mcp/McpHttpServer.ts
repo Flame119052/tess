@@ -80,6 +80,8 @@ import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { TessToolkit } from "./toolkits/tess/tools.ts";
 import * as TessHandlers from "./toolkits/tess/handlers.ts";
 import { TessKernelService } from "../tess/TessKernelService.ts";
+import { TessLiveAwarenessService } from "../tess/TessLiveAwarenessService.ts";
+import { TessProfileService } from "../tess/TessProfileService.ts";
 import { WorkflowToolkit } from "./toolkits/workflow/tools.ts";
 import * as WorkflowHandlers from "./toolkits/workflow/handlers.ts";
 import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
@@ -1550,11 +1552,20 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
 export const layerTools = Layer.mergeAll(
   // tess: keep private tools out of unconfigured environments and their prompt budgets.
   Layer.unwrap(
-    Effect.serviceOption(TessKernelService).pipe(
-      Effect.map((service) =>
-        Option.isSome(service) && service.value.enabled
+    Effect.all([
+      Effect.serviceOption(TessKernelService),
+      Effect.serviceOption(TessProfileService),
+      Effect.serviceOption(TessLiveAwarenessService),
+    ]).pipe(
+      Effect.map(([kernel, profiles, live]) =>
+        Option.isSome(kernel) &&
+        kernel.value.enabled &&
+        Option.isSome(profiles) &&
+        Option.isSome(live)
           ? toolkitRegistration(TessToolkit, TessHandlers.layer).pipe(
-              Layer.provide(Layer.succeed(TessKernelService, service.value)),
+              Layer.provide(Layer.succeed(TessKernelService, kernel.value)),
+              Layer.provide(Layer.succeed(TessProfileService, profiles.value)),
+              Layer.provide(Layer.succeed(TessLiveAwarenessService, live.value)),
             )
           : Layer.empty,
       ),

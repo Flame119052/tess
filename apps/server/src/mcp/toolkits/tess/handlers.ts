@@ -2,6 +2,8 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import { fleetDigest } from "@t3tools/tess-kernel";
 import * as Effect from "effect/Effect";
 import { TessKernelService } from "../../../tess/TessKernelService.ts";
+import { TessLiveAwarenessService } from "../../../tess/TessLiveAwarenessService.ts";
+import { TessProfileService } from "../../../tess/TessProfileService.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { assertLiveCaller, readCaller, unavailable } from "../../threadAccess.ts";
 import { TessToolkit } from "./tools.ts";
@@ -141,5 +143,68 @@ export const layer = McpToolAccess.toLayer(TessToolkit, {
         ),
       };
     }),
+  ),
+
+  tess_profile_view: McpToolAccess.readsAsCaller(() =>
+    Effect.gen(function* () {
+      yield* access;
+      const profiles = yield* TessProfileService;
+      return yield* profiles.get.pipe(
+        Effect.map((profile) => ({ profile })),
+        Effect.mapError(failed),
+      );
+    }),
+  ),
+  tess_profile_update: McpToolAccess.writesOwnerWork("edit the Tess owner profile", (p) =>
+    Effect.gen(function* () {
+      yield* access;
+      const profiles = yield* TessProfileService;
+      return yield* profiles.update(p).pipe(
+        Effect.map((profile) => ({ profile })),
+        Effect.mapError(failed),
+      );
+    }),
+  ),
+  tess_profile_reset: McpToolAccess.writesOwnerWork("reset the Tess owner profile", () =>
+    Effect.gen(function* () {
+      yield* access;
+      const profiles = yield* TessProfileService;
+      return yield* profiles.reset.pipe(
+        Effect.map((profile) => ({ profile })),
+        Effect.mapError(failed),
+      );
+    }),
+  ),
+  tess_live_activity: McpToolAccess.readsAsCaller(() =>
+    Effect.gen(function* () {
+      yield* access;
+      const live = yield* TessLiveAwarenessService;
+      return yield* live.state.pipe(Effect.map((state) => ({ state })));
+    }),
+  ),
+  tess_live_activity_set_enabled: McpToolAccess.writesOwnerWork("change Tess live awareness", (p) =>
+    Effect.gen(function* () {
+      yield* access;
+      const live = yield* TessLiveAwarenessService;
+      return yield* live.setEnabled(p.enabled).pipe(Effect.map((state) => ({ state })));
+    }),
+  ),
+  tess_live_activity_dismiss: McpToolAccess.writesOwnerWork(
+    "dismiss a Tess live activity item",
+    (p) =>
+      Effect.gen(function* () {
+        yield* access;
+        const live = yield* TessLiveAwarenessService;
+        return yield* live.dismiss(p.activityId).pipe(Effect.mapError(failed));
+      }),
+  ),
+  tess_live_activity_restore: McpToolAccess.writesOwnerWork(
+    "restore a Tess live activity item",
+    (p) =>
+      Effect.gen(function* () {
+        yield* access;
+        const live = yield* TessLiveAwarenessService;
+        return yield* live.restore(p.activityId).pipe(Effect.mapError(failed));
+      }),
   ),
 });

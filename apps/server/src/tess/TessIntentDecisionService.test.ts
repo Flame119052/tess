@@ -45,6 +45,8 @@ const withDecisions = <A, E>(
               memoryIds: [],
               projectIds: [],
               threadIds: [],
+              assemblyMs: 0,
+              sourceBytes: 0,
             }),
         }),
       ),

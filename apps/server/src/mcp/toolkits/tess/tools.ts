@@ -3,12 +3,20 @@ import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as Schema from "effect/Schema";
 import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
 import { TessKernelService } from "../../../tess/TessKernelService.ts";
+import { TessLiveAwarenessService } from "../../../tess/TessLiveAwarenessService.ts";
+import { TessProfileService } from "../../../tess/TessProfileService.ts";
 import { hiddenFromOutsideClients, McpInvocationContext } from "../../McpInvocationContext.ts";
 
 const common = {
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
-  dependencies: [McpInvocationContext, ThreadManagementService, TessKernelService],
+  dependencies: [
+    McpInvocationContext,
+    ThreadManagementService,
+    TessKernelService,
+    TessProfileService,
+    TessLiveAwarenessService,
+  ],
 };
 const kind = Schema.Literals(["episodic", "semantic"]);
 const text = Schema.NonEmptyString.check(Schema.isMaxLength(65_536));
@@ -27,6 +35,43 @@ const memory = Schema.Struct({
   supersededBy: Schema.NullOr(id),
 });
 const memoryResults = Schema.Struct({ memories: Schema.Array(memory) });
+const answerLength = Schema.NullOr(Schema.Literals(["short", "balanced", "detailed"]));
+const ownerProfile = Schema.Struct({
+  preferredAnswerLength: answerLength,
+  tone: Schema.NullOr(Schema.String),
+  names: Schema.Record(Schema.String, Schema.String),
+  vocabulary: Schema.Array(Schema.String),
+  likes: Schema.Array(Schema.String),
+  dislikes: Schema.Array(Schema.String),
+});
+const storedProfile = Schema.Struct({
+  profile: ownerProfile,
+  revision: Schema.Int,
+  updatedAt: Schema.String,
+});
+const profileResult = Schema.Struct({ profile: storedProfile });
+const liveActivityItem = Schema.Struct({
+  id: Schema.String,
+  kind: Schema.String,
+  summary: Schema.String,
+  threadId: Schema.NullOr(Schema.String),
+  projectId: Schema.NullOr(Schema.String),
+  occurredAt: Schema.String,
+  sequence: Schema.Int,
+  dismissedAt: Schema.NullOr(Schema.String),
+});
+const liveState = Schema.Struct({
+  enabled: Schema.Boolean,
+  focusedThreadId: Schema.NullOr(Schema.String),
+  focusedProjectId: Schema.NullOr(Schema.String),
+  runningAgents: Schema.Int,
+  items: Schema.Array(liveActivityItem),
+});
+const liveStateResult = Schema.Struct({ state: liveState });
+const liveActionResult = Schema.Struct({
+  updated: Schema.Boolean,
+  item: Schema.NullOr(liveActivityItem),
+});
 // Schema.Struct({}) advertises {"not":{"type":"null"}}, which MCP rejects as an input schema.
 const noArguments = Schema.Record(Schema.String, Schema.Never);
 
@@ -126,4 +171,61 @@ export const TessToolkit = Toolkit.make(
   })
     .annotate(Tool.Readonly, true)
     .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
+  Tool.make("tess_profile_view", {
+    ...common,
+    description: "View Krish's local Tess owner profile.",
+    parameters: noArguments,
+    success: profileResult,
+  })
+    .annotate(Tool.Readonly, true)
+    .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
+  Tool.make("tess_profile_update", {
+    ...common,
+    description:
+      "Edit Krish's local Tess owner profile. Omit fields to leave them unchanged; null clears nullable preferences. Never submit secrets.",
+    parameters: Schema.Struct({
+      preferredAnswerLength: Schema.optionalKey(answerLength),
+      tone: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(80)))),
+      names: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+      vocabulary: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMaxLength(160)))),
+      likes: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMaxLength(160)))),
+      dislikes: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMaxLength(160)))),
+    }),
+    success: profileResult,
+  }).annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
+  Tool.make("tess_profile_reset", {
+    ...common,
+    description: "Reset Krish's local Tess owner profile to empty.",
+    parameters: noArguments,
+    success: profileResult,
+  })
+    .annotate(Tool.Destructive, true)
+    .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
+  Tool.make("tess_live_activity", {
+    ...common,
+    description:
+      "Read Tess's local live awareness state: focused thread, running agents, completed or failed turns, and CI results.",
+    parameters: noArguments,
+    success: liveStateResult,
+  })
+    .annotate(Tool.Readonly, true)
+    .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
+  Tool.make("tess_live_activity_set_enabled", {
+    ...common,
+    description: "Enable or disable Tess's local live-awareness context.",
+    parameters: Schema.Struct({ enabled: Schema.Boolean }),
+    success: liveStateResult,
+  }).annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
+  Tool.make("tess_live_activity_dismiss", {
+    ...common,
+    description: "Dismiss one live activity item so Tess stops using it as context.",
+    parameters: Schema.Struct({ activityId: Schema.String }),
+    success: liveActionResult,
+  }).annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
+  Tool.make("tess_live_activity_restore", {
+    ...common,
+    description: "Restore one dismissed live activity item.",
+    parameters: Schema.Struct({ activityId: Schema.String }),
+    success: liveActionResult,
+  }).annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients),
 );

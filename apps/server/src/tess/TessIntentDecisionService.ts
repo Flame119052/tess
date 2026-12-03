@@ -5,6 +5,7 @@ import {
   type TessTurnTrace,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -47,7 +48,9 @@ export class TessIntentModel extends Context.Service<
       input: TessIntentModelInput,
     ) => Effect.Effect<TessIntentModelOutput, TessIntentDecisionError>;
   }
->()("t3/tess/TessIntentModel") {}
+>()("t3/tess/TessIntentDecisionService/TessIntentModel") {}
+
+const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const decisionPrompt = (
   input: TessIntentDecisionRequest,
@@ -254,7 +257,7 @@ export const layer = Layer.effect(
       const trace: TessTurnTrace = {
         messages: [
           { role: "user", content: input.input },
-          { role: "assistant", content: JSON.stringify(decision) },
+          { role: "assistant", content: encodeUnknownJson(decision) },
         ],
         tools: [],
         meta: {
@@ -265,7 +268,7 @@ export const layer = Layer.effect(
           label: null,
           model: output.model,
           outcome: "completed",
-          started_at: new Date(startedMs).toISOString(),
+          started_at: DateTime.formatIso(DateTime.makeUnsafe(startedMs)),
           first_token_ms: null,
           first_sentence_ms: null,
           total_ms: totalMs,

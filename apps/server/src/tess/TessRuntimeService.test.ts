@@ -673,8 +673,17 @@ describe("TessRuntimeService", () => {
     () =>
       Effect.gen(function* () {
         const cli = yield* makeFakeCli();
+        const sessionMemories = yield* Ref.make<ReadonlyArray<string>>([]);
+        const supportLayer = makeTessRuntimeTestSupport({
+          memory: {
+            save: (input) =>
+              Ref.update(sessionMemories, (seen) => [...seen, input.text]).pipe(
+                Effect.as({ id: "session-memory" }),
+              ),
+          },
+        });
         yield* withRuntime(
-          { steps: [], settings: subscriptionSettings, driver: cli.driver },
+          { steps: [], settings: subscriptionSettings, driver: cli.driver, supportLayer },
           ({ runtime, sessionsPath, fs }) =>
             Effect.gen(function* () {
               const events: TessRuntimeStreamEvent[] = [];
@@ -734,6 +743,11 @@ describe("TessRuntimeService", () => {
                 cleared_messages: 2,
               });
               expect(closes[0]!.duration_ms).toBeGreaterThanOrEqual(FIFTEEN_MINUTES);
+              expect(yield* Ref.get(sessionMemories)).toEqual([
+                expect.stringContaining(
+                  "Previous Tess session summary: Krish discussed What time is it?",
+                ),
+              ]);
             }),
         );
       }).pipe(Effect.scoped),
@@ -777,6 +791,7 @@ describe("TessRuntimeService", () => {
     Effect.gen(function* () {
       const assembled = yield* Ref.make<ReadonlyArray<string>>([]);
       const captured = yield* Ref.make<ReadonlyArray<string>>([]);
+      const learned = yield* Ref.make<ReadonlyArray<string>>([]);
       const supportLayer = makeTessRuntimeTestSupport({
         context: {
           assemble: (input) =>
@@ -787,12 +802,18 @@ describe("TessRuntimeService", () => {
                 memoryIds: ["memory-1"],
                 projectIds: ["project-1"],
                 threadIds: ["thread-1"],
+                assemblyMs: 1,
+                sourceBytes: 120,
               }),
             ),
         },
         memory: {
           captureTurn: (input) =>
             Ref.update(captured, (seen) => [...seen, input.input]).pipe(Effect.as(["memory-1"])),
+        },
+        profile: {
+          learn: (input) =>
+            Ref.update(learned, (seen) => [...seen, input.input]).pipe(Effect.as(null)),
         },
       });
       yield* withRuntime(
@@ -817,7 +838,33 @@ describe("TessRuntimeService", () => {
             expect(yield* Ref.get(captured)).toEqual([
               "Remember that the Tess project uses t3code.",
             ]);
+            expect(yield* Ref.get(learned)).toEqual([
+              "Remember that the Tess project uses t3code.",
+            ]);
           }),
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("summarizes a long session as it grows instead of dropping its oldest turns", () =>
+    Effect.gen(function* () {
+      const steps = Array.from({ length: 31 }, () => step(text("Noted."), finish));
+      yield* withRuntime({ steps }, ({ runtime }) =>
+        Effect.gen(function* () {
+          for (let index = 0; index < 31; index += 1) {
+            yield* runtime
+              .runTurn({ input: `Remember project fact ${index}.` })
+              .pipe(Stream.runDrain);
+          }
+          const conversation = yield* runtime.getConversation();
+          expect(conversation.messages.length).toBeLessThanOrEqual(60);
+          expect(conversation.messages[0]).toMatchObject({
+            role: "assistant",
+            content: expect.stringContaining("Session summary so far: Krish discussed"),
+          });
+          expect(String(conversation.messages[0]?.content)).toContain("project fact 1");
+          expect(JSON.stringify(conversation.messages.at(-1))).toContain("Noted.");
+        }),
       );
     }).pipe(Effect.scoped),
   );

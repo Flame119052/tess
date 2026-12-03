@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 import * as ServerConfig from "../../../config.ts";
 import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as TessKernel from "../../../tess/TessKernelService.ts";
+import { layerTessRuntimeTestSupport } from "../../../tess/testSupport.ts";
 import { layerInProcessMcpServer, toolkitRegistration } from "../../McpHttpServer.ts";
 import { McpInvocationContext } from "../../McpInvocationContext.ts";
 import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
@@ -55,6 +56,7 @@ const harness = (allow: boolean) =>
       }),
     ),
     Layer.provide(TessKernel.layer),
+    Layer.provide(layerTessRuntimeTestSupport),
     Layer.provide(
       ConfigProvider.layer(
         ConfigProvider.fromUnknown(allow ? { T3_TESS_RETENTION_OK: '[["codex","gpt-5"]]' } : {}),
@@ -73,36 +75,53 @@ const call = Effect.fnUntraced(function* (name: string, args: Record<string, unk
     );
 });
 
-it.effect("uses all eight registered tools against an isolated SQLite database", () =>
-  Effect.gen(function* () {
-    const saved = yield* call("tess_remember", { kind: "semantic", text: "take the tram" });
-    const { id } = yield* decodeId(saved.structuredContent);
-    expect(
-      (yield* call("tess_memory_edit", { id, text: "take the tram home" })).structuredContent,
-    ).toEqual({ id });
-    expect((yield* call("tess_recall", { query: "tram" })).structuredContent).toMatchObject({
-      memories: [{ id, text: "take the tram home" }],
-    });
-    expect((yield* call("tess_memory_pin", { id, pinned: true })).structuredContent).toEqual({
-      id,
-      pinned: true,
-    });
-    expect((yield* call("tess_memory_list", {})).structuredContent).toMatchObject({
-      memories: [{ id, pinned: true }],
-    });
-    expect((yield* call("tess_inbox", {})).structuredContent).toEqual({ proposals: [] });
-    expect((yield* call("tess_fleet_digest", {})).structuredContent).toEqual({
-      digest: expect.stringContaining("running"),
-    });
-    const selector = { id };
-    const preview = yield* call("tess_memory_forget", { selector, step: { phase: "preview" } });
-    const { token } = yield* decodeToken(preview.structuredContent);
-    expect(
-      (yield* call("tess_memory_forget", { selector, step: { phase: "confirm", token } }))
-        .structuredContent,
-    ).toEqual({ phase: "confirm", deleted: 1 });
-    expect((yield* call("tess_memory_list", {})).structuredContent).toEqual({ memories: [] });
-  }).pipe(Effect.provide(harness(true))),
+it.effect(
+  "uses registered memory, profile, live activity, and genome tools against an isolated SQLite database",
+  () =>
+    Effect.gen(function* () {
+      const saved = yield* call("tess_remember", { kind: "semantic", text: "take the tram" });
+      const { id } = yield* decodeId(saved.structuredContent);
+      expect(
+        (yield* call("tess_memory_edit", { id, text: "take the tram home" })).structuredContent,
+      ).toEqual({ id });
+      expect((yield* call("tess_recall", { query: "tram" })).structuredContent).toMatchObject({
+        memories: [{ id, text: "take the tram home" }],
+      });
+      expect((yield* call("tess_memory_pin", { id, pinned: true })).structuredContent).toEqual({
+        id,
+        pinned: true,
+      });
+      expect((yield* call("tess_memory_list", {})).structuredContent).toMatchObject({
+        memories: [{ id, pinned: true }],
+      });
+      expect((yield* call("tess_inbox", {})).structuredContent).toEqual({ proposals: [] });
+      expect((yield* call("tess_fleet_digest", {})).structuredContent).toEqual({
+        digest: expect.stringContaining("running"),
+      });
+      expect((yield* call("tess_profile_view", {})).structuredContent).toHaveProperty("profile");
+      expect(
+        (yield* call("tess_profile_update", { tone: "direct" })).structuredContent,
+      ).toHaveProperty("profile");
+      expect((yield* call("tess_profile_reset", {})).structuredContent).toHaveProperty("profile");
+      expect((yield* call("tess_live_activity", {})).structuredContent).toHaveProperty("state");
+      expect(
+        (yield* call("tess_live_activity_set_enabled", { enabled: false })).structuredContent,
+      ).toMatchObject({ state: { enabled: false } });
+      expect(
+        (yield* call("tess_live_activity_dismiss", { activityId: "live-test" })).structuredContent,
+      ).toMatchObject({ updated: true });
+      expect(
+        (yield* call("tess_live_activity_restore", { activityId: "live-test" })).structuredContent,
+      ).toMatchObject({ updated: true });
+      const selector = { id };
+      const preview = yield* call("tess_memory_forget", { selector, step: { phase: "preview" } });
+      const { token } = yield* decodeToken(preview.structuredContent);
+      expect(
+        (yield* call("tess_memory_forget", { selector, step: { phase: "confirm", token } }))
+          .structuredContent,
+      ).toEqual({ phase: "confirm", deleted: 1 });
+      expect((yield* call("tess_memory_list", {})).structuredContent).toEqual({ memories: [] });
+    }).pipe(Effect.provide(harness(true))),
 );
 
 it.effect("denies private tool reads when the authenticated model is not allowlisted", () =>

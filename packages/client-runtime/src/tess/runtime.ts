@@ -2,12 +2,21 @@ import {
   DEFAULT_TESS_SESSION_ID,
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
+  TESS_RUNTIME_CONTEXT_PREVIEW_PATH,
   TESS_RUNTIME_INTENT_PATH,
+  TESS_RUNTIME_LIVE_DISMISS_PATH,
+  TESS_RUNTIME_LIVE_ENABLED_PATH,
+  TESS_RUNTIME_LIVE_EVENTS_PATH,
+  TESS_RUNTIME_LIVE_PATH,
+  TESS_RUNTIME_LIVE_RESTORE_PATH,
   TESS_RUNTIME_MEMORY_EDIT_PATH,
   TESS_RUNTIME_MEMORY_EVENTS_PATH,
   TESS_RUNTIME_MEMORY_FORGET_PATH,
   TESS_RUNTIME_MEMORY_PATH,
   TESS_RUNTIME_MEMORY_PIN_PATH,
+  TESS_RUNTIME_PROFILE_EVENTS_PATH,
+  TESS_RUNTIME_PROFILE_PATH,
+  TESS_RUNTIME_PROFILE_RESET_PATH,
   TESS_RUNTIME_PROACTIVE_DISMISS_PATH,
   TESS_RUNTIME_PROACTIVE_EVALUATE_PATH,
   TESS_RUNTIME_PROACTIVE_EVENTS_PATH,
@@ -18,8 +27,10 @@ import {
   TESS_RUNTIME_SESSION_RESPOND_PATH,
   TESS_RUNTIME_STATUS_PATH,
   TESS_RUNTIME_TURN_PATH,
+  TessLiveActivityEvent,
   TessMemoryEvent,
   TessProactiveEvent,
+  TessProfileEvent,
   TessRuntimeSessionEvent,
   TessRuntimeStreamEvent,
   type TessIntentDecisionRequest,
@@ -31,7 +42,13 @@ import {
   type TessMemoryMutationResponse,
   type TessMemoryPinRequest,
   type TessMemorySaveRequest,
+  type TessContextPreviewRequest,
+  type TessContextPreviewResponse,
+  type TessLiveActivityActionResponse,
+  type TessLiveActivityStateResponse,
   type TessMemorySaveResponse,
+  type TessProfileResponse,
+  type TessProfileUpdateRequest,
   type TessProactiveEvaluateRequest,
   type TessProactiveEvaluateResponse,
   type TessProactiveSuggestionActionResponse,
@@ -84,6 +101,8 @@ const decodeSessionEvent = Schema.decodeUnknownOption(
 );
 const decodeProactiveEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessProactiveEvent));
 const decodeMemoryEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessMemoryEvent));
+const decodeProfileEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessProfileEvent));
+const decodeLiveEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessLiveActivityEvent));
 
 type Fetch = typeof globalThis.fetch;
 
@@ -638,3 +657,173 @@ export const streamTessRuntimeProactiveEvents = async (input: {
     abort: () => controller.abort(),
   };
 };
+
+export const getTessRuntimeProfile = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessProfileResponse> =>
+  call(
+    prepared,
+    TESS_RUNTIME_PROFILE_PATH,
+    { method: "GET" },
+    fetchFn,
+  ) as Promise<TessProfileResponse>;
+
+export const updateTessRuntimeProfile = (
+  prepared: PreparedConnection,
+  request: TessProfileUpdateRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessProfileResponse> =>
+  postJson(prepared, TESS_RUNTIME_PROFILE_PATH, request, fetchFn) as Promise<TessProfileResponse>;
+
+/** The reverse of profile edits and learning: clears the local owner profile back to empty. */
+export const resetTessRuntimeProfile = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessProfileResponse> =>
+  postJson(prepared, TESS_RUNTIME_PROFILE_RESET_PATH, {}, fetchFn) as Promise<TessProfileResponse>;
+
+export const getTessRuntimeLiveActivity = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessLiveActivityStateResponse> =>
+  call(
+    prepared,
+    TESS_RUNTIME_LIVE_PATH,
+    { method: "GET" },
+    fetchFn,
+  ) as Promise<TessLiveActivityStateResponse>;
+
+/** Live awareness is local and reversible; disabling it removes it from context, not from history. */
+export const setTessRuntimeLiveActivityEnabled = (
+  prepared: PreparedConnection,
+  enabled: boolean,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessLiveActivityStateResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_LIVE_ENABLED_PATH,
+    { enabled },
+    fetchFn,
+  ) as Promise<TessLiveActivityStateResponse>;
+
+export const dismissTessRuntimeLiveActivity = (
+  prepared: PreparedConnection,
+  activityId: string,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessLiveActivityActionResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_LIVE_DISMISS_PATH,
+    { activityId },
+    fetchFn,
+  ) as Promise<TessLiveActivityActionResponse>;
+
+export const restoreTessRuntimeLiveActivity = (
+  prepared: PreparedConnection,
+  activityId: string,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessLiveActivityActionResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_LIVE_RESTORE_PATH,
+    { activityId },
+    fetchFn,
+  ) as Promise<TessLiveActivityActionResponse>;
+
+/** Shows exactly which memory, profile, thread, project and live context a turn would receive. */
+export const previewTessRuntimeContext = (
+  prepared: PreparedConnection,
+  request: TessContextPreviewRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessContextPreviewResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_CONTEXT_PREVIEW_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessContextPreviewResponse>;
+
+interface TessRuntimeEventStream<Event> {
+  readonly events: AsyncIterable<Event>;
+  readonly abort: () => void;
+}
+
+async function* emptyTypedEvents<Event>(): AsyncGenerator<Event> {}
+
+const openTessEventStream = async <Event>(input: {
+  readonly prepared: PreparedConnection;
+  readonly path: string;
+  readonly decode: (payload: string) => Option.Option<Event>;
+  readonly empty: () => AsyncGenerator<Event>;
+  readonly signal?: AbortSignal;
+  readonly fetch?: Fetch;
+}): Promise<TessRuntimeEventStream<Event>> => {
+  const fetchFn = input.fetch ?? globalThis.fetch;
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (input.signal?.aborted) controller.abort();
+  input.signal?.addEventListener("abort", onAbort, { once: true });
+  const requestInit = requestInitFor(input.prepared);
+  let response: Response;
+  try {
+    response = await fetchFn(urlFor(input.prepared, input.path), {
+      ...requestInit,
+      method: "GET",
+      signal: controller.signal,
+    });
+  } catch (cause) {
+    input.signal?.removeEventListener("abort", onAbort);
+    if (controller.signal.aborted) return { events: input.empty(), abort: () => {} };
+    throw new TessRuntimeClientError({
+      code: "unreachable",
+      detail: "Could not reach the Tess fast runtime.",
+      cause,
+    });
+  }
+  if (!response.ok || response.body === null) {
+    input.signal?.removeEventListener("abort", onAbort);
+    throw new TessRuntimeClientError({
+      code: "rejected",
+      detail: `The Tess fast runtime answered ${response.status}.`,
+      status: response.status,
+    });
+  }
+  return {
+    events: (async function* () {
+      try {
+        yield* readEvents(response.body!, controller.signal, input.decode);
+      } finally {
+        input.signal?.removeEventListener("abort", onAbort);
+      }
+    })(),
+    abort: () => controller.abort(),
+  };
+};
+
+export type TessRuntimeProfileEventStream = TessRuntimeEventStream<TessProfileEvent>;
+export type TessRuntimeLiveActivityEventStream = TessRuntimeEventStream<TessLiveActivityEvent>;
+
+export const streamTessRuntimeProfileEvents = (input: {
+  readonly prepared: PreparedConnection;
+  readonly signal?: AbortSignal;
+  readonly fetch?: Fetch;
+}): Promise<TessRuntimeProfileEventStream> =>
+  openTessEventStream({
+    ...input,
+    path: TESS_RUNTIME_PROFILE_EVENTS_PATH,
+    decode: decodeProfileEvent,
+    empty: emptyTypedEvents<TessProfileEvent>,
+  });
+
+export const streamTessRuntimeLiveActivityEvents = (input: {
+  readonly prepared: PreparedConnection;
+  readonly signal?: AbortSignal;
+  readonly fetch?: Fetch;
+}): Promise<TessRuntimeLiveActivityEventStream> =>
+  openTessEventStream({
+    ...input,
+    path: TESS_RUNTIME_LIVE_EVENTS_PATH,
+    decode: decodeLiveEvent,
+    empty: emptyTypedEvents<TessLiveActivityEvent>,
+  });

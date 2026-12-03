@@ -6,6 +6,7 @@ import {
   type TessProactiveSuggestionsResponse,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -14,6 +15,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ServerSettings from "../serverSettings.ts";
+import { TessLiveAwarenessService } from "./TessLiveAwarenessService.ts";
 
 export class TessProactiveError extends Schema.TaggedError<TessProactiveError>()(
   "TessProactiveError",
@@ -72,6 +74,7 @@ export const layer = Layer.effect(
   TessProactiveService,
   Effect.gen(function* () {
     const settingsService = yield* ServerSettings.ServerSettingsService;
+    const liveAwareness = yield* TessLiveAwarenessService;
     const stateRef = yield* Ref.make(initialState);
     const pubsub = yield* PubSub.unbounded<TessProactiveEvent>();
 
@@ -85,7 +88,7 @@ export const layer = Layer.effect(
           }),
       ),
     );
-    const iso = (ms: number) => new Date(ms).toISOString();
+    const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
     const list: TessProactiveService["Service"]["list"] = Effect.fn("TessProactiveService.list")(
       function* (input) {
@@ -120,7 +123,13 @@ export const layer = Layer.effect(
       ) {
         return { enabled: true, rateLimited: true, suggestion: null };
       }
-      const text = candidateFor(input.input);
+      const liveSummary = yield* liveAwareness
+        .contextSummary({ limit: 3 })
+        .pipe(Effect.orElseSucceed(() => ""));
+      const observation = [input.input, input.liveActivity, liveSummary]
+        .filter((part): part is string => part !== undefined && part.trim().length > 0)
+        .join(" ");
+      const text = candidateFor(observation);
       if (
         text === null ||
         state.suggestions.some((s) => s.dismissedAt === null && s.text === text)
@@ -139,7 +148,10 @@ export const layer = Layer.effect(
         lastCreatedMs: nowMs,
         nextId: current.nextId + 1,
       }));
-      yield* PubSub.publish(pubsub, { type: "suggestion_created", suggestion });
+      yield* PubSub.publish(pubsub, {
+        type: "suggestion_created",
+        suggestion,
+      } satisfies TessProactiveEvent);
       return { enabled: true, rateLimited: false, suggestion };
     });
 
@@ -170,15 +182,19 @@ export const layer = Layer.effect(
       yield* PubSub.publish(pubsub, {
         type: dismissed ? "suggestion_dismissed" : "suggestion_restored",
         suggestion: updated,
-      });
+      } satisfies TessProactiveEvent);
       return updated;
     });
 
     return TessProactiveService.of({
       list,
       evaluate,
-      dismiss: (suggestionId) => update(suggestionId, true),
-      restore: (suggestionId) => update(suggestionId, false),
+      dismiss: Effect.fn("TessProactiveService.dismiss")((suggestionId: string) =>
+        update(suggestionId, true),
+      ),
+      restore: Effect.fn("TessProactiveService.restore")((suggestionId: string) =>
+        update(suggestionId, false),
+      ),
       events: Stream.fromPubSub(pubsub),
     });
   }),
