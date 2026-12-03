@@ -524,7 +524,7 @@ export const layer = Layer.effect(
           out.push({
             slot: "skills",
             id: s.id,
-            text: `${s.name}: ${s.steps.join(" → ")}${s.failures ? ` (failed ${s.failures}× before)` : ""}`,
+            text: `To delegate ${s.trigger}, brief the agent: ${s.steps.join(" → ")}${s.failures ? ` (failed ${s.failures}× before)` : ""}`,
             subject: input.subject,
             relevance: 0.7,
           });

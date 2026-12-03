@@ -2,6 +2,7 @@
 import type { MemorySubject } from "../memory/MemoryStore.ts";
 import type { PersonalMemoryStore } from "../memory/PersonalMemoryStore.ts";
 import type { TessDatabase } from "../storage/TessDatabase.ts";
+import { contentWords } from "./ContextPolicy.ts";
 import { ENTITY_KINDS, type EntityKind, type KnowledgeGraph } from "./KnowledgeGraph.ts";
 import { TRAIT_FACETS, type OwnerModel, type TraitFacet } from "./OwnerModel.ts";
 import type { MindReviewEntry, MindReviewJournal } from "./ReviewJournal.ts";
@@ -62,9 +63,9 @@ export type DreamOp =
 export const DREAM_V2_SYSTEM_PROMPT = `You consolidate an assistant's memory of its owner while he is away.
 You receive dated memory lines labelled m1, m2, ... Output ONLY a JSON object {"ops":[...]} using these operations:
 - {"op":"entity","kind":"project|person|system|tool|place|organization|topic","name":"canonical name","aliases":["other ways he refers to it, e.g. 'that system'"],"summary":"one line","sources":["m3"]}
-- {"op":"fact","src":"entity name","rel":"short relation","dst":"entity name","fact":"one sentence","validFrom":"YYYY-MM-DD or null","exclusive":true if the relation can only have one current value (lives in, uses editor, status, deadline),"sources":["m1"]}
+- {"op":"fact","src":"entity name","rel":"short relation","dst":"entity name","fact":"one sentence about this one relation only, without places or times that belong to another fact","validFrom":"YYYY-MM-DD or null","exclusive":true if the relation can only have one current value (lives in, uses editor, status, deadline),"sources":["m1"]}
 - {"op":"supersede","old":"m2","current":"m5","reason":"m5 updates m2"} only when both describe the same property of the same thing and m5 is newer
-- {"op":"skill","name":"short name","trigger":"when to use it","steps":["..."],"outcome":"success|failure","note":"what happened","sources":["m7"]} for a task he solved (or failed) that could recur
+- {"op":"skill","name":"short name","trigger":"when he asks for this kind of work","steps":["the brief to hand a coding agent: the goal","what worked or failed before","how to check it is done"],"outcome":"success|failure","note":"what happened","sources":["m4","m7"]} a delegation playbook for work that recurs. Tess hands real work to agents, so steps are what to tell the agent. Cite EVERY line where this work happened; record attempts that failed as their own skill op with outcome failure
 - {"op":"trait","facet":"preference|answer_style|rhythm|vocabulary|annoyance","key":"short key","statement":"Krish ...","confidence":0.3-0.8,"sources":["m1","m4"]} an inference about him, only with evidence
 Rules: cite only labels you were shown. Never invent facts that are not in the lines. Never infer relationships between people. Prefer fewer, correct operations. If nothing is worth doing, output {"ops":[]}.`;
 
@@ -83,7 +84,10 @@ export function dreamV2Prompt(memories: readonly DreamSourceMemory[]) {
 const SINGLE_VALUED =
   /^(lives?|lived|is based|based) in$|^(uses?|switched to) (editor|ide|shell|browser|os|phone|laptop)$|^works? (as|at|for)$|^(status|deadline|due|reports to|manager is|is located in|located in)$/i;
 /** "I"/"me" in his own messages is the owner, not an entity called "I". */
-const owner = (name: string) => (/^(i|me|my|myself|krish)$/i.test(name) ? "Krish" : name);
+const owner = (name: string) =>
+  /^(i|me|my|myself|krish|(the )?(user|owner))$/i.test(name) ? "Krish" : name;
+// Episodes start with how they arrived ("Typed:", "Said:"), which is not what they are about.
+const topicWords = (text: string) => contentWords(text.replace(/^\s*(typed|said):\s*/i, ""));
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 const parseDay = (v: unknown) => {
   if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return null;
@@ -172,6 +176,8 @@ export function parseDreamV2(
         const current = label.get(str(r.current, 10));
         if (!old || !current || old.id === current.id) reject("uncited");
         else if (current.at < old.at) reject("supersession goes back in time");
+        else if (![...topicWords(old.text)].some((w) => topicWords(current.text).has(w)))
+          reject("supersession between unrelated lines");
         else
           ops.push({
             op: "supersede",
@@ -252,7 +258,9 @@ export class DreamApplier {
     this.#db = db;
     this.stores = stores;
     stores.journal.register("graph", { revert: (id) => stores.graph.revertFact(id) });
-    stores.journal.register("skill", { revert: (id) => stores.skills.revertEvidence(id) });
+    stores.journal.register("skill", {
+      revert: (ids) => ids.split(",").forEach((id) => stores.skills.revertEvidence(id)),
+    });
     stores.journal.register("trait", { revert: (id) => stores.owner.revert(id) });
     stores.journal.register("dream", {
       revert: (refId) => {
@@ -371,11 +379,11 @@ export class DreamApplier {
               break;
             }
             case "skill": {
-              const result = skills.promote({
-                ...op,
-                subject: input.subject,
-                source: op.sources.join(","),
-              });
+              // One piece of evidence per cited episode, so three fixes count as three successes.
+              const results = op.sources.map((source) =>
+                skills.promote({ ...op, subject: input.subject, source }),
+              );
+              const result = { evidenceId: results.map((r) => r.evidenceId).join(",") };
               applied.push(
                 journal.record({
                   system: "skill",

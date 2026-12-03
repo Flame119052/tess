@@ -83,6 +83,112 @@ describe("MindEventLog erasure", () => {
   });
 });
 
+describe("Dream consolidation", () => {
+  it("resolves a reference with or without a leading article", () => {
+    const db = fresh();
+    const graph = new KnowledgeGraph(db);
+    const grafana = graph.upsertEntity({
+      kind: "system",
+      name: "Grafana",
+      subject: "owner",
+    }).entity;
+    db.sql
+      .prepare(
+        "INSERT INTO memory_aliases(id,phrase,entity_id,scope,subject,source_id,created) VALUES('a','dashboard',?,'tess/owner','owner','m1',0)",
+      )
+      .run(grafana.id);
+    expect(graph.resolve("the dashboard", "owner")).toMatchObject({ status: "resolved" });
+    expect(graph.resolve("my dashboard", "owner")).toEqual({ status: "none" });
+  });
+
+  it("closes a sibling fact that names a closed value, and reopens it on revert", () => {
+    const graph = new KnowledgeGraph(fresh());
+    const id = (name: string, kind: "person" | "place" | "topic") =>
+      graph.upsertEntity({ kind, name, subject: "owner" }).entity.id;
+    const maya = id("Maya", "person");
+    const lives = graph.addFact({
+      src: maya,
+      rel: "lives in",
+      dst: id("Lisbon", "place"),
+      fact: "Maya lives in Lisbon",
+      subject: "owner",
+      sources: ["m1"],
+    });
+    const job = graph.addFact({
+      src: maya,
+      rel: "works as",
+      dst: id("nurse", "topic"),
+      fact: "Maya works as a nurse in Lisbon",
+      subject: "owner",
+      sources: ["m1"],
+    });
+    const moved = graph.addFact({
+      src: maya,
+      rel: "lives in",
+      dst: id("Porto", "place"),
+      fact: "Maya lives in Porto",
+      subject: "owner",
+      sources: ["m9"],
+      exclusive: true,
+    });
+    expect([...moved.invalidated].sort()).toEqual([lives.fact.id, job.fact.id].sort());
+    graph.revertFact(moved.fact.id);
+    expect(
+      graph
+        .factsAbout(maya)
+        .map((f) => f.fact)
+        .sort(),
+    ).toEqual(["Maya lives in Lisbon", "Maya works as a nurse in Lisbon"]);
+  });
+
+  it("counts every cited episode as evidence for a delegation skill, and rolls all back", () => {
+    const db = fresh();
+    const memory = new MemoryStore(db);
+    const mind = createMindStores(db, new PersonalMemoryStore(db));
+    const sources = ["m4", "m7", "m11"].map((label, i) => ({
+      id: memory.remember({
+        text: `Tessellate export fixed by clearing the cache (${label})`,
+        kind: "episodic",
+        scope: "tess/owner",
+        provenance: "test",
+        subject: "owner",
+      }),
+      text: "export fix",
+      at: clock + i,
+      layer: "episodic",
+    }));
+    const parsed = parseDreamV2(
+      JSON.stringify({
+        ops: [
+          {
+            op: "skill",
+            name: "fix tessellate export",
+            trigger: "the Tessellate export breaks",
+            steps: ["Goal: export works", "Clear the build cache, rerun vp build", "Check: export"],
+            outcome: "success",
+            note: "fixed three times",
+            sources: ["m1", "m2", "m3"],
+          },
+        ],
+      }),
+      sources,
+    );
+    const applied = mind.dream.apply({
+      ops: parsed.ops,
+      subject: "owner",
+      scope: "tess/owner",
+      actor: "test",
+    });
+    expect(mind.skills.list("owner")[0]).toMatchObject({ successes: 3 });
+    mind.reviews.decide({
+      id: applied.applied[0]!.id,
+      decision: "rollback",
+      expectedRevision: applied.applied[0]!.revision,
+    });
+    expect(mind.skills.list("owner")).toEqual([]);
+  });
+});
+
 describe("Mind erasure", () => {
   it("removes everything derived from one session and leaves other sessions intact", () => {
     const db = fresh();

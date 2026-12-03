@@ -184,6 +184,33 @@ export class KnowledgeGraph {
           continue;
         invalidated.push(String(old.id));
       }
+      // A sibling fact that still names the closed value ("a nurse in Lisbon") is stale with it.
+      const closedNames = invalidated.length
+        ? (this.#db.sql
+            .prepare(
+              `SELECT DISTINCT e.name FROM mind_edges m JOIN mind_entities e ON e.id = m.dst
+               WHERE m.id IN (SELECT value FROM json_each(?))`,
+            )
+            .all(JSON.stringify(invalidated))
+            .map((r) => String(r.name).toLowerCase()) as string[])
+        : [];
+      for (const sibling of closedNames.length
+        ? this.#db.sql
+            .prepare(
+              "SELECT id, fact, valid_from FROM mind_edges WHERE src=? AND subject=? AND invalidated IS NULL AND rel<>?",
+            )
+            .all(src.id, input.subject, rel)
+        : []) {
+        const text = ` ${String(sibling.fact)
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N}]+/gu, " ")} `;
+        const newer =
+          validFrom !== null &&
+          sibling.valid_from !== null &&
+          Number(sibling.valid_from) > validFrom;
+        if (!newer && closedNames.some((name) => text.includes(` ${name} `)))
+          invalidated.push(String(sibling.id));
+      }
     }
     const duplicate = this.#db.sql
       .prepare(
@@ -257,7 +284,21 @@ export class KnowledgeGraph {
 
   /** Exact name or alias match, scoped to one subject. Ambiguity is reported, never guessed. */
   resolve(phrase: string, subject: MemorySubject): ResolveResult {
-    const p = phrase.trim().toLowerCase();
+    const exact = this.#resolveExact(phrase.trim().toLowerCase(), subject);
+    if (exact.status !== "none") return exact;
+    // "the dashboard" and an alias "dashboard" are the same reference; "my" stays significant.
+    const bare = phrase
+      .trim()
+      .toLowerCase()
+      .replace(/^(the|that|this|our)\s+/, "");
+    for (const variant of [bare, `the ${bare}`]) {
+      const found = this.#resolveExact(variant, subject);
+      if (found.status !== "none") return found;
+    }
+    return { status: "none" };
+  }
+
+  #resolveExact(p: string, subject: MemorySubject): ResolveResult {
     if (!p) return { status: "none" };
     const byName = this.#db.sql
       .prepare("SELECT * FROM mind_entities WHERE subject=? AND archived=0 AND lower(name)=?")
