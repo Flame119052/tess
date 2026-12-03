@@ -125,6 +125,7 @@ export const invalidateSettingsSecrets = Effect.fn("SettingsSecrets.invalidate")
       | "simlockDeviceHosts"
       | "cloudSpeechCredentials"
       | "tessConnectors"
+      | "tessRuntime"
     >,
     E
   >,
@@ -138,6 +139,7 @@ export const invalidateSettingsSecrets = Effect.fn("SettingsSecrets.invalidate")
       ),
       ...collectDeviceHostSecretReferences(current),
       ...Object.values(current.cloudSpeechCredentials).filter(isSecretReference),
+      ...(isSecretReference(current.tessRuntime.apiKey) ? [current.tessRuntime.apiKey] : []),
       ...current.tessConnectors.flatMap((connector) =>
         [
           ...Object.values(connector.env),

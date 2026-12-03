@@ -1,5 +1,10 @@
 import { assert, it } from "@effect/vitest";
-import { DeviceHostId, SecretProviderId, UsageLimitSourceId } from "@t3tools/contracts";
+import {
+  DEFAULT_TESS_RUNTIME_CONFIG,
+  DeviceHostId,
+  SecretProviderId,
+  UsageLimitSourceId,
+} from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Effect from "effect/Effect";
 
@@ -167,6 +172,9 @@ it.effect("reads a collected reference again once it is invalidated", () =>
     cache.set("voice#key", "stale");
     cache.set("expo#token", "stale");
     cache.set("simlock#token", "stale");
+    cache.set("tess#key", "stale");
+    cache.set("connector#token", "stale");
+    cache.set("connector#env", "stale");
     assert.deepEqual((yield* read()).bitbucket, {
       email: "me@example.test",
       accessToken: "stale",
@@ -181,12 +189,33 @@ it.effect("reads a collected reference again once it is invalidated", () =>
         textGenerators: {},
         easDeviceHosts,
         simlockDeviceHosts,
+        tessRuntime: { ...DEFAULT_TESS_RUNTIME_CONFIG, apiKey: source("tess#key") },
+        tessConnectors: [
+          {
+            id: "github",
+            label: "GitHub",
+            transport: "http" as const,
+            enabled: true,
+            capabilities: ["read" as const],
+            toolAllowlist: [],
+            requiredSecrets: ["token"],
+            args: [],
+            env: { GITHUB_TOKEN: source("connector#env") },
+            headers: {},
+            auth: { type: "bearer" as const, token: source("connector#token") },
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          },
+        ],
       }),
     );
     assert.isFalse(cache.has("cliproxy#key"));
     assert.isFalse(cache.has("voice#key"));
     assert.isFalse(cache.has("expo#token"));
     assert.isFalse(cache.has("simlock#token"));
+    assert.isFalse(cache.has("tess#key"));
+    assert.isFalse(cache.has("connector#token"));
+    assert.isFalse(cache.has("connector#env"));
     assert.deepEqual((yield* read()).bitbucket, {
       email: "me@example.test",
       accessToken: "rotated",
