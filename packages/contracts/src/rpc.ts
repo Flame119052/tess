@@ -17,6 +17,20 @@ import {
   McpAppUpdateModelContextInput,
 } from "./mcpApps.ts";
 import {
+  IdentityCancelInput,
+  IdentityCancelResult,
+  IdentityEnrollInput,
+  IdentityEnrollResult,
+  IdentityResetInput,
+  IdentityResetResult,
+  IdentityStatusInput,
+  IdentityVerificationError,
+  IdentityVerificationRequestsSnapshot,
+  IdentityVerificationResult,
+  IdentityVerificationStatus,
+  IdentityVerifyInput,
+} from "./identity.ts";
+import {
   PeerLink,
   PeerLinkClientPairingInput,
   PeerLinkLinkPairingInput,
@@ -518,6 +532,13 @@ export const WS_METHODS = {
   assetsPersistChatAttachments: "assets.persistChatAttachments",
   attachmentsCreateUploadUrl: "attachments.createUploadUrl",
   attachmentsDelete: "attachments.delete",
+
+  identityStatus: "identity.status",
+  identityEnroll: "identity.enroll",
+  identityVerify: "identity.verify",
+  identityReset: "identity.reset",
+  identityCancel: "identity.cancel",
+  identitySubscribe: "identity.subscribe",
 
   mcpAppsCallTool: "mcpApps.callTool",
   mcpAppsToolInfo: "mcpApps.toolInfo",
@@ -1048,6 +1069,43 @@ const WsServerUpdateSettingsRpc = Rpc.make(WS_METHODS.serverUpdateSettings, {
   }),
   success: ServerSettings,
   error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+const WsIdentityStatusRpc = Rpc.make(WS_METHODS.identityStatus, {
+  payload: IdentityStatusInput,
+  success: IdentityVerificationStatus,
+  error: Schema.Union([IdentityVerificationError, EnvironmentAuthorizationError]),
+});
+
+const WsIdentityEnrollRpc = Rpc.make(WS_METHODS.identityEnroll, {
+  payload: IdentityEnrollInput,
+  success: IdentityEnrollResult,
+  error: Schema.Union([IdentityVerificationError, EnvironmentAuthorizationError]),
+});
+
+const WsIdentityVerifyRpc = Rpc.make(WS_METHODS.identityVerify, {
+  payload: IdentityVerifyInput,
+  success: IdentityVerificationResult,
+  error: Schema.Union([IdentityVerificationError, EnvironmentAuthorizationError]),
+});
+
+const WsIdentityResetRpc = Rpc.make(WS_METHODS.identityReset, {
+  payload: IdentityResetInput,
+  success: IdentityResetResult,
+  error: Schema.Union([IdentityVerificationError, EnvironmentAuthorizationError]),
+});
+
+const WsIdentityCancelRpc = Rpc.make(WS_METHODS.identityCancel, {
+  payload: IdentityCancelInput,
+  success: IdentityCancelResult,
+  error: Schema.Union([IdentityVerificationError, EnvironmentAuthorizationError]),
+});
+
+const WsIdentitySubscribeRpc = Rpc.make(WS_METHODS.identitySubscribe, {
+  payload: Schema.Struct({}),
+  success: IdentityVerificationRequestsSnapshot,
+  error: Schema.Union([IdentityVerificationError, EnvironmentAuthorizationError]),
+  stream: true,
 });
 
 const WsServerDiscoverSourceControlRpc = Rpc.make(WS_METHODS.serverDiscoverSourceControl, {
@@ -2543,6 +2601,12 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetSettingsRpc,
   WsServerReclaimDatabaseSpaceRpc,
   WsServerUpdateSettingsRpc,
+  WsIdentityStatusRpc,
+  WsIdentityEnrollRpc,
+  WsIdentityVerifyRpc,
+  WsIdentityResetRpc,
+  WsIdentityCancelRpc,
+  WsIdentitySubscribeRpc,
   WsPeerLinksListRpc,
   WsPeerLinksNamesRpc,
   WsPeerLinksLinkRpc,
