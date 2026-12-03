@@ -63,6 +63,9 @@ import { speechHttpApiLayer } from "./speech/http.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
 // tess: Tess's fast server-side agent runtime
 import * as TessHttp from "./tess/http.ts";
+import * as TessBrowserHttp from "./tess/browserHttp.ts";
+import { layerTessBrowserToolRegistration } from "./tess/TessBrowserTools.ts";
+import * as TessBrowserService from "./tess/TessBrowserService.ts";
 import { layerTessWorkerToolRegistration } from "./tess/TessWorkerTools.ts";
 import * as TessWorkerService from "./tess/TessWorkerService.ts";
 import * as TessWorkersHttp from "./tess/workersHttp.ts";
@@ -918,9 +921,11 @@ const layerCommandReadiness = HttpRouter.middleware(
 const layerTessRuntime = Layer.mergeAll(
   TessRuntimeService.layer,
   layerTessWorkerToolRegistration,
+  layerTessBrowserToolRegistration,
 ).pipe(
   Layer.provide(TessModelClient.layer),
   Layer.provide(TessWorkerService.layer),
+  Layer.provide(TessBrowserService.layer),
   Layer.provide(TessToolRegistry.layer),
   Layer.provide(TessTraceRecorder.layer),
   Layer.provide(TessSessionLifecycle.layer),
@@ -958,6 +963,7 @@ const layerMakeRoutes = Layer.mergeAll(
     // tess: Tess's fast agent runtime routes
     TessHttp.layer,
     TessWorkersHttp.layer,
+    TessBrowserHttp.layer,
   ),
   McpHttpServer.layer.pipe(
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),

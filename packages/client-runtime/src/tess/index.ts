@@ -27,3 +27,14 @@ export {
 export { TessRuntimeClientError as TessWorkerClientError } from "./runtime.ts";
 export type { TessRuntimeClientErrorCode as TessWorkerClientErrorCode } from "./runtime.ts";
 export type { TessWorkerEventStream } from "./workers.ts";
+export {
+  closeTessBrowser,
+  closeTessExcalidraw,
+  getTessBrowserState,
+  getTessExcalidrawState,
+  runTessBrowserCommand,
+  runTessExcalidrawCommand,
+  streamTessBrowserEvents,
+} from "./browser.ts";
+export type { TessBrowserEventStream } from "./browser.ts";
+export { TessRuntimeClientError as TessBrowserClientError } from "./runtime.ts";

@@ -1,0 +1,65 @@
+import * as NodeFS from "node:fs";
+
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+
+import * as ServerConfig from "../config.ts";
+import { TessBrowserService, layer as tessBrowserLayer } from "./TessBrowserService.ts";
+
+const executable =
+  process.env.TESS_CHROMIUM ??
+  "/Volumes/DellSSD/ms-playwright/chromium_headless_shell-1148/chrome-mac/headless_shell";
+
+const layerConfig = ServerConfig.layerTest(process.cwd(), {
+  prefix: "t3-tess-browser-service-",
+}).pipe(Layer.provide(NodeServices.layer));
+const layerTest = tessBrowserLayer.pipe(Layer.provide(layerConfig));
+
+it.layer(layerTest)("TessBrowserService", (it) => {
+  if (NodeFS.existsSync(executable)) {
+    it.effect("drives browser and Excalidraw commands through the service", () =>
+      Effect.gen(function* () {
+        const service = yield* TessBrowserService;
+        yield* service.executeBrowser({ action: "start" });
+        yield* service.executeBrowser({ action: "open", url: "about:blank" });
+        const browserState = yield* service.browserState;
+        expect(browserState.running).toBe(true);
+        expect(browserState.tabs.length).toBeGreaterThan(0);
+
+        const screenshot = yield* service.executeBrowser({ action: "screenshot" });
+        expect(
+          typeof screenshot === "object" &&
+            screenshot !== null &&
+            "path" in screenshot &&
+            NodeFS.existsSync(String(screenshot.path)),
+        ).toBe(true);
+
+        yield* service.executeExcalidraw({
+          action: "start",
+          title: "Service integration",
+          target: "local",
+        });
+        yield* service.executeExcalidraw({
+          action: "add_node",
+          id: "runtime",
+          label: "Runtime",
+          kind: "system",
+        });
+        const exported = yield* service.executeExcalidraw({ action: "export" });
+        expect(
+          typeof exported === "object" &&
+            exported !== null &&
+            "scene" in exported &&
+            NodeFS.existsSync(String(exported.scene)),
+        ).toBe(true);
+
+        const board = yield* service.excalidrawState;
+        expect(board.active).toBe(true);
+        expect(board.nodeCount).toBe(1);
+        expect(board.lastExportPaths?.scene).toContain("drawing.excalidraw");
+      }),
+    );
+  }
+});
