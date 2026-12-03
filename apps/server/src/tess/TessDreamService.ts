@@ -120,10 +120,11 @@ export const layer = Layer.effect(
     const setSettings = Effect.fn("TessDreamService.setSettings")(function* (
       settings: TessDreamSettings,
     ) {
+      const previous = yield* control;
       const state = yield* kernel
         .run((stores) => stores.dreamControl.update(settings))
         .pipe(Effect.mapError(unavailable));
-      if (!settings.enabled || !settings.allowRemote) {
+      if (!settings.enabled || (previous.settings.allowRemote && !settings.allowRemote)) {
         const active = yield* Ref.get(activeRef);
         if (active !== null) {
           yield* Ref.set(active.cancelled, true);
@@ -375,6 +376,20 @@ export const layer = Layer.effect(
       const modelRef = yield* Ref.make<string | null>(null);
 
       const work = Effect.gen(function* () {
+        const currentSettings = (yield* control).settings;
+        if (
+          !currentSettings.enabled ||
+          (state.settings.allowRemote && !currentSettings.allowRemote)
+        ) {
+          yield* Ref.set(outcomeRef, "cancelled");
+          return {
+            status: "cancelled" as const,
+            reason: "conditions_changed",
+            dreamId: null,
+            proposals: 0,
+            model: null,
+          } satisfies TessDreamRunResult;
+        }
         const planned = yield* planWithModel({
           memories: dreamInput,
           aliases,
