@@ -733,6 +733,21 @@ const layerProviderInstallationRefresh = Layer.effectDiscard(
   }),
 );
 
+// tess: the fast runtime with its model client, tools, trace log, idle-session lifecycle, and the
+// subscription adapter that runs turns through an already-connected provider CLI.
+const layerTessConnectors = TessConnectorService.layer;
+const layerTessSubscription = TessSubscriptionAdapter.layerFromProviderInstanceRegistry.pipe(
+  Layer.provideMerge(layerTessConnectors),
+);
+const layerTessBrain = TessBrainService.layer.pipe(Layer.provideMerge(layerTessSubscription));
+const layerTessRuntime = TessRuntimeService.layer.pipe(
+  Layer.provide(TessModelClient.layer),
+  Layer.provide(TessToolRegistry.layer),
+  Layer.provide(TessTraceRecorder.layer),
+  Layer.provide(TessSessionLifecycle.layer),
+  Layer.provideMerge(layerTessBrain),
+);
+
 // The desktop app and the background service start the server again after it exits.
 const layerServerRestart = Layer.effect(
   DatabaseStorage.ServerRestart,
@@ -796,6 +811,9 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,
   ReplayMarkers.layer,
+  // Tess's services are application runtime services, not route-local values: HTTP routes, CLI
+  // startup, and tests all see the same memoized runtime, brain, connectors, and warm sessions.
+  Layer.mergeAll(layerTessRuntime, layerTessConnectors),
   Layer.effectDiscard(ProjectSettingsOverrideSweep.sweep),
 ).pipe(
   Layer.provideMerge(layerOrchestrationApplication),
@@ -912,21 +930,6 @@ const layerCommandReadiness = HttpRouter.middleware(
   { global: true },
 );
 
-// tess: the fast runtime with its model client, tools, trace log, idle-session lifecycle, and the
-// subscription adapter that runs turns through an already-connected provider CLI.
-const layerTessConnectors = TessConnectorService.layer;
-const layerTessSubscription = TessSubscriptionAdapter.layerFromProviderInstanceRegistry.pipe(
-  Layer.provideMerge(layerTessConnectors),
-);
-const layerTessBrain = TessBrainService.layer.pipe(Layer.provideMerge(layerTessSubscription));
-const layerTessRuntime = TessRuntimeService.layer.pipe(
-  Layer.provide(TessModelClient.layer),
-  Layer.provide(TessToolRegistry.layer),
-  Layer.provide(TessTraceRecorder.layer),
-  Layer.provide(TessSessionLifecycle.layer),
-  Layer.provideMerge(layerTessBrain),
-);
-
 const layerMakeRoutes = Layer.mergeAll(
   Layer.mergeAll(
     HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
@@ -1003,8 +1006,6 @@ const layerMakeRoutes = Layer.mergeAll(
     ).pipe(Layer.provideMerge(VoiceMemoryCoordinator.layer)),
   ),
   Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
-  // tess: one fast runtime whose tools read the same thread and project services as the rest.
-  Layer.provide(Layer.mergeAll(layerTessRuntime, layerTessConnectors)),
   Layer.provide(layerServerSettings),
   Layer.provide(PreviewAutomationBroker.layer),
   Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
