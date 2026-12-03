@@ -37,7 +37,11 @@ interface Turn {
   heard?: { tone: string; sarcasm: number; confidence: number };
   /** Best first; use the session project's hybrid recall results. */
   memories?: readonly { text: string }[];
+  projects?: readonly string[];
+  threads?: readonly string[];
   fleetDelta?: string;
+  /** The latest local utterances, compacted before this turn is sent to the model. */
+  recentTranscript?: string;
 }
 
 export function rollingHistory<T extends { text: string }>(
@@ -105,10 +109,19 @@ export class ContextAssembler {
       );
     }
     if (privateAllowed) {
-      for (const m of turn.memories?.slice(0, 8) ?? [])
-        tail.push(`Memory: ${fit(m.text, caps[turn.mode])}`);
-      if (turn.fleetDelta) tail.push(`Fleet: ${turn.fleetDelta}`);
+      const lineCap = turn.mode === "voice" ? 96 : 220;
+      for (const project of turn.projects?.slice(0, 2) ?? [])
+        tail.push(`Project: ${fit(project, lineCap)}`);
+      for (const thread of turn.threads?.slice(0, 3) ?? [])
+        tail.push(`Thread: ${fit(thread, lineCap)}`);
+      for (const m of turn.memories?.slice(0, 4) ?? [])
+        tail.push(`Memory: ${fit(m.text, lineCap)}`);
+      if (turn.fleetDelta) tail.push(`Fleet: ${fit(turn.fleetDelta, lineCap)}`);
     }
+    if (turn.recentTranscript)
+      tail.push(
+        `Recent: ${fit(turn.recentTranscript.replace(/\s+/g, " "), turn.mode === "voice" ? 120 : 300)}`,
+      );
     return {
       prefix: this.prefix,
       prefixHash: this.prefixHash,

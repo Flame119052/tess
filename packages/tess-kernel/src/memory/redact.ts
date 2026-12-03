@@ -12,7 +12,14 @@ export function redact(text: string) {
       "$1[redacted]",
     )
     .replace(
-      /(["']?[\w.-]*(?:api[_-]?key|password|passwd|token|secret|credential|private[_-]?key)[\w.-]*["']?\s*[:=]\s*)(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s,;}]+)/gi,
+      /(["']?[\w.-]*(?:api[_-]?key|key|password|passwd|token|secret|credential|private[_-]?key)[\w.-]*["']?\s*[:=]\s*)(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s,;}]+)/gi,
       "$1[redacted]",
     );
+}
+
+export function containsSecretLike(text: string) {
+  return (
+    redact(text) !== text ||
+    /\b(?:api[-_ ]?key|key|password|passwd|token|secret|credential)\s*(?:is|=|:)\s*\S+/i.test(text)
+  );
 }

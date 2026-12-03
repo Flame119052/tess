@@ -14,7 +14,7 @@ export interface RememberInput {
   supersedes?: string;
   embedding?: Float32Array;
 }
-export type ForgetSelector = { id: string } | { query: string };
+export type ForgetSelector = { id: string } | { query: string } | { all: true };
 const columns =
   "m.id,m.kind,m.text,m.scope,m.provenance,m.confidence,m.pinned,m.created,m.supersededBy,m.revision";
 const record = (r: Row) => ({
@@ -108,6 +108,21 @@ export class MemoryStore {
       .map(record);
   }
 
+  listAll(limit?: number, includeSuperseded = false) {
+    return this.#db.sql
+      .prepare(`SELECT ${columns} FROM memories m WHERE (? OR supersededBy IS NULL)
+      ORDER BY pinned DESC, created DESC, id LIMIT ?`)
+      .all(Number(includeSuperseded), limitOf(limit))
+      .map(record);
+  }
+
+  locate(id: string) {
+    const row = this.#db.sql
+      .prepare(`SELECT ${columns} FROM memories m WHERE id=? LIMIT 1`)
+      .get(id);
+    return row === undefined ? null : record(row);
+  }
+
   recall(input: {
     scope: string;
     query: string;
@@ -115,7 +130,29 @@ export class MemoryStore {
     limit?: number;
     includeSuperseded?: boolean;
   }) {
-    const where = `m.scope=? ${input.includeSuperseded ? "" : "AND m.supersededBy IS NULL"}`;
+    return this.#recallScoped(input.scope, input);
+  }
+
+  recallAll(input: {
+    query: string;
+    embedding?: Float32Array;
+    limit?: number;
+    includeSuperseded?: boolean;
+  }) {
+    return this.#recallScoped(null, input);
+  }
+
+  #recallScoped(
+    scope: string | null,
+    input: {
+      query: string;
+      embedding?: Float32Array;
+      limit?: number;
+      includeSuperseded?: boolean;
+    },
+  ) {
+    const where = `${scope === null ? "1=1" : "m.scope=?"} ${input.includeSuperseded ? "" : "AND m.supersededBy IS NULL"}`;
+    const scopeArgs = scope === null ? [] : [scope];
     const query = match(input.query);
     const scores = new Map<string, number>();
     const fuse = (ids: string[]) =>
@@ -125,7 +162,7 @@ export class MemoryStore {
         this.#db.sql
           .prepare(`SELECT m.id FROM memory_fts JOIN memories m ON m.rowid=memory_fts.rowid
         WHERE memory_fts MATCH ? AND ${where} ORDER BY rank,m.id LIMIT 250`)
-          .all(query, input.scope)
+          .all(query, ...scopeArgs)
           .map((r) => String(r.id)),
       );
     }
@@ -134,7 +171,7 @@ export class MemoryStore {
       const candidates: { id: string; score: number }[] = [];
       for (const r of this.#db.sql
         .prepare(`SELECT m.id,embedding FROM memories m WHERE ${where} AND embedding IS NOT NULL`)
-        .iterate(input.scope)) {
+        .iterate(...scopeArgs)) {
         if (!(r.embedding instanceof Uint8Array)) continue;
         const score = cosine(input.embedding, r.embedding);
         if (score > 0) candidates.push({ id: String(r.id), score });
@@ -189,24 +226,38 @@ export class MemoryStore {
   }
 
   forget(
-    scope: string,
+    scope: string | null,
     selector: ForgetSelector,
     phase: { phase: "preview" } | { phase: "confirm"; token: string },
     principal = "",
   ) {
     const result = this.#db.transaction(() => {
-      const rows =
-        "id" in selector
-          ? this.#db.sql
-              .prepare("SELECT id,text,revision FROM memories WHERE id=? AND scope=?")
-              .all(selector.id, scope)
-          : match(selector.query)
+      const rows = (() => {
+        if ("all" in selector) {
+          return this.#db.sql.prepare("SELECT id,text,revision FROM memories ORDER BY id").all();
+        }
+        if ("id" in selector) {
+          return scope === null
             ? this.#db.sql
-                .prepare(`SELECT m.id,m.text,m.revision FROM memory_fts JOIN memories m ON memory_fts.rowid=m.rowid
+                .prepare("SELECT id,text,revision FROM memories WHERE id=?")
+                .all(selector.id)
+            : this.#db.sql
+                .prepare("SELECT id,text,revision FROM memories WHERE id=? AND scope=?")
+                .all(selector.id, scope);
+        }
+        if (!match(selector.query)) return [];
+        return scope === null
+          ? this.#db.sql
+              .prepare(`SELECT m.id,m.text,m.revision FROM memory_fts JOIN memories m ON memory_fts.rowid=m.rowid
+          WHERE memory_fts MATCH ? ORDER BY m.id LIMIT 101`)
+              .all(match(selector.query))
+          : this.#db.sql
+              .prepare(`SELECT m.id,m.text,m.revision FROM memory_fts JOIN memories m ON memory_fts.rowid=m.rowid
           WHERE memory_fts MATCH ? AND m.scope=? ORDER BY m.id LIMIT 101`)
-                .all(match(selector.query), scope)
-            : [];
-      if (rows.length > 100) throw new Error("Narrow the forget query to 100 memories.");
+              .all(match(selector.query), scope);
+      })();
+      if (rows.length > 100 && !("all" in selector))
+        throw new Error("Narrow the forget query to 100 memories.");
       const ids = rows.map((r) => String(r.id));
       const token = NodeCrypto.createHmac("sha256", this.#key)
         .update(JSON.stringify([scope, principal, selector, rows.map((r) => [r.id, r.revision])]))
@@ -215,7 +266,10 @@ export class MemoryStore {
         return {
           phase: "preview" as const,
           token,
-          matches: rows.map((r) => ({ id: String(r.id), snippet: String(r.text).slice(0, 160) })),
+          count: rows.length,
+          matches: rows
+            .slice(0, 20)
+            .map((r) => ({ id: String(r.id), snippet: String(r.text).slice(0, 160) })),
         };
       }
       if (!ids.length || phase.token !== token) throw new Error("Preview again before confirming.");
