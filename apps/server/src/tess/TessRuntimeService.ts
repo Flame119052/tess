@@ -37,6 +37,7 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 import { createTessSentenceStream } from "@t3tools/shared/tessSentenceStream";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -150,6 +151,10 @@ function parseToolArgs(raw: string): Readonly<Record<string, unknown>> {
     return {};
   }
 }
+
+const isoAt = (millis: number) => DateTime.formatIso(DateTime.makeUnsafe(millis));
+
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const stableJson = (value: unknown): string => {
   if (Array.isArray(value)) return `[${value.map((entry) => stableJson(entry)).join(",")}]`;
@@ -334,7 +339,7 @@ const make = Effect.gen(function* () {
           run_id: nextId("tess_session"),
           session_id: outcome.sessionId,
           reason: outcome.reason,
-          closed_at: new Date(outcome.endedAtMs).toISOString(),
+          closed_at: isoAt(outcome.endedAtMs),
           duration_ms: outcome.durationMs,
           cleared_messages: clearedMessages,
           prewarmed,
@@ -503,7 +508,7 @@ const make = Effect.gen(function* () {
   )(function* (sessionId = DEFAULT_TESS_SESSION_ID) {
     const sessions = yield* Ref.get(sessionsRef);
     const existing = sessions.get(sessionId);
-    const nowIso = new Date(yield* Clock.currentTimeMillis).toISOString();
+    const nowIso = isoAt(yield* Clock.currentTimeMillis);
     return {
       sessionId,
       messages: existing?.messages ?? [],
@@ -604,7 +609,7 @@ const make = Effect.gen(function* () {
         return Stream.callback<TessRuntimeStreamEvent, TessRuntimeError>((queue) =>
           Effect.gen(function* () {
             const startedMs = yield* Clock.currentTimeMillis;
-            const startedAt = new Date(startedMs).toISOString();
+            const startedAt = isoAt(startedMs);
             let firstTokenMs: number | null = null;
             let firstSentenceMs: number | null = null;
             // A turn ends with exactly one `done`, from the body or from its final act.
@@ -655,7 +660,7 @@ const make = Effect.gen(function* () {
               function* (details: TessPendingConfirmation, decision: TessConfirmationDecision) {
                 const removed = yield* removeConfirmation(details.confirmationId);
                 if (!removed) return decision;
-                const decidedAt = new Date(yield* Clock.currentTimeMillis).toISOString();
+                const decidedAt = isoAt(yield* Clock.currentTimeMillis);
                 confirmationTraces.push({
                   confirmationId: details.confirmationId,
                   toolName: details.toolName,
@@ -700,7 +705,7 @@ const make = Effect.gen(function* () {
                   ? { failureReason: detail.failureReason }
                   : {}),
                 ...(detail.detail !== undefined ? { detail: detail.detail } : {}),
-                finishedAt: new Date(now).toISOString(),
+                finishedAt: isoAt(now),
               }));
 
             const startConfirmationLayer = Effect.fn("TessRuntimeService.startConfirmationLayer")(
@@ -900,7 +905,7 @@ const make = Effect.gen(function* () {
                   let isError = false;
 
                   if (Option.isNone(maybeTool)) {
-                    toolOutput = JSON.stringify({ error: `Unknown tool: ${toolName}` });
+                    toolOutput = encodeJson({ error: `Unknown tool: ${toolName}` });
                     isError = true;
                   } else if (
                     riskPolicyEntry !== undefined &&
@@ -924,7 +929,7 @@ const make = Effect.gen(function* () {
                       challenge: riskPolicyEntry.challenge,
                       verificationRequestId: null,
                       summary,
-                      createdAt: new Date(yield* Clock.currentTimeMillis).toISOString(),
+                      createdAt: isoAt(yield* Clock.currentTimeMillis),
                     };
                     ownedConfirmationIds.add(confirmationId);
                     yield* Ref.update(pendingConfirmationsRef, (current) =>
@@ -1011,13 +1016,11 @@ const make = Effect.gen(function* () {
                           allowTouchIdFallback: false,
                         })
                         .pipe(
-                          Effect.catch(() =>
-                            Effect.succeed({
-                              verified: false as const,
-                              requestId: faceRequestId,
-                              reason: "helper_unavailable" as const,
-                            }),
-                          ),
+                          Effect.orElseSucceed(() => ({
+                            verified: false as const,
+                            requestId: faceRequestId,
+                            reason: "helper_unavailable" as const,
+                          })),
                           Effect.onInterrupt(() =>
                             finalizeConfirmation(
                               currentDetails,
@@ -1126,13 +1129,11 @@ const make = Effect.gen(function* () {
                               preferTouchId: true,
                             })
                             .pipe(
-                              Effect.catch(() =>
-                                Effect.succeed({
-                                  verified: false as const,
-                                  requestId: touchIdRequestId,
-                                  reason: "helper_unavailable" as const,
-                                }),
-                              ),
+                              Effect.orElseSucceed(() => ({
+                                verified: false as const,
+                                requestId: touchIdRequestId,
+                                reason: "helper_unavailable" as const,
+                              })),
                               Effect.onInterrupt(() =>
                                 finalizeConfirmation(
                                   currentDetails,
@@ -1234,7 +1235,7 @@ const make = Effect.gen(function* () {
                           : decision.detail
                             ? `Action denied by user: ${decision.detail}`
                             : "Action denied by user.";
-                      toolOutput = JSON.stringify({
+                      toolOutput = encodeJson({
                         denied: true,
                         confirmationOutcome: decision.outcome,
                         confirmationMethod: decision.method,
@@ -1248,7 +1249,7 @@ const make = Effect.gen(function* () {
                         .pipe(
                           Effect.catch((error) =>
                             Effect.succeed({
-                              output: JSON.stringify({ error: error.message }),
+                              output: encodeJson({ error: error.message }),
                               isError: true,
                             }),
                           ),
@@ -1262,7 +1263,7 @@ const make = Effect.gen(function* () {
                       .pipe(
                         Effect.catch((error) =>
                           Effect.succeed({
-                            output: JSON.stringify({ error: error.message }),
+                            output: encodeJson({ error: error.message }),
                             isError: true,
                           }),
                         ),
@@ -1301,7 +1302,7 @@ const make = Effect.gen(function* () {
                 outcome = "denied";
               }
 
-              const nowIso = new Date(yield* Clock.currentTimeMillis).toISOString();
+              const nowIso = isoAt(yield* Clock.currentTimeMillis);
               const bounded =
                 workingMessages.length > MAX_SESSION_MESSAGES
                   ? workingMessages.slice(workingMessages.length - MAX_SESSION_MESSAGES)

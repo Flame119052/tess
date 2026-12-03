@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodePath from "@effect/platform-node/NodePath";
 import {
   AuthOrchestrationReadScope,
@@ -191,15 +192,15 @@ interface Served {
   readonly tracesPath: string;
 }
 
-const withServer = <A, E>(
+const withServer = <A, E, R>(
   input: {
     readonly replies: ReadonlyArray<Reply>;
     readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
     readonly enabled?: boolean;
     readonly unauthenticated?: boolean;
   },
-  body: (served: Served) => Effect.Effect<A, E>,
-): Effect.Effect<A, E> =>
+  body: (served: Served) => Effect.Effect<A, E, R>,
+) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const directory = yield* fs.makeTempDirectoryScoped({ prefix: "tess-http-" });
@@ -265,8 +266,9 @@ const withServer = <A, E>(
       Effect.sync(() => HttpRouter.toWebHandler(layerRoutes, { disableLogger: true })),
       (current) => Effect.promise(() => current.dispose()),
     );
+    const context = yield* Layer.build(NodeServices.layer);
     return yield* body({
-      call: (path, init) => served.handler(new Request(`http://localhost${path}`, init)),
+      call: (path, init) => served.handler(new Request(`http://localhost${path}`, init), context),
       tracesPath,
     });
   }).pipe(

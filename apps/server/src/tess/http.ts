@@ -71,11 +71,9 @@ const admit = Effect.gen(function* () {
   return null;
 });
 
-// A declared length over the cap is refused before reading; chunked bodies hit the reader cap.
+// The reader cap covers declared and chunked bodies alike; a failed read maps to a 400 in every route.
 const readJson = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
-  if (Number(request.headers["content-length"] ?? "0") > MAX_RUNTIME_BODY_BYTES)
-    return yield* refusal(413, "payload_too_large");
   return yield* request.json.pipe(
     Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(MAX_RUNTIME_BODY_BYTES)),
   );

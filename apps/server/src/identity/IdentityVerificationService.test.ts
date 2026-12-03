@@ -55,12 +55,12 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
 });
 `;
 
-function withService<A, E>(
+function withService<A, E, R>(
   runner: ProcessRunner.ProcessRunner["Service"],
   use: (
     service: IdentityVerification.IdentityVerificationService["Service"],
     helper: { readonly spawnLog: Effect.Effect<string, PlatformError.PlatformError> },
-  ) => Effect.Effect<A, E>,
+  ) => Effect.Effect<A, E, R>,
   options: {
     readonly platform?: NodeJS.Platform;
     readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];

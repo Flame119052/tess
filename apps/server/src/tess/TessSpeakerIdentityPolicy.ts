@@ -1,14 +1,10 @@
-import {
-  type TessVoiceConfirmationResult,
-  type TessVoiceHeard,
-  type TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+import { type TessVoiceConfirmationResult, type TessVoiceHeard } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
 export interface TessSpeakerIdentityCheckInput {
-  readonly confirmationId: TrimmedNonEmptyString;
-  readonly actionFingerprint: TrimmedNonEmptyString;
+  readonly confirmationId: string;
+  readonly actionFingerprint: string;
   readonly heard: TessVoiceHeard;
 }
 
