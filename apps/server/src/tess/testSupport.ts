@@ -136,6 +136,28 @@ export const makeTessRuntimeTestSupport = (overrides?: {
     }),
     Layer.succeed(TessDreamService.TessDreamService, {
       list: Effect.succeed([]),
+      control: Effect.succeed({
+        settings: {
+          enabled: false,
+          allowRemote: true,
+          idleMs: 900000,
+          intervalMs: 3600000,
+          dailyInputBytes: 200000,
+          outputTokens: 1000,
+        },
+        status: "idle",
+        usedInputBytes: 0,
+        lastStarted: null,
+        lastModel: null,
+      }),
+      setSettings: (settings) =>
+        Effect.succeed({
+          settings,
+          status: "idle",
+          usedInputBytes: 0,
+          lastStarted: null,
+          lastModel: null,
+        }),
       get: () => Effect.fail(new TessDreamService.TessDreamError({ code: "conflict_or_missing" })),
       act: () => Effect.void,
       events: Stream.empty,

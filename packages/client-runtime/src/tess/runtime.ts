@@ -19,6 +19,7 @@ import {
   TESS_RUNTIME_PERSONAL_MEMORY_EVENTS_PATH,
   TESS_RUNTIME_DREAMS_PATH,
   TESS_RUNTIME_DREAMS_EVENTS_PATH,
+  TESS_RUNTIME_DREAM_SETTINGS_PATH,
   TESS_RUNTIME_PROFILE_EVENTS_PATH,
   TESS_RUNTIME_PROFILE_PATH,
   TESS_RUNTIME_PROFILE_RESET_PATH,
@@ -55,6 +56,8 @@ import {
   type TessDreamAction,
   type TessDreamSummary,
   type TessDreamJournal,
+  type TessDreamSettings,
+  type TessDreamControlState,
   type TessContextPreviewRequest,
   type TessContextPreviewResponse,
   type TessLiveActivityActionResponse,
@@ -539,6 +542,28 @@ export const getTessPersonalMemory = (
     { method: "GET" },
     fetchFn,
   ) as Promise<TessPersonalMemoryState>;
+
+export const getTessDreamSettings = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessDreamControlState> =>
+  call(
+    prepared,
+    TESS_RUNTIME_DREAM_SETTINGS_PATH,
+    { method: "GET" },
+    fetchFn,
+  ) as Promise<TessDreamControlState>;
+export const setTessDreamSettings = (
+  prepared: PreparedConnection,
+  settings: TessDreamSettings,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessDreamControlState> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_DREAM_SETTINGS_PATH,
+    settings,
+    fetchFn,
+  ) as Promise<TessDreamControlState>;
 
 export const listTessDreams = (
   prepared: PreparedConnection,

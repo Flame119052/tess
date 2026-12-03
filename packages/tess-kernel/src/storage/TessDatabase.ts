@@ -41,6 +41,15 @@ const schema = `
     id TEXT PRIMARY KEY, created INTEGER NOT NULL, model TEXT NOT NULL,
     status TEXT NOT NULL CHECK(status IN ('ready','rolled_back'))
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS dream_settings (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), enabled INTEGER NOT NULL DEFAULT 0,
+    allow_remote INTEGER NOT NULL DEFAULT 1, idle_ms INTEGER NOT NULL DEFAULT 900000,
+    interval_ms INTEGER NOT NULL DEFAULT 3600000, daily_input_bytes INTEGER NOT NULL DEFAULT 200000,
+    output_tokens INTEGER NOT NULL DEFAULT 1000, last_started INTEGER, budget_day INTEGER,
+    used_input_bytes INTEGER NOT NULL DEFAULT 0, active_id TEXT, lease_until INTEGER,
+    last_status TEXT NOT NULL DEFAULT 'idle', last_model TEXT
+  ) STRICT;
+  INSERT OR IGNORE INTO dream_settings(singleton) VALUES(1);
   CREATE TABLE IF NOT EXISTS dream_changes (
     id TEXT PRIMARY KEY, dream_id TEXT NOT NULL REFERENCES dream_runs(id),
     subject TEXT NOT NULL, scope TEXT NOT NULL, text TEXT NOT NULL, reason TEXT NOT NULL,

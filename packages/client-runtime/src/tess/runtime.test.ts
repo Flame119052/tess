@@ -7,7 +7,9 @@ import {
   correctTessRuntimeMemory,
   actOnTessDream,
   getTessDream,
+  getTessDreamSettings,
   listTessDreams,
+  setTessDreamSettings,
   streamTessDreamEvents,
   dismissTessRuntimeLiveActivity,
   dismissTessRuntimeProactiveSuggestion,
@@ -87,6 +89,29 @@ const collect = async (events: AsyncIterable<{ readonly type: string }>) => {
 };
 
 describe("Tess runtime client", () => {
+  it("gets and updates dream settings", async () => {
+    const settings = {
+      enabled: true,
+      allowRemote: false,
+      idleMs: 60000,
+      intervalMs: 60000,
+      dailyInputBytes: 1000,
+      outputTokens: 64,
+    };
+    const state = {
+      settings,
+      status: "idle",
+      usedInputBytes: 0,
+      lastStarted: null,
+      lastModel: null,
+    };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(Response.json(state))
+      .mockResolvedValueOnce(Response.json(state));
+    expect(await getTessDreamSettings(prepared(bearer), fetchMock)).toEqual(state);
+    expect(await setTessDreamSettings(prepared(bearer), settings, fetchMock)).toEqual(state);
+  });
   it("loads dream journals, takes review actions and listens for updates", async () => {
     const journal = { id: "dream-1", created: 1, model: "test", status: "ready", changes: [] };
     const fetchMock = vi

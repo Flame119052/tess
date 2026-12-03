@@ -19,6 +19,7 @@ import {
   TESS_RUNTIME_PERSONAL_MEMORY_EVENTS_PATH,
   TESS_RUNTIME_DREAMS_PATH,
   TESS_RUNTIME_DREAMS_EVENTS_PATH,
+  TESS_RUNTIME_DREAM_SETTINGS_PATH,
   TESS_RUNTIME_PROFILE_EVENTS_PATH,
   TESS_RUNTIME_PROFILE_PATH,
   TESS_RUNTIME_PROFILE_RESET_PATH,
@@ -46,6 +47,7 @@ import {
   TessPersonalMemoryEvent,
   TessDreamAction,
   TessDreamEvent,
+  TessDreamSettings,
   TessProactiveEvaluateRequest,
   TessProactiveEvent,
   TessProactiveSuggestionActionRequest,
@@ -101,6 +103,7 @@ const decodeMemoryPin = Schema.decodeUnknownEffect(TessMemoryPinRequest);
 const decodeMemoryForget = Schema.decodeUnknownEffect(TessMemoryForgetRequest);
 const decodePersonalMemoryAction = Schema.decodeUnknownEffect(TessPersonalMemoryAction);
 const decodeDreamAction = Schema.decodeUnknownEffect(TessDreamAction);
+const decodeDreamSettings = Schema.decodeUnknownEffect(TessDreamSettings);
 const decodeIntent = Schema.decodeUnknownEffect(TessIntentDecisionRequest);
 const decodeProactiveEvaluate = Schema.decodeUnknownEffect(TessProactiveEvaluateRequest);
 const decodeProactiveAction = Schema.decodeUnknownEffect(TessProactiveSuggestionActionRequest);
@@ -514,6 +517,35 @@ const personalMemoryEventsRoute = HttpRouter.add(
   }),
 );
 
+const dreamSettingsGetRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_DREAM_SETTINGS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const service = yield* TessDreamService.TessDreamService;
+    return yield* service.control.pipe(
+      Effect.map((state) => HttpServerResponse.jsonUnsafe(state, { headers: NO_STORE })),
+      Effect.catchTags({ TessDreamError: (error) => Effect.succeed(refusal(503, error.code)) }),
+    );
+  }),
+);
+const dreamSettingsPostRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_DREAM_SETTINGS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeDreamSettings);
+    if (body === undefined) return invalidBody("invalid_request");
+    const service = yield* TessDreamService.TessDreamService;
+    return yield* service.setSettings(body).pipe(
+      Effect.map((state) => HttpServerResponse.jsonUnsafe(state, { headers: NO_STORE })),
+      Effect.catchTags({ TessDreamError: (error) => Effect.succeed(refusal(503, error.code)) }),
+    );
+  }),
+);
+
 const dreamsGetRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_DREAMS_PATH,
@@ -844,6 +876,8 @@ export const layer = Layer.mergeAll(
   dreamsGetRoute,
   dreamsActionRoute,
   dreamsEventsRoute,
+  dreamSettingsGetRoute,
+  dreamSettingsPostRoute,
   intentRoute,
   proactiveListRoute,
   proactiveEvaluateRoute,

@@ -20,6 +20,14 @@ it.effect("reviews a sourced dream and refuses rollback after a later edit", () 
     const kernel = yield* TessKernel.TessKernelService;
     const service = yield* TessDream.TessDreamService;
     const memory = yield* TessMemory.TessMemoryService;
+    const control = yield* service.control;
+    expect(control.settings.allowRemote).toBe(true);
+    const changed = yield* service.setSettings({
+      ...control.settings,
+      enabled: true,
+      allowRemote: false,
+    });
+    expect(changed.settings).toMatchObject({ enabled: true, allowRemote: false });
     const source = yield* kernel.run((stores) =>
       stores.memory.remember({
         kind: "episodic",

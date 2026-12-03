@@ -3,6 +3,8 @@ import type {
   TessDreamEvent,
   TessDreamJournal,
   TessDreamSummary,
+  TessDreamSettings,
+  TessDreamControlState,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -27,6 +29,10 @@ export class TessDreamService extends Context.Service<
     readonly list: Effect.Effect<ReadonlyArray<TessDreamSummary>, TessDreamError>;
     readonly get: (id: string) => Effect.Effect<TessDreamJournal, TessDreamError>;
     readonly act: (action: TessDreamAction) => Effect.Effect<void, TessDreamError>;
+    readonly control: Effect.Effect<TessDreamControlState, TessDreamError>;
+    readonly setSettings: (
+      settings: TessDreamSettings,
+    ) => Effect.Effect<TessDreamControlState, TessDreamError>;
     readonly events: Stream.Stream<TessDreamEvent>;
   }
 >()("t3/tess/TessDreamService") {}
@@ -42,6 +48,18 @@ export const layer = Layer.effect(
     const list = kernel
       .run((stores) => stores.dreams.listRuns())
       .pipe(Effect.mapError(unavailable));
+    const control = kernel
+      .run((stores) => stores.dreamControl.get())
+      .pipe(Effect.mapError(unavailable));
+    const setSettings = Effect.fn("TessDreamService.setSettings")(function* (
+      settings: TessDreamSettings,
+    ) {
+      const state = yield* kernel
+        .run((stores) => stores.dreamControl.update(settings))
+        .pipe(Effect.mapError(unavailable));
+      yield* PubSub.publish(events, { type: "dream_changed" }).pipe(Effect.ignore);
+      return state;
+    });
     const get = Effect.fn("TessDreamService.get")(function* (id: string) {
       return yield* kernel.run((stores) => stores.dreams.list(id)).pipe(Effect.mapError(conflict));
     });
@@ -59,6 +77,8 @@ export const layer = Layer.effect(
       list,
       get,
       act,
+      control,
+      setSettings,
       events: Stream.merge(
         Stream.fromPubSub(events),
         memory.events.pipe(Stream.map(() => ({ type: "dream_changed" as const }))),

@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vite-plus/test";
 import { DreamJournal } from "./dream/DreamJournal.ts";
+import { DreamControl } from "./dream/DreamControl.ts";
 import { PersonalMemoryStore } from "./memory/PersonalMemoryStore.ts";
 import {
   budgetContextSources,
@@ -33,6 +34,44 @@ afterEach(() => {
 });
 const base = { kind: "semantic" as const, scope: "project", provenance: "thread" };
 const recall = (query: string) => store.recall({ scope: base.scope, query });
+
+it("enforces dream idle, remote, concurrency, rate and daily input budgets", () => {
+  let now = 1_800_000_000_000;
+  const isolated = new TessDatabase(NodePath.join(dir, "control"), () => now);
+  try {
+    const control = new DreamControl(isolated);
+    const settings = {
+      ...control.get().settings,
+      enabled: true,
+      allowRemote: false,
+      idleMs: 60_000,
+      intervalMs: 60_000,
+      dailyInputBytes: 1000,
+      outputTokens: 64,
+    };
+    expect(control.get().settings.allowRemote).toBe(true);
+    control.update(settings);
+    const claim = {
+      inputBytes: 600,
+      model: "synthetic",
+      remote: false,
+      machineIdleMs: 60_000,
+      sessionIdleMs: 60_000,
+    };
+    expect(() => control.claim({ ...claim, remote: true })).toThrow("Remote dreaming is disabled");
+    expect(() => control.claim({ ...claim, machineIdleMs: 0 })).toThrow("Not idle");
+    const reservation = control.claim(claim);
+    expect(() => control.claim(claim)).toThrow("already running");
+    control.finish(reservation.id, "completed");
+    expect(() => control.claim(claim)).toThrow("rate limit");
+    now += 60_000;
+    expect(() => control.claim(claim)).toThrow("budget exhausted");
+    now += 86_400_000;
+    expect(control.claim(claim).outputTokens).toBe(64);
+  } finally {
+    isolated.close();
+  }
+});
 
 it("keeps aliases subject-scoped and returns ambiguity instead of choosing", () => {
   const personal = new PersonalMemoryStore(db);

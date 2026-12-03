@@ -1,6 +1,7 @@
 import {
   createOwnerCapability,
   DreamJournal,
+  DreamControl,
   GenomeStore,
   MemoryStore,
   PersonalMemoryStore,
@@ -18,6 +19,7 @@ import { ServerConfig } from "../config.ts";
 interface Stores {
   readonly memory: MemoryStore;
   readonly dreams: DreamJournal;
+  readonly dreamControl: DreamControl;
   readonly personal: PersonalMemoryStore;
   readonly genome: GenomeStore;
   readonly profile: ProfileStore;
@@ -57,6 +59,7 @@ export const layer = Layer.effect(
         Effect.map((db): Stores => ({
           memory: new MemoryStore(db),
           dreams: new DreamJournal(db),
+          dreamControl: new DreamControl(db),
           personal: new PersonalMemoryStore(db),
           genome: new GenomeStore(db, createOwnerCapability()),
           profile: new ProfileStore(db),

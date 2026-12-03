@@ -21,6 +21,7 @@ export const TESS_RUNTIME_PERSONAL_MEMORY_PATH = "/api/tess/runtime/personal-mem
 export const TESS_RUNTIME_PERSONAL_MEMORY_EVENTS_PATH = "/api/tess/runtime/personal-memory/events";
 export const TESS_RUNTIME_DREAMS_PATH = "/api/tess/runtime/dreams";
 export const TESS_RUNTIME_DREAMS_EVENTS_PATH = "/api/tess/runtime/dreams/events";
+export const TESS_RUNTIME_DREAM_SETTINGS_PATH = "/api/tess/runtime/dreams/settings";
 export const TESS_RUNTIME_MEMORY_FORGET_PATH = "/api/tess/runtime/memory/forget";
 export const TESS_RUNTIME_INTENT_PATH = "/api/tess/runtime/intent";
 export const TESS_RUNTIME_PROACTIVE_EVALUATE_PATH = "/api/tess/runtime/proactive/evaluate";
@@ -637,6 +638,23 @@ export const TessDreamAction = Schema.Union([
 export type TessDreamAction = typeof TessDreamAction.Type;
 export const TessDreamEvent = Schema.Struct({ type: Schema.Literal("dream_changed") });
 export type TessDreamEvent = typeof TessDreamEvent.Type;
+export const TessDreamSettings = Schema.Struct({
+  enabled: Schema.Boolean,
+  allowRemote: Schema.Boolean,
+  idleMs: Schema.Int.check(Schema.isBetween({ minimum: 60_000, maximum: 86_400_000 })),
+  intervalMs: Schema.Int.check(Schema.isBetween({ minimum: 60_000, maximum: 604_800_000 })),
+  dailyInputBytes: Schema.Int.check(Schema.isBetween({ minimum: 1000, maximum: 10_000_000 })),
+  outputTokens: Schema.Int.check(Schema.isBetween({ minimum: 64, maximum: 8192 })),
+});
+export type TessDreamSettings = typeof TessDreamSettings.Type;
+export const TessDreamControlState = Schema.Struct({
+  settings: TessDreamSettings,
+  status: Schema.String,
+  usedInputBytes: Schema.Int,
+  lastStarted: Schema.NullOr(Schema.Number),
+  lastModel: Schema.NullOr(Schema.String),
+});
+export type TessDreamControlState = typeof TessDreamControlState.Type;
 
 export const TessIntentDecisionKind = Schema.Literals(["act", "ignore", "ask"]);
 export type TessIntentDecisionKind = typeof TessIntentDecisionKind.Type;
