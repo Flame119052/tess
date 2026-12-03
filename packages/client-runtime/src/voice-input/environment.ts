@@ -17,9 +17,12 @@ import type {
   EnvironmentPersonalSpeechModelRequest,
   FailoverHostHeartbeat,
   ParseExpressiveSpeechRequest,
-  SpeakerAuthorityRequest,
   SpeakerVerificationRequest,
+  TessVoiceProfileSettingsPatch,
   TessWakeModelSettingsPatch,
+  VoiceProfileMergeRequest,
+  VoiceProfileRenameRequest,
+  VoiceProfileSplitRequest,
 } from "@t3tools/contracts";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
@@ -555,16 +558,128 @@ export const verifyEnvironmentSpeaker = (
     run: ({ client, headers }) => client.verifySpeaker({ headers, query, payload: pcm }),
   });
 
-export const evaluateEnvironmentSpeakerAuthority = (
+export const getEnvironmentVoiceProfileState = (prepared: PreparedConnection) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "GET",
+    path: (urls) => urls.voiceProfileState(),
+    run: ({ client, headers }) => client.voiceProfileState({ headers }),
+  });
+
+export const updateEnvironmentVoiceProfileSettings = (
   prepared: PreparedConnection,
-  payload: SpeakerAuthorityRequest,
+  payload: TessVoiceProfileSettingsPatch,
 ) =>
   request({
     group: "voice",
     prepared,
     method: "POST",
-    path: (urls) => urls.evaluateSpeakerAuthority(),
-    run: ({ client, headers }) => client.evaluateSpeakerAuthority({ headers, payload }),
+    path: (urls) => urls.updateVoiceProfileSettings(),
+    run: ({ client, headers }) => client.updateVoiceProfileSettings({ headers, payload }),
+  });
+
+export const observeEnvironmentVoiceProfile = (
+  prepared: PreparedConnection,
+  pcm: Uint8Array,
+  query: { readonly source?: "host_mic" | "remote_client" | "unknown" } = {},
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.observeVoiceProfile({ query }),
+    timeoutMs: 20_000,
+    run: ({ client, headers }) => client.observeVoiceProfile({ headers, query, payload: pcm }),
+  });
+
+export const matchEnvironmentVoiceSpeaker = (prepared: PreparedConnection, pcm: Uint8Array) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.matchVoiceSpeaker(),
+    timeoutMs: 20_000,
+    run: ({ client, headers }) => client.matchVoiceSpeaker({ headers, payload: pcm }),
+  });
+
+export const listEnvironmentVoiceProfileClips = (
+  prepared: PreparedConnection,
+  query: { readonly profileId?: string; readonly candidateId?: string } = {},
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "GET",
+    path: (urls) => urls.listVoiceProfileClips({ query }),
+    run: ({ client, headers }) => client.listVoiceProfileClips({ headers, query }),
+  });
+
+export const renameEnvironmentVoiceProfile = (
+  prepared: PreparedConnection,
+  profileId: string,
+  payload: VoiceProfileRenameRequest,
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.renameVoiceProfile({ params: { profileId } }),
+    run: ({ client, headers }) =>
+      client.renameVoiceProfile({ headers, params: { profileId }, payload }),
+  });
+
+export const setEnvironmentVoiceProfileOwner = (prepared: PreparedConnection, profileId: string) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.setVoiceProfileOwner({ params: { profileId } }),
+    run: ({ client, headers }) => client.setVoiceProfileOwner({ headers, params: { profileId } }),
+  });
+
+export const mergeEnvironmentVoiceProfiles = (
+  prepared: PreparedConnection,
+  payload: VoiceProfileMergeRequest,
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.mergeVoiceProfiles(),
+    run: ({ client, headers }) => client.mergeVoiceProfiles({ headers, payload }),
+  });
+
+export const splitEnvironmentVoiceProfile = (
+  prepared: PreparedConnection,
+  profileId: string,
+  payload: VoiceProfileSplitRequest,
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.splitVoiceProfile({ params: { profileId } }),
+    run: ({ client, headers }) =>
+      client.splitVoiceProfile({ headers, params: { profileId }, payload }),
+  });
+
+export const deleteEnvironmentVoiceProfile = (prepared: PreparedConnection, profileId: string) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.deleteVoiceProfile({ params: { profileId } }),
+    run: ({ client, headers }) => client.deleteVoiceProfile({ headers, params: { profileId } }),
+  });
+
+export const clearEnvironmentVoiceProfiles = (prepared: PreparedConnection) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.clearVoiceProfiles(),
+    run: ({ client, headers }) => client.clearVoiceProfiles({ headers }),
   });
 
 export const getEnvironmentFailoverStatus = (prepared: PreparedConnection) =>

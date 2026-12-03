@@ -16,6 +16,8 @@ export interface TessSystemPromptOptions {
   readonly personalityContext?: string;
   /** Extension point for #6 acoustic emotion / prosody cues from the caller's voice. */
   readonly emotionCue?: string;
+  /** Memory ownership boundary inferred from the speaker profile, never a positive identity claim. */
+  readonly speakerSubject?: string;
   /** Concise list of currently registered tool names for grounding. */
   readonly toolNames?: ReadonlyArray<string>;
 }
@@ -43,6 +45,13 @@ export function buildTessSystemPrompt(options?: TessSystemPromptOptions): string
   if (emotionCue) {
     sections.push(
       `Speaker tone cue: ${emotionCue}. Match your pacing and empathy naturally without mentioning this cue.`,
+    );
+  }
+
+  const speakerSubject = options?.speakerSubject?.trim();
+  if (speakerSubject && speakerSubject !== "owner") {
+    sections.push(
+      `Speaker memory subject: ${speakerSubject}. First-person facts in this turn belong to that speaker, not to Krishay. Do not store them as owner facts or mention this cue.`,
     );
   }
 

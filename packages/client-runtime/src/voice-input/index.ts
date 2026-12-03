@@ -29,11 +29,21 @@ export {
   resetEnvironmentFailover,
   sendEnvironmentFailoverHeartbeat,
   getEnvironmentFailoverStatus,
-  evaluateEnvironmentSpeakerAuthority,
   verifyEnvironmentSpeaker,
   parseEnvironmentExpressiveSpeech,
   analyzeEnvironmentProsody,
   selectEnvironmentPersonalSpeechModel,
+  clearEnvironmentVoiceProfiles,
+  deleteEnvironmentVoiceProfile,
+  getEnvironmentVoiceProfileState,
+  listEnvironmentVoiceProfileClips,
+  matchEnvironmentVoiceSpeaker,
+  mergeEnvironmentVoiceProfiles,
+  observeEnvironmentVoiceProfile,
+  renameEnvironmentVoiceProfile,
+  setEnvironmentVoiceProfileOwner,
+  splitEnvironmentVoiceProfile,
+  updateEnvironmentVoiceProfileSettings,
   clearEnvironmentWakeRecordings,
   saveEnvironmentWakeRecording,
   updateEnvironmentWakeSettings,
@@ -56,6 +66,7 @@ export {
   updateEnvironmentTtsSettings,
 } from "./environment.ts";
 export { openSpeechStream } from "./stream.ts";
+export { streamVoiceProfileEvents, type VoiceProfileEventStream } from "./voiceProfileEvents.ts";
 export { openWakeWordStream } from "./wakeStream.ts";
 export {
   VoiceTranscriptionError,

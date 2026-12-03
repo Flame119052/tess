@@ -68,6 +68,9 @@ import {
 } from "./speech.ts";
 import {
   DEFAULT_TESS_WAKE_MODEL_SETTINGS,
+  DEFAULT_TESS_VOICE_PROFILE_SETTINGS,
+  TessVoiceProfileSettings,
+  TessVoiceProfileSettingsPatch,
   TessWakeModelSettings,
   TessWakeModelSettingsPatch,
 } from "./voiceModules.ts";
@@ -1498,6 +1501,9 @@ export const ServerSettings = Schema.Struct({
   tessWakeModel: TessWakeModelSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_WAKE_MODEL_SETTINGS)),
   ),
+  tessVoiceProfiles: TessVoiceProfileSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_VOICE_PROFILE_SETTINGS)),
+  ),
   speechAcceleration: SpeechAcceleration.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
   speechModelUnloadTimeout: SpeechModelUnloadTimeout.pipe(
     Schema.withDecodingDefault(Effect.succeed("min_15")),
@@ -1982,6 +1988,7 @@ export const ServerSettingsPatch = Schema.Struct({
   speechModelId: Schema.optionalKey(Schema.String),
   speechPersonalModel: Schema.optionalKey(PersonalSpeechModelSettingsPatch),
   tessWakeModel: Schema.optionalKey(TessWakeModelSettingsPatch),
+  tessVoiceProfiles: Schema.optionalKey(TessVoiceProfileSettingsPatch),
   speechAcceleration: Schema.optionalKey(SpeechAcceleration),
   speechModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
   ttsModelId: Schema.optionalKey(TtsModelId),

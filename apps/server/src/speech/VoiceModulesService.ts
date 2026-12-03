@@ -12,11 +12,9 @@ import {
   type FailoverHostHeartbeat,
   type FailoverStatus,
   type ParseExpressiveSpeechRequest,
-  type SpeakerAuthorityRequest,
   type SpeakerVerificationRequest,
   type SpeakerVerificationResult,
   type VoiceAffectResult,
-  type VoiceAuthorityDecision,
   VoiceModuleError,
 } from "@t3tools/contracts";
 import * as ServerConfig from "../config.ts";
@@ -28,7 +26,6 @@ import {
 } from "./FailoverCoordinator.ts";
 import { parseExpressiveSpeech } from "@t3tools/shared/expressiveSpeech";
 import { analyzePreVadProsody, formatHeardAffectTag } from "./ProsodyAnalyzer.ts";
-import { evaluateVoiceAuthority } from "./SpeakerIdentityPolicy.ts";
 import { decodeSpeechPcm } from "./SpeechService.ts";
 import { PythonJsonLinesProcess } from "./pythonJsonLines.ts";
 
@@ -45,9 +42,6 @@ export class VoiceModulesService extends Context.Service<
       pcmBytes: Uint8Array,
       request: SpeakerVerificationRequest,
     ) => Effect.Effect<SpeakerVerificationResult, VoiceModuleError>;
-    readonly evaluateAuthority: (
-      request: SpeakerAuthorityRequest,
-    ) => Effect.Effect<VoiceAuthorityDecision>;
     readonly failoverStatus: Effect.Effect<FailoverStatus>;
     readonly recordFailoverHeartbeat: (
       heartbeat: FailoverHostHeartbeat,
@@ -259,9 +253,6 @@ const make = Effect.gen(function* () {
         checkedAt: DateTime.formatIso(yield* DateTime.now),
       } satisfies SpeakerVerificationResult;
     }),
-    evaluateAuthority: Effect.fn("VoiceModulesService.evaluateAuthority")((request) =>
-      Effect.succeed(evaluateVoiceAuthority(request.sensitivity, request.verification)),
-    ),
     failoverStatus,
     recordFailoverHeartbeat: Effect.fn("VoiceModulesService.recordFailoverHeartbeat")(
       function* (heartbeat) {

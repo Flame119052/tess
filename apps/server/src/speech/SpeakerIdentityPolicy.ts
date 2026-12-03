@@ -18,14 +18,6 @@ export interface SpeakerVerificationResult {
   readonly checkedAt: string;
 }
 
-export type ActionSensitivity = "wake" | "read" | "standard" | "privileged" | "destructive";
-
-export interface AuthorityDecision {
-  readonly allowed: boolean;
-  readonly requiresTapConfirm: boolean;
-  readonly reason: string;
-}
-
 export function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
   if (a.length === 0 || a.length !== b.length) {
     throw new Error(`Embedding dimension mismatch: ${a.length} vs ${b.length}`);
@@ -56,48 +48,4 @@ export function scoreSpeakerEmbedding(
     source,
     checkedAt: new Date().toISOString(),
   };
-}
-
-/** Waking is never voiceprint-gated; destructive actions always require tap confirmation. */
-export function evaluateVoiceAuthority(
-  sensitivity: ActionSensitivity,
-  verification: SpeakerVerificationResult | null,
-): AuthorityDecision {
-  if (sensitivity === "wake" || sensitivity === "read") {
-    return { allowed: true, requiresTapConfirm: false, reason: "always_allowed" };
-  }
-
-  if (sensitivity === "standard") {
-    return { allowed: true, requiresTapConfirm: false, reason: "standard_action" };
-  }
-
-  if (sensitivity === "destructive") {
-    if (!verification || !verification.isOwner || verification.source !== "host_mic") {
-      return {
-        allowed: false,
-        requiresTapConfirm: true,
-        reason: "destructive_requires_owner_and_tap",
-      };
-    }
-    return {
-      allowed: false,
-      requiresTapConfirm: true,
-      reason: "destructive_never_voice_alone_tap_required",
-    };
-  }
-
-  if (!verification) {
-    return { allowed: false, requiresTapConfirm: true, reason: "voice_check_missing" };
-  }
-  if (!verification.isOwner) {
-    return { allowed: false, requiresTapConfirm: true, reason: "speaker_not_owner" };
-  }
-  if (verification.source !== "host_mic") {
-    return {
-      allowed: false,
-      requiresTapConfirm: true,
-      reason: "remote_mic_cannot_grant_full_authority",
-    };
-  }
-  return { allowed: true, requiresTapConfirm: false, reason: "verified_owner_on_host_mic" };
 }

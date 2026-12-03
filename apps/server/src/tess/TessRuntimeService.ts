@@ -553,6 +553,9 @@ const make = Effect.gen(function* () {
               const systemPrompt = buildTessSystemPrompt({
                 override: config.systemPromptOverride,
                 ...(request.emotionCue !== undefined ? { emotionCue: request.emotionCue } : {}),
+                ...(request.speakerSubject !== undefined
+                  ? { speakerSubject: request.speakerSubject }
+                  : {}),
                 toolNames: tools.map((tool) => tool.name),
               });
               const modelTools: ReadonlyArray<TessModelClient.TessModelToolSpec> = tools.map(
@@ -894,6 +897,9 @@ const make = Effect.gen(function* () {
                         label: null,
                         model: routed.model,
                         outcome,
+                        ...(request.speakerSubject !== undefined
+                          ? { speaker_subject: request.speakerSubject }
+                          : {}),
                         started_at: startedAt,
                         first_token_ms: firstTokenMs,
                         first_sentence_ms: firstSentenceMs,
