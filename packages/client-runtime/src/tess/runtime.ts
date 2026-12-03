@@ -13,6 +13,8 @@ import {
   TESS_RUNTIME_SESSION_MAINTAIN_PATH,
   TESS_RUNTIME_SESSION_RESPOND_PATH,
   TESS_RUNTIME_STATUS_PATH,
+  TESS_RUNTIME_RESET_PATH,
+  TESS_RUNTIME_TRACES_PATH,
   TESS_RUNTIME_TURN_PATH,
   TessConnectorEvent,
   TessRuntimeSessionEvent,
@@ -29,6 +31,9 @@ import {
   type TessRuntimeBrainSelection,
   type TessRuntimeConfirmRequest,
   type TessRuntimeConfirmResponse,
+  type TessRuntimeResetRequest,
+  type TessRuntimeResetResponse,
+  type TessRuntimeTracesResponse,
   type TessRuntimeSessionMaintainRequest,
   type TessRuntimeSessionMaintainResponse,
   type TessRuntimeSessionRespondRequest,
@@ -226,6 +231,34 @@ export const abortTessRuntimeTurn = (
     { sessionId },
     fetchFn,
   ) as Promise<TessRuntimeAbortResponse>;
+
+/** Reverse action for accumulated conversation context: clears one Tess session's history. */
+export const resetTessRuntimeConversation = (
+  prepared: PreparedConnection,
+  request: TessRuntimeResetRequest = {},
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessRuntimeResetResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_RESET_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessRuntimeResetResponse>;
+
+/** Reads recent turn traces for audit/debug UI. `limit` follows the server's 1–500 bound. */
+export const listTessRuntimeTraces = (
+  prepared: PreparedConnection,
+  limit?: number,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessRuntimeTracesResponse> =>
+  call(
+    prepared,
+    limit === undefined
+      ? TESS_RUNTIME_TRACES_PATH
+      : `${TESS_RUNTIME_TRACES_PATH}?limit=${encodeURIComponent(String(limit))}`,
+    { method: "GET" },
+    fetchFn,
+  ) as Promise<TessRuntimeTracesResponse>;
 
 export interface TessRuntimeTurnStream {
   readonly events: AsyncIterable<TessRuntimeStreamEvent>;

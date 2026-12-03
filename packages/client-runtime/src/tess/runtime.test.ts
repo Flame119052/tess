@@ -8,7 +8,9 @@ import {
   getTessRuntimeBrain,
   getTessRuntimeStatus,
   listTessRuntimeConnectors,
+  listTessRuntimeTraces,
   removeTessRuntimeConnector,
+  resetTessRuntimeConversation,
   setTessRuntimeConnectorEnabled,
   interpretTessSessionReply,
   maintainTessRuntimeSession,
@@ -195,6 +197,31 @@ describe("Tess runtime client", () => {
 
     await expect(getTessRuntimeStatus(prepared(bearer), fetchMock)).resolves.toEqual(status);
     expect(fetchMock.mock.calls[0]![0]).toBe("https://tess.example.test/api/tess/runtime/status");
+  });
+
+  it("posts conversation reset and reads traces with their limit", async () => {
+    const fetchMock = vi.fn<Fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes("/reset")) return Response.json({ cleared: true });
+      return Response.json({ traces: [] });
+    });
+
+    await expect(
+      resetTessRuntimeConversation(prepared(bearer), { sessionId: "default" }, fetchMock),
+    ).resolves.toEqual({ cleared: true });
+    await expect(listTessRuntimeTraces(prepared(bearer), 25, fetchMock)).resolves.toEqual({
+      traces: [],
+    });
+
+    expect(fetchMock.mock.calls[0]![0]).toBe("https://tess.example.test/api/tess/runtime/reset");
+    expect(fetchMock.mock.calls[0]![1]).toMatchObject({
+      method: "POST",
+      body: JSON.stringify({ sessionId: "default" }),
+    });
+    expect(fetchMock.mock.calls[1]![0]).toBe(
+      "https://tess.example.test/api/tess/runtime/traces?limit=25",
+    );
+    expect(fetchMock.mock.calls[1]![1]).toMatchObject({ method: "GET" });
   });
 
   it("reads Tess's brain catalog as JSON", async () => {
