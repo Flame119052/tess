@@ -1,4 +1,8 @@
-import { type TessToolRiskLevel, ThreadId, isOrchestrationV2WorkActive } from "@t3tools/contracts";
+import {
+  type OrchestrationV2ShellThreadStatus,
+  type TessToolRiskLevel,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -11,25 +15,25 @@ import * as Schema from "effect/Schema";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 
-export class TessToolNotFoundError extends Schema.TaggedError<TessToolNotFoundError>()(
-  "TessToolNotFoundError",
-  {
-    toolName: Schema.String,
-  },
-) {
+export class TessToolNotFoundError extends Schema.TaggedError<
+  TessToolNotFoundError,
+  { readonly brand: unique symbol }
+>()("TessToolNotFoundError", {
+  toolName: Schema.String,
+}) {
   override get message(): string {
     return `Tess tool "${this.toolName}" is not registered.`;
   }
 }
 
-export class TessToolExecutionError extends Schema.TaggedError<TessToolExecutionError>()(
-  "TessToolExecutionError",
-  {
-    toolName: Schema.String,
-    detail: Schema.String,
-    cause: Schema.optional(Schema.Defect()),
-  },
-) {
+export class TessToolExecutionError extends Schema.TaggedError<
+  TessToolExecutionError,
+  { readonly brand: unique symbol }
+>()("TessToolExecutionError", {
+  toolName: Schema.String,
+  detail: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
+}) {
   override get message(): string {
     return `Tess tool "${this.toolName}" failed: ${this.detail}`;
   }
@@ -91,6 +95,15 @@ const MAX_MESSAGE_SNIPPET_CHARS = 320;
 const truncate = (value: string, maxChars: number): string =>
   value.length <= maxChars ? value : `${value.slice(0, maxChars - 1)}…`;
 
+const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+const isShellWorkActive = (status: OrchestrationV2ShellThreadStatus): boolean =>
+  status === "preparing" ||
+  status === "queued" ||
+  status === "starting" ||
+  status === "running" ||
+  status === "waiting";
+
 const formatNumberArg = (value: unknown, fallback: number, min: number, max: number): number => {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
   return Math.max(min, Math.min(max, Math.trunc(value)));
@@ -107,7 +120,8 @@ export const makeGetCurrentTimeTool = (): TessToolDefinition => ({
   riskLevel: "read",
   execute: Effect.fn("TessTool.get_current_time")(function* () {
     const nowMs = yield* Clock.currentTimeMillis;
-    const date = new Date(nowMs);
+    const dateTime = DateTime.makeUnsafe(nowMs);
+    const date = DateTime.toDateUtc(dateTime);
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     const localTime = new Intl.DateTimeFormat("en-US", {
       hour: "numeric",
@@ -123,8 +137,8 @@ export const makeGetCurrentTimeTool = (): TessToolDefinition => ({
       timeZone,
     }).format(date);
     return {
-      output: JSON.stringify({
-        iso: date.toISOString(),
+      output: encodeUnknownJson({
+        iso: DateTime.formatIso(dateTime),
         localTime,
         localDate,
         timeZone,
@@ -217,7 +231,7 @@ const makeStarterTools = Effect.gen(function* () {
         .flatMap((entry) => {
           const shell = shellsById.get(entry.id);
           if (!shell) return [];
-          const active = shell.activeRunId !== null || isOrchestrationV2WorkActive(shell.status);
+          const active = shell.activeRunId !== null || isShellWorkActive(shell.status);
           if (onlyRunning && !active) return [];
           return [
             {
@@ -245,7 +259,7 @@ const makeStarterTools = Effect.gen(function* () {
 
       const runningCount = summaries.filter((thread) => thread.running).length;
       return {
-        output: JSON.stringify({
+        output: encodeUnknownJson({
           total: summaries.length,
           runningCount,
           threads: summaries,
@@ -277,14 +291,14 @@ const makeStarterTools = Effect.gen(function* () {
       const rawThreadId = typeof args.threadId === "string" ? args.threadId.trim() : "";
       if (!rawThreadId) {
         return {
-          output: JSON.stringify({ error: "threadId is required." }),
+          output: encodeUnknownJson({ error: "threadId is required." }),
           isError: true,
         };
       }
       const threadId = ThreadId.make(rawThreadId);
       const messageLimit = formatNumberArg(args.messageLimit, DEFAULT_THREAD_MESSAGE_LIMIT, 1, 20);
 
-      const shellOption = yield* threadManagement.getThreadShell(threadId).pipe(
+      const shell = yield* threadManagement.getThreadShell(threadId).pipe(
         Effect.mapError(
           (cause) =>
             new TessToolExecutionError({
@@ -294,14 +308,12 @@ const makeStarterTools = Effect.gen(function* () {
             }),
         ),
       );
-      if (Option.isNone(shellOption)) {
+      if (shell === null) {
         return {
-          output: JSON.stringify({ error: `Thread ${rawThreadId} was not found.` }),
+          output: encodeUnknownJson({ error: `Thread ${rawThreadId} was not found.` }),
           isError: true,
         };
       }
-      const shell = shellOption.value;
-
       const timeline = yield* threadManagement
         .getTimelinePage(threadId, {
           beforePosition: Number.POSITIVE_INFINITY,
@@ -358,11 +370,11 @@ const makeStarterTools = Effect.gen(function* () {
       });
 
       return {
-        output: JSON.stringify({
+        output: encodeUnknownJson({
           threadId: shell.id,
           title: shell.title,
           status: shell.status,
-          running: shell.activeRunId !== null || isOrchestrationV2WorkActive(shell.status),
+          running: shell.activeRunId !== null || isShellWorkActive(shell.status),
           branch: shell.branch,
           updatedAt: DateTime.formatIso(shell.updatedAt),
           ...(shell.lastError ? { lastError: truncate(shell.lastError, 240) } : {}),

@@ -34,7 +34,7 @@ const shell = (input: {
     projectId: ProjectId.make(input.projectId),
     title: input.title,
     status: input.status,
-    activeRunId: input.activeRunId === undefined ? null : RunId.make(input.activeRunId),
+    activeRunId: input.activeRunId == null ? null : RunId.make(input.activeRunId),
     branch: input.branch ?? null,
     worktreePath: null,
     updatedAt: DateTime.makeUnsafe(NOW),
@@ -86,6 +86,25 @@ const layerRegistry = TessToolRegistry.layer.pipe(
           threads: shells,
           archivedThreads: [],
         }),
+      getThreadShell: (threadId) =>
+        Effect.succeed(shells.find((candidate) => candidate.id === threadId) ?? null),
+      getTimelinePage: () =>
+        Effect.succeed({
+          items: [
+            { position: 1, item: { type: "user_message", messageId: "message-1" } },
+            { position: 2, item: { type: "assistant_message", messageId: "message-2" } },
+          ],
+          totalItems: 2,
+          hasMore: false,
+          hasEarlier: false,
+        } as never),
+      getThreadRecords: () =>
+        Effect.succeed({
+          messages: [
+            { id: "message-1", role: "user", text: "Can you check the build?" },
+            { id: "message-2", role: "assistant", text: "Running the tests now." },
+          ],
+        } as never),
     }),
   ),
   Layer.provide(
@@ -127,7 +146,7 @@ describe("TessToolRegistry", () => {
       );
       expect(result.isError).toBeUndefined();
       const output = JSON.parse(result.output) as Record<string, unknown>;
-      expect(output.iso).toBe(new Date(NOW).toISOString());
+      expect(output.iso).toBe(DateTime.formatIso(DateTime.makeUnsafe(NOW)));
       expect(output.localDate).toContain("2026");
       expect(output.timeZone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
     }).pipe(Effect.provide(layerRegistry)),
@@ -191,6 +210,33 @@ describe("TessToolRegistry", () => {
       expect(
         (JSON.parse(capped.output) as { readonly threads: ReadonlyArray<unknown> }).threads,
       ).toHaveLength(1);
+    }).pipe(Effect.provide(layerRegistry)),
+  );
+
+  it.effect("reads a thread summary with its recent messages", () =>
+    Effect.gen(function* () {
+      const registry = yield* TessToolRegistry.TessToolRegistry;
+      const result = yield* registry.execute(
+        "read_thread_summary",
+        { threadId: "thread-run", messageLimit: 2 },
+        { sessionId: "default", turnId: "turn-1", callId: "call-1" },
+      );
+      expect(result.isError).toBeUndefined();
+      const output = JSON.parse(result.output) as {
+        readonly running: boolean;
+        readonly recentMessages: ReadonlyArray<{ readonly role: string; readonly text: string }>;
+      };
+      expect(output).toMatchObject({
+        threadId: "thread-run",
+        title: "Ship it",
+        status: "running",
+        running: true,
+        branch: "feat/tess-agent-runtime",
+      });
+      expect(output.recentMessages).toEqual([
+        { role: "user", text: "Can you check the build?" },
+        { role: "assistant", text: "Running the tests now." },
+      ]);
     }).pipe(Effect.provide(layerRegistry)),
   );
 
