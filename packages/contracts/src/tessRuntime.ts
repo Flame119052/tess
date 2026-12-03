@@ -19,6 +19,8 @@ export const TESS_RUNTIME_MEMORY_CORRECT_PATH = "/api/tess/runtime/memory/correc
 export const TESS_RUNTIME_MEMORY_PIN_PATH = "/api/tess/runtime/memory/pin";
 export const TESS_RUNTIME_PERSONAL_MEMORY_PATH = "/api/tess/runtime/personal-memory";
 export const TESS_RUNTIME_PERSONAL_MEMORY_EVENTS_PATH = "/api/tess/runtime/personal-memory/events";
+export const TESS_RUNTIME_DREAMS_PATH = "/api/tess/runtime/dreams";
+export const TESS_RUNTIME_DREAMS_EVENTS_PATH = "/api/tess/runtime/dreams/events";
 export const TESS_RUNTIME_MEMORY_FORGET_PATH = "/api/tess/runtime/memory/forget";
 export const TESS_RUNTIME_INTENT_PATH = "/api/tess/runtime/intent";
 export const TESS_RUNTIME_PROACTIVE_EVALUATE_PATH = "/api/tess/runtime/proactive/evaluate";
@@ -596,6 +598,45 @@ export const TessPersonalMemoryEvent = Schema.Struct({
   type: Schema.Literal("personal_memory_changed"),
 });
 export type TessPersonalMemoryEvent = typeof TessPersonalMemoryEvent.Type;
+
+export const TessDreamSummary = Schema.Struct({
+  id: Schema.String,
+  created: Schema.Number,
+  model: Schema.String,
+  status: Schema.String,
+});
+export type TessDreamSummary = typeof TessDreamSummary.Type;
+export const TessDreamJournal = Schema.Struct({
+  id: Schema.String,
+  created: Schema.Number,
+  model: Schema.String,
+  status: Schema.String,
+  changes: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      subject: Schema.String,
+      scope: Schema.String,
+      text: Schema.String,
+      reason: Schema.String,
+      layer: Schema.String,
+      sources: Schema.Array(Schema.Struct({ id: Schema.String, revision: Schema.Number })),
+      targetId: Schema.NullOr(Schema.String),
+      targetRevision: Schema.NullOr(Schema.Number),
+      previousText: Schema.NullOr(Schema.String),
+      status: Schema.String,
+      resultId: Schema.NullOr(Schema.String),
+    }),
+  ),
+});
+export type TessDreamJournal = typeof TessDreamJournal.Type;
+export const TessDreamAction = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("accept"), changeId: TrimmedNonEmptyString }),
+  Schema.Struct({ type: Schema.Literal("reject"), changeId: TrimmedNonEmptyString }),
+  Schema.Struct({ type: Schema.Literal("rollback"), dreamId: TrimmedNonEmptyString }),
+]);
+export type TessDreamAction = typeof TessDreamAction.Type;
+export const TessDreamEvent = Schema.Struct({ type: Schema.Literal("dream_changed") });
+export type TessDreamEvent = typeof TessDreamEvent.Type;
 
 export const TessIntentDecisionKind = Schema.Literals(["act", "ignore", "ask"]);
 export type TessIntentDecisionKind = typeof TessIntentDecisionKind.Type;

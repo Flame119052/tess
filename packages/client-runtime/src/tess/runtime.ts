@@ -17,6 +17,8 @@ import {
   TESS_RUNTIME_MEMORY_PIN_PATH,
   TESS_RUNTIME_PERSONAL_MEMORY_PATH,
   TESS_RUNTIME_PERSONAL_MEMORY_EVENTS_PATH,
+  TESS_RUNTIME_DREAMS_PATH,
+  TESS_RUNTIME_DREAMS_EVENTS_PATH,
   TESS_RUNTIME_PROFILE_EVENTS_PATH,
   TESS_RUNTIME_PROFILE_PATH,
   TESS_RUNTIME_PROFILE_RESET_PATH,
@@ -33,6 +35,7 @@ import {
   TessLiveActivityEvent,
   TessMemoryEvent,
   TessPersonalMemoryEvent,
+  TessDreamEvent,
   TessProactiveEvent,
   TessProfileEvent,
   TessRuntimeSessionEvent,
@@ -49,6 +52,9 @@ import {
   type TessMemorySaveRequest,
   type TessPersonalMemoryAction,
   type TessPersonalMemoryState,
+  type TessDreamAction,
+  type TessDreamSummary,
+  type TessDreamJournal,
   type TessContextPreviewRequest,
   type TessContextPreviewResponse,
   type TessLiveActivityActionResponse,
@@ -112,6 +118,7 @@ const decodeProfileEvent = Schema.decodeUnknownOption(Schema.fromJsonString(Tess
 const decodePersonalMemoryEvent = Schema.decodeUnknownOption(
   Schema.fromJsonString(TessPersonalMemoryEvent),
 );
+const decodeDreamEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessDreamEvent));
 const decodeLiveEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessLiveActivityEvent));
 
 type Fetch = typeof globalThis.fetch;
@@ -533,6 +540,36 @@ export const getTessPersonalMemory = (
     fetchFn,
   ) as Promise<TessPersonalMemoryState>;
 
+export const listTessDreams = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<{ readonly dreams: ReadonlyArray<TessDreamSummary> }> =>
+  call(prepared, TESS_RUNTIME_DREAMS_PATH, { method: "GET" }, fetchFn) as Promise<{
+    readonly dreams: ReadonlyArray<TessDreamSummary>;
+  }>;
+export const getTessDream = (
+  prepared: PreparedConnection,
+  id: string,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<{ readonly dream: TessDreamJournal }> =>
+  call(
+    prepared,
+    `${TESS_RUNTIME_DREAMS_PATH}?${new URLSearchParams({ id })}`,
+    { method: "GET" },
+    fetchFn,
+  ) as Promise<{ readonly dream: TessDreamJournal }>;
+export const actOnTessDream = (
+  prepared: PreparedConnection,
+  action: TessDreamAction,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessMemoryMutationResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_DREAMS_PATH,
+    action,
+    fetchFn,
+  ) as Promise<TessMemoryMutationResponse>;
+
 export const updateTessPersonalMemory = (
   prepared: PreparedConnection,
   action: TessPersonalMemoryAction,
@@ -848,6 +885,7 @@ const openTessEventStream = async <Event>(input: {
 
 export type TessRuntimeProfileEventStream = TessRuntimeEventStream<TessProfileEvent>;
 export type TessPersonalMemoryEventStream = TessRuntimeEventStream<TessPersonalMemoryEvent>;
+export type TessDreamEventStream = TessRuntimeEventStream<TessDreamEvent>;
 export type TessRuntimeLiveActivityEventStream = TessRuntimeEventStream<TessLiveActivityEvent>;
 
 export const streamTessRuntimeProfileEvents = (input: {
@@ -872,6 +910,18 @@ export const streamTessPersonalMemoryEvents = (input: {
     path: TESS_RUNTIME_PERSONAL_MEMORY_EVENTS_PATH,
     decode: decodePersonalMemoryEvent,
     empty: emptyTypedEvents<TessPersonalMemoryEvent>,
+  });
+
+export const streamTessDreamEvents = (input: {
+  readonly prepared: PreparedConnection;
+  readonly signal?: AbortSignal;
+  readonly fetch?: Fetch;
+}): Promise<TessDreamEventStream> =>
+  openTessEventStream({
+    ...input,
+    path: TESS_RUNTIME_DREAMS_EVENTS_PATH,
+    decode: decodeDreamEvent,
+    empty: emptyTypedEvents<TessDreamEvent>,
   });
 
 export const streamTessRuntimeLiveActivityEvents = (input: {

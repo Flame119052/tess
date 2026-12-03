@@ -17,6 +17,8 @@ import {
   TESS_RUNTIME_MEMORY_PIN_PATH,
   TESS_RUNTIME_PERSONAL_MEMORY_PATH,
   TESS_RUNTIME_PERSONAL_MEMORY_EVENTS_PATH,
+  TESS_RUNTIME_DREAMS_PATH,
+  TESS_RUNTIME_DREAMS_EVENTS_PATH,
   TESS_RUNTIME_PROFILE_EVENTS_PATH,
   TESS_RUNTIME_PROFILE_PATH,
   TESS_RUNTIME_PROFILE_RESET_PATH,
@@ -42,6 +44,8 @@ import {
   TessMemorySaveRequest,
   TessPersonalMemoryAction,
   TessPersonalMemoryEvent,
+  TessDreamAction,
+  TessDreamEvent,
   TessProactiveEvaluateRequest,
   TessProactiveEvent,
   TessProactiveSuggestionActionRequest,
@@ -75,6 +79,7 @@ import * as TessIntentDecisionService from "./TessIntentDecisionService.ts";
 import * as TessLiveAwarenessService from "./TessLiveAwarenessService.ts";
 import * as TessMemoryService from "./TessMemoryService.ts";
 import * as TessPersonalMemoryService from "./TessPersonalMemoryService.ts";
+import * as TessDreamService from "./TessDreamService.ts";
 import * as TessProactiveService from "./TessProactiveService.ts";
 import * as TessProfileService from "./TessProfileService.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
@@ -95,6 +100,7 @@ const decodeMemoryCorrect = Schema.decodeUnknownEffect(TessMemoryCorrectRequest)
 const decodeMemoryPin = Schema.decodeUnknownEffect(TessMemoryPinRequest);
 const decodeMemoryForget = Schema.decodeUnknownEffect(TessMemoryForgetRequest);
 const decodePersonalMemoryAction = Schema.decodeUnknownEffect(TessPersonalMemoryAction);
+const decodeDreamAction = Schema.decodeUnknownEffect(TessDreamAction);
 const decodeIntent = Schema.decodeUnknownEffect(TessIntentDecisionRequest);
 const decodeProactiveEvaluate = Schema.decodeUnknownEffect(TessProactiveEvaluateRequest);
 const decodeProactiveAction = Schema.decodeUnknownEffect(TessProactiveSuggestionActionRequest);
@@ -116,6 +122,9 @@ const encodeMemoryEvent = Schema.encodeEffect(
 );
 const encodePersonalMemoryEvent = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(TessPersonalMemoryEvent)),
+);
+const encodeDreamEvent = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.toCodecJson(TessDreamEvent)),
 );
 const encodeProfileEvent = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(TessProfileEvent)),
@@ -505,6 +514,59 @@ const personalMemoryEventsRoute = HttpRouter.add(
   }),
 );
 
+const dreamsGetRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_DREAMS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const dreamId = queryParams(request.url).get("id");
+    const service = yield* TessDreamService.TessDreamService;
+    const result =
+      dreamId === null
+        ? service.list.pipe(Effect.map((dreams) => ({ dreams })))
+        : service.get(dreamId).pipe(Effect.map((dream) => ({ dream })));
+    return yield* result.pipe(
+      Effect.map((value) => HttpServerResponse.jsonUnsafe(value, { headers: NO_STORE })),
+      Effect.catchTags({
+        TessDreamError: (error) =>
+          Effect.succeed(refusal(error.code === "unavailable" ? 503 : 409, error.code)),
+      }),
+    );
+  }),
+);
+
+const dreamsActionRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_DREAMS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeDreamAction);
+    if (body === undefined) return invalidBody("invalid_request");
+    const service = yield* TessDreamService.TessDreamService;
+    return yield* service.act(body).pipe(
+      Effect.map(() => HttpServerResponse.jsonUnsafe({ updated: true }, { headers: NO_STORE })),
+      Effect.catchTags({
+        TessDreamError: (error) =>
+          Effect.succeed(refusal(error.code === "unavailable" ? 503 : 409, error.code)),
+      }),
+    );
+  }),
+);
+
+const dreamsEventsRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_DREAMS_EVENTS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const service = yield* TessDreamService.TessDreamService;
+    return eventStreamResponse(service.events, encodeDreamEvent);
+  }),
+);
+
 const intentRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_INTENT_PATH,
@@ -779,6 +841,9 @@ export const layer = Layer.mergeAll(
   personalMemoryGetRoute,
   personalMemoryActionRoute,
   personalMemoryEventsRoute,
+  dreamsGetRoute,
+  dreamsActionRoute,
+  dreamsEventsRoute,
   intentRoute,
   proactiveListRoute,
   proactiveEvaluateRoute,

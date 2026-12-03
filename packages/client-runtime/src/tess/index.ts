@@ -1,5 +1,6 @@
 export {
   abortTessRuntimeTurn,
+  actOnTessDream,
   confirmTessRuntimeAction,
   correctTessRuntimeMemory,
   decideTessRuntimeIntent,
@@ -11,8 +12,10 @@ export {
   getTessRuntimeLiveActivity,
   getTessRuntimeProfile,
   getTessPersonalMemory,
+  getTessDream,
   getTessRuntimeStatus,
   listTessRuntimeMemories,
+  listTessDreams,
   listTessRuntimeProactiveSuggestions,
   pinTessRuntimeMemory,
   previewTessRuntimeContext,
@@ -25,6 +28,7 @@ export {
   streamTessRuntimeMemoryEvents,
   streamTessRuntimeProfileEvents,
   streamTessPersonalMemoryEvents,
+  streamTessDreamEvents,
   streamTessRuntimeProactiveEvents,
   maintainTessRuntimeSession,
   respondToTessRuntimeSession,
@@ -45,6 +49,7 @@ export type {
   TessRuntimeProactiveEventStream,
   TessRuntimeProfileEventStream,
   TessPersonalMemoryEventStream,
+  TessDreamEventStream,
   TessRuntimeSessionEventStream,
   TessRuntimeTurnStream,
 } from "./runtime.ts";

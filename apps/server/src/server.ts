@@ -69,6 +69,7 @@ import * as TessIntentDecisionService from "./tess/TessIntentDecisionService.ts"
 import * as TessLiveAwarenessService from "./tess/TessLiveAwarenessService.ts";
 import * as TessMemoryService from "./tess/TessMemoryService.ts";
 import * as TessPersonalMemoryService from "./tess/TessPersonalMemoryService.ts";
+import * as TessDreamService from "./tess/TessDreamService.ts";
 import * as TessProactiveService from "./tess/TessProactiveService.ts";
 import * as TessProfileService from "./tess/TessProfileService.ts";
 import * as TessRuntimeService from "./tess/TessRuntimeService.ts";
@@ -925,6 +926,10 @@ const layerTessPersonalMemory = TessPersonalMemoryService.layer.pipe(
   Layer.provide(TessKernel.layer),
   Layer.provide(layerTessMemory),
 );
+const layerTessDream = TessDreamService.layer.pipe(
+  Layer.provide(TessKernel.layer),
+  Layer.provide(layerTessMemory),
+);
 const layerTessProfile = TessProfileService.layer.pipe(Layer.provide(TessKernel.layer));
 const layerTessLive = TessLiveAwarenessService.layer;
 const layerTessProactive = TessProactiveService.layer.pipe(Layer.provide(layerTessLive));
@@ -957,6 +962,7 @@ const layerTessRuntime = Layer.mergeAll(
   layerTessRuntimeCore,
   layerTessMemory,
   layerTessPersonalMemory,
+  layerTessDream,
   layerTessProfile,
   layerTessLive,
   layerTessProactive,

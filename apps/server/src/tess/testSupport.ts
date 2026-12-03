@@ -6,6 +6,7 @@ import * as TessIntentDecisionService from "./TessIntentDecisionService.ts";
 import * as TessLiveAwarenessService from "./TessLiveAwarenessService.ts";
 import * as TessMemoryService from "./TessMemoryService.ts";
 import * as TessPersonalMemoryService from "./TessPersonalMemoryService.ts";
+import * as TessDreamService from "./TessDreamService.ts";
 import * as TessProactiveService from "./TessProactiveService.ts";
 import * as TessProfileService from "./TessProfileService.ts";
 
@@ -130,6 +131,12 @@ export const makeTessRuntimeTestSupport = (overrides?: {
     }),
     Layer.succeed(TessPersonalMemoryService.TessPersonalMemoryService, {
       state: Effect.succeed({ card: { text: "", bytes: 0 }, aliases: [], neverSay: [] }),
+      act: () => Effect.void,
+      events: Stream.empty,
+    }),
+    Layer.succeed(TessDreamService.TessDreamService, {
+      list: Effect.succeed([]),
+      get: () => Effect.fail(new TessDreamService.TessDreamError({ code: "conflict_or_missing" })),
       act: () => Effect.void,
       events: Stream.empty,
     }),

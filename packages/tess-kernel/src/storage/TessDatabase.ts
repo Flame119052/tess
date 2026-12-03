@@ -46,7 +46,7 @@ const schema = `
     subject TEXT NOT NULL, scope TEXT NOT NULL, text TEXT NOT NULL, reason TEXT NOT NULL,
     sources TEXT NOT NULL, target_id TEXT, target_revision INTEGER,
     status TEXT NOT NULL CHECK(status IN ('pending','accepted','rejected','rolled_back')),
-    result_id TEXT, result_revision INTEGER, previous_text TEXT
+    result_id TEXT, result_revision INTEGER, previous_text TEXT, layer TEXT NOT NULL DEFAULT 'semantic'
   ) STRICT;
   CREATE TABLE IF NOT EXISTS memory_aliases (
     id TEXT PRIMARY KEY, phrase TEXT NOT NULL, entity_id TEXT NOT NULL, scope TEXT NOT NULL,
@@ -89,6 +89,12 @@ export class TessDatabase {
         if (!columns.some((column) => column.name === "layer")) {
           this.sql.exec(
             "ALTER TABLE memories ADD COLUMN layer TEXT NOT NULL DEFAULT 'semantic'; UPDATE memories SET layer=kind;",
+          );
+        }
+        const dreamColumns = this.sql.prepare("PRAGMA table_info(dream_changes)").all();
+        if (!dreamColumns.some((column) => column.name === "layer")) {
+          this.sql.exec(
+            "ALTER TABLE dream_changes ADD COLUMN layer TEXT NOT NULL DEFAULT 'semantic'",
           );
         }
       });

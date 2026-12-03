@@ -1,16 +1,17 @@
 import * as NodeCrypto from "node:crypto";
 import { HashChainLedger } from "../ledger/HashChainLedger.ts";
-import type { MemorySubject } from "../memory/MemoryStore.ts";
+import type { MemoryLayer, MemorySubject } from "../memory/MemoryStore.ts";
 import { redact } from "../memory/redact.ts";
 import type { TessDatabase } from "../storage/TessDatabase.ts";
 
-type Proposal = {
+export type DreamProposal = {
   readonly subject: MemorySubject;
   readonly scope: string;
   readonly text: string;
   readonly reason: string;
   readonly sourceIds: readonly string[];
   readonly targetId?: string;
+  readonly layer?: MemoryLayer;
 };
 
 const clean = (value: string, limit: number) => {
@@ -28,7 +29,7 @@ export class DreamJournal {
     this.#ledger = new HashChainLedger(db);
   }
 
-  propose(model: string, proposals: readonly Proposal[]) {
+  propose(model: string, proposals: readonly DreamProposal[]) {
     if (!proposals.length || proposals.length > 100) throw new Error("Invalid dream size.");
     const dreamId = NodeCrypto.randomUUID();
     this.#db.transaction(() => {
@@ -53,15 +54,18 @@ export class DreamJournal {
             ? undefined
             : this.#db.sql
                 .prepare(
-                  "SELECT id,revision FROM memories WHERE id=? AND scope=? AND subject=? AND supersededBy IS NULL",
+                  "SELECT id,revision,text,layer FROM memories WHERE id=? AND scope=? AND subject=? AND supersededBy IS NULL",
                 )
                 .get(proposal.targetId, proposal.scope, proposal.subject);
         if (proposal.targetId !== undefined && !target)
           throw new Error("Dream target is unavailable.");
+        const layer = proposal.layer ?? (target ? String(target.layer) : "semantic");
+        if (!["semantic", "episodic", "procedural", "profile"].includes(layer))
+          throw new Error("Invalid dream layer.");
         this.#db.sql
           .prepare(`INSERT INTO dream_changes
-          (id,dream_id,subject,scope,text,reason,sources,target_id,target_revision,status)
-          VALUES(?,?,?,?,?,?,?,?,?,'pending')`)
+          (id,dream_id,subject,scope,text,reason,sources,target_id,target_revision,status,previous_text,layer)
+          VALUES(?,?,?,?,?,?,?,?,?,'pending',?,?)`)
           .run(
             NodeCrypto.randomUUID(),
             dreamId,
@@ -72,6 +76,8 @@ export class DreamJournal {
             JSON.stringify(sources),
             target?.id ?? null,
             target?.revision ?? null,
+            target?.text ?? null,
+            layer,
           );
       }
       this.#ledger.append("propose", dreamId, proposals.length);
@@ -86,9 +92,65 @@ export class DreamJournal {
     if (!dream) throw new Error("Unknown dream.");
     const changes = this.#db.sql
       .prepare(`SELECT id,subject,scope,text,reason,sources,target_id,target_revision,
-      status,result_id,result_revision FROM dream_changes WHERE dream_id=? ORDER BY rowid`)
+      status,result_id,result_revision,previous_text,layer FROM dream_changes WHERE dream_id=? ORDER BY rowid`)
       .all(dreamId);
-    return { dream, changes };
+    if (dream.status !== "ready" && dream.status !== "rolled_back")
+      throw new Error("Invalid dream state.");
+    return {
+      id: String(dream.id),
+      created: Number(dream.created),
+      model: String(dream.model),
+      status: dream.status,
+      changes: changes.map((row) => {
+        if (
+          row.status !== "pending" &&
+          row.status !== "accepted" &&
+          row.status !== "rejected" &&
+          row.status !== "rolled_back"
+        )
+          throw new Error("Invalid dream change state.");
+        const parsed: unknown = JSON.parse(String(row.sources));
+        if (!Array.isArray(parsed)) throw new Error("Invalid dream evidence.");
+        const sources = parsed.map((source: unknown) => {
+          if (
+            !source ||
+            typeof source !== "object" ||
+            !("id" in source) ||
+            !("revision" in source) ||
+            typeof source.id !== "string" ||
+            typeof source.revision !== "number"
+          )
+            throw new Error("Invalid dream evidence.");
+          return { id: source.id, revision: source.revision };
+        });
+        return {
+          id: String(row.id),
+          subject: String(row.subject),
+          scope: String(row.scope),
+          text: String(row.text),
+          reason: String(row.reason),
+          layer: String(row.layer),
+          sources,
+          targetId: row.target_id === null ? null : String(row.target_id),
+          targetRevision: row.target_revision === null ? null : Number(row.target_revision),
+          previousText: row.previous_text === null ? null : String(row.previous_text),
+          status: row.status,
+          resultId: row.result_id === null ? null : String(row.result_id),
+        };
+      }),
+    };
+  }
+
+  listRuns() {
+    return this.#db.sql
+      .prepare("SELECT id,created,model,status FROM dream_runs ORDER BY created DESC,id LIMIT 100")
+      .all()
+      .map((row) => ({
+        id: String(row.id),
+        created: Number(row.created),
+        model: String(row.model),
+        status: String(row.status),
+      }));
   }
 
   reject(changeId: string) {
@@ -133,15 +195,17 @@ export class DreamJournal {
           .run(resultId, String(change.target_id));
       }
       this.#db.sql
-        .prepare(`INSERT INTO memories(id,kind,text,scope,provenance,confidence,created,subject)
-        VALUES(?,'semantic',?,?,?,1,?,?)`)
+        .prepare(`INSERT INTO memories(id,kind,text,scope,provenance,confidence,created,subject,layer)
+        VALUES(?,?,?,?,?,1,?,?,?)`)
         .run(
           resultId,
+          change.layer === "episodic" ? "episodic" : "semantic",
           String(change.text),
           String(change.scope),
           `dream:${String(change.dream_id)}`,
           this.#db.now(),
           String(change.subject),
+          String(change.layer),
         );
       this.#db.sql
         .prepare(`UPDATE dream_changes SET status='accepted',result_id=?,result_revision=1,

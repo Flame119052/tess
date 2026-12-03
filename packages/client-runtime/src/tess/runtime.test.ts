@@ -5,6 +5,10 @@ import type { PreparedConnection } from "../connection/model.ts";
 import {
   decideTessRuntimeIntent,
   correctTessRuntimeMemory,
+  actOnTessDream,
+  getTessDream,
+  listTessDreams,
+  streamTessDreamEvents,
   dismissTessRuntimeLiveActivity,
   dismissTessRuntimeProactiveSuggestion,
   editTessRuntimeMemory,
@@ -83,6 +87,23 @@ const collect = async (events: AsyncIterable<{ readonly type: string }>) => {
 };
 
 describe("Tess runtime client", () => {
+  it("loads dream journals, takes review actions and listens for updates", async () => {
+    const journal = { id: "dream-1", created: 1, model: "test", status: "ready", changes: [] };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(Response.json({ dreams: [journal] }))
+      .mockResolvedValueOnce(Response.json({ dream: journal }))
+      .mockResolvedValueOnce(Response.json({ updated: true }))
+      .mockResolvedValueOnce(sseResponse([{ type: "dream_changed" }]));
+    const connection = prepared(bearer);
+    expect((await listTessDreams(connection, fetchMock)).dreams).toHaveLength(1);
+    expect((await getTessDream(connection, "dream-1", fetchMock)).dream.id).toBe("dream-1");
+    expect(
+      await actOnTessDream(connection, { type: "rollback", dreamId: "dream-1" }, fetchMock),
+    ).toEqual({ updated: true });
+    const events = await streamTessDreamEvents({ prepared: connection, fetch: fetchMock });
+    expect(await collect(events.events)).toEqual([{ type: "dream_changed" }]);
+  });
   it("submits a revision-bound correction", async () => {
     const fetchMock = vi.fn<Fetch>().mockResolvedValueOnce(Response.json({ id: "new-memory" }));
     const input = {

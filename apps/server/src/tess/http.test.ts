@@ -18,6 +18,7 @@ import {
   TESS_RUNTIME_MEMORY_PATH,
   TESS_RUNTIME_MEMORY_CORRECT_PATH,
   TESS_RUNTIME_PERSONAL_MEMORY_PATH,
+  TESS_RUNTIME_DREAMS_PATH,
   TESS_RUNTIME_PROFILE_EVENTS_PATH,
   TESS_RUNTIME_PROFILE_PATH,
   TESS_RUNTIME_PROFILE_RESET_PATH,
@@ -348,6 +349,12 @@ describe("Tess runtime routes", () => {
           postJson(TESS_RUNTIME_PERSONAL_MEMORY_PATH, { type: "alias_remove", id: "one" }, call),
         );
         expect(validPersonal.status).toBe(200);
+        const dreams = yield* Effect.promise(() => call(TESS_RUNTIME_DREAMS_PATH));
+        expect(yield* Effect.promise(() => dreams.json())).toEqual({ dreams: [] });
+        const invalidDream = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_DREAMS_PATH, { type: "rollback" }, call),
+        );
+        expect(invalidDream.status).toBe(400);
         const intent = yield* Effect.promise(() =>
           postJson(
             TESS_RUNTIME_INTENT_PATH,
