@@ -4,13 +4,16 @@ import * as NodePath from "@effect/platform-node/NodePath";
 import {
   type OrchestrationV2ThreadShellSnapshot,
   ProjectId,
+  type ServerSettingsError,
   ThreadId,
+  type TessRuntimeSessionEvent,
   type TessRuntimeStreamEvent,
   type TessTraceMessage,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
+import * as PlatformError from "effect/PlatformError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -18,6 +21,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Queue from "effect/Queue";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -259,8 +263,8 @@ interface RuntimeFixture {
 /** Runs `body` with a fast runtime built from `options` and a trace log in a temporary folder. */
 const withRuntime = <A, E>(
   options: Omit<RuntimeOptions, "tracesPath">,
-  body: (fixture: RuntimeFixture) => Effect.Effect<A, E>,
-): Effect.Effect<A, E> =>
+  body: (fixture: RuntimeFixture) => Effect.Effect<A, E, Scope.Scope>,
+): Effect.Effect<A, E | PlatformError.PlatformError | ServerSettingsError> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const directory = yield* fs.makeTempDirectoryScoped({ prefix: "tess-runtime-" });
@@ -357,7 +361,8 @@ describe("TessRuntimeService", () => {
           expect(sent).toHaveLength(2);
           const followUp: ReadonlyArray<TessTraceMessage> = sent[1]!.messages;
           const assistantTurn = followUp.find(
-            (message) => message.role === "assistant" && message.tool_calls !== undefined,
+            (message): message is Extract<TessTraceMessage, { readonly role: "assistant" }> =>
+              message.role === "assistant" && message.tool_calls !== undefined,
           );
           const toolTurn = followUp.findLast((message) => message.role === "tool");
           expect(assistantTurn?.tool_calls?.[0]?.function.name).toBe("get_current_time");
