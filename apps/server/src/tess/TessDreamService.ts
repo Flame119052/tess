@@ -161,10 +161,10 @@ export const layer = Layer.effect(
           : power?.idleSeconds != null
             ? Math.max(0, power.idleSeconds * 1000)
             : 0;
-      const session = Option.isSome(lifecycleOption)
-        ? yield* lifecycleOption.value.status().pipe(Effect.orElseSucceed(() => null))
-        : null;
-      return { machineIdleMs, sessionIdleMs: session?.idleMs ?? 0 };
+      const sessionIdleMs = Option.isSome(lifecycleOption)
+        ? yield* lifecycleOption.value.minimumIdleMs.pipe(Effect.orElseSucceed(() => 0))
+        : 0;
+      return { machineIdleMs, sessionIdleMs };
     });
 
     const planWithModel = Effect.fn("TessDreamService.planWithModel")(function* (input: {

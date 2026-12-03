@@ -486,6 +486,7 @@ it.effect("requires fresh machine and session idle evidence for scheduled dreami
       ),
     });
     const session = Layer.mock(TessSessionLifecycle.TessSessionLifecycle)({
+      minimumIdleMs: Effect.succeed(120_000),
       status: () =>
         Effect.succeed({
           sessionId: "default",
