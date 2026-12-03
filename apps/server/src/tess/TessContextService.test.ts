@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 import * as ServerConfig from "../config.ts";
 import { ThreadSearch } from "../orchestration-v2/ThreadSearch.ts";
 import { ProjectService } from "../project/ProjectService.ts";
+import * as TessActivityAwarenessService from "./TessActivityAwarenessService.ts";
 import * as TessContextService from "./TessContextService.ts";
 import * as TessKernel from "./TessKernelService.ts";
 import * as TessLiveAwarenessService from "./TessLiveAwarenessService.ts";
@@ -31,12 +32,31 @@ const layerNoArchivedSessions = Layer.mock(TessSessionArchiveService.TessSession
   latestSummary: () =>
     Effect.succeed("Previous Tess session summary: Krish discussed the runtime kernel."),
 });
+const activityStatus = {
+  settings: { enabled: true, pausedUntil: null, excludedApps: [], retentionDays: 7 },
+  recording: true,
+  permission: "granted" as const,
+  permissionDetail: null,
+  storageBytes: 128,
+  eventCount: 2,
+  lastEventAt: "2026-12-03T09:14:00.000Z",
+  lastWriteAt: "2026-12-03T09:14:00.000Z",
+  latestActivity: null,
+  nowText: "Now: T3 Code · Tess runtime kernel · 2m",
+  recentText: "Prev: Safari · Tess issue · 8m",
+  lastRollupAt: null,
+  rollupCount: 0,
+};
+const layerActivity = Layer.mock(TessActivityAwarenessService.TessActivityAwarenessService)({
+  status: Effect.succeed(activityStatus),
+});
 
 const layerContextOnly = TessContextService.layer.pipe(
   Layer.provide(layerKernel),
   Layer.provide(layerProfile),
   Layer.provide(TessLiveAwarenessService.layerState),
   Layer.provide(layerNoArchivedSessions),
+  Layer.provide(layerActivity),
   Layer.provide(
     Layer.mock(ThreadSearch)({
       searchThreads: () =>
@@ -119,13 +139,24 @@ it.effect(
       expect(assembled.text).toContain("Thread: Tess runtime kernel");
       expect(assembled.text).toContain("Recent: Krish: We were talking");
       expect(assembled.text).toContain("Preferred tone: direct");
-      expect(assembled.text).toContain("Live activity:");
-      expect(assembled.text).toContain("CI is failing");
+      expect(assembled.text).toContain("Now: T3 Code · Tess runtime kernel · 2m");
+      expect(assembled.text).not.toContain("Recent activity:");
       expect(Buffer.byteLength(assembled.text)).toBeLessThanOrEqual(1_200);
       expect(Number.isFinite(assembled.assemblyMs)).toBe(true);
       expect(assembled.assemblyMs).toBeGreaterThanOrEqual(0);
       expect(assembled.assemblyMs).toBeLessThan(100);
       expect(assembled.sourceBytes).toBe(Buffer.byteLength(assembled.text));
+
+      const chat = yield* contexts.assemble({
+        input: "the system I was talking about",
+        messages: [],
+        providerInstanceId: "codex",
+        model: "gpt-5",
+        mode: "chat",
+      });
+      expect(chat.text).toContain("Recent activity: Prev: Safari · Tess issue · 8m");
+      expect(chat.text).toContain("Live activity:");
+      expect(chat.text).toContain("CI is failing");
     }).pipe(Effect.provide(layerTest), Effect.scoped),
 );
 

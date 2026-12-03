@@ -30,6 +30,16 @@ import {
   TESS_RUNTIME_SESSION_READ_PATH,
   TESS_RUNTIME_SESSION_DELETE_PATH,
   TESS_RUNTIME_SESSION_ARCHIVE_EVENTS_PATH,
+  TESS_RUNTIME_ACTIVITY_PATH,
+  TESS_RUNTIME_ACTIVITY_LIST_PATH,
+  TESS_RUNTIME_ACTIVITY_PAUSE_PATH,
+  TESS_RUNTIME_ACTIVITY_RESUME_PATH,
+  TESS_RUNTIME_ACTIVITY_EXCLUDE_PATH,
+  TESS_RUNTIME_ACTIVITY_INCLUDE_PATH,
+  TESS_RUNTIME_ACTIVITY_DELETE_PATH,
+  TESS_RUNTIME_ACTIVITY_DEEP_LOOK_PATH,
+  TESS_RUNTIME_ACTIVITY_ROLLUP_PATH,
+  TESS_RUNTIME_ACTIVITY_EVENTS_PATH,
   TESS_RUNTIME_STATUS_PATH,
   TESS_RUNTIME_TRACES_PATH,
   TESS_RUNTIME_TURN_PATH,
@@ -56,6 +66,12 @@ import {
   TessRuntimeSessionRespondRequest,
   TessSessionArchiveDeleteRequest,
   TessSessionArchiveEvent,
+  TessActivityAppRuleRequest,
+  TessActivityDeepLookRequest,
+  TessActivityDeleteRequest,
+  TessActivityEvent,
+  TessActivityListRequest,
+  TessActivityPauseRequest,
   TessRuntimeStreamEvent,
   TessRuntimeTurnRequest,
 } from "@t3tools/contracts";
@@ -70,6 +86,7 @@ import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { eventStreamResponse } from "../eventStreamResponse.ts";
+import * as TessActivityAwarenessService from "./TessActivityAwarenessService.ts";
 import * as TessContextService from "./TessContextService.ts";
 import * as TessIntentDecisionService from "./TessIntentDecisionService.ts";
 import * as TessLiveAwarenessService from "./TessLiveAwarenessService.ts";
@@ -101,6 +118,12 @@ const decodeLiveEnabled = Schema.decodeUnknownEffect(TessLiveActivitySetEnabledR
 const decodeLiveAction = Schema.decodeUnknownEffect(TessLiveActivityActionRequest);
 const decodeContextPreview = Schema.decodeUnknownEffect(TessContextPreviewRequest);
 const decodeArchiveSessionAction = Schema.decodeUnknownEffect(TessSessionArchiveDeleteRequest);
+const decodeActivityList = Schema.decodeUnknownEffect(TessActivityListRequest);
+const decodeActivityPause = Schema.decodeUnknownEffect(TessActivityPauseRequest);
+const decodeActivityAppRule = Schema.decodeUnknownEffect(TessActivityAppRuleRequest);
+const decodeActivityDelete = Schema.decodeUnknownEffect(TessActivityDeleteRequest);
+const decodeActivityDeepLook = Schema.decodeUnknownEffect(TessActivityDeepLookRequest);
+
 const encodeStreamEvent = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(TessRuntimeStreamEvent)),
 );
@@ -122,6 +145,10 @@ const encodeLiveEvent = Schema.encodeEffect(
 const encodeArchiveEvent = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(TessSessionArchiveEvent)),
 );
+const encodeActivityEvent = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.toCodecJson(TessActivityEvent)),
+);
+
 const decodeLimit = Schema.decodeUnknownOption(
   Schema.NumberFromString.check(Schema.isBetween({ minimum: 1, maximum: 500 })),
 );
@@ -725,6 +752,155 @@ const sessionArchiveEventsRoute = HttpRouter.add(
   }),
 );
 
+const activityRefusal = (error: TessActivityAwarenessService.TessActivityAwarenessError) =>
+  refusal(
+    error.code === "invalid_request"
+      ? 400
+      : error.code === "secure_input"
+        ? 422
+        : error.code === "permission_missing" || error.code === "unsupported"
+          ? 503
+          : 500,
+    error.code,
+  );
+
+const activityResponse = <A>(
+  effect: Effect.Effect<A, TessActivityAwarenessService.TessActivityAwarenessError>,
+  encode: (value: A) => unknown,
+) =>
+  effect.pipe(
+    Effect.map((value) => HttpServerResponse.jsonUnsafe(encode(value), { headers: NO_STORE })),
+    Effect.catchTags({
+      TessActivityAwarenessError: (error) => Effect.succeed(activityRefusal(error)),
+    }),
+  );
+
+const activityStatusRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_ACTIVITY_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return yield* activityResponse(awareness.status, (status) => ({ status }));
+  }),
+);
+
+const activityListRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_ACTIVITY_LIST_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeActivityList);
+    if (body === undefined) return invalidBody("invalid_request");
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return yield* activityResponse(awareness.list(body), (entries) => entries);
+  }),
+);
+
+const activityPauseRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_ACTIVITY_PAUSE_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeActivityPause);
+    if (body === undefined) return invalidBody("invalid_request");
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return yield* activityResponse(awareness.pause(body.durationMs), (status) => ({ status }));
+  }),
+);
+
+const activityResumeRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_ACTIVITY_RESUME_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return yield* activityResponse(awareness.resume(), (status) => ({ status }));
+  }),
+);
+
+const activityExcludeRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_ACTIVITY_EXCLUDE_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeActivityAppRule);
+    if (body === undefined) return invalidBody("invalid_request");
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return yield* activityResponse(awareness.exclude(body.app), (status) => ({ status }));
+  }),
+);
+
+const activityIncludeRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_ACTIVITY_INCLUDE_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeActivityAppRule);
+    if (body === undefined) return invalidBody("invalid_request");
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return yield* activityResponse(awareness.include(body.app), (status) => ({ status }));
+  }),
+);
+
+// Deleting activity is the privacy reverse action; lifecycle retention never depends on it.
+const activityDeleteRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_ACTIVITY_DELETE_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeActivityDelete);
+    if (body === undefined) return invalidBody("invalid_request");
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return yield* activityResponse(awareness.deleteRange(body), (deleted) => deleted);
+  }),
+);
+
+const activityDeepLookRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_ACTIVITY_DEEP_LOOK_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeActivityDeepLook);
+    if (body === undefined) return invalidBody("invalid_request");
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return yield* activityResponse(
+      awareness.deepLook({ keep: body.keep ?? false, maxChars: body.maxChars ?? 4_000 }),
+      (result) => result,
+    );
+  }),
+);
+
+const activityRollupRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_ACTIVITY_ROLLUP_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return yield* activityResponse(awareness.rollupNow(), (result) => result);
+  }),
+);
+
+const activityEventsRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_ACTIVITY_EVENTS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return eventStreamResponse(awareness.events, encodeActivityEvent);
+  }),
+);
+
 const contextPreviewRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_CONTEXT_PREVIEW_PATH,
@@ -799,5 +975,15 @@ export const layer = Layer.mergeAll(
   sessionArchiveReadRoute,
   sessionArchiveDeleteRoute,
   sessionArchiveEventsRoute,
+  activityStatusRoute,
+  activityListRoute,
+  activityPauseRoute,
+  activityResumeRoute,
+  activityExcludeRoute,
+  activityIncludeRoute,
+  activityDeleteRoute,
+  activityDeepLookRoute,
+  activityRollupRoute,
+  activityEventsRoute,
   contextPreviewRoute,
 );

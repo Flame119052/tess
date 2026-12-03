@@ -7,6 +7,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { ProjectService } from "../project/ProjectService.ts";
 import { ThreadSearch } from "../orchestration-v2/ThreadSearch.ts";
+import { TessActivityAwarenessService } from "./TessActivityAwarenessService.ts";
 import { TessKernelService } from "./TessKernelService.ts";
 import { TessLiveAwarenessService } from "./TessLiveAwarenessService.ts";
 import { TessProfileService } from "./TessProfileService.ts";
@@ -111,6 +112,7 @@ export const layer = Layer.effect(
     const profiles = yield* TessProfileService;
     const live = yield* TessLiveAwarenessService;
     const archives = yield* TessSessionArchiveService;
+    const activity = yield* TessActivityAwarenessService;
 
     const assemble: TessContextService["Service"]["assemble"] = Effect.fn(
       "TessContextService.assemble",
@@ -145,6 +147,9 @@ export const layer = Layer.effect(
         messages.length === 0
           ? archives.latestSummary(sessionId).pipe(Effect.orElseSucceed(() => null))
           : Effect.succeed(null);
+      const activityEffect = retentionOk
+        ? activity.status.pipe(Effect.orElseSucceed(() => null))
+        : Effect.succeed(null);
 
       const [
         kernelResult,
@@ -153,6 +158,7 @@ export const layer = Layer.effect(
         ownerProfile,
         liveSummary,
         previousSession,
+        activityStatus,
       ] = yield* Effect.all(
         [
           memoryEffect,
@@ -161,6 +167,7 @@ export const layer = Layer.effect(
           profileEffect,
           liveEffect,
           previousSessionEffect,
+          activityEffect,
         ],
         { concurrency: "unbounded" },
       );
@@ -236,6 +243,18 @@ export const layer = Layer.effect(
         threads: threadLines,
         recentTranscript: transcriptLines(messages.slice(-8), input),
         sources: [
+          {
+            name: "Now",
+            text: activityStatus?.nowText?.replace(/^Now:\s*/, "") ?? "",
+            priority: 100,
+            budget: mode === "voice" ? 80 : 200,
+          },
+          {
+            name: "Recent activity",
+            text: mode === "voice" ? "" : (activityStatus?.recentText ?? ""),
+            priority: 70,
+            budget: mode === "voice" ? 0 : 300,
+          },
           {
             name: "Previous session",
             text: previousSession ?? "",
