@@ -9,9 +9,7 @@ export interface SpeechSegmentPlan {
 }
 
 export interface ParsedExpressiveSpeech {
-  /** Clean text safe for chat UI, logs, and non-expressive TTS (zero directive markers). */
   readonly displayText: string;
-  /** Structured segment plan for Kokoro-82M prosody/speed/pause shaping or richer TTS backends. */
   readonly segments: readonly SpeechSegmentPlan[];
   readonly dominantTone: ExpressiveTone;
 }
@@ -38,9 +36,6 @@ const EMPHASIS_TAG_RE = /<em\b[^>]*>(.*?)<\/em>/gi;
 const ANY_DIRECTIVE_RE =
   /<(?:tone\s+style="[a-z_]+"|\/tone|pause\s+ms="\d{2,4}"\s*\/?|em\b[^>]*|\/em)>/gi;
 
-/**
- * Strips all invisible expressive speech directives so visible UI text never leaks tags.
- */
 export function stripExpressiveDirectives(raw: string): string {
   return raw
     .replace(EMPHASIS_TAG_RE, "$1")
@@ -50,11 +45,6 @@ export function stripExpressiveDirectives(raw: string): string {
     .trim();
 }
 
-/**
- * Backend-neutral ExpressiveSpeechContract parser (Issue #6).
- * Converts inline model speech directives (`<tone style="dry_wit">`, `<pause ms="250"/>`, `<em>...</em>`)
- * into clean visible text + TTS renderer segments with speed/pause/emphasis hints.
- */
 export function parseExpressiveSpeech(raw: string): ParsedExpressiveSpeech {
   const displayText = stripExpressiveDirectives(raw);
   const tokenRe = /<tone\s+style="([a-z_]+)"\s*\/?>|<\/tone>|<pause\s+ms="(\d{2,4})"\s*\/?>/gi;
@@ -111,9 +101,6 @@ export function parseExpressiveSpeech(raw: string): ParsedExpressiveSpeech {
   return { displayText, segments, dominantTone };
 }
 
-/**
- * Computes Kokoro-82M synthesis parameters for one speech segment while clamping to natural bounds.
- */
 export function toKokoroSegmentOptions(
   segment: SpeechSegmentPlan,
   baseSpeed = 1.0,

@@ -125,10 +125,6 @@ function linearSlope(points: readonly { readonly t: number; readonly y: number }
   return den < 1e-9 ? 0 : num / den;
 }
 
-/**
- * Deterministic pre-VAD prosody analyzer operating on raw 16 kHz mono float32 PCM.
- * Must receive raw pre-VAD audio so micro-pauses and timing cues stay intact (Issue #6).
- */
 export function analyzePreVadProsody(
   pcm: Float32Array,
   options?: { readonly sampleRate?: number; readonly baseline?: OwnerProsodyBaseline },
@@ -259,7 +255,6 @@ export function analyzePreVadProsody(
       ? linearSlope(voicedPoints.map((p) => ({ t: p.t, y: 12 * Math.log2(p.hz / pitchMedianHz) })))
       : 0;
 
-  // Estimate syllable nuclei from smoothed active-energy peaks separated by >= 120 ms.
   let syllablePeaks = 0;
   let lastPeakFrame = -20;
   for (let i = 2; i < frameCount - 2; i++) {
@@ -381,15 +376,11 @@ export function analyzePreVadProsody(
   return { features, tone, sarcasmCue, arousal, confidence, cues };
 }
 
-/**
- * Formats the compact `<heard .../>` XML cue tag expected by Issue #7's ContextAssembler `[C]` tail.
- */
 export function formatHeardAffectTag(result: VoiceAffectResult): string {
   const cueAttr = result.cues.length > 0 ? ` cues="${result.cues.slice(0, 3).join(",")}"` : "";
   return `<heard tone="${result.tone}" sarcasm="${result.sarcasmCue}" arousal="${result.arousal.toFixed(2)}" confidence="${result.confidence.toFixed(2)}"${cueAttr}/>`;
 }
 
-/** Computes an owner-specific z-score baseline from a list of real pre-VAD clips (Issue #6 v2). */
 export function calibrateOwnerProsodyBaseline(
   clips: readonly Float32Array[],
   sampleRate = SAMPLE_RATE,

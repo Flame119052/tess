@@ -40,7 +40,6 @@ const DEFAULT_CONFIG: FailoverConfig = {
   homeReturnQuorumMs: 10_000,
 };
 
-/** Single-active-host lease coordinator: fresh home heartbeats win; VPS takes over only after expiry. */
 export function evaluateFailoverLease(input: {
   readonly currentLease: LeaseState | null;
   readonly homeHeartbeat: HostHeartbeat | null;
@@ -90,7 +89,6 @@ export function evaluateFailoverLease(input: {
     throw new Error("No live Tess host heartbeat available.");
   }
 
-  // Case 1: iMac currently holds the lease.
   if (currentLease.activeRole === "imac_home") {
     if (homeFresh) {
       return {
@@ -133,7 +131,6 @@ export function evaluateFailoverLease(input: {
     };
   }
 
-  // Case 2: paperclip-vps currently holds the lease.
   const homeStableDuration =
     homeFresh && input.homeOnlineSinceMs !== null ? nowMs - input.homeOnlineSinceMs : 0;
   const homeCaughtUp =

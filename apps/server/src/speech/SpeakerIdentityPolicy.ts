@@ -86,7 +86,6 @@ export function evaluateVoiceAuthority(
     };
   }
 
-  // privileged
   if (!verification) {
     return { allowed: false, requiresTapConfirm: true, reason: "voice_check_missing" };
   }

@@ -15,10 +15,6 @@ export interface WakeDetectionEvent {
   readonly source: "openwakeword_onnx" | "stt_regex_fallback";
 }
 
-/**
- * Splits arbitrary incoming 16 kHz float32 PCM chunks into exact 80 ms (1280-sample) int16 frames
- * expected by openWakeWord (Issue #9), retaining trailing partial samples across calls.
- */
 export class Pcm80msFrameChunker {
   private residual = new Int16Array(0);
 
@@ -55,11 +51,8 @@ export class Pcm80msFrameChunker {
   }
 }
 
-/**
- * Debounced wake trigger with hysteresis and cooldown so a single "Tess" utterance fires once,
- * and falls back gracefully to STT + regex when no trained `tess.onnx` model is installed.
- */
 export class WakeDetectorStateMachine {
+  // openWakeWord 0.6.0 patience drops zeroed scores, so the streak lives here.
   private consecutiveHits = 0;
   private lastTriggeredAtMs = -Infinity;
   private frameIndex = 0;
