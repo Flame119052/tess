@@ -117,7 +117,7 @@ const makeTessUserMessage = (text: string): SDKUserMessage => ({
 const queryFactory: ClaudeTessQueryFactory = ({ prompt, options }) => query({ prompt, options });
 
 const claudeMcpServers = (
-  servers: Parameters<ProviderTessCapability["openSession"]>[0]["mcpServers"],
+  servers: NonNullable<Parameters<ProviderTessCapability["openSession"]>[0]["mcpServers"]>,
 ): NonNullable<ClaudeQueryOptions["mcpServers"]> =>
   Object.fromEntries(
     servers.map((server) => [

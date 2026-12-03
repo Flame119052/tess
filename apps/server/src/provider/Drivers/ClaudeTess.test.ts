@@ -189,6 +189,8 @@ const makeCapability = (scripts: Array<ReadonlyArray<SDKMessage>>) => {
   return { optionsSeen, queries, queryFactory };
 };
 
+const testPathEnvironment = process.env.PATH;
+
 const openTestSession = (
   scripts: Array<ReadonlyArray<SDKMessage>>,
   testOptions: { readonly configuration?: "lean" | "default" } = {},
@@ -197,7 +199,7 @@ const openTestSession = (
     const fake = makeCapability(scripts);
     const capability = yield* makeClaudeTessCapability({
       settings: decodeSettings({ binaryPath: "/usr/local/bin/claude" }),
-      environment: { PATH: process.env.PATH, CLAUDE_CONFIG_DIR: "/tmp/tess-test-claude" },
+      environment: { PATH: testPathEnvironment, CLAUDE_CONFIG_DIR: "/tmp/tess-test-claude" },
       cwd: "/tmp",
       queryFactory: fake.queryFactory,
       ...(testOptions.configuration === undefined
