@@ -88,6 +88,7 @@ describe("interpretTtsDirection", () => {
     });
     expect(renderHints("energetic, don't overdo it").exaggeration).toBe(0.3);
     expect(renderHints("Excited — don’t overdo it").exaggeration).toBe(0.3);
+    expect(renderHints("urgent but controlled").exaggeration).toBe(0.3);
     expect(renderHints("dry, understated").exaggeration).toBe(0.2);
   });
 

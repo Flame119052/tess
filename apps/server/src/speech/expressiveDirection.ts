@@ -78,7 +78,7 @@ const DIRECTION_CUES: readonly DirectionCue[] = [
   },
   {
     id: "calm",
-    pattern: /\b(?:calm|calmly|relaxed|steady|soothing)\b/gu,
+    pattern: /\b(?:calm|calmly|relaxed|soothing)\b/gu,
     exaggeration: 0.4,
     rateScale: 0.96,
   },
@@ -119,9 +119,10 @@ const DIRECTION_CUES: readonly DirectionCue[] = [
 ];
 
 const RESTRAINT_PATTERN =
-  /\b(?:subtle|subtly|understated|restrained|low[- ]key|underplayed|underplay it|(?:don't|do not) overdo(?: it)?|not too much)\b/gu;
+  /\b(?:subtle|subtly|understated|restrained|controlled|low[- ]key|underplayed|underplay it|(?:don't|do not) overdo(?: it)?|not too much)\b/gu;
 
-const SOFTENER_PATTERN = /\b(?:slightly|a little|a bit|a touch|somewhat|faintly)\b/gu;
+const SOFTENER_PATTERN =
+  /\b(?:slightly|a little|a bit|a touch|somewhat|faintly|quiet|quietly|lightly)\b/gu;
 
 const TAG_PATTERNS: ReadonlyArray<readonly [ParalinguisticTag, RegExp]> = [
   ["[sigh]", /\bsigh(?:s|ed|ing)?\b/gu],

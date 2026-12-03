@@ -32,6 +32,13 @@ const clamp = (value: number, min: number, max: number) => Math.min(max, Math.ma
 const roundMs = (value: number) => Math.round(value);
 const round3 = (value: number) => Math.round(value * 1000) / 1000;
 
+const RATE_SCALE_RANGE = { min: 0.88, max: 1.14 } as const;
+const BLEND_WEIGHT = { standard: 0.18, restrained: 0.1 } as const;
+const LEADING_SILENCE_MAX_MS = 240;
+const TRAILING_SILENCE_MAX_MS = 500;
+const CLAUSE_PAUSE_MAX_MS = 280;
+const SENTENCE_PAUSE_MAX_MS = 340;
+
 const SOFTER_VOICE_BY_ID: Readonly<Record<string, string>> = {
   af_heart: "af_nova",
   af_bella: "af_nova",
@@ -62,7 +69,7 @@ const splitClauseOnce = (sentence: string): readonly string[] => {
     if (!CLAUSE_PUNCTUATION.has(char) || !/\s/u.test(next)) continue;
     const left = sentence.slice(0, index + 1).trim();
     const right = sentence.slice(index + 1).trim();
-    if (left.length >= 10 && right.length >= 18) candidates.push(index);
+    if (left.length >= 4 && right.length >= 18) candidates.push(index);
   }
   if (candidates.length === 0) return [sentence.trim()];
   const middle = sentence.length / 2;
@@ -92,7 +99,7 @@ const blendFor = (input: {
   if (!voiceId || voiceId === input.voiceId) return undefined;
   return {
     voiceId,
-    weight: input.restrained || input.softened ? 0.07 : 0.12,
+    weight: input.restrained || input.softened ? BLEND_WEIGHT.restrained : BLEND_WEIGHT.standard,
   };
 };
 
@@ -118,23 +125,49 @@ export const buildKokoroDirectionPlan = (input: {
     return undefined;
   }
 
-  const quick = has("quick") || has("energetic");
-  const careful = has("careful") || has("focused");
+  const quick = has("quick");
+  const careful = has("careful");
+  const focused = has("focused");
   const settled = has("tired") || has("calm") || has("unhurried") || has("let-it-sit") || careful;
   const hesitant = has("leading-beat");
   const warm = has("warm");
   const bright = has("bright") || has("energetic");
   const restrained = isRestrainedDirection(normalized);
   const softened = isSoftenedDirection(normalized);
+  const controlIntensity = restrained ? 0.65 : softened ? 0.75 : 1;
 
-  const rateScale = round3(clamp(1 + (hints.rateScale - 1) * 0.55, 0.94, 1.08));
-  const baseSentencePauseMs = quick ? 35 : settled ? 130 : warm ? 90 : bright ? 65 : 70;
-  const trailingSilenceMs = roundMs(
-    clamp(baseSentencePauseMs + hints.trailingBeatMs * 0.55, 0, 300),
+  const familyRateBias = quick ? 1 : settled ? 0.965 : warm ? 0.98 : bright ? 1.015 : 1;
+  const directedRate = (1 + (hints.rateScale - 1) * 0.95) * familyRateBias;
+  const rateScale = round3(
+    clamp(1 + (directedRate - 1) * controlIntensity, RATE_SCALE_RANGE.min, RATE_SCALE_RANGE.max),
   );
-  const leadingSilenceMs = roundMs(clamp(hints.leadingBeatMs * 0.6, 0, 180));
-  const clausePauseMs = quick ? 30 : hesitant ? 165 : settled ? 125 : warm ? 100 : bright ? 60 : 80;
-  const sentencePauseMs = roundMs(clamp(clausePauseMs * 1.15, quick ? 40 : 80, 220));
+  const pauseFamily = quick
+    ? { clauseMs: 35, sentenceMs: 45, trailingMs: 35 }
+    : hesitant
+      ? { clauseMs: 190, sentenceMs: 240, trailingMs: 170 }
+      : settled
+        ? { clauseMs: 165, sentenceMs: 210, trailingMs: 170 }
+        : warm
+          ? { clauseMs: 135, sentenceMs: 170, trailingMs: 130 }
+          : bright
+            ? { clauseMs: 75, sentenceMs: 100, trailingMs: 70 }
+            : { clauseMs: 100, sentenceMs: 130, trailingMs: 80 };
+  const trailingSilenceMs = roundMs(
+    clamp(
+      (pauseFamily.trailingMs + hints.trailingBeatMs * 0.7) * controlIntensity,
+      quick ? 30 : 60,
+      TRAILING_SILENCE_MAX_MS,
+    ),
+  );
+  const leadingSilenceMs = roundMs(
+    clamp(hints.leadingBeatMs * 0.75 * controlIntensity, 0, LEADING_SILENCE_MAX_MS),
+  );
+  const clausePauseMs = roundMs(
+    clamp(pauseFamily.clauseMs * controlIntensity, quick ? 30 : 60, CLAUSE_PAUSE_MAX_MS),
+  );
+  const sentencePauseMs = roundMs(
+    clamp(pauseFamily.sentenceMs * controlIntensity, quick ? 40 : 80, SENTENCE_PAUSE_MAX_MS),
+  );
   const blend = blendFor({
     voiceId: input.voiceId,
     bright,
@@ -142,7 +175,7 @@ export const buildKokoroDirectionPlan = (input: {
     restrained,
     softened,
   });
-  const flattenEmphasis = has("dry") || careful;
+  const flattenEmphasis = has("dry") || careful || focused;
 
   const segments: KokoroRenderSegment[] = [];
   const sentences = sentenceTexts(text);

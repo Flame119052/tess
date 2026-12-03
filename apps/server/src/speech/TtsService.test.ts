@@ -264,7 +264,7 @@ it.effect("passes a bounded render plan to the Kokoro worker for private speech 
       };
     };
     expect(input.renderPlan?.direction).toBe("tired but warm, let it sit");
-    expect(input.renderPlan?.trailingSilenceMs).toBe(300);
+    expect(input.renderPlan?.trailingSilenceMs).toBe(500);
     expect(input.renderPlan?.segments).toHaveLength(2);
     expect(input.renderPlan?.segments[0]?.rateScale).toBeLessThan(1);
     expect(input.renderPlan?.segments[0]?.trailingSilenceMs).toBeGreaterThan(0);

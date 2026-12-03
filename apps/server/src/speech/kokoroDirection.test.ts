@@ -30,11 +30,11 @@ describe("buildKokoroDirectionPlan", () => {
       voiceId: "af_heart",
     });
     expect(plan).toBeDefined();
-    expect(plan?.trailingSilenceMs).toBeLessThanOrEqual(300);
+    expect(plan?.trailingSilenceMs).toBeLessThanOrEqual(500);
     expect(plan?.segments.length).toBeGreaterThanOrEqual(2);
     expect(plan?.segments[0]?.rateScale).toBeLessThan(1);
     expect(plan?.segments.at(-1)?.trailingSilenceMs).toBe(0);
-    expect(plan?.segments[0]?.voiceBlend).toEqual({ voiceId: "af_nova", weight: 0.12 });
+    expect(plan?.segments[0]?.voiceBlend).toEqual({ voiceId: "af_nova", weight: 0.18 });
   });
 
   it("keeps restrained directions especially subtle", () => {
@@ -43,7 +43,7 @@ describe("buildKokoroDirectionPlan", () => {
       direction: "calm, warm, don't overdo it",
       voiceId: "af_heart",
     });
-    expect(plan?.segments[0]?.voiceBlend?.weight).toBe(0.07);
+    expect(plan?.segments[0]?.voiceBlend?.weight).toBe(0.1);
   });
 
   it("maps urgent control to slightly faster speech without exaggeration", () => {
@@ -72,7 +72,30 @@ describe("buildKokoroDirectionPlan", () => {
       direction: "amused, that actually worked",
       voiceId: "af_heart",
     });
-    expect(plan?.segments[0]?.voiceBlend).toEqual({ voiceId: "af_sky", weight: 0.12 });
+    expect(plan?.segments[0]?.voiceBlend).toEqual({ voiceId: "af_sky", weight: 0.18 });
+    expect(plan?.segments[0]?.text).toBe("Well,");
+    expect(plan?.segments[0]?.trailingSilenceMs).toBeGreaterThan(0);
+  });
+
+  it("keeps focused delivery crisp instead of treating it as warm or unhurried", () => {
+    const plan = buildKokoroDirectionPlan({
+      text: "I found the failing test. It's small, isolated, and I know where to fix it.",
+      direction: "focused, steady, concise",
+      voiceId: "af_heart",
+    });
+    expect(plan?.segments[0]?.rateScale).toBe(1);
+    expect(plan?.segments[0]?.voiceBlend).toBeUndefined();
+    expect(plan?.segments.every((segment) => segment.rateScale <= 1.14)).toBe(true);
+  });
+
+  it("pulls quietly serious delivery back instead of applying full careful weight", () => {
+    const plan = buildKokoroDirectionPlan({
+      text: "I need you to hear this carefully. We are not touching that data without a backup.",
+      direction: "quietly serious, careful, measured",
+      voiceId: "af_heart",
+    });
+    expect(plan?.segments[0]?.rateScale).toBeGreaterThan(0.94);
+    expect(plan?.segments[0]?.voiceBlend?.weight).toBe(0.1);
   });
 });
 

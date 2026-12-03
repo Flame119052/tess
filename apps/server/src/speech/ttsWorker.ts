@@ -277,7 +277,24 @@ function trimEdgeSilence(pcm) {
   while (start < pcm.length && Math.abs(pcm[start]) < threshold) start += 1;
   let end = pcm.length;
   while (end > start && Math.abs(pcm[end - 1]) < threshold) end -= 1;
-  return pcm.subarray(start, end);
+  const trimmed = Float32Array.from(pcm.subarray(start, end));
+  const fadeLength = Math.min(Math.floor(SAMPLE_RATE * 0.008), Math.floor(trimmed.length / 2));
+  for (let index = 0; index < fadeLength; index += 1) {
+    const gain = 0.5 - 0.5 * Math.cos((Math.PI * index) / fadeLength);
+    trimmed[index] *= gain;
+    trimmed[trimmed.length - 1 - index] *= gain;
+  }
+  return trimmed;
+}
+
+function limitPeak(pcm) {
+  let peak = 0;
+  for (const sample of pcm) peak = Math.max(peak, Math.abs(sample));
+  if (peak <= 0.98) return pcm;
+  const scale = 0.98 / peak;
+  const limited = new Float32Array(pcm.length);
+  for (let index = 0; index < pcm.length; index += 1) limited[index] = pcm[index] * scale;
+  return limited;
 }
 
 async function synthesizePcmSegment(input) {
@@ -346,7 +363,7 @@ process.on("message", async (message) => {
           if (segment.trailingSilenceMs > 0) parts.push(silenceSamples(segment.trailingSilenceMs));
         }
         if (plan.trailingSilenceMs > 0) parts.push(silenceSamples(plan.trailingSilenceMs));
-        pcm = concatPcm(parts);
+        pcm = limitPeak(concatPcm(parts));
       } else {
         pcm = await synthesizePcmSegment({
           text: message.text,
