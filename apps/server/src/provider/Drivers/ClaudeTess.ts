@@ -52,6 +52,7 @@ export interface ClaudeTessCapabilityInput {
   readonly environment: NodeJS.ProcessEnv;
   readonly cwd: string;
   readonly queryFactory?: ClaudeTessQueryFactory;
+  readonly configuration?: "lean" | "default";
 }
 
 class AsyncUserMessageQueue implements AsyncIterable<SDKUserMessage> {
@@ -152,19 +153,24 @@ export const makeClaudeTessCapability = Effect.fn("makeClaudeTessCapability")(fu
     request: Parameters<ProviderTessCapability["openSession"]>[0],
   ) {
     const promptQueue = new AsyncUserMessageQueue();
+    const lean = input.configuration !== "default";
     const options: ClaudeQueryOptions = {
       model: request.model,
       cwd: input.cwd,
       env: input.environment,
       pathToClaudeCodeExecutable: executablePath,
-      tools: [],
-      skills: [],
-      mcpServers: claudeMcpServers(request.mcpServers ?? []),
-      strictMcpConfig: true,
-      // Tess owns the whole persona. The Claude Code preset would reintroduce coding-agent instructions.
-      systemPrompt: { type: "custom", prompt: request.systemPrompt, snapshot: true },
-      // The merged instance env already carries endpoint settings; project hooks and skills stay out.
-      settingSources: [],
+      ...(lean
+        ? {
+            tools: [],
+            skills: [],
+            mcpServers: claudeMcpServers(request.mcpServers ?? []),
+            strictMcpConfig: true,
+            // Tess owns the whole persona. The Claude Code preset would reintroduce coding-agent instructions.
+            systemPrompt: { type: "custom" as const, prompt: request.systemPrompt, snapshot: true },
+            // The merged instance env already carries endpoint settings; project hooks and skills stay out.
+            settingSources: [],
+          }
+        : {}),
       includePartialMessages: true,
       promptSuggestions: false,
       title: `Tess ${request.sessionId}`,

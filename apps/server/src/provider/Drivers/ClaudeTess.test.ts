@@ -189,7 +189,10 @@ const makeCapability = (scripts: Array<ReadonlyArray<SDKMessage>>) => {
   return { optionsSeen, queries, queryFactory };
 };
 
-const openTestSession = (scripts: Array<ReadonlyArray<SDKMessage>>) =>
+const openTestSession = (
+  scripts: Array<ReadonlyArray<SDKMessage>>,
+  testOptions: { readonly configuration?: "lean" | "default" } = {},
+) =>
   Effect.gen(function* () {
     const fake = makeCapability(scripts);
     const capability = yield* makeClaudeTessCapability({
@@ -197,6 +200,9 @@ const openTestSession = (scripts: Array<ReadonlyArray<SDKMessage>>) =>
       environment: { PATH: process.env.PATH, CLAUDE_CONFIG_DIR: "/tmp/tess-test-claude" },
       cwd: "/tmp",
       queryFactory: fake.queryFactory,
+      ...(testOptions.configuration === undefined
+        ? {}
+        : { configuration: testOptions.configuration }),
     });
     const session = yield* capability.openSession({
       sessionId: "default",
@@ -258,6 +264,23 @@ describe("ClaudeTess", () => {
         snapshot: true,
       });
       expect(options?.pathToClaudeCodeExecutable).toBe("/usr/local/bin/claude");
+    }),
+  );
+
+  it.effect("leaves stock Claude Code configuration in place for the default smoke profile", () =>
+    Effect.gen(function* () {
+      const { session, optionsSeen } = yield* openTestSession([[resultSuccess()]], {
+        configuration: "default",
+      });
+      yield* session.close;
+
+      const [options] = optionsSeen;
+      expect(options).not.toHaveProperty("tools");
+      expect(options).not.toHaveProperty("skills");
+      expect(options).not.toHaveProperty("mcpServers");
+      expect(options).not.toHaveProperty("strictMcpConfig");
+      expect(options).not.toHaveProperty("settingSources");
+      expect(options).not.toHaveProperty("systemPrompt");
     }),
   );
 
