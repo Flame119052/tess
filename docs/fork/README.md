@@ -181,9 +181,26 @@ Nightly shows the update button and the changelog on hover, like any T3 Code bui
 
 The fork release also includes the Linux server archive and AppImage.
 
+"Update everything" on the Mac moves every machine here that is behind, and each machine's own row in the update
+dialog does the same for that machine. A machine updates in whichever of these ways applies:
+
+| How the server runs                                          | What updates it                                                      |
+| ------------------------------------------------------------ | -------------------------------------------------------------------- |
+| The desktop app's own backend (the iMac, omarchy)            | the desktop app's update, on its track                               |
+| `t3 service install` — the unit runs `t3 __service-launcher` | T3 Code's service launcher, which restarts the server itself         |
+| Any other install that sets `T3CODE_SELF_UPDATE_COMMAND`     | that command, after T3 Code stages the release and points `t3` at it |
+| Anything else                                                | nothing: the row says "needs a manual update" and why                |
+
+`T3CODE_SELF_UPDATE_COMMAND` is for an install T3 Code cannot restart by itself, such as a hand-written unit that
+runs `~/.local/bin/t3` directly. T3 Code downloads and verifies the release, moves the `t3` launcher to it, runs the
+command with the version as its last argument, and the app that reconnects is what proves the new version came up.
+The command must restart the service, e.g. `systemctl --user --no-block restart t3code.service`. Machines on another
+track or on a preview build still skip, with the reason on the row.
+
 - **paperclip-vps** runs the `t3` server (`systemctl --user` unit `t3code.service`, as root). Its drop-in
   `t3code.service.d/fork-releases.conf` sets `T3CODE_RELEASE_BASE_URL` to the fork's releases, so "Update everything"
-  on the Mac updates it to the Mac's version.
+  on the Mac updates it to the Mac's version. The unit starts the launcher, so T3 Code restarts it itself and it
+  needs no updater command.
 - **omarchy** runs the desktop app unpacked under `~/.local/share/t3code/current/` (never the AppImage itself: its
   FUSE mount can vanish and kill the app). The `t3-omarchy-update.timer` user timer runs `scripts/fork/omarchy-update`
   every 15 minutes: it unpacks a new release beside the old one and points `current` at it. The new version runs the
@@ -194,6 +211,24 @@ The fork release also includes the Linux server archive and AppImage.
   the machine does not sit unreachable; quitting the app (exit 0) stays quit. `t3-omarchy-update` is not inside the
   release, so it is installed by hand: copy it to `~/.local/bin/` after changing it here.
 
+## Providers
+
+Every provider T3 Code runs is updated from T3 Code: the row button in Settings, "Update everything", and the
+`autoUpdateProviders` preference all use the same path. "Update manually using …" appears only for an install T3 Code
+cannot prove it owns. See [03_providers.md](../internals/03_providers.md).
+
+| Provider                                                                              | How it updates                                                                                             |
+| ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Codex, Claude, OpenCode, Pi                                                           | its own updater when the install is proven T3 Code's, else npm/Homebrew/mise (Claude also `claude update`) |
+| Grok                                                                                  | `grok update` for a script install, npm/Homebrew/mise otherwise                                            |
+| Cursor                                                                                | ships inside T3 Code, so it updates with the app                                                           |
+| Antigravity                                                                           | its installer path, when T3 Code owns the install                                                          |
+| ACP Registry agents (Devin, Copilot, Cline, Mistral Vibe, ZCode, DeepSeek Harness, …) | T3 Code installs the newest registry version into `~/.t3/tools/<agent>` itself                             |
+
+An ACP Registry instance that sets its own command (`commandPath`) is the user's install, so it stays manual: T3 Code
+will not replace a binary it did not write. Everything else in `~/.t3/tools` is T3 Code's, and one click installs the
+newest version beside the old one and points the instance at it.
+
 ## Branches
 
 - `main`: what the app runs. It is Theo's code plus Krish's shipped changes.
@@ -201,12 +236,39 @@ The fork release also includes the Linux server archive and AppImage.
 - `origin/main`: the fork on GitHub. `t3-ship` pushes `main` there, and `.github/workflows/upstream-sync.yml` merges
   Theo's `main` into it daily; `t3-ship sync` brings that back.
 
-## T3 Connect is off in fork builds
+## T3 Connect is being deleted, not switched off
 
-Fork releases leave T3 Connect's build-time public config (`T3CODE_CLERK_PUBLISHABLE_KEY`, `T3CODE_CLERK_JWT_TEMPLATE`,
-`T3CODE_CLERK_CLI_OAUTH_CLIENT_ID`, `T3CODE_RELAY_URL`) blank in `.github/workflows/fork-release.yml`. When those are
-blank, server, desktop, web, and mobile keep Connect dormant (no `cloudflared` tunnel, no Clerk bridge, no relay
-discovery or relay routes, and Connect UI hidden) while direct and Tailscale pairing continue to work normally.
+Krish deleted his T3 Connect account. Machines reach each other directly, over Tailscale, or over SSH, so the fork
+deletes Connect instead of leaving it dormant behind blank build config.
+
+Removed:
+
+- `infra/relay/`: the relay worker this repo deployed for Connect, its three workflows
+  (`deploy-relay.yml`, `relay-preview.yml`, `relay-preview-cleanup.yml`), the Alchemy dependencies only it used, and
+  the two Alchemy patches. Nothing in the fork can deploy or run a relay now.
+- The desktop Clerk bridge, its preload bridge, its CSP and request-header exceptions, and Clerk's passkey native
+  packages. `apps/desktop/src/app/DesktopAppLinks.ts` keeps what pairing needs: the single-instance lock, macOS
+  `open-url`, and the `second-instance` argv that carries a `t3code://pair` link on Linux and Windows.
+- Saved routes that are relays or `t3-connect`-authorized are deleted from storage on load
+  (`packages/client-runtime/src/connection/registry.ts`), not only hidden.
+- `<T3 home>/clerk/`, the account cache the desktop sign-in wrote, is deleted at server startup
+  (`apps/server/src/connectCleanup.ts`). Leftover relay clients are not deleted there: the ledger stops those
+  processes first and then forgets their entries.
+- A Linux build registers the `t3code://` handler even when it is not packaged
+  (`apps/desktop/src/app/DesktopLinuxUrlHandler.ts`). An unpacked build launched from a `.desktop` entry used to skip
+  `xdg-mime default`, so a pair link had no handler and never reached the running app.
+
+`T3CODE_CLERK_*` and `T3CODE_RELAY_*` stay blank in `.github/workflows/fork-release.yml`: with no public config the
+app, the CLI and the clients never offer Connect, never sign in, and never start a tunnel.
+
+Still in the tree, dead without that config, and being deleted: `apps/server/src/cloud/`, `apps/server/src/relay/`,
+`infra/`'s Connect remnants in `release.yml`, `packages/client-runtime/src/relay/` and the relay route in its
+connection model, the web `cloud/` + `components/clerk/` + `components/cloud/` views, mobile `features/cloud/`, the
+`t3 auth connect-device` CLI, and the Connect surfaces in Settings. The partial deletion lives on the local branch
+`wip/remove-connect-purge` until it typechecks.
+
+Upstream syncs will conflict in the files this deletion touches. Resolve by keeping the deletion: if Theo adds a
+feature to a Connect file, port the part that does not need Connect, and drop the rest.
 
 ## Testing a fix
 

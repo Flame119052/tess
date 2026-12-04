@@ -38,6 +38,9 @@ interface HarnessOptions {
   readonly desktopAppUpdate?: DesktopAppUpdate.DesktopAppUpdate["Service"];
   readonly policy?: ManagedPolicyDocument;
   readonly env?: Readonly<Record<string, string>>;
+  /** The machine's own environment, when the update reads it. */
+  readonly hostEnvironment?: Readonly<Record<string, string>>;
+  readonly updaterExitCode?: number;
 }
 
 const archiveBytes = new TextEncoder().encode("not really a tarball");
@@ -70,6 +73,7 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
   const order: string[] = [];
   const urls: string[] = [];
   const preflightProtocols: Array<string | undefined> = [];
+  const updaterCalls: string[][] = [];
   const runner = ProcessRunner.ProcessRunner.of({
     run: (input) =>
       Effect.gen(function* () {
@@ -93,6 +97,33 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
           yield* fs.writeFileString(path.join(stagingDir, "t3"), "#!/bin/sh\n").pipe(Effect.orDie);
           return {
             stdout: "",
+            stderr: "",
+            code: ChildProcessSpawner.ExitCode(0),
+            timedOut: false,
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            stdoutInvalidUtf8: false,
+            stderrInvalidUtf8: false,
+          };
+        }
+        if (input.command === "t3-machine-update") {
+          order.push("updater");
+          updaterCalls.push([...input.args]);
+          return {
+            stdout: "",
+            stderr: "",
+            code: ChildProcessSpawner.ExitCode(options.updaterExitCode ?? 0),
+            timedOut: false,
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            stdoutInvalidUtf8: false,
+            stderrInvalidUtf8: false,
+          };
+        }
+        if (input.args[0] === "--version") {
+          order.push("version");
+          return {
+            stdout: "1.1.0\n",
             stderr: "",
             code: ChildProcessSpawner.ExitCode(0),
             timedOut: false,
@@ -169,6 +200,11 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
     ),
     Effect.provideService(HostProcess.Platform, "linux"),
     Effect.provideService(HostProcess.Architecture, "x64"),
+    // The machine's own environment, so a test can name its PATH and HOME.
+    Effect.provideService(HostProcess.Environment, {
+      ...process.env,
+      ...options.hostEnvironment,
+    }),
     Effect.provide(
       Layer.mergeAll(
         ServerConfig.layer({ ...config, mode: options.mode ?? "web" }),
@@ -177,7 +213,7 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
       ),
     ),
   );
-  return { selfUpdate, order, urls, baseDir, preflightProtocols };
+  return { selfUpdate, order, urls, baseDir, preflightProtocols, updaterCalls };
 });
 
 it.layer(NodeServices.layer)("server self update", (it) => {
@@ -451,6 +487,66 @@ it.layer(NodeServices.layer)("server self update", (it) => {
       );
       yield* Deferred.succeed(accepted, "launcher-id");
       expect((yield* Fiber.join(first)).updateId).toBe("launcher-id");
+    }),
+  );
+
+  it.effect("names the update path a machine has", () =>
+    Effect.sync(() => {
+      const capability = ServerSelfUpdate.resolveServerSelfUpdateCapability;
+      expect(capability({ desktopManaged: false, launcherManaged: false })).toBeNull();
+      // A blank setting is not an updater; the machine still has to be told how to update.
+      expect(
+        capability({ desktopManaged: false, launcherManaged: false, selfUpdateCommand: "  " }),
+      ).toBeNull();
+      expect(
+        capability({ desktopManaged: false, launcherManaged: false, selfUpdateCommand: "refresh" }),
+      ).toBe("respawn");
+      // A launcher outranks a configured updater, and the desktop owns its own app.
+      expect(
+        capability({ desktopManaged: false, launcherManaged: true, selfUpdateCommand: "refresh" }),
+      ).toBe("boot-service");
+      expect(
+        capability({ desktopManaged: true, launcherManaged: false, selfUpdateCommand: "refresh" }),
+      ).toBe("desktop-managed");
+    }),
+  );
+
+  it.effect("installs the release and hands it to the machine's own updater", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { selfUpdate, order, baseDir, updaterCalls } = yield* makeHarness({
+        managed: false,
+        env: { [ServerSelfUpdate.SELF_UPDATE_COMMAND_ENV]: "t3-machine-update --restart" },
+        // Nothing on this machine's PATH is a `t3` launcher to repoint.
+        hostEnvironment: { PATH: "", HOME: "/nonexistent-home" },
+      });
+
+      expect(yield* selfUpdate.update({ targetVersion: "1.1.0" })).toEqual({
+        targetVersion: "1.1.0",
+        method: "respawn",
+      });
+      // The staged runtime answers for its own version before the updater is asked to restart.
+      expect(order).toEqual(["download", "extract", "version", "updater"]);
+      expect(updaterCalls).toEqual([["--restart", "1.1.0"]]);
+      expect(
+        yield* fs.exists(path.join(baseDir, "runtime", "versions", "1.1.0", ".install-complete")),
+      ).toBe(true);
+    }),
+  );
+
+  it.effect("refuses a respawn update when the machine's updater fails", () =>
+    Effect.gen(function* () {
+      const { selfUpdate } = yield* makeHarness({
+        managed: false,
+        env: { [ServerSelfUpdate.SELF_UPDATE_COMMAND_ENV]: "t3-machine-update" },
+        hostEnvironment: { PATH: "", HOME: "/nonexistent-home" },
+        updaterExitCode: 3,
+      });
+
+      expect((yield* selfUpdate.update({ targetVersion: "1.1.0" }).pipe(Effect.flip)).reason).toBe(
+        "t3-machine-update exited with code 3.",
+      );
     }),
   );
 

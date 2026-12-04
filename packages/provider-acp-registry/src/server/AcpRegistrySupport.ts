@@ -20,6 +20,7 @@ import {
   resolveSpawnCommand,
   SpawnExecutableResolution,
 } from "@t3tools/shared/shell";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -48,6 +49,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import type { ProviderSelfUpdateAction } from "@t3tools/provider-core/server/maintenance";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 
 const ACP_REGISTRY_URL = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
@@ -545,6 +547,11 @@ export class AcpRegistryCatalog extends Context.Service<
     readonly uninstallManagedBinary: (
       input: AcpRegistryManagedBinaryUninstallInput,
     ) => Effect.Effect<AcpRegistryManagedBinaryUninstallResult, AcpRegistryError>;
+    /** How T3 Code installs the newest registry version of a managed agent, if it manages it. */
+    readonly updateAction: (
+      settings: AcpRegistrySettings,
+      environment?: NodeJS.ProcessEnv,
+    ) => Effect.Effect<ProviderSelfUpdateAction | undefined>;
   }
 >()("@t3tools/provider-acp-registry/server/AcpRegistrySupport/AcpRegistryCatalog") {}
 
@@ -2009,6 +2016,66 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
     },
   );
 
+  /**
+   * The install of the newest registry version, for the update runner. Undefined when T3 Code
+   * does not own the launch: a local command, an unknown agent, or an unsupported distribution.
+   */
+  const resolveUpdateAction = Effect.fn("AcpRegistryCatalog.updateAction")(function* (
+    settings: AcpRegistrySettings,
+    environment?: NodeJS.ProcessEnv,
+  ) {
+    if (settings.source === "local") return undefined;
+    const agentId = settings.agentId.trim();
+    if (agentId.length === 0) return undefined;
+    // The newest index, not a cached one: an update must land the version it was offered for.
+    const { index: registry } = yield* refreshRegistry();
+    const agent = registry.agents.find((candidate) => candidate.id === agentId);
+    if (agent === undefined) return undefined;
+    const distribution = resolveAcpRegistryDistribution({
+      agent,
+      preference: settings.distribution,
+      platformTarget,
+    });
+    if (distribution === undefined) return undefined;
+    const effectiveEnvironment = environment ?? hostEnvironment;
+    const install: Effect.Effect<void, AcpRegistryError> =
+      distribution.kind === "binary"
+        ? Effect.asVoid(installBinary(agent, distribution.binaryTarget!))
+        : Effect.asVoid(
+            ensureGlobalPackage(
+              agent,
+              distribution.kind,
+              distribution.packageName!,
+              effectiveEnvironment,
+            ),
+          );
+    return {
+      command:
+        distribution.kind === "binary"
+          ? `unpack ${distribution.binaryTarget!.archive}`
+          : `${packageManagerFor(distribution.kind)} install --global ${distribution.packageName}`,
+      lockKey: `acp-registry\0${agent.id}`,
+      run: withInstallPermit(agent.id)(install).pipe(
+        Effect.as({ exitCode: 0 as number | null, stdout: "", stderr: "" }),
+        // A registry agent that fails to install reports its own sentence, as setup would.
+        Effect.catchCause((cause) => {
+          const error = Cause.squash(cause);
+          return Effect.succeed({
+            exitCode: 1 as number | null,
+            stdout: "",
+            stderr: isAcpRegistryError(error)
+              ? error.message
+              : error instanceof Error
+                ? error.message
+                : "Installing the update failed.",
+          });
+        }),
+      ),
+    };
+  });
+  const updateAction: AcpRegistryCatalog["Service"]["updateAction"] = (settings, environment) =>
+    resolveUpdateAction(settings, environment).pipe(Effect.orElseSucceed(() => undefined));
+
   const prepare: AcpRegistryCatalog["Service"]["prepare"] = Effect.fn("AcpRegistryCatalog.prepare")(
     function* (input) {
       const { index: registry } = yield* refreshRegistry();
@@ -2415,5 +2482,6 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
     inspect,
     resolve,
     uninstallManagedBinary,
+    updateAction,
   });
 });

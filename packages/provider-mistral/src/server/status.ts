@@ -17,7 +17,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { ChildProcess } from "effect/process";
 import type { MistralSettings } from "../settings.ts";
-import { readMistralAccount, resolveVibeBinary } from "./local.ts";
+import { readMistralAccount, refreshMistralCatalog, resolveVibeBinary } from "./local.ts";
 import type { makeMistralUsageLimitsReader } from "./mistralUsageLimits.ts";
 
 export const MISTRAL_DRIVER = ProviderDriverKind.make("mistral");
@@ -78,10 +78,19 @@ export const checkMistralProviderStatus = Effect.fn("Mistral.checkProviderStatus
     ChildProcess.make(binary, ["--version"], { env: providerProbeEnvironment(env) }),
   ).pipe(Effect.timeout("10 seconds"), Effect.option);
   const account = yield* Effect.promise(() => readMistralAccount(env));
+  const apiKey = account.apiKey;
+  // The API key is the only credential T3 holds, so only it can ask Mistral for the current
+  // catalog; everything else keeps Vibe's cached copy.
+  const refreshedCatalog =
+    apiKey === undefined
+      ? undefined
+      : yield* Effect.promise(() =>
+          refreshMistralCatalog({ apiKey, activeModel: account.activeModel }),
+        );
   const installed = result._tag === "Some";
   const version = installed ? parseCliVersionResult(result.value) : null;
   const usageLimits = installed ? yield* Effect.promise(() => usage.read(account)) : undefined;
-  return snapshot(settings, account.models, {
+  return snapshot(settings, refreshedCatalog ?? account.models, {
     installed,
     version,
     auth: account.auth,

@@ -48,16 +48,24 @@ export function mergeMistralLiveCatalog(input: {
     if (!hasLiveDefault) return model;
     return isCurrent ? { ...model, isDefault: true } : withoutDefault(model);
   };
-  const models = baseBuiltIn.map((base) => {
+  // A catalog id the session lists under another id is a duplicate of it, and Vibe refuses
+  // to select the catalog id, so only the id the session accepts stays selectable.
+  const acceptedIds = new Set([
+    ...liveBuiltIn.map((live) => live.slug),
+    ...liveBuiltIn.flatMap((live) => live.aliases ?? []),
+  ]);
+  const shadowed = (base: ServerProviderModel) =>
+    [base.slug, ...(base.aliases ?? [])].some((id) => acceptedIds.has(id));
+  const models = baseBuiltIn.flatMap((base) => {
     const live = liveForBase.get(base.slug);
-    if (live === undefined) return withDefault(base, false);
+    if (live === undefined) return shadowed(base) ? [] : [withDefault(base, false)];
     const merged = {
       ...base,
       ...live,
       slug: base.slug,
       aliases: [...new Set([...(base.aliases ?? []), ...(live.aliases ?? [])])],
     };
-    return withDefault(merged, live.isDefault === true);
+    return [withDefault(merged, live.isDefault === true)];
   });
   return {
     models: [

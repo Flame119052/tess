@@ -21,6 +21,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ProviderLatestVersions from "./ProviderLatestVersions.ts";
 import {
   createProviderVersionAdvisory,
+  makeSelfUpdateProviderMaintenanceCapabilities,
   makeTargetedProviderUpdateAction,
   enrichProviderSnapshotWithVersionAdvisory,
   homebrewOwnershipFromCommandPath,
@@ -761,6 +762,31 @@ it.layer(
       canUpdate: false,
       message:
         "Version 2.1.117 is out. T3 Code runs /Applications/Tool.app/Contents/Resources/bin/package-tool; update it with the app or tool that installed it.",
+    });
+  });
+
+  it("offers the update for an install T3 Code replaces itself", () => {
+    const advisory = createProviderVersionAdvisory({
+      driver: driver("acpRegistry"),
+      currentVersion: "1.0.120",
+      latestVersion: "1.0.121",
+      maintenanceCapabilities: makeSelfUpdateProviderMaintenanceCapabilities({
+        provider: driver("acpRegistry"),
+        packageName: null,
+        selfUpdate: {
+          command: "acp-registry github-copilot-cli",
+          lockKey: "acp-registry\0github-copilot-cli",
+          run: Effect.succeed({ exitCode: 0, stdout: "", stderr: "" }),
+        },
+      }),
+    });
+
+    expect(advisory).toMatchObject({
+      status: "behind_latest",
+      // T3 Code installs this one, so nothing tells the user to run a command by hand.
+      canUpdate: true,
+      updateCommand: null,
+      message: "Install the update now or review provider settings.",
     });
   });
 

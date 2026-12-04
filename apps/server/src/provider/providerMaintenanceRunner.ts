@@ -31,9 +31,11 @@ import {
   enrichProviderSnapshotWithVersionAdvisory,
   invalidateLatestProviderVersion,
   makeTargetedProviderUpdateAction,
+  providerUpdateLockKey,
   resolveLatestProviderUpdateAction,
   resolveLatestProviderVersion,
   type ProviderMaintenanceCommandAction,
+  type ProviderSelfUpdateAction,
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import type { ProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
@@ -321,6 +323,28 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
       onProgress,
       ...(update.env ? { env: update.env } : {}),
     });
+  // A failed self-update reports like a failed command so the row shows one message shape.
+  const runSelfUpdateAction = (
+    selfUpdate: ProviderSelfUpdateAction,
+  ): Effect.Effect<ProviderMaintenanceCommandResult> =>
+    selfUpdate.run.pipe(
+      Effect.map((outcome) => ({
+        stdout: outcome.stdout,
+        stderr: outcome.stderr,
+        exitCode: outcome.exitCode,
+        stdoutTruncated: false,
+        stderrTruncated: false,
+      })),
+      Effect.catchCause((cause) =>
+        Effect.succeed({
+          stdout: "",
+          stderr: Cause.pretty(cause),
+          exitCode: 1,
+          stdoutTruncated: false,
+          stderrTruncated: false,
+        }),
+      ),
+    );
   // Instances with other homes or accounts can still run the binary this update replaces. The
   // lock key names the package manager location, so other drivers there keep their own package.
   const instancesSharingInstallation = Effect.fn(
@@ -336,7 +360,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
           .getProviderMaintenanceCapabilitiesForInstance(candidate.instanceId, candidate.driver)
           .pipe(
             Effect.map((capabilities) =>
-              capabilities.update?.lockKey === lockKey ? [candidate.instanceId] : [],
+              providerUpdateLockKey(capabilities) === lockKey ? [candidate.instanceId] : [],
             ),
           ),
       { concurrency: "unbounded" },
@@ -423,7 +447,9 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
       provider,
     );
     const update = capabilities.update;
-    if (!update) {
+    const selfUpdate = capabilities.selfUpdate;
+    const lockKey = providerUpdateLockKey(capabilities);
+    if (lockKey === null || (!update && !selfUpdate)) {
       return yield* new ServerProviderUpdateError({
         provider,
         reason: "This provider does not support one-click updates.",
@@ -485,7 +511,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
               provider,
               { fresh: true },
             );
-            if (!fresh.update || fresh.update.lockKey !== update.lockKey) {
+            if (providerUpdateLockKey(fresh) !== lockKey) {
               return yield* finish(
                 makeUpdateState({
                   status: "failed",
@@ -513,10 +539,14 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
               provider,
               candidateVersion,
             );
+            const selfUpdateAction = fresh.selfUpdate;
             const command =
-              targetVersion !== undefined
-                ? makeTargetedProviderUpdateAction(fresh, targetVersion)
-                : resolveLatestProviderUpdateAction(fresh, candidateVersion);
+              selfUpdateAction !== undefined
+                ? null
+                : targetVersion !== undefined
+                  ? makeTargetedProviderUpdateAction(fresh, targetVersion)
+                  : resolveLatestProviderUpdateAction(fresh, candidateVersion);
+            const describe = selfUpdateAction?.command ?? (command && describeCommand(command));
             const latestNotProvenSupported =
               targetVersion === undefined &&
               requireSupportedLatest &&
@@ -529,7 +559,8 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                 : latestNotProvenSupported ||
                   advisory?.status === "broken" ||
                   advisory?.status === "unsupported";
-            if (rejected || !command) {
+            // A self-update replaces T3 Code's own copy, so it has no command to resolve.
+            if (rejected || (!command && selfUpdateAction === undefined)) {
               return yield* finish(
                 makeUpdateState({
                   status: "failed",
@@ -586,20 +617,24 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
             const sharingInstances = yield* instancesSharingInstallation(
               instanceId,
               provider,
-              update.lockKey,
+              lockKey,
             );
             yield* setRunningMessage("Waiting for running provider work to finish.");
             const result = yield* installationGate.update(
               sharingInstances,
-              setRunningMessage(`Running ${describeCommand(command)}`).pipe(
-                Effect.andThen(runMaintenanceCommand(command, setRunningMessage)),
+              setRunningMessage(`Running ${describe ?? "the provider update"}`).pipe(
+                Effect.andThen(
+                  selfUpdateAction !== undefined
+                    ? runSelfUpdateAction(selfUpdateAction)
+                    : runMaintenanceCommand(command!, setRunningMessage),
+                ),
               ),
             );
             const finishedAt = yield* nowIso;
             if (result.exitCode !== 0) {
               yield* Effect.logWarning("Provider update command failed", {
                 provider,
-                command: describeCommand(command),
+                command: describe ?? null,
                 exitCode: result.exitCode,
                 output: commandOutput(result),
               });
@@ -692,7 +727,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
     const updateFiber = yield* commandCoordinator
       .withCommandLock({
         targetKey,
-        lockKey: update.lockKey,
+        lockKey,
         onQueued: setQueuedState,
         run: runProviderUpdate(),
       })

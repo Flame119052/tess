@@ -318,13 +318,8 @@ export const make = Effect.gen(function* () {
     ),
   );
 
-  const register = Effect.gen(function* () {
-    if (environment.platform !== "linux") {
-      return;
-    }
-    yield* writeDesktopEntry;
-    if (!environment.isPackaged) return;
-
+  // Icons come from the packaged bundle, so an unpacked build has none to install.
+  const installHandlerIcons = Effect.gen(function* () {
     yield* Effect.gen(function* () {
       const { png } = yield* assets.iconPaths;
       if (Option.isNone(png)) return;
@@ -339,7 +334,18 @@ export const make = Effect.gen(function* () {
     );
 
     yield* installThemeIcons;
+  });
 
+  const register = Effect.gen(function* () {
+    if (environment.platform !== "linux") {
+      return;
+    }
+    yield* writeDesktopEntry;
+
+    if (environment.isPackaged) yield* installHandlerIcons;
+
+    // The association, not the icon, is what delivers a t3code:// link, and it comes from
+    // the entry an unpacked build writes too.
     yield* updateDesktopDatabase.pipe(
       // GIO verifies scheme associations through mimeinfo.cache. A missing cache updater must not block xdg-mime.
       Effect.catch((error) =>

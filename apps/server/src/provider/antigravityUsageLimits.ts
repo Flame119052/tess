@@ -104,7 +104,9 @@ const sha256 = Effect.fnUntraced(function* (text: string) {
 
 function iso(value: string | undefined): string | undefined {
   const parsed = value ? DateTime.make(value) : Option.none();
-  return Option.isSome(parsed) ? DateTime.formatIso(parsed.value) : undefined;
+  // An unstarted window reports the epoch as its reset; that is no reset time at all.
+  if (Option.isNone(parsed) || DateTime.toEpochMillis(parsed.value) <= 0) return undefined;
+  return DateTime.formatIso(parsed.value);
 }
 
 function summaryResetTime(
@@ -368,34 +370,33 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
           runTemp,
         });
         const requestedAt = yield* Clock.currentTimeMillis;
-        const child = yield* spawner.spawn(
-          ChildProcess.make(
-            executable.executablePath,
-            ["-p", "/quota", "--output-format", "json"],
-            {
+        const runQuota = Effect.fn("Antigravity.runQuota")(function* (args: ReadonlyArray<string>) {
+          const child = yield* spawner.spawn(
+            ChildProcess.make(executable.executablePath, args, {
               cwd: runTemp,
               env,
               extendEnv: false,
               shell: false,
-            },
-          ),
-        );
-        const [stdout, _stderr, exitCode] = yield* Effect.all(
-          [
-            collectUint8StreamText({ stream: child.stdout, maxBytes: MAX_STDOUT_BYTES }),
-            collectUint8StreamText({ stream: child.stderr, maxBytes: MAX_STDERR_BYTES }),
-            child.exitCode,
-          ],
-          { concurrency: "unbounded" },
-        );
-        if (Number(exitCode) !== 0 || stdout.truncated) {
-          return makeUnavailableUsageLimits({
-            checkedAt,
-            reason: "probeFailed",
-            message: "Could not read Antigravity limits. Refresh provider status to retry.",
-          });
-        }
-        const windows = parseAntigravityQuotaCommandOutput(stdout.text, requestedAt);
+            }),
+          );
+          const [stdout, _stderr, exitCode] = yield* Effect.all(
+            [
+              collectUint8StreamText({ stream: child.stdout, maxBytes: MAX_STDOUT_BYTES }),
+              collectUint8StreamText({ stream: child.stderr, maxBytes: MAX_STDERR_BYTES }),
+              child.exitCode,
+            ],
+            { concurrency: "unbounded" },
+          );
+          if (Number(exitCode) !== 0 || stdout.truncated) return undefined;
+          return parseAntigravityQuotaCommandOutput(stdout.text, requestedAt);
+        });
+        // The subcommand reads the quota directly; a prompt turn would spend it.
+        const windows =
+          Option.getOrUndefined(yield* Effect.option(runQuota(["usage", "--json"]))) ??
+          // A CLI too old to know the subcommand answers only the slash command.
+          Option.getOrUndefined(
+            yield* Effect.option(runQuota(["-p", "/quota", "--output-format", "json"])),
+          );
         if (windows === undefined || windows.length === 0) {
           return makeUnavailableUsageLimits({
             checkedAt,

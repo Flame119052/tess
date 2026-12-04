@@ -77,6 +77,9 @@ const Models = Schema.Struct({
 const decodeCache = Schema.decodeUnknownSync(Cache);
 const isWhoami = Schema.is(Whoami);
 const isCatalog = Schema.is(Models);
+// Vibe fetches its model list here; the credential never goes to a cache- or config-supplied URL.
+const MISTRAL_MODEL_CATALOG_URL = "https://api.mistral.ai/model-catalog?surface=vibe-code";
+const MISTRAL_MODEL_CATALOG_TIMEOUT_MS = 5_000;
 async function readCache(dir: string, name: string): Promise<typeof Cache.Type> {
   try {
     return decodeCache(JSON.parse(await NodeFSP.readFile(NodePath.join(dir, name), "utf8")));
@@ -90,6 +93,7 @@ export interface MistralAccount {
   readonly entitled?: boolean;
   readonly principal?: string;
   readonly apiKey?: Redacted.Redacted<string>;
+  readonly activeModel?: string;
   readonly auth: ServerProviderAuth;
   readonly models: ReadonlyArray<ServerProviderModel>;
 }
@@ -142,6 +146,53 @@ async function readLocalKey(dir: string) {
   }
 }
 
+function catalogModels(
+  entries: ReadonlyArray<(typeof Models.Type.models)[number]>,
+  active: string | undefined,
+): ReadonlyArray<ServerProviderModel> {
+  return entries
+    .filter((m) => m.id.trim())
+    .map((m) => ({
+      slug: m.id,
+      name: m.label.trim() || m.id,
+      aliases: m.aliases ?? [],
+      isCustom: false,
+      isDefault: active ? active === m.id || !!m.aliases?.includes(active) : m.recommended === true,
+      capabilities: localReasoningCapabilities(m.parameters?.reasoning),
+    }));
+}
+
+export interface MistralCatalogRefreshInput {
+  readonly apiKey: Redacted.Redacted<string>;
+  readonly activeModel?: string | undefined;
+  readonly fetch?: typeof fetch;
+}
+
+/**
+ * Vibe's own catalog request, so the list T3 offers is Mistral's current one and not
+ * whatever a session last advertised. Undefined when it cannot be read.
+ */
+export async function refreshMistralCatalog(
+  input: MistralCatalogRefreshInput,
+): Promise<ReadonlyArray<ServerProviderModel> | undefined> {
+  try {
+    const response = await (input.fetch ?? fetch)(MISTRAL_MODEL_CATALOG_URL, {
+      method: "GET",
+      redirect: "error",
+      signal: AbortSignal.timeout(MISTRAL_MODEL_CATALOG_TIMEOUT_MS),
+      headers: {
+        Authorization: `Bearer ${Redacted.value(input.apiKey)}`,
+        Accept: "application/json",
+      },
+    });
+    if (!response.ok) return undefined;
+    const payload: unknown = await response.json();
+    return isCatalog(payload) ? catalogModels(payload.models, input.activeModel) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function readMistralAccount(env: NodeJS.ProcessEnv): Promise<MistralAccount> {
   const dir = vibeHome(env);
   const [who, modelCache, config] = await Promise.all([
@@ -188,19 +239,7 @@ export async function readMistralAccount(env: NodeJS.ProcessEnv): Promise<Mistra
         : cached
           ? { status: "authenticated", label: cached.plan_name.trim() || "Mistral account" }
           : { status: "unknown" },
-    models: isCatalog(catalog)
-      ? catalog.models
-          .filter((m) => m.id.trim())
-          .map((m) => ({
-            slug: m.id,
-            name: m.label.trim() || m.id,
-            aliases: m.aliases ?? [],
-            isCustom: false,
-            isDefault: active
-              ? active === m.id || !!m.aliases?.includes(active)
-              : m.recommended === true,
-            capabilities: localReasoningCapabilities(m.parameters?.reasoning),
-          }))
-      : [],
+    models: isCatalog(catalog) ? catalogModels(catalog.models, active) : [],
+    ...(active ? { activeModel: active } : {}),
   };
 }

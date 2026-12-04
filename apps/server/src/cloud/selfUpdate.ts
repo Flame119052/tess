@@ -44,9 +44,11 @@ import * as ProcessRunner from "../processRunner.ts";
 import {
   ensurePinnedRuntimeInstalled,
   isUnpublishedRelease,
+  pinnedRuntimeCommand,
   pinnedRuntimePaths,
   prunePinnedRuntimes,
-  type PinnedRuntimeInstallError,
+  PinnedRuntimeInstallError,
+  type PinnedRuntimePaths,
   type PinnedRuntimePreflightBlockedError,
 } from "./pinnedRuntime.ts";
 import { bootServiceProgramOf, bootServiceUnitPath } from "./bootService.ts";
@@ -54,13 +56,58 @@ import { runStagedServicePreflight } from "./servicePreflight.ts";
 import * as ServiceLauncherClient from "./serviceLauncherClient.ts";
 import { decodeServiceUnit, isExactServiceVersion } from "./serviceProtocol.ts";
 
+/**
+ * A machine's own updater, named by the machine. It installs the release this server staged and
+ * restarts the service, which is what an install without T3 Code's service launcher needs.
+ */
+export const SELF_UPDATE_COMMAND_ENV = "T3CODE_SELF_UPDATE_COMMAND";
+
 export function resolveServerSelfUpdateCapability(input: {
   readonly desktopManaged: boolean;
   readonly launcherManaged: boolean;
+  /** `T3CODE_SELF_UPDATE_COMMAND`, when the machine sets it. */
+  readonly selfUpdateCommand?: string | null | undefined;
 }): ServerSelfUpdateCapability | null {
   if (input.desktopManaged) return "desktop-managed" as const;
-  return input.launcherManaged ? ("boot-service" as const) : null;
+  if (input.launcherManaged) return "boot-service" as const;
+  const command = input.selfUpdateCommand?.trim() ?? "";
+  return command.length > 0 ? ("respawn" as const) : null;
 }
+
+/** The first word is the program; a machine's updater is a short command line, not a shell script. */
+function parseSelfUpdateCommand(command: string): {
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+} {
+  const [program = "", ...args] = command.trim().split(/\s+/u);
+  return { command: program, args };
+}
+
+/** The staged runtime answers for itself before anything is pointed at it. */
+const verifyStagedRuntime = Effect.fn("cloud.server_self_update.verify_staged_runtime")(
+  function* (input: {
+    readonly runner: ProcessRunner.ProcessRunner["Service"];
+    readonly runtime: PinnedRuntimePaths;
+    readonly targetVersion: string;
+  }) {
+    const command = pinnedRuntimeCommand(input.runtime);
+    const result = yield* input.runner
+      .run({ command: command.command, args: ["--version"], timeout: STAGED_VERSION_TIMEOUT })
+      .pipe(
+        Effect.mapError(
+          (cause) => new PinnedRuntimeInstallError({ step: "running the staged runtime", cause }),
+        ),
+      );
+    if (result.code !== 0 || !result.stdout.includes(input.targetVersion)) {
+      return yield* new PinnedRuntimeInstallError({
+        step: "running the staged runtime",
+        exitCode: Number(result.code),
+        stdoutLength: result.stdout.length,
+        stderrLength: result.stderr.length,
+      });
+    }
+  },
+);
 
 export class ServerSelfUpdate extends Context.Service<
   ServerSelfUpdate,
@@ -151,6 +198,8 @@ const ReleaseIndex = Schema.Array(
 const decodeReleaseIndex = Schema.decodeUnknownEffect(Schema.fromJsonString(ReleaseIndex));
 
 const FALLBACK_RELEASE_INDEX_TIMEOUT = Duration.seconds(15);
+const STAGED_VERSION_TIMEOUT = Duration.seconds(60);
+const SELF_UPDATE_COMMAND_TIMEOUT = Duration.minutes(10);
 const FALLBACK_RELEASE_INDEX_MAX_PAGES = 3;
 
 const resolveLatestPublishedChannelRelease = Effect.fn(
@@ -212,8 +261,15 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     Effect.forkScoped,
   );
 
-  const capability: ServerSelfUpdateCapability | null =
-    serverConfig.mode === "desktop" ? "desktop-managed" : launcher.managed ? "boot-service" : null;
+  const selfUpdateCommand =
+    Option.getOrUndefined(
+      yield* Config.String(SELF_UPDATE_COMMAND_ENV).pipe(Config.option),
+    )?.trim() || undefined;
+  const capability: ServerSelfUpdateCapability | null = resolveServerSelfUpdateCapability({
+    desktopManaged: serverConfig.mode === "desktop",
+    launcherManaged: launcher.managed,
+    selfUpdateCommand,
+  });
   const failWith = (reason: string, cause?: unknown) =>
     cause === undefined
       ? new ServerSelfUpdateError({ reason })
@@ -251,6 +307,74 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
       return yield* failWith(
         "This server is managed by the T3 Code desktop app on its machine; update the desktop app to update it.",
       );
+    }
+    if (capability === "respawn") {
+      const unsafeCrossing = crossesTrackUnsafely(input);
+      if (unsafeCrossing !== null) return yield* failWith(unsafeCrossing);
+      const targetVersion = input.targetVersion.trim();
+      if (!isExactServiceVersion(targetVersion)) {
+        return yield* failWith(`'${targetVersion}' is not an exact t3 version.`);
+      }
+      if (selfUpdateCommand === undefined) {
+        return yield* failWith("This machine has no updater configured.");
+      }
+      if (yield* Ref.getAndSet(inFlight, true)) {
+        return yield* failWith("A server update is already in progress.");
+      }
+      const updater = parseSelfUpdateCommand(selfUpdateCommand);
+      return yield* Effect.gen(function* () {
+        yield* reportProgress("downloading");
+        const paths = yield* ensurePinnedRuntimeInstalled({
+          baseDir: serverConfig.baseDir,
+          version: targetVersion,
+          fs,
+          path,
+          runner,
+          httpClient,
+          platform,
+          arch,
+          releaseBaseUrl,
+          requirePublishedRelease: mirror !== undefined,
+          validate: (runtime) => verifyStagedRuntime({ runner, runtime, targetVersion }),
+        }).pipe(
+          Effect.mapError((error) =>
+            failWith(
+              error._tag === "PinnedRuntimePreflightBlockedError"
+                ? error.reason
+                : `Could not prepare t3@${targetVersion} while ${error.step}.`,
+              error,
+            ),
+          ),
+        );
+        yield* reportProgress("installing");
+        // An install without the launcher starts `t3` itself, so point it at the new runtime first.
+        yield* ServiceLauncherClient.repointLaunchers({
+          baseDir: serverConfig.baseDir,
+          targetVersion,
+        }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(Path.Path, path),
+        );
+        const restarted = yield* runner
+          .run({
+            command: updater.command,
+            args: [...updater.args, targetVersion],
+            timeout: SELF_UPDATE_COMMAND_TIMEOUT,
+          })
+          .pipe(Effect.option);
+        yield* onHandoffAccepted();
+        if (Option.isSome(restarted) && restarted.value.code !== 0) {
+          return yield* failWith(
+            `${selfUpdateCommand} exited with code ${Number(restarted.value.code)}.`,
+          );
+        }
+        yield* Effect.logInfo("Server update staged; the machine's updater takes it from here.", {
+          targetVersion,
+          updater: selfUpdateCommand,
+          runtimePath: paths.entryPath,
+        });
+        return { targetVersion, method: "respawn" as const };
+      }).pipe(Effect.onError(() => Ref.set(inFlight, false)));
     }
     // The target must accept the launcher that will run it, which can be older than this server.
     const launcherProtocol = launcher.protocol;

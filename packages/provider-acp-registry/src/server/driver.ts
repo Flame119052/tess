@@ -32,6 +32,7 @@ import { AcpRegistryAdapterV2Driver, type AcpRegistryAdapterV2DriverEnv } from "
 import { makeAcpRegistryTextGeneration } from "./textGeneration.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+import { ProviderAgentUsageLimitsReaders } from "@t3tools/provider-core/server/agentUsageLimits";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import {
   defaultProviderContinuationIdentity,
@@ -672,6 +673,11 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       environment,
       hostEnvironment,
     );
+    // A hosted agent may have its own quota source; the host maps agent id to reader.
+    const agentUsage = yield* (yield* ProviderAgentUsageLimitsReaders).forAgent(
+      effectiveConfig.agentId,
+      processEnvironment,
+    );
     const orchestrationAdapter = yield* AcpRegistryAdapterV2Driver.create({
       instanceId,
       displayName,
@@ -800,6 +806,15 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         ),
       ),
       Effect.flatMap(withLiveRuntimeState),
+      // A hosted agent's quota is read only once its CLI runs and a sign-in may exist.
+      Effect.filterOrElse(
+        (provider: ServerProvider) =>
+          agentUsage === undefined ||
+          !provider.enabled ||
+          !provider.installed ||
+          provider.auth.status === "unauthenticated",
+        (provider) => Effect.map(agentUsage!.read, (usageLimits) => ({ ...provider, usageLimits })),
+      ),
     );
     const modelsToDiscover = Effect.fn("AcpRegistryDriver.modelsToDiscover")(function* (
       provider: ServerProvider,
@@ -879,6 +894,29 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
             ),
             Effect.orElseSucceed(() => null),
           ),
+          // A command override is the user's own install, so only T3's managed copy updates here.
+          ...(effectiveConfig.commandPath
+            ? {}
+            : {
+                selfUpdate: {
+                  command: `${effectiveConfig.agentId} (installed by T3 Code)`,
+                  lockKey: `acp-registry\0${effectiveConfig.agentId}`,
+                  run: catalog.updateAction(effectiveConfig, processEnvironment).pipe(
+                    Effect.flatMap((action) =>
+                      action === undefined
+                        ? Effect.succeed({
+                            exitCode: 1 as number | null,
+                            stdout: "",
+                            stderr: "This ACP Registry agent is not installed by T3 Code.",
+                          })
+                        : action.run,
+                    ),
+                    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                    Effect.provideService(FileSystem.FileSystem, fileSystem),
+                    Effect.provideService(Path.Path, path),
+                  ),
+                },
+              }),
         }
       : MAINTENANCE;
     const withVersionAdvisory = (provider: ServerProvider, enableProviderUpdateChecks: boolean) =>
@@ -1031,6 +1069,12 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       // Inspection may fetch the registry when its disk cache is missing; creation must not wait on that.
       initialSnapshot: () => buildInitialAcpRegistrySnapshot(readinessInput),
       checkProvider,
+      ...(agentUsage === undefined
+        ? {}
+        : {
+            checkUsageLimits: agentUsage.read,
+            invalidateUsageCache: agentUsage.invalidate,
+          }),
       enrichSnapshot: Effect.fn("enrichSnapshot")(function* ({
         settings,
         snapshot,

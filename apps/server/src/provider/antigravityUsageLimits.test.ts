@@ -217,6 +217,40 @@ describe("antigravityQuotaWindows", () => {
     ).toBeUndefined();
     expect(parseAntigravityQuotaCommandOutput("not json")).toBeUndefined();
   });
+
+  it("shows no reset time for an unstarted window that reports the epoch as its reset", () => {
+    const windows = antigravityQuotaWindows({
+      status: "SUCCESS",
+      command: {
+        name: "usage",
+        data: {
+          groups: [
+            {
+              name: "Claude and GPT models",
+              buckets: [
+                {
+                  id: "3p-5h",
+                  name: "Five Hour Limit Remaining",
+                  window: "5h",
+                  remaining_fraction: 1,
+                  reset_time: "1970-01-01T00:00:00Z",
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    expect(windows).toEqual([
+      {
+        id: "3p-5h",
+        kind: "session",
+        label: "Claude & GPT · 5-hour",
+        usedPercent: 0,
+        windowDurationMins: 5 * 60,
+      },
+    ]);
+  });
 });
 
 it.layer(layerTest)("makeAntigravityUsageProbe", (it) => {
@@ -259,7 +293,7 @@ it.layer(layerTest)("makeAntigravityUsageProbe", (it) => {
   );
 
   it.effect.skipIf(windowsHost)(
-    "spawns agy -p /quota with a scoped linked HOME, cleans it up, and fingerprints account switches safely",
+    "spawns agy usage --json with a scoped linked HOME, cleans it up, and fingerprints account switches safely",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -351,7 +385,7 @@ it.layer(layerTest)("makeAntigravityUsageProbe", (it) => {
 
         expect(launches).toHaveLength(1);
         const launch = launches[0]!;
-        expect(launch.args).toEqual(["-p", "/quota", "--output-format", "json"]);
+        expect(launch.args).toEqual(["usage", "--json"]);
         expect(launch.extendEnv).toBe(false);
         expect(launch.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
         expect(launch.env.SSH_CONNECTION).toBe("127.0.0.1 0 127.0.0.1 0");
@@ -457,6 +491,63 @@ it.layer(layerTest)("makeAntigravityUsageProbe", (it) => {
         expect(timedOut.unavailable?.reason).toBe("probeFailed");
         expect(seenTmp).toBeDefined();
         expect(yield* fs.exists(seenTmp!)).toBe(false);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "falls back to agy -p /quota when the CLI does not know the usage subcommand",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-quota-legacy-" });
+        const profileDirectory = path.join(root, "profile");
+        const acpDir = path.join(profileDirectory, "antigravity-acp");
+        yield* fs.makeDirectory(acpDir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(acpDir, "antigravity-oauth-token"),
+          '{"token":{"access_token":"secret-oauth-token"}}',
+        );
+
+        const scriptPath = path.join(root, "legacy-agy.sh");
+        yield* fs.writeFileString(
+          scriptPath,
+          [
+            "#!/bin/sh",
+            'if [ "$1" = "usage" ]; then',
+            '  echo "Error: unexpected argument \\"usage\\"." >&2',
+            "  exit 2",
+            "fi",
+            `printf '%s\\n' ${shellQuote(JSON.stringify(LIVE_QUOTA_PAYLOAD))}`,
+            "",
+          ].join("\n"),
+        );
+        yield* fs.chmod(scriptPath, 0o755);
+
+        const launches: Array<ReadonlyArray<string>> = [];
+        const observedSpawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            if (command._tag !== "StandardCommand") return yield* Effect.die("unexpected command");
+            launches.push(command.args.map(String));
+            return yield* baseSpawner.spawn(command);
+          }),
+        );
+
+        const usage = yield* makeAntigravityUsageProbe({
+          profileDirectory,
+          authMethod: "oauth-personal",
+          resolveExecutable: Effect.succeed({ executablePath: scriptPath }),
+          baseEnv: { PATH: hostPath },
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, observedSpawner));
+
+        const result = yield* usage.probe;
+        expect(result.unavailable).toBeUndefined();
+        expect(result.windows.map((window) => window.id)).toEqual(["3p-weekly", "gemini-weekly"]);
+        expect(launches).toEqual([
+          ["usage", "--json"],
+          ["-p", "/quota", "--output-format", "json"],
+        ]);
       }).pipe(Effect.provide(layerTest)),
   );
 });

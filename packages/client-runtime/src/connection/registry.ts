@@ -241,13 +241,24 @@ export const make = Effect.gen(function* () {
     routes.push(target);
     persistedRoutesByEnvironment.set(target.environmentId, routes);
   }
+  // A build without T3 Connect cannot use a relay route, so it deletes those from storage too.
+  const isConnectRoute = (route: ConnectionRoute) => {
+    if (isRelayRoute(route)) return true;
+    const profile = Option.getOrNull(route.profile);
+    return profile?._tag === "BearerConnectionProfile" && profile.authorization === "t3-connect";
+  };
+  const keptTargetsByEnvironment = new Map<
+    EnvironmentId,
+    ReadonlyArray<PersistedConnectionTarget>
+  >();
+  const abandonedEnvironmentIds = new Set<EnvironmentId>();
   const loadedEntries = yield* Effect.forEach(
     persistedRoutesByEnvironment,
     Effect.fn("EnvironmentRegistry.loadCatalogEntry")(function* ([environmentId, targets]) {
       const loaded = yield* Effect.forEach(targets, loadRoute, { concurrency: "unbounded" });
       const seen = new Set<string>();
       const usable = loaded.filter((route) => {
-        if (!relayConnectivity.enabled && isRelayRoute(route)) return false;
+        if (!relayConnectivity.enabled && isConnectRoute(route)) return false;
         const id = connectionRouteId(route.target);
         if (seen.has(id)) return false;
         seen.add(id);
@@ -255,10 +266,20 @@ export const make = Effect.gen(function* () {
       });
       const fallback = relayConnectivity.enabled
         ? loaded.slice(0, 1)
-        : loaded.filter((route) => !isRelayRoute(route)).slice(0, 1);
+        : loaded.filter((route) => !isConnectRoute(route)).slice(0, 1);
       const routes = usable.length > 0 ? usable : fallback;
       const first = routes[0];
-      if (first === undefined) return null;
+      if (first === undefined) {
+        abandonedEnvironmentIds.add(environmentId);
+        return null;
+      }
+      if (!relayConnectivity.enabled) {
+        const kept = loaded
+          .filter((route) => !isConnectRoute(route))
+          .map((route) => route.target as PersistedConnectionTarget);
+        if (kept.length === 0) abandonedEnvironmentIds.add(environmentId);
+        else if (kept.length !== targets.length) keptTargetsByEnvironment.set(environmentId, kept);
+      }
       return [
         environmentId,
         entryWithRoutes(
@@ -273,6 +294,16 @@ export const make = Effect.gen(function* () {
     }),
     { concurrency: "unbounded" },
   );
+  yield* Effect.forEach(
+    abandonedEnvironmentIds,
+    (environmentId) => registrations.remove(environmentId),
+    { concurrency: "unbounded" },
+  ).pipe(Effect.orElseSucceed(() => undefined));
+  yield* Effect.forEach(
+    keptTargetsByEnvironment,
+    ([environmentId, routes]) => registrations.setRoutes(environmentId, routes),
+    { concurrency: "unbounded" },
+  ).pipe(Effect.orElseSucceed(() => undefined));
   const initialEntries = new Map(loadedEntries.filter((entry) => entry !== null));
   const entries =
     yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>>(initialEntries);
@@ -581,7 +612,7 @@ export const make = Effect.gen(function* () {
     if (!relayConnectivity.enabled && isRelayRoute(route)) {
       return yield* new ConnectionBlockedError({
         reason: "configuration",
-        ...translatableDetail(msg("T3 Connect is not available in this build.")),
+        ...translatableDetail(msg("This environment asks for a relay this build does not carry.")),
       });
     }
     return yield* withLeaseLock(

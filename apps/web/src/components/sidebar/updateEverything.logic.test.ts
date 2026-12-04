@@ -103,6 +103,18 @@ describe("collectServerUpdateTargets", () => {
     ]);
   });
 
+  it("updates a server that runs its machine's own updater instead of a service launcher", () => {
+    const { targets, skipped } = collectServerUpdateTargets(
+      [machine("paperclip-vps", "0.0.40", "respawn")],
+      "0.0.50",
+    );
+
+    expect(targets.map((target) => [target.serverLabel, target.selfUpdate])).toEqual([
+      ["paperclip-vps", "respawn"],
+    ]);
+    expect(skipped).toEqual([]);
+  });
+
   it("says why a disconnected server was skipped when its connection says", () => {
     const replaced =
       "This address now runs a different T3 Code install (b7a4, not 0359). Remove this connection and add it again.";
