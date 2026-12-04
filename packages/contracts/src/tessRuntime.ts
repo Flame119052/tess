@@ -239,6 +239,8 @@ export const TessConfirmationRefusal = Schema.Literals([
   "verification_locked",
 ]);
 export type TessConfirmationRefusal = typeof TessConfirmationRefusal.Type;
+export const TessConfirmationAssurance = Schema.Literals(["voiceFaceTouchId"]);
+export type TessConfirmationAssurance = typeof TessConfirmationAssurance.Type;
 
 export const TessTurnOutcome = Schema.Literals(["completed", "aborted", "denied", "error"]);
 export type TessTurnOutcome = typeof TessTurnOutcome.Type;
@@ -497,6 +499,7 @@ export const TessPendingConfirmation = Schema.Struct({
   verificationRequestId: Schema.NullOr(TrimmedNonEmptyString),
   summary: Schema.String,
   callingDevice: Schema.optionalKey(TessCallingDeviceCapabilities),
+  assurance: Schema.optionalKey(TessConfirmationAssurance),
   createdAt: Schema.String,
 });
 export type TessPendingConfirmation = typeof TessPendingConfirmation.Type;
@@ -566,6 +569,14 @@ export const TessRuntimeResetResponse = Schema.Struct({
 });
 export type TessRuntimeResetResponse = typeof TessRuntimeResetResponse.Type;
 
+export const TessRuntimeClientAction = Schema.Struct({
+  type: Schema.Literal("open_thread"),
+  threadId: Schema.String,
+  projectId: Schema.String,
+  title: Schema.String,
+});
+export type TessRuntimeClientAction = typeof TessRuntimeClientAction.Type;
+
 export const TessRuntimeStreamEvent = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("delta"),
@@ -586,6 +597,11 @@ export const TessRuntimeStreamEvent = Schema.Union([
     name: Schema.String,
     argumentsJson: Schema.String,
     riskLevel: TessToolRiskLevel,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("client_action"),
+    turnId: Schema.String,
+    action: TessRuntimeClientAction,
   }),
   Schema.Struct({
     type: Schema.Literal("tool_result"),
@@ -609,6 +625,7 @@ export const TessRuntimeStreamEvent = Schema.Union([
     challenge: IdentityVerificationChallenge,
     verificationRequestId: Schema.NullOr(Schema.String),
     summary: Schema.String,
+    assurance: Schema.optionalKey(TessConfirmationAssurance),
   }),
   Schema.Struct({
     type: Schema.Literal("confirmation_layer_started"),

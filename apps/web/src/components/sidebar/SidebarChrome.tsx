@@ -6,6 +6,7 @@ import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useAtomValue } from "@effect/atom-react";
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
+import { TessControlCenter } from "../TessControlCenter";
 import { shortcutLabelForCommand } from "../../keybindings";
 import {
   navigateHistory,
@@ -304,6 +305,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             label={gt("Usage")}
             onClick={handleUsageClick}
           />
+          <TessControlCenter />
         </>
       )}
       <SidebarThreadUndoNotice />

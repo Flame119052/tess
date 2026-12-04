@@ -1,7 +1,11 @@
 import {
+  CommandId,
+  MessageId,
   type OrchestrationV2ShellThreadStatus,
+  type TessConfirmationAssurance,
   type TessToolRiskLevel,
   ThreadId,
+  isOrchestrationV2WorkActive,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -14,6 +18,7 @@ import * as Schema from "effect/Schema";
 
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 
 export class TessToolNotFoundError extends Schema.TaggedError<TessToolNotFoundError>()(
   "TessToolNotFoundError",
@@ -57,6 +62,7 @@ export interface TessToolDefinition {
   readonly description: string;
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly riskLevel: TessToolRiskLevel;
+  readonly confirmationAssurance?: TessConfirmationAssurance;
   readonly describeConfirmation?: (args: Readonly<Record<string, unknown>>) => string;
   readonly execute: (
     args: Readonly<Record<string, unknown>>,
@@ -155,6 +161,7 @@ export const makeGetCurrentTimeTool = (): TessToolDefinition => ({
 const makeStarterTools = Effect.gen(function* () {
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const projectService = yield* ProjectService.ProjectService;
+  const pullRequests = yield* PullRequestService.PullRequestService;
 
   const listActiveThreadsTool: TessToolDefinition = {
     name: "list_active_threads",
@@ -390,7 +397,375 @@ const makeStarterTools = Effect.gen(function* () {
     }),
   };
 
-  return [makeGetCurrentTimeTool(), listActiveThreadsTool, readThreadSummaryTool] as const;
+  const sendThreadMessageTool: TessToolDefinition = {
+    name: "send_thread_message",
+    description:
+      "Sends a message to an existing T3 thread. This starts, queues, steers, or restarts agent work, so it requires confirmation.",
+    parameters: {
+      type: "object",
+      properties: {
+        threadId: { type: "string", description: "The T3 thread ID to message." },
+        message: { type: "string", description: "The message to send to the thread." },
+        mode: {
+          type: "string",
+          enum: ["auto", "queue", "steer", "restart"],
+          description: "How to deliver the message; default auto.",
+        },
+      },
+      required: ["threadId", "message"],
+      additionalProperties: false,
+    },
+    riskLevel: "destructive",
+    describeConfirmation: (args) =>
+      `Send a message to T3 thread ${typeof args.threadId === "string" ? args.threadId : "unknown"}?`,
+    execute: Effect.fn("TessTool.send_thread_message")(function* (args, context) {
+      const rawThreadId = typeof args.threadId === "string" ? args.threadId.trim() : "";
+      const message = typeof args.message === "string" ? args.message.trim() : "";
+      if (!rawThreadId || !message) {
+        return {
+          output: JSON.stringify({ error: "threadId and a non-empty message are required." }),
+          isError: true,
+        };
+      }
+      const mode =
+        args.mode === "queue" || args.mode === "steer" || args.mode === "restart"
+          ? args.mode
+          : "auto";
+      const threadId = ThreadId.make(rawThreadId);
+      const shellOption = yield* threadManagement.getThreadShell(threadId).pipe(
+        Effect.mapError(
+          (cause) =>
+            new TessToolExecutionError({
+              toolName: "send_thread_message",
+              detail: "Failed to read the thread before messaging it.",
+              cause,
+            }),
+        ),
+      );
+      if (Option.isNone(shellOption)) {
+        return {
+          output: JSON.stringify({ error: `Thread ${rawThreadId} was not found.` }),
+          isError: true,
+        };
+      }
+      const result = yield* threadManagement
+        .sendToThread({
+          projectId: shellOption.value.projectId,
+          commandId: CommandId.make(`tess:send:${context.callId}`),
+          threadId,
+          messageId: MessageId.make(`tess:send:${context.callId}`),
+          text: message,
+          attachments: [],
+          mode,
+          createdBy: "agent",
+          creationSource: "mcp",
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new TessToolExecutionError({
+                toolName: "send_thread_message",
+                detail: "Failed to send the thread message.",
+                cause,
+              }),
+          ),
+        );
+      return {
+        output: JSON.stringify({
+          ok: true,
+          say: `Message ${result.delivery} in ${shellOption.value.title}.`,
+          threadId,
+          runId: result.run.id,
+          status: result.run.status,
+          delivery: result.delivery,
+          reverseAction: {
+            tool: "interrupt_thread",
+            threadId,
+            runId: result.run.id,
+          },
+        }),
+      };
+    }),
+  };
+
+  const interruptThreadTool: TessToolDefinition = {
+    name: "interrupt_thread",
+    description:
+      "Interrupts active work in a T3 thread. This is the reverse action for a message that started or queued work.",
+    parameters: {
+      type: "object",
+      properties: {
+        threadId: { type: "string", description: "The T3 thread ID to interrupt." },
+        runId: { type: "string", description: "Optional run ID to interrupt." },
+        reason: { type: "string", description: "Why the work is being stopped." },
+      },
+      required: ["threadId"],
+      additionalProperties: false,
+    },
+    riskLevel: "destructive",
+    describeConfirmation: (args) =>
+      `Interrupt active work in T3 thread ${typeof args.threadId === "string" ? args.threadId : "unknown"}?`,
+    execute: Effect.fn("TessTool.interrupt_thread")(function* (args, context) {
+      const rawThreadId = typeof args.threadId === "string" ? args.threadId.trim() : "";
+      if (!rawThreadId) {
+        return { output: JSON.stringify({ error: "threadId is required." }), isError: true };
+      }
+      const threadId = ThreadId.make(rawThreadId);
+      const shellOption = yield* threadManagement.getThreadShell(threadId).pipe(
+        Effect.mapError(
+          (cause) =>
+            new TessToolExecutionError({
+              toolName: "interrupt_thread",
+              detail: "Failed to read the thread before interrupting it.",
+              cause,
+            }),
+        ),
+      );
+      if (Option.isNone(shellOption)) {
+        return {
+          output: JSON.stringify({ error: `Thread ${rawThreadId} was not found.` }),
+          isError: true,
+        };
+      }
+      const result = yield* threadManagement
+        .interruptThread({
+          projectId: shellOption.value.projectId,
+          commandId: CommandId.make(`tess:interrupt:${context.callId}`),
+          threadId,
+          ...(typeof args.runId === "string" && args.runId.trim().length > 0
+            ? { runId: args.runId.trim() as never }
+            : {}),
+          ...(typeof args.reason === "string" && args.reason.trim().length > 0
+            ? { reason: args.reason.trim() }
+            : { reason: "Stopped by Tess" }),
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new TessToolExecutionError({
+                toolName: "interrupt_thread",
+                detail: "Failed to interrupt the thread.",
+                cause,
+              }),
+          ),
+        );
+      return {
+        output: JSON.stringify({
+          ok: result.type === "interrupt_requested",
+          status: result.type,
+          say:
+            result.type === "interrupt_requested"
+              ? `I stopped ${shellOption.value.title}.`
+              : result.type === "no_active_run"
+                ? `${shellOption.value.title} is not running.`
+                : `${shellOption.value.title} had already finished.`,
+        }),
+      };
+    }),
+  };
+
+  const openThreadTool: TessToolDefinition = {
+    name: "open_thread",
+    description:
+      "Asks the Tess UI to open an existing T3 thread. The turn stream carries a client_action event the UI can follow.",
+    parameters: {
+      type: "object",
+      properties: {
+        threadId: { type: "string", description: "The T3 thread ID to open." },
+      },
+      required: ["threadId"],
+      additionalProperties: false,
+    },
+    riskLevel: "reversible",
+    execute: Effect.fn("TessTool.open_thread")(function* (args) {
+      const rawThreadId = typeof args.threadId === "string" ? args.threadId.trim() : "";
+      if (!rawThreadId) {
+        return { output: JSON.stringify({ error: "threadId is required." }), isError: true };
+      }
+      const threadId = ThreadId.make(rawThreadId);
+      const shellOption = yield* threadManagement.getThreadShell(threadId).pipe(
+        Effect.mapError(
+          (cause) =>
+            new TessToolExecutionError({
+              toolName: "open_thread",
+              detail: "Failed to read the thread before opening it.",
+              cause,
+            }),
+        ),
+      );
+      if (Option.isNone(shellOption)) {
+        return {
+          output: JSON.stringify({ error: `Thread ${rawThreadId} was not found.` }),
+          isError: true,
+        };
+      }
+      const shell = shellOption.value;
+      return {
+        output: JSON.stringify({
+          ok: true,
+          say: `Opening ${shell.title}.`,
+          clientAction: {
+            type: "open_thread",
+            threadId: shell.id,
+            projectId: shell.projectId,
+            title: shell.title,
+          },
+        }),
+      };
+    }),
+  };
+
+  const checkProjectCiTool: TessToolDefinition = {
+    name: "check_project_ci",
+    description:
+      "Checks CI status for a project's open pull request. If several are open, pass prNumber; otherwise the most recently updated open pull request is checked.",
+    parameters: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "The T3 project ID to check." },
+        projectContains: {
+          type: "string",
+          description: "Case-insensitive project-title filter when projectId is unknown.",
+        },
+        prNumber: { type: "integer", description: "Optional pull request number." },
+      },
+      additionalProperties: false,
+    },
+    riskLevel: "read",
+    execute: Effect.fn("TessTool.check_project_ci")(function* (args) {
+      const projectShells = yield* projectService.listShells().pipe(
+        Effect.mapError(
+          (cause) =>
+            new TessToolExecutionError({
+              toolName: "check_project_ci",
+              detail: "Failed to list projects.",
+              cause,
+            }),
+        ),
+      );
+      const requestedId = typeof args.projectId === "string" ? args.projectId.trim() : "";
+      const contains =
+        typeof args.projectContains === "string" ? args.projectContains.trim().toLowerCase() : "";
+      const project = projectShells.find(
+        (candidate) =>
+          (requestedId.length > 0 && candidate.id === requestedId) ||
+          (requestedId.length === 0 &&
+            contains.length > 0 &&
+            candidate.title.toLowerCase().includes(contains)),
+      );
+      if (project === undefined) {
+        return {
+          output: JSON.stringify({ error: "I could not find that project in T3." }),
+          isError: true,
+        };
+      }
+      const prNumber =
+        typeof args.prNumber === "number" && Number.isInteger(args.prNumber) && args.prNumber > 0
+          ? args.prNumber
+          : undefined;
+      const listed = yield* pullRequests
+        .list({ state: "open", projectId: project.id, limit: 20 })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new TessToolExecutionError({
+                toolName: "check_project_ci",
+                detail: "Failed to list the project's pull requests.",
+                cause,
+              }),
+          ),
+        );
+      const pullRequest = listed.entries.find((entry) =>
+        prNumber === undefined ? true : entry.number === prNumber,
+      );
+      if (pullRequest === undefined) {
+        return {
+          output: JSON.stringify({
+            ok: true,
+            status: prNumber === undefined ? "no_open_pull_request" : "pull_request_not_found",
+            say:
+              prNumber === undefined
+                ? `${project.title} has no open pull request.`
+                : `I could not find pull request ${prNumber} in ${project.title}.`,
+          }),
+        };
+      }
+      const result = yield* pullRequests
+        .checks({
+          projectId: project.id,
+          host: pullRequest.host,
+          repository: pullRequest.repository,
+          number: pullRequest.number,
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new TessToolExecutionError({
+                toolName: "check_project_ci",
+                detail: "Failed to read pull request checks.",
+                cause,
+              }),
+          ),
+        );
+      const checks = result?.checks ?? [];
+      const pending = checks.filter((check) => check.status === "pending").length;
+      const failing = checks.filter((check) =>
+        ["failure", "action-required", "cancelled"].includes(check.status),
+      );
+      const status =
+        checks.length === 0
+          ? "no_checks"
+          : failing.length > 0
+            ? "failing"
+            : pending > 0
+              ? "pending"
+              : "passing";
+      return {
+        output: JSON.stringify({
+          ok: true,
+          status,
+          say:
+            status === "passing"
+              ? `Checks are passing on pull request ${pullRequest.number} in ${project.title}.`
+              : status === "pending"
+                ? `Checks are still running on pull request ${pullRequest.number} in ${project.title}.`
+                : status === "failing"
+                  ? `Checks are failing on pull request ${pullRequest.number} in ${project.title}: ${failing
+                      .map((check) => check.name)
+                      .slice(0, 3)
+                      .join(", ")}.`
+                  : `Pull request ${pullRequest.number} in ${project.title} has no checks.`,
+          pullRequest: {
+            number: pullRequest.number,
+            title: pullRequest.title,
+            url: pullRequest.url,
+            state: pullRequest.state,
+          },
+          summary: {
+            total: checks.length,
+            pending,
+            failing: failing.length,
+          },
+          checks: checks.map((check) => ({
+            name: check.name,
+            status: check.status,
+            description: check.description,
+            url: check.url,
+          })),
+        }),
+      };
+    }),
+  };
+
+  return [
+    makeGetCurrentTimeTool(),
+    listActiveThreadsTool,
+    readThreadSummaryTool,
+    sendThreadMessageTool,
+    interruptThreadTool,
+    openThreadTool,
+    checkProjectCiTool,
+  ] as const;
 });
 
 const makeRegistry = Effect.fn("TessToolRegistry.make")(function* (

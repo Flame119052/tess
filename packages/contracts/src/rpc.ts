@@ -131,6 +131,53 @@ import {
   WorkspaceTaskFolderResult,
 } from "./workspaceFolders.ts";
 import {
+  BackgroundWorkspaceActInput,
+  BackgroundWorkspaceError,
+  BackgroundWorkspaceEvent,
+  BackgroundWorkspaceInspection,
+  BackgroundWorkspaceSnapshot,
+  BackgroundWorkspaceSnapshotInput,
+  BackgroundWorkspaceStartInput,
+  BackgroundWorkspaceStatusInput,
+  BackgroundWorkspaceStatusResult,
+  BackgroundWorkspaceStopInput,
+} from "./backgroundWorkspace.ts";
+import {
+  ScreenControlActInput,
+  ScreenControlActResult,
+  ScreenControlError,
+  ScreenControlEvent,
+  ScreenControlSnapshot,
+  ScreenControlStartInput,
+  ScreenControlStatusInput,
+  ScreenControlStopInput,
+} from "./screenControl.ts";
+import {
+  ComputerUseError,
+  ComputerUseEvent,
+  ComputerUseDelegationAnswerInput,
+  ComputerUseRouteInput,
+  ComputerUseRouteResult,
+  ComputerUseStatusInput,
+  ComputerUseStatusResult,
+  ComputerUseStopAllInput,
+  ComputerUseStopAllResult,
+} from "./computerUse.ts";
+import {
+  BrowserExtensionActInput,
+  BrowserExtensionActResult,
+  BrowserExtensionError,
+  BrowserExtensionEvent,
+  BrowserExtensionOpenInput,
+  BrowserExtensionPairStartInput,
+  BrowserExtensionPairStartResult,
+  BrowserExtensionSession,
+  BrowserExtensionStatusInput,
+  BrowserExtensionStatusResult,
+  BrowserExtensionStopInput,
+  BrowserExtensionUnpairInput,
+} from "./browserExtension.ts";
+import {
   AgentSessionImportInput,
   AgentSessionImportProjectChangedError,
   AgentSessionImportProjectNotFoundError,
@@ -526,6 +573,25 @@ export const WS_METHODS = {
   workspaceAddTaskFolderRepository: "workspace.addTaskFolderRepository",
   workspaceLayoutCommands: "workspace.layoutCommands",
   workspaceApproveLayoutCommands: "workspace.approveLayoutCommands",
+  backgroundWorkspaceStart: "backgroundWorkspace.start",
+  backgroundWorkspaceStatus: "backgroundWorkspace.status",
+  backgroundWorkspaceSnapshot: "backgroundWorkspace.snapshot",
+  backgroundWorkspaceAct: "backgroundWorkspace.act",
+  backgroundWorkspaceStop: "backgroundWorkspace.stop",
+  screenControlStart: "screenControl.start",
+  screenControlStatus: "screenControl.status",
+  screenControlAct: "screenControl.act",
+  screenControlStop: "screenControl.stop",
+  browserExtensionPairStart: "browserExtension.pairStart",
+  browserExtensionStatus: "browserExtension.status",
+  browserExtensionUnpair: "browserExtension.unpair",
+  browserExtensionOpen: "browserExtension.open",
+  browserExtensionAct: "browserExtension.act",
+  browserExtensionStop: "browserExtension.stop",
+  computerUseRoute: "computerUse.route",
+  computerUseAnswerDelegation: "computerUse.answerDelegation",
+  computerUseStatus: "computerUse.status",
+  computerUseStopAll: "computerUse.stopAll",
   filesystemGetMetadata: "filesystem.getMetadata",
   agentSessionsScan: "agentSessions.scan",
   agentSessionsImport: "agentSessions.import",
@@ -765,6 +831,10 @@ export const WS_METHODS = {
   worktreeSetupCancel: "worktreeSetup.cancel",
   subscribeTerminalMetadata: "subscribeTerminalMetadata",
   subscribePreviewEvents: "subscribePreviewEvents",
+  subscribeBackgroundWorkspaceEvents: "subscribeBackgroundWorkspaceEvents",
+  subscribeScreenControlEvents: "subscribeScreenControlEvents",
+  subscribeBrowserExtensionEvents: "subscribeBrowserExtensionEvents",
+  subscribeComputerUseEvents: "subscribeComputerUseEvents",
   subscribeDiscoveredLocalServers: "subscribeDiscoveredLocalServers",
   subscribeDeviceState: "subscribeDeviceState",
   subscribeServerConfig: "subscribeServerConfig",
@@ -2067,6 +2137,151 @@ const WsTerminalCloseRpc = Rpc.make(WS_METHODS.terminalClose, {
   error: Schema.Union([TerminalError, EnvironmentAuthorizationError]),
 });
 
+const WsBackgroundWorkspaceStartRpc = Rpc.make(WS_METHODS.backgroundWorkspaceStart, {
+  payload: BackgroundWorkspaceStartInput,
+  success: BackgroundWorkspaceSnapshot,
+  error: Schema.Union([BackgroundWorkspaceError, EnvironmentAuthorizationError]),
+});
+
+const WsBackgroundWorkspaceStatusRpc = Rpc.make(WS_METHODS.backgroundWorkspaceStatus, {
+  payload: BackgroundWorkspaceStatusInput,
+  success: BackgroundWorkspaceStatusResult,
+  error: Schema.Union([BackgroundWorkspaceError, EnvironmentAuthorizationError]),
+});
+
+const WsBackgroundWorkspaceSnapshotRpc = Rpc.make(WS_METHODS.backgroundWorkspaceSnapshot, {
+  payload: BackgroundWorkspaceSnapshotInput,
+  success: BackgroundWorkspaceInspection,
+  error: Schema.Union([BackgroundWorkspaceError, EnvironmentAuthorizationError]),
+});
+
+const WsBackgroundWorkspaceActRpc = Rpc.make(WS_METHODS.backgroundWorkspaceAct, {
+  payload: BackgroundWorkspaceActInput,
+  success: BackgroundWorkspaceSnapshot,
+  error: Schema.Union([BackgroundWorkspaceError, EnvironmentAuthorizationError]),
+});
+
+const WsBackgroundWorkspaceStopRpc = Rpc.make(WS_METHODS.backgroundWorkspaceStop, {
+  payload: BackgroundWorkspaceStopInput,
+  success: BackgroundWorkspaceSnapshot,
+  error: Schema.Union([BackgroundWorkspaceError, EnvironmentAuthorizationError]),
+});
+
+const WsScreenControlStartRpc = Rpc.make(WS_METHODS.screenControlStart, {
+  payload: ScreenControlStartInput,
+  success: ScreenControlSnapshot,
+  error: Schema.Union([ScreenControlError, EnvironmentAuthorizationError]),
+});
+
+const WsScreenControlStatusRpc = Rpc.make(WS_METHODS.screenControlStatus, {
+  payload: ScreenControlStatusInput,
+  success: Schema.NullOr(ScreenControlSnapshot),
+  error: Schema.Union([ScreenControlError, EnvironmentAuthorizationError]),
+});
+
+const WsScreenControlActRpc = Rpc.make(WS_METHODS.screenControlAct, {
+  payload: ScreenControlActInput,
+  success: ScreenControlActResult,
+  error: Schema.Union([ScreenControlError, EnvironmentAuthorizationError]),
+});
+
+const WsScreenControlStopRpc = Rpc.make(WS_METHODS.screenControlStop, {
+  payload: ScreenControlStopInput,
+  success: Schema.NullOr(ScreenControlSnapshot),
+  error: Schema.Union([ScreenControlError, EnvironmentAuthorizationError]),
+});
+
+const WsSubscribeScreenControlEventsRpc = Rpc.make(WS_METHODS.subscribeScreenControlEvents, {
+  payload: Schema.Struct({}),
+  success: ScreenControlEvent,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+const WsSubscribeBackgroundWorkspaceEventsRpc = Rpc.make(
+  WS_METHODS.subscribeBackgroundWorkspaceEvents,
+  {
+    payload: Schema.Struct({}),
+    success: BackgroundWorkspaceEvent,
+    error: EnvironmentAuthorizationError,
+    stream: true,
+  },
+);
+
+const WsBrowserExtensionPairStartRpc = Rpc.make(WS_METHODS.browserExtensionPairStart, {
+  payload: BrowserExtensionPairStartInput,
+  success: BrowserExtensionPairStartResult,
+  error: Schema.Union([BrowserExtensionError, EnvironmentAuthorizationError]),
+});
+
+const WsBrowserExtensionStatusRpc = Rpc.make(WS_METHODS.browserExtensionStatus, {
+  payload: BrowserExtensionStatusInput,
+  success: BrowserExtensionStatusResult,
+  error: Schema.Union([BrowserExtensionError, EnvironmentAuthorizationError]),
+});
+
+const WsBrowserExtensionUnpairRpc = Rpc.make(WS_METHODS.browserExtensionUnpair, {
+  payload: BrowserExtensionUnpairInput,
+  success: Schema.Struct({ removed: Schema.Boolean }),
+  error: Schema.Union([BrowserExtensionError, EnvironmentAuthorizationError]),
+});
+
+const WsBrowserExtensionOpenRpc = Rpc.make(WS_METHODS.browserExtensionOpen, {
+  payload: BrowserExtensionOpenInput,
+  success: BrowserExtensionSession,
+  error: Schema.Union([BrowserExtensionError, EnvironmentAuthorizationError]),
+});
+
+const WsBrowserExtensionActRpc = Rpc.make(WS_METHODS.browserExtensionAct, {
+  payload: BrowserExtensionActInput,
+  success: BrowserExtensionActResult,
+  error: Schema.Union([BrowserExtensionError, EnvironmentAuthorizationError]),
+});
+
+const WsBrowserExtensionStopRpc = Rpc.make(WS_METHODS.browserExtensionStop, {
+  payload: BrowserExtensionStopInput,
+  success: Schema.NullOr(BrowserExtensionSession),
+  error: Schema.Union([BrowserExtensionError, EnvironmentAuthorizationError]),
+});
+
+const WsSubscribeBrowserExtensionEventsRpc = Rpc.make(WS_METHODS.subscribeBrowserExtensionEvents, {
+  payload: Schema.Struct({}),
+  success: BrowserExtensionEvent,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+const WsComputerUseRouteRpc = Rpc.make(WS_METHODS.computerUseRoute, {
+  payload: ComputerUseRouteInput,
+  success: ComputerUseRouteResult,
+  error: Schema.Union([ComputerUseError, EnvironmentAuthorizationError]),
+});
+
+const WsComputerUseAnswerDelegationRpc = Rpc.make(WS_METHODS.computerUseAnswerDelegation, {
+  payload: ComputerUseDelegationAnswerInput,
+  success: ComputerUseRouteResult,
+  error: Schema.Union([ComputerUseError, EnvironmentAuthorizationError]),
+});
+
+const WsComputerUseStatusRpc = Rpc.make(WS_METHODS.computerUseStatus, {
+  payload: ComputerUseStatusInput,
+  success: ComputerUseStatusResult,
+  error: Schema.Union([ComputerUseError, EnvironmentAuthorizationError]),
+});
+
+const WsComputerUseStopAllRpc = Rpc.make(WS_METHODS.computerUseStopAll, {
+  payload: ComputerUseStopAllInput,
+  success: ComputerUseStopAllResult,
+  error: Schema.Union([ComputerUseError, EnvironmentAuthorizationError]),
+});
+
+const WsSubscribeComputerUseEventsRpc = Rpc.make(WS_METHODS.subscribeComputerUseEvents, {
+  payload: Schema.Struct({}),
+  success: ComputerUseEvent,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
 const WsPreviewOpenRpc = Rpc.make(WS_METHODS.previewOpen, {
   payload: PreviewOpenInput,
   success: PreviewSessionSnapshot,
@@ -2783,6 +2998,29 @@ export const WsRpcGroup = RpcGroup.make(
   WsTerminalClearRpc,
   WsTerminalCloseRpc,
   WsSubscribeTerminalMetadataRpc,
+  WsBackgroundWorkspaceStartRpc,
+  WsBackgroundWorkspaceStatusRpc,
+  WsBackgroundWorkspaceSnapshotRpc,
+  WsBackgroundWorkspaceActRpc,
+  WsBackgroundWorkspaceStopRpc,
+  WsScreenControlStartRpc,
+  WsScreenControlStatusRpc,
+  WsScreenControlActRpc,
+  WsScreenControlStopRpc,
+  WsSubscribeScreenControlEventsRpc,
+  WsSubscribeBackgroundWorkspaceEventsRpc,
+  WsBrowserExtensionPairStartRpc,
+  WsBrowserExtensionStatusRpc,
+  WsBrowserExtensionUnpairRpc,
+  WsBrowserExtensionOpenRpc,
+  WsBrowserExtensionActRpc,
+  WsBrowserExtensionStopRpc,
+  WsSubscribeBrowserExtensionEventsRpc,
+  WsComputerUseRouteRpc,
+  WsComputerUseAnswerDelegationRpc,
+  WsComputerUseStatusRpc,
+  WsComputerUseStopAllRpc,
+  WsSubscribeComputerUseEventsRpc,
   WsPreviewOpenRpc,
   WsPreviewResizeRpc,
   WsPreviewAdjustRpc,

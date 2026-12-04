@@ -231,6 +231,10 @@ import * as LayoutCommandApprovalWrites from "./workspace/LayoutCommandApprovalW
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as KnownWorkspaces from "./workspace/KnownWorkspaces.ts";
 import * as WorkspaceFileSystem from "./workspace/WorkspaceFileSystem.ts";
+import * as BackgroundWorkspaceService from "./workspace/background/BackgroundWorkspaceService.ts";
+import * as ScreenControlService from "./screen/ScreenControlService.ts";
+import * as BrowserExtensionService from "./browserExtension/BrowserExtensionService.ts";
+import * as ComputerUseService from "./computerUse/ComputerUseService.ts";
 import { readWorkflowScript } from "./orchestration-v2/workflowScriptQuery.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
@@ -1605,6 +1609,10 @@ export const layerWsRpc = (
       const layoutCommandApprovalWrites =
         yield* LayoutCommandApprovalWrites.LayoutCommandApprovalWrites;
       const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+      const backgroundWorkspace = yield* BackgroundWorkspaceService.BackgroundWorkspaceService;
+      const screenControl = yield* ScreenControlService.ScreenControlService;
+      const browserExtension = yield* BrowserExtensionService.BrowserExtensionService;
+      const computerUse = yield* ComputerUseService.ComputerUseService;
       const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
@@ -3509,6 +3517,29 @@ export const layerWsRpc = (
         [WS_METHODS.previewReportProfiles]: (input) => reportProfiles(input),
         [WS_METHODS.previewReportStatus]: (input) => previewManager.reportStatus(input),
         [WS_METHODS.subscribePreviewEvents]: (_input) => previewManager.events,
+        [WS_METHODS.backgroundWorkspaceStart]: (input) => backgroundWorkspace.start(input),
+        [WS_METHODS.backgroundWorkspaceStatus]: (input) => backgroundWorkspace.status(input),
+        [WS_METHODS.backgroundWorkspaceSnapshot]: (input) => backgroundWorkspace.snapshot(input),
+        [WS_METHODS.backgroundWorkspaceAct]: (input) => backgroundWorkspace.act(input),
+        [WS_METHODS.backgroundWorkspaceStop]: (input) => backgroundWorkspace.stop(input),
+        [WS_METHODS.subscribeBackgroundWorkspaceEvents]: (_input) => backgroundWorkspace.events,
+        [WS_METHODS.screenControlStart]: (input) => screenControl.start(input),
+        [WS_METHODS.screenControlStatus]: (input) => screenControl.status(input),
+        [WS_METHODS.screenControlAct]: (input) => screenControl.act(input),
+        [WS_METHODS.screenControlStop]: (input) => screenControl.stop(input),
+        [WS_METHODS.subscribeScreenControlEvents]: (_input) => screenControl.events,
+        [WS_METHODS.browserExtensionPairStart]: (input) => browserExtension.pairStart(input),
+        [WS_METHODS.browserExtensionStatus]: (_input) => browserExtension.status,
+        [WS_METHODS.browserExtensionUnpair]: (input) => browserExtension.unpair(input),
+        [WS_METHODS.browserExtensionOpen]: (input) => browserExtension.open(input),
+        [WS_METHODS.browserExtensionAct]: (input) => browserExtension.act(input),
+        [WS_METHODS.browserExtensionStop]: (input) => browserExtension.stop(input),
+        [WS_METHODS.subscribeBrowserExtensionEvents]: (_input) => browserExtension.events,
+        [WS_METHODS.computerUseRoute]: (input) => computerUse.route(input),
+        [WS_METHODS.computerUseAnswerDelegation]: (input) => computerUse.answerDelegation(input),
+        [WS_METHODS.computerUseStatus]: (_input) => computerUse.status({}),
+        [WS_METHODS.computerUseStopAll]: (input) => computerUse.stopAll(input),
+        [WS_METHODS.subscribeComputerUseEvents]: (_input) => computerUse.events,
         [WS_METHODS.deviceConfigure]: (input) => deviceService.configure(input),
         [WS_METHODS.deviceTestHost]: (input) => deviceService.testHost(input),
         [WS_METHODS.deviceEasAccount]: (input) => deviceService.easAccount(input),

@@ -14,6 +14,7 @@ import {
   type TessConversationSnapshot,
   type TessPendingConfirmation,
   type TessRuntimeAbortRequest,
+  TessRuntimeClientAction,
   type TessRuntimeAbortResponse,
   type TessRuntimeConfig,
   type TessRuntimeConfirmRequest,
@@ -265,6 +266,20 @@ const TOUCH_ID_FACE_ABSENT_REASONS: ReadonlySet<TessConfirmationFailureReason> =
   "not_enrolled",
   "camera_denied",
 ]);
+
+const decodeClientAction = Schema.decodeUnknownOption(TessRuntimeClientAction);
+
+function parseClientAction(raw: string): TessRuntimeClientAction | undefined {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    const action = Reflect.get(parsed, "clientAction");
+    const decoded = decodeClientAction(action);
+    return Option.isSome(decoded) ? decoded.value : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function isRuntimeConfigured(config: TessRuntimeConfig): boolean {
   // Subscription mode borrows the owner's connected CLI, so it needs an instance, not a base URL.
@@ -1433,6 +1448,9 @@ const make = Effect.gen(function* () {
                         : sessionCallingDevice !== undefined
                           ? { callingDevice: sessionCallingDevice }
                           : {}),
+                      ...(maybeTool.value.confirmationAssurance === undefined
+                        ? {}
+                        : { assurance: maybeTool.value.confirmationAssurance }),
                       createdAt: isoAt(yield* Clock.currentTimeMillis),
                     };
                     ownedConfirmationIds.add(confirmationId);
@@ -1458,6 +1476,9 @@ const make = Effect.gen(function* () {
                       challenge: details.challenge,
                       verificationRequestId: null,
                       summary,
+                      ...(maybeTool.value.confirmationAssurance === undefined
+                        ? {}
+                        : { assurance: maybeTool.value.confirmationAssurance }),
                     });
 
                     const layerResults: TessConfirmationLayerTrace[] = [];
@@ -1866,6 +1887,11 @@ const make = Effect.gen(function* () {
                     isError = result.isError === true;
                   }
 
+                  const clientAction = parseClientAction(toolOutput);
+                  if (clientAction !== undefined) {
+                    yield* emit({ type: "client_action", turnId, action: clientAction });
+                  }
+
                   yield* emit({
                     type: "tool_result",
                     turnId,
@@ -1931,8 +1957,14 @@ const make = Effect.gen(function* () {
                   yield* emit({
                     type: "error",
                     turnId,
-                    code: error._tag,
-                    message: error.message,
+                    code:
+                      typeof error === "object" &&
+                      error !== null &&
+                      "_tag" in error &&
+                      typeof error._tag === "string"
+                        ? error._tag
+                        : "error",
+                    message: error instanceof Error ? error.message : String(error),
                   });
                 }),
               ),

@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "minimum_chrome_version": "116",
+  "name": "Tess Browser Bridge",
+  "version": "0.1.0",
+  "description": "Pairs Tess with this browser so she can read and act in scoped background tabs.",
+  "permissions": ["tabs", "tabGroups", "storage", "alarms", "scripting", "debugger"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Tess Browser Bridge"
+  }
+}

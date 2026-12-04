@@ -36,6 +36,7 @@ import * as IdentityVerification from "../identity/IdentityVerificationService.t
 import type { ActiveThreadListEntry } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TessContextService from "./TessContextService.ts";
 import * as TessEntityAuthService from "./entity/TessEntityAuthService.ts";
@@ -322,6 +323,7 @@ const destructiveTool: TessToolRegistry.TessToolDefinition = {
     additionalProperties: false,
   },
   riskLevel: "destructive",
+  confirmationAssurance: "voiceFaceTouchId",
   describeConfirmation: (args) => `Delete thread ${String(args.threadId)} permanently?`,
   execute: (args) =>
     Effect.succeed({ output: JSON.stringify({ deleted: true, threadId: args.threadId }) }),
@@ -366,6 +368,7 @@ const layerThreadTools = TessToolRegistry.layer.pipe(
         ] as unknown as ReadonlyArray<never>),
     }),
   ),
+  Layer.provide(Layer.mock(PullRequestService.PullRequestService)({})),
 );
 
 const FIFTEEN_MINUTES = 900_000;
@@ -979,6 +982,57 @@ describe("TessRuntimeService", () => {
             Effect.map((status) => status.messageCount),
           );
           expect(messageCount).toBe(4);
+        }),
+    ),
+  );
+
+  it.effect("emits a typed client action carried by a tool result", () =>
+    withRuntime(
+      {
+        tools: [
+          {
+            name: "open_thread",
+            description: "Opens a thread in the Tess UI.",
+            parameters: { type: "object", properties: {}, additionalProperties: false },
+            riskLevel: "reversible",
+            execute: () =>
+              Effect.succeed({
+                output: JSON.stringify({
+                  ok: true,
+                  clientAction: {
+                    type: "open_thread",
+                    threadId: "thread-1",
+                    projectId: "project-1",
+                    title: "Tess runtime",
+                  },
+                }),
+              }),
+          },
+        ],
+        steps: [
+          step(toolCall({ id: "call-1", name: "open_thread", args: "{}" }), finish),
+          step(text("Opening it."), finish),
+        ],
+      },
+      ({ runtime }) =>
+        Effect.gen(function* () {
+          const events: TessRuntimeStreamEvent[] = [];
+          yield* runtime
+            .runTurn({ input: "Open that thread" })
+            .pipe(Stream.runForEach(collect(events)));
+          const [action] = eventsOfType(events, "client_action");
+          expect(action).toEqual({
+            type: "client_action",
+            turnId: expect.any(String),
+            action: {
+              type: "open_thread",
+              threadId: "thread-1",
+              projectId: "project-1",
+              title: "Tess runtime",
+            },
+          });
+          const [result] = eventsOfType(events, "tool_result");
+          expect(result?.isError).toBe(false);
         }),
     ),
   );

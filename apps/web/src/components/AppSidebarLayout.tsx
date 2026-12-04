@@ -40,6 +40,10 @@ import {
   usePanelNavigationSuppression,
 } from "../panelAnimations";
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
+import { BackgroundWorkspaceIndicator } from "./BackgroundWorkspaceIndicator";
+import { BrowserExtensionIndicator } from "./BrowserExtensionIndicator";
+import { ComputerUseKillSwitch } from "./ComputerUseKillSwitch";
+import { ScreenControlIndicator } from "./ScreenControlIndicator";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import ThreadSidebar from "./Sidebar";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
@@ -502,6 +506,10 @@ export function AppSidebarLayout({
         {children}
         <BackgroundThreadAnnouncer />
         <SidebarControl showSidebar={showSidebar} />
+        <BackgroundWorkspaceIndicator />
+        <ScreenControlIndicator />
+        <BrowserExtensionIndicator />
+        <ComputerUseKillSwitch />
         {isElectron ? <HistorySwipeNavigation /> : null}
       </SidebarProvider>
     </PanelAnimationSuppressionProvider>

@@ -15,6 +15,7 @@ import * as TestClock from "effect/testing/TestClock";
 import type { ActiveThreadListEntry } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
 
 const NOW = Date.UTC(2026, 4, 1, 15, 30);
@@ -75,10 +76,15 @@ const shells = [
   }),
 ];
 
+const sentMessages: Array<Record<string, unknown>> = [];
+const interruptions: Array<Record<string, unknown>> = [];
+
 const layerRegistry = TessToolRegistry.layer.pipe(
   Layer.provide(
     Layer.mock(ThreadManagementService.ThreadManagementService)({
       listProjectThreads: () => Effect.succeed(entries),
+      getThreadShell: (threadId) =>
+        Effect.succeed(Option.fromUndefinedOr(shells.find((shell) => shell.id === threadId))),
       getShellSnapshot: () =>
         Effect.succeed({
           schemaVersion: 1,
@@ -86,6 +92,43 @@ const layerRegistry = TessToolRegistry.layer.pipe(
           threads: shells,
           archivedThreads: [],
         }),
+      sendToThread: (input) => {
+        sentMessages.push({ ...input });
+        return Effect.succeed({
+          run: { id: "run-sent", status: "running" },
+          delivery: "started",
+        } as never);
+      },
+      interruptThread: (input) => {
+        interruptions.push({ ...input });
+        return Effect.succeed({ type: "interrupt_requested" } as never);
+      },
+    }),
+  ),
+  Layer.provide(
+    Layer.mock(PullRequestService.PullRequestService)({
+      list: () =>
+        Effect.succeed({
+          entries: [
+            {
+              projectId: ProjectId.make("project-1"),
+              host: "github.com",
+              repository: "Flame119052/t3code",
+              number: 12,
+              title: "Add Tess tools",
+              url: "https://github.com/Flame119052/t3code/pull/12",
+              state: "open",
+            },
+          ],
+        } as never),
+      checks: () =>
+        Effect.succeed({
+          state: "open",
+          checks: [
+            { name: "typecheck", status: "success", description: null, url: null },
+            { name: "test", status: "failure", description: "worker test failed", url: null },
+          ],
+        } as never),
     }),
   ),
   Layer.provide(
@@ -105,14 +148,26 @@ describe("TessToolRegistry", () => {
       const registry = yield* TessToolRegistry.TessToolRegistry;
       const descriptors = yield* registry.descriptors;
       expect(descriptors.map((descriptor) => descriptor.name).toSorted()).toEqual([
+        "check_project_ci",
         "get_current_time",
+        "interrupt_thread",
         "list_active_threads",
+        "open_thread",
         "read_thread_summary",
+        "send_thread_message",
       ]);
       for (const descriptor of descriptors) {
-        expect(descriptor.riskLevel).toBe("read");
         expect(descriptor.parameters).toMatchObject({ type: "object" });
       }
+      expect(
+        descriptors.find((descriptor) => descriptor.name === "send_thread_message")?.riskLevel,
+      ).toBe("destructive");
+      expect(
+        descriptors.find((descriptor) => descriptor.name === "interrupt_thread")?.riskLevel,
+      ).toBe("destructive");
+      expect(descriptors.find((descriptor) => descriptor.name === "open_thread")?.riskLevel).toBe(
+        "reversible",
+      );
     }).pipe(Effect.provide(layerRegistry)),
   );
 
@@ -191,6 +246,87 @@ describe("TessToolRegistry", () => {
       expect(
         (JSON.parse(capped.output) as { readonly threads: ReadonlyArray<unknown> }).threads,
       ).toHaveLength(1);
+    }).pipe(Effect.provide(layerRegistry)),
+  );
+
+  it.effect("opens a thread through a typed client action", () =>
+    Effect.gen(function* () {
+      const registry = yield* TessToolRegistry.TessToolRegistry;
+      const result = yield* registry.execute(
+        "open_thread",
+        { threadId: "thread-run" },
+        { sessionId: "default", turnId: "turn-1", callId: "call-open" },
+      );
+      expect(result.isError).toBeUndefined();
+      expect(JSON.parse(result.output)).toMatchObject({
+        ok: true,
+        clientAction: {
+          type: "open_thread",
+          threadId: "thread-run",
+          projectId: "project-1",
+          title: "Ship it",
+        },
+      });
+    }).pipe(Effect.provide(layerRegistry)),
+  );
+
+  it.effect("sends a thread message and names its interrupt reverse action", () =>
+    Effect.gen(function* () {
+      const registry = yield* TessToolRegistry.TessToolRegistry;
+      const result = yield* registry.execute(
+        "send_thread_message",
+        { threadId: "thread-run", message: "Please finish the fix" },
+        { sessionId: "default", turnId: "turn-1", callId: "call-send" },
+      );
+      expect(result.isError).toBeUndefined();
+      expect(JSON.parse(result.output)).toMatchObject({
+        ok: true,
+        threadId: "thread-run",
+        runId: "run-sent",
+        delivery: "started",
+        reverseAction: { tool: "interrupt_thread", threadId: "thread-run", runId: "run-sent" },
+      });
+      expect(sentMessages.at(-1)).toMatchObject({
+        threadId: "thread-run",
+        projectId: "project-1",
+        text: "Please finish the fix",
+        mode: "auto",
+      });
+    }).pipe(Effect.provide(layerRegistry)),
+  );
+
+  it.effect("interrupts a thread as the reverse action", () =>
+    Effect.gen(function* () {
+      const registry = yield* TessToolRegistry.TessToolRegistry;
+      const result = yield* registry.execute(
+        "interrupt_thread",
+        { threadId: "thread-run", runId: "run-sent", reason: "Krish stopped it" },
+        { sessionId: "default", turnId: "turn-1", callId: "call-stop" },
+      );
+      expect(JSON.parse(result.output)).toMatchObject({ ok: true, status: "interrupt_requested" });
+      expect(interruptions.at(-1)).toMatchObject({
+        threadId: "thread-run",
+        runId: "run-sent",
+        reason: "Krish stopped it",
+      });
+    }).pipe(Effect.provide(layerRegistry)),
+  );
+
+  it.effect("reports failing CI checks for a project pull request", () =>
+    Effect.gen(function* () {
+      const registry = yield* TessToolRegistry.TessToolRegistry;
+      const result = yield* registry.execute(
+        "check_project_ci",
+        { projectContains: "tess" },
+        { sessionId: "default", turnId: "turn-1", callId: "call-ci" },
+      );
+      expect(result.isError).toBeUndefined();
+      expect(JSON.parse(result.output)).toMatchObject({
+        ok: true,
+        status: "failing",
+        pullRequest: { number: 12, title: "Add Tess tools" },
+        summary: { total: 2, pending: 0, failing: 1 },
+      });
     }).pipe(Effect.provide(layerRegistry)),
   );
 
