@@ -59,6 +59,22 @@ export const IdentityVerificationStatus = Schema.Struct({
 });
 export type IdentityVerificationStatus = typeof IdentityVerificationStatus.Type;
 
+export const IdentityDeviceKeyStorage = Schema.Literals([
+  "secure_enclave",
+  "keychain",
+  "software_file",
+]);
+export type IdentityDeviceKeyStorage = typeof IdentityDeviceKeyStorage.Type;
+
+export const IdentityDeviceIdentity = Schema.Struct({
+  deviceId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  algorithm: Schema.Literal("ES256"),
+  /** ANSI X9.63 uncompressed P-256 public key, base64url encoded. */
+  publicKey: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  keyStorage: IdentityDeviceKeyStorage,
+});
+export type IdentityDeviceIdentity = typeof IdentityDeviceIdentity.Type;
+
 export const IdentityVerificationAttestation = Schema.Struct({
   verified: Schema.Literal(true),
   requestId: TrimmedNonEmptyString,
@@ -69,6 +85,10 @@ export const IdentityVerificationAttestation = Schema.Struct({
   confidence: Schema.Number,
   verifiedAt: IsoDateTime,
   expiresAt: IsoDateTime,
+  /** Device identity enrolled during pairing. Optional only for attestations issued before device keys existed. */
+  deviceId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
+  devicePublicKey: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+  deviceKeyStorage: Schema.optionalKey(IdentityDeviceKeyStorage),
   signature: TrimmedNonEmptyString,
 });
 export type IdentityVerificationAttestation = typeof IdentityVerificationAttestation.Type;

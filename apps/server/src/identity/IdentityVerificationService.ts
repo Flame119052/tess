@@ -1,8 +1,10 @@
+// @effect-diagnostics globalJsonInEffect:off tryCatchInEffectGen:off -- device keys are parsed and written as one small durable JSON object.
 import {
   IdentityVerificationError,
   IdentityVerificationFailureReason,
   type IdentityCancelInput,
   type IdentityCancelResult,
+  type IdentityDeviceIdentity,
   type IdentityEnrollInput,
   type IdentityEnrollResult,
   type IdentityResetResult,
@@ -29,7 +31,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import type * as Scope from "effect/Scope";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- attestations need a synchronous in-memory HMAC, timing-safe compare, and nonces.
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- attestations need synchronous ECDSA signing, timing-safe compare, and nonces.
 import * as NodeCrypto from "node:crypto";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -133,23 +135,86 @@ const boundedErrorCause = (cause: unknown) =>
 
 type UnsignedAttestation = Omit<IdentityVerificationAttestation, "signature">;
 
-/** HMAC over every field, so changing the action, request, nonce, method, or times breaks the signature. */
-const signAttestation = (secret: Buffer, attestation: UnsignedAttestation) =>
-  NodeCrypto.createHmac("sha256", secret)
-    .update(
-      JSON.stringify([
-        attestation.verified,
-        attestation.attestationId,
-        attestation.requestId,
-        attestation.action,
-        attestation.nonce,
-        attestation.method,
-        attestation.confidence,
-        attestation.verifiedAt,
-        attestation.expiresAt,
-      ]),
-    )
-    .digest();
+interface DevicePrivateKeyFile {
+  readonly x: string;
+  readonly y: string;
+  readonly d: string;
+  readonly keyStorage: "software_file";
+}
+
+const p256PublicKeyX963 = (x: string, y: string) =>
+  Buffer.concat([
+    Buffer.from([4]),
+    Buffer.from(x, "base64url"),
+    Buffer.from(y, "base64url"),
+  ]).toString("base64url");
+
+const deviceIdForPublicKey = (publicKey: string) =>
+  NodeCrypto.createHash("sha256").update(Buffer.from(publicKey, "base64url")).digest("base64url");
+
+const decodeP256PublicKey = (publicKey: string) => {
+  const bytes = Buffer.from(publicKey, "base64url");
+  if (bytes.length !== 65 || bytes[0] !== 4) return undefined;
+  return {
+    kty: "EC",
+    crv: "P-256",
+    x: bytes.subarray(1, 33).toString("base64url"),
+    y: bytes.subarray(33, 65).toString("base64url"),
+  } as const;
+};
+
+const attestationPayload = (attestation: UnsignedAttestation) =>
+  JSON.stringify([
+    attestation.verified,
+    attestation.attestationId,
+    attestation.requestId,
+    attestation.action,
+    attestation.nonce,
+    attestation.method,
+    attestation.confidence,
+    attestation.verifiedAt,
+    attestation.expiresAt,
+    attestation.deviceId ?? null,
+    attestation.devicePublicKey ?? null,
+    attestation.deviceKeyStorage ?? null,
+  ]);
+
+const signAttestation = (keyFile: DevicePrivateKeyFile, attestation: UnsignedAttestation) => {
+  const key = NodeCrypto.createPrivateKey({
+    key: {
+      kty: "EC",
+      crv: "P-256",
+      x: keyFile.x,
+      y: keyFile.y,
+      d: keyFile.d,
+    },
+    format: "jwk",
+  });
+  return NodeCrypto.sign("sha256", Buffer.from(attestationPayload(attestation)), key);
+};
+
+export const verifyIdentityAttestationSignature = (
+  attestation: IdentityVerificationAttestation,
+  trustedPublicKey?: string,
+) => {
+  if (attestation.devicePublicKey === undefined || attestation.deviceId === undefined) return false;
+  if (trustedPublicKey !== undefined && attestation.devicePublicKey !== trustedPublicKey)
+    return false;
+  if (deviceIdForPublicKey(attestation.devicePublicKey) !== attestation.deviceId) return false;
+  const jwk = decodeP256PublicKey(attestation.devicePublicKey);
+  if (jwk === undefined) return false;
+  const { signature, ...unsigned } = attestation;
+  try {
+    return NodeCrypto.verify(
+      "sha256",
+      Buffer.from(attestationPayload(unsigned)),
+      NodeCrypto.createPublicKey({ key: jwk, format: "jwk" }),
+      Buffer.from(signature, "base64url"),
+    );
+  } catch {
+    return false;
+  }
+};
 
 const signaturesEqual = (expected: Buffer, provided: string) => {
   const providedBuffer = Buffer.from(provided, "base64url");
@@ -193,6 +258,7 @@ export class IdentityVerificationService extends Context.Service<
      * Single use: the first presentation consumes the attestation whatever the outcome, so it can
      * never be replayed for a second action or a second time.
      */
+    readonly deviceIdentity: Effect.Effect<IdentityDeviceIdentity>;
     readonly consumeAttestation: (
       attestation: IdentityVerificationAttestation,
       expected: AttestationExpectation,
@@ -214,9 +280,55 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
   const attestationsRef = yield* Ref.make(
     new Map<string, { readonly signature: Buffer; readonly expiresAtMs: number }>(),
   );
+  const deviceKeyPath = path.join(config.stateDir, "tess", "identity", "device-key.json");
+  const deviceKeyFile = yield* Effect.gen(function* () {
+    const existing = yield* fs
+      .readFileString(deviceKeyPath)
+      .pipe(Effect.orElseSucceed(() => undefined));
+    if (existing !== undefined) {
+      try {
+        const parsed = JSON.parse(existing) as DevicePrivateKeyFile;
+        if (
+          typeof parsed.x === "string" &&
+          typeof parsed.y === "string" &&
+          typeof parsed.d === "string"
+        ) {
+          return { ...parsed, keyStorage: "software_file" as const };
+        }
+      } catch {}
+    }
+    const pair = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const jwk = pair.privateKey.export({ format: "jwk" }) as {
+      readonly x: string;
+      readonly y: string;
+      readonly d: string;
+    };
+    const generated: DevicePrivateKeyFile = {
+      x: jwk.x,
+      y: jwk.y,
+      d: jwk.d,
+      keyStorage: "software_file",
+    };
+    yield* fs.makeDirectory(path.dirname(deviceKeyPath), { recursive: true });
+    yield* fs.writeFileString(deviceKeyPath, `${JSON.stringify(generated, null, 2)}\n`, {
+      mode: 0o600,
+    });
+    yield* fs.chmod(deviceKeyPath, 0o600).pipe(Effect.ignore);
+    return generated;
+  }).pipe(
+    Effect.mapError(
+      (cause) =>
+        new IdentityVerificationError({ operation: "status", reason: "storage_failed", cause }),
+    ),
+  );
+  const deviceIdentity: IdentityDeviceIdentity = {
+    deviceId: deviceIdForPublicKey(p256PublicKeyX963(deviceKeyFile.x, deviceKeyFile.y)),
+    algorithm: "ES256",
+    publicKey: p256PublicKeyX963(deviceKeyFile.x, deviceKeyFile.y),
+    keyStorage: deviceKeyFile.keyStorage,
+  };
   const requestsPubSub = yield* PubSub.unbounded<IdentityVerificationRequestsSnapshot>();
   const eventsPubSub = yield* PubSub.unbounded<IdentityVerificationEvent>();
-  const attestationSecret = NodeCrypto.randomBytes(32);
   const limiterRef = yield* Ref.make<FaceAttemptLimiter>({ failures: [], lockedUntil: 0 });
   const warmHelperRef = yield* Ref.make<WarmIdentityHelperProcess | undefined>(undefined);
   const cameraMutex = yield* Semaphore.make(1);
@@ -473,8 +585,11 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
       confidence: Math.max(0, Math.min(1, confidence ?? (method === "touchid" ? 1 : 0))),
       verifiedAt: isoAt(verifiedAtMs),
       expiresAt: isoAt(expiresAtMs),
+      deviceId: deviceIdentity.deviceId,
+      devicePublicKey: deviceIdentity.publicKey,
+      deviceKeyStorage: deviceIdentity.keyStorage,
     };
-    const signature = signAttestation(attestationSecret, unsigned);
+    const signature = signAttestation(deviceKeyFile, unsigned);
     yield* Ref.update(attestationsRef, (attestations) => {
       const next = new Map(
         [...attestations].filter(([, issued]) => issued.expiresAtMs > verifiedAtMs),
@@ -670,7 +785,8 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
     if (issued === undefined) return false;
     const { signature, ...unsigned } = attestation;
     if (!signaturesEqual(issued.signature, signature)) return false;
-    if (!signaturesEqual(signAttestation(attestationSecret, unsigned), signature)) return false;
+    if (!signaturesEqual(signAttestation(deviceKeyFile, unsigned), signature)) return false;
+    if (!verifyIdentityAttestationSignature(attestation, deviceIdentity.publicKey)) return false;
     if (attestation.action !== expected.action) return false;
     const now = yield* Clock.currentTimeMillis;
     const freshForMs = Math.min(
@@ -681,6 +797,7 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
   });
 
   return IdentityVerificationService.of({
+    deviceIdentity: Effect.succeed(deviceIdentity),
     status: status(),
     enroll,
     verify,

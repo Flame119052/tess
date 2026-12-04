@@ -58,6 +58,7 @@ describe("tess runtime security contracts", () => {
       callId: "call-1",
       toolName: "run_shell",
       argumentsJson: "{}",
+      action: "run_shell {}",
       actionFingerprint: "fingerprint-1",
       currentLayer: "voice",
       layers: TESS_CONFIRMATION_LAYER_POLICY,

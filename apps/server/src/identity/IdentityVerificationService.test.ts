@@ -8,12 +8,15 @@ import type * as PlatformError from "effect/PlatformError";
 import * as Option from "effect/Option";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Stream from "effect/Stream";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- substitution tests need an attacker-controlled P-256 key.
+import * as NodeCrypto from "node:crypto";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as IdentityVerification from "./IdentityVerificationService.ts";
+import { verifyIdentityAttestationSignature } from "./IdentityVerificationService.ts";
 
 const processOutput = (stdout: string): ProcessRunner.ProcessRunOutput => ({
   stdout,
@@ -159,6 +162,49 @@ describe("IdentityVerificationService", () => {
           assert.notEqual(valid.nonce, forgedNonce.nonce);
           assert.isTrue(yield* service.consumeAttestation(valid, expected));
           assert.isFalse(yield* service.consumeAttestation(valid, expected));
+        }),
+    ),
+  );
+
+  it.effect("rejects substituted caller-device keys and signatures", () =>
+    withService(
+      ProcessRunner.ProcessRunner.of({ run: () => Effect.succeed(verifySuccess) }),
+      (service) =>
+        Effect.gen(function* () {
+          const device = yield* service.deviceIdentity;
+          const result = yield* service.verify(verifyInput);
+          assert.isTrue(result.verified);
+          if (!result.verified) throw new Error("expected an attestation");
+          assert.equal(result.deviceId, device.deviceId);
+          assert.equal(result.devicePublicKey, device.publicKey);
+          assert.isTrue(verifyIdentityAttestationSignature(result, device.publicKey));
+
+          const attacker = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+          const attackerJwk = attacker.publicKey.export({ format: "jwk" }) as {
+            readonly x: string;
+            readonly y: string;
+          };
+          const attackerPublicKey = Buffer.concat([
+            Buffer.from([4]),
+            Buffer.from(attackerJwk.x, "base64url"),
+            Buffer.from(attackerJwk.y, "base64url"),
+          ]).toString("base64url");
+          const substituted = {
+            ...result,
+            devicePublicKey: attackerPublicKey,
+            deviceId: NodeCrypto.createHash("sha256")
+              .update(Buffer.from(attackerPublicKey, "base64url"))
+              .digest("base64url"),
+          };
+          assert.isFalse(verifyIdentityAttestationSignature(substituted, device.publicKey));
+          assert.isFalse(verifyIdentityAttestationSignature(substituted, attackerPublicKey));
+          assert.isFalse(
+            verifyIdentityAttestationSignature(
+              { ...result, action: "Push to production" },
+              device.publicKey,
+            ),
+          );
+          assert.isFalse(yield* service.consumeAttestation(substituted, { action: result.action }));
         }),
     ),
   );

@@ -139,6 +139,12 @@ const unavailableIdentityStatus: IdentityVerificationStatus = {
 };
 
 const unavailableIdentity = IdentityVerification.IdentityVerificationService.of({
+  deviceIdentity: Effect.succeed({
+    deviceId: "unavailable-device",
+    algorithm: "ES256",
+    publicKey: "unavailable-public-key",
+    keyStorage: "software_file",
+  }),
   status: Effect.succeed(unavailableIdentityStatus),
   enroll: () => Effect.succeed({ status: unavailableIdentityStatus, enrolled: false }),
   verify: (input) =>

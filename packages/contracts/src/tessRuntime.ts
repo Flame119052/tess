@@ -191,6 +191,7 @@ export type TessSpeakerMatch = typeof TessSpeakerMatch.Type;
 export const TessVoiceConfirmationResult = Schema.Struct({
   heard: TessVoiceHeard,
   speakerMatch: TessSpeakerMatch,
+  fallbackMethod: Schema.optionalKey(Schema.Literals(["passkey", "password", "password_totp"])),
 });
 export type TessVoiceConfirmationResult = typeof TessVoiceConfirmationResult.Type;
 
