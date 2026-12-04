@@ -281,3 +281,60 @@ it.effect(
       expect(yield* fs.exists(`${home.root}/scratch/flights-tokyo-march/b.csv`)).toBe(true);
     }).pipe(Effect.provide(layerWithMind), Effect.provide(NodeServices.layer), Effect.scoped),
 );
+
+it.effect(
+  "keeps a guest's stated preference out of his plan, and erasing the session takes his preference with it",
+  () =>
+    Effect.gen(function* () {
+      const privacy = yield* TessPrivacyService.TessPrivacyService;
+      const mind = yield* TessMindService.TessMindService;
+      const sessionId = "stated-preference-session";
+      yield* mind.ingestTurn({
+        sessionId,
+        messageId: "p1",
+        subject: "owner",
+        source: "typed",
+        userText: "I follow a strict vegan diet and avoid honey.",
+        recentUserTexts: [],
+      });
+      yield* mind.ingestTurn({
+        sessionId: "guest-session",
+        messageId: "g1",
+        subject: "guest:sam",
+        source: "voice",
+        userText: "I love grilled steak with butter.",
+        recentUserTexts: [],
+      });
+      const plan = yield* mind.contextPlan({
+        input: "What dishes should I try in Greece?",
+        mode: "voice",
+        subject: "owner",
+        sessionStart: false,
+        windowText: "",
+      });
+      const text = plan.sources.map((s) => s.text).join("\n");
+      expect(text).toContain("strict vegan diet");
+      expect(text).not.toContain("steak");
+      expect(plan.bytes).toBeLessThanOrEqual(520);
+
+      // No tokens: the preference goes only because the mind traces it to the session.
+      const preview = yield* privacy.erase({ sessionId, tokens: [], phase: { phase: "preview" } });
+      if (preview.phase !== "preview") throw new Error("Expected erase preview");
+      yield* privacy.erase({
+        incidentId: preview.incidentId,
+        sessionId,
+        tokens: [],
+        phase: { phase: "confirm", token: preview.token },
+      });
+      const left = yield* mind.run((s) => s.owner.list("owner", { includeRetired: true }));
+      expect(left).toEqual([]);
+      const after = yield* mind.contextPlan({
+        input: "What dishes should I try in Greece?",
+        mode: "voice",
+        subject: "owner",
+        sessionStart: false,
+        windowText: "",
+      });
+      expect(after.sources.map((s) => s.text).join("\n")).not.toContain("vegan");
+    }).pipe(Effect.provide(layerWithMind), Effect.provide(NodeServices.layer), Effect.scoped),
+);

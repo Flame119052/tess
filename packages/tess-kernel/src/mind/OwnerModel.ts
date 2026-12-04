@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import { redact } from "../memory/redact.ts";
 import type { MemorySubject } from "../memory/MemoryStore.ts";
 import type { TessDatabase } from "../storage/TessDatabase.ts";
+import { PREFERENCE_FACETS, preferenceRelevance, type StatedPreference } from "./Preferences.ts";
 import { ensureMindSchema, isSubject } from "./schema.ts";
 
 export const TRAIT_FACETS = [
@@ -11,6 +12,7 @@ export const TRAIT_FACETS = [
   "rhythm",
   "vocabulary",
   "annoyance",
+  "constraint",
   "relationship",
 ] as const;
 export type TraitFacet = (typeof TRAIT_FACETS)[number];
@@ -49,6 +51,25 @@ const traitRow = (r: Record<string, unknown>): Trait => ({
 const NEVER_INFERRED: ReadonlySet<TraitFacet> = new Set(["relationship"]);
 const HALF_LIFE_DAYS = 90;
 
+export interface RelevantPreference {
+  readonly trait: Trait;
+  readonly relevance: number;
+}
+
+const cosine = (a: Float32Array, bytes: Uint8Array) => {
+  const b = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
+  if (b.length !== a.length) return null;
+  let s = 0;
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < a.length; i++) {
+    s += a[i]! * b[i]!;
+    na += a[i]! * a[i]!;
+    nb += b[i]! * b[i]!;
+  }
+  return na && nb ? s / Math.sqrt(na * nb) : null;
+};
+
 export interface ObserveResult {
   readonly trait: Trait;
   readonly change: "created" | "reinforced" | "superseded" | "ignored";
@@ -80,10 +101,7 @@ export class OwnerModel {
       throw new Error("Invalid trait facet.");
     if (!isSubject(input.subject)) throw new Error("Invalid trait subject.");
     if (input.evidence.length === 0) throw new Error("A trait needs evidence.");
-    const key = input.key
-      .toLowerCase()
-      .replace(/[^\p{L}\p{N}]+/gu, "_")
-      .slice(0, 60);
+    const key = normKey(input.key);
     const statement = redact(input.statement.trim()).slice(0, 240);
     if (!key || !statement) throw new Error("A trait needs a key and statement.");
     const now = this.#db.now();
@@ -137,6 +155,109 @@ export class OwnerModel {
       change: current ? "superseded" : "created",
       previous: current,
     };
+  }
+
+  /**
+   * A stated preference, dislike or constraint. A new kind for the same object retires the old
+   * one, so "I like X" then "I don't like X" leaves only the newer.
+   */
+  observePreference(input: {
+    readonly preference: StatedPreference;
+    readonly subject: MemorySubject;
+    readonly evidence: readonly string[];
+    readonly confidence: number;
+  }): ObserveResult {
+    const { preference } = input;
+    const key = normKey(preference.key);
+    let retired: Trait | null = null;
+    for (const facet of PREFERENCE_FACETS) {
+      if (facet === preference.facet) continue;
+      const other = this.#live(input.subject, facet, key);
+      if (!other) continue;
+      this.#db.sql
+        .prepare("UPDATE mind_traits SET status='superseded', revision=revision+1 WHERE id=?")
+        .run(other.id);
+      retired = other;
+    }
+    const result = this.observe({
+      facet: preference.facet,
+      key,
+      statement: preference.statement,
+      subject: input.subject,
+      evidence: input.evidence,
+      confidence: input.confidence,
+    });
+    if (retired && result.change === "created")
+      this.#db.sql
+        .prepare("UPDATE mind_traits SET supersedes=? WHERE id=?")
+        .run(retired.id, result.trait.id);
+    return retired && result.change === "created"
+      ? { trait: this.get(result.trait.id)!, change: "superseded", previous: retired }
+      : result;
+  }
+
+  /** Where a preference applies, and its embedding; set after the embedder runs. */
+  setScope(traitId: string, scopes: readonly string[], embedding?: Float32Array) {
+    if (embedding && (!embedding.length || !embedding.every(Number.isFinite)))
+      throw new Error("Invalid embedding.");
+    this.#db.sql
+      .prepare("UPDATE mind_traits SET scope=?, embedding=COALESCE(?, embedding) WHERE id=?")
+      .run(
+        JSON.stringify(scopes),
+        embedding
+          ? Buffer.from(embedding.buffer, embedding.byteOffset, embedding.byteLength)
+          : null,
+        traitId,
+      );
+  }
+
+  /** Live preferences with no scope yet (inferred by a dream rather than stated in a turn). */
+  unscopedPreferences(limit = 64): { id: string; statement: string }[] {
+    return this.#db.sql
+      .prepare(
+        `SELECT id, statement FROM mind_traits WHERE scope IS NULL AND status IN ('inferred','confirmed')
+         AND facet IN (SELECT value FROM json_each(?)) ORDER BY last_seen DESC LIMIT ?`,
+      )
+      .all(JSON.stringify(PREFERENCE_FACETS), limit)
+      .map((r) => ({ id: String(r.id), statement: String(r.statement) }));
+  }
+
+  /** Live preferences ranked by how much they bear on this turn, whether or not it names them. */
+  relevantPreferences(input: {
+    readonly subject: MemorySubject;
+    readonly query: string;
+    readonly queryScopes: readonly string[];
+    readonly queryEmbedding?: Float32Array | undefined;
+    readonly limit: number;
+    readonly minWeight?: number;
+  }): RelevantPreference[] {
+    const now = this.#db.now();
+    return this.#db.sql
+      .prepare(
+        `SELECT * FROM mind_traits WHERE subject=? AND status IN ('inferred','confirmed')
+         AND facet IN (SELECT value FROM json_each(?)) ORDER BY last_seen DESC LIMIT 500`,
+      )
+      .all(input.subject, JSON.stringify(PREFERENCE_FACETS))
+      .map((r) => {
+        const trait = traitRow(r);
+        const scopes = r.scope ? (JSON.parse(String(r.scope)) as string[]) : [];
+        const c =
+          input.queryEmbedding && r.embedding instanceof Uint8Array
+            ? cosine(input.queryEmbedding, r.embedding)
+            : null;
+        const relevance = preferenceRelevance({
+          queryScopes: input.queryScopes,
+          preferenceScopes: scopes,
+          cosine: c,
+          query: input.query,
+          statement: trait.statement,
+        });
+        return { trait, relevance, weight: this.weight(trait, now) };
+      })
+      .filter((p) => p.weight >= (input.minWeight ?? 0.2))
+      .toSorted((a, b) => b.relevance - a.relevance || b.trait.lastSeen - a.trait.lastSeen)
+      .slice(0, input.limit)
+      .map(({ trait, relevance }) => ({ trait, relevance }));
   }
 
   /** Reverses an `observe` that created or superseded a trait. */
@@ -221,6 +342,12 @@ export class OwnerModel {
     return this.#live("owner", facet, key);
   }
 }
+
+const normKey = (key: string) =>
+  key
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "_")
+    .slice(0, 60);
 
 const norm = (s: string) =>
   s

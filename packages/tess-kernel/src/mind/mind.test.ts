@@ -8,7 +8,13 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { MemoryStore } from "../memory/MemoryStore.ts";
 import { PersonalMemoryStore } from "../memory/PersonalMemoryStore.ts";
 import { TessDatabase } from "../storage/TessDatabase.ts";
-import { DEFAULT_CONTEXT_POLICY, planContext, type ContextCandidate } from "./ContextPolicy.ts";
+import {
+  DEFAULT_CONTEXT_POLICY,
+  planContext,
+  preferenceCandidates,
+  sanitizeContextPolicy,
+  type ContextCandidate,
+} from "./ContextPolicy.ts";
 import { parseDreamV2 } from "./DreamV2.ts";
 import { createMindStores } from "./MindStores.ts";
 import { MindEventLog } from "./EventLog.ts";
@@ -17,6 +23,7 @@ import { KnowledgeGraph } from "./KnowledgeGraph.ts";
 import { MoodBaseline } from "./MoodBaseline.ts";
 import { OwnerModel } from "./OwnerModel.ts";
 import { Persona } from "./Persona.ts";
+import { extractPreferences } from "./Preferences.ts";
 import { MindReviewJournal } from "./ReviewJournal.ts";
 import { SkillLibrary } from "./SkillLibrary.ts";
 
@@ -894,5 +901,132 @@ describe("classifyTurn", () => {
       cancel: false,
       repeat: false,
     });
+  });
+});
+
+describe("Stated preferences", () => {
+  it("catches likes, dislikes and constraints, and skips requests, questions and reactions", () => {
+    const kinds = (text: string) => extractPreferences(text).map((p) => `${p.kind}:${p.key}`);
+    expect(kinds("I follow a strict plant-based diet and avoid all animal products.")).toEqual([
+      "constraint:strict plant based diet",
+    ]);
+    expect(kinds("I strictly avoid street food due to hygiene concerns.")).toEqual([
+      "constraint:street food",
+    ]);
+    expect(kinds("I'm not a big fan of horror movies.")).toEqual(["dislike:horror movies"]);
+    expect(kinds("I prefer boutique hotels over chains.")).toEqual([
+      "preference:boutique hotels over chains",
+    ]);
+    for (const text of [
+      "I'd like to know how to cook rice.",
+      "Do you like jazz?",
+      "I like the idea of a petting zoo.",
+      "I appreciate your help.",
+      "I loved that movie as a kid.",
+      "I need help with my code.",
+    ])
+      expect(kinds(text), text).toEqual([]);
+  });
+
+  it("supersedes across kinds, scopes by area, and keeps guests apart", () => {
+    const owner = new OwnerModel(fresh());
+    const like = owner.observePreference({
+      preference: extractPreferences("I love spicy food.")[0]!,
+      subject: "owner",
+      evidence: ["e1"],
+      confidence: 0.75,
+    });
+    const dislike = owner.observePreference({
+      preference: extractPreferences("I don't like spicy food anymore.")[0]!,
+      subject: "owner",
+      evidence: ["e2"],
+      confidence: 0.75,
+    });
+    expect(dislike.change).toBe("superseded");
+    expect(owner.list("owner").map((t) => t.statement)).toEqual([
+      "I don't like spicy food anymore.",
+    ]);
+    expect(owner.get(like.trait.id)?.status).toBe("superseded");
+    owner.setScope(dislike.trait.id, ["food"]);
+
+    const hotel = owner.observePreference({
+      preference: extractPreferences("I avoid chain hotels.")[0]!,
+      subject: "owner",
+      evidence: ["e3"],
+      confidence: 0.75,
+    });
+    owner.setScope(hotel.trait.id, ["lodging", "travel"]);
+    const guest = owner.observePreference({
+      preference: extractPreferences("I love deep-fried snacks.")[0]!,
+      subject: "guest:sam",
+      evidence: ["e4"],
+      confidence: 0.75,
+    });
+    owner.setScope(guest.trait.id, ["food"]);
+
+    const ranked = owner.relevantPreferences({
+      subject: "owner",
+      query: "What should I order for dinner tonight?",
+      queryScopes: ["food", "social"],
+      limit: 5,
+    });
+    expect(ranked[0]!.trait.statement).toBe("I don't like spicy food anymore.");
+    expect(ranked[0]!.relevance).toBeGreaterThanOrEqual(0.55);
+    expect(ranked.find((r) => r.trait.statement.includes("chain hotels"))!.relevance).toBe(0);
+    expect(ranked.some((r) => r.trait.subject !== "owner")).toBe(false);
+  });
+
+  it("holds a guaranteed voice slot inside the total and drops the episode it came from", () => {
+    const tuned = sanitizeContextPolicy({
+      ...DEFAULT_CONTEXT_POLICY,
+      slots: {
+        ...DEFAULT_CONTEXT_POLICY.slots,
+        preferences: { ...DEFAULT_CONTEXT_POLICY.slots.preferences, enabled: false, voiceBytes: 0 },
+      },
+    });
+    expect(tuned.slots.preferences.enabled).toBe(true);
+    expect(tuned.slots.preferences.voiceBytes).toBeGreaterThanOrEqual(100);
+
+    const episode =
+      "Typed: I follow a strict vegan diet and avoid honey → Tess: Noted, no animal products.";
+    const plan = planContext({
+      mode: "voice",
+      turnSubject: "owner",
+      isSessionStart: false,
+      windowText: "",
+      knobs: tuned,
+      now: clock,
+      candidates: [
+        { slot: "now", id: "now", text: "x".repeat(70), subject: "owner", observedAt: clock },
+        { slot: "tess_state", id: "tess", text: "y".repeat(85), subject: "system" },
+        { slot: "profile", id: "card", text: "z".repeat(115), subject: "owner" },
+        ...preferenceCandidates({
+          preferences: [
+            {
+              id: "pref",
+              statement: "I follow a strict vegan diet and avoid honey.",
+              relevance: 0.8,
+              evidence: ["ep"],
+            },
+          ],
+          query: "Greek dishes to try?",
+          mode: "voice",
+          knobs: tuned,
+          subject: "owner",
+        }),
+        { slot: "memories", id: "ep", text: episode, subject: "owner", relevance: 0.9, rank: 0 },
+        ...Array.from({ length: 4 }, (_, i) => ({
+          slot: "memories" as const,
+          id: `m${i}`,
+          text: `filler memory number ${i} about something else entirely`,
+          subject: "owner" as const,
+          relevance: 0.9,
+          rank: i + 1,
+        })),
+      ],
+    });
+    expect(plan.includedIds).toContain("pref");
+    expect(plan.decisions.find((d) => d.id === "ep")?.reason).toBe("duplicate_of_selected");
+    expect(plan.bytes).toBeLessThanOrEqual(tuned.voiceTotalBytes);
   });
 });

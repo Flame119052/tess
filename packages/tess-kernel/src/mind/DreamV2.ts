@@ -66,7 +66,7 @@ You receive dated memory lines labelled m1, m2, ... Output ONLY a JSON object {"
 - {"op":"fact","src":"entity name","rel":"short relation","dst":"entity name","fact":"one sentence about this one relation only, without places or times that belong to another fact","validFrom":"YYYY-MM-DD or null","exclusive":true if the relation can only have one current value (lives in, uses editor, status, deadline),"sources":["m1"]}
 - {"op":"supersede","old":"m2","current":"m5","reason":"m5 updates m2"} only when both describe the same property of the same thing and m5 is newer
 - {"op":"skill","name":"short name","trigger":"when he asks for this kind of work","steps":["the brief to hand a coding agent: the goal","what worked or failed before","how to check it is done"],"outcome":"success|failure","note":"what happened","sources":["m4","m7"]} a delegation playbook for work that recurs. Tess hands real work to agents, so steps are what to tell the agent. Cite EVERY line where this work happened; record attempts that failed as their own skill op with outcome failure
-- {"op":"trait","facet":"preference|answer_style|rhythm|vocabulary|annoyance","key":"short key","statement":"Krish ...","confidence":0.3-0.8,"sources":["m1","m4"]} an inference about him, only with evidence
+- {"op":"trait","facet":"preference|answer_style|rhythm|vocabulary|annoyance|constraint","key":"short key","statement":"Krish ...","confidence":0.3-0.8,"sources":["m1","m4"]} an inference about him, only with evidence
 Rules: cite only labels you were shown. Never invent facts that are not in the lines. Never infer relationships between people. Prefer fewer, correct operations. If nothing is worth doing, output {"ops":[]}.`;
 
 const fmt = (ms: number) => new Date(ms).toISOString().slice(0, 10);

@@ -33,6 +33,14 @@ import {
   parseDreamV2,
   planContext,
   memoryCandidates,
+  preferenceCandidates,
+  extractPreferences,
+  PREFERENCE_FACETS,
+  PREFERENCE_SCOPES,
+  PREFERENCE_SCOPE_NAMES,
+  scopesByWords,
+  scopesOf,
+  TRAIT_FACETS,
   sanitizeContextPolicy,
   type ContextCandidate,
   type ContextPlan,
@@ -250,6 +258,46 @@ export const layer = Layer.effect(
         ),
       );
 
+    // Scope prototypes, embedded once; without the embedder scopes fall back to shared words.
+    const scopeVectors = yield* Effect.cached(
+      embedder.pipe(
+        Effect.flatMap((e) =>
+          e
+            ? Effect.tryPromise({
+                try: () =>
+                  e.embedPassages(PREFERENCE_SCOPE_NAMES.map((n) => PREFERENCE_SCOPES[n]!)),
+                catch: () => null,
+              }).pipe(Effect.orElseSucceed(() => null))
+            : Effect.succeed(null),
+        ),
+      ),
+    );
+    /** Embeds stated preferences and records where each applies. */
+    const scopePreferences = Effect.fn("TessMindService.scopePreferences")(function* (
+      preferences: ReadonlyArray<{ readonly id: string; readonly statement: string }>,
+    ) {
+      if (preferences.length === 0) return;
+      const e = yield* embedder;
+      const prototypes = yield* scopeVectors;
+      const vectors =
+        e && prototypes
+          ? yield* Effect.tryPromise({
+              try: () => e.embedPassages(preferences.map((p) => p.statement)),
+              catch: () => null,
+            }).pipe(Effect.orElseSucceed(() => null))
+          : null;
+      yield* run((mind) =>
+        preferences.forEach((p, i) => {
+          const vector = vectors?.[i];
+          mind.owner.setScope(
+            p.id,
+            vector && prototypes ? scopesOf(vector, prototypes, 2) : scopesByWords(p.statement, 2),
+            vector,
+          );
+        }),
+      ).pipe(Effect.ignore);
+    });
+
     const publish = (event: TessMindEvent) => PubSub.publish(events, event).pipe(Effect.ignore);
 
     const readSettings = run((mind) => {
@@ -358,8 +406,19 @@ export const layer = Layer.effect(
             messageId: input.messageId ?? null,
             source: input.source,
           });
+          const preferences: { id: string; statement: string }[] = [];
           if (input.subject !== "unknown") {
             const evidence = [episode];
+            for (const preference of extractPreferences(input.userText)) {
+              const observed = mind.owner.observePreference({
+                preference,
+                subject: input.subject,
+                evidence,
+                confidence: 0.75,
+              });
+              if (observed.change !== "ignored")
+                preferences.push({ id: observed.trait.id, statement: observed.trait.statement });
+            }
             if (signals.lengthPreference)
               mind.owner.observe({
                 facet: "answer_style",
@@ -371,24 +430,6 @@ export const layer = Layer.effect(
                 subject: input.subject,
                 evidence,
                 confidence: 0.6,
-              });
-            for (const like of signals.likes)
-              mind.owner.observe({
-                facet: "preference",
-                key: like,
-                statement: `Likes ${like}`,
-                subject: input.subject,
-                evidence,
-                confidence: 0.7,
-              });
-            for (const dislike of signals.dislikes)
-              mind.owner.observe({
-                facet: "annoyance",
-                key: dislike,
-                statement: `Dislikes ${dislike}`,
-                subject: input.subject,
-                evidence,
-                confidence: 0.7,
               });
           }
           const event = signals.correction
@@ -403,10 +444,11 @@ export const layer = Layer.effect(
                   ? "praise"
                   : null;
           if (event) mind.persona.appraise(event, input.userText.slice(0, 80));
-          return { episode, event };
+          return { episode, event, preferences };
         })
         .pipe(Effect.option);
       if (Option.isSome(appraisal)) {
+        yield* scopePreferences(appraisal.value.preferences);
         const e = yield* embedder;
         if (e) {
           const vector = yield* Effect.tryPromise({
@@ -474,7 +516,7 @@ export const layer = Layer.effect(
         ? settings.value.retrieval
         : DEFAULT_RETRIEVAL_SETTINGS;
       const personal = input.subject !== "unknown";
-      const [queryEmbedding, now, mood] = yield* Effect.all(
+      const [queryEmbedding, now, mood, prototypes] = yield* Effect.all(
         [
           personal && retrieval.mode !== "fts" ? embedQuery(input.input) : Effect.undefined,
           personal && Option.isSome(liveOption)
@@ -483,6 +525,7 @@ export const layer = Layer.effect(
                 .pipe(Effect.orElseSucceed(() => ""))
             : Effect.succeed(""),
           latestMood.pipe(Effect.orElseSucceed(() => null)),
+          personal ? scopeVectors : Effect.succeed(null),
         ],
         { concurrency: "unbounded" },
       );
@@ -507,7 +550,11 @@ export const layer = Layer.effect(
             subject: "owner",
             notable: mood.status === "notable",
           });
-        const card = mind.owner.card({ maxBytes: input.mode === "voice" ? 120 : 420 });
+        // Stated preferences go through their own scope-matched slot, not the always-on card.
+        const card = mind.owner.card({
+          maxBytes: input.mode === "voice" ? 120 : 420,
+          facets: TRAIT_FACETS.filter((f) => !PREFERENCE_FACETS.includes(f)),
+        });
         if (card.text)
           out.push({
             slot: "profile",
@@ -530,6 +577,30 @@ export const layer = Layer.effect(
             text: input.dreamBriefing,
             subject: input.subject,
           });
+        const preferences = mind.owner.relevantPreferences({
+          subject: input.subject,
+          query: input.input,
+          queryScopes:
+            queryEmbedding && prototypes
+              ? scopesOf(queryEmbedding, prototypes, 2)
+              : scopesByWords(input.input, 2),
+          queryEmbedding,
+          limit: 6,
+        });
+        out.push(
+          ...preferenceCandidates({
+            preferences: preferences.map((p) => ({
+              id: p.trait.id,
+              statement: p.trait.statement,
+              relevance: p.relevance,
+              evidence: p.trait.evidence,
+            })),
+            query: input.input,
+            mode: input.mode,
+            knobs,
+            subject: input.subject,
+          }),
+        );
         const result = mind.retriever.retrieve({
           query: input.input,
           queryEmbedding,
@@ -623,6 +694,11 @@ export const layer = Layer.effect(
     )(function* (limit: number) {
       const e = yield* embedder;
       if (!e) return 0;
+      // Preferences a dream inferred have no scope yet.
+      const unscoped = yield* run((mind) => mind.owner.unscopedPreferences(limit)).pipe(
+        Effect.orElseSucceed(() => []),
+      );
+      yield* scopePreferences(unscoped);
       const missing = yield* run((mind) => mind.retriever.missingEmbeddings(limit)).pipe(
         Effect.orElseSucceed(() => []),
       );

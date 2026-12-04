@@ -82,6 +82,16 @@ const ready = new WeakSet<TessDatabase>();
 export function ensureMindSchema(db: TessDatabase) {
   if (ready.has(db)) return;
   db.sql.exec(mindSchema);
+  // Typed preferences carry their scope and embedding on the trait row, so erasing it takes both.
+  const traitColumns = new Set(
+    db.sql
+      .prepare("PRAGMA table_info(mind_traits)")
+      .all()
+      .map((c) => String(c.name)),
+  );
+  if (!traitColumns.has("scope")) db.sql.exec("ALTER TABLE mind_traits ADD COLUMN scope TEXT");
+  if (!traitColumns.has("embedding"))
+    db.sql.exec("ALTER TABLE mind_traits ADD COLUMN embedding BLOB");
   ready.add(db);
 }
 

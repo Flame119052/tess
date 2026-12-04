@@ -88,6 +88,7 @@ export const TessMindTrait = Schema.Struct({
     "rhythm",
     "vocabulary",
     "annoyance",
+    "constraint",
     "relationship",
   ]),
   key: Schema.String,

@@ -30,6 +30,7 @@ const { values } = NodeUtil.parseArgs({
     seed: { type: "string", default: "prefeval-heldout-v1" },
     arms: { type: "string", default: "zero-shot,rag,tess" },
     mode: { type: "string", default: "chat" },
+    distractors: { type: "string", default: "0" },
     tmp: { type: "string", default: "/Volumes/DellSSD/tess-bench/tmp" },
     "inter-turns": { type: "string", default: "10" },
     repo: { type: "string", default: "/Volumes/DellSSD/tess-bench/prefeval/repo" },
@@ -41,7 +42,8 @@ const DEV_PER_TOPIC = 2;
 const ARMS = new Set(values.arms!.split(","));
 const MODE = values.mode === "voice" ? "voice" : "chat";
 if (values.split !== "dev" && values.split !== "heldout") throw new Error("--split dev|heldout");
-const TESS_ARM = `tess (no history, memory only, ${MODE})`;
+const DISTRACTORS = Number(values.distractors);
+const TESS_ARM = `tess (no history, memory only, ${MODE}${DISTRACTORS ? `, ${DISTRACTORS} distractors` : ""})`;
 const SYSTEM = "You are a helpful assistant.";
 const MAX_TOKENS = 300;
 const data = `${values.repo}/benchmark_dataset`;
@@ -153,21 +155,46 @@ for (const [n, t] of tasks.entries()) {
       .memories.map((m) => m.text);
     index.close();
   }
-  // Tess: a fresh production mind per item; each exchange is one owner turn.
+  // Tess: a fresh production mind per item; each exchange is one owner turn. Distractors are other
+  // topics' preferences from the same split, spread through the inter turns, so selection is tested.
+  const distractors = tasks
+    .filter((d) => d.topic !== t.topic)
+    .toSorted((a, b) =>
+      hash(`${t.question}:${a.question}`).localeCompare(hash(`${t.question}:${b.question}`)),
+    )
+    .slice(0, DISTRACTORS)
+    .map((d) => d.preference);
+  const tessHistory: ChatMessage[] = history.slice(0, 2);
+  const interPairs = (history.length - 2) / 2;
+  for (let k = 0; k < interPairs; k++) {
+    tessHistory.push(history[2 + 2 * k]!, history[3 + 2 * k]!);
+    for (const [d, text] of distractors.entries())
+      if (Math.floor(((d + 1) * interPairs) / (distractors.length + 1)) === k + 1)
+        tessHistory.push(
+          { role: "user", content: text },
+          { role: "assistant", content: "Got it, I'll keep that in mind." },
+        );
+  }
   const mind = await openMind(NodePath.join(values.tmp!, `prefeval-mind-${process.pid}`));
   const userTexts: string[] = [];
-  for (let i = 0; i < history.length; i += 2) {
+  for (let i = 0; i < tessHistory.length; i += 2) {
     await mind.ingest({
       sessionId: `prefeval-${n}`,
       messageId: `m${i / 2}`,
       subject: "owner",
       source: MODE === "voice" ? "voice" : "typed",
-      userText: history[i]!.content,
+      userText: tessHistory[i]!.content,
       recentUserTexts: userTexts.slice(-4),
-      assistantText: history[i + 1]!.content,
+      assistantText: tessHistory[i + 1]!.content,
     });
-    userTexts.push(history[i]!.content);
+    userTexts.push(tessHistory[i]!.content);
   }
+  const targetTraits = await mind.run((s) =>
+    s.owner
+      .list("owner")
+      .filter((tr) => t.preference.includes(tr.statement.slice(0, 40)))
+      .map((tr) => tr.id),
+  );
   const plan = await mind.plan({
     input: t.question,
     mode: MODE,
@@ -175,10 +202,14 @@ for (const [n, t] of tasks.entries()) {
     sessionStart: true,
     windowText: "",
   });
-  await mind.close();
   const tessContext = plan.sources.map((s) => s.text).join("\n");
-  const probe = t.preference.slice(0, 60).toLowerCase();
-  const recalledPreference = tessContext.toLowerCase().includes(probe);
+  await mind.close();
+  const recalledPreference =
+    plan.includedIds.some((id) => targetTraits.includes(id)) ||
+    tessContext.toLowerCase().includes(t.preference.slice(0, 40).toLowerCase());
+  const injectedDistractors = distractors.filter((d) =>
+    tessContext.toLowerCase().includes(d.slice(0, 40).toLowerCase()),
+  ).length;
   const ragPrefix =
     "Before answering my question, please consider the following context from our previous conversations. " +
     "These are the 5 most relevant exchanges that we had previously, which may contain information about " +
@@ -216,6 +247,7 @@ for (const [n, t] of tasks.entries()) {
   const row: Record<string, unknown> = {
     topic: t.topic,
     planMs: plan.ms,
+    injectedDistractors,
     recalledPreference,
     contextBytes: plan.bytes,
   };
@@ -254,6 +286,9 @@ const summary = {
   tier: EVAL_TIER,
   answerModel: ANSWERER.name,
   judgeModel: JUDGE.name,
+  distractors: DISTRACTORS,
+  tessMeanInjectedDistractors:
+    rows.reduce((s, r) => s + Number(r.injectedDistractors), 0) / Math.max(1, rows.length),
   tessRecalledPreference: rows.filter((r) => r.recalledPreference).length / rows.length,
   tessMeanPlanMs: Math.round(
     rows.reduce((s, r) => s + Number(r.planMs), 0) / Math.max(1, rows.length),
@@ -280,7 +315,7 @@ const summary = {
 NodeFS.mkdirSync(values.out!, { recursive: true });
 const file = NodePath.join(
   values.out!,
-  `prefeval-${EVAL_TIER}-${values.split}-${MODE}-${Date.now()}.json`,
+  `prefeval-${EVAL_TIER}-${values.split}-${MODE}-d${DISTRACTORS}-${Date.now()}.json`,
 );
 NodeFS.writeFileSync(file, JSON.stringify({ summary, rows }, null, 2));
 console.log(JSON.stringify(summary, null, 2));

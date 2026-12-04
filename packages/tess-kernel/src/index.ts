@@ -67,7 +67,24 @@ export {
   type ResolveResult,
 } from "./mind/KnowledgeGraph.ts";
 export { SkillLibrary, SKILL_ACTIVATION_SUCCESSES, type Skill } from "./mind/SkillLibrary.ts";
-export { OwnerModel, TRAIT_FACETS, type Trait, type TraitFacet } from "./mind/OwnerModel.ts";
+export {
+  OwnerModel,
+  TRAIT_FACETS,
+  type RelevantPreference,
+  type Trait,
+  type TraitFacet,
+} from "./mind/OwnerModel.ts";
+export {
+  extractPreferences,
+  preferenceRelevance,
+  PREFERENCE_FACETS,
+  PREFERENCE_SCOPE_NAMES,
+  PREFERENCE_SCOPES,
+  scopesByWords,
+  scopesOf,
+  type PreferenceKind,
+  type StatedPreference,
+} from "./mind/Preferences.ts";
 export {
   MoodBaseline,
   MIN_BASELINE_SAMPLES,
@@ -99,6 +116,7 @@ export {
   contentWords,
   snippet,
   memoryCandidates,
+  preferenceCandidates,
   CONTEXT_SLOTS,
   DEFAULT_CONTEXT_POLICY,
   type ContextSlot,

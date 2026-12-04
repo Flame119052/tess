@@ -7,6 +7,7 @@ export const CONTEXT_SLOTS = [
   "tess_state",
   "owner_mood",
   "profile",
+  "preferences",
   "session_summary",
   "memories",
   "graph",
@@ -76,6 +77,18 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyKnobs = {
       halfLifeHours: 0.2,
     }),
     profile: slot({ trigger: "every_turn", priority: 90, voiceBytes: 120, textBytes: 420 }),
+    // His stated likes, dislikes and constraints that bear on this turn even when it never names
+    // them. Placed before memories, so it holds its bytes within the voice total.
+    preferences: slot({
+      trigger: "relevant",
+      priority: 92,
+      voiceBytes: 150,
+      textBytes: 480,
+      voiceItemBytes: 140,
+      textItemBytes: 240,
+      minRelevance: 0.55,
+      maxItems: 3,
+    }),
     session_summary: slot({
       trigger: "session_start",
       priority: 88,
@@ -215,6 +228,20 @@ const clampKnob = (n: number, lo: number, hi: number) =>
   Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : lo;
 
 /** Clamps tuned knobs into safe ranges so no proposal can blow the voice budget or disable gating. */
+// Floors no tuned policy may go below: stated preferences always keep a slot.
+const FLOORS: Partial<Record<ContextSlot, Partial<SlotKnobs>>> = {
+  preferences: {
+    voiceBytes: 100,
+    textBytes: 240,
+    maxItems: 1,
+    voiceItemBytes: 80,
+    textItemBytes: 120,
+  },
+};
+const CEILINGS: Partial<Record<ContextSlot, Partial<SlotKnobs>>> = {
+  preferences: { minRelevance: 0.8 },
+};
+
 export function sanitizeContextPolicy(knobs: ContextPolicyKnobs): ContextPolicyKnobs {
   return {
     voiceTotalBytes: clampKnob(knobs.voiceTotalBytes, 200, 900),
@@ -223,19 +250,21 @@ export function sanitizeContextPolicy(knobs: ContextPolicyKnobs): ContextPolicyK
     slots: Object.fromEntries(
       CONTEXT_SLOTS.map((name) => {
         const s = knobs.slots[name] ?? DEFAULT_CONTEXT_POLICY.slots[name];
+        const lo = FLOORS[name] ?? {};
+        const hi = CEILINGS[name] ?? {};
         return [
           name,
           {
-            enabled: s.enabled,
-            trigger: s.trigger,
-            voiceBytes: clampKnob(s.voiceBytes, 0, 400),
-            textBytes: clampKnob(s.textBytes, 0, 1500),
-            minRelevance: clampKnob(s.minRelevance, 0, 0.95),
+            enabled: FLOORS[name] ? true : s.enabled,
+            trigger: FLOORS[name] ? DEFAULT_CONTEXT_POLICY.slots[name].trigger : s.trigger,
+            voiceBytes: clampKnob(s.voiceBytes, lo.voiceBytes ?? 0, 400),
+            textBytes: clampKnob(s.textBytes, lo.textBytes ?? 0, 1500),
+            minRelevance: clampKnob(s.minRelevance, 0, hi.minRelevance ?? 0.95),
             halfLifeHours: clampKnob(s.halfLifeHours, 0, 24 * 365),
             priority: clampKnob(s.priority, 0, 100),
-            maxItems: Math.round(clampKnob(s.maxItems, 0, 8)),
-            voiceItemBytes: clampKnob(s.voiceItemBytes ?? 0, 0, 400),
-            textItemBytes: clampKnob(s.textItemBytes ?? 0, 0, 1500),
+            maxItems: Math.round(clampKnob(s.maxItems, lo.maxItems ?? 0, 8)),
+            voiceItemBytes: clampKnob(s.voiceItemBytes ?? 0, lo.voiceItemBytes ?? 0, 400),
+            textItemBytes: clampKnob(s.textItemBytes ?? 0, lo.textItemBytes ?? 0, 1500),
           },
         ];
       }),
@@ -276,6 +305,35 @@ export function memoryCandidates(input: {
     subject: input.subject,
     relevance: m.relevance,
     observedAt: m.eventAt ?? m.created,
+  }));
+}
+
+/** Stated preferences as context candidates, trimmed to the slot's per-item budget. */
+export function preferenceCandidates(input: {
+  readonly preferences: readonly {
+    readonly id: string;
+    readonly statement: string;
+    readonly relevance: number;
+    readonly evidence: readonly string[];
+  }[];
+  readonly query: string;
+  readonly mode: ContextMode;
+  readonly knobs: ContextPolicyKnobs;
+  readonly subject: MemorySubject;
+}): ContextCandidate[] {
+  const slot = input.knobs.slots.preferences;
+  const voice = input.mode === "voice";
+  const whole = (voice ? slot.voiceBytes : slot.textBytes) - 24;
+  const item = voice ? slot.voiceItemBytes : slot.textItemBytes;
+  const bytes = Math.max(60, item > 0 ? Math.min(item, whole) : whole);
+  return input.preferences.map((p, rank) => ({
+    slot: "preferences",
+    id: p.id,
+    rank,
+    text: snippet(p.statement, input.query, bytes),
+    subject: input.subject,
+    relevance: p.relevance,
+    sourceIds: p.evidence,
   }));
 }
 
@@ -351,6 +409,8 @@ export function planContext(input: {
     }
   }
   let used = 0;
+  // A memory that an included item was derived from adds nothing but bytes.
+  const coveredSources = new Set<string>();
   for (const { c } of ordered) {
     const s = knobs.slots[c.slot];
     const bytes = Buffer.byteLength(c.text);
@@ -398,7 +458,7 @@ export function planContext(input: {
       decide("duplicate_of_window");
       continue;
     }
-    if (containment(c.text, selectedGrams) >= knobs.dedupThreshold) {
+    if (coveredSources.has(c.id) || containment(c.text, selectedGrams) >= knobs.dedupThreshold) {
       decide("duplicate_of_selected");
       continue;
     }
@@ -419,6 +479,7 @@ export function planContext(input: {
     used += lineBytes + label;
     bySlot.set(c.slot, entry);
     for (const g of trigrams(c.text)) selectedGrams.add(g);
+    if (c.slot === "preferences") for (const id of c.sourceIds ?? []) coveredSources.add(id);
     decide("included");
   }
   const sources: ContextSource[] = [...bySlot.entries()].map(([name, entry]) => ({
@@ -445,6 +506,8 @@ export function slotLabel(slot: ContextSlot): string {
       return "Krish's voice";
     case "profile":
       return "About Krish";
+    case "preferences":
+      return "Krish's preferences";
     case "session_summary":
       return "Previous session";
     case "memories":
