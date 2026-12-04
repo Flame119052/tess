@@ -667,9 +667,16 @@ const kb = (bytes: number) =>
       : `${(bytes / 1048576).toFixed(1)} MB`;
 
 /** Every tidy step dreaming took in scratch, each one undoable. */
-function TidyLog({ prepared }: { readonly prepared: Prepared }) {
+function TidyLog({
+  prepared,
+  onChanged,
+}: {
+  readonly prepared: Prepared;
+  readonly onChanged?: () => unknown;
+}) {
   const gt = useGT();
   const home = useServerResource(prepared, getTessHome);
+  const act = (work: () => Promise<unknown>) => void home.act(work).then(() => onChanged?.());
   const log = home.data?.tidyLog ?? [];
   return (
     <SettingsSection
@@ -679,7 +686,7 @@ function TidyLog({ prepared }: { readonly prepared: Prepared }) {
           size="sm"
           variant="outline"
           disabled={home.busy}
-          onClick={() => void home.act(() => tidyTessHome(prepared))}
+          onClick={() => act(() => tidyTessHome(prepared))}
         >
           {gt("Tidy now")}
         </Button>
@@ -699,9 +706,7 @@ function TidyLog({ prepared }: { readonly prepared: Prepared }) {
                 size="sm"
                 variant="ghost"
                 disabled={home.busy}
-                onClick={() =>
-                  void home.act(() => restoreTessTidy(prepared, { actionId: action.id }))
-                }
+                onClick={() => act(() => restoreTessTidy(prepared, { actionId: action.id }))}
               >
                 {gt("Restore")}
               </Button>
@@ -779,7 +784,7 @@ function HomeTab({ prepared }: { readonly prepared: Prepared }) {
           />
         ))}
       </SettingsSection>
-      <TidyLog prepared={prepared} />
+      <TidyLog prepared={prepared} onChanged={home.reload} />
     </>
   );
 }
