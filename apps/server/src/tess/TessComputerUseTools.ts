@@ -39,6 +39,7 @@ const mode = (args: Readonly<Record<string, unknown>>): ComputerUseMode | undefi
   return value === "privateBrowser" ||
     value === "pairedBrowser" ||
     value === "backgroundWorkspace" ||
+    value === "delegatedAgent" ||
     value === "realScreen"
     ? value
     : undefined;
@@ -87,7 +88,13 @@ export const makeTessComputerUseTools = (
         task: { type: "string" },
         mode: {
           type: "string",
-          enum: ["privateBrowser", "pairedBrowser", "backgroundWorkspace", "realScreen"],
+          enum: [
+            "privateBrowser",
+            "pairedBrowser",
+            "backgroundWorkspace",
+            "delegatedAgent",
+            "realScreen",
+          ],
         },
         url: { type: "string" },
         allowedOrigins: { type: "array", items: { type: "string" } },
@@ -106,6 +113,18 @@ export const makeTessComputerUseTools = (
           ...(origins(args) === undefined ? {} : { allowedOrigins: origins(args)! }),
         }),
         "I chose the computer-control surface.",
+      ),
+  },
+  {
+    name: "computer_answer_delegation",
+    description:
+      "Answer an open project or machine clarification for delegated background work. Use this when Tess asked which repository or machine the user meant.",
+    parameters: schema({ answer: { type: "string" } }, ["answer"]),
+    riskLevel: "reversible",
+    execute: (args) =>
+      run(
+        service.answerDelegation({ answer: text(args, "answer") }),
+        "I applied that answer to the delegated work.",
       ),
   },
   {

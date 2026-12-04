@@ -106,6 +106,29 @@ const delegatedWorkerRecord = (): WorkerRecord => ({
   updatedAt: 1,
 });
 
+const clarificationCandidate = () => ({
+  repoKey: "t3code",
+  spokenName: "T3 Code",
+  projects: [
+    {
+      key: "local:t3code",
+      environmentId: null,
+      projectId: "project-1",
+      title: "T3 Code",
+      spokenName: "T3 Code",
+      workspaceRoot: "/tmp/t3code",
+      repoKey: "t3code",
+      repoSlug: "Flame119052/t3code",
+      aliases: ["t3 code"],
+      keywords: [],
+    },
+  ],
+  confidence: 0.8,
+  evidence: [
+    { kind: "explicit_mention" as const, detail: "explicit mention of T3 Code", weight: 0.95 },
+  ],
+});
+
 const fixture = (
   input: {
     readonly privateRunning?: boolean;
@@ -113,6 +136,7 @@ const fixture = (
     readonly workspaceActive?: boolean;
     readonly screenActive?: boolean;
     readonly extensionStopFails?: boolean;
+    readonly workerClarifies?: boolean;
   } = {},
 ) => {
   const calls = {
@@ -236,6 +260,13 @@ const fixture = (
     pickRepo: () => Effect.die(new Error("unused")),
     startWorker: (startInput) => {
       calls.workerStarts.push(startInput);
+      if (input.workerClarifies === true && startInput.repo === undefined) {
+        return Effect.succeed({
+          type: "clarification" as const,
+          question: "Which project should I do this in?",
+          candidates: [clarificationCandidate()],
+        });
+      }
       delegatedWorkerActive = true;
       return Effect.succeed({
         type: "started" as const,
@@ -424,6 +455,29 @@ it.effect("the kill switch keeps stopping other surfaces when one backend fails"
     expect(calls.closeBrowser).toBe(1);
     expect(calls.workspaceStops).toHaveLength(1);
     expect(calls.screenStops).toHaveLength(1);
+  }).pipe(Effect.provide(testLayer), Effect.scoped);
+});
+
+it.effect("answers a delegation clarification through the shared service method", () => {
+  const { calls, testLayer } = fixture({ workerClarifies: true });
+  return Effect.gen(function* () {
+    const service = yield* ComputerUseService;
+    const routed = yield* service.route({ task: "Implement the checkout fix in the background" });
+    expect(routed.delegation?._tag).toBe("clarification");
+    expect(
+      routed.delegation?._tag === "clarification" ? routed.delegation.candidates : [],
+    ).toHaveLength(1);
+
+    const answered = yield* service.answerDelegation({ answer: "T3 Code" });
+    expect(answered.delegation?._tag).toBe("started");
+    expect(calls.workerStarts).toHaveLength(2);
+    expect(calls.workerStarts[1]).toMatchObject({
+      task: "Implement the checkout fix in the background",
+      repo: "T3 Code",
+    });
+    expect(String((calls.workerStarts[1] as { request?: string }).request)).toContain(
+      "project clarification: T3 Code",
+    );
   }).pipe(Effect.provide(testLayer), Effect.scoped);
 });
 

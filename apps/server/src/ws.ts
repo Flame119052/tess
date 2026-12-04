@@ -3526,6 +3526,7 @@ export const layerWsRpc = (
         [WS_METHODS.browserExtensionStop]: (input) => browserExtension.stop(input),
         [WS_METHODS.subscribeBrowserExtensionEvents]: (_input) => browserExtension.events,
         [WS_METHODS.computerUseRoute]: (input) => computerUse.route(input),
+        [WS_METHODS.computerUseAnswerDelegation]: (input) => computerUse.answerDelegation(input),
         [WS_METHODS.computerUseStatus]: (_input) => computerUse.status({}),
         [WS_METHODS.computerUseStopAll]: (input) => computerUse.stopAll(input),
         [WS_METHODS.subscribeComputerUseEvents]: (_input) => computerUse.events,

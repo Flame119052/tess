@@ -227,6 +227,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.browserExtensionStop]: "browserExtension",
   [WS_METHODS.subscribeBrowserExtensionEvents]: "browserExtension",
   [WS_METHODS.computerUseRoute]: "computerUse",
+  [WS_METHODS.computerUseAnswerDelegation]: "computerUse",
   [WS_METHODS.computerUseStatus]: "computerUse",
   [WS_METHODS.computerUseStopAll]: "computerUse",
   [WS_METHODS.subscribeComputerUseEvents]: "computerUse",

@@ -140,6 +140,7 @@ import {
 import {
   ComputerUseError,
   ComputerUseEvent,
+  ComputerUseDelegationAnswerInput,
   ComputerUseRouteInput,
   ComputerUseRouteResult,
   ComputerUseStatusInput,
@@ -573,6 +574,7 @@ export const WS_METHODS = {
   browserExtensionAct: "browserExtension.act",
   browserExtensionStop: "browserExtension.stop",
   computerUseRoute: "computerUse.route",
+  computerUseAnswerDelegation: "computerUse.answerDelegation",
   computerUseStatus: "computerUse.status",
   computerUseStopAll: "computerUse.stopAll",
   filesystemGetMetadata: "filesystem.getMetadata",
@@ -2188,6 +2190,12 @@ const WsComputerUseRouteRpc = Rpc.make(WS_METHODS.computerUseRoute, {
   error: Schema.Union([ComputerUseError, EnvironmentAuthorizationError]),
 });
 
+const WsComputerUseAnswerDelegationRpc = Rpc.make(WS_METHODS.computerUseAnswerDelegation, {
+  payload: ComputerUseDelegationAnswerInput,
+  success: ComputerUseRouteResult,
+  error: Schema.Union([ComputerUseError, EnvironmentAuthorizationError]),
+});
+
 const WsComputerUseStatusRpc = Rpc.make(WS_METHODS.computerUseStatus, {
   payload: ComputerUseStatusInput,
   success: ComputerUseStatusResult,
@@ -2935,6 +2943,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsBrowserExtensionStopRpc,
   WsSubscribeBrowserExtensionEventsRpc,
   WsComputerUseRouteRpc,
+  WsComputerUseAnswerDelegationRpc,
   WsComputerUseStatusRpc,
   WsComputerUseStopAllRpc,
   WsSubscribeComputerUseEventsRpc,

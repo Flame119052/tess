@@ -119,6 +119,7 @@ function ComputerUsePanel({ environmentId }: { readonly environmentId: Environme
   const [task, setTask] = useState("");
   const [url, setUrl] = useState("");
   const [mode, setMode] = useState<ModeChoice>("auto");
+  const [delegationAnswer, setDelegationAnswer] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const status = useEnvironmentQuery(computerUseEnvironment.status({ environmentId, input: {} }));
@@ -156,6 +157,33 @@ function ComputerUsePanel({ environmentId }: { readonly environmentId: Environme
           );
         } else {
           setNotice(gt("Tess could not start that computer-use route."));
+        }
+      })
+      .finally(() => {
+        setBusy(false);
+        refresh();
+      });
+  };
+
+  const answerDelegation = (answer: string) => {
+    const trimmed = answer.trim();
+    if (trimmed.length === 0) return;
+    setBusy(true);
+    setNotice(null);
+    void runAtomCommand(appAtomRegistry, computerUseEnvironment.answerDelegation, {
+      environmentId,
+      input: { answer: trimmed },
+    })
+      .then((result) => {
+        if (result._tag === "Success") {
+          setDelegationAnswer("");
+          setNotice(
+            result.value.delegation?._tag === "clarification"
+              ? result.value.delegation.question
+              : gt("Tess delegated the work to a T3 agent."),
+          );
+        } else {
+          setNotice(gt("Tess could not apply that delegation answer."));
         }
       })
       .finally(() => {
@@ -353,7 +381,51 @@ function ComputerUsePanel({ environmentId }: { readonly environmentId: Environme
             <div className="font-medium">{gt("Last routing decision")}</div>
             <div className="mt-1 text-muted-foreground">{lastRoute.reason}</div>
             {lastRoute.delegation?._tag === "clarification" ? (
-              <div className="mt-2 text-warning">{lastRoute.delegation.question}</div>
+              <div className="mt-3 space-y-3">
+                <div className="text-warning">{lastRoute.delegation.question}</div>
+                <div className="space-y-2">
+                  {lastRoute.delegation.candidates.map((candidate) => (
+                    <button
+                      key={candidate.repo}
+                      type="button"
+                      onClick={() => answerDelegation(candidate.repo)}
+                      disabled={busy}
+                      className="w-full rounded-lg border bg-background p-3 text-left hover:bg-accent disabled:opacity-50"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-medium">{candidate.repo}</span>
+                        <Badge variant="outline">{Math.round(candidate.confidence * 100)}%</Badge>
+                      </div>
+                      {candidate.machines.length > 0 ? (
+                        <div className="mt-1 text-xs text-muted-foreground">
+                          {gt("Machines")}: {candidate.machines.join(", ")}
+                        </div>
+                      ) : null}
+                      {candidate.evidence.length > 0 ? (
+                        <div className="mt-1 text-xs text-muted-foreground">
+                          {candidate.evidence.join(" · ")}
+                        </div>
+                      ) : null}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <Input
+                    value={delegationAnswer}
+                    onChange={(event) => setDelegationAnswer(event.target.value)}
+                    placeholder={gt("Type the repo or machine")}
+                    nativeInput
+                  />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => answerDelegation(delegationAnswer)}
+                    disabled={busy || delegationAnswer.trim().length === 0}
+                  >
+                    {gt("Send answer")}
+                  </Button>
+                </div>
+              </div>
             ) : null}
           </div>
         ) : null}

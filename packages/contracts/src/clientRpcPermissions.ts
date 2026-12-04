@@ -43,6 +43,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.browserExtensionStatus]: AuthOrchestrationReadScope,
   [WS_METHODS.subscribeBrowserExtensionEvents]: AuthOrchestrationReadScope,
   [WS_METHODS.computerUseRoute]: AuthOrchestrationOperateScope,
+  [WS_METHODS.computerUseAnswerDelegation]: AuthOrchestrationOperateScope,
   [WS_METHODS.computerUseStopAll]: AuthOrchestrationOperateScope,
   [WS_METHODS.computerUseStatus]: AuthOrchestrationReadScope,
   [WS_METHODS.subscribeComputerUseEvents]: AuthOrchestrationReadScope,

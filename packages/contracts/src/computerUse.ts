@@ -67,6 +67,11 @@ export const ComputerUseDelegationResult = Schema.Union([
 ]);
 export type ComputerUseDelegationResult = typeof ComputerUseDelegationResult.Type;
 
+export const ComputerUseDelegationAnswerInput = Schema.Struct({
+  answer: TrimmedNonEmptyString.check(Schema.isMaxLength(500)),
+});
+export type ComputerUseDelegationAnswerInput = typeof ComputerUseDelegationAnswerInput.Type;
+
 export const ComputerUseRouteResult = Schema.Struct({
   mode: ComputerUseMode,
   target: ComputerUseTarget,

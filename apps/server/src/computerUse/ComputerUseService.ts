@@ -3,6 +3,7 @@ import {
   ComputerUseError,
   type ComputerUseEvent,
   type ComputerUseMode,
+  type ComputerUseDelegationAnswerInput,
   type ComputerUseDelegationResult,
   type ComputerUseRouteInput,
   type ComputerUseRouteResult,
@@ -183,6 +184,9 @@ export class ComputerUseService extends Context.Service<
     readonly route: (
       input: ComputerUseRouteInput,
     ) => Effect.Effect<ComputerUseRouteResult, ComputerUseError>;
+    readonly answerDelegation: (
+      input: ComputerUseDelegationAnswerInput,
+    ) => Effect.Effect<ComputerUseRouteResult, ComputerUseError>;
     readonly status: (
       input: ComputerUseStatusInput,
     ) => Effect.Effect<ComputerUseStatusResult, ComputerUseError>;
@@ -202,6 +206,7 @@ const make = Effect.gen(function* () {
   const events = yield* PubSub.unbounded<ComputerUseEvent>();
   const lastRouteRef = yield* Ref.make<ComputerUseRouteResult | null>(null);
   const delegatedWorkerRefs = yield* Ref.make<ReadonlySet<string>>(new Set());
+  const pendingDelegationTaskRef = yield* Ref.make<string | null>(null);
 
   const publish = (event: ComputerUseEvent) => PubSub.publish(events, event).pipe(Effect.asVoid);
 
@@ -418,6 +423,7 @@ const make = Effect.gen(function* () {
           .startWorker({ task: input.task, request: input.task })
           .pipe(Effect.mapError((cause) => routeError("route", choice.mode, cause)));
         if (outcome.type === "clarification") {
+          yield* Ref.set(pendingDelegationTaskRef, input.task);
           const candidates = outcome.candidates.map((candidate) => ({
             repo: candidate.spokenName,
             confidence: candidate.confidence,
@@ -445,6 +451,7 @@ const make = Effect.gen(function* () {
             },
           );
         }
+        yield* Ref.set(pendingDelegationTaskRef, null);
         const worker = toTessWorkerView(outcome.worker);
         yield* Ref.update(delegatedWorkerRefs, (refs) => new Set(refs).add(outcome.worker.handle));
         return yield* complete(
@@ -475,6 +482,75 @@ const make = Effect.gen(function* () {
         );
       }
     }
+  });
+
+  const answerDelegation = Effect.fn("ComputerUseService.answerDelegation")(function* (
+    input: ComputerUseDelegationAnswerInput,
+  ) {
+    const pendingTask = yield* Ref.get(pendingDelegationTaskRef);
+    if (pendingTask === null) {
+      return yield* Effect.fail(
+        new ComputerUseError({
+          operation: "answerDelegation",
+          mode: "delegatedAgent",
+          reason: "No delegation clarification is waiting for an answer.",
+        }),
+      );
+    }
+    const outcome = yield* workers
+      .startWorker({
+        task: pendingTask,
+        request: `${pendingTask}\n\nThe user answered the project clarification: ${input.answer}`,
+        repo: input.answer,
+      })
+      .pipe(Effect.mapError((cause) => routeError("answerDelegation", "delegatedAgent", cause)));
+    const reason = "The clarification answer was applied to the delegated T3 coding agent route.";
+    if (outcome.type === "clarification") {
+      const candidates = outcome.candidates.map((candidate) => ({
+        repo: candidate.spokenName,
+        confidence: candidate.confidence,
+        evidence: candidate.evidence.map((item) => item.detail),
+        machines: [
+          ...new Set(candidate.projects.map((project) => project.environmentId ?? "this machine")),
+        ],
+      }));
+      return yield* rememberRoute({
+        mode: "delegatedAgent",
+        target: target(
+          "delegatedAgent",
+          "delegation-clarification",
+          "waiting",
+          "T3 coding agent",
+          outcome.question,
+        ),
+        reason,
+        delegation: {
+          _tag: "clarification",
+          question: outcome.question,
+          candidates,
+        },
+      });
+    }
+    yield* Ref.set(pendingDelegationTaskRef, null);
+    const worker = toTessWorkerView(outcome.worker);
+    yield* Ref.update(delegatedWorkerRefs, (refs) => new Set(refs).add(outcome.worker.handle));
+    return yield* rememberRoute({
+      mode: "delegatedAgent",
+      target: target(
+        "delegatedAgent",
+        outcome.worker.handle,
+        workerTargetState(outcome.worker.phase),
+        `T3 coding agent: ${outcome.worker.spokenProject}`,
+        outcome.worker.title,
+      ),
+      reason,
+      result: worker,
+      delegation: {
+        _tag: "started",
+        worker,
+        evidence: [...outcome.evidence],
+      },
+    });
   });
 
   const stopAll = Effect.fn("ComputerUseService.stopAll")(function* (
@@ -651,6 +727,7 @@ const make = Effect.gen(function* () {
 
   return ComputerUseService.of({
     route,
+    answerDelegation,
     status,
     stopAll,
     events: Stream.fromPubSub(events),

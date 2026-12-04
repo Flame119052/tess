@@ -29,6 +29,10 @@ export function createComputerUseEnvironmentAtoms<R, E>(
       label: "environment-data:computer-use:route",
       tag: WS_METHODS.computerUseRoute,
     }),
+    answerDelegation: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:computer-use:answer-delegation",
+      tag: WS_METHODS.computerUseAnswerDelegation,
+    }),
     stopAll: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:computer-use:stop-all",
       tag: WS_METHODS.computerUseStopAll,
