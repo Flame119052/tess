@@ -3,6 +3,7 @@ import { T, useGT } from "gt-react";
 import { RefreshCwIcon } from "lucide-react";
 
 import type {
+  TessEntityAuditEntry,
   TessEntityAuthStatus,
   TessEntityHost,
   TessEntityStatus,
@@ -19,8 +20,20 @@ const post = async (path: string, body: unknown) => {
     headers: jsonHeaders,
     body: JSON.stringify(body),
   });
-  if (!response.ok)
-    throw new Error((await response.json().catch(() => null))?.error ?? response.statusText);
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as {
+      error?: string;
+      message?: string;
+      install?: { message?: string; downloadUrl?: string };
+    } | null;
+    const error = new Error(payload?.message ?? payload?.error ?? response.statusText) as Error & {
+      status?: number;
+      payload?: typeof payload;
+    };
+    error.status = response.status;
+    error.payload = payload;
+    throw error;
+  }
   return response.json();
 };
 const get = async <A,>(path: string): Promise<A> => {
@@ -36,6 +49,11 @@ export function TessMachinesSettings() {
   const [nodes, setNodes] = useState<TessEntityTailscaleNode[]>([]);
   const [tailscaleConnected, setTailscaleConnected] = useState<boolean | null>(null);
   const [auth, setAuth] = useState<TessEntityAuthStatus | null>(null);
+  const [auditEntries, setAuditEntries] = useState<TessEntityAuditEntry[]>([]);
+  const [pairingCodes, setPairingCodes] = useState<Record<string, string>>({});
+  const [pairingNotices, setPairingNotices] = useState<
+    Record<string, { kind: "code" | "install"; message: string; downloadUrl?: string }>
+  >({});
   const [password, setPassword] = useState("");
   const [totpSecret, setTotpSecret] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -44,7 +62,7 @@ export function TessMachinesSettings() {
 
   const refresh = async () => {
     try {
-      const [nextStatus, hostResponse, tailscale, nextAuth] = await Promise.all([
+      const [nextStatus, hostResponse, tailscale, nextAuth, audit] = await Promise.all([
         get<TessEntityStatus>("/api/tess/entity/status"),
         get<{ hosts: TessEntityHost[] }>("/api/tess/entity/hosts"),
         // Tailscale not installed is a routine state, not an error worth a banner.
@@ -52,12 +70,16 @@ export function TessMachinesSettings() {
           "/api/tess/entity/tailscale",
         ).catch(() => ({ available: false, nodes: [] as TessEntityTailscaleNode[] })),
         get<TessEntityAuthStatus>("/api/tess/entity/auth/status"),
+        get<{ entries: TessEntityAuditEntry[] }>("/api/tess/entity/audit").catch(() => ({
+          entries: [] as TessEntityAuditEntry[],
+        })),
       ]);
       setStatus(nextStatus);
       setHosts(hostResponse.hosts);
       setNodes(tailscale.nodes);
       setTailscaleConnected(tailscale.available);
       setAuth(nextAuth);
+      setAuditEntries(audit.entries);
       setError(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -166,6 +188,66 @@ export function TessMachinesSettings() {
       });
     });
 
+  const pairNode = (node: TessEntityTailscaleNode) =>
+    act(async () => {
+      const pairingCode = pairingCodes[node.nodeId]?.trim();
+      try {
+        await post("/api/tess/entity/tailscale/pair", {
+          nodeId: node.nodeId,
+          consent: true,
+          ...(pairingCode ? { pairingCode } : {}),
+        });
+        setPairingCodes((current) => ({ ...current, [node.nodeId]: "" }));
+        setPairingNotices((current) => {
+          const next = { ...current };
+          delete next[node.nodeId];
+          return next;
+        });
+      } catch (cause) {
+        const payload = (
+          cause as {
+            payload?: {
+              error?: string;
+              message?: string;
+              install?: { message?: string; downloadUrl?: string };
+            };
+          }
+        ).payload;
+        if (payload?.error === "pairing_code_required") {
+          setPairingNotices((current) => ({
+            ...current,
+            [node.nodeId]: {
+              kind: "code",
+              message:
+                payload.message ??
+                gt(
+                  "Open Connections on the other computer, copy its pairing code, and enter it here.",
+                ),
+            },
+          }));
+          return;
+        }
+        if (payload?.error === "tess_not_running") {
+          setPairingNotices((current) => ({
+            ...current,
+            [node.nodeId]: {
+              kind: "install",
+              message:
+                payload.install?.message ??
+                gt(
+                  "Tess is not answering on that computer. Install and start T3 Code there, then pair again.",
+                ),
+              ...(payload.install?.downloadUrl !== undefined
+                ? { downloadUrl: payload.install.downloadUrl }
+                : {}),
+            },
+          }));
+          return;
+        }
+        throw cause;
+      }
+    });
+
   const knownNodeIds = new Set(hosts.map((host) => host.tailscaleNodeId).filter(Boolean));
   const capabilityNames = (host: TessEntityHost) =>
     Object.entries(host.capabilities)
@@ -247,41 +329,85 @@ export function TessMachinesSettings() {
           </Button>
         </div>
         <div className="space-y-2">
-          {nodes.map((node) => (
-            <div
-              key={node.nodeId}
-              className="flex items-center justify-between rounded-md border p-3 text-sm"
-            >
-              <div>
-                <div className="font-medium">{node.hostName}</div>
-                <div className="text-xs text-muted-foreground">
-                  {node.platform} · {node.online ? gt("online") : gt("offline")} ·{" "}
-                  {node.addresses[0] ?? gt("no tailnet address")}
+          {nodes.map((node) => {
+            const paired = knownNodeIds.has(node.nodeId);
+            const notice = pairingNotices[node.nodeId];
+            return (
+              <div key={node.nodeId} className="rounded-md border p-3 text-sm">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-medium">{node.hostName}</div>
+                    <div className="text-xs text-muted-foreground">
+                      {node.platform} · {node.online ? gt("online") : gt("offline")} ·{" "}
+                      {node.addresses[0] ?? gt("no tailnet address")}
+                    </div>
+                  </div>
+                  {paired ? (
+                    <span className="text-xs text-muted-foreground">
+                      <T>Paired</T>
+                    </span>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy || !node.online}
+                      onClick={() => void pairNode(node)}
+                    >
+                      <T>Pair this machine</T>
+                    </Button>
+                  )}
                 </div>
+                {!paired ? (
+                  <div className="mt-3 rounded-md bg-muted/50 p-3 text-xs text-muted-foreground">
+                    <p>
+                      <T>
+                        Pairing is confirmed on both machines. On the other computer, open T3 Code's
+                        Connections settings or run `t3 pair`, copy the pairing code, and enter it
+                        here. Tess is never installed remotely.
+                      </T>
+                    </p>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <input
+                        className="min-w-52 flex-1 rounded-md border bg-background px-2 py-1.5 text-sm text-foreground"
+                        value={pairingCodes[node.nodeId] ?? ""}
+                        onChange={(event) =>
+                          setPairingCodes((current) => ({
+                            ...current,
+                            [node.nodeId]: event.target.value,
+                          }))
+                        }
+                        placeholder={gt("Pairing code from the other machine")}
+                        aria-label={gt("Pairing code from the other machine")}
+                      />
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy || !node.online || !(pairingCodes[node.nodeId] ?? "").trim()}
+                        onClick={() => void pairNode(node)}
+                      >
+                        <T>Confirm both sides</T>
+                      </Button>
+                    </div>
+                    {notice ? (
+                      <div className="mt-2 text-xs">
+                        <p>{notice.message}</p>
+                        {notice.downloadUrl ? (
+                          <a
+                            className="underline"
+                            href={notice.downloadUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            <T>Download T3 Code for that machine</T>
+                          </a>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
-              {knownNodeIds.has(node.nodeId) ? (
-                <span className="text-xs text-muted-foreground">
-                  <T>Offered</T>
-                </span>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy || !node.online}
-                  onClick={() =>
-                    void act(() =>
-                      post("/api/tess/entity/tailscale/pair", {
-                        nodeId: node.nodeId,
-                        consent: true,
-                      }),
-                    )
-                  }
-                >
-                  <T>Offer Tess setup</T>
-                </Button>
-              )}
-            </div>
-          ))}
+            );
+          })}
           {nodes.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               <T>No computers were returned by tailscale status.</T>
@@ -359,6 +485,40 @@ export function TessMachinesSettings() {
               </div>
             );
           })}
+        </div>
+      </SettingsSection>
+
+      <SettingsSection title={gt("Pairing audit")}>
+        <p className="mb-3 text-sm text-muted-foreground">
+          <T>
+            Both machines append pairing and device-key enrollment events locally. This is the audit
+            trail for who paired, when, and which machine keys were exchanged.
+          </T>
+        </p>
+        <div className="space-y-2">
+          {auditEntries.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              <T>No pairing events have been recorded on this machine yet.</T>
+            </p>
+          ) : (
+            auditEntries
+              .slice(-8)
+              .reverse()
+              .map((entry) => (
+                <div
+                  key={`${entry.at}-${entry.event}-${entry.detail}`}
+                  className="rounded-md border p-3 text-sm"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium">{entry.event.replaceAll("_", " ")}</span>
+                    <span className="text-xs text-muted-foreground">
+                      {new Date(entry.at).toLocaleString()}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-muted-foreground">{entry.detail}</p>
+                </div>
+              ))
+          )}
         </div>
       </SettingsSection>
 
