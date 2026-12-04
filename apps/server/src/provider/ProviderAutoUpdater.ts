@@ -29,7 +29,8 @@ export interface AutoUpdateCandidate {
   readonly driver: ProviderDriverKind;
   readonly instanceId: ProviderInstanceId;
   readonly latestVersion: string;
-  readonly updateCommand: string;
+  /** Null when T3 Code replaces its own install instead of running an installer command. */
+  readonly updateCommand: string | null;
 }
 
 function chooseRepresentative(
@@ -58,15 +59,15 @@ export function selectAutoUpdateCandidates(
     if (
       advisory?.status !== "behind_latest" ||
       advisory.canUpdate !== true ||
-      advisory.latestVersion === null ||
-      advisory.updateCommand === null
+      advisory.latestVersion === null
     ) {
       continue;
     }
     const updateStatus = provider.updateState?.status;
     if (updateStatus === "queued" || updateStatus === "running") continue;
 
-    const key = `${provider.driver}\0${advisory.updateCommand}`;
+    // An install T3 Code owns has no command, so its driver alone identifies it.
+    const key = `${provider.driver}\0${advisory.updateCommand ?? ""}`;
     const candidate: AutoUpdateCandidate = {
       driver: provider.driver,
       instanceId: provider.instanceId,
@@ -207,7 +208,7 @@ export const make = Effect.fn("ProviderAutoUpdater.make")(function* (
     if (!(yield* isEnabled())) return;
     const candidates = selectAutoUpdateCandidates(providers);
     for (const candidate of candidates) {
-      const key = `provider:${candidate.driver}\0${candidate.updateCommand}`;
+      const key = `provider:${candidate.driver}\0${candidate.updateCommand ?? ""}`;
       if (!(yield* shouldAttempt(key, candidate.latestVersion))) continue;
       yield* Ref.update(inFlightRef, (current) => new Set(current).add(key));
       yield* recordAttempt(key, candidate.latestVersion);

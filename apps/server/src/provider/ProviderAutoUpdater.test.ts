@@ -65,6 +65,28 @@ function makeProvider(overrides: Partial<ServerProvider> = {}): ServerProvider {
 }
 
 describe("selectAutoUpdateCandidates", () => {
+  it("selects an install T3 Code replaces itself, which has no command", () => {
+    const candidates = ProviderAutoUpdater.selectAutoUpdateCandidates([
+      makeProvider({
+        instanceId: ProviderInstanceId.make("antigravity"),
+        driver: ANTIGRAVITY_DRIVER,
+        versionAdvisory: {
+          status: "behind_latest",
+          currentVersion: "1.0.0",
+          latestVersion: "1.1.0",
+          canUpdate: true,
+          updateCommand: null,
+          checkedAt: CHECKED_AT,
+          message: null,
+        },
+      }),
+    ]);
+
+    expect(candidates.map((candidate) => [candidate.driver, candidate.updateCommand])).toEqual([
+      [ANTIGRAVITY_DRIVER, null],
+    ]);
+  });
+
   it("selects eligible providers, deduplicates shared commands, and excludes ineligible ones", () => {
     const candidates = ProviderAutoUpdater.selectAutoUpdateCandidates([
       makeProvider({
