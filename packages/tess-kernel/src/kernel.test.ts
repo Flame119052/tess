@@ -772,3 +772,26 @@ it("derives aliases only from accepted sourced dream memory", () => {
     [],
   );
 });
+
+it("scrubs a real legacy mind_events table when opening the database", () => {
+  const legacyDir = NodePath.join(dir, "legacy-mind-events");
+  NodeFS.mkdirSync(NodePath.join(legacyDir, "tess"), { recursive: true });
+  const dbPath = NodePath.join(legacyDir, "tess", "tess.sqlite");
+  const legacy = new NodeSqlite.DatabaseSync(dbPath);
+  const secret = "legacy-overheard-raw-text";
+  legacy.exec(`CREATE TABLE mind_events (id TEXT PRIMARY KEY, payload TEXT NOT NULL) STRICT;
+    INSERT INTO mind_events(id,payload) VALUES('legacy-1','${secret}');`);
+  legacy.close();
+
+  const migrated = new TessDatabase(legacyDir);
+  try {
+    expect(
+      migrated.sql
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='mind_events'")
+        .get(),
+    ).toBeUndefined();
+  } finally {
+    migrated.close();
+  }
+  expect(NodeFS.readFileSync(dbPath).includes(Buffer.from(secret))).toBe(false);
+});

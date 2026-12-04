@@ -987,6 +987,7 @@ const layerTessRuntimeCore = TessRuntimeService.layer.pipe(
   Layer.provide(layerTessProfile),
   Layer.provide(layerTessProactive),
   Layer.provide(layerTessSessionArchives),
+  Layer.provide(layerTessPrivacy),
 );
 const layerTessIntentModel = TessIntentDecisionService.layerTessIntentModel.pipe(
   Layer.provide(TessModelClient.layer),

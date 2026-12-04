@@ -46,8 +46,15 @@ export class TessNotificationService extends Context.Service<
       readonly dedupeKey?: string;
     }) => Effect.Effect<TessNotificationQueueState, TessNotificationError>;
     readonly markRead: Effect.Effect<TessNotificationQueueState, TessNotificationError>;
+    /** Delivers one short batch at a safe moment chosen by the runtime. Urgent input requests lead. */
+    readonly deliverDue: Effect.Effect<
+      ReadonlyArray<TessDelegatedNotification>,
+      TessNotificationError
+    >;
     readonly clear: Effect.Effect<TessNotificationQueueState, TessNotificationError>;
-    readonly setMuted: (muted: boolean) => Effect.Effect<TessNotificationQueueState, TessNotificationError>;
+    readonly setMuted: (
+      muted: boolean,
+    ) => Effect.Effect<TessNotificationQueueState, TessNotificationError>;
     readonly events: Stream.Stream<TessNotificationEvent>;
   }
 >()("t3/tess/TessNotificationService") {}
@@ -59,12 +66,20 @@ const make = Effect.gen(function* () {
   const clock = yield* Clock.Clock;
   const liveOption = yield* Effect.serviceOption(TessLiveAwarenessService);
   const file = path.join(config.stateDir, "tess", "notifications.json");
-  const stateRef = yield* Ref.make<TessNotificationQueueState>({ muted: false, items: [], rateLimitedUntil: null });
+  const stateRef = yield* Ref.make<TessNotificationQueueState>({
+    muted: false,
+    items: [],
+    rateLimitedUntil: null,
+  });
   const pubsub = yield* PubSub.unbounded<TessNotificationEvent>();
   const now = () => clock.currentTimeMillisUnsafe();
-  const failure = (detail: string) => new TessNotificationError({ code: "operation_failed", detail });
+  const failure = (detail: string) =>
+    new TessNotificationError({ code: "operation_failed", detail });
   yield* fs.makeDirectory(path.dirname(file), { recursive: true }).pipe(Effect.ignore);
-  const persisted = yield* fs.readFileString(file).pipe(Effect.map((text) => JSON.parse(text) as TessNotificationQueueState), Effect.orElseSucceed(() => null));
+  const persisted = yield* fs.readFileString(file).pipe(
+    Effect.map((text) => JSON.parse(text) as TessNotificationQueueState),
+    Effect.orElseSucceed(() => null),
+  );
   if (persisted) yield* Ref.set(stateRef, persisted);
   const publishState = Effect.gen(function* () {
     const state = yield* Ref.get(stateRef);
@@ -72,14 +87,26 @@ const make = Effect.gen(function* () {
     return state;
   });
   const persist = Ref.get(stateRef).pipe(
-    Effect.flatMap((state) => fs.writeFileString(`${file}.tmp`, `${JSON.stringify(state)}\n`).pipe(Effect.andThen(fs.rename(`${file}.tmp`, file)))),
+    Effect.flatMap((state) =>
+      fs
+        .writeFileString(`${file}.tmp`, `${JSON.stringify(state)}\n`)
+        .pipe(Effect.andThen(fs.rename(`${file}.tmp`, file))),
+    ),
     Effect.mapError(() => failure("Tess could not persist notifications.")),
   );
-  const state = publishState.pipe(Effect.mapError(() => failure("Tess could not read notifications.")));
-  const enqueue: TessNotificationService["Service"]["enqueue"] = Effect.fn("TessNotificationService.enqueue")(function* (input) {
+  const state = publishState.pipe(
+    Effect.mapError(() => failure("Tess could not read notifications.")),
+  );
+  const enqueue: TessNotificationService["Service"]["enqueue"] = Effect.fn(
+    "TessNotificationService.enqueue",
+  )(function* (input) {
     const created = now();
-    const key = input.dedupeKey ?? `${input.kind}:${input.threadId ?? ""}:${input.taskId ?? ""}:${input.summary}`;
-    const existing = (yield* Ref.get(stateRef)).items.find((item) => item.dedupeKey === key && item.deliveredAt === null);
+    const key =
+      input.dedupeKey ??
+      `${input.kind}:${input.threadId ?? ""}:${input.taskId ?? ""}:${input.summary}`;
+    const existing = (yield* Ref.get(stateRef)).items.find(
+      (item) => item.dedupeKey === key && item.deliveredAt === null,
+    );
     if (!existing) {
       const item: TessDelegatedNotification = {
         id: `notice_${created.toString(36)}_${NodeCrypto.randomBytes(4).toString("hex")}`,
@@ -91,7 +118,10 @@ const make = Effect.gen(function* () {
         createdAt: iso(created),
         deliveredAt: null,
       };
-      yield* Ref.update(stateRef, (state) => ({ ...state, items: [item, ...state.items].slice(0, MAX_ITEMS) }));
+      yield* Ref.update(stateRef, (state) => ({
+        ...state,
+        items: [item, ...state.items].slice(0, MAX_ITEMS),
+      }));
       yield* PubSub.publish(pubsub, { type: "notification_queued", item }).pipe(Effect.ignore);
     }
     yield* persist;
@@ -100,7 +130,8 @@ const make = Effect.gen(function* () {
 
   if (Option.isSome(liveOption)) {
     yield* Stream.runForEach(liveOption.value.events, (event) =>
-      event.type === "activity_created" && (event.item.kind === "agent_finished" || event.item.kind === "turn_failed")
+      event.type === "activity_created" &&
+      (event.item.kind === "agent_finished" || event.item.kind === "turn_failed")
         ? enqueue({
             kind: event.item.kind === "turn_failed" ? "failed" : "finished",
             summary: event.item.summary,
@@ -111,19 +142,49 @@ const make = Effect.gen(function* () {
     ).pipe(Effect.forkScoped);
   }
 
-  const markRead = Effect.gen(function* () {
+  const priority = (kind: TessDelegatedNotificationKind) =>
+    kind === "needs_input" ? 0 : kind === "question" ? 1 : kind === "failed" ? 2 : 3;
+  const undeliveredSorted = (items: ReadonlyArray<TessDelegatedNotification>) =>
+    items
+      .filter((item) => item.deliveredAt === null)
+      .toSorted(
+        (a, b) => priority(a.kind) - priority(b.kind) || a.createdAt.localeCompare(b.createdAt),
+      )
+      .slice(0, 4);
+
+  const markItemsDelivered = Effect.fn("TessNotificationService.markItemsDelivered")(function* (
+    ids: ReadonlySet<string>,
+  ) {
     const delivered = iso(now());
-    const items = (yield* Ref.get(stateRef)).items;
-    const unread = items.filter((item) => item.deliveredAt === null);
-    yield* Ref.update(stateRef, (state) => ({
-      ...state,
-      items: state.items.map((item) => item.deliveredAt === null ? { ...item, deliveredAt: delivered } : item),
-      rateLimitedUntil: iso(now() + RATE_LIMIT_MS),
+    yield* Ref.update(stateRef, (current) => ({
+      ...current,
+      items: current.items.map((item) =>
+        ids.has(item.id) && item.deliveredAt === null ? { ...item, deliveredAt: delivered } : item,
+      ),
+      rateLimitedUntil: ids.size === 0 ? current.rateLimitedUntil : iso(now() + RATE_LIMIT_MS),
     }));
-    if (unread.length > 0) {
-      yield* PubSub.publish(pubsub, { type: "notification_batch_due", items: unread }).pipe(Effect.ignore);
-    }
     yield* persist;
+  });
+
+  const deliverDue = Effect.gen(function* () {
+    const current = yield* Ref.get(stateRef);
+    const limitedUntil =
+      current.rateLimitedUntil === null ? 0 : Date.parse(current.rateLimitedUntil);
+    if (current.muted || limitedUntil > now())
+      return [] as ReadonlyArray<TessDelegatedNotification>;
+    const batch = undeliveredSorted(current.items);
+    if (batch.length === 0) return batch;
+    yield* markItemsDelivered(new Set(batch.map((item) => item.id)));
+    yield* PubSub.publish(pubsub, { type: "notification_batch_due", items: batch }).pipe(
+      Effect.ignore,
+    );
+    yield* publishState;
+    return batch;
+  }).pipe(Effect.mapError(() => failure("Tess could not deliver notifications.")));
+
+  const markRead = Effect.gen(function* () {
+    const unread = undeliveredSorted((yield* Ref.get(stateRef)).items);
+    yield* markItemsDelivered(new Set(unread.map((item) => item.id)));
     return yield* publishState;
   }).pipe(Effect.mapError(() => failure("Tess could not mark notifications read.")));
 
@@ -131,7 +192,12 @@ const make = Effect.gen(function* () {
     state,
     enqueue,
     markRead,
-    clear: Ref.update(stateRef, (state) => ({ ...state, items: [] })).pipe(Effect.andThen(persist), Effect.andThen(publishState), Effect.mapError(() => failure("Tess could not clear notifications."))),
+    deliverDue,
+    clear: Ref.update(stateRef, (state) => ({ ...state, items: [] })).pipe(
+      Effect.andThen(persist),
+      Effect.andThen(publishState),
+      Effect.mapError(() => failure("Tess could not clear notifications.")),
+    ),
     setMuted: Effect.fn("TessNotificationService.setMuted")((muted) =>
       Ref.update(stateRef, (state) => ({ ...state, muted })).pipe(
         Effect.andThen(persist),

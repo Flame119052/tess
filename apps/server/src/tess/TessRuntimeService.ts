@@ -52,7 +52,9 @@ import * as TessContextService from "./TessContextService.ts";
 import * as TessMemoryService from "./TessMemoryService.ts";
 import { TessSpeechDirectionExtractor } from "./speechDirection.ts";
 import * as TessModelClient from "./TessModelClient.ts";
+import * as TessNotificationService from "./TessNotificationService.ts";
 import { TessNeverSayFilter } from "./TessNeverSayFilter.ts";
+import * as TessPrivacyService from "./TessPrivacyService.ts";
 import * as TessProactiveService from "./TessProactiveService.ts";
 import * as TessSessionArchiveService from "./TessSessionArchiveService.ts";
 import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
@@ -68,6 +70,7 @@ export class TessRuntimeError extends Schema.TaggedError<TessRuntimeError>()("Te
     "model_failed",
     "trace_failed",
     "cancelled",
+    "quarantined",
   ]),
   detail: Schema.String,
   cause: Schema.optional(Schema.Defect()),
@@ -242,6 +245,10 @@ const make = Effect.gen(function* () {
   const contextService = yield* TessContextService.TessContextService;
   const memoryService = yield* TessMemoryService.TessMemoryService;
   const proactiveService = yield* TessProactiveService.TessProactiveService;
+  const privacyOption = yield* Effect.serviceOption(TessPrivacyService.TessPrivacyService);
+  const notificationsOption = yield* Effect.serviceOption(
+    TessNotificationService.TessNotificationService,
+  );
   const sessionArchives = yield* TessSessionArchiveService.TessSessionArchiveService;
   const clock = yield* Clock.Clock;
 
@@ -396,6 +403,25 @@ const make = Effect.gen(function* () {
     yield* publishQueue;
     yield* scheduleTurnQueue();
   });
+  const deliverNotificationsAtQuietMoment = Effect.fn(
+    "TessRuntimeService.deliverNotificationsAtQuietMoment",
+  )(function* () {
+    if (Option.isNone(notificationsOption)) return;
+    const activeTurnId = yield* Ref.get(activeQueueTurnRef);
+    if (activeTurnId !== null) return;
+    yield* notificationsOption.value.deliverDue.pipe(Effect.ignore);
+  });
+
+  if (Option.isSome(notificationsOption)) {
+    yield* Stream.runForEach(notificationsOption.value.events, (event) =>
+      event.type === "notification_queued"
+        ? Effect.forkChild(
+            Effect.sleep("5 seconds").pipe(Effect.andThen(deliverNotificationsAtQuietMoment())),
+          )
+        : Effect.void,
+    ).pipe(Effect.forkScoped);
+  }
+
   const actOnTurnQueue: TessRuntimeService["Service"]["actOnTurnQueue"] = Effect.fn(
     "TessRuntimeService.actOnTurnQueue",
   )(function* (request) {
@@ -778,6 +804,22 @@ const make = Effect.gen(function* () {
           });
         }
         const sessionId = request.sessionId ?? DEFAULT_TESS_SESSION_ID;
+        if (request.quarantined === true) {
+          if (Option.isSome(privacyOption)) {
+            yield* privacyOption.value
+              .quarantineOverheard({
+                sessionId,
+                text: request.input,
+                provenance: "runtime_quarantined_turn",
+              })
+              .pipe(Effect.ignore);
+          }
+          return yield* new TessRuntimeError({
+            code: "quarantined",
+            detail:
+              "That speech was quarantined as overheard content and was not sent to the model.",
+          });
+        }
         const apiKey = yield* resolveApiKey(config);
         const turnId = nextId("tess_turn");
         // A subscription turn runs on the CLI instance's own model; a warm session is not re-routed.
@@ -1292,12 +1334,18 @@ const make = Effect.gen(function* () {
                         ...(request.speakerSubject !== undefined
                           ? { speaker_subject: request.speakerSubject }
                           : {}),
+                        ...(request.quarantined !== undefined
+                          ? { quarantined: request.quarantined }
+                          : {}),
                         started_at: startedAt,
                         first_token_ms: firstTokenMs,
                         first_sentence_ms: firstSentenceMs,
                         total_ms: totalMs,
                       },
                     };
+                    if (Option.isSome(notificationsOption)) {
+                      yield* notificationsOption.value.deliverDue.pipe(Effect.ignore);
+                    }
                     const archive = yield* ensureSessionArchive(sessionId, startedMs);
                     yield* sessionArchives
                       .recordTurn({

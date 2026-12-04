@@ -159,8 +159,6 @@ const makeWithPath = Effect.fn("TessTraceRecorder.makeWithPath")(function* (trac
     return traces;
   });
 
-
-
   const eraseIncident: TessTraceRecorder["Service"]["eraseIncident"] = Effect.fn(
     "TessTraceRecorder.eraseIncident",
   )(function* (input) {
@@ -184,11 +182,13 @@ const makeWithPath = Effect.fn("TessTraceRecorder.makeWithPath")(function* (trac
         for (const file of [tracesPath, sessionsPath]) {
           const exists = yield* fs.exists(file).pipe(Effect.orElseSucceed(() => false));
           if (!exists) continue;
-          const content = yield* fs.readFileString(file).pipe(
-            Effect.mapError(
-              (cause) => new TessTraceRecorderError({ operation: "record", path: file, cause }),
-            ),
-          );
+          const content = yield* fs
+            .readFileString(file)
+            .pipe(
+              Effect.mapError(
+                (cause) => new TessTraceRecorderError({ operation: "record", path: file, cause }),
+              ),
+            );
           const kept: string[] = [];
           for (const line of content.split(/\r?\n/)) {
             if (!line.trim()) continue;

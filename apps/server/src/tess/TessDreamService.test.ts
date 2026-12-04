@@ -404,6 +404,7 @@ it.effect("replays only matching scrubbed session evidence into the dream model"
     };
     const archives = Layer.mock(TessSessionArchiveService.TessSessionArchiveService)({
       list: Effect.succeed([summary]),
+      registerPreCompactHook: () => Effect.void,
       read: () =>
         Effect.succeed({
           ...summary,

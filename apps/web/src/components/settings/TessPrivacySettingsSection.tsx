@@ -109,8 +109,10 @@ export function TessPrivacySettingsSection({
             return;
           }
           aborts.push(stream.abort);
-          for await (const event of stream.events) {
-            void event;
+          const iterator = stream.events[Symbol.asyncIterator]();
+          while (!cancelled) {
+            const next = await iterator.next();
+            if (next.done) break;
             if (!cancelled) void refresh();
           }
         })
@@ -124,7 +126,7 @@ export function TessPrivacySettingsSection({
       cancelled = true;
       for (const abort of aborts) abort();
     };
-  }, [prepared]);
+  }, [prepared, refresh]);
 
   if (!prepared) return null;
 
@@ -148,7 +150,10 @@ export function TessPrivacySettingsSection({
       },
     })
       .then(async (stream) => {
-        for await (const event of stream.events) void event;
+        const iterator = stream.events[Symbol.asyncIterator]();
+        while (!(await iterator.next()).done) {
+          // Drain the turn stream so its server-side lifecycle completes.
+        }
       })
       .then(refresh)
       .catch((error: unknown) => notifyError(gt("Could not send the typed message"), error));

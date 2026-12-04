@@ -56,6 +56,9 @@ const summaryOf = (record: TessSessionArchiveRecord): TessSessionArchiveSummary 
   pinnedRaw: record.pinnedRaw ?? false,
   compactedAt: record.compactedAt ?? null,
   rawRetentionExpiresAt: record.rawRetentionExpiresAt ?? null,
+  dreamPending: record.dreamPending ?? false,
+  dreamAttempts: record.dreamAttempts ?? 0,
+  dreamNextRetryAt: record.dreamNextRetryAt ?? null,
   messageCount: record.messages.length,
   traceCount: record.traces.length,
 });
@@ -101,6 +104,9 @@ const emptyRecord = (input: {
   pinnedRaw: false,
   compactedAt: null,
   rawRetentionExpiresAt: null,
+  dreamPending: false,
+  dreamAttempts: 0,
+  dreamNextRetryAt: null,
   messageCount: 0,
   traceCount: 0,
   messages: [],
@@ -146,7 +152,7 @@ export class TessSessionArchiveService extends Context.Service<
       TessSessionArchiveError
     >;
     readonly registerPreCompactHook: (
-      hook: (record: TessSessionArchiveRecord) => Effect.Effect<void>,
+      hook: (record: TessSessionArchiveRecord) => Effect.Effect<void, TessSessionArchiveError>,
     ) => Effect.Effect<void>;
     readonly eraseRaw: (input: {
       readonly sessionId?: string;
@@ -241,7 +247,7 @@ const makeWithDirectory = Effect.fn("TessSessionArchiveService.makeWithDirectory
       Effect.mapError((cause) => failure("Could not encrypt a Tess session archive.", cause)),
     );
     const file = fileFor(record.sessionId);
-    const temporary = `${file}.tmp`;
+    const temporary = `${file}.${NodeCrypto.randomBytes(6).toString("hex")}.tmp`;
     yield* fs.makeDirectory(directory, { recursive: true }).pipe(
       Effect.andThen(fs.writeFileString(temporary, encoded)),
       Effect.andThen(fs.rename(temporary, file)),
@@ -305,6 +311,9 @@ const makeWithDirectory = Effect.fn("TessSessionArchiveService.makeWithDirectory
           startedAtMs: input.startedAtMs,
           updatedAtMs: nowMs,
         });
+    if (input.trace.meta.quarantined === true) {
+      return summaryOf(base);
+    }
     const hasTrace = base.traces.some((trace) => trace.meta.run_id === input.trace.meta.run_id);
     return yield* write({
       ...base,
@@ -387,7 +396,7 @@ const makeWithDirectory = Effect.fn("TessSessionArchiveService.makeWithDirectory
   });
 
   const preCompactHookRef = yield* Ref.make<
-    (record: TessSessionArchiveRecord) => Effect.Effect<void>
+    (record: TessSessionArchiveRecord) => Effect.Effect<void, TessSessionArchiveError>
   >(() => Effect.void);
   const registerPreCompactHook: TessSessionArchiveService["Service"]["registerPreCompactHook"] = (
     hook,
@@ -404,13 +413,30 @@ const makeWithDirectory = Effect.fn("TessSessionArchiveService.makeWithDirectory
       Date.parse(record.rawRetentionExpiresAt ?? "") || Date.parse(record.startedAt) + retentionMs;
     if ((yield* Clock.currentTimeMillis) < rawExpires)
       return { compacted: false, hookTimedOut: false };
+    const nowMs = yield* Clock.currentTimeMillis;
+    const retryAt = Date.parse(record.dreamNextRetryAt ?? "") || 0;
+    if ((record.dreamPending ?? false) && retryAt > nowMs) {
+      return { compacted: false, hookTimedOut: false };
+    }
     const hook = yield* Ref.get(preCompactHookRef);
     const hookExit = yield* hook(record).pipe(Effect.timeout(HOOK_TIMEOUT_MS), Effect.result);
     const hookTimedOut = hookExit._tag === "Failure";
+    if (hookTimedOut) {
+      const attempts = (record.dreamAttempts ?? 0) + 1;
+      const backoffMs = Math.min(60 * 60_000, 60_000 * 2 ** Math.min(attempts - 1, 10));
+      yield* write({
+        ...record,
+        dreamPending: true,
+        dreamAttempts: attempts,
+        dreamNextRetryAt: iso(nowMs + backoffMs),
+        updatedAt: iso(nowMs),
+      });
+      return { compacted: false, hookTimedOut: true };
+    }
     const summary =
       record.summary ??
       `Tess session from ${record.startedAt}: ${
-        record.messages
+        (record.traces.some((trace) => trace.meta.quarantined === true) ? [] : record.messages)
           .filter((message) => message.role === "user")
           .slice(-3)
           .map((message) => message.content.replace(/\s+/g, " ").trim())
@@ -425,6 +451,9 @@ const makeWithDirectory = Effect.fn("TessSessionArchiveService.makeWithDirectory
       messageCount: 0,
       traceCount: 0,
       compactedAt: iso(yield* Clock.currentTimeMillis),
+      dreamPending: false,
+      dreamAttempts: record.dreamAttempts ?? 0,
+      dreamNextRetryAt: null,
       updatedAt: iso(yield* Clock.currentTimeMillis),
     });
     return { compacted: true, hookTimedOut };

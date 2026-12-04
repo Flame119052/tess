@@ -331,6 +331,8 @@ export const TessRuntimeTurnRequest = Schema.Struct({
   speaker: Schema.optionalKey(TessSpeakerSignal),
   /** Input channel used by runtime arbitration; typed text wins by default while it is being written. */
   channel: Schema.optionalKey(Schema.Literals(["typed", "voice"])),
+  /** Marks overheard content. It is quarantined and never enters the model, memory, trace, or archive path. */
+  quarantined: Schema.optionalKey(Schema.Boolean),
   /** Per-case operator override: hold this typed message behind voice work until unstashed or sent now. */
   stashed: Schema.optionalKey(Schema.Boolean),
   /** Per-case operator override: run this queued item before normal priority order. */
@@ -480,6 +482,7 @@ export const TessTurnTraceMeta = Schema.Struct({
   model: Schema.String,
   outcome: TessTurnOutcome,
   speaker_subject: Schema.optionalKey(Schema.String),
+  quarantined: Schema.optionalKey(Schema.Boolean),
   started_at: Schema.String,
   first_token_ms: Schema.NullOr(Schema.Finite),
   first_sentence_ms: Schema.NullOr(Schema.Finite),
@@ -1143,6 +1146,12 @@ export const TessSessionArchiveSummary = Schema.Struct({
   /** Set when exact content has been replaced by the written summary. */
   compactedAt: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   rawRetentionExpiresAt: Schema.NullOr(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** True while raw content is retained because the pre-compaction dream has not completed. */
+  dreamPending: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  dreamAttempts: Schema.Int.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
+  dreamNextRetryAt: Schema.NullOr(Schema.String).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   messageCount: Schema.Int,

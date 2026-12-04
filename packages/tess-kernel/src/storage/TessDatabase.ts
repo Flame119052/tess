@@ -121,6 +121,10 @@ export class TessDatabase {
             "ALTER TABLE dream_changes ADD COLUMN operation TEXT NOT NULL DEFAULT 'upsert_memory'",
           );
         }
+        // Pre-split Tess databases carried raw model events in mind_events. That table is not
+        // part of the current schema, so opening the database scrubs and removes it rather than
+        // waiting for an incident erase.
+        this.sql.exec("DROP TABLE IF EXISTS mind_events");
       });
     } catch (error) {
       this.close();

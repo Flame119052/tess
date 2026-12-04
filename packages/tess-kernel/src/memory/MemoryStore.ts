@@ -484,7 +484,9 @@ export class MemoryStore {
     from?: number;
     to?: number;
   }) {
-    const tokens = [...new Set((input.tokens ?? []).map((token) => token.trim()).filter(Boolean))].slice(0, 24);
+    const tokens = [
+      ...new Set((input.tokens ?? []).map((token) => token.trim()).filter(Boolean)),
+    ].slice(0, 24);
     const like = (token: string) => `%${token.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
     const result = this.#db.transaction(() => {
       const clauses: string[] = [];
@@ -508,24 +510,48 @@ export class MemoryStore {
       const ids = rows.map((row) => String(row.id));
       const idsJson = JSON.stringify(ids);
       if (ids.length > 0) {
-        this.#db.sql.prepare("DELETE FROM memories WHERE id IN (SELECT value FROM json_each(?))").run(idsJson);
-        this.#db.sql.prepare("DELETE FROM memory_aliases WHERE source_id IN (SELECT value FROM json_each(?))").run(idsJson);
-        this.#db.sql.prepare("DELETE FROM memory_never_say WHERE source_id IN (SELECT value FROM json_each(?))").run(idsJson);
+        this.#db.sql
+          .prepare("DELETE FROM memories WHERE id IN (SELECT value FROM json_each(?))")
+          .run(idsJson);
+        this.#db.sql
+          .prepare("DELETE FROM memory_aliases WHERE source_id IN (SELECT value FROM json_each(?))")
+          .run(idsJson);
+        this.#db.sql
+          .prepare(
+            "DELETE FROM memory_never_say WHERE source_id IN (SELECT value FROM json_each(?))",
+          )
+          .run(idsJson);
       }
       // A derived row citing both erased and kept sources is dropped: partial redaction cannot prove
       // which surviving clause still carries the erased incident.
       for (const token of tokens) {
         const pattern = like(token);
-        this.#db.sql.prepare("DELETE FROM dream_changes WHERE text LIKE ? ESCAPE '\\' OR reason LIKE ? ESCAPE '\\' OR sources LIKE ? ESCAPE '\\'").run(pattern, pattern, pattern);
-        this.#db.sql.prepare("DELETE FROM memory_context_cache WHERE text LIKE ? ESCAPE '\\' OR sources LIKE ? ESCAPE '\\'").run(pattern, pattern);
+        this.#db.sql
+          .prepare(
+            "DELETE FROM dream_changes WHERE text LIKE ? ESCAPE '\\' OR reason LIKE ? ESCAPE '\\' OR sources LIKE ? ESCAPE '\\'",
+          )
+          .run(pattern, pattern, pattern);
+        this.#db.sql
+          .prepare(
+            "DELETE FROM memory_context_cache WHERE text LIKE ? ESCAPE '\\' OR sources LIKE ? ESCAPE '\\'",
+          )
+          .run(pattern, pattern);
       }
       if (input.from !== undefined || input.to !== undefined) {
-        this.#db.sql.prepare("DELETE FROM memory_context_cache WHERE created BETWEEN ? AND ?").run(input.from ?? 0, input.to ?? Number.MAX_SAFE_INTEGER);
+        this.#db.sql
+          .prepare("DELETE FROM memory_context_cache WHERE created BETWEEN ? AND ?")
+          .run(input.from ?? 0, input.to ?? Number.MAX_SAFE_INTEGER);
       }
-      this.#db.sql.exec("DELETE FROM dream_runs WHERE NOT EXISTS (SELECT 1 FROM dream_changes WHERE dream_id=dream_runs.id)");
+      this.#db.sql.exec(
+        "DELETE FROM dream_runs WHERE NOT EXISTS (SELECT 1 FROM dream_changes WHERE dream_id=dream_runs.id)",
+      );
       // Older pre-split databases can carry a mind_events table with raw event payloads. Scrub it in
       // place when present; the table is legacy and no live service reads it.
-      if (this.#db.sql.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='mind_events'").get()) {
+      if (
+        this.#db.sql
+          .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='mind_events'")
+          .get()
+      ) {
         this.#db.sql.exec("DELETE FROM mind_events");
       }
       this.#ledger.append("erase", input.incidentId, ids.length);
@@ -538,5 +564,4 @@ export class MemoryStore {
     this.#db.checkpoint();
     return result;
   }
-
 }
