@@ -46,8 +46,17 @@ cat >"$run" <<'RUN'
 set -euo pipefail
 app="$HOME/.local/share/t3code/current/squashfs-root/t3code"
 [[ -x "$app" ]] || { echo "t3-omarchy-run: no T3 Code at $app; run t3-omarchy-update" >&2; exit 1; }
-# A second launch is a deep link: the running app takes it and this one exits.
-if systemctl --user is-active --quiet t3code.service 2>/dev/null; then exec "$app" "$@"; fi
+# A second launch is a deep link: the running app takes it and this one exits. The app may have been
+# started from the desktop entry rather than this unit, so look for any running copy of it.
+running_app() {
+  local exe
+  for exe in /proc/[0-9]*/exe; do
+    [[ -O "$exe" ]] || continue
+    [[ "$(readlink "$exe" 2>/dev/null)" == "$HOME"/.local/share/t3code/app-*/squashfs-root/t3code ]] && return 0
+  done
+  return 1
+}
+if systemctl --user is-active --quiet t3code.service 2>/dev/null || running_app; then exec "$app" "$@"; fi
 systemd-run --user --unit=t3code --collect \
   --property=Restart=on-failure --property=RestartSec=5 --property=TimeoutStopSec=15 \
   -- "$app" "$@" 2>/dev/null || exec "$app" "$@"
@@ -74,6 +83,10 @@ DESKTOP
 
 # The old hidden entry named one version, so a deep link could open a build cleanup had already removed.
 rm -f "$HOME/.local/share/applications/com.t3tools.T3Code.desktop"
+# Declaring the MimeType is not enough: without a default, xdg-open has no handler for pairing links.
+if command -v xdg-mime >/dev/null; then
+  xdg-mime default t3code.desktop x-scheme-handler/t3code x-scheme-handler/t3code-dev
+fi
 
 # Keep the two newest versions besides the current one; the running app may still use an older one.
 # A running app is found by what it actually executes: launching it through `current` or the wrapper
