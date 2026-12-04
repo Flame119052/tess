@@ -159,7 +159,7 @@ export const make = Effect.gen(function* () {
   >();
   const windowsSessionCleanups = new Map<number, () => void>();
   const attachWindowsSessionEvents = (window: Electron.BrowserWindow) => {
-    if (windowsSessionCleanups.has(window.id)) return;
+    if (windowsSessionListeners.size === 0 || windowsSessionCleanups.has(window.id)) return;
     const query = (event: Electron.WindowSessionEndEvent) => {
       for (const listener of windowsSessionListeners) listener("query", event);
     };
