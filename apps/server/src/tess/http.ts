@@ -126,6 +126,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -1548,9 +1549,9 @@ const entityTailscalePairRoute = (
               access: "full-access",
               expectedEnvironmentId: probe.descriptor.environmentId,
             })
-            .pipe(Effect.either);
-          if (linked._tag === "Left") {
-            const cause = linked.left;
+            .pipe(Effect.result);
+          if (Result.isFailure(linked)) {
+            const cause = linked.failure;
             yield* appendEntityAudit({
               event: "pairing_rejected",
               hostId: probe.descriptor.environmentId,
@@ -1563,7 +1564,7 @@ const entityTailscalePairRoute = (
             );
           }
           createdForwardLink = link === null;
-          link = linked.right;
+          link = linked.success;
           yield* appendEntityAudit({
             event: "peer_link_created",
             hostId: link.environmentId,
@@ -2179,9 +2180,9 @@ const entityPeerCompletePairingRoute = (
             : { expectedEnvironmentId: body.expectedEnvironmentId }),
           ...(body.expectedLabel === undefined ? {} : { expectedLabel: body.expectedLabel }),
         })
-        .pipe(Effect.either);
-      if (linked._tag === "Left") {
-        const cause = linked.left;
+        .pipe(Effect.result);
+      if (Result.isFailure(linked)) {
+        const cause = linked.failure;
         yield* appendEntityAudit({
           event: "reverse_pairing_rejected",
           hostId: body.expectedEnvironmentId ?? null,
@@ -2200,9 +2201,9 @@ const entityPeerCompletePairingRoute = (
         event: "reverse_peer_link_created",
         hostId: body.expectedEnvironmentId ?? null,
         environmentId: body.expectedEnvironmentId ?? null,
-        detail: `Linked back to ${linked.right.label} as ${linked.right.access}.`,
+        detail: `Linked back to ${linked.success.label} as ${linked.success.access}.`,
       }).pipe(Effect.ignore);
-      return HttpServerResponse.jsonUnsafe({ link: linked.right }, { headers: NO_STORE });
+      return HttpServerResponse.jsonUnsafe({ link: linked.success }, { headers: NO_STORE });
     }).pipe(Effect.provide(hostServices)),
   );
 

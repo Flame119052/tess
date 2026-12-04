@@ -274,6 +274,33 @@ describe("TessEntityService", () => {
       }),
     ),
   );
+  it.effect("merging two single-host owners leaves the membership writer as the only owner", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        yield* imac.service.recoverNow;
+        yield* vps.service.recoverNow;
+        expect(yield* imac.service.getStatus).toMatchObject({ activeHostId: "imac" });
+        expect(yield* vps.service.getStatus).toMatchObject({ activeHostId: "vps" });
+
+        yield* imac.service.setMembership({
+          voters: ["imac", "vps"],
+          reason: "Merge two formerly independent machines.",
+        });
+
+        expect(yield* imac.service.getStatus).toMatchObject({
+          activeHostId: "imac",
+          localRole: "active",
+        });
+        const vpsStatus = yield* vps.service.getStatus;
+        expect(vpsStatus.activeHostId).toBe("imac");
+        expect(vpsStatus.lease?.generation).toBe(2);
+        expect(yield* Ref.get(vps.provider.mode)).toBe("standby");
+      }),
+    ),
+  );
+
   it.effect("moves the only active Tess with snapshot and change-stream continuity", () =>
     withCluster((cluster) =>
       Effect.gen(function* () {
@@ -291,7 +318,7 @@ describe("TessEntityService", () => {
           sourceHostId: "imac",
           targetHostId: "vps",
           phase: "completed",
-          generation: 2,
+          generation: 3,
         });
         expect(moved.status.activeHostId).toBe("vps");
         expect(yield* vps.service.getStatus).toMatchObject({
@@ -310,7 +337,7 @@ describe("TessEntityService", () => {
           sourceHostId: "imac",
           targetHostId: "vps",
           phase: "completed",
-          generation: 2,
+          generation: 3,
         });
 
         yield* vps.service.heartbeatNow;
@@ -445,7 +472,7 @@ describe("TessEntityService", () => {
 
         const recovered = yield* vps.service.recoverNow;
         expect(recovered).toMatchObject({ activeHostId: "vps", localRole: "active" });
-        expect(recovered.lease?.generation).toBe(2);
+        expect(recovered.lease?.generation).toBe(3);
         expect(conversationText(yield* Ref.get(vps.provider.state))).toContain(
           "state before crash",
         );
@@ -454,7 +481,7 @@ describe("TessEntityService", () => {
           sourceHostId: "imac",
           targetHostId: "vps",
           phase: "completed",
-          generation: 2,
+          generation: 3,
         });
 
         cluster.network.services.set("imac", imac.service);
@@ -529,13 +556,13 @@ describe("TessEntityService", () => {
         yield* TestClock.adjust("600 millis");
 
         const recovered = yield* vps.service.recoverNow;
-        expect(recovered.lease?.generation).toBe(2);
+        expect(recovered.lease?.generation).toBe(3);
         yield* Ref.set(vps.provider.state, portable("recovered committed write"));
         const recoveredChange = yield* vps.service.publishLocalState();
-        expect(recoveredChange).toMatchObject({ sequence: 2, generation: 2 });
+        expect(recoveredChange).toMatchObject({ sequence: 2, generation: 3 });
         yield* imac.service.peerAppendChanges([recoveredChange]);
         expect((yield* imac.service.getLog).changes.map((change) => change.generation)).toEqual([
-          1, 2,
+          2, 3,
         ]);
         expect(conversationText(yield* Ref.get(imac.provider.state))).toContain(
           "recovered committed write",
@@ -564,7 +591,7 @@ describe("TessEntityService", () => {
         yield* imac.service.heartbeatNow;
         expect(conversationText(yield* Ref.get(vps.provider.state))).toContain("heartbeat memory");
         const log = yield* imac.service.getLog;
-        expect(log.changes.some((change) => change.sequence === 1 && change.generation === 1)).toBe(
+        expect(log.changes.some((change) => change.sequence === 1 && change.generation === 2)).toBe(
           true,
         );
       }),
@@ -577,15 +604,15 @@ describe("TessEntityService", () => {
         const imac = cluster.byId("imac");
         yield* activateImac(cluster);
         const original = yield* imac.service.getStatus;
-        expect(original.lease?.generation).toBe(1);
+        expect(original.lease?.generation).toBe(2);
         yield* TestClock.adjust("600 millis");
         yield* imac.service.heartbeatNow;
         const renewed = yield* imac.service.getStatus;
-        expect(renewed.lease?.generation).toBe(1);
+        expect(renewed.lease?.generation).toBe(2);
         expect(renewed.lease?.expiresAt).not.toBe(original.lease?.expiresAt);
         yield* TestClock.adjust("500 millis");
         const change = yield* imac.service.publishLocalState();
-        expect(change.generation).toBe(1);
+        expect(change.generation).toBe(2);
       }),
     ),
   );

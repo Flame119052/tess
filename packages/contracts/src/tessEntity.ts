@@ -622,8 +622,17 @@ export const TessEntityPeerCompletePairingRequest = Schema.Struct({
 });
 export type TessEntityPeerCompletePairingRequest = typeof TessEntityPeerCompletePairingRequest.Type;
 
+// This endpoint is plain JSON rather than the typed RPC channel, so its date fields use the
+// string wire encoding while decoding to the same DateTime types as PeerLink.
+const PeerLinkPlainJson = Schema.Struct({
+  ...PeerLink.fields,
+  linkedAt: Schema.DateTimeUtcFromString,
+  expiresAt: Schema.DateTimeUtcFromString,
+  lastReachedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+});
+
 export const TessEntityPeerCompletePairingResponse = Schema.Struct({
-  link: PeerLink,
+  link: PeerLinkPlainJson,
 });
 export type TessEntityPeerCompletePairingResponse =
   typeof TessEntityPeerCompletePairingResponse.Type;

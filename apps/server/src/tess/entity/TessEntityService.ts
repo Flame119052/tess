@@ -1480,11 +1480,24 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     const afterMembership = yield* read;
     if (
       afterMembership.lease !== null &&
+      afterMembership.lease.hostId === config.localHost.hostId &&
       uniqueVoters.includes(afterMembership.lease.hostId) &&
       millis(afterMembership.lease.expiresAt) > (yield* Clock.currentTimeMillis)
     ) {
+      // Joining a new voter set merges clusters that may each have run alone. Reusing the old
+      // generation cannot win that tie, so the active writer of the membership change proves
+      // continuity with a fresh fencing generation instead of letting two single-host owners
+      // ride out their old leases.
+      const anchoredNowMs = yield* Clock.currentTimeMillis;
+      const generation =
+        Math.max(afterMembership.highestGeneration, afterMembership.lease.generation) + 1;
       const anchoredLease: TessEntityLease = {
         ...afterMembership.lease,
+        generation,
+        fencingToken: generation,
+        stateVersion: stateVersion(afterMembership),
+        acquiredAt: iso(anchoredNowMs),
+        expiresAt: iso(anchoredNowMs + config.leaseDurationMs),
         voters: uniqueVoters,
         membershipEpoch: membership.epoch,
       };
@@ -1706,7 +1719,13 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     peerInstallSnapshot: (snapshot) => acceptSnapshot(snapshot),
     peerAppendChanges: acceptChanges,
     peerChangesSince: replicationPack,
-    peerWriteLease: writeLeaseLocally,
+    peerWriteLease: Effect.fn("TessEntityService.peerWriteLease")(function* (lease) {
+      const accepted = yield* writeLeaseLocally(lease);
+      if (accepted.accepted && lease.hostId !== config.localHost.hostId) {
+        yield* fenceLocalRuntime(lease.generation);
+      }
+      return accepted;
+    }),
     peerWritePin: writePinLocally,
     peerWriteMembership: writeMembershipLocally,
     peerActivate: Effect.fn("TessEntityService.peerActivate")(function* (request) {
