@@ -322,6 +322,7 @@ function layerTest(input: {
     reveal: (window) => Effect.sync(() => input.onReveal?.(window)),
     sendAll: () => Effect.void,
     destroyAll: input.destroyAll ?? Effect.void,
+    onWindowsSessionEvent: () => Effect.void,
     syncAllAppearance: (sync) =>
       input.appearanceWindows === undefined
         ? sync(input.window, { titleBarOverlay: true })
@@ -453,6 +454,7 @@ const makeSplashScenario = (createOutcomes: readonly (Electron.BrowserWindow | n
       reveal: (window) => Ref.update(revealedWindows, (windows) => [...windows, window]),
       sendAll: () => Effect.void,
       destroyAll: Effect.void,
+      onWindowsSessionEvent: () => Effect.void,
       syncAllAppearance: (sync) =>
         fallbackWindow ? sync(fallbackWindow, { titleBarOverlay: true }) : Effect.void,
     } satisfies ElectronWindow.ElectronWindow["Service"];
