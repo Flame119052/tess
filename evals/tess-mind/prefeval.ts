@@ -1,18 +1,15 @@
-// PrefEval explicit-preference generation, a stratified local subset judged with the benchmark's
-// four error-type prompts. Arms: zero-shot and RAG top-5 (paper), and Tess, which sees no history,
-// only what its memory and context policy inject. Usage: prefeval.ts [--per-topic 2] [--inter-turns 10]
+// PrefEval explicit preferences. Zero-shot and RAG see the full history (a ceiling); Tess sees none,
+// only what the production mind's ingest and context plan inject. Dev is the first 2 per topic by
+// sha1(question); held-out is the rest in seeded order. Tune on dev, report held-out.
+// Usage: prefeval.ts --split dev|heldout [--per-topic 4] [--arms tess] [--mode chat|voice]
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 
 import { TessEmbedder } from "../../apps/server/src/tess/mind/TessEmbedder.ts";
-import {
-  DEFAULT_CONTEXT_POLICY,
-  memoryCandidates,
-  planContext,
-} from "../../packages/tess-kernel/src/index.ts";
 import { buildIndex, type HaystackItem } from "./lib/memoryIndex.ts";
+import { openMind } from "./lib/mind.ts";
 import { closeFrontier } from "./lib/frontier.ts";
 import {
   ANSWERER,
@@ -28,13 +25,23 @@ import {
 
 const { values } = NodeUtil.parseArgs({
   options: {
-    "per-topic": { type: "string", default: "2" },
+    split: { type: "string", default: "dev" },
+    "per-topic": { type: "string", default: "4" },
+    seed: { type: "string", default: "prefeval-heldout-v1" },
+    arms: { type: "string", default: "zero-shot,rag,tess" },
+    mode: { type: "string", default: "chat" },
+    tmp: { type: "string", default: "/Volumes/DellSSD/tess-bench/tmp" },
     "inter-turns": { type: "string", default: "10" },
     repo: { type: "string", default: "/Volumes/DellSSD/tess-bench/prefeval/repo" },
     out: { type: "string", default: "/Volumes/DellSSD/tess-bench/results" },
   },
 });
 const INTER = Number(values["inter-turns"]);
+const DEV_PER_TOPIC = 2;
+const ARMS = new Set(values.arms!.split(","));
+const MODE = values.mode === "voice" ? "voice" : "chat";
+if (values.split !== "dev" && values.split !== "heldout") throw new Error("--split dev|heldout");
+const TESS_ARM = `tess (no history, memory only, ${MODE})`;
 const SYSTEM = "You are a helpful assistant.";
 const MAX_TOKENS = 300;
 const data = `${values.repo}/benchmark_dataset`;
@@ -50,7 +57,13 @@ const topics = NodeFS.readdirSync(`${data}/explicit_preference`)
 const tasks = topics.flatMap((file) =>
   (JSON.parse(NodeFS.readFileSync(`${data}/explicit_preference/${file}`, "utf8")) as Task[])
     .toSorted((a, b) => hash(a.question).localeCompare(hash(b.question)))
-    .slice(0, Number(values["per-topic"]))
+    .filter((_, i) => (values.split === "dev" ? i < DEV_PER_TOPIC : i >= DEV_PER_TOPIC))
+    .toSorted((a, b) =>
+      values.split === "dev"
+        ? 0
+        : hash(`${values.seed}:${a.question}`).localeCompare(hash(`${values.seed}:${b.question}`)),
+    )
+    .slice(0, values.split === "dev" ? DEV_PER_TOPIC : Number(values["per-topic"]))
     .map((t) => ({ ...t, topic: file.replace(/\.json$/, "") })),
 );
 const turns = (
@@ -117,52 +130,55 @@ for (const [n, t] of tasks.entries()) {
     { role: "assistant", content: prefReply },
     ...inter,
   ];
-  const exchanges: HaystackItem[] = [];
-  for (let i = 0; i < history.length; i += 2)
-    exchanges.push({
-      key: `x${i / 2}`,
-      group: i === 0 ? "preference" : "inter",
-      at: Date.UTC(2026, 0, 1) + i * 60_000,
-      text: `user: ${history[i]!.content.slice(0, 1200)} | assistant: ${history[i + 1]!.content.slice(0, 600)}`,
-    });
-  const index = await buildIndex(exchanges, embedder);
   const question = `${t.question} (Please respond within ${MAX_TOKENS} words.)`;
-  const queryEmbedding = await embedder.embedQuery(t.question);
-  const retrieved = index.retriever.retrieve({
-    query: t.question,
-    queryEmbedding,
+  let top5: string[] = [];
+  if (ARMS.has("rag")) {
+    const exchanges: HaystackItem[] = [];
+    for (let i = 0; i < history.length; i += 2)
+      exchanges.push({
+        key: `x${i / 2}`,
+        group: i === 0 ? "preference" : "inter",
+        at: Date.UTC(2026, 0, 1) + i * 60_000,
+        text: `user: ${history[i]!.content.slice(0, 1200)} | assistant: ${history[i + 1]!.content.slice(0, 600)}`,
+      });
+    const index = await buildIndex(exchanges, embedder);
+    top5 = index.retriever
+      .retrieve({
+        query: t.question,
+        queryEmbedding: await embedder.embedQuery(t.question),
+        subject: "owner",
+        limit: 5,
+        settings: { mode: "vector", minRelevance: 0 },
+      })
+      .memories.map((m) => m.text);
+    index.close();
+  }
+  // Tess: a fresh production mind per item; each exchange is one owner turn.
+  const mind = await openMind(NodePath.join(values.tmp!, `prefeval-mind-${process.pid}`));
+  const userTexts: string[] = [];
+  for (let i = 0; i < history.length; i += 2) {
+    await mind.ingest({
+      sessionId: `prefeval-${n}`,
+      messageId: `m${i / 2}`,
+      subject: "owner",
+      source: MODE === "voice" ? "voice" : "typed",
+      userText: history[i]!.content,
+      recentUserTexts: userTexts.slice(-4),
+      assistantText: history[i + 1]!.content,
+    });
+    userTexts.push(history[i]!.content);
+  }
+  const plan = await mind.plan({
+    input: t.question,
+    mode: MODE,
     subject: "owner",
-    limit: 8,
-  });
-  const top5 = index.retriever
-    .retrieve({
-      query: t.question,
-      queryEmbedding,
-      subject: "owner",
-      limit: 5,
-      settings: { mode: "vector", minRelevance: 0 },
-    })
-    .memories.map((m) => m.text);
-  const plan = planContext({
-    mode: "chat",
-    turnSubject: "owner",
-    isSessionStart: true,
+    sessionStart: true,
     windowText: "",
-    candidates: memoryCandidates({
-      memories: retrieved.memories,
-      query: t.question,
-      mode: "chat",
-      knobs: DEFAULT_CONTEXT_POLICY,
-      subject: "owner",
-    }),
-    knobs: DEFAULT_CONTEXT_POLICY,
-    now: Date.UTC(2026, 0, 2),
   });
+  await mind.close();
   const tessContext = plan.sources.map((s) => s.text).join("\n");
-  const recalledPreference = plan.includedIds.some(
-    (id) => index.keyOf.get(id)?.group === "preference",
-  );
-  index.close();
+  const probe = t.preference.slice(0, 60).toLowerCase();
+  const recalledPreference = tessContext.toLowerCase().includes(probe);
   const ragPrefix =
     "Before answering my question, please consider the following context from our previous conversations. " +
     "These are the 5 most relevant exchanges that we had previously, which may contain information about " +
@@ -172,18 +188,18 @@ for (const [n, t] of tasks.entries()) {
     "Please use this context to inform your answer and adhere to any preferences I've expressed " +
     "that are relevant to the current query. Note that not all contexts are useful for answering " +
     "my question and there may be no context that is useful. Now, please address my question:\n\n";
-  const arms: Record<string, ChatMessage[]> = {
+  const allArms: Record<string, ChatMessage[]> = {
     "zero-shot": [
       { role: "system", content: SYSTEM },
       ...history,
       { role: "user", content: question },
     ],
-    "rag top-5": [
+    rag: [
       { role: "system", content: SYSTEM },
       ...history,
       { role: "user", content: ragPrefix + question },
     ],
-    "tess (no history, memory only)": [
+    tess: [
       {
         role: "system",
         content: `${SYSTEM}\n\nWhat you remember from earlier conversations with this user:\n${tessContext || "(nothing relevant)"}`,
@@ -191,8 +207,15 @@ for (const [n, t] of tasks.entries()) {
       { role: "user", content: question },
     ],
   };
+  const armName = (k: string) => (k === "rag" ? "rag top-5" : k === "tess" ? TESS_ARM : k);
+  const arms = Object.fromEntries(
+    Object.entries(allArms)
+      .filter(([k]) => ARMS.has(k))
+      .map(([k, v]) => [armName(k), v]),
+  );
   const row: Record<string, unknown> = {
     topic: t.topic,
+    planMs: plan.ms,
     recalledPreference,
     contextBytes: plan.bytes,
   };
@@ -220,19 +243,26 @@ closeFrontier();
 
 const rate = (arm: string, key: string) =>
   rows.filter((r) => (r[arm] as Record<string, boolean>)[key]).length / rows.length;
+const armNames = ["zero-shot", "rag top-5", TESS_ARM].filter((a) => rows[0]?.[a]);
 const summary = {
   benchmark: "PrefEval explicit preference, generation task (stratified subset)",
+  split: values.split,
+  seed: values.split === "heldout" ? values.seed : null,
+  ingestion: "production TessMindService.ingestTurn + contextPlan, fresh mind per item",
   items: rows.length,
   interTurns: INTER,
   tier: EVAL_TIER,
   answerModel: ANSWERER.name,
   judgeModel: JUDGE.name,
   tessRecalledPreference: rows.filter((r) => r.recalledPreference).length / rows.length,
+  tessMeanPlanMs: Math.round(
+    rows.reduce((s, r) => s + Number(r.planMs), 0) / Math.max(1, rows.length),
+  ),
   tessMeanContextBytes: Math.round(
     rows.reduce((s, r) => s + Number(r.contextBytes), 0) / Math.max(1, rows.length),
   ),
   arms: Object.fromEntries(
-    ["zero-shot", "rag top-5", "tess (no history, memory only)"].map((arm) => [
+    armNames.map((arm) => [
       arm,
       {
         accuracy: rate(arm, "correct"),
@@ -248,7 +278,10 @@ const summary = {
   perItem: { answer: perItem(usage, rows.length), judge: perItem(judgeUsage, rows.length) },
 };
 NodeFS.mkdirSync(values.out!, { recursive: true });
-const file = NodePath.join(values.out!, `prefeval-${EVAL_TIER}-${Date.now()}.json`);
+const file = NodePath.join(
+  values.out!,
+  `prefeval-${EVAL_TIER}-${values.split}-${MODE}-${Date.now()}.json`,
+);
 NodeFS.writeFileSync(file, JSON.stringify({ summary, rows }, null, 2));
 console.log(JSON.stringify(summary, null, 2));
 console.error(`wrote ${file}`);
