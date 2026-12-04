@@ -238,7 +238,6 @@ const layerEntityTest = (stateDir: string) =>
     },
     leaseDurationMs: 30_000,
     heartbeatIntervalMs: 5_000,
-    clusterSize: 1,
   }).pipe(
     Layer.provide(TessEntityService.layerEmptyStateProvider),
     Layer.provide(layerEntityTransportTest),

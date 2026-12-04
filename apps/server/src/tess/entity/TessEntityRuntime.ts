@@ -114,9 +114,6 @@ export const layerProduction = Layer.effect(
       localHost,
       leaseDurationMs: 30_000,
       heartbeatIntervalMs: 5_000,
-      // Krish's ownership group is the iMac, VPS, and Dell. Manual moves still work with two linked hosts;
-      // unattended failover correctly refuses to gamble when only one side of a two-host split can vote.
-      clusterSize: 3,
     };
     const runtime = yield* TessRuntimeService.TessRuntimeService;
     const service = yield* makeTessEntityService({

@@ -237,7 +237,6 @@ const runChild = async (options: ChildOptions) => {
     },
     leaseDurationMs: 30_000,
     heartbeatIntervalMs: 1_000,
-    clusterSize: 2,
   }).pipe(
     Layer.provide(Layer.succeed(TessEntityTransport, makeDemoTransport())),
     Layer.provide(Layer.succeed(TessEntityStateProvider, stateProvider)),

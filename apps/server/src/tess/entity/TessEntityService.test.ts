@@ -189,7 +189,6 @@ const serviceConfig = (
   },
   leaseDurationMs: 1_000,
   heartbeatIntervalMs: 100,
-  clusterSize: 3,
   ...(options?.resources === undefined ? {} : { sampleResources: () => options.resources![id]! }),
   ...(options?.activeReply === undefined
     ? {}
@@ -247,7 +246,15 @@ const withCluster = <A, E, R>(
     return yield* body(cluster);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 
-const activateImac = (cluster: Cluster) => cluster.byId("imac").service.recoverNow;
+const activateImac = (cluster: Cluster) =>
+  Effect.gen(function* () {
+    const service = cluster.byId("imac").service;
+    yield* service.recoverNow;
+    return yield* service.setMembership({
+      voters: ["imac", "vps", "dell"],
+      reason: "Form the three-host test cluster.",
+    });
+  });
 
 const replicate = (fixture: HostFixture, text: string) =>
   Effect.gen(function* () {
@@ -256,6 +263,17 @@ const replicate = (fixture: HostFixture, text: string) =>
   });
 
 describe("TessEntityService", () => {
+  it.effect("activates immediately on a single-machine install", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const status = yield* imac.service.recoverNow;
+        expect(status).toMatchObject({ activeHostId: "imac", localRole: "active" });
+        expect(status.membership?.voters).toEqual(["imac"]);
+        expect(status.lease?.generation).toBe(1);
+      }),
+    ),
+  );
   it.effect("moves the only active Tess with snapshot and change-stream continuity", () =>
     withCluster((cluster) =>
       Effect.gen(function* () {
@@ -644,9 +662,9 @@ describe("TessEntityService", () => {
           voters: ["imac", "vps"],
           reason: "retire the Dell from voting",
         });
-        expect(changed.membership).toMatchObject({ epoch: 1, voters: ["imac", "vps"] });
+        expect(changed.membership).toMatchObject({ epoch: 2, voters: ["imac", "vps"] });
         expect((yield* vps.service.getStatus).membership).toMatchObject({
-          epoch: 1,
+          epoch: 2,
           voters: ["imac", "vps"],
         });
         const staleLease = (yield* imac.service.getStatus).lease;

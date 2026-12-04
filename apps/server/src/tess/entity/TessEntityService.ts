@@ -119,8 +119,6 @@ export interface TessEntityServiceConfig {
   readonly localHost: Omit<TessEntityHost, "lastSeenAt" | "stateVersion" | "reachable">;
   readonly leaseDurationMs: number;
   readonly heartbeatIntervalMs: number;
-  /** The fixed ownership group size. Three machines need two votes; two machines cannot crash-fail over. */
-  readonly clusterSize: number;
   /** Local CPU/memory/load sampler. Tests inject a deterministic one; production samples the host OS. */
   readonly sampleResources?: () => import("@t3tools/contracts").TessEntityResourceUsage;
   /** True while a user-facing reply is active. Automatic migration must never interrupt it. */
@@ -161,10 +159,8 @@ const recordGenerationCut = (
 const migrationTerminal = (migration: TessMigrationRecord) =>
   migration.phase === "completed" || migration.phase === "failed";
 
-const quorumSizeFor = (state: TessEntityStoredState, fallbackClusterSize: number) =>
-  majorityOf(
-    state.membership.voters.length > 0 ? state.membership.voters.length : fallbackClusterSize,
-  );
+const quorumSizeFor = (state: TessEntityStoredState) =>
+  majorityOf(Math.max(1, state.membership.voters.length));
 
 const hostIsVoter = (host: TessEntityHost) =>
   host.voter !== false &&
@@ -280,15 +276,30 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     localHostId: config.localHost.hostId,
     nowIso: iso(startMs),
   });
-  if (!store.read(fallback).hosts.some((host) => host.hostId === config.localHost.hostId)) {
+  const bootstrapStored = store.read(fallback);
+  const needsLocalHost = !bootstrapStored.hosts.some(
+    (host) => host.hostId === config.localHost.hostId,
+  );
+  const needsBootstrapMembership = bootstrapStored.membership.voters.length === 0;
+  if (needsLocalHost || needsBootstrapMembership) {
     store.write({
-      ...store.read(fallback),
-      hosts: upsertHost(store.read(fallback).hosts, {
-        ...config.localHost,
-        lastSeenAt: iso(startMs),
-        stateVersion: 0,
-        reachable: true,
-      }),
+      ...bootstrapStored,
+      hosts: needsLocalHost
+        ? upsertHost(bootstrapStored.hosts, {
+            ...config.localHost,
+            lastSeenAt: iso(startMs),
+            stateVersion: 0,
+            reachable: true,
+          })
+        : bootstrapStored.hosts,
+      membership: needsBootstrapMembership
+        ? {
+            epoch: bootstrapStored.membership.epoch,
+            voters: [config.localHost.hostId],
+            updatedAt: iso(startMs),
+            reason: "Bootstrap the local machine as the initial voting member.",
+          }
+        : bootstrapStored.membership,
     });
   }
 
@@ -805,7 +816,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       membershipEpoch: current.membership.epoch,
     };
     const accepted = yield* writeLeaseEverywhere(lease, input.voters);
-    const quorum = quorumSizeFor(current, config.clusterSize);
+    const quorum = quorumSizeFor(current);
     if (accepted < quorum) {
       yield* rollbackUnquorumedLease(lease, current.lease);
       return yield* entityError(
@@ -1039,7 +1050,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
           (host) => host.hostId !== config.localHost.hostId && host.reachable,
         ),
       ];
-      const quorum = quorumSizeFor(initial, config.clusterSize);
+      const quorum = quorumSizeFor(initial);
       if (voters.length < quorum) {
         return yield* entityError(
           "quorum_unavailable",
@@ -1108,7 +1119,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     state: TessEntityStoredState,
     preferred: ReadonlyArray<TessEntityHost>,
   ): ReadonlyArray<TessEntityHost> => {
-    const quorum = quorumSizeFor(state, config.clusterSize);
+    const quorum = quorumSizeFor(state);
     return uniqueHosts([...preferred, ...eligibleVoters(state)])
       .filter((host) => host.reachable || host.hostId === config.localHost.hostId)
       .slice(0, Math.max(quorum, 1));
@@ -1133,9 +1144,10 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       ...initial.lease,
       expiresAt: iso(nowMs + config.leaseDurationMs),
       voters: voters.map((host) => host.hostId),
+      membershipEpoch: initial.membership.epoch,
     };
     const accepted = yield* writeLeaseEverywhere(renewed, voters);
-    if (accepted < quorumSizeFor(initial, config.clusterSize)) {
+    if (accepted < quorumSizeFor(initial)) {
       yield* rollbackUnquorumedLease(renewed, initial.lease);
       yield* fenceLocalRuntime(renewed.generation);
       return yield* read;
@@ -1414,7 +1426,6 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   const setMembership: TessEntityService["Service"]["setMembership"] = Effect.fn(
     "TessEntityService.setMembership",
   )(function* (input) {
-    yield* assertActive;
     const current = yield* read;
     const uniqueVoters = [...new Set(input.voters)];
     for (const hostId of uniqueVoters) {
@@ -1438,9 +1449,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     const oldVoterIds =
       current.membership.voters.length > 0
         ? current.membership.voters
-        : eligibleVoters(current)
-            .map((host) => host.hostId)
-            .slice(0, Math.max(config.clusterSize, 1));
+        : eligibleVoters(current).map((host) => host.hostId);
     const targetIds = [...new Set([config.localHost.hostId, ...oldVoterIds, ...uniqueVoters])];
     const targets = targetIds.flatMap((hostId) => {
       if (hostId === config.localHost.hostId) return [localHost(current)];
@@ -1467,6 +1476,24 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         "quorum_unavailable",
         `Membership epoch ${membership.epoch} reached ${oldAccepted}/${oldQuorum} old voters and ${newAccepted}/${newQuorum} new voters.`,
       );
+    }
+    const afterMembership = yield* read;
+    if (
+      afterMembership.lease !== null &&
+      uniqueVoters.includes(afterMembership.lease.hostId) &&
+      millis(afterMembership.lease.expiresAt) > (yield* Clock.currentTimeMillis)
+    ) {
+      const anchoredLease: TessEntityLease = {
+        ...afterMembership.lease,
+        voters: uniqueVoters,
+        membershipEpoch: membership.epoch,
+      };
+      const leaseTargets = uniqueVoters.flatMap((hostId) => {
+        if (hostId === config.localHost.hostId) return [localHost(afterMembership)];
+        const host = hostById(afterMembership.hosts, hostId);
+        return host === null ? [] : [host];
+      });
+      yield* writeLeaseEverywhere(anchoredLease, leaseTargets);
     }
     const status = yield* publishStatus;
     return { membership, status } satisfies TessEntityMembershipResponse;
@@ -1522,7 +1549,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
           millis(host.lastSeenAt) >= freshCutoff,
       ),
     ];
-    const quorum = quorumSizeFor(initial, config.clusterSize);
+    const quorum = quorumSizeFor(initial);
     if (reachable.length < quorum) {
       return yield* entityError(
         "quorum_unavailable",
