@@ -5,10 +5,16 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import type { TessEmbedder } from "../../../apps/server/src/tess/mind/TessEmbedder.ts";
+import type { TessReranker } from "../../../apps/server/src/tess/mind/TessReranker.ts";
 import {
+  extractPreferences,
   HybridRetriever,
   KnowledgeGraph,
   MemoryStore,
+  OwnerModel,
+  PREFERENCE_SCOPE_NAMES,
+  PREFERENCE_SCOPES,
+  scopesOf,
   TessDatabase,
   type RetrievalMode,
   type RetrievedMemory,
@@ -20,6 +26,12 @@ export interface HaystackItem {
   readonly text: string;
   readonly at: number;
   readonly group: string;
+  /** The conversation session, for neighbor expansion; defaults to `group`. */
+  readonly session?: string;
+  /** Evidence ids this memory covers when it holds several turns; defaults to [`group`]. */
+  readonly groups?: readonly string[];
+  /** What the user said, for write-time preference extraction. */
+  readonly userText?: string;
 }
 
 export interface BuiltIndex {
@@ -27,6 +39,8 @@ export interface BuiltIndex {
   readonly memory: MemoryStore;
   readonly retriever: HybridRetriever;
   readonly graph: KnowledgeGraph;
+  readonly owner: OwnerModel;
+  readonly scopeVectors: Float32Array[] | null;
   readonly keyOf: Map<string, HaystackItem>;
   readonly embedMs: number;
   readonly dir: string;
@@ -38,6 +52,7 @@ const TMP_ROOT = process.env.TESS_EVAL_TMP ?? "/Volumes/DellSSD/tess-bench/tmp";
 export async function buildIndex(
   items: readonly HaystackItem[],
   embedder: TessEmbedder | null,
+  options: { readonly preferences?: boolean } = {},
 ): Promise<BuiltIndex> {
   NodeFS.mkdirSync(TMP_ROOT, { recursive: true });
   const dir = NodeFS.mkdtempSync(NodePath.join(TMP_ROOT ?? NodeOS.tmpdir(), "idx-"));
@@ -45,6 +60,8 @@ export async function buildIndex(
   const memory = new MemoryStore(db);
   const graph = new KnowledgeGraph(db);
   const retriever = new HybridRetriever(db, graph);
+  const owner = new OwnerModel(db);
+  const stated: { id: string; statement: string }[] = [];
   const keyOf = new Map<string, HaystackItem>();
   const ids: string[] = [];
   db.sql.exec("PRAGMA synchronous=OFF");
@@ -57,9 +74,26 @@ export async function buildIndex(
         provenance: item.group,
         subject: "owner",
       });
-      retriever.setMeta(id, { eventAt: item.at, sessionId: item.group, source: "import" });
+      retriever.setMeta(id, {
+        eventAt: item.at,
+        sessionId: item.session ?? item.group,
+        messageId: item.key,
+        source: "import",
+      });
       keyOf.set(id, item);
       ids.push(id);
+      // The same write-time extraction TessMindService.ingestTurn runs on each owner turn.
+      if (options.preferences && item.userText)
+        for (const preference of extractPreferences(item.userText)) {
+          const observed = owner.observePreference({
+            preference,
+            subject: "owner",
+            evidence: [id],
+            confidence: 0.75,
+          });
+          if (observed.change !== "ignored")
+            stated.push({ id: observed.trait.id, statement: observed.trait.statement });
+        }
     }
   }
   let embedMs = 0;
@@ -72,11 +106,23 @@ export async function buildIndex(
     db.transaction(() => vectors.forEach((v, i) => retriever.setEmbedding(ids[i]!, v)));
     embedMs = performance.now() - started;
   }
+  let scopeVectors: Float32Array[] | null = null;
+  if (embedder && stated.length > 0) {
+    scopeVectors = await embedder.embedPassages(
+      PREFERENCE_SCOPE_NAMES.map((n) => PREFERENCE_SCOPES[n]!),
+    );
+    const vectors = await embedder.embedPassages(stated.map((p) => p.statement));
+    stated.forEach((p, i) =>
+      owner.setScope(p.id, scopesOf(vectors[i]!, scopeVectors!, 2), vectors[i]),
+    );
+  }
   return {
     db,
     memory,
     retriever,
     graph,
+    owner,
+    scopeVectors,
     keyOf,
     embedMs,
     dir,
@@ -94,21 +140,70 @@ export async function retrieveTop(
   mode: RetrievalMode,
   k: number,
   now: number,
+  options: {
+    readonly neighbors?: readonly [number, number];
+    readonly feedback?: { readonly hits: number; readonly weight: number };
+    /** Retrieve `pool` candidates, then keep the cross-encoder's top `k`. */
+    readonly rerank?: { readonly model: TessReranker; readonly pool: number };
+    readonly timeWeight?: number;
+  } = {},
 ): Promise<{ items: { memory: RetrievedMemory; item: HaystackItem }[]; ms: number }> {
   const started = performance.now();
   const queryEmbedding = mode !== "fts" && embedder ? await embedder.embedQuery(query) : undefined;
-  const result = index.retriever.retrieve({
-    query,
-    queryEmbedding,
+  const result = index.retriever.retrieveWithFeedback(
+    {
+      query,
+      queryEmbedding,
+      subject: "owner",
+      limit: options.rerank ? Math.max(k, options.rerank.pool) : k,
+      now,
+      settings: { mode, minRelevance: 0, timeWeight: options.timeWeight ?? 1 },
+    },
+    options.feedback ?? { hits: 0, weight: 0 },
+  );
+  let ranked = result.memories;
+  if (options.rerank) {
+    const scores = await options.rerank.model.score(
+      query,
+      ranked.map((m) => m.text),
+    );
+    ranked = ranked
+      .map((m, i) => ({ m, s: scores[i]! }))
+      .toSorted((a, b) => b.s - a.s)
+      .slice(0, k)
+      .map((x) => x.m);
+  }
+  const [before, after] = options.neighbors ?? [0, 0];
+  const memories = index.retriever.withNeighbors(ranked, {
     subject: "owner",
-    limit: k,
-    now,
-    settings: { mode, minRelevance: 0 },
+    before,
+    after,
   });
   return {
-    items: result.memories.map((memory) => ({ memory, item: index.keyOf.get(memory.id)! })),
+    items: memories.map((memory) => ({ memory, item: index.keyOf.get(memory.id)! })),
     ms: performance.now() - started,
   };
+}
+
+/** The production preferences slot's pick for this question: scope-matched, gated at 0.55. */
+export async function statedPreferences(
+  index: BuiltIndex,
+  embedder: TessEmbedder | null,
+  query: string,
+  limit: number,
+): Promise<{ text: string; at: number }[]> {
+  const queryEmbedding = embedder ? await embedder.embedQuery(query) : undefined;
+  return index.owner
+    .relevantPreferences({
+      subject: "owner",
+      query,
+      queryScopes:
+        queryEmbedding && index.scopeVectors ? scopesOf(queryEmbedding, index.scopeVectors, 2) : [],
+      queryEmbedding,
+      limit,
+    })
+    .filter((p) => p.relevance >= 0.55)
+    .map((p) => ({ text: p.trait.statement, at: p.trait.lastSeen }));
 }
 
 const fmtDate = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace("T", " ");
@@ -129,6 +224,8 @@ export async function readAnswer(
     usage?: UsageLedger;
     privateData?: boolean;
     maxContextChars?: number;
+    /** Standing preferences the user stated, from the preferences slot. */
+    preferences?: readonly { text: string; at: number }[];
   },
 ): Promise<{ answer: string; raw: string; promptTokens: number; ms: number }> {
   const ordered = input.memories.toSorted((a, b) => a.at - b.at);
@@ -146,7 +243,11 @@ export async function readAnswer(
       { role: "system", content: READER_SYSTEM },
       {
         role: "user",
-        content: `Today: ${fmtDate(input.today)}\nMemories:\n${lines.join("\n") || "(none)"}\n\nQuestion: ${input.question}`,
+        content: `Today: ${fmtDate(input.today)}\n${
+          input.preferences?.length
+            ? `Preferences the user stated:\n${input.preferences.map((p) => `- ${p.text}`).join("\n")}\n`
+            : ""
+        }Memories:\n${lines.join("\n") || "(none)"}\n\nQuestion: ${input.question}`,
       },
     ],
     { maxTokens: 320, usage: input.usage, privateData: input.privateData },

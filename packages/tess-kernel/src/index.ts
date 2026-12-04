@@ -74,6 +74,7 @@ export {
   type Trait,
   type TraitFacet,
 } from "./mind/OwnerModel.ts";
+export { annotateRelativeDates, queryTimeWindow, type TimeWindow } from "./mind/TimeExpressions.ts";
 export {
   extractPreferences,
   preferenceRelevance,

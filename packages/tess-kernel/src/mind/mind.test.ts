@@ -24,6 +24,7 @@ import { MoodBaseline } from "./MoodBaseline.ts";
 import { OwnerModel } from "./OwnerModel.ts";
 import { Persona } from "./Persona.ts";
 import { extractPreferences } from "./Preferences.ts";
+import { annotateRelativeDates, queryTimeWindow } from "./TimeExpressions.ts";
 import { MindReviewJournal } from "./ReviewJournal.ts";
 import { SkillLibrary } from "./SkillLibrary.ts";
 
@@ -1028,5 +1029,56 @@ describe("Stated preferences", () => {
     expect(plan.includedIds).toContain("pref");
     expect(plan.decisions.find((d) => d.id === "ep")?.reason).toBe("duplicate_of_selected");
     expect(plan.bytes).toBeLessThanOrEqual(tuned.voiceTotalBytes);
+  });
+});
+
+describe("Time expressions", () => {
+  const at = Date.UTC(2023, 4, 8, 13, 56); // Monday 8 May 2023
+  it("writes the absolute date after relative ones", () => {
+    expect(annotateRelativeDates("I went to the group yesterday.", at)).toBe(
+      "I went to the group yesterday (7 May 2023).",
+    );
+    expect(annotateRelativeDates("We met last Friday and 3 weeks ago.", at)).toBe(
+      "We met last Friday (5 May 2023) and 3 weeks ago (week of 16 Apr 2023).",
+    );
+    expect(annotateRelativeDates("No dates here.", at)).toBe("No dates here.");
+  });
+
+  it("turns a period the question names into a window, absolute dates first", () => {
+    const day = queryTimeWindow("What did Nate do for Joanna on 25 May, 2022?", at)!;
+    expect([day.from, day.to]).toEqual([Date.UTC(2022, 4, 25), Date.UTC(2022, 4, 26)]);
+    const month = queryTimeWindow("What did he cook in November 2022?", at)!;
+    expect([month.from, month.to]).toEqual([Date.UTC(2022, 10, 1), Date.UTC(2022, 11, 1)]);
+    const week = queryTimeWindow("What did I buy last week?", at)!;
+    expect([week.from, week.to]).toEqual([Date.UTC(2023, 3, 30), Date.UTC(2023, 4, 7)]);
+    expect(queryTimeWindow("What is my favorite movie?", at)).toBeNull();
+  });
+
+  it("ranks what was said in the named period first", () => {
+    const db = fresh();
+    const memory = new MemoryStore(db);
+    const retriever = new HybridRetriever(db);
+    const say = (text: string, eventAt: number) => {
+      const id = memory.remember({
+        text,
+        kind: "episodic",
+        scope: "s",
+        provenance: "test",
+        subject: "owner",
+      });
+      retriever.setMeta(id, { eventAt, sessionId: "s1" });
+      return id;
+    };
+    say("Nate: I baked bread with Joanna today.", Date.UTC(2022, 3, 2));
+    const target = say("Nate: I got a stuffed animal for Joanna.", Date.UTC(2022, 4, 25, 15));
+    say("Nate: Joanna and I went to the lake.", Date.UTC(2022, 6, 9));
+    const result = retriever.retrieve({
+      query: "What did Nate do for Joanna on 25 May, 2022?",
+      subject: "owner",
+      limit: 3,
+      now: at,
+      settings: { minRelevance: 0 },
+    });
+    expect(result.memories[0]!.id).toBe(target);
   });
 });

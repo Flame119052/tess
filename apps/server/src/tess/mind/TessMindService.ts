@@ -35,6 +35,7 @@ import {
   memoryCandidates,
   preferenceCandidates,
   extractPreferences,
+  annotateRelativeDates,
   PREFERENCE_FACETS,
   PREFERENCE_SCOPES,
   PREFERENCE_SCOPE_NAMES,
@@ -50,6 +51,7 @@ import {
   type MindErasureResult,
   type MindStores,
   type MoodReading,
+  type RetrievedMemory,
 } from "@t3tools/tess-kernel";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -67,6 +69,7 @@ import { TessKernelService } from "../TessKernelService.ts";
 import { TessLiveAwarenessService } from "../TessLiveAwarenessService.ts";
 import { TESS_OWNER_MEMORY_SCOPE } from "../TessMemoryService.ts";
 import { TessEmbedder } from "./TessEmbedder.ts";
+import { TessReranker } from "./TessReranker.ts";
 import { defaultRoles, judgeFamilyConflict, makeRoleCaller } from "./TessMindModels.ts";
 
 export class TessMindError extends Schema.TaggedError<TessMindError>()("TessMindError", {
@@ -216,6 +219,11 @@ const sanitizeRetrieval = sanitizeRetrievalSettings;
 const embedderDir = (stateDir: string) =>
   process.env.T3_TESS_EMBEDDER_DIR ??
   NodePath.join(stateDir, "tess", "models", "bge-small-en-v1.5");
+const rerankerDir = (stateDir: string) =>
+  process.env.T3_TESS_RERANKER_DIR ??
+  NodePath.join(stateDir, "tess", "models", "ms-marco-MiniLM-L-6-v2");
+// Cross-encoder candidates per text turn; voice skips reranking to keep its first word fast.
+const RERANK_POOL = 30;
 
 export const layer = Layer.effect(
   TessMindService,
@@ -297,6 +305,48 @@ export const layer = Layer.effect(
         }),
       ).pipe(Effect.ignore);
     });
+
+    // Optional too: without its model files retrieval keeps the hybrid order.
+    const reranker = yield* Effect.cached(
+      Effect.tryPromise({
+        try: () => {
+          const dir = rerankerDir(stateDir);
+          if (!NodeFS.existsSync(NodePath.join(dir, "tokenizer.json")))
+            return Promise.resolve(null);
+          return TessReranker.load(dir);
+        },
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null)),
+    );
+    /** Reorders retrieved memories by the cross-encoder, keeping `limit`; unchanged without it. */
+    const rerank = <M extends { readonly text: string }>(
+      query: string,
+      memories: ReadonlyArray<M>,
+      limit: number,
+    ) =>
+      reranker.pipe(
+        Effect.flatMap((r) =>
+          r && memories.length > 1
+            ? Effect.tryPromise({
+                try: () =>
+                  r.score(
+                    query,
+                    memories.map((m) => m.text),
+                  ),
+                catch: () => null,
+              }).pipe(
+                Effect.map((scores) =>
+                  memories
+                    .map((m, i) => ({ m, s: scores[i]! }))
+                    .toSorted((a, b) => b.s - a.s)
+                    .map((x) => x.m),
+                ),
+                Effect.orElseSucceed(() => memories),
+              )
+            : Effect.succeed(memories),
+        ),
+        Effect.map((ranked) => ranked.slice(0, limit)),
+      );
 
     const publish = (event: TessMindEvent) => PubSub.publish(events, event).pipe(Effect.ignore);
 
@@ -392,7 +442,8 @@ export const layer = Layer.effect(
             });
           // Episodes carry provenance; only a verified owner turn may become owner memory.
           const episode = memory.remember({
-            text: `${input.source === "voice" ? "Said" : "Typed"}: ${input.userText.slice(0, 600)}${input.assistantText ? ` → Tess: ${input.assistantText.slice(0, 300)}` : ""}`,
+            // Relative dates get their absolute date, so the memory still says when months later.
+            text: `${input.source === "voice" ? "Said" : "Typed"}: ${annotateRelativeDates(input.userText.slice(0, 600), turnAt)}${input.assistantText ? ` → Tess: ${input.assistantText.slice(0, 300)}` : ""}`,
             kind: "episodic",
             layer: "episodic",
             scope: TESS_OWNER_MEMORY_SCOPE,
@@ -529,6 +580,7 @@ export const layer = Layer.effect(
         ],
         { concurrency: "unbounded" },
       );
+      let memories: ReadonlyArray<RetrievedMemory> = [];
       const candidates = yield* run((mind) => {
         const out: ContextCandidate[] = [];
         const reading = mind.persona.read({ ownerMood: input.subject === "owner" ? mood : null });
@@ -605,18 +657,10 @@ export const layer = Layer.effect(
           query: input.input,
           queryEmbedding,
           subject: input.subject,
-          limit: 8,
+          limit: input.mode === "voice" ? 8 : RERANK_POOL,
           settings: retrieval,
         });
-        out.push(
-          ...memoryCandidates({
-            memories: result.memories,
-            query: input.input,
-            mode: input.mode,
-            knobs,
-            subject: input.subject,
-          }),
-        );
+        memories = result.memories;
         for (const f of result.facts)
           out.push({
             slot: "graph",
@@ -636,6 +680,16 @@ export const layer = Layer.effect(
           });
         return out;
       }).pipe(Effect.orElseSucceed((): ContextCandidate[] => []));
+      const ranked = input.mode === "voice" ? memories : yield* rerank(input.input, memories, 8);
+      candidates.push(
+        ...memoryCandidates({
+          memories: ranked,
+          query: input.input,
+          mode: input.mode,
+          knobs,
+          subject: input.subject,
+        }),
+      );
       const plan = planContext({
         mode: input.mode,
         turnSubject: input.subject,
@@ -663,29 +717,31 @@ export const layer = Layer.effect(
         const settings = yield* readSettings;
         const embedding =
           settings.retrieval.mode !== "fts" ? yield* embedQuery(input.query) : undefined;
-        return yield* run((mind) => {
-          const result = mind.retriever.retrieve({
+        const limit = input.limit ?? 6;
+        const result = yield* run((mind) =>
+          mind.retriever.retrieve({
             query: input.query,
             queryEmbedding: embedding,
             subject: input.subject,
-            limit: input.limit ?? 6,
+            limit: Math.max(limit, RERANK_POOL),
             settings: {
               ...settings.retrieval,
               minRelevance: Math.min(settings.retrieval.minRelevance, 0.4),
             },
-          });
-          return {
-            hits: result.memories.map((m) => ({
-              id: m.id,
-              text: m.text,
-              layer: m.layer,
-              relevance: Number(m.relevance.toFixed(3)),
-              eventAt: m.eventAt,
-            })),
-            facts: result.facts,
-            resolved: result.expandedTerms,
-          };
-        });
+          }),
+        );
+        const memories = yield* rerank(input.query, result.memories, limit);
+        return {
+          hits: memories.map((m) => ({
+            id: m.id,
+            text: m.text,
+            layer: m.layer,
+            relevance: Number(m.relevance.toFixed(3)),
+            eventAt: m.eventAt,
+          })),
+          facts: result.facts,
+          resolved: result.expandedTerms,
+        };
       },
     );
 

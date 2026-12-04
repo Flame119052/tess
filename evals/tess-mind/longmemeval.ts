@@ -1,14 +1,21 @@
-// LongMemEval_S subset through Tess's real kernel retrieval: recall_any@k per search mode, then
-// QA by a local model over each mode's top-k plus an oracle-evidence control, judged by a local
-// model from another family. Usage: longmemeval.ts [--per-type 10] [--k 10] [--no-qa]
+// LongMemEval_S through Tess's kernel retrieval: recall per search mode, then QA over each mode's
+// top-k plus an oracle control. Dev = the first --per-type per type by sha1(id); held-out = the
+// next ones in seeded order. Usage: longmemeval.ts --split dev|heldout [--per-type 10] [--no-qa]
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 
 import { TessEmbedder } from "../../apps/server/src/tess/mind/TessEmbedder.ts";
-import type { RetrievalMode } from "../../packages/tess-kernel/src/index.ts";
-import { buildIndex, readAnswer, retrieveTop, type HaystackItem } from "./lib/memoryIndex.ts";
+import { TessReranker } from "../../apps/server/src/tess/mind/TessReranker.ts";
+import { annotateRelativeDates, type RetrievalMode } from "../../packages/tess-kernel/src/index.ts";
+import {
+  buildIndex,
+  readAnswer,
+  retrieveTop,
+  statedPreferences,
+  type HaystackItem,
+} from "./lib/memoryIndex.ts";
 import { closeFrontier } from "./lib/frontier.ts";
 import {
   ANSWERER,
@@ -26,6 +33,13 @@ const { values } = NodeUtil.parseArgs({
     "per-type": { type: "string", default: "10" },
     k: { type: "string", default: "10" },
     "no-qa": { type: "boolean", default: false },
+    split: { type: "string", default: "dev" },
+    seed: { type: "string", default: "lme-heldout-v1" },
+    rerank: { type: "string", default: "0" },
+    "time-weight": { type: "string", default: "1" },
+    "annotate-dates": { type: "boolean", default: false },
+    preferences: { type: "boolean", default: false },
+    arms: { type: "string", default: "fts,hybrid,oracle" },
     data: {
       type: "string",
       default: "/Volumes/DellSSD/tess-bench/longmemeval/longmemeval_s_cleaned.json",
@@ -68,14 +82,31 @@ for (const item of all) {
 }
 const subset = [...byType.entries()]
   .toSorted(([a], [b]) => a.localeCompare(b))
-  .flatMap(([type, items]) =>
-    items
-      .toSorted((a, b) => hash(a.question_id).localeCompare(hash(b.question_id)))
-      .slice(0, type.endsWith("_abs") ? Math.max(1, Math.round(perType / 3)) : perType),
-  );
+  .flatMap(([type, items]) => {
+    const n = type.endsWith("_abs") ? Math.max(1, Math.round(perType / 3)) : perType;
+    const sorted = items.toSorted((a, b) => hash(a.question_id).localeCompare(hash(b.question_id)));
+    // Dev is what earlier runs used; held-out never overlaps it.
+    return values.split === "dev"
+      ? sorted.slice(0, n)
+      : sorted
+          .slice(n)
+          .toSorted((a, b) =>
+            hash(`${values.seed}:${a.question_id}`).localeCompare(
+              hash(`${values.seed}:${b.question_id}`),
+            ),
+          )
+          .slice(0, n);
+  });
+if (values.split !== "dev" && values.split !== "heldout") throw new Error("--split dev|heldout");
 console.error(`LongMemEval subset: ${subset.length} questions`);
 
 const embedder = await TessEmbedder.load("/Volumes/DellSSD/tess-models/bge-small-en-v1.5");
+const RERANK_POOL = Number(values.rerank);
+const reranker =
+  RERANK_POOL > 0
+    ? await TessReranker.load("/Volumes/DellSSD/tess-models/ms-marco-MiniLM-L-6-v2")
+    : null;
+const ARMS = values.arms!.split(",");
 const modes: RetrievalMode[] = ["fts", "vector", "hybrid"];
 const usage = newUsage();
 const judgeUsage = newUsage();
@@ -90,11 +121,16 @@ function rounds(item: Item): HaystackItem[] {
       const turn = session[i]!;
       if (turn.role !== "user") continue;
       const reply = session[i + 1]?.role === "assistant" ? session[i + 1]!.content : "";
+      const user = values["annotate-dates"]
+        ? annotateRelativeDates(turn.content.slice(0, 1200), at)
+        : turn.content.slice(0, 1200);
       out.push({
         key: `${sid}#${i}`,
         group: sid,
+        session: sid,
         at: at + i * 1000,
-        text: `user: ${turn.content.slice(0, 1200)}${reply ? ` | assistant: ${reply.slice(0, 900)}` : ""}`,
+        text: `user: ${user}${reply ? ` | assistant: ${reply.slice(0, 900)}` : ""}`,
+        userText: turn.content,
       });
     }
   });
@@ -127,7 +163,7 @@ const rows: Row[] = [];
 for (const [n, item] of subset.entries()) {
   const qStarted = performance.now();
   const items = rounds(item);
-  const index = await buildIndex(items, embedder);
+  const index = await buildIndex(items, embedder, { preferences: values.preferences });
   const evidence = new Set(item.answer_session_ids);
   const today = parseDate(item.question_date);
   const abstention = item.question_id.endsWith("_abs");
@@ -142,7 +178,10 @@ for (const [n, item] of subset.entries()) {
   };
   const tops: Record<string, { text: string; at: number }[]> = {};
   for (const mode of modes) {
-    const r = await retrieveTop(index, embedder, item.question, mode, K, today);
+    const r = await retrieveTop(index, embedder, item.question, mode, K, today, {
+      timeWeight: Number(values["time-weight"]),
+      ...(reranker && mode === "hybrid" ? { rerank: { model: reranker, pool: RERANK_POOL } } : {}),
+    });
     const groups = r.items.map((x) => x.item.group);
     const allIn = (k: number) => [...evidence].every((g) => groups.slice(0, k).includes(g));
     row.retrieval[mode] = {
@@ -157,22 +196,28 @@ for (const [n, item] of subset.entries()) {
     };
     tops[mode] = r.items.map((x) => ({ text: x.item.text, at: x.item.at }));
   }
+  const stated = values.preferences
+    ? await statedPreferences(index, embedder, item.question, 3)
+    : [];
   index.close();
   if (!values["no-qa"]) {
     const oracle = items
       .filter((x) => evidence.has(x.group))
       .map((x) => ({ text: x.text, at: x.at }));
-    const arms: [string, { text: string; at: number }[]][] = [
-      ["fts", tops.fts!],
-      ["hybrid", tops.hybrid!],
-      ["oracle", oracle],
-    ];
+    const arms = (
+      [
+        ["fts", tops.fts!],
+        ["hybrid", tops.hybrid!],
+        ["oracle", oracle],
+      ] as [string, { text: string; at: number }[]][]
+    ).filter(([arm]) => ARMS.includes(arm));
     const answers = await mapLimit(arms, 3, async ([arm, memories]) => {
       const a = await readAnswer(ANSWERER, {
         question: item.question,
         today,
         memories,
         usage,
+        ...(arm === "hybrid" && stated.length ? { preferences: stated } : {}),
       });
       const result = {
         correct: false,
@@ -249,10 +294,15 @@ const summary = {
       },
     ]),
   ),
+  split: values.split,
+  rerankPool: RERANK_POOL,
+  timeWeight: Number(values["time-weight"]),
+  annotateDates: values["annotate-dates"],
+  preferences: values.preferences,
   qa: values["no-qa"]
     ? null
     : Object.fromEntries(
-        ["fts", "hybrid", "oracle"].map((arm) => [
+        ARMS.map((arm) => [
           arm,
           {
             overall: mean(rows.map((r) => r.qa[arm]!.correct)),
@@ -282,7 +332,10 @@ const summary = {
   perItem: { answer: perItem(usage, rows.length), judge: perItem(judgeUsage, rows.length) },
 };
 NodeFS.mkdirSync(values.out!, { recursive: true });
-const file = NodePath.join(values.out!, `longmemeval-${EVAL_TIER}-${Date.now()}.json`);
+const file = NodePath.join(
+  values.out!,
+  `longmemeval-${EVAL_TIER}-${values.split}-${Date.now()}.json`,
+);
 NodeFS.writeFileSync(file, JSON.stringify({ summary, rows }, null, 2));
 console.log(JSON.stringify(summary, null, 2));
 console.error(`wrote ${file}`);
