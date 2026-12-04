@@ -1109,45 +1109,62 @@ const enrollTailscaleNode = (
     return { host, membership, probe } as const;
   });
 
-const entityTailscaleStatusRoute = HttpRouter.add(
-  "GET",
-  TESS_ENTITY_TAILSCALE_PATH,
-  Effect.gen(function* () {
-    const refused = yield* admit;
-    if (refused) return refused;
-    return yield* readTailscalePeers().pipe(
-      Effect.map((nodes) =>
-        HttpServerResponse.jsonUnsafe({ connected: true, nodes }, { headers: NO_STORE }),
-      ),
-      Effect.orElseSucceed(() =>
-        HttpServerResponse.jsonUnsafe(
-          { connected: false, nodes: [], error: "tailscale_status_unavailable" },
-          { headers: NO_STORE },
+const entityTailscaleStatusRoute = (entity: TessEntityServiceModule.TessEntityService["Service"]) =>
+  HttpRouter.add(
+    "GET",
+    TESS_ENTITY_TAILSCALE_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admit;
+      if (refused) return refused;
+      const hosts = yield* entity.listHosts.pipe(Effect.orElseSucceed(() => []));
+      return yield* readTailscalePeers().pipe(
+        Effect.map((nodes) =>
+          HttpServerResponse.jsonUnsafe(
+            { available: true, error: null, nodes, hosts },
+            { headers: NO_STORE },
+          ),
         ),
-      ),
-    );
-  }),
-);
+        Effect.orElseSucceed(() =>
+          HttpServerResponse.jsonUnsafe(
+            { available: false, nodes: [], hosts, error: "tailscale_status_unavailable" },
+            { headers: NO_STORE },
+          ),
+        ),
+      );
+    }),
+  );
 
-const entityTailscaleConnectRoute = HttpRouter.add(
-  "POST",
-  TESS_ENTITY_TAILSCALE_CONNECT_PATH,
-  Effect.gen(function* () {
-    const refused = yield* admit;
-    if (refused) return refused;
-    return yield* readTailscalePeers().pipe(
-      Effect.map((nodes) =>
-        HttpServerResponse.jsonUnsafe({ connected: true, nodes }, { headers: NO_STORE }),
-      ),
-      Effect.orElseSucceed(() =>
-        HttpServerResponse.jsonUnsafe(
-          { connected: false, nodes: [], error: "tailscale_status_unavailable" },
+const entityTailscaleConnectRoute = (
+  entity: TessEntityServiceModule.TessEntityService["Service"],
+) =>
+  HttpRouter.add(
+    "POST",
+    TESS_ENTITY_TAILSCALE_CONNECT_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admit;
+      if (refused) return refused;
+      const nodes = yield* readTailscalePeers().pipe(Effect.orElseSucceed(() => null));
+      if (nodes === null) {
+        const hosts = yield* entity.listHosts.pipe(Effect.orElseSucceed(() => []));
+        return HttpServerResponse.jsonUnsafe(
+          { available: false, nodes: [], hosts, error: "tailscale_status_unavailable" },
           { headers: NO_STORE },
-        ),
-      ),
-    );
-  }),
-);
+        );
+      }
+      // Clicking Connect is the explicit owner consent. Machines already running Tess join;
+      // machines without a answering Tess endpoint are only listed, never silently installed.
+      yield* Effect.forEach(
+        nodes.filter((node) => node.online),
+        (node) => enrollTailscaleNode(entity, node).pipe(Effect.ignore),
+        { concurrency: 2, discard: true },
+      );
+      const hosts = yield* entity.listHosts.pipe(Effect.orElseSucceed(() => []));
+      return HttpServerResponse.jsonUnsafe(
+        { available: true, error: null, nodes, hosts },
+        { headers: NO_STORE },
+      );
+    }),
+  );
 
 const entityTailscalePairRoute = (entity: TessEntityServiceModule.TessEntityService["Service"]) =>
   HttpRouter.add(
@@ -1454,8 +1471,8 @@ const entityRoutes = Layer.unwrap(
       entityPinRoute(entity),
       entityPolicyRoute(entity),
       entityMembershipRoute(entity),
-      entityTailscaleStatusRoute,
-      entityTailscaleConnectRoute,
+      entityTailscaleStatusRoute(entity),
+      entityTailscaleConnectRoute(entity),
       entityTailscalePairRoute(entity),
       entityAuthStatusRoute,
       entityAuthRegisterRoute,
