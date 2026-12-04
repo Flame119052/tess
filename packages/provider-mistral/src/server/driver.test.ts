@@ -493,6 +493,24 @@ describe("Mistral Vibe driver", () => {
       replacesSyntheticDefault.models.map((entry) => entry.slug),
       ["mistral-large-4-0"],
     );
+
+    // Vibe lists one model under an alias and refuses the catalog id behind it, so offering
+    // both leaves a selectable row that fails the moment it is chosen.
+    const shadowedAlias = mergeMistralLiveCatalog({
+      baseModels: [
+        model("zai-glm-5-3-flash", [thinking]),
+        { ...model("zai-glm-5-3-flash-vibe-free", [thinking]), aliases: ["zai-glm-5-3-flash"] },
+        model("mistral-large-4-0", [thinking]),
+      ],
+      liveModels: [
+        model("zai-glm-5-3-flash", [liveThinking]),
+        model("mistral-large-4-0", [liveThinking]),
+      ],
+    });
+    assert.deepEqual(
+      shadowedAlias.models.map((entry) => entry.slug),
+      ["zai-glm-5-3-flash", "mistral-large-4-0"],
+    );
   });
 });
 
