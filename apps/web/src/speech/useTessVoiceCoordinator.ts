@@ -319,6 +319,33 @@ async function speakTessTurn(
 }
 
 /** Coordinates Tess's voice loop: local Parakeet STT, Silero wake word, pinned thread, and local TTS. */
+
+const detectCallingDeviceCapabilities = async () => {
+  if (typeof navigator === "undefined") {
+    return {
+      microphone: false,
+      camera: false,
+      touchId: false,
+      platformPasskey: false,
+      hardwarePasskey: false,
+    } as const;
+  }
+  const devices = await navigator.mediaDevices?.enumerateDevices().catch(() => []);
+  const publicKeyCredentialAvailable =
+    typeof PublicKeyCredential !== "undefined" &&
+    (await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable?.().catch(
+      () => false,
+    ));
+  return {
+    microphone: devices?.some((device) => device.kind === "audioinput") ?? false,
+    camera: devices?.some((device) => device.kind === "videoinput") ?? false,
+    touchId: false,
+    platformPasskey: publicKeyCredentialAvailable === true,
+    hardwarePasskey: typeof PublicKeyCredential !== "undefined",
+    ...(navigator.platform ? { label: navigator.platform } : {}),
+  } as const;
+};
+
 export function useTessVoiceCoordinator() {
   const navigate = useNavigate();
   const settings = useClientSettings();
@@ -506,12 +533,14 @@ export function useTessVoiceCoordinator() {
 
       let stream;
       try {
+        const callingDevice = await detectCallingDeviceCapabilities();
         stream = await streamTessRuntimeTurn({
           prepared: connection,
           request: {
             input: command,
             sessionId: DEFAULT_TESS_SESSION_ID,
             preferFast: true,
+            callingDevice,
             ...(emotionCue ? { emotionCue } : {}),
           },
         });

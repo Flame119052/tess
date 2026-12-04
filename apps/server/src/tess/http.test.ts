@@ -1078,6 +1078,7 @@ describe("Tess runtime routes", () => {
         expect(yield* Effect.promise(() => verified.json())).toEqual({
           approved: true,
           method: "password",
+          action: "tess-entity-move:vps",
           refusal: null,
         });
 

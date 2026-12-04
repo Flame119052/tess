@@ -398,12 +398,16 @@ const makeWithStateDir = (stateDir: string) =>
         if (method === null || method !== input.method) {
           throw new Error("No usable fallback proof was supplied for the requested method.");
         }
-        return [{ ...next, failures: [], lockedUntilMs: null }, method] as const;
+        return [
+          { ...next, failures: [], lockedUntilMs: null },
+          [method, storedChallenge.action],
+        ] as const;
       });
       return yield* result.pipe(
-        Effect.map((method): TessEntityAuthVerifyResponse => ({
+        Effect.map(([method, action]): TessEntityAuthVerifyResponse => ({
           approved: true,
           method,
+          action,
           refusal: null,
         })),
         Effect.mapError((error) => {

@@ -677,6 +677,7 @@ export type TessEntityAuthVerifyRequest = typeof TessEntityAuthVerifyRequest.Typ
 export const TessEntityAuthVerifyResponse = Schema.Struct({
   approved: Schema.Boolean,
   method: Schema.NullOr(TessEntityFallbackAuthMethod),
+  action: Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(1024))),
   refusal: Schema.NullOr(Schema.String),
 });
 export type TessEntityAuthVerifyResponse = typeof TessEntityAuthVerifyResponse.Type;

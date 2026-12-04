@@ -194,7 +194,14 @@ export const TessVoiceConfirmationResult = Schema.Struct({
 });
 export type TessVoiceConfirmationResult = typeof TessVoiceConfirmationResult.Type;
 
-export const TessConfirmationMethod = Schema.Literals(["face", "touchid", "spoken"]);
+export const TessConfirmationMethod = Schema.Literals([
+  "face",
+  "touchid",
+  "spoken",
+  "passkey",
+  "password",
+  "password_totp",
+]);
 export type TessConfirmationMethod = typeof TessConfirmationMethod.Type;
 
 export const TessConfirmationOutcome = Schema.Literals([
@@ -224,6 +231,7 @@ export type TessConfirmationLayerTrace = typeof TessConfirmationLayerTrace.Type;
 export const TessConfirmationRefusal = Schema.Literals([
   "not_found",
   "verification_in_progress",
+  "fallback_rejected",
   "verification_locked",
 ]);
 export type TessConfirmationRefusal = typeof TessConfirmationRefusal.Type;
@@ -400,22 +408,6 @@ export const TessTurnTimingMetrics = Schema.Struct({
 });
 export type TessTurnTimingMetrics = typeof TessTurnTimingMetrics.Type;
 
-export const TessPendingConfirmation = Schema.Struct({
-  confirmationId: TrimmedNonEmptyString,
-  turnId: TrimmedNonEmptyString,
-  callId: TrimmedNonEmptyString,
-  toolName: TrimmedNonEmptyString,
-  argumentsJson: Schema.String,
-  actionFingerprint: TrimmedNonEmptyString,
-  currentLayer: TessConfirmationLayer,
-  layers: Schema.Array(TessConfirmationLayerPolicy),
-  challenge: IdentityVerificationChallenge,
-  verificationRequestId: Schema.NullOr(TrimmedNonEmptyString),
-  summary: Schema.String,
-  createdAt: Schema.String,
-});
-export type TessPendingConfirmation = typeof TessPendingConfirmation.Type;
-
 /** Hardware and secure-authenticator faculties belonging to the computer that asked for this turn, never the possibly headless active server. */
 export const TessCallingDeviceCapabilities = Schema.Struct({
   microphone: Schema.Boolean,
@@ -427,6 +419,24 @@ export const TessCallingDeviceCapabilities = Schema.Struct({
 });
 export type TessCallingDeviceCapabilities = typeof TessCallingDeviceCapabilities.Type;
 
+export const TessPendingConfirmation = Schema.Struct({
+  confirmationId: TrimmedNonEmptyString,
+  turnId: TrimmedNonEmptyString,
+  callId: TrimmedNonEmptyString,
+  toolName: TrimmedNonEmptyString,
+  argumentsJson: Schema.String,
+  action: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
+  actionFingerprint: TrimmedNonEmptyString,
+  currentLayer: TessConfirmationLayer,
+  layers: Schema.Array(TessConfirmationLayerPolicy),
+  challenge: IdentityVerificationChallenge,
+  verificationRequestId: Schema.NullOr(TrimmedNonEmptyString),
+  summary: Schema.String,
+  callingDevice: Schema.optionalKey(TessCallingDeviceCapabilities),
+  createdAt: Schema.String,
+});
+export type TessPendingConfirmation = typeof TessPendingConfirmation.Type;
+
 export const TessRuntimeTurnRequest = Schema.Struct({
   input: TrimmedNonEmptyString.check(Schema.isMaxLength(16_000)),
   sessionId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
@@ -437,10 +447,28 @@ export const TessRuntimeTurnRequest = Schema.Struct({
 });
 export type TessRuntimeTurnRequest = typeof TessRuntimeTurnRequest.Type;
 
+const TessRuntimeFallbackPasskeyAssertion = Schema.Struct({
+  credentialId: TrimmedNonEmptyString,
+  clientDataJSON: TrimmedNonEmptyString,
+  authenticatorData: TrimmedNonEmptyString,
+  signature: TrimmedNonEmptyString,
+});
+
+export const TessRuntimeFallbackConfirmation = Schema.Struct({
+  challengeId: TrimmedNonEmptyString,
+  method: Schema.Literals(["passkey", "password", "password_totp"]),
+  relyingPartyId: Schema.optionalKey(TrimmedNonEmptyString),
+  password: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
+  totpCode: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(16))),
+  passkeyAssertion: Schema.optionalKey(TessRuntimeFallbackPasskeyAssertion),
+});
+export type TessRuntimeFallbackConfirmation = typeof TessRuntimeFallbackConfirmation.Type;
+
 export const TessRuntimeConfirmRequest = Schema.Struct({
   confirmationId: TrimmedNonEmptyString,
   approved: Schema.Boolean,
   reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
+  fallback: Schema.optionalKey(TessRuntimeFallbackConfirmation),
 });
 export type TessRuntimeConfirmRequest = typeof TessRuntimeConfirmRequest.Type;
 

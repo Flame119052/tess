@@ -197,6 +197,34 @@ const restoreKernelState = (
   });
 };
 
+const conversationsWithPartialReplies = (
+  conversations: TessEntityPortableState["conversations"],
+  partialReplies: ReadonlyArray<TessEntityPartialReply>,
+): TessEntityPortableState["conversations"] => {
+  const next = conversations.map((conversation) => ({
+    ...conversation,
+    messages: [...conversation.messages],
+  }));
+  for (const reply of partialReplies) {
+    if (reply.partialText.trim().length === 0) continue;
+    let conversation = next.find((entry) => entry.sessionId === reply.sessionId);
+    if (conversation === undefined) {
+      conversation = { sessionId: reply.sessionId, messages: [], updatedAt: reply.interruptedAt };
+      next.push(conversation);
+    }
+    if (
+      conversation.messages.some(
+        (message) => message.role === "assistant" && message.content === reply.partialText,
+      )
+    ) {
+      continue;
+    }
+    conversation.messages.push({ role: "assistant", content: reply.partialText });
+    conversation.updatedAt = reply.interruptedAt;
+  }
+  return next;
+};
+
 /** The production bridge: runtime memory-in-motion, logical kernel tables, and file-backed traces/archives. */
 export const layerRuntimeStateProvider = Layer.effect(
   TessEntityStateProvider,
@@ -451,7 +479,7 @@ export const layerRuntimeStateProvider = Layer.effect(
     ) {
       yield* runtime
         .importPortableState({
-          conversations: state.conversations,
+          conversations: conversationsWithPartialReplies(state.conversations, state.partialReplies),
           pendingConfirmations: state.pendingConfirmations,
           activeTurns: [],
         })

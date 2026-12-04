@@ -67,6 +67,7 @@ import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
 import * as TessSpeakerIdentityPolicy from "./TessSpeakerIdentityPolicy.ts";
 import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
+import * as TessEntityAuthServiceModule from "./entity/TessEntityAuthService.ts";
 import * as TessTraceRecorder from "./TessTraceRecorder.ts";
 
 export class TessRuntimeError extends Schema.TaggedError<
@@ -161,9 +162,13 @@ interface TessConfirmationDecision {
   readonly layers: ReadonlyArray<TessConfirmationLayerTrace>;
 }
 
+type TessRuntimeConfirmationStart = TessVoiceConfirmationResult & {
+  readonly fallbackMethod?: "passkey" | "password" | "password_totp";
+};
+
 interface PendingConfirmationEntry {
   readonly details: TessPendingConfirmation;
-  readonly voice: Deferred.Deferred<TessVoiceConfirmationResult>;
+  readonly voice: Deferred.Deferred<TessRuntimeConfirmationStart>;
 }
 
 const MAX_SESSION_MESSAGES = 60;
@@ -296,6 +301,9 @@ const make = Effect.gen(function* () {
   const identityVerification = yield* IdentityVerification.IdentityVerificationService;
   const speakerIdentity = yield* Effect.serviceOption(
     TessSpeakerIdentityPolicy.TessSpeakerIdentityPolicy,
+  );
+  const fallbackAuth = yield* Effect.serviceOption(
+    TessEntityAuthServiceModule.TessEntityAuthService,
   );
   const clock = yield* Clock.Clock;
 
@@ -576,6 +584,61 @@ const make = Effect.gen(function* () {
   )(function* (request) {
     const pending = (yield* Ref.get(pendingConfirmationsRef)).get(request.confirmationId);
     if (!pending) return { resolved: false, refusal: "not_found", method: null, voice: null };
+    if (request.fallback !== undefined) {
+      const device = pending.details.callingDevice;
+      const callerHasNoBiometrics =
+        device !== undefined && device.camera === false && device.touchId === false;
+      if (!callerHasNoBiometrics || Option.isNone(fallbackAuth)) {
+        return {
+          resolved: false,
+          refusal: "fallback_rejected",
+          method: null,
+          voice: null,
+        };
+      }
+      const verification = yield* fallbackAuth.value
+        .verify({
+          challengeId: request.fallback.challengeId,
+          method: request.fallback.method,
+          ...(request.fallback.relyingPartyId !== undefined
+            ? { relyingPartyId: request.fallback.relyingPartyId }
+            : {}),
+          ...(request.fallback.password !== undefined
+            ? { password: request.fallback.password }
+            : {}),
+          ...(request.fallback.totpCode !== undefined
+            ? { totpCode: request.fallback.totpCode }
+            : {}),
+          ...(request.fallback.passkeyAssertion !== undefined
+            ? { passkeyAssertion: request.fallback.passkeyAssertion }
+            : {}),
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (
+        verification === null ||
+        !verification.approved ||
+        verification.method !== request.fallback.method ||
+        verification.action !== pending.details.action
+      ) {
+        return {
+          resolved: false,
+          refusal: "fallback_rejected",
+          method: null,
+          voice: null,
+        };
+      }
+      const accepted = yield* Deferred.succeed(pending.voice, {
+        heard: "yes",
+        speakerMatch: "unavailable",
+        fallbackMethod: request.fallback.method,
+      });
+      return {
+        resolved: accepted,
+        refusal: accepted ? null : "verification_in_progress",
+        method: accepted ? request.fallback.method : null,
+        voice: null,
+      };
+    }
     if (pending.details.currentLayer !== "voice") {
       return {
         resolved: false,
@@ -1191,12 +1254,16 @@ const make = Effect.gen(function* () {
                       callId: call.id,
                       toolName,
                       argumentsJson,
+                      action: binding.action,
                       actionFingerprint: binding.fingerprint,
                       currentLayer: "voice",
                       layers: riskPolicyEntry.confirmationLayers,
                       challenge: riskPolicyEntry.challenge,
                       verificationRequestId: null,
                       summary,
+                      ...(request.callingDevice !== undefined
+                        ? { callingDevice: request.callingDevice }
+                        : {}),
                       createdAt: isoAt(yield* Clock.currentTimeMillis),
                     };
                     ownedConfirmationIds.add(confirmationId);
@@ -1267,199 +1334,123 @@ const make = Effect.gen(function* () {
                         }),
                       );
 
-                      const faceRequestId = nextId("identity_request");
-                      let currentDetails = yield* startConfirmationLayer(
-                        details,
-                        "face",
-                        faceRequestId,
-                      );
-                      const faceVerification = yield* identityVerification
-                        .verify({
-                          requestId: faceRequestId,
-                          action: binding.action,
-                          displayAction: summary,
-                          reason: summary,
-                          challenge: riskPolicyEntry.challenge,
-                          requireFreshMs: 60_000,
-                          allowTouchIdFallback: false,
-                        })
-                        .pipe(
-                          Effect.orElseSucceed(() => ({
-                            verified: false as const,
+                      if (voice.fallbackMethod !== undefined) {
+                        decision = {
+                          outcome: "approved",
+                          method: voice.fallbackMethod,
+                          verificationMethod: null,
+                          failureReason: null,
+                          detail: null,
+                          layers: layerResults,
+                        };
+                      } else {
+                        const faceRequestId = nextId("identity_request");
+                        let currentDetails = yield* startConfirmationLayer(
+                          details,
+                          "face",
+                          faceRequestId,
+                        );
+                        const faceVerification = yield* identityVerification
+                          .verify({
                             requestId: faceRequestId,
-                            reason: "helper_unavailable" as const,
-                          })),
-                          Effect.onInterrupt(() =>
-                            finalizeConfirmation(
-                              currentDetails,
-                              cancelledConfirmationDecision(layerResults),
-                            ),
-                          ),
-                        );
-
-                      if (faceVerification.verified) {
-                        const nowMs = yield* Clock.currentTimeMillis;
-                        const bindingFailure: TessConfirmationFailureReason | null =
-                          faceVerification.method !== "face" ||
-                          faceVerification.action !== binding.action
-                            ? "mismatch"
-                            : Date.parse(faceVerification.expiresAt) <= nowMs
-                              ? "timeout"
-                              : null;
-                        const consumed =
-                          bindingFailure === null &&
-                          (yield* identityVerification.consumeAttestation(faceVerification, {
                             action: binding.action,
+                            displayAction: summary,
+                            reason: summary,
+                            challenge: riskPolicyEntry.challenge,
                             requireFreshMs: 60_000,
-                          }));
-                        if (consumed) {
-                          layerResults.push(yield* layerTrace("face", "passed"));
-                          decision = {
-                            outcome: "approved",
-                            method: "face",
-                            verificationMethod: "face",
-                            failureReason: null,
-                            detail: null,
-                            layers: layerResults,
-                          };
-                        } else {
-                          const failureReason = bindingFailure ?? "replay_detected";
-                          const detail =
-                            failureReason === "timeout"
-                              ? "Face verification expired before the action ran."
-                              : failureReason === "mismatch"
-                                ? "Face verification did not belong to this exact action and layer."
-                                : "Face verification was missing, reused, or invalid.";
-                          layerResults.push(
-                            yield* layerTrace("face", "failed", { failureReason, detail }),
+                            allowTouchIdFallback: false,
+                          })
+                          .pipe(
+                            Effect.orElseSucceed(() => ({
+                              verified: false as const,
+                              requestId: faceRequestId,
+                              reason: "helper_unavailable" as const,
+                            })),
+                            Effect.onInterrupt(() =>
+                              finalizeConfirmation(
+                                currentDetails,
+                                cancelledConfirmationDecision(layerResults),
+                              ),
+                            ),
                           );
-                          decision = {
-                            outcome: "failed",
-                            method: null,
-                            verificationMethod: faceVerification.method,
-                            failureReason,
-                            detail,
-                            layers: layerResults,
-                          };
-                        }
-                      } else if (TOUCH_ID_FACE_ABSENT_REASONS.has(faceVerification.reason)) {
-                        const absentDetail =
-                          faceVerification.reason === "not_enrolled"
-                            ? "No owner face is enrolled."
-                            : faceVerification.reason === "camera_denied"
-                              ? "The camera is unavailable to T3 Code."
-                              : "No face was present in the camera frame.";
-                        layerResults.push(
-                          yield* layerTrace("face", "unavailable", {
-                            failureReason: faceVerification.reason,
-                            detail: absentDetail,
-                          }),
-                        );
 
-                        const touchIdRequestId = nextId("identity_request");
-                        currentDetails = yield* startConfirmationLayer(
-                          currentDetails,
-                          "touchid",
-                          touchIdRequestId,
-                        );
-                        const touchIdStatus = yield* identityVerification.status.pipe(
-                          Effect.option,
-                        );
-                        const touchIdAvailable =
-                          Option.isSome(touchIdStatus) &&
-                          touchIdStatus.value.touchIdAvailable &&
-                          touchIdStatus.value.settings.touchIdFallbackEnabled;
-                        if (!touchIdAvailable) {
-                          const detail = "Touch ID is unavailable or disabled on this Mac.";
-                          layerResults.push(
-                            yield* layerTrace("touchid", "failed", {
-                              failureReason: "touchid_unavailable",
+                        if (faceVerification.verified) {
+                          const nowMs = yield* Clock.currentTimeMillis;
+                          const bindingFailure: TessConfirmationFailureReason | null =
+                            faceVerification.method !== "face" ||
+                            faceVerification.action !== binding.action
+                              ? "mismatch"
+                              : Date.parse(faceVerification.expiresAt) <= nowMs
+                                ? "timeout"
+                                : null;
+                          const consumed =
+                            bindingFailure === null &&
+                            (yield* identityVerification.consumeAttestation(faceVerification, {
+                              action: binding.action,
+                              requireFreshMs: 60_000,
+                            }));
+                          if (consumed) {
+                            layerResults.push(yield* layerTrace("face", "passed"));
+                            decision = {
+                              outcome: "approved",
+                              method: "face",
+                              verificationMethod: "face",
+                              failureReason: null,
+                              detail: null,
+                              layers: layerResults,
+                            };
+                          } else {
+                            const failureReason = bindingFailure ?? "replay_detected";
+                            const detail =
+                              failureReason === "timeout"
+                                ? "Face verification expired before the action ran."
+                                : failureReason === "mismatch"
+                                  ? "Face verification did not belong to this exact action and layer."
+                                  : "Face verification was missing, reused, or invalid.";
+                            layerResults.push(
+                              yield* layerTrace("face", "failed", { failureReason, detail }),
+                            );
+                            decision = {
+                              outcome: "failed",
+                              method: null,
+                              verificationMethod: faceVerification.method,
+                              failureReason,
                               detail,
+                              layers: layerResults,
+                            };
+                          }
+                        } else if (TOUCH_ID_FACE_ABSENT_REASONS.has(faceVerification.reason)) {
+                          const absentDetail =
+                            faceVerification.reason === "not_enrolled"
+                              ? "No owner face is enrolled."
+                              : faceVerification.reason === "camera_denied"
+                                ? "The camera is unavailable to T3 Code."
+                                : "No face was present in the camera frame.";
+                          layerResults.push(
+                            yield* layerTrace("face", "unavailable", {
+                              failureReason: faceVerification.reason,
+                              detail: absentDetail,
                             }),
                           );
-                          decision = {
-                            outcome: "failed",
-                            method: null,
-                            verificationMethod: null,
-                            failureReason: "touchid_unavailable",
-                            detail,
-                            layers: layerResults,
-                          };
-                        } else {
-                          const touchIdVerification = yield* identityVerification
-                            .verify({
-                              requestId: touchIdRequestId,
-                              action: binding.action,
-                              displayAction: summary,
-                              reason: summary,
-                              challenge: "none",
-                              requireFreshMs: 60_000,
-                              preferTouchId: true,
-                            })
-                            .pipe(
-                              Effect.orElseSucceed(() => ({
-                                verified: false as const,
-                                requestId: touchIdRequestId,
-                                reason: "helper_unavailable" as const,
-                              })),
-                              Effect.onInterrupt(() =>
-                                finalizeConfirmation(
-                                  currentDetails,
-                                  cancelledConfirmationDecision(layerResults),
-                                ),
-                              ),
-                            );
 
-                          if (touchIdVerification.verified) {
-                            const nowMs = yield* Clock.currentTimeMillis;
-                            const bindingFailure: TessConfirmationFailureReason | null =
-                              touchIdVerification.method !== "touchid" ||
-                              touchIdVerification.action !== binding.action
-                                ? "mismatch"
-                                : Date.parse(touchIdVerification.expiresAt) <= nowMs
-                                  ? "timeout"
-                                  : null;
-                            const consumed =
-                              bindingFailure === null &&
-                              (yield* identityVerification.consumeAttestation(touchIdVerification, {
-                                action: binding.action,
-                                requireFreshMs: 60_000,
-                              }));
-                            if (consumed) {
-                              layerResults.push(yield* layerTrace("touchid", "passed"));
-                              decision = {
-                                outcome: "approved",
-                                method: "touchid",
-                                verificationMethod: "touchid",
-                                failureReason: null,
-                                detail: null,
-                                layers: layerResults,
-                              };
-                            } else {
-                              const failureReason = bindingFailure ?? "replay_detected";
-                              const detail =
-                                failureReason === "timeout"
-                                  ? "Touch ID verification expired before the action ran."
-                                  : failureReason === "mismatch"
-                                    ? "Touch ID verification did not belong to this exact action and layer."
-                                    : "Touch ID verification was missing, reused, or invalid.";
-                              layerResults.push(
-                                yield* layerTrace("touchid", "failed", { failureReason, detail }),
-                              );
-                              decision = {
-                                outcome: "failed",
-                                method: null,
-                                verificationMethod: touchIdVerification.method,
-                                failureReason,
-                                detail,
-                                layers: layerResults,
-                              };
-                            }
-                          } else {
-                            const detail = `Touch ID verification failed: ${touchIdVerification.reason}.`;
+                          const touchIdRequestId = nextId("identity_request");
+                          currentDetails = yield* startConfirmationLayer(
+                            currentDetails,
+                            "touchid",
+                            touchIdRequestId,
+                          );
+                          const touchIdStatus = yield* identityVerification.status.pipe(
+                            Effect.option,
+                          );
+                          const touchIdAvailable =
+                            Option.isSome(touchIdStatus) &&
+                            touchIdStatus.value.touchIdAvailable &&
+                            touchIdStatus.value.settings.touchIdFallbackEnabled;
+                          if (!touchIdAvailable) {
+                            const detail = "Touch ID is unavailable or disabled on this Mac.";
                             layerResults.push(
                               yield* layerTrace("touchid", "failed", {
-                                failureReason: touchIdVerification.reason,
+                                failureReason: "touchid_unavailable",
                                 detail,
                               }),
                             );
@@ -1467,28 +1458,118 @@ const make = Effect.gen(function* () {
                               outcome: "failed",
                               method: null,
                               verificationMethod: null,
-                              failureReason: touchIdVerification.reason,
+                              failureReason: "touchid_unavailable",
                               detail,
                               layers: layerResults,
                             };
+                          } else {
+                            const touchIdVerification = yield* identityVerification
+                              .verify({
+                                requestId: touchIdRequestId,
+                                action: binding.action,
+                                displayAction: summary,
+                                reason: summary,
+                                challenge: "none",
+                                requireFreshMs: 60_000,
+                                preferTouchId: true,
+                              })
+                              .pipe(
+                                Effect.orElseSucceed(() => ({
+                                  verified: false as const,
+                                  requestId: touchIdRequestId,
+                                  reason: "helper_unavailable" as const,
+                                })),
+                                Effect.onInterrupt(() =>
+                                  finalizeConfirmation(
+                                    currentDetails,
+                                    cancelledConfirmationDecision(layerResults),
+                                  ),
+                                ),
+                              );
+
+                            if (touchIdVerification.verified) {
+                              const nowMs = yield* Clock.currentTimeMillis;
+                              const bindingFailure: TessConfirmationFailureReason | null =
+                                touchIdVerification.method !== "touchid" ||
+                                touchIdVerification.action !== binding.action
+                                  ? "mismatch"
+                                  : Date.parse(touchIdVerification.expiresAt) <= nowMs
+                                    ? "timeout"
+                                    : null;
+                              const consumed =
+                                bindingFailure === null &&
+                                (yield* identityVerification.consumeAttestation(
+                                  touchIdVerification,
+                                  {
+                                    action: binding.action,
+                                    requireFreshMs: 60_000,
+                                  },
+                                ));
+                              if (consumed) {
+                                layerResults.push(yield* layerTrace("touchid", "passed"));
+                                decision = {
+                                  outcome: "approved",
+                                  method: "touchid",
+                                  verificationMethod: "touchid",
+                                  failureReason: null,
+                                  detail: null,
+                                  layers: layerResults,
+                                };
+                              } else {
+                                const failureReason = bindingFailure ?? "replay_detected";
+                                const detail =
+                                  failureReason === "timeout"
+                                    ? "Touch ID verification expired before the action ran."
+                                    : failureReason === "mismatch"
+                                      ? "Touch ID verification did not belong to this exact action and layer."
+                                      : "Touch ID verification was missing, reused, or invalid.";
+                                layerResults.push(
+                                  yield* layerTrace("touchid", "failed", { failureReason, detail }),
+                                );
+                                decision = {
+                                  outcome: "failed",
+                                  method: null,
+                                  verificationMethod: touchIdVerification.method,
+                                  failureReason,
+                                  detail,
+                                  layers: layerResults,
+                                };
+                              }
+                            } else {
+                              const detail = `Touch ID verification failed: ${touchIdVerification.reason}.`;
+                              layerResults.push(
+                                yield* layerTrace("touchid", "failed", {
+                                  failureReason: touchIdVerification.reason,
+                                  detail,
+                                }),
+                              );
+                              decision = {
+                                outcome: "failed",
+                                method: null,
+                                verificationMethod: null,
+                                failureReason: touchIdVerification.reason,
+                                detail,
+                                layers: layerResults,
+                              };
+                            }
                           }
-                        }
-                      } else {
-                        const detail = `Face verification failed: ${faceVerification.reason}.`;
-                        layerResults.push(
-                          yield* layerTrace("face", "failed", {
+                        } else {
+                          const detail = `Face verification failed: ${faceVerification.reason}.`;
+                          layerResults.push(
+                            yield* layerTrace("face", "failed", {
+                              failureReason: faceVerification.reason,
+                              detail,
+                            }),
+                          );
+                          decision = {
+                            outcome: "failed",
+                            method: null,
+                            verificationMethod: null,
                             failureReason: faceVerification.reason,
                             detail,
-                          }),
-                        );
-                        decision = {
-                          outcome: "failed",
-                          method: null,
-                          verificationMethod: null,
-                          failureReason: faceVerification.reason,
-                          detail,
-                          layers: layerResults,
-                        };
+                            layers: layerResults,
+                          };
+                        }
                       }
                     }
 

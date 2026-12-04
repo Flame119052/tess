@@ -1,5 +1,6 @@
 import {
   AuthOrchestrationOperateScope,
+  ExecutionEnvironmentDescriptor,
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
   TESS_RUNTIME_CONTEXT_PREVIEW_PATH,
@@ -108,7 +109,13 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import {
+  HttpClient,
+  HttpClientRequest,
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/http";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
@@ -990,43 +997,117 @@ const entityMembershipRoute = (entity: TessEntityServiceModule.TessEntityService
     }),
   );
 
-const tailnetHost = (node: {
-  readonly nodeId: string;
-  readonly hostName: string;
-  readonly platform: "macos" | "windows" | "linux" | "server" | "box" | "unknown";
+interface TailscaleTessProbe {
+  readonly descriptor: ExecutionEnvironmentDescriptor;
+  readonly baseUrl: string;
+}
+
+const decodeEnvironmentDescriptor = Schema.decodeUnknownEffect(ExecutionEnvironmentDescriptor);
+
+const probeTailscaleTess = (node: {
   readonly addresses: ReadonlyArray<string>;
-  readonly online: boolean;
-}) => ({
-  hostId: `tailscale-${node.nodeId}`,
-  environmentId: null,
-  kind:
-    node.platform === "macos"
-      ? ("mac" as const)
-      : node.platform === "unknown"
-        ? ("other" as const)
-        : node.platform,
-  label: node.hostName,
-  urls: node.addresses.slice(0, 1).map((address) => `http://${address}:13773`),
-  capabilities: {
-    microphone: node.platform === "macos" || node.platform === "windows",
-    camera: node.platform === "macos" || node.platform === "windows",
-    screen: node.platform !== "server" && node.platform !== "box",
-    touchId: node.platform === "macos",
-    localModels: false,
-    foregroundComputerControl: node.platform !== "server" && node.platform !== "box",
-    backgroundWorkspace: true,
-    visibleBrowser: node.platform !== "server" && node.platform !== "box",
-    headlessBrowser: true,
-    workers: true,
+}): Effect.Effect<TailscaleTessProbe | null, never, HttpClient.HttpClient> =>
+  Effect.fn("TessHttp.probeTailscaleTess")(function* () {
+    const client = yield* HttpClient.HttpClient;
+    for (const address of node.addresses.slice(0, 2)) {
+      const host = address.includes(":") ? `[${address}]` : address;
+      const baseUrl = `http://${host}:13773`;
+      const response = yield* client
+        .execute(HttpClientRequest.get(`${baseUrl}/.well-known/t3/environment`))
+        .pipe(
+          Effect.timeout(1_500),
+          Effect.orElseSucceed(() => null),
+        );
+      if (response === null || response.status !== 200) continue;
+      const body = yield* response.json.pipe(Effect.orElseSucceed(() => null));
+      if (body === null) continue;
+      const descriptor = yield* decodeEnvironmentDescriptor(body).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (descriptor !== null) return { descriptor, baseUrl };
+    }
+    return null;
+  });
+
+const tailnetHost = (input: {
+  readonly node: {
+    readonly nodeId: string;
+    readonly hostName: string;
+    readonly platform: "macos" | "windows" | "linux" | "server" | "box" | "unknown";
+    readonly addresses: ReadonlyArray<string>;
+    readonly online: boolean;
+  };
+  readonly probe: TailscaleTessProbe;
+}) => {
+  const { node, probe } = input;
+  return {
+    hostId: probe.descriptor.environmentId,
+    environmentId: probe.descriptor.environmentId,
+    kind:
+      node.platform === "macos"
+        ? ("mac" as const)
+        : node.platform === "unknown"
+          ? ("other" as const)
+          : node.platform,
+    label: probe.descriptor.label,
+    urls: [probe.baseUrl],
+    capabilities: {
+      microphone: node.platform === "macos" || node.platform === "windows",
+      camera: node.platform === "macos" || node.platform === "windows",
+      screen: node.platform !== "server" && node.platform !== "box",
+      touchId: node.platform === "macos",
+      localModels: false,
+      foregroundComputerControl: node.platform !== "server" && node.platform !== "box",
+      backgroundWorkspace: true,
+      visibleBrowser: node.platform !== "server" && node.platform !== "box",
+      headlessBrowser: true,
+      workers: true,
+    },
+    tailscaleNodeId: node.nodeId,
+    platform: node.platform,
+    installState: "paired" as const,
+    voter: true,
+    reachable: node.online,
+    stateVersion: 0,
+    lastSeenAt: null,
+  };
+};
+
+const enrollTailscaleNode = (
+  entity: TessEntityServiceModule.TessEntityService["Service"],
+  node: {
+    readonly nodeId: string;
+    readonly hostName: string;
+    readonly platform: "macos" | "windows" | "linux" | "server" | "box" | "unknown";
+    readonly addresses: ReadonlyArray<string>;
+    readonly online: boolean;
   },
-  tailscaleNodeId: node.nodeId,
-  platform: node.platform,
-  installState: "paired" as const,
-  voter: true,
-  reachable: node.online,
-  stateVersion: 0,
-  lastSeenAt: null,
-});
+) =>
+  Effect.fn("TessHttp.enrollTailscaleNode")(function* () {
+    const probe = yield* probeTailscaleTess(node);
+    if (probe === null) return { host: null, membership: null, probe: null } as const;
+    const host = tailnetHost({ node, probe });
+    yield* entity.registerHost(host);
+    const hosts = yield* entity.listHosts;
+    const voters = [
+      ...new Set(
+        hosts
+          .filter(
+            (entry) =>
+              entry.voter !== false &&
+              entry.installState !== "not_installed" &&
+              entry.installState !== "install_offered" &&
+              entry.installState !== "excluded",
+          )
+          .map((entry) => entry.hostId),
+      ),
+    ];
+    const membership = yield* entity.setMembership({
+      voters,
+      reason: `Paired ${host.label} into the Tess ownership group.`,
+    });
+    return { host, membership, probe } as const;
+  });
 
 const entityTailscaleStatusRoute = HttpRouter.add(
   "GET",
@@ -1081,26 +1162,18 @@ const entityTailscalePairRoute = (entity: TessEntityServiceModule.TessEntityServ
       const node = nodes.find((entry) => entry.nodeId === body.nodeId);
       if (node === undefined) return refusal(404, "tailscale_node_not_found");
       return yield* Effect.gen(function* () {
-        const host = yield* entity.registerHost(tailnetHost(node));
-        const hosts = yield* entity.listHosts;
-        const voters = [
-          ...new Set(
-            hosts
-              .filter(
-                (entry) =>
-                  entry.voter !== false &&
-                  entry.installState !== "not_installed" &&
-                  entry.installState !== "install_offered" &&
-                  entry.installState !== "excluded",
-              )
-              .map((entry) => entry.hostId),
-          ),
-        ];
-        const membership = yield* entity.setMembership({
-          voters,
-          reason: `Paired ${host.label} into the Tess ownership group.`,
-        });
-        return HttpServerResponse.jsonUnsafe({ host, membership }, { headers: NO_STORE });
+        const enrolled = yield* enrollTailscaleNode(entity, node);
+        if (enrolled.host === null) {
+          return refusal(
+            409,
+            "tess_not_running",
+            "Tess is not answering on this tailnet computer. Start T3 Code there, approve its pairing, then try again.",
+          );
+        }
+        return HttpServerResponse.jsonUnsafe(
+          { host: enrolled.host, membership: enrolled.membership },
+          { headers: NO_STORE },
+        );
       }).pipe(
         Effect.catchTags({
           TessEntityError: (error) => Effect.succeed(entityErrorResponse(error)),

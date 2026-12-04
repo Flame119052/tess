@@ -7,6 +7,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../../config.ts";
 import * as DirectEndpoints from "../../environment/DirectEndpoints.ts";
@@ -19,6 +20,7 @@ import {
   type TessEntityServiceConfig,
 } from "./TessEntityService.ts";
 import { makeLocalResourceSampler } from "./TessEntityResources.ts";
+import { TessEntityShutdownInhibitor } from "./TessEntityShutdownInhibitor.ts";
 
 const kindFor = (label: string, machine: string | undefined): TessEntityHostKind => {
   const value = `${label} ${machine ?? ""}`.toLowerCase();
@@ -137,6 +139,34 @@ export const layerProduction = Layer.effect(
       );
     }
     yield* service.start;
+    if (descriptor.platform.os === "linux") {
+      const inhibitor = new TessEntityShutdownInhibitor();
+      const syncInhibitor = (status: {
+        readonly activeHostId: string | null;
+        readonly localHostId: string;
+        readonly policy?: { readonly shutdownGuardEnabled?: boolean } | undefined;
+        readonly hosts: ReadonlyArray<{
+          readonly hostId: string;
+          readonly shutdownGuardOptOut?: boolean | undefined;
+        }>;
+      }) => {
+        const self = status.hosts.find((host) => host.hostId === status.localHostId);
+        inhibitor.update(
+          status.activeHostId === status.localHostId &&
+            status.policy?.shutdownGuardEnabled !== false &&
+            self?.shutdownGuardOptOut !== true,
+        );
+      };
+      syncInhibitor(yield* service.getStatus);
+      yield* Effect.forkScoped(
+        Stream.runForEach(service.events, (event) =>
+          Effect.sync(() => {
+            if (event.type === "status_changed") syncInhibitor(event.status);
+          }),
+        ),
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => inhibitor.stop()));
+    }
     return service;
   }),
 );
