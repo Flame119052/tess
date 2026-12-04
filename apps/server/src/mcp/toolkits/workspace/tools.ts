@@ -11,11 +11,13 @@ import {
 } from "@t3tools/contracts";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as BackgroundWorkspaceService from "../../../workspace/background/BackgroundWorkspaceService.ts";
 
 const dependencies = [
   McpInvocationContext.McpInvocationContext,
+  ThreadManagementService.ThreadManagementService,
   BackgroundWorkspaceService.BackgroundWorkspaceService,
 ];
 

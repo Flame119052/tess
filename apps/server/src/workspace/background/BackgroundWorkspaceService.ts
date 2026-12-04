@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:skip-file globalDate:skip-file
 import * as NodeCrypto from "node:crypto";
 
 import {
@@ -23,6 +23,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Semaphore from "effect/Semaphore";
 
@@ -64,6 +65,7 @@ export class BackgroundWorkspaceService extends Context.Service<
 >()("t3/workspace/background/BackgroundWorkspaceService") {}
 
 const now = () => new Date().toISOString();
+const isBackgroundWorkspaceError = Schema.is(BackgroundWorkspaceError);
 const error = (operation: string, reason: string, sessionId?: string) =>
   new BackgroundWorkspaceError({
     operation,
@@ -318,7 +320,7 @@ const make = Effect.gen(function* () {
           if (openedExit._tag === "Failure") {
             sessions.delete(sessionId);
             yield* native.stop();
-            return yield* Effect.fail(error("start", Cause.pretty(openedExit.cause), sessionId));
+            return yield* error("start", Cause.pretty(openedExit.cause), sessionId);
           }
           const opened = openedExit.value;
           if (opened.tabId !== null) {
@@ -610,7 +612,7 @@ const make = Effect.gen(function* () {
             return record(refused ? "refused" : "failed", message).pipe(
               Effect.andThen(
                 Effect.fail(
-                  failure instanceof BackgroundWorkspaceError
+                  isBackgroundWorkspaceError(failure)
                     ? failure
                     : error("act", message, input.sessionId),
                 ),

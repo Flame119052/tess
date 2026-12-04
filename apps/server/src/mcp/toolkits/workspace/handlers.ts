@@ -1,13 +1,16 @@
 import { BackgroundWorkspaceError, OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as BackgroundWorkspaceService from "../../../workspace/background/BackgroundWorkspaceService.ts";
 import { WorkspaceToolkit } from "./tools.ts";
 
+const isBackgroundWorkspaceError = Schema.is(BackgroundWorkspaceError);
+
 const failure = (cause: unknown, fallback: string) =>
   new OrchestratorMcpFailure({
-    code: cause instanceof BackgroundWorkspaceError ? "orchestration_error" : "invalid_request",
+    code: isBackgroundWorkspaceError(cause) ? "orchestration_error" : "invalid_request",
     message: cause instanceof Error ? cause.message : fallback,
   });
 
