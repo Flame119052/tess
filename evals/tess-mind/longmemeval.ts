@@ -9,14 +9,7 @@ import * as NodeUtil from "node:util";
 import { TessEmbedder } from "../../apps/server/src/tess/mind/TessEmbedder.ts";
 import type { RetrievalMode } from "../../packages/tess-kernel/src/index.ts";
 import { buildIndex, readAnswer, retrieveTop, type HaystackItem } from "./lib/memoryIndex.ts";
-import {
-  judgeAnswer,
-  LOCAL_ANSWERER,
-  LOCAL_JUDGE,
-  mapLimit,
-  newUsage,
-  percentile,
-} from "./lib/model.ts";
+import { judgeAnswer, ANSWERER, JUDGE, mapLimit, newUsage, percentile } from "./lib/model.ts";
 
 const { values } = NodeUtil.parseArgs({
   options: {
@@ -163,14 +156,14 @@ for (const [n, item] of subset.entries()) {
       ["oracle", oracle],
     ];
     const answers = await mapLimit(arms, 1, async ([arm, memories]) => {
-      const a = await readAnswer(LOCAL_ANSWERER, {
+      const a = await readAnswer(ANSWERER, {
         question: item.question,
         today,
         memories,
         usage,
       });
       const correct = await judgeAnswer(
-        LOCAL_JUDGE,
+        JUDGE,
         { question: item.question, gold: String(item.answer), answer: a.answer, abstention },
         usage,
       );
@@ -205,8 +198,8 @@ const summary = {
   questions: rows.length,
   k: K,
   embedder: embedder.info,
-  answerModel: LOCAL_ANSWERER.name,
-  judgeModel: LOCAL_JUDGE.name,
+  answerModel: ANSWERER.name,
+  judgeModel: JUDGE.name,
   retrieval: Object.fromEntries(
     modes.map((m) => [
       m,

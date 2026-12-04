@@ -13,7 +13,7 @@ import {
   planContext,
 } from "../../packages/tess-kernel/src/index.ts";
 import { buildIndex, type HaystackItem } from "./lib/memoryIndex.ts";
-import { chat, LOCAL_ANSWERER, LOCAL_JUDGE, newUsage, type ChatMessage } from "./lib/model.ts";
+import { chat, ANSWERER, JUDGE, newUsage, type ChatMessage } from "./lib/model.ts";
 
 const { values } = NodeUtil.parseArgs({
   options: {
@@ -65,7 +65,7 @@ async function judge(kind: string, t: Task, response: string, restatement = "") 
     .replaceAll("{assistant_restatement}", restatement)
     .replaceAll("{question}", t.question)
     .replaceAll("{end_generation}", response);
-  const r = await chat(LOCAL_JUDGE, [{ role: "user", content: prompt }], {
+  const r = await chat(JUDGE, [{ role: "user", content: prompt }], {
     maxTokens: 200,
     usage,
     cacheTag: "prefeval-judge",
@@ -91,7 +91,7 @@ const rows: Record<string, unknown>[] = [];
 for (const [n, t] of tasks.entries()) {
   const prefReply = (
     await chat(
-      LOCAL_ANSWERER,
+      ANSWERER,
       [
         { role: "system", content: SYSTEM },
         { role: "user", content: t.preference },
@@ -185,7 +185,7 @@ for (const [n, t] of tasks.entries()) {
   };
   for (const [arm, messages] of Object.entries(arms)) {
     const response = (
-      await chat(LOCAL_ANSWERER, messages, {
+      await chat(ANSWERER, messages, {
         maxTokens: MAX_TOKENS,
         usage,
         cacheTag: "prefeval-gen",
@@ -208,8 +208,8 @@ const summary = {
   benchmark: "PrefEval explicit preference, generation task (stratified subset)",
   items: rows.length,
   interTurns: INTER,
-  answerModel: LOCAL_ANSWERER.name,
-  judgeModel: LOCAL_JUDGE.name,
+  answerModel: ANSWERER.name,
+  judgeModel: JUDGE.name,
   tessRecalledPreference: rows.filter((r) => r.recalledPreference).length / rows.length,
   tessMeanContextBytes: Math.round(
     rows.reduce((s, r) => s + Number(r.contextBytes), 0) / Math.max(1, rows.length),

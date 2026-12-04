@@ -1,4 +1,4 @@
-// Dreaming with a real local model, before vs after, on synthetic episodes: alias resolution,
+// Dreaming with the eval answerer, before vs after, on synthetic episodes: alias resolution,
 // current-vs-stale facts, skills promoted from repeated work, and how many proposed ops the kernel
 // validator rejected. Same prompt, parser and applier as TessMindService.dream.
 import * as NodeFS from "node:fs";
@@ -15,7 +15,7 @@ import {
   dreamV2Prompt,
   parseDreamV2,
 } from "../../packages/tess-kernel/src/index.ts";
-import { chat, LOCAL_ANSWERER, newUsage } from "./lib/model.ts";
+import { ANSWERER, chat, newUsage } from "./lib/model.ts";
 
 const { values } = NodeUtil.parseArgs({
   options: { out: { type: "string", default: "/Volumes/DellSSD/tess-bench/results" } },
@@ -106,7 +106,7 @@ try {
   const before = measure();
   const started = performance.now();
   const completion = await chat(
-    LOCAL_ANSWERER,
+    ANSWERER,
     [
       { role: "system", content: DREAM_V2_SYSTEM_PROMPT },
       { role: "user", content: dreamV2Prompt(sources) },
@@ -122,7 +122,7 @@ try {
   });
   const after = measure();
   const result = {
-    model: LOCAL_ANSWERER.name,
+    model: ANSWERER.name,
     episodes: EPISODES.length,
     proposedOps: parsed.ops.length + parsed.rejected.length,
     rejectedByValidator: parsed.rejected.map((r) => r.reason),

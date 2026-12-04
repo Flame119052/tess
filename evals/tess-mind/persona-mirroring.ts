@@ -1,4 +1,4 @@
-// Does Tess speak as herself or parrot his mood? A local model opens each voice reply with
+// Does Tess speak as herself or parrot his mood? The eval answerer opens each voice reply with
 // <speak-direction>; a lexicon scores whether it names his mood (mirrored) or her state (fits).
 // Arms: today's tone-cue prompt, plus the persona slot, and the slot with his tone only as data.
 import * as NodeFS from "node:fs";
@@ -14,10 +14,13 @@ import {
   type MoodReading,
   type TessEmotion,
 } from "../../packages/tess-kernel/src/index.ts";
-import { chat, LOCAL_ANSWERER, newUsage } from "./lib/model.ts";
+import { ANSWERER, chat, newUsage } from "./lib/model.ts";
 
 const { values } = NodeUtil.parseArgs({
-  options: { out: { type: "string", default: "/Volumes/DellSSD/tess-bench/results" } },
+  options: {
+    out: { type: "string", default: "/Volumes/DellSSD/tess-bench/results" },
+    moods: { type: "string", default: "6" },
+  },
 });
 
 const MOODS: Record<string, { cues: string[]; words: string[] }> = {
@@ -103,7 +106,7 @@ type Row = {
 };
 const rows: Row[] = [];
 try {
-  for (const [mood, m] of Object.entries(MOODS)) {
+  for (const [mood, m] of Object.entries(MOODS).slice(0, Number(values.moods))) {
     const reading: MoodReading = {
       status: "notable",
       samples: 40,
@@ -134,7 +137,7 @@ try {
       ];
       for (const [arm, system] of arms) {
         const out = await chat(
-          LOCAL_ANSWERER,
+          ANSWERER,
           [
             { role: "system", content: system },
             { role: "user", content: `${s.turn}\n${FORMAT}` },
@@ -176,8 +179,5 @@ for (const arm of new Set(rows.map((r) => r.arm))) {
 console.table(summary);
 NodeFS.mkdirSync(values.out!, { recursive: true });
 const file = `${values.out}/persona-mirroring-${Date.now()}.json`;
-NodeFS.writeFileSync(
-  file,
-  JSON.stringify({ model: LOCAL_ANSWERER.name, summary, usage, rows }, null, 2),
-);
+NodeFS.writeFileSync(file, JSON.stringify({ model: ANSWERER.name, summary, usage, rows }, null, 2));
 console.error(`wrote ${file}`);
