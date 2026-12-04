@@ -31,6 +31,7 @@ import {
   matchWakeWord,
   TESS_COORDINATOR_THREAD_TITLE,
 } from "@t3tools/shared/wakeWord";
+import { confirmTessActionWithPasskey } from "./tessPasskeyFallback";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -294,7 +295,9 @@ async function speakTessTurn(
   events: AsyncIterable<TessRuntimeStreamEvent>,
   handlers: {
     readonly push: (sentence: string) => void;
-    readonly confirmation: (confirmationId: string) => void;
+    readonly confirmation: (
+      event: Extract<TessRuntimeStreamEvent, { readonly type: "confirmation_required" }>,
+    ) => void;
     readonly callerVerification?: (
       event: Extract<TessRuntimeStreamEvent, { readonly type: "confirmation_layer_started" }>,
     ) => void;
@@ -311,7 +314,7 @@ async function speakTessTurn(
       } else if (event.type === "confirmation_required") {
         handled = true;
         spoke = true;
-        handlers.confirmation(event.confirmationId);
+        handlers.confirmation(event);
         handlers.push(event.summary);
       } else if (event.type === "confirmation_layer_started") {
         handlers.callerVerification?.(event);
@@ -332,7 +335,7 @@ const detectCallingDeviceCapabilities = async () => {
     return {
       microphone: false,
       camera: false,
-      touchId: false,
+      touchId: false as boolean,
       platformPasskey: false,
       hardwarePasskey: false,
       speakers: false,
@@ -352,13 +355,19 @@ const detectCallingDeviceCapabilities = async () => {
       () => false,
     ));
   const microphone = devices?.some((device) => device.kind === "audioinput") ?? false;
-  const camera = devices?.some((device) => device.kind === "videoinput") ?? false;
+  const hardwareCamera = devices?.some((device) => device.kind === "videoinput") ?? false;
   const speakers = devices?.some((device) => device.kind === "audiooutput") ?? true;
-  const platformBiometric = publicKeyCredentialAvailable === true;
+  // Caller-verify attestations are only minted by an environment's local identity helper. In the
+  // desktop shell that helper is this machine's; a plain browser's verify RPC would land on the
+  // session server and scan the wrong machine's camera. Browsers therefore advertise no
+  // attestation capability — their owner proof is the WebAuthn fallback passkey.
+  const hostedLocally = window.desktopBridge !== undefined;
+  const camera = hostedLocally && hardwareCamera;
+  const platformBiometric = hostedLocally && publicKeyCredentialAvailable === true;
   return {
     microphone,
     camera,
-    touchId: false,
+    touchId: false as boolean,
     platformPasskey: publicKeyCredentialAvailable === true,
     hardwarePasskey: typeof PublicKeyCredential !== "undefined",
     speakers,
@@ -369,7 +378,7 @@ const detectCallingDeviceCapabilities = async () => {
     pairedBrowser: false,
     ownerAuthenticationMethods: [
       ...(camera ? (["face"] as const) : []),
-      ...(platformBiometric ? (["platform_biometric"] as const) : []),
+      ...(publicKeyCredentialAvailable === true ? (["platform_biometric"] as const) : []),
     ],
     sessionId: DEFAULT_TESS_SESSION_ID,
     updatedAt: new Date().toISOString(),
@@ -456,6 +465,8 @@ export function useTessVoiceCoordinator() {
   const fastStatusRef = useRef<TessRuntimeStatus | null>(null);
   // A destructive action Tess asked about; the next yes or no answers it.
   const fastConfirmationRef = useRef<{ readonly confirmationId: string } | null>(null);
+  // One passkey prompt per pending confirmation — a cancelled ceremony must not re-pop on retry.
+  const passkeyAttemptsRef = useRef<Set<string>>(new Set());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes latest HUD state and settings to async voice callbacks
   useLayoutEffect(() => {
     stateRef.current = hudState;
@@ -543,6 +554,20 @@ export function useTessVoiceCoordinator() {
   });
 
   /**
+   * Offers the entity's registered passkey for a pending confirmation. The WebAuthn ceremony is the
+   * only owner proof a caller without a local biometric helper can give, so it runs as soon as the
+   * confirmation appears — the face/touch layers would otherwise fail before the prompt finishes.
+   */
+  const attemptPasskeyFallback = useStableCallback(
+    (connection: PreparedConnection, input: { confirmationId: string; action: string }) => {
+      if (typeof PublicKeyCredential === "undefined") return;
+      if (passkeyAttemptsRef.current.has(input.confirmationId)) return;
+      passkeyAttemptsRef.current.add(input.confirmationId);
+      void confirmTessActionWithPasskey(connection, input).catch(() => undefined);
+    },
+  );
+
+  /**
    * One turn on Tess's own agent loop: each sentence is spoken as it streams, and a destructive
    * action pauses here for the spoken answer that arrives with the next command. False means the
    * runtime could not answer, so the caller falls back to the coordinator thread.
@@ -567,8 +592,9 @@ export function useTessVoiceCoordinator() {
       fastSpeechRef.current = speech;
 
       let stream;
+      let callingDevice: Awaited<ReturnType<typeof detectCallingDeviceCapabilities>> | undefined;
       try {
-        const callingDevice = await detectCallingDeviceCapabilities();
+        callingDevice = await detectCallingDeviceCapabilities();
         stream = await streamTessRuntimeTurn({
           prepared: connection,
           request: {
@@ -588,12 +614,28 @@ export function useTessVoiceCoordinator() {
       fastTurnRef.current = { abort: stream.abort };
       const turn = await speakTessTurn(stream.events, {
         push: (sentence) => speech.push(sentence),
-        confirmation: (confirmationId) => {
-          fastConfirmationRef.current = { confirmationId };
+        confirmation: (event) => {
+          fastConfirmationRef.current = { confirmationId: event.confirmationId };
+          const callerCanAttest =
+            callingDevice?.face === true ||
+            callingDevice?.camera === true ||
+            callingDevice?.touchId === true ||
+            callingDevice?.platformBiometric === true;
+          if (!callerCanAttest) attemptPasskeyFallback(connection, event);
         },
         callerVerification: (event) => {
           const callerEnvironmentId = prepared?.environmentId;
           if (callerEnvironmentId === undefined || callerEnvironmentId === null) return;
+          const layerServable =
+            event.layer === "face"
+              ? callingDevice?.face === true || callingDevice?.camera === true
+              : event.layer === "touchid"
+                ? callingDevice?.touchId === true || callingDevice?.platformBiometric === true
+                : true;
+          if (!layerServable) {
+            attemptPasskeyFallback(connection, event);
+            return;
+          }
           void verifyCallerIdentity({
             environmentId: callerEnvironmentId,
             input: {
@@ -609,12 +651,23 @@ export function useTessVoiceCoordinator() {
               allowTouchIdFallback: event.layer === "touchid",
             },
           }).then((result) => {
-            if (result._tag !== "Success" || !result.value.verified) return;
-            void confirmTessRuntimeAction(connection, {
-              confirmationId: event.confirmationId,
-              approved: true,
-              callerAttestation: result.value,
-            }).catch(() => undefined);
+            if (result._tag === "Success" && result.value.verified) {
+              void confirmTessRuntimeAction(connection, {
+                confirmationId: event.confirmationId,
+                approved: true,
+                callerAttestation: result.value,
+              }).catch(() => undefined);
+              return;
+            }
+            const failure =
+              result._tag === "Success" && !result.value.verified ? result.value : null;
+            if (
+              result._tag !== "Success" ||
+              failure?.reason === "helper_unavailable" ||
+              failure?.reason === "unsupported_platform"
+            ) {
+              attemptPasskeyFallback(connection, event);
+            }
           });
         },
       });

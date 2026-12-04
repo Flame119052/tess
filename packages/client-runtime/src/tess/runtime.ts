@@ -1,5 +1,6 @@
 import {
   DEFAULT_TESS_SESSION_ID,
+  TESS_ENTITY_AUTH_CHALLENGE_PATH,
   TESS_ENTITY_EVENTS_PATH,
   TESS_ENTITY_HOSTS_PATH,
   TESS_ENTITY_LOG_PATH,
@@ -39,6 +40,8 @@ import {
   TESS_RUNTIME_STATUS_PATH,
   TESS_RUNTIME_TURN_PATH,
   TessEntityEvent,
+  type TessEntityAuthChallenge,
+  type TessEntityAuthChallengeRequest,
   TessEntityHostsResponse,
   TessEntityLogResponse,
   TessEntityMoveResponse,
@@ -278,6 +281,18 @@ export const confirmTessRuntimeAction = (
     request,
     fetchFn,
   ) as Promise<TessRuntimeConfirmResponse>;
+
+export const requestTessEntityAuthChallenge = (
+  prepared: PreparedConnection,
+  request: TessEntityAuthChallengeRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessEntityAuthChallenge> =>
+  postJson(
+    prepared,
+    TESS_ENTITY_AUTH_CHALLENGE_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessEntityAuthChallenge>;
 
 export const abortTessRuntimeTurn = (
   prepared: PreparedConnection,

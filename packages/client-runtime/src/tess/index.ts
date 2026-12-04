@@ -8,6 +8,7 @@ export {
   streamTessEntityEvents,
   abortTessRuntimeTurn,
   confirmTessRuntimeAction,
+  requestTessEntityAuthChallenge,
   deleteTessRuntimeSession,
   decideTessRuntimeIntent,
   dismissTessRuntimeLiveActivity,
