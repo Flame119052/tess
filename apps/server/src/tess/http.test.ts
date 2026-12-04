@@ -59,6 +59,7 @@ import * as IdentityVerification from "../identity/IdentityVerificationService.t
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as DirectEndpoints from "../environment/DirectEndpoints.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TessEntityAuthService from "./entity/TessEntityAuthService.ts";
 import * as TessEntityService from "./entity/TessEntityService.ts";
@@ -388,6 +389,7 @@ const withServer = <A, E, R>(
           FetchHttpClient.layer,
           layerFacePassIdentity,
           Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+          Layer.mock(DirectEndpoints.DirectEndpoints)({}),
           Layer.mock(PeerLinks.PeerLinks)({}),
         ),
       ),

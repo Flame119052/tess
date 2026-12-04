@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import { EnvironmentId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { IdentityDeviceIdentity, IdentityDeviceOperation } from "./identity.ts";
-import { PeerLink } from "./peerLink.ts";
+import { PeerLink, PeerLinkCreateInput } from "./peerLink.ts";
 import {
   TessCallerDeviceExecutionRequest,
   TessCallerDeviceExecutionResult,
@@ -43,6 +43,7 @@ export const TESS_ENTITY_PEER_DEVICE_EXECUTE_PATH = "/api/tess/entity/peer/devic
 export const TESS_ENTITY_PEER_ACTIVATE_PATH = "/api/tess/entity/peer/activate";
 export const TESS_ENTITY_PEER_DEACTIVATE_PATH = "/api/tess/entity/peer/deactivate";
 export const TESS_ENTITY_PEER_MEMBERSHIP_PATH = "/api/tess/entity/peer/membership";
+export const TESS_ENTITY_PEER_COMPLETE_PAIRING_PATH = "/api/tess/entity/peer/complete-pairing";
 
 export const TessEntityHostId = TrimmedNonEmptyString.check(Schema.isMaxLength(160));
 export type TessEntityHostId = typeof TessEntityHostId.Type;
@@ -590,6 +591,8 @@ export const TessEntityTailscalePairResponse = Schema.Struct({
   membership: Schema.NullOr(Schema.Unknown),
   /** The peer link created (or already held) during pairing. */
   link: Schema.NullOr(PeerLink),
+  /** The reverse link the peer created back to this machine in the same ceremony. */
+  reverseLink: Schema.optionalKey(Schema.NullOr(PeerLink)),
   /** Both machines registered each other's device signing key. */
   deviceKeysExchanged: Schema.Boolean,
   /** The peer enrolled this machine's device key on its side. */
@@ -611,6 +614,19 @@ export const TessEntityAuditResponse = Schema.Struct({
   entries: Schema.Array(TessEntityAuditEntry),
 });
 export type TessEntityAuditResponse = typeof TessEntityAuditResponse.Type;
+
+export const TessEntityPeerCompletePairingRequest = Schema.Struct({
+  ...PeerLinkCreateInput.fields,
+  /** The host asking the peer to link back, so the peer can show it in its ownership group now. */
+  host: Schema.optionalKey(TessEntityHost),
+});
+export type TessEntityPeerCompletePairingRequest = typeof TessEntityPeerCompletePairingRequest.Type;
+
+export const TessEntityPeerCompletePairingResponse = Schema.Struct({
+  link: PeerLink,
+});
+export type TessEntityPeerCompletePairingResponse =
+  typeof TessEntityPeerCompletePairingResponse.Type;
 
 /** What a peer reports about the device key it signs attestations with. */
 export const TessEntityPeerDeviceIdentityResponse = Schema.Struct({

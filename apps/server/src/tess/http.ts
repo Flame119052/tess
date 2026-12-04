@@ -58,6 +58,7 @@ import {
   TESS_ENTITY_PEER_LEASE_PATH,
   TESS_ENTITY_PEER_PIN_PATH,
   TESS_ENTITY_PEER_MEMBERSHIP_PATH,
+  TESS_ENTITY_PEER_COMPLETE_PAIRING_PATH,
   TESS_ENTITY_AUDIT_PATH,
   TESS_ENTITY_PEER_DEVICE_IDENTITY_PATH,
   TESS_ENTITY_PEER_ENROLL_DEVICE_PATH,
@@ -112,6 +113,8 @@ import {
   TessEntityWriteLeaseRequest,
   TessEntityWritePinRequest,
   TessEntityWriteMembershipRequest,
+  TessEntityPeerCompletePairingRequest,
+  TessEntityPeerCompletePairingResponse,
   TessEntityActivateRequest,
   TessEntityDeactivateRequest,
 } from "@t3tools/contracts";
@@ -141,6 +144,7 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as DirectEndpoints from "../environment/DirectEndpoints.ts";
 import * as IdentityVerification from "../identity/IdentityVerificationService.ts";
 import { eventStreamResponse } from "../eventStreamResponse.ts";
 import * as TessContextService from "./TessContextService.ts";
@@ -153,7 +157,12 @@ import * as TessRuntimeService from "./TessRuntimeService.ts";
 import * as TessSessionArchiveService from "./TessSessionArchiveService.ts";
 import * as TessEntityAuthServiceModule from "./entity/TessEntityAuthService.ts";
 import * as TessEntityServiceModule from "./entity/TessEntityService.ts";
-import { readTailscalePeers, type TailscalePeerNode } from "@t3tools/tailscale";
+import {
+  readTailscalePeers,
+  readTailscaleStatus,
+  type TailscalePeerNode,
+} from "@t3tools/tailscale";
+import { isTailnetHost } from "@t3tools/shared/hostClassification";
 
 // One voice turn's text plus its emotion cue; nothing here needs a large body.
 const MAX_RUNTIME_BODY_BYTES = 64 * 1024;
@@ -230,6 +239,12 @@ const decodeCallingDevice = Schema.decodeUnknownEffect(TessCallingDeviceCapabili
 const decodeEntityLease = Schema.decodeUnknownEffect(TessEntityWriteLeaseRequest);
 const decodeEntityWritePin = Schema.decodeUnknownEffect(TessEntityWritePinRequest);
 const decodeEntityWriteMembership = Schema.decodeUnknownEffect(TessEntityWriteMembershipRequest);
+const decodeEntityPeerCompletePairing = Schema.decodeUnknownEffect(
+  TessEntityPeerCompletePairingRequest,
+);
+const decodeEntityPeerCompletePairingResponse = Schema.decodeUnknownOption(
+  TessEntityPeerCompletePairingResponse,
+);
 const decodeEntitySnapshot = Schema.decodeUnknownEffect(TessEntityInstallSnapshotRequest);
 const decodeEntityChanges = Schema.decodeUnknownEffect(TessEntityAppendChangesRequest);
 const decodeEntityChangesSince = Schema.decodeUnknownEffect(TessEntityChangesSinceRequest);
@@ -270,6 +285,17 @@ const admitPeer = Effect.gen(function* () {
   if (Option.isNone(session)) return refusal(401, "unauthorized");
   if (!session.value.peerLink) return refusal(403, "peer_link_required");
   if (session.value.access === "read-only") return refusal(403, "scope_required");
+  return null;
+});
+
+/** Pairing completion creates a link back, so only a full-access peer may ask for it. */
+const admitPeerFullAccess = Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const auth = yield* EnvironmentAuth.EnvironmentAuth;
+  const session = yield* auth.authenticateMcpClient(request).pipe(Effect.option);
+  if (Option.isNone(session)) return refusal(401, "unauthorized");
+  if (!session.value.peerLink) return refusal(403, "peer_link_required");
+  if (session.value.access !== "full-access") return refusal(403, "full_access_required");
   return null;
 });
 
@@ -1161,6 +1187,7 @@ const enrollTailscaleNode = Effect.fn("TessHttp.enrollTailscaleNode")(function* 
     voters,
     reason: `Paired ${host.label} into the Tess ownership group.`,
   });
+  yield* entity.heartbeatNow.pipe(Effect.ignore);
   return { host, membership, probe } as const;
 });
 
@@ -1292,8 +1319,8 @@ const installHint = (node: { readonly hostName: string; readonly platform: strin
   platform: node.platform,
 });
 
-/** JSON POST over a resolved peer link; null on any transport or status failure. */
-const postPeerJson = Effect.fn("TessHttp.postPeerJson")(function* (
+/** JSON POST over a resolved peer link, with its status and decoded JSON body when it answers. */
+const postPeerJsonDetailed = Effect.fn("TessHttp.postPeerJsonDetailed")(function* (
   client: HttpClient.HttpClient,
   resolved: { readonly url: string; readonly token: string },
   path: string,
@@ -1312,8 +1339,47 @@ const postPeerJson = Effect.fn("TessHttp.postPeerJson")(function* (
       ),
     )
     .pipe(Effect.timeout(15_000), Effect.option);
-  if (Option.isNone(response) || response.value.status !== 200) return null;
-  return yield* response.value.json.pipe(Effect.orElseSucceed(() => null));
+  if (Option.isNone(response)) return null;
+  const json = yield* response.value.json.pipe(Effect.orElseSucceed(() => null));
+  return { status: response.value.status, body: json } as const;
+});
+
+/** JSON POST over a resolved peer link; null on any transport or status failure. */
+const postPeerJson = Effect.fn("TessHttp.postPeerJson")(function* (
+  client: HttpClient.HttpClient,
+  resolved: { readonly url: string; readonly token: string },
+  path: string,
+  body: unknown,
+) {
+  const response = yield* postPeerJsonDetailed(client, resolved, path, body);
+  return response !== null && response.status === 200 ? response.body : null;
+});
+
+/** Addresses the peer can use to link back here, safest first. */
+const localReversePairingUrls = Effect.gen(function* () {
+  const config = yield* ServerConfig.ServerConfig;
+  const endpoints = yield* (yield* DirectEndpoints.DirectEndpoints)
+    .resolveAvailable()
+    .pipe(Effect.orElseSucceed((): ReadonlyArray<{ readonly httpBaseUrl: string }> => []));
+  const tailscale = yield* readTailscaleStatus.pipe(Effect.orElseSucceed(() => null));
+  const direct = endpoints.flatMap((endpoint) => {
+    try {
+      const url = new URL(endpoint.httpBaseUrl);
+      return url.protocol === "https:" || isTailnetHost(url.hostname) ? [url.origin] : [];
+    } catch {
+      return [];
+    }
+  });
+  const magicDns = tailscale?.magicDnsName ?? null;
+  return [
+    ...new Set([
+      ...direct,
+      ...(magicDns === null ? [] : [`http://${magicDns}:${config.port}`]),
+      // Loopback is last: useful for two isolated servers on one machine, and safely ignored
+      // by a remote peer because it answers as the wrong environment there.
+      `http://127.0.0.1:${config.port}`,
+    ]),
+  ];
 });
 
 const decodePeerDeviceIdentity = Schema.decodeUnknownOption(TessEntityPeerDeviceIdentityResponse);
@@ -1372,7 +1438,8 @@ const entityTailscalePairRoute = (
           .get(probe.descriptor.environmentId)
           .pipe(Effect.option, Effect.map(Option.flatten));
         let link = Option.isSome(stored) ? stored.value : null;
-        if (link === null) {
+        let createdForwardLink = false;
+        if (link === null || link.access !== "full-access") {
           if (body.pairingCode === undefined) {
             return HttpServerResponse.jsonUnsafe(
               {
@@ -1403,6 +1470,7 @@ const entityTailscalePairRoute = (
               { status: cause.reason === "disabled" ? 409 : 502, headers: NO_STORE },
             );
           }
+          createdForwardLink = link === null;
           link = linked.right;
           yield* appendEntityAudit({
             event: "peer_link_created",
@@ -1415,10 +1483,105 @@ const entityTailscalePairRoute = (
         // Device-key exchange: fetch the peer's key over the authenticated link, enroll it
         // here, then offer ours so both machines verify each other's attestations.
         const resolved = yield* links.resolve(probe.descriptor.environmentId).pipe(Effect.option);
+        if (Option.isNone(resolved)) {
+          if (createdForwardLink) {
+            yield* links.unlink(probe.descriptor.environmentId).pipe(Effect.ignore);
+          }
+          return HttpServerResponse.jsonUnsafe(
+            {
+              error: "pairing_reverse_failed",
+              reason: "unreachable",
+              message: `Linked to ${node.hostName}, but could not use that link to pair it back here.`,
+            },
+            { status: 502, headers: NO_STORE },
+          );
+        }
+        const client = yield* HttpClient.HttpClient;
+        const rollbackForwardLink = createdForwardLink
+          ? links.unlink(probe.descriptor.environmentId).pipe(Effect.ignore)
+          : Effect.void;
+        const reverseUrls = yield* localReversePairingUrls.pipe(Effect.orElseSucceed(() => []));
+        const auth = yield* EnvironmentAuth.EnvironmentAuth;
+        const reverseCredential = yield* auth
+          .issuePairingCredential({
+            access: "full-access",
+            purpose: "peer-link",
+            label: `Tess machine pairing · ${node.hostName}`,
+          })
+          .pipe(Effect.option);
+        const localStatus = yield* entity.getStatus;
+        const localHost = localStatus.hosts.find((host) => host.hostId === localStatus.localHostId);
+        if (
+          reverseUrls.length === 0 ||
+          Option.isNone(reverseCredential) ||
+          localHost === undefined
+        ) {
+          yield* rollbackForwardLink;
+          return HttpServerResponse.jsonUnsafe(
+            {
+              error: "pairing_reverse_failed",
+              reason: "no_reverse_route",
+              message:
+                "This machine could not offer a reachable address and one-time pairing code for the reverse link.",
+            },
+            { status: 502, headers: NO_STORE },
+          );
+        }
+        const reverseResponse = yield* postPeerJsonDetailed(
+          client,
+          resolved.value,
+          TESS_ENTITY_PEER_COMPLETE_PAIRING_PATH,
+          {
+            url: reverseUrls[0]!,
+            alternateUrls: reverseUrls.slice(1),
+            pairingCode: reverseCredential.value.credential,
+            access: "full-access",
+            expectedEnvironmentId: localStatus.localHostId,
+            expectedLabel: localHost.label,
+            host: localHost,
+          },
+        );
+        const reverseDecoded = decodeEntityPeerCompletePairingResponse(
+          reverseResponse?.status === 200 ? reverseResponse.body : null,
+        );
+        if (Option.isNone(reverseDecoded)) {
+          const failureBody =
+            reverseResponse?.body !== null && typeof reverseResponse?.body === "object"
+              ? (reverseResponse.body as { message?: unknown; reason?: unknown })
+              : null;
+          const message =
+            typeof failureBody?.message === "string"
+              ? failureBody.message
+              : `The peer did not create its reverse link (status ${reverseResponse?.status ?? "unreachable"}).`;
+          yield* appendEntityAudit({
+            event: "reverse_pairing_rejected",
+            hostId: probe.descriptor.environmentId,
+            environmentId: probe.descriptor.environmentId,
+            detail: message,
+          }).pipe(Effect.ignore);
+          yield* rollbackForwardLink;
+          return HttpServerResponse.jsonUnsafe(
+            {
+              error: "pairing_reverse_failed",
+              ...(typeof failureBody?.reason === "string" ? { reason: failureBody.reason } : {}),
+              message,
+            },
+            { status: 502, headers: NO_STORE },
+          );
+        }
+        const reverseLink = reverseDecoded.value.link;
+        yield* appendEntityAudit({
+          event: "reverse_peer_link_created",
+          hostId: probe.descriptor.environmentId,
+          environmentId: probe.descriptor.environmentId,
+          detail: `${link.label} linked back to ${localHost.label} as ${reverseLink.access}.`,
+        }).pipe(Effect.ignore);
+
+        // Device-key exchange: fetch the peer's key over the authenticated link, enroll it
+        // here, then offer ours so both machines verify each other's attestations.
         let deviceKeysExchanged = false;
         let peerEnrolled = false;
         if (Option.isSome(resolved)) {
-          const client = yield* HttpClient.HttpClient;
           const peerRaw = yield* postPeerJson(
             client,
             resolved.value,
@@ -1497,6 +1660,7 @@ const entityTailscalePairRoute = (
             host: enrolled.host,
             membership: enrolled.membership,
             link,
+            reverseLink,
             deviceKeysExchanged,
             peerEnrolled,
           },
@@ -1892,6 +2056,64 @@ const entityPeerDeviceExecuteRoute = (hostServices: EntityRouteHostServices) =>
     }).pipe(Effect.provide(hostServices)),
   );
 
+const entityPeerCompletePairingRoute = (
+  entity: TessEntityServiceModule.TessEntityService["Service"],
+  hostServices: EntityRouteHostServices,
+) =>
+  HttpRouter.add(
+    "POST",
+    TESS_ENTITY_PEER_COMPLETE_PAIRING_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitPeerFullAccess;
+      if (refused) return refused;
+      const body = yield* readBody(decodeEntityPeerCompletePairing);
+      if (body === undefined) return invalidBody("invalid_request");
+      if (
+        body.host !== undefined &&
+        body.host.environmentId !== null &&
+        body.host.environmentId !== body.expectedEnvironmentId
+      ) {
+        return invalidBody("host_environment_mismatch");
+      }
+      const links = yield* PeerLinks.PeerLinks;
+      const linked = yield* links
+        .link({
+          url: body.url,
+          ...(body.alternateUrls === undefined ? {} : { alternateUrls: body.alternateUrls }),
+          pairingCode: body.pairingCode,
+          access: body.access,
+          ...(body.expectedEnvironmentId === undefined
+            ? {}
+            : { expectedEnvironmentId: body.expectedEnvironmentId }),
+          ...(body.expectedLabel === undefined ? {} : { expectedLabel: body.expectedLabel }),
+        })
+        .pipe(Effect.either);
+      if (linked._tag === "Left") {
+        const cause = linked.left;
+        yield* appendEntityAudit({
+          event: "reverse_pairing_rejected",
+          hostId: body.expectedEnvironmentId ?? null,
+          environmentId: body.expectedEnvironmentId ?? null,
+          detail: `${cause.reason}: ${cause.message}`,
+        }).pipe(Effect.ignore);
+        return HttpServerResponse.jsonUnsafe(
+          { error: "pairing_rejected", reason: cause.reason, message: cause.message },
+          { status: cause.reason === "disabled" ? 409 : 502, headers: NO_STORE },
+        );
+      }
+      if (body.host !== undefined) {
+        yield* entity.registerHost(body.host).pipe(Effect.option);
+      }
+      yield* appendEntityAudit({
+        event: "reverse_peer_link_created",
+        hostId: body.expectedEnvironmentId ?? null,
+        environmentId: body.expectedEnvironmentId ?? null,
+        detail: `Linked back to ${linked.right.label} as ${linked.right.access}.`,
+      }).pipe(Effect.ignore);
+      return HttpServerResponse.jsonUnsafe({ link: linked.right }, { headers: NO_STORE });
+    }).pipe(Effect.provide(hostServices)),
+  );
+
 const entityAuditRoute = (hostServices: EntityRouteHostServices) =>
   HttpRouter.add(
     "GET",
@@ -1917,6 +2139,7 @@ const entityRoutes = Layer.unwrap(
       | ChildProcessSpawner.ChildProcessSpawner
       | IdentityVerification.IdentityVerificationService
       | ServerEnvironment.ServerEnvironment
+      | DirectEndpoints.DirectEndpoints
       | PeerLinks.PeerLinks
       | TessEntityAuthServiceModule.TessEntityAuthService
     >();
@@ -1940,6 +2163,7 @@ const entityRoutes = Layer.unwrap(
       entityPeerLeaseRoute(entity),
       entityPeerPinRoute(entity),
       entityPeerMembershipRoute(entity),
+      entityPeerCompletePairingRoute(entity, hostServices),
       entityPeerSnapshotRoute(entity),
       entityPeerChangesRoute(entity),
       entityPeerChangesSinceRoute(entity),
