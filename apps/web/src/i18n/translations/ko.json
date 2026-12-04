@@ -11339,6 +11339,7 @@
   "3f4ce8ead5ea09be": "Move away from heavily loaded machines automatically",
   "d6775827d73c1993": "Delay shutdown while Tess is active",
   "c6f94b6babde95d6": "Automatic moves never start while Tess is actively replying. Pins always win.",
+  "1fe8aac273b578f5": "Shutdown guarantees: macOS can delay termination and show the Tess handoff prompt, but the user or OS can still force quit. Windows can be asked to wait at query-session-end and shows T3 Code as the blocking app; Electron cannot provide Tess's custom block reason, and Windows may force the session closed. Linux uses a best-effort inhibitor where the desktop honors it. No operating system guarantees a graceful handoff.",
   "298ff7a5cf4e2568": "Unavailable",
   "8dabde3e16263a0d": "Connect to Tailscale",
   "4f8394b3ac059796": "Paired",

@@ -256,9 +256,8 @@ const tessShutdownChoice = Effect.fn("desktop.lifecycle.tessShutdownChoice")(fun
 });
 
 /**
- * Windows ends the logon session without a cancellable quit: `session-end` fires on logoff and
- * shutdown while `before-quit` may never run. Electron cannot veto it and a dialog would be
- * pointless, so the guard spends the seconds the OS still gives the process moving Tess silently.
+ * `query-session-end` can delay Windows while Tess moves; `session-end` is uncancellable.
+ * Electron 44 has no custom shutdown-block-reason binding, so the handoff stays best-effort.
  */
 const tessSessionEndMove = Effect.fn("desktop.lifecycle.tessSessionEndMove")(function* () {
   const preparation = yield* tessShutdownPreparation();
@@ -482,9 +481,27 @@ export const make = DesktopLifecycle.of({
     );
 
     if (environment.platform === "win32") {
-      // Logoff/shutdown never reaches SIGINT; `session-end` is the only signal the OS gives us.
-      yield* electronApp.on("session-end", () => {
-        void runEffect(tessSessionEndMove().pipe(Effect.withSpan("desktop.lifecycle.sessionEnd")));
+      // Logoff/shutdown never reaches SIGINT or the app-level quit events. These are window events.
+      let sessionHandoffRunning = false;
+      yield* electronWindow.onWindowsSessionEvent((phase, event) => {
+        if (phase === "query") {
+          event.preventDefault();
+          void runEffect(
+            logLifecycleInfo("Windows session end queried; delaying for Tess handoff").pipe(
+              Effect.withSpan("desktop.lifecycle.querySessionEnd"),
+            ),
+          );
+        }
+        if (sessionHandoffRunning) return;
+        sessionHandoffRunning = true;
+        void runEffect(
+          tessSessionEndMove().pipe(
+            Effect.withSpan("desktop.lifecycle.sessionEnd"),
+            Effect.orElseSucceed(() => undefined),
+          ),
+        ).finally(() => {
+          sessionHandoffRunning = false;
+        });
       });
     } else {
       yield* addScopedListener(process, "SIGINT", () => {

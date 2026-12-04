@@ -68,7 +68,10 @@ const layerElectronTheme = Layer.succeed(ElectronTheme.ElectronTheme, {
   onUpdated: () => Effect.void,
 });
 
-function layerElectronWindow(destroyAll: Effect.Effect<void> = Effect.void) {
+function layerElectronWindow(
+  destroyAll: Effect.Effect<void> = Effect.void,
+  sessionListeners?: Array<(phase: "query" | "end", event: Electron.WindowSessionEndEvent) => void>,
+) {
   return Layer.succeed(ElectronWindow.ElectronWindow, {
     create: () => Effect.die("unexpected window creation"),
     main: Effect.die("unexpected main window read"),
@@ -80,6 +83,10 @@ function layerElectronWindow(destroyAll: Effect.Effect<void> = Effect.void) {
     reveal: () => Effect.void,
     sendAll: () => Effect.void,
     destroyAll,
+    onWindowsSessionEvent: (listener) =>
+      Effect.sync(() => {
+        sessionListeners?.push(listener);
+      }),
     syncAllAppearance: () => Effect.void,
   });
 }
@@ -110,6 +117,52 @@ function layerDesktopWindow(
 }
 
 describe("DesktopLifecycle", () => {
+  it.effect("delays Windows session-end queries for the Tess handoff", () =>
+    Effect.gen(function* () {
+      const sessionListeners: Array<
+        (phase: "query" | "end", event: Electron.WindowSessionEndEvent) => void
+      > = [];
+      const layerEnvironment = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+        platform: "win32",
+        isDevelopment: false,
+      } as DesktopEnvironment.DesktopEnvironment["Service"]);
+      const layer = DesktopLifecycle.layer.pipe(
+        Layer.provideMerge(layerElectronApp(new Map())),
+        Layer.provideMerge(layerElectronTheme),
+        Layer.provideMerge(layerElectronWindow(Effect.void, sessionListeners)),
+        Layer.provideMerge(layerDesktopWindow()),
+        Layer.provideMerge(layerEnvironment),
+        Layer.provideMerge(DesktopShutdown.layer),
+        Layer.provideMerge(DesktopState.layer),
+      );
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+          yield* lifecycle.register;
+
+          assert.equal(sessionListeners.length, 1);
+          let prevented = false;
+          sessionListeners[0]?.("query", {
+            defaultPrevented: false,
+            preventDefault: () => {
+              prevented = true;
+            },
+            reasons: [],
+          } as Electron.WindowSessionEndEvent);
+          sessionListeners[0]?.("end", {
+            defaultPrevented: false,
+            preventDefault: () => undefined,
+            reasons: [],
+          } as Electron.WindowSessionEndEvent);
+          yield* Effect.yieldNow;
+
+          assert.isTrue(prevented);
+        }),
+      ).pipe(Effect.provide(layer));
+    }),
+  );
+
   it.effect.each(["darwin", "win32", "linux"] satisfies ReadonlyArray<NodeJS.Platform>)(
     "lets the updater's quit event proceed on %s",
     (platform) => {

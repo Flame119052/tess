@@ -11,6 +11,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 
 import * as Electron from "electron";
 
@@ -124,6 +125,10 @@ export class ElectronWindow extends Context.Service<
     readonly reveal: (window: Electron.BrowserWindow) => Effect.Effect<void>;
     readonly sendAll: (channel: string, ...args: readonly unknown[]) => Effect.Effect<void>;
     readonly destroyAll: Effect.Effect<void>;
+    /** Windows session events belong to BrowserWindow, not Electron.app; this fans them out for every window. */
+    readonly onWindowsSessionEvent: (
+      listener: (phase: "query" | "end", event: Electron.WindowSessionEndEvent) => void,
+    ) => Effect.Effect<void, never, Scope.Scope>;
     readonly syncAllAppearance: <E, R>(
       sync: (
         window: Electron.BrowserWindow,
@@ -149,6 +154,35 @@ export const make = Effect.gen(function* () {
   const mainWindowRef = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
   const auxiliaryWindows = new WeakSet<Electron.BrowserWindow>();
   const titleBarOverlayWindows = new WeakSet<Electron.BrowserWindow>();
+  const windowsSessionListeners = new Set<
+    (phase: "query" | "end", event: Electron.WindowSessionEndEvent) => void
+  >();
+  const windowsSessionCleanups = new Map<number, () => void>();
+  const attachWindowsSessionEvents = (window: Electron.BrowserWindow) => {
+    if (windowsSessionCleanups.has(window.id)) return;
+    const query = (event: Electron.WindowSessionEndEvent) => {
+      for (const listener of windowsSessionListeners) listener("query", event);
+    };
+    const end = (event: Electron.WindowSessionEndEvent) => {
+      for (const listener of windowsSessionListeners) listener("end", event);
+    };
+    window.on("query-session-end", query);
+    window.on("session-end", end);
+    const cleanup = () => {
+      if (!window.isDestroyed()) {
+        window.removeListener("query-session-end", query);
+        window.removeListener("session-end", end);
+      }
+      windowsSessionCleanups.delete(window.id);
+    };
+    windowsSessionCleanups.set(window.id, cleanup);
+    window.once("closed", cleanup);
+  };
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      for (const cleanup of windowsSessionCleanups.values()) cleanup();
+    }),
+  );
 
   const listWindows = Effect.try({
     try: () => Electron.BrowserWindow.getAllWindows(),
@@ -244,6 +278,7 @@ export const make = Effect.gen(function* () {
       return Effect.try({
         try: () => {
           const window = new Electron.BrowserWindow(options);
+          attachWindowsSessionEvents(window);
           if (behavior?.auxiliary === true) auxiliaryWindows.add(window);
           if (options.titleBarOverlay !== undefined && options.titleBarOverlay !== false) {
             titleBarOverlayWindows.add(window);
@@ -388,6 +423,20 @@ export const make = Effect.gen(function* () {
       if (firstFailure !== undefined) {
         return yield* Effect.failCause(firstFailure);
       }
+    }),
+    onWindowsSessionEvent: Effect.fn("ElectronWindow.onWindowsSessionEvent")(function (listener) {
+      return Effect.acquireRelease(
+        Effect.sync(() => {
+          windowsSessionListeners.add(listener);
+          for (const window of Electron.BrowserWindow.getAllWindows()) {
+            attachWindowsSessionEvents(window);
+          }
+        }),
+        () =>
+          Effect.sync(() => {
+            windowsSessionListeners.delete(listener);
+          }),
+      ).pipe(Effect.asVoid);
     }),
     syncAllAppearance: Effect.fn("desktop.electron.window.syncAllAppearance")(function* <E, R>(
       sync: (

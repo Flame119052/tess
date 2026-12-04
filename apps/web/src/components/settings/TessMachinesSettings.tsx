@@ -308,6 +308,15 @@ export function TessMachinesSettings() {
         <p className="mt-2 text-xs text-muted-foreground">
           <T>Automatic moves never start while Tess is actively replying. Pins always win.</T>
         </p>
+        <p className="mt-1 text-xs text-muted-foreground">
+          <T>
+            Shutdown guarantees: macOS can delay termination and show the Tess handoff prompt, but
+            the user or OS can still force quit. Windows can be asked to wait at query-session-end
+            and shows T3 Code as the blocking app; Electron cannot provide Tess's custom block
+            reason, and Windows may force the session closed. Linux uses a best-effort inhibitor
+            where the desktop honors it. No operating system guarantees a graceful handoff.
+          </T>
+        </p>
       </SettingsSection>
 
       <SettingsSection title={gt("Tailscale")}>
