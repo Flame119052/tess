@@ -38,6 +38,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TessContextService from "./TessContextService.ts";
+import * as TessEntityAuthService from "./entity/TessEntityAuthService.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
 import { layerTessRuntimeTestSupport, makeTessRuntimeTestSupport } from "./testSupport.ts";
@@ -389,6 +390,8 @@ interface RuntimeOptions {
   readonly supportLayer?: typeof layerTessRuntimeTestSupport;
   /** Identity capability; unavailable by default, so biometric layers fail closed in tests. */
   readonly identity?: IdentityVerification.IdentityVerificationService["Service"];
+  /** Entity fallback-auth capability; absent unless a test provides its isolated service. */
+  readonly fallbackAuth?: TessEntityAuthService.TessEntityAuthService["Service"];
   /** Owner-speaker result returned by the small plug-in boundary; unavailable unless named. */
   readonly speakerMatch?: "matched" | "mismatched" | "unavailable";
 }
@@ -438,6 +441,11 @@ const layerRuntime = (options: RuntimeOptions, requests: Requests) =>
         IdentityVerification.IdentityVerificationService,
         options.identity ?? unavailableIdentity,
       ),
+    ),
+    Layer.provide(
+      options.fallbackAuth === undefined
+        ? Layer.empty
+        : Layer.succeed(TessEntityAuthService.TessEntityAuthService, options.fallbackAuth),
     ),
     Layer.provide(
       ServerSettings.layerTest({
@@ -617,6 +625,79 @@ const makeTestCallerKey = (environmentId = "env-imac"): TestCallerKey => {
   };
 };
 
+interface TestPasskey {
+  readonly credentialId: string;
+  readonly publicJwk: { readonly x: string; readonly y: string };
+  readonly signAssertion: (nonce: string) => {
+    readonly credentialId: string;
+    readonly clientDataJSON: string;
+    readonly authenticatorData: string;
+    readonly signature: string;
+  };
+}
+
+/** A real ES256 WebAuthn credential fixture; the server verifies its exact signature bytes. */
+const makeTestPasskey = (): TestPasskey => {
+  const pair = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const publicJwk = pair.publicKey.export({ format: "jwk" }) as { x: string; y: string };
+  const privateKey = pair.privateKey;
+  const credentialId = NodeCrypto.randomBytes(24).toString("base64url");
+  return {
+    credentialId,
+    publicJwk,
+    signAssertion: (nonce) => {
+      const clientDataBytes = Buffer.from(
+        JSON.stringify({
+          type: "webauthn.get",
+          challenge: Buffer.from(nonce, "utf8").toString("base64url"),
+          origin: "http://localhost",
+          crossOrigin: false,
+        }),
+      );
+      const authenticatorBytes = Buffer.concat([
+        NodeCrypto.createHash("sha256").update("localhost").digest(),
+        Buffer.from([0x05]),
+        Buffer.from([0, 0, 0, 1]),
+      ]);
+      const message = Buffer.concat([
+        authenticatorBytes,
+        NodeCrypto.createHash("sha256").update(clientDataBytes).digest(),
+      ]);
+      return {
+        credentialId,
+        clientDataJSON: clientDataBytes.toString("base64"),
+        authenticatorData: authenticatorBytes.toString("base64"),
+        signature: NodeCrypto.sign("sha256", message, privateKey).toString("base64"),
+      };
+    },
+  };
+};
+
+/** Runs the same challenge/assertion/confirm sequence the browser passkey fallback runs. */
+const collectAnsweringPasskey =
+  (
+    runtime: TessRuntimeService.TessRuntimeService["Service"],
+    events: TessRuntimeStreamEvent[],
+    auth: TessEntityAuthService.TessEntityAuthService["Service"],
+    passkey: TestPasskey,
+  ) =>
+  (event: TessRuntimeStreamEvent) =>
+    Effect.gen(function* () {
+      events.push(event);
+      if (event.type !== "confirmation_required") return;
+      const challenge = yield* auth.challenge({ action: event.action, method: "passkey" });
+      yield* runtime.confirmAction({
+        confirmationId: event.confirmationId,
+        approved: true,
+        fallback: {
+          challengeId: challenge.challengeId,
+          method: "passkey",
+          relyingPartyId: "localhost",
+          passkeyAssertion: passkey.signAssertion(challenge.nonce),
+        },
+      });
+    });
+
 /** Answers the spoken layer, then supplies the caller machine's signed biometric proof. */
 const collectAnsweringCaller =
   (
@@ -769,6 +850,78 @@ describe("TessRuntimeService", () => {
             const [result] = eventsOfType(events, "tool_result");
             expect(result?.isError).toBe(true);
             expect(yield* Ref.get(identity.verifyInputs)).toEqual([]);
+          }),
+      );
+    }),
+  );
+
+  it.effect("approves through a real passkey assertion inside the confirmation flow", () =>
+    Effect.gen(function* () {
+      const passkey = makeTestPasskey();
+      const auth = yield* Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "tess-passkey-auth-" });
+        yield* fs.makeDirectory(`${stateDir}/tess/entity`, { recursive: true });
+        yield* fs.writeFileString(
+          `${stateDir}/tess/entity/fallback-auth.json`,
+          `${JSON.stringify({
+            passwordHash: null,
+            totpSecret: null,
+            passkeys: [
+              {
+                credentialId: passkey.credentialId,
+                algorithm: -7,
+                ec2X: Buffer.from(passkey.publicJwk.x, "base64url").toString("hex"),
+                ec2Y: Buffer.from(passkey.publicJwk.y, "base64url").toString("hex"),
+                signatureCounter: 0,
+              },
+            ],
+            challenges: [],
+            failures: [],
+            lockedUntilMs: null,
+          })}\n`,
+        );
+        const context = yield* Layer.build(TessEntityAuthService.layerWithStateDir(stateDir));
+        return Context.get(context, TessEntityAuthService.TessEntityAuthService);
+      }).pipe(Effect.provide(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer)));
+      const callingDevice = {
+        microphone: true,
+        camera: false,
+        touchId: false,
+        platformPasskey: true,
+        hardwarePasskey: false,
+        speakers: true,
+        face: false,
+        platformBiometric: false,
+        screen: false,
+        computerUse: false,
+        pairedBrowser: false,
+        environmentId: "env-imac",
+        label: "Krish's iMac",
+      };
+      yield* withRuntime(
+        {
+          fallbackAuth: auth,
+          tools: [destructiveTool],
+          steps: [
+            step(
+              toolCall({ id: "call-1", name: "delete_thread", args: '{"threadId":"thread-1"}' }),
+              finish,
+            ),
+            step(text("Done."), finish),
+          ],
+        },
+        ({ runtime }) =>
+          Effect.gen(function* () {
+            const events: TessRuntimeStreamEvent[] = [];
+            yield* runtime
+              .runTurn({ input: "Delete thread one", callingDevice })
+              .pipe(Stream.runForEach(collectAnsweringPasskey(runtime, events, auth, passkey)));
+
+            const [resolved] = eventsOfType(events, "confirmation_resolved");
+            expect(resolved).toMatchObject({ outcome: "approved", method: "passkey" });
+            const [result] = eventsOfType(events, "tool_result");
+            expect(result?.isError).toBe(false);
           }),
       );
     }),
