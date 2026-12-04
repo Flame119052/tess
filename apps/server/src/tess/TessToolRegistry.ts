@@ -5,7 +5,6 @@ import {
   type TessConfirmationAssurance,
   type TessToolRiskLevel,
   ThreadId,
-  isOrchestrationV2WorkActive,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -97,17 +96,9 @@ const DEFAULT_THREAD_LIST_LIMIT = 15;
 const MAX_THREAD_LIST_LIMIT = 40;
 const DEFAULT_THREAD_MESSAGE_LIMIT = 8;
 const MAX_MESSAGE_SNIPPET_CHARS = 320;
-const encodeToolOutput = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const truncate = (value: string, maxChars: number): string =>
   value.length <= maxChars ? value : `${value.slice(0, maxChars - 1)}…`;
-
-const isShellWorkActive = (status: OrchestrationV2ShellThreadStatus) =>
-  status === "queued" ||
-  status === "preparing" ||
-  status === "starting" ||
-  status === "running" ||
-  status === "waiting";
 
 const formatNumberArg = (value: unknown, fallback: number, min: number, max: number): number => {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
@@ -431,7 +422,7 @@ const makeStarterTools = Effect.gen(function* () {
       const message = typeof args.message === "string" ? args.message.trim() : "";
       if (!rawThreadId || !message) {
         return {
-          output: JSON.stringify({ error: "threadId and a non-empty message are required." }),
+          output: stringifyToolOutput({ error: "threadId and a non-empty message are required." }),
           isError: true,
         };
       }
@@ -440,7 +431,7 @@ const makeStarterTools = Effect.gen(function* () {
           ? args.mode
           : "auto";
       const threadId = ThreadId.make(rawThreadId);
-      const shellOption = yield* threadManagement.getThreadShell(threadId).pipe(
+      const shell = yield* threadManagement.getThreadShell(threadId).pipe(
         Effect.mapError(
           (cause) =>
             new TessToolExecutionError({
@@ -450,15 +441,15 @@ const makeStarterTools = Effect.gen(function* () {
             }),
         ),
       );
-      if (Option.isNone(shellOption)) {
+      if (shell === null) {
         return {
-          output: JSON.stringify({ error: `Thread ${rawThreadId} was not found.` }),
+          output: stringifyToolOutput({ error: `Thread ${rawThreadId} was not found.` }),
           isError: true,
         };
       }
       const result = yield* threadManagement
         .sendToThread({
-          projectId: shellOption.value.projectId,
+          projectId: shell.projectId,
           commandId: CommandId.make(`tess:send:${context.callId}`),
           threadId,
           messageId: MessageId.make(`tess:send:${context.callId}`),
@@ -479,9 +470,9 @@ const makeStarterTools = Effect.gen(function* () {
           ),
         );
       return {
-        output: JSON.stringify({
+        output: stringifyToolOutput({
           ok: true,
-          say: `Message ${result.delivery} in ${shellOption.value.title}.`,
+          say: `Message ${result.delivery} in ${shell.title}.`,
           threadId,
           runId: result.run.id,
           status: result.run.status,
@@ -516,10 +507,10 @@ const makeStarterTools = Effect.gen(function* () {
     execute: Effect.fn("TessTool.interrupt_thread")(function* (args, context) {
       const rawThreadId = typeof args.threadId === "string" ? args.threadId.trim() : "";
       if (!rawThreadId) {
-        return { output: JSON.stringify({ error: "threadId is required." }), isError: true };
+        return { output: stringifyToolOutput({ error: "threadId is required." }), isError: true };
       }
       const threadId = ThreadId.make(rawThreadId);
-      const shellOption = yield* threadManagement.getThreadShell(threadId).pipe(
+      const shell = yield* threadManagement.getThreadShell(threadId).pipe(
         Effect.mapError(
           (cause) =>
             new TessToolExecutionError({
@@ -529,15 +520,15 @@ const makeStarterTools = Effect.gen(function* () {
             }),
         ),
       );
-      if (Option.isNone(shellOption)) {
+      if (shell === null) {
         return {
-          output: JSON.stringify({ error: `Thread ${rawThreadId} was not found.` }),
+          output: stringifyToolOutput({ error: `Thread ${rawThreadId} was not found.` }),
           isError: true,
         };
       }
       const result = yield* threadManagement
         .interruptThread({
-          projectId: shellOption.value.projectId,
+          projectId: shell.projectId,
           commandId: CommandId.make(`tess:interrupt:${context.callId}`),
           threadId,
           ...(typeof args.runId === "string" && args.runId.trim().length > 0
@@ -558,15 +549,15 @@ const makeStarterTools = Effect.gen(function* () {
           ),
         );
       return {
-        output: JSON.stringify({
+        output: stringifyToolOutput({
           ok: result.type === "interrupt_requested",
           status: result.type,
           say:
             result.type === "interrupt_requested"
-              ? `I stopped ${shellOption.value.title}.`
+              ? `I stopped ${shell.title}.`
               : result.type === "no_active_run"
-                ? `${shellOption.value.title} is not running.`
-                : `${shellOption.value.title} had already finished.`,
+                ? `${shell.title} is not running.`
+                : `${shell.title} had already finished.`,
         }),
       };
     }),
@@ -588,10 +579,10 @@ const makeStarterTools = Effect.gen(function* () {
     execute: Effect.fn("TessTool.open_thread")(function* (args) {
       const rawThreadId = typeof args.threadId === "string" ? args.threadId.trim() : "";
       if (!rawThreadId) {
-        return { output: JSON.stringify({ error: "threadId is required." }), isError: true };
+        return { output: stringifyToolOutput({ error: "threadId is required." }), isError: true };
       }
       const threadId = ThreadId.make(rawThreadId);
-      const shellOption = yield* threadManagement.getThreadShell(threadId).pipe(
+      const shell = yield* threadManagement.getThreadShell(threadId).pipe(
         Effect.mapError(
           (cause) =>
             new TessToolExecutionError({
@@ -601,15 +592,14 @@ const makeStarterTools = Effect.gen(function* () {
             }),
         ),
       );
-      if (Option.isNone(shellOption)) {
+      if (shell === null) {
         return {
-          output: JSON.stringify({ error: `Thread ${rawThreadId} was not found.` }),
+          output: stringifyToolOutput({ error: `Thread ${rawThreadId} was not found.` }),
           isError: true,
         };
       }
-      const shell = shellOption.value;
       return {
-        output: JSON.stringify({
+        output: stringifyToolOutput({
           ok: true,
           say: `Opening ${shell.title}.`,
           clientAction: {
@@ -663,7 +653,7 @@ const makeStarterTools = Effect.gen(function* () {
       );
       if (project === undefined) {
         return {
-          output: JSON.stringify({ error: "I could not find that project in T3." }),
+          output: stringifyToolOutput({ error: "I could not find that project in T3." }),
           isError: true,
         };
       }
@@ -688,7 +678,7 @@ const makeStarterTools = Effect.gen(function* () {
       );
       if (pullRequest === undefined) {
         return {
-          output: JSON.stringify({
+          output: stringifyToolOutput({
             ok: true,
             status: prNumber === undefined ? "no_open_pull_request" : "pull_request_not_found",
             say:
@@ -729,7 +719,7 @@ const makeStarterTools = Effect.gen(function* () {
               ? "pending"
               : "passing";
       return {
-        output: JSON.stringify({
+        output: stringifyToolOutput({
           ok: true,
           status,
           say:
