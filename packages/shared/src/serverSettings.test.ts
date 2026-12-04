@@ -1,4 +1,5 @@
 import {
+  DEFAULT_CLIENT_SETTINGS,
   DEFAULT_SERVER_SETTINGS,
   ProjectId,
   ProviderDriverKind,
@@ -1004,6 +1005,26 @@ describe("synchronized model preferences", () => {
     const migrated = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, patch!);
     expect(migrated.tessVoiceProfile?.wakeAliases).toEqual(["tes"]);
     expect(tessOwnerSettingsMigrationPatch(migrated, legacy)).toBeNull();
+  });
+
+  it("does not overwrite active-host Tess settings with untouched browser defaults", () => {
+    const customized = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      ttsRate: 1.4,
+      tessWakeWordEnabled: true,
+    });
+    const patch = tessOwnerSettingsMigrationPatch(customized, {
+      tessVoiceHudEnabled: DEFAULT_CLIENT_SETTINGS.tessVoiceHudEnabled,
+      tessWakeWordEnabled: DEFAULT_CLIENT_SETTINGS.tessWakeWordEnabled,
+      tessWakeWordSensitivity: DEFAULT_CLIENT_SETTINGS.tessWakeWordSensitivity,
+      tessAutoSpeakResponses: DEFAULT_CLIENT_SETTINGS.tessAutoSpeakResponses,
+      tessFastRuntimeEnabled: DEFAULT_CLIENT_SETTINGS.tessFastRuntimeEnabled,
+      tessVoiceProfile: DEFAULT_CLIENT_SETTINGS.tessVoiceProfile,
+      tessModelSelection: DEFAULT_CLIENT_SETTINGS.tessModelSelection,
+      ttsRate: DEFAULT_CLIENT_SETTINGS.ttsRate,
+    });
+    expect(patch).toEqual({ tessOwnerSettingsMigrationRevision: 1 });
+    expect(applyServerSettingsPatch(customized, patch!).ttsRate).toBe(1.4);
+    expect(applyServerSettingsPatch(customized, patch!).tessWakeWordEnabled).toBe(true);
   });
 
   it("migrates saved lists independently without claiming empty legacy lists", () => {

@@ -1,4 +1,9 @@
-import type { ClientSettings, ModelPreferences } from "@t3tools/contracts/settings";
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  DEFAULT_SERVER_SETTINGS,
+  type ClientSettings,
+  type ModelPreferences,
+} from "@t3tools/contracts/settings";
 import {
   DEFAULT_MODEL_BY_PROVIDER,
   DEFAULT_TEXT_GENERATION_MODEL,
@@ -695,32 +700,32 @@ export function resolveModelPreferences(
   };
 }
 
-/** Browser storage used to own these Tess preferences. Copy it once, then the server value is the only live source. */
+const tessOwnerMigrationKeys = [
+  "tessVoiceHudEnabled",
+  "tessWakeWordEnabled",
+  "tessWakeWordSensitivity",
+  "tessAutoSpeakResponses",
+  "tessFastRuntimeEnabled",
+  "tessVoiceProfile",
+  "tessModelSelection",
+  "ttsRate",
+] as const;
+type TessOwnerMigrationKey = (typeof tessOwnerMigrationKeys)[number];
+
+/** Browser storage used to own these Tess preferences. Non-default values move onto a still-default server once; after that, the server value is the only live source. */
 export function tessOwnerSettingsMigrationPatch(
-  settings: Pick<ServerSettings, "tessOwnerSettingsMigrationRevision">,
-  legacy: Pick<
-    ClientSettings,
-    | "tessVoiceHudEnabled"
-    | "tessWakeWordEnabled"
-    | "tessWakeWordSensitivity"
-    | "tessAutoSpeakResponses"
-    | "tessFastRuntimeEnabled"
-    | "tessVoiceProfile"
-    | "tessModelSelection"
-    | "ttsRate"
-  >,
+  settings: Pick<ServerSettings, "tessOwnerSettingsMigrationRevision" | TessOwnerMigrationKey>,
+  legacy: Pick<ClientSettings, TessOwnerMigrationKey>,
 ): ServerSettingsPatch | null {
   if (settings.tessOwnerSettingsMigrationRevision > 0) return null;
+  const copy = (key: TessOwnerMigrationKey) =>
+    !Object.is(legacy[key], DEFAULT_CLIENT_SETTINGS[key]) &&
+    Object.is(settings[key], DEFAULT_SERVER_SETTINGS[key]);
   return {
     tessOwnerSettingsMigrationRevision: 1,
-    tessVoiceHudEnabled: legacy.tessVoiceHudEnabled,
-    tessWakeWordEnabled: legacy.tessWakeWordEnabled,
-    tessWakeWordSensitivity: legacy.tessWakeWordSensitivity,
-    tessAutoSpeakResponses: legacy.tessAutoSpeakResponses,
-    tessFastRuntimeEnabled: legacy.tessFastRuntimeEnabled,
-    tessVoiceProfile: legacy.tessVoiceProfile,
-    tessModelSelection: legacy.tessModelSelection,
-    ttsRate: legacy.ttsRate,
+    ...Object.fromEntries(
+      tessOwnerMigrationKeys.flatMap((key) => (copy(key) ? [[key, legacy[key]]] : [])),
+    ),
   };
 }
 
