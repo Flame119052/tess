@@ -1,6 +1,7 @@
 import {
   DEFAULT_TESS_SESSION_ID,
   TESS_TOOL_RISK_POLICY,
+  type IdentityVerificationFailureReason,
   type IdentityVerificationMethod,
   type IdentityVerificationResult,
   type TessConfirmationFailureReason,
@@ -8,6 +9,7 @@ import {
   type TessConfirmationLayerTrace,
   type TessConfirmationMethod,
   type TessConfirmationOutcome,
+  type TessCallingDeviceCapabilities,
   type TessVoiceConfirmationResult,
   type TessConversationSnapshot,
   type TessPendingConfirmation,
@@ -54,8 +56,10 @@ import * as Stream from "effect/Stream";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- confirmation bindings use a deterministic SHA-256 fingerprint.
 import * as NodeCrypto from "node:crypto";
 
+import { resolveCallerDeviceTrust } from "@t3tools/shared/tessCallerDevice";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import * as IdentityVerification from "../identity/IdentityVerificationService.ts";
+import * as TessCallerDeviceBridge from "./TessCallerDeviceBridge.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { buildTessSystemPrompt } from "./TessConstitution.ts";
 import * as TessContextService from "./TessContextService.ts";
@@ -133,6 +137,14 @@ export class TessRuntimeService extends Context.Service<
      * Subscribe before forking, or the first event can be missed.
      */
     readonly sessionEvents: Stream.Stream<TessRuntimeSessionEvent>;
+    /**
+     * Session-bound caller device capabilities. The calling client posts these once when it
+     * connects and again whenever its devices change, so a confirmation opened later still
+     * routes to hardware that is actually present.
+     */
+    readonly noteCallingDevice: (
+      capabilities: TessCallingDeviceCapabilities,
+    ) => Effect.Effect<void>;
   }
 >()("t3/tess/TessRuntimeService") {}
 
@@ -308,6 +320,9 @@ const make = Effect.gen(function* () {
   const fallbackAuth = yield* Effect.serviceOption(
     TessEntityAuthServiceModule.TessEntityAuthService,
   );
+  const callerDeviceBridge = yield* Effect.serviceOption(
+    TessCallerDeviceBridge.TessCallerDeviceBridge,
+  );
   const clock = yield* Clock.Clock;
 
   const sessionsRef = yield* Ref.make(new Map<string, SessionHistory>());
@@ -315,6 +330,7 @@ const make = Effect.gen(function* () {
   const pendingConfirmationsRef = yield* Ref.make(new Map<string, PendingConfirmationEntry>());
   const callerAttestationsRef = yield* Ref.make(new Set<string>());
   const sessionCallerDeviceKeysRef = yield* Ref.make(new Map<string, string>());
+  const sessionCallerDevicesRef = yield* Ref.make(new Map<string, TessCallingDeviceCapabilities>());
   const sessionArchiveRef = yield* Ref.make(new Map<string, ActiveSessionArchive>());
   const migrationModeRef = yield* Ref.make(false);
 
@@ -512,6 +528,22 @@ const make = Effect.gen(function* () {
     }).pipe(Effect.ignore({ log: true })),
   );
 
+  const noteCallingDevice = Effect.fn("TessRuntimeService.noteCallingDevice")(function* (
+    capabilities: TessCallingDeviceCapabilities,
+  ) {
+    const sessionId = capabilities.sessionId ?? DEFAULT_TESS_SESSION_ID;
+    yield* Ref.update(sessionCallerDevicesRef, (current) => {
+      const next = new Map(current);
+      next.set(sessionId, capabilities);
+      return next;
+    });
+    if (capabilities.devicePublicKey !== undefined) {
+      yield* Ref.update(sessionCallerDeviceKeysRef, (current) =>
+        new Map(current).set(sessionId, capabilities.devicePublicKey as string),
+      );
+    }
+  });
+
   const consumeCallerAttestation = Effect.fn("TessRuntimeService.consumeCallerAttestation")(
     function* (
       sessionId: string,
@@ -525,18 +557,40 @@ const make = Effect.gen(function* () {
       if (Date.parse(attestation.expiresAt) <= now) return false;
       if (now - Date.parse(attestation.verifiedAt) > 60_000) return false;
       const sessionKeys = yield* Ref.get(sessionCallerDeviceKeysRef);
-      const advertisedKey = details.callingDevice?.devicePublicKey;
-      const trustedKey = advertisedKey ?? sessionKeys.get(sessionId);
+      const sessionKey = sessionKeys.get(sessionId);
+      const enrolled = yield* identityVerification.enrolledDevices;
+      const trust = resolveCallerDeviceTrust({
+        ...(attestation.deviceId !== undefined
+          ? { attestationDeviceId: attestation.deviceId }
+          : {}),
+        ...(details.callingDevice?.environmentId !== undefined
+          ? { callingDeviceEnvironmentId: details.callingDevice.environmentId }
+          : {}),
+        ...(details.callingDevice?.devicePublicKey !== undefined
+          ? { advertisedKey: details.callingDevice.devicePublicKey }
+          : {}),
+        ...(sessionKey !== undefined ? { sessionKey } : {}),
+        enrolled,
+      });
       const signatureValid = IdentityVerification.verifyIdentityAttestationSignature(
         attestation,
-        trustedKey,
+        trust.trustedKey,
       );
       if (!signatureValid || attestation.devicePublicKey === undefined) return false;
-      if (trustedKey === undefined) {
+      if (trust.source === "enrolled") {
+        // The enrolled key was already pinned at pairing; nothing else may sign for it.
+        return yield* Ref.modify(callerAttestationsRef, (current) => {
+          if (current.has(attestation.attestationId)) return [false, current] as const;
+          const next = new Set(current);
+          next.add(attestation.attestationId);
+          return [true, next] as const;
+        });
+      }
+      if (trust.trustedKey === undefined) {
         yield* Ref.update(sessionCallerDeviceKeysRef, (current) =>
           new Map(current).set(sessionId, attestation.devicePublicKey as string),
         );
-      } else if (trustedKey !== attestation.devicePublicKey) {
+      } else if (trust.trustedKey !== attestation.devicePublicKey) {
         return false;
       }
       return yield* Ref.modify(callerAttestationsRef, (current) => {
@@ -547,6 +601,63 @@ const make = Effect.gen(function* () {
       });
     },
   );
+
+  /**
+   * Runs a verification on another enrolled device over its peer link: the machine the owner
+   * paired earlier that has the capability the calling device lacks. Each candidate is tried
+   * in turn; the signed attestation comes back and is checked against the enrolled key.
+   */
+  const tryOtherEnrolledDevice = Effect.fn("TessRuntimeService.tryOtherEnrolledDevice")(function* (
+    sessionId: string,
+    details: TessPendingConfirmation,
+    operation: "face_verify" | "biometric_verify",
+    requestId: string,
+    verifyInput: {
+      readonly action: string;
+      readonly displayAction: string;
+      readonly reason: string;
+      readonly challenge: "none" | "blink" | "turn_head";
+      readonly preferTouchId?: boolean;
+      readonly allowTouchIdFallback?: boolean;
+    },
+    absentReason: IdentityVerificationFailureReason,
+  ): Effect.fn.Return<IdentityVerificationResult> {
+    const unavailable: IdentityVerificationResult = {
+      verified: false,
+      requestId,
+      reason: absentReason,
+    };
+    if (Option.isNone(callerDeviceBridge)) return unavailable;
+    const candidates = yield* callerDeviceBridge.value.candidatesFor(
+      operation,
+      details.callingDevice,
+    );
+    for (const candidate of candidates) {
+      const inputJson = encodeJson({ requestId, ...verifyInput });
+      const result = yield* callerDeviceBridge.value.executeOnDevice({
+        environmentId: candidate.environmentId,
+        request: {
+          executionId: requestId,
+          sessionId,
+          operation,
+          action: verifyInput.action,
+          inputJson,
+          timeoutMs: 60_000,
+          createdAt: isoAt(yield* Clock.currentTimeMillis),
+        },
+      });
+      if (result !== null && result.ok && result.attestation !== undefined) {
+        yield* Effect.logInfo("Tess routed owner verification to another enrolled device.", {
+          requestId,
+          operation,
+          environmentId: candidate.environmentId,
+          label: candidate.label,
+        });
+        return result.attestation;
+      }
+    }
+    return unavailable;
+  });
 
   const status: TessRuntimeService["Service"]["status"] = Effect.gen(function* () {
     const config = yield* readConfig();
@@ -644,7 +755,18 @@ const make = Effect.gen(function* () {
         device.face !== true &&
         device.touchId !== true &&
         device.platformBiometric !== true;
-      if (!callerHasNoBiometrics || Option.isNone(fallbackAuth)) {
+      // Another enrolled device that still has the hardware outranks fallback auth.
+      const enrolled = yield* identityVerification.enrolledDevices.pipe(
+        Effect.orElseSucceed(() => [] as const),
+      );
+      const otherDeviceCanVerify = enrolled.some(
+        (enrolledDevice) =>
+          enrolledDevice.environmentId !== undefined &&
+          enrolledDevice.environmentId !== device?.environmentId &&
+          (enrolledDevice.operations.includes("face_verify") ||
+            enrolledDevice.operations.includes("biometric_verify")),
+      );
+      if (!callerHasNoBiometrics || otherDeviceCanVerify || Option.isNone(fallbackAuth)) {
         return {
           resolved: false,
           refusal: "fallback_rejected",
@@ -926,6 +1048,12 @@ const make = Effect.gen(function* () {
           });
         }
         const sessionId = request.sessionId ?? DEFAULT_TESS_SESSION_ID;
+        if (request.callingDevice !== undefined) {
+          yield* noteCallingDevice({
+            ...request.callingDevice,
+            sessionId,
+          });
+        }
         const apiKey = yield* resolveApiKey(config);
         const turnId = nextId("tess_turn");
         // A subscription turn runs on the CLI instance's own model; a warm session is not re-routed.
@@ -1311,6 +1439,9 @@ const make = Effect.gen(function* () {
                       maybeTool.value.describeConfirmation?.(parsedArgs) ??
                       `Allow Tess to run ${maybeTool.value.riskLevel} action ${toolName}?`;
                     const binding = tessActionBinding(sessionId, toolName, parsedArgs);
+                    const sessionCallingDevice = (yield* Ref.get(sessionCallerDevicesRef)).get(
+                      sessionId,
+                    );
                     const details: TessPendingConfirmation = {
                       confirmationId,
                       turnId,
@@ -1326,7 +1457,9 @@ const make = Effect.gen(function* () {
                       summary,
                       ...(request.callingDevice !== undefined
                         ? { callingDevice: request.callingDevice }
-                        : {}),
+                        : sessionCallingDevice !== undefined
+                          ? { callingDevice: sessionCallingDevice }
+                          : {}),
                       createdAt: isoAt(yield* Clock.currentTimeMillis),
                     };
                     ownedConfirmationIds.add(confirmationId);
@@ -1430,11 +1563,20 @@ const make = Effect.gen(function* () {
                               ),
                             )
                           : details.callingDevice !== undefined
-                            ? {
-                                verified: false as const,
-                                requestId: faceRequestId,
-                                reason: "no_face" as const,
-                              }
+                            ? yield* tryOtherEnrolledDevice(
+                                sessionId,
+                                currentDetails,
+                                "face_verify",
+                                faceRequestId,
+                                {
+                                  action: binding.action,
+                                  displayAction: summary,
+                                  reason: summary,
+                                  challenge: riskPolicyEntry.challenge,
+                                  allowTouchIdFallback: false,
+                                },
+                                "no_face",
+                              )
                             : yield* identityVerification
                                 .verify({
                                   requestId: faceRequestId,
@@ -1470,7 +1612,7 @@ const make = Effect.gen(function* () {
                                 : null;
                           const consumed =
                             bindingFailure === null &&
-                            (useCallerFaceBridge
+                            (details.callingDevice !== undefined
                               ? yield* consumeCallerAttestation(
                                   sessionId,
                                   currentDetails,
@@ -1572,11 +1714,20 @@ const make = Effect.gen(function* () {
                                   ),
                                 )
                               : details.callingDevice !== undefined
-                                ? {
-                                    verified: false as const,
-                                    requestId: touchIdRequestId,
-                                    reason: "helper_unavailable" as const,
-                                  }
+                                ? yield* tryOtherEnrolledDevice(
+                                    sessionId,
+                                    currentDetails,
+                                    "biometric_verify",
+                                    touchIdRequestId,
+                                    {
+                                      action: binding.action,
+                                      displayAction: summary,
+                                      reason: summary,
+                                      challenge: "none",
+                                      preferTouchId: true,
+                                    },
+                                    "helper_unavailable",
+                                  )
                                 : yield* identityVerification
                                     .verify({
                                       requestId: touchIdRequestId,
@@ -1612,7 +1763,7 @@ const make = Effect.gen(function* () {
                                     : null;
                               const consumed =
                                 bindingFailure === null &&
-                                (useCallerTouchBridge
+                                (details.callingDevice !== undefined
                                   ? yield* consumeCallerAttestation(
                                       sessionId,
                                       currentDetails,
@@ -1934,6 +2085,7 @@ const make = Effect.gen(function* () {
     sessionStatus,
     maintainSession,
     respondToSession,
+    noteCallingDevice,
     get sessionEvents() {
       return lifecycle.events;
     },

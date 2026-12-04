@@ -5,6 +5,9 @@ import {
   type IdentityCancelInput,
   type IdentityCancelResult,
   type IdentityDeviceIdentity,
+  type IdentityDeviceKeyStorage,
+  type IdentityDeviceOperation,
+  type IdentityEnrolledDevice,
   type IdentityEnrollInput,
   type IdentityEnrollResult,
   type IdentityResetResult,
@@ -24,6 +27,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
@@ -139,7 +143,7 @@ interface DevicePrivateKeyFile {
   readonly x: string;
   readonly y: string;
   readonly d: string;
-  readonly keyStorage: "software_file";
+  readonly keyStorage: "software_file" | "keychain";
 }
 
 const p256PublicKeyX963 = (x: string, y: string) =>
@@ -263,8 +267,28 @@ export class IdentityVerificationService extends Context.Service<
       attestation: IdentityVerificationAttestation,
       expected: AttestationExpectation,
     ) => Effect.Effect<boolean>;
+    /** Machines whose device signing keys this environment trusts. */
+    readonly enrolledDevices: Effect.Effect<ReadonlyArray<IdentityEnrolledDevice>>;
+    /**
+     * Registers a device key learned over an authenticated peer link at pairing (or this
+     * machine's own). The device id must be the sha256 of the public key it claims.
+     */
+    readonly enrollDevice: (
+      input: IdentityEnrollDeviceInput,
+    ) => Effect.Effect<IdentityEnrolledDevice, IdentityVerificationError>;
+    readonly removeEnrolledDevice: (deviceId: string) => Effect.Effect<boolean>;
   }
 >()("t3/identity/IdentityVerificationService") {}
+
+export interface IdentityEnrollDeviceInput {
+  readonly deviceId: string;
+  readonly environmentId?: string | undefined;
+  readonly label: string;
+  readonly publicKey: string;
+  readonly keyStorage: IdentityDeviceKeyStorage;
+  readonly source: "pairing" | "self";
+  readonly operations: ReadonlyArray<IdentityDeviceOperation>;
+}
 
 export const make = Effect.fn("IdentityVerificationService.make")(function* () {
   const config = yield* ServerConfig.ServerConfig;
@@ -281,52 +305,205 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
     new Map<string, { readonly signature: Buffer; readonly expiresAtMs: number }>(),
   );
   const deviceKeyPath = path.join(config.stateDir, "tess", "identity", "device-key.json");
-  const deviceKeyFile = yield* Effect.gen(function* () {
+  const enrolledDevicesPath = path.join(
+    config.stateDir,
+    "tess",
+    "identity",
+    "enrolled-devices.json",
+  );
+  const keychainAccount = NodeCrypto.createHash("sha256")
+    .update(deviceKeyPath)
+    .digest("base64url")
+    .slice(0, 24);
+  /**
+   * On macOS the private half of the device key lives in the login Keychain, created and read
+   * by `/usr/bin/security` so reads never prompt. Honest limits: this is not Secure Enclave —
+   * a process running as the user can ask the keychain for the key — and if the keychain is
+   * locked or unavailable the key rotates instead of falling back to a plaintext file.
+   */
+  const keychainReadSecret = Effect.fn("IdentityVerification.keychainRead")(function* () {
+    if (platform !== "darwin") return undefined;
+    const result = yield* processRunner
+      .run({
+        command: "/usr/bin/security",
+        args: ["find-generic-password", "-s", "t3-tess-device-key", "-a", keychainAccount, "-w"],
+        timeout: "3 seconds",
+      })
+      .pipe(
+        Effect.option,
+        // A failing `security` means "no keychain", not "the service is dead".
+        Effect.catchDefect(() => Effect.succeedNone),
+      );
+    if (Option.isNone(result) || result.value.code !== 0) return undefined;
+    const secret = result.value.stdout.trim();
+    return secret.length > 0 ? secret : undefined;
+  });
+  const keychainWriteSecret = (secret: string) =>
+    platform !== "darwin"
+      ? Effect.succeed(false)
+      : processRunner
+          .run({
+            command: "/usr/bin/security",
+            args: [
+              "add-generic-password",
+              "-s",
+              "t3-tess-device-key",
+              "-a",
+              keychainAccount,
+              "-w",
+              secret,
+              "-T",
+              "/usr/bin/security",
+              "-U",
+            ],
+            timeout: "3 seconds",
+          })
+          .pipe(
+            Effect.map((out) => out.code === 0),
+            Effect.orElseSucceed(() => false),
+            Effect.catchDefect(() => Effect.succeed(false)),
+          );
+  // Lazily materialized on first signing: building the service never spawns `security`.
+  const deviceKeyFile = yield* Effect.cached(
+    Effect.gen(function* () {
+      const existing = yield* fs
+        .readFileString(deviceKeyPath)
+        .pipe(Effect.orElseSucceed(() => undefined));
+      let parsed: Partial<DevicePrivateKeyFile> | undefined;
+      if (existing !== undefined) {
+        try {
+          parsed = JSON.parse(existing) as Partial<DevicePrivateKeyFile>;
+        } catch {}
+      }
+      if (parsed !== undefined && typeof parsed.x === "string" && typeof parsed.y === "string") {
+        if (typeof parsed.d === "string" && parsed.d.length > 0) {
+          // Migrate a plaintext private half into the login Keychain when macOS accepts it.
+          if (yield* keychainWriteSecret(parsed.d)) {
+            const stripped = { x: parsed.x, y: parsed.y, keyStorage: "keychain" as const };
+            yield* fs.writeFileString(deviceKeyPath, `${JSON.stringify(stripped, null, 2)}\n`, {
+              mode: 0o600,
+            });
+            return { ...stripped, d: parsed.d };
+          }
+          return { x: parsed.x, y: parsed.y, d: parsed.d, keyStorage: "software_file" as const };
+        }
+        const keychainD = yield* keychainReadSecret();
+        if (keychainD !== undefined) {
+          return { x: parsed.x, y: parsed.y, d: keychainD, keyStorage: "keychain" as const };
+        }
+        // The keychain copy is gone or locked; the file has no private half, so rotate honestly.
+      }
+      const pair = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+      const jwk = pair.privateKey.export({ format: "jwk" }) as {
+        readonly x: string;
+        readonly y: string;
+        readonly d: string;
+      };
+      const inKeychain = yield* keychainWriteSecret(jwk.d);
+      const stored = inKeychain
+        ? { x: jwk.x, y: jwk.y, keyStorage: "keychain" as const }
+        : { x: jwk.x, y: jwk.y, d: jwk.d, keyStorage: "software_file" as const };
+      yield* fs.makeDirectory(path.dirname(deviceKeyPath), { recursive: true });
+      yield* fs.writeFileString(deviceKeyPath, `${JSON.stringify(stored, null, 2)}\n`, {
+        mode: 0o600,
+      });
+      yield* fs.chmod(deviceKeyPath, 0o600).pipe(Effect.ignore);
+      return { ...stored, d: jwk.d } satisfies DevicePrivateKeyFile;
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new IdentityVerificationError({ operation: "status", reason: "storage_failed", cause }),
+      ),
+    ),
+  );
+  const deviceIdentity = Effect.map(deviceKeyFile, (keyFile): IdentityDeviceIdentity => ({
+    deviceId: deviceIdForPublicKey(p256PublicKeyX963(keyFile.x, keyFile.y)),
+    algorithm: "ES256",
+    publicKey: p256PublicKeyX963(keyFile.x, keyFile.y),
+    keyStorage: keyFile.keyStorage,
+  }));
+
+  const enrolledDevicesRef = yield* Ref.make<ReadonlyArray<IdentityEnrolledDevice>>([]);
+  {
     const existing = yield* fs
-      .readFileString(deviceKeyPath)
+      .readFileString(enrolledDevicesPath)
       .pipe(Effect.orElseSucceed(() => undefined));
     if (existing !== undefined) {
       try {
-        const parsed = JSON.parse(existing) as DevicePrivateKeyFile;
-        if (
-          typeof parsed.x === "string" &&
-          typeof parsed.y === "string" &&
-          typeof parsed.d === "string"
-        ) {
-          return { ...parsed, keyStorage: "software_file" as const };
+        const parsed = JSON.parse(existing) as {
+          readonly devices?: ReadonlyArray<IdentityEnrolledDevice>;
+        };
+        if (Array.isArray(parsed.devices)) {
+          yield* Ref.set(enrolledDevicesRef, parsed.devices);
         }
       } catch {}
     }
-    const pair = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
-    const jwk = pair.privateKey.export({ format: "jwk" }) as {
-      readonly x: string;
-      readonly y: string;
-      readonly d: string;
-    };
-    const generated: DevicePrivateKeyFile = {
-      x: jwk.x,
-      y: jwk.y,
-      d: jwk.d,
-      keyStorage: "software_file",
-    };
-    yield* fs.makeDirectory(path.dirname(deviceKeyPath), { recursive: true });
-    yield* fs.writeFileString(deviceKeyPath, `${JSON.stringify(generated, null, 2)}\n`, {
-      mode: 0o600,
-    });
-    yield* fs.chmod(deviceKeyPath, 0o600).pipe(Effect.ignore);
-    return generated;
-  }).pipe(
-    Effect.mapError(
-      (cause) =>
-        new IdentityVerificationError({ operation: "status", reason: "storage_failed", cause }),
-    ),
+  }
+
+  const persistEnrolledDevices = Effect.fn("IdentityVerification.persistEnrolledDevices")(
+    function* (devices: ReadonlyArray<IdentityEnrolledDevice>) {
+      yield* fs.makeDirectory(path.dirname(enrolledDevicesPath), { recursive: true });
+      yield* fs.writeFileString(enrolledDevicesPath, `${JSON.stringify({ devices }, null, 2)}\n`, {
+        mode: 0o600,
+      });
+    },
   );
-  const deviceIdentity: IdentityDeviceIdentity = {
-    deviceId: deviceIdForPublicKey(p256PublicKeyX963(deviceKeyFile.x, deviceKeyFile.y)),
-    algorithm: "ES256",
-    publicKey: p256PublicKeyX963(deviceKeyFile.x, deviceKeyFile.y),
-    keyStorage: deviceKeyFile.keyStorage,
-  };
+
+  const enrollDevice: IdentityVerificationService["Service"]["enrollDevice"] = Effect.fn(
+    "IdentityVerification.enrollDevice",
+  )(function* (input) {
+    if (deviceIdForPublicKey(input.publicKey) !== input.deviceId) {
+      return yield* new IdentityVerificationError({
+        operation: "status",
+        reason: "invalid_input",
+        cause: "Device id does not match the presented public key.",
+      });
+    }
+    const enrolled: IdentityEnrolledDevice = {
+      deviceId: input.deviceId,
+      ...(input.environmentId !== undefined ? { environmentId: input.environmentId } : {}),
+      label: input.label.slice(0, 160),
+      algorithm: "ES256",
+      publicKey: input.publicKey,
+      keyStorage: input.keyStorage,
+      enrolledAt: isoAt(yield* Clock.currentTimeMillis),
+      source: input.source,
+      operations: [...input.operations],
+    };
+    const next = yield* Ref.modify(enrolledDevicesRef, (current) => {
+      const rest = current.filter(
+        (device) =>
+          device.deviceId !== enrolled.deviceId &&
+          (enrolled.environmentId === undefined || device.environmentId !== enrolled.environmentId),
+      );
+      const devices = [...rest, enrolled];
+      return [devices, devices] as const;
+    });
+    yield* persistEnrolledDevices(next).pipe(
+      Effect.mapError(
+        (cause) =>
+          new IdentityVerificationError({
+            operation: "status",
+            reason: "storage_failed",
+            cause,
+          }),
+      ),
+    );
+    return enrolled;
+  });
+
+  const removeEnrolledDevice = Effect.fn("IdentityVerification.removeEnrolledDevice")(function* (
+    deviceId: string,
+  ) {
+    const [removed, next] = yield* Ref.modify(enrolledDevicesRef, (current) => {
+      const next = current.filter((device) => device.deviceId !== deviceId);
+      return [[current.length !== next.length, next] as const, next] as const;
+    });
+    if (removed) {
+      yield* persistEnrolledDevices(next).pipe(Effect.ignore);
+    }
+    return removed;
+  });
   const requestsPubSub = yield* PubSub.unbounded<IdentityVerificationRequestsSnapshot>();
   const eventsPubSub = yield* PubSub.unbounded<IdentityVerificationEvent>();
   const limiterRef = yield* Ref.make<FaceAttemptLimiter>({ failures: [], lockedUntil: 0 });
@@ -575,6 +752,7 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
     const expiresAtMs =
       verifiedAtMs +
       Math.min(input.requireFreshMs ?? DEFAULT_ATTESTATION_TTL_MS, MAX_ATTESTATION_TTL_MS);
+    const [identity, keyFile] = yield* Effect.all([deviceIdentity, deviceKeyFile]);
     const unsigned = {
       verified: true as const,
       requestId,
@@ -585,11 +763,11 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
       confidence: Math.max(0, Math.min(1, confidence ?? (method === "touchid" ? 1 : 0))),
       verifiedAt: isoAt(verifiedAtMs),
       expiresAt: isoAt(expiresAtMs),
-      deviceId: deviceIdentity.deviceId,
-      devicePublicKey: deviceIdentity.publicKey,
-      deviceKeyStorage: deviceIdentity.keyStorage,
+      deviceId: identity.deviceId,
+      devicePublicKey: identity.publicKey,
+      deviceKeyStorage: identity.keyStorage,
     };
-    const signature = signAttestation(deviceKeyFile, unsigned);
+    const signature = signAttestation(keyFile, unsigned);
     yield* Ref.update(attestationsRef, (attestations) => {
       const next = new Map(
         [...attestations].filter(([, issued]) => issued.expiresAtMs > verifiedAtMs),
@@ -783,10 +961,16 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
       return [entry, next] as const;
     });
     if (issued === undefined) return false;
-    const { signature, ...unsigned } = attestation;
+    const { signature } = attestation;
     if (!signaturesEqual(issued.signature, signature)) return false;
-    if (!signaturesEqual(signAttestation(deviceKeyFile, unsigned), signature)) return false;
-    if (!verifyIdentityAttestationSignature(attestation, deviceIdentity.publicKey)) return false;
+    const identity = yield* deviceIdentity.pipe(
+      // A storage failure while consuming is a defect, not an "invalid attestation".
+      Effect.orDie,
+    );
+    // ECDSA signing is randomized, so re-signing never reproduces the issued bytes. The stored
+    // signature match above proves this is the attestation we minted; this proves the payload is
+    // untampered under the device key.
+    if (!verifyIdentityAttestationSignature(attestation, identity.publicKey)) return false;
     if (attestation.action !== expected.action) return false;
     const now = yield* Clock.currentTimeMillis;
     const freshForMs = Math.min(
@@ -797,7 +981,7 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
   });
 
   return IdentityVerificationService.of({
-    deviceIdentity: Effect.succeed(deviceIdentity),
+    deviceIdentity: Effect.orDie(deviceIdentity),
     status: status(),
     enroll,
     verify,
@@ -806,6 +990,9 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
     subscribe,
     subscribeEvents,
     consumeAttestation,
+    enrolledDevices: Ref.get(enrolledDevicesRef),
+    enrollDevice,
+    removeEnrolledDevice,
   });
 });
 

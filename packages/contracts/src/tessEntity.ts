@@ -1,6 +1,10 @@
 import * as Schema from "effect/Schema";
 import { EnvironmentId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { IdentityDeviceIdentity, IdentityDeviceOperation } from "./identity.ts";
+import { PeerLink } from "./peerLink.ts";
 import {
+  TessCallerDeviceExecutionRequest,
+  TessCallerDeviceExecutionResult,
   TessLiveActivityItem,
   TessMemoryKind,
   TessOwnerProfile,
@@ -32,6 +36,10 @@ export const TESS_ENTITY_PEER_CHANGES_PATH = "/api/tess/entity/peer/changes";
 export const TESS_ENTITY_PEER_CHANGES_SINCE_PATH = "/api/tess/entity/peer/changes-since";
 export const TESS_ENTITY_PEER_LEASE_PATH = "/api/tess/entity/peer/lease";
 export const TESS_ENTITY_PEER_PIN_PATH = "/api/tess/entity/peer/pin";
+export const TESS_ENTITY_AUDIT_PATH = "/api/tess/entity/audit";
+export const TESS_ENTITY_PEER_DEVICE_IDENTITY_PATH = "/api/tess/entity/peer/device-identity";
+export const TESS_ENTITY_PEER_ENROLL_DEVICE_PATH = "/api/tess/entity/peer/enroll-device";
+export const TESS_ENTITY_PEER_DEVICE_EXECUTE_PATH = "/api/tess/entity/peer/device-execute";
 export const TESS_ENTITY_PEER_ACTIVATE_PATH = "/api/tess/entity/peer/activate";
 export const TESS_ENTITY_PEER_DEACTIVATE_PATH = "/api/tess/entity/peer/deactivate";
 export const TESS_ENTITY_PEER_MEMBERSHIP_PATH = "/api/tess/entity/peer/membership";
@@ -568,8 +576,64 @@ export type TessEntityTailscaleStatusResponse = typeof TessEntityTailscaleStatus
 export const TessEntityTailscalePairRequest = Schema.Struct({
   nodeId: TrimmedNonEmptyString,
   consent: Schema.Literal(true),
+  /**
+   * A pairing code minted on the target machine (`t3 pair` there, or its Connections
+   * settings). Required the first time this node is linked so pairing is confirmed on
+   * both machines, not just claimed here. Already-linked nodes skip it.
+   */
+  pairingCode: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type TessEntityTailscalePairRequest = typeof TessEntityTailscalePairRequest.Type;
+
+export const TessEntityTailscalePairResponse = Schema.Struct({
+  host: Schema.NullOr(Schema.Unknown),
+  membership: Schema.NullOr(Schema.Unknown),
+  /** The peer link created (or already held) during pairing. */
+  link: Schema.NullOr(PeerLink),
+  /** Both machines registered each other's device signing key. */
+  deviceKeysExchanged: Schema.Boolean,
+  /** The peer enrolled this machine's device key on its side. */
+  peerEnrolled: Schema.Boolean,
+});
+export type TessEntityTailscalePairResponse = typeof TessEntityTailscalePairResponse.Type;
+
+/** One durable pairing/enrollment event, appended on both machines. */
+export const TessEntityAuditEntry = Schema.Struct({
+  at: Schema.String,
+  event: Schema.String.check(Schema.isMaxLength(80)),
+  hostId: Schema.NullOr(Schema.String.check(Schema.isMaxLength(160))),
+  environmentId: Schema.NullOr(Schema.String.check(Schema.isMaxLength(160))),
+  detail: Schema.String.check(Schema.isMaxLength(500)),
+});
+export type TessEntityAuditEntry = typeof TessEntityAuditEntry.Type;
+
+export const TessEntityAuditResponse = Schema.Struct({
+  entries: Schema.Array(TessEntityAuditEntry),
+});
+export type TessEntityAuditResponse = typeof TessEntityAuditResponse.Type;
+
+/** What a peer reports about the device key it signs attestations with. */
+export const TessEntityPeerDeviceIdentityResponse = Schema.Struct({
+  environmentId: Schema.String.check(Schema.isMaxLength(160)),
+  label: Schema.String,
+  device: IdentityDeviceIdentity,
+  operations: Schema.Array(IdentityDeviceOperation),
+});
+export type TessEntityPeerDeviceIdentityResponse = typeof TessEntityPeerDeviceIdentityResponse.Type;
+
+/** A linked machine registering its device signing key here during pairing. */
+export const TessEntityPeerEnrollDeviceRequest = Schema.Struct({
+  environmentId: Schema.String.check(Schema.isMaxLength(160)),
+  label: Schema.String.check(Schema.isMaxLength(160)),
+  device: IdentityDeviceIdentity,
+  operations: Schema.Array(IdentityDeviceOperation),
+});
+export type TessEntityPeerEnrollDeviceRequest = typeof TessEntityPeerEnrollDeviceRequest.Type;
+
+export const TessEntityPeerDeviceExecuteRequest = TessCallerDeviceExecutionRequest;
+export type TessEntityPeerDeviceExecuteRequest = TessCallerDeviceExecutionRequest;
+export const TessEntityPeerDeviceExecuteResult = TessCallerDeviceExecutionResult;
+export type TessEntityPeerDeviceExecuteResult = TessCallerDeviceExecutionResult;
 
 export const TessEntityPolicyRequest = Schema.Struct({
   autoMoveEnabled: Schema.optionalKey(Schema.Boolean),

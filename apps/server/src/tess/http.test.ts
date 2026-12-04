@@ -51,11 +51,14 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 import * as HttpRouter from "effect/http/HttpRouter";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as IdentityVerification from "../identity/IdentityVerificationService.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TessEntityAuthService from "./entity/TessEntityAuthService.ts";
 import * as TessEntityService from "./entity/TessEntityService.ts";
@@ -140,6 +143,26 @@ const layerFacePassIdentity = Layer.succeed(
     subscribe: Effect.succeed(Stream.empty),
     subscribeEvents: Effect.succeed(Stream.empty),
     consumeAttestation: () => Effect.succeed(true),
+    deviceIdentity: Effect.succeed({
+      deviceId: "test-device",
+      algorithm: "ES256" as const,
+      publicKey: "test-public-key",
+      keyStorage: "software_file" as const,
+    }),
+    enrolledDevices: Effect.succeed([]),
+    enrollDevice: (input) =>
+      Effect.succeed({
+        deviceId: input.deviceId,
+        ...(input.environmentId !== undefined ? { environmentId: input.environmentId } : {}),
+        label: input.label,
+        algorithm: "ES256" as const,
+        publicKey: input.publicKey,
+        keyStorage: input.keyStorage,
+        enrolledAt: "2026-12-03T00:00:00.000Z",
+        source: input.source,
+        operations: [...input.operations],
+      }),
+    removeEnrolledDevice: () => Effect.succeed(false),
   }),
 );
 
@@ -358,6 +381,19 @@ const withServer = <A, E, R>(
           : layerAuth(input.scopes ?? [AuthOrchestrationOperateScope]),
       ),
       Layer.provideMerge(layerProvider(input.replies)),
+      // Entity routes capture host services at layer build; the peer/pair/tailscale paths
+      // are not exercised here, so the env/link/spawner entries are inert.
+      Layer.provideMerge(
+        Layer.mergeAll(
+          NodeServices.layer,
+          FetchHttpClient.layer,
+          layerFacePassIdentity,
+          Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+          Layer.mock(PeerLinks.PeerLinks)({}),
+        ),
+      ),
+      // Needs the FileSystem from NodeServices above, so it cannot sit in the same mergeAll.
+      Layer.provideMerge(ServerConfig.layerTest(directory, { prefix: "tess-http-entity-" })),
       // `toWebHandler` builds its layer up front, so the handler carries its own host services.
       Layer.provideMerge(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer)),
     );
@@ -1030,13 +1066,13 @@ describe("Tess runtime routes", () => {
   it.effect("registers and verifies password fallback auth with single-use challenges", () =>
     withServer({ replies: [] }, ({ call }) =>
       Effect.gen(function* () {
-        const registrationChallenge = yield* Effect.promise(() =>
+        const registrationChallenge = (yield* Effect.promise(() =>
           postJson(
             TESS_ENTITY_AUTH_CHALLENGE_PATH,
             { action: "tess-entity-auth-register", method: "password" },
             call,
           ).then((response) => response.json()),
-        );
+        )) as { readonly challengeId: string };
         const registered = yield* Effect.promise(() =>
           postJson(
             TESS_ENTITY_AUTH_REGISTER_PATH,
@@ -1054,13 +1090,17 @@ describe("Tess runtime routes", () => {
           totpEnabled: false,
         });
 
-        const actionChallenge = yield* Effect.promise(() =>
+        const actionChallenge = (yield* Effect.promise(() =>
           postJson(
             TESS_ENTITY_AUTH_CHALLENGE_PATH,
             { action: "tess-entity-move:vps", method: "password" },
             call,
           ).then((response) => response.json()),
-        );
+        )) as {
+          readonly challengeId: string;
+          readonly actionFingerprint: string;
+          readonly methods: ReadonlyArray<string>;
+        };
         expect(actionChallenge.actionFingerprint).toMatch(/^[a-f0-9]{64}$/u);
         expect(actionChallenge.methods).toEqual(["password"]);
         const verified = yield* Effect.promise(() =>

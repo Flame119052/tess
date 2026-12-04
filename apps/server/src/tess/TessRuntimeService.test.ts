@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
 import {
+  type IdentityEnrolledDevice,
   type IdentityVerificationResult,
   type IdentityVerificationStatus,
   type OrchestrationV2ThreadShellSnapshot,
@@ -158,6 +159,20 @@ const unavailableIdentity = IdentityVerification.IdentityVerificationService.of(
   subscribe: Effect.succeed(Stream.empty),
   subscribeEvents: Effect.succeed(Stream.empty),
   consumeAttestation: () => Effect.succeed(false),
+  enrolledDevices: Effect.succeed([]),
+  enrollDevice: (input) =>
+    Effect.succeed({
+      deviceId: input.deviceId,
+      ...(input.environmentId !== undefined ? { environmentId: input.environmentId } : {}),
+      label: input.label,
+      algorithm: "ES256" as const,
+      publicKey: input.publicKey,
+      keyStorage: input.keyStorage,
+      enrolledAt: "2026-12-03T00:00:00.000Z",
+      source: input.source,
+      operations: [...input.operations],
+    }),
+  removeEnrolledDevice: () => Effect.succeed(false),
 });
 
 const readyIdentityStatus: IdentityVerificationStatus = {
@@ -184,6 +199,7 @@ interface FakeIdentityOptions {
   readonly consumeResult?: boolean;
   readonly expired?: boolean;
   readonly holdVerification?: Deferred.Deferred<void>;
+  readonly enrolledDevicesRef?: Ref.Ref<ReadonlyArray<IdentityEnrolledDevice>>;
 }
 
 /** A ready identity capability whose verification and consumption are deterministic test fixtures. */
@@ -199,6 +215,8 @@ const makeFakeIdentity = (options: FakeIdentityOptions = {}) =>
       }>
     >([]);
     const consumedActions = yield* Ref.make<ReadonlyArray<string>>([]);
+    const enrolledDevicesRef =
+      options.enrolledDevicesRef ?? (yield* Ref.make<ReadonlyArray<IdentityEnrolledDevice>>([]));
     const service = IdentityVerification.IdentityVerificationService.of({
       deviceIdentity: Effect.succeed({
         deviceId: "fake-identity-device",
@@ -262,6 +280,20 @@ const makeFakeIdentity = (options: FakeIdentityOptions = {}) =>
         Ref.update(consumedActions, (seen) => [...seen, expected.action]).pipe(
           Effect.as(options.consumeResult ?? true),
         ),
+      enrolledDevices: Ref.get(enrolledDevicesRef),
+      enrollDevice: (input) =>
+        Effect.succeed({
+          deviceId: input.deviceId,
+          ...(input.environmentId !== undefined ? { environmentId: input.environmentId } : {}),
+          label: input.label,
+          algorithm: "ES256" as const,
+          publicKey: input.publicKey,
+          keyStorage: input.keyStorage,
+          enrolledAt: "2026-12-03T00:00:00.000Z",
+          source: input.source,
+          operations: [...input.operations],
+        }),
+      removeEnrolledDevice: () => Effect.succeed(false),
     });
     return { service, verifyInputs, consumedActions };
   });

@@ -75,6 +75,28 @@ export const IdentityDeviceIdentity = Schema.Struct({
 });
 export type IdentityDeviceIdentity = typeof IdentityDeviceIdentity.Type;
 
+/** Device-bound operations an enrolled machine said it can perform locally. */
+export const IdentityDeviceOperation = Schema.Literals(["face_verify", "biometric_verify"]);
+export type IdentityDeviceOperation = typeof IdentityDeviceOperation.Type;
+
+/**
+ * A machine whose P-256 device key this environment trusts. Enrollment is how a caller
+ * attestation stops being trust-on-first-use: the key arrives over an authenticated peer
+ * link during pairing rather than being claimed inside the attestation itself.
+ */
+export const IdentityEnrolledDevice = Schema.Struct({
+  deviceId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  environmentId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
+  label: Schema.String.check(Schema.isMaxLength(160)),
+  algorithm: Schema.Literal("ES256"),
+  publicKey: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  keyStorage: IdentityDeviceKeyStorage,
+  enrolledAt: Schema.String,
+  source: Schema.Literals(["pairing", "self"]),
+  operations: Schema.Array(IdentityDeviceOperation),
+});
+export type IdentityEnrolledDevice = typeof IdentityEnrolledDevice.Type;
+
 export const IdentityVerificationAttestation = Schema.Struct({
   verified: Schema.Literal(true),
   requestId: TrimmedNonEmptyString,
@@ -228,6 +250,7 @@ export class IdentityVerificationError extends Schema.TaggedError<IdentityVerifi
       "attestation_expired",
       "not_found",
       "storage_failed",
+      "invalid_input",
     ]),
     cause: Schema.optional(Schema.Defect()),
   },

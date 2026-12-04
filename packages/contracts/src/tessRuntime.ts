@@ -13,6 +13,7 @@ import { SettingsSecretValue } from "./settingsSecretValue.ts";
 export const TESS_RUNTIME_STATUS_PATH = "/api/tess/runtime/status";
 export const TESS_RUNTIME_TURN_PATH = "/api/tess/runtime/turn";
 export const TESS_RUNTIME_CONFIRM_PATH = "/api/tess/runtime/confirm";
+export const TESS_RUNTIME_CALLING_DEVICE_PATH = "/api/tess/runtime/calling-device";
 export const TESS_RUNTIME_ABORT_PATH = "/api/tess/runtime/abort";
 export const TESS_RUNTIME_RESET_PATH = "/api/tess/runtime/reset";
 export const TESS_RUNTIME_TRACES_PATH = "/api/tess/runtime/traces";

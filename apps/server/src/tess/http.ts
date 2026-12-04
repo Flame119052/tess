@@ -3,6 +3,7 @@ import {
   ExecutionEnvironmentDescriptor,
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
+  TESS_RUNTIME_CALLING_DEVICE_PATH,
   TESS_RUNTIME_CONTEXT_PREVIEW_PATH,
   TESS_RUNTIME_INTENT_PATH,
   TESS_RUNTIME_LIVE_DISMISS_PATH,
@@ -57,6 +58,10 @@ import {
   TESS_ENTITY_PEER_LEASE_PATH,
   TESS_ENTITY_PEER_PIN_PATH,
   TESS_ENTITY_PEER_MEMBERSHIP_PATH,
+  TESS_ENTITY_AUDIT_PATH,
+  TESS_ENTITY_PEER_DEVICE_IDENTITY_PATH,
+  TESS_ENTITY_PEER_ENROLL_DEVICE_PATH,
+  TESS_ENTITY_PEER_DEVICE_EXECUTE_PATH,
   TESS_ENTITY_PEER_ACTIVATE_PATH,
   TESS_ENTITY_PEER_DEACTIVATE_PATH,
   TessRuntimeAbortRequest,
@@ -96,6 +101,13 @@ import {
   TessEntityAuthRegisterRequest,
   TessEntityAuthChallengeRequest,
   TessEntityAuthVerifyRequest,
+  TessEntityAuditEntry,
+  TessEntityPeerEnrollDeviceRequest,
+  TessEntityPeerDeviceExecuteRequest,
+  TessEntityPeerDeviceIdentityResponse,
+  TessCallerDeviceExecutionResult,
+  TessCallingDeviceCapabilities,
+  IdentityVerifyInput,
   TessEntityEvent,
   TessEntityWriteLeaseRequest,
   TessEntityWritePinRequest,
@@ -104,12 +116,18 @@ import {
   TessEntityDeactivateRequest,
 } from "@t3tools/contracts";
 import * as ByteSize from "effect/ByteSize";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import {
+  HttpBody,
   HttpClient,
   HttpClientRequest,
   HttpRouter,
@@ -117,8 +135,13 @@ import {
   HttpServerResponse,
 } from "effect/http";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
+import { ChildProcessSpawner } from "effect/process";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as IdentityVerification from "../identity/IdentityVerificationService.ts";
 import { eventStreamResponse } from "../eventStreamResponse.ts";
 import * as TessContextService from "./TessContextService.ts";
 import * as TessIntentDecisionService from "./TessIntentDecisionService.ts";
@@ -130,7 +153,7 @@ import * as TessRuntimeService from "./TessRuntimeService.ts";
 import * as TessSessionArchiveService from "./TessSessionArchiveService.ts";
 import * as TessEntityAuthServiceModule from "./entity/TessEntityAuthService.ts";
 import * as TessEntityServiceModule from "./entity/TessEntityService.ts";
-import { readTailscalePeers } from "@t3tools/tailscale";
+import { readTailscalePeers, type TailscalePeerNode } from "@t3tools/tailscale";
 
 // One voice turn's text plus its emotion cue; nothing here needs a large body.
 const MAX_RUNTIME_BODY_BYTES = 64 * 1024;
@@ -199,6 +222,11 @@ const decodeEntityAuthRegister = Schema.decodeUnknownEffect(TessEntityAuthRegist
 const decodeEntityAuthChallenge = Schema.decodeUnknownEffect(TessEntityAuthChallengeRequest);
 const decodeEntityAuthVerify = Schema.decodeUnknownEffect(TessEntityAuthVerifyRequest);
 const decodeEntityHeartbeat = Schema.decodeUnknownEffect(TessEntityHeartbeat);
+const decodeEntityPeerEnrollDevice = Schema.decodeUnknownEffect(TessEntityPeerEnrollDeviceRequest);
+const decodeEntityPeerDeviceExecute = Schema.decodeUnknownEffect(
+  TessEntityPeerDeviceExecuteRequest,
+);
+const decodeCallingDevice = Schema.decodeUnknownEffect(TessCallingDeviceCapabilities);
 const decodeEntityLease = Schema.decodeUnknownEffect(TessEntityWriteLeaseRequest);
 const decodeEntityWritePin = Schema.decodeUnknownEffect(TessEntityWritePinRequest);
 const decodeEntityWriteMembership = Schema.decodeUnknownEffect(TessEntityWriteMembershipRequest);
@@ -330,6 +358,20 @@ const turnRoute = HttpRouter.add(
       ),
       encodeStreamEvent,
     );
+  }),
+);
+
+const callingDeviceRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_CALLING_DEVICE_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const body = yield* readBody(decodeCallingDevice);
+    if (body === undefined) return invalidBody("invalid_request");
+    const runtime = yield* TessRuntimeService.TessRuntimeService;
+    yield* runtime.noteCallingDevice(body);
+    return HttpServerResponse.jsonUnsafe({ ok: true }, { headers: NO_STORE });
   }),
 );
 
@@ -1013,39 +1055,32 @@ interface TailscaleTessProbe {
 
 const decodeEnvironmentDescriptor = Schema.decodeUnknownEffect(ExecutionEnvironmentDescriptor);
 
-const probeTailscaleTess = (node: {
+const probeTailscaleTess = Effect.fn("TessHttp.probeTailscaleTess")(function* (node: {
   readonly addresses: ReadonlyArray<string>;
-}): Effect.Effect<TailscaleTessProbe | null, never, HttpClient.HttpClient> =>
-  Effect.fn("TessHttp.probeTailscaleTess")(function* () {
-    const client = yield* HttpClient.HttpClient;
-    for (const address of node.addresses.slice(0, 2)) {
-      const host = address.includes(":") ? `[${address}]` : address;
-      const baseUrl = `http://${host}:13773`;
-      const response = yield* client
-        .execute(HttpClientRequest.get(`${baseUrl}/.well-known/t3/environment`))
-        .pipe(
-          Effect.timeout(1_500),
-          Effect.orElseSucceed(() => null),
-        );
-      if (response === null || response.status !== 200) continue;
-      const body = yield* response.json.pipe(Effect.orElseSucceed(() => null));
-      if (body === null) continue;
-      const descriptor = yield* decodeEnvironmentDescriptor(body).pipe(
+}) {
+  const client = yield* HttpClient.HttpClient;
+  for (const address of node.addresses.slice(0, 2)) {
+    const host = address.includes(":") ? `[${address}]` : address;
+    const baseUrl = `http://${host}:13773`;
+    const response = yield* client
+      .execute(HttpClientRequest.get(`${baseUrl}/.well-known/t3/environment`))
+      .pipe(
+        Effect.timeout(1_500),
         Effect.orElseSucceed(() => null),
       );
-      if (descriptor !== null) return { descriptor, baseUrl };
-    }
-    return null;
-  });
+    if (response === null || response.status !== 200) continue;
+    const body = yield* response.json.pipe(Effect.orElseSucceed(() => null));
+    if (body === null) continue;
+    const descriptor = yield* decodeEnvironmentDescriptor(body).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (descriptor !== null) return { descriptor, baseUrl };
+  }
+  return null;
+});
 
 const tailnetHost = (input: {
-  readonly node: {
-    readonly nodeId: string;
-    readonly hostName: string;
-    readonly platform: "macos" | "windows" | "linux" | "server" | "box" | "unknown";
-    readonly addresses: ReadonlyArray<string>;
-    readonly online: boolean;
-  };
+  readonly node: TailscalePeerNode;
   readonly probe: TailscaleTessProbe;
 }) => {
   const { node, probe } = input;
@@ -1055,7 +1090,7 @@ const tailnetHost = (input: {
     kind:
       node.platform === "macos"
         ? ("mac" as const)
-        : node.platform === "unknown"
+        : node.platform === "unknown" || node.platform === "phone_or_tablet"
           ? ("other" as const)
           : node.platform,
     label: probe.descriptor.label,
@@ -1082,43 +1117,51 @@ const tailnetHost = (input: {
   };
 };
 
-const enrollTailscaleNode = (
+const enrollTailscaleNode = Effect.fn("TessHttp.enrollTailscaleNode")(function* (
   entity: TessEntityServiceModule.TessEntityService["Service"],
-  node: {
-    readonly nodeId: string;
-    readonly hostName: string;
-    readonly platform: "macos" | "windows" | "linux" | "server" | "box" | "unknown";
-    readonly addresses: ReadonlyArray<string>;
-    readonly online: boolean;
-  },
-) =>
-  Effect.fn("TessHttp.enrollTailscaleNode")(function* () {
-    const probe = yield* probeTailscaleTess(node);
-    if (probe === null) return { host: null, membership: null, probe: null } as const;
-    const host = tailnetHost({ node, probe });
-    yield* entity.registerHost(host);
-    const hosts = yield* entity.listHosts;
-    const voters = [
-      ...new Set(
-        hosts
-          .filter(
-            (entry) =>
-              entry.voter !== false &&
-              entry.installState !== "not_installed" &&
-              entry.installState !== "install_offered" &&
-              entry.installState !== "excluded",
-          )
-          .map((entry) => entry.hostId),
-      ),
-    ];
-    const membership = yield* entity.setMembership({
-      voters,
-      reason: `Paired ${host.label} into the Tess ownership group.`,
-    });
-    return { host, membership, probe } as const;
+  node: TailscalePeerNode,
+) {
+  const probe = yield* probeTailscaleTess(node);
+  if (probe === null) return { host: null, membership: null, probe: null } as const;
+  const host = tailnetHost({ node, probe });
+  yield* entity.registerHost(host);
+  const hosts = yield* entity.listHosts;
+  const voters = [
+    ...new Set(
+      hosts
+        .filter(
+          (entry) =>
+            entry.voter !== false &&
+            entry.installState !== "not_installed" &&
+            entry.installState !== "install_offered" &&
+            entry.installState !== "excluded",
+        )
+        .map((entry) => entry.hostId),
+    ),
+  ];
+  const membership = yield* entity.setMembership({
+    voters,
+    reason: `Paired ${host.label} into the Tess ownership group.`,
   });
+  return { host, membership, probe } as const;
+});
 
-const entityTailscaleStatusRoute = (entity: TessEntityServiceModule.TessEntityService["Service"]) =>
+/** Services entity route handlers resolve once at layer build, not per request. */
+type EntityRouteHostServices = Context.Context<
+  | ServerConfig.ServerConfig
+  | FileSystem.FileSystem
+  | Path.Path
+  | HttpClient.HttpClient
+  | ChildProcessSpawner.ChildProcessSpawner
+  | IdentityVerification.IdentityVerificationService
+  | ServerEnvironment.ServerEnvironment
+  | PeerLinks.PeerLinks
+>;
+
+const entityTailscaleStatusRoute = (
+  entity: TessEntityServiceModule.TessEntityService["Service"],
+  hostServices: EntityRouteHostServices,
+) =>
   HttpRouter.add(
     "GET",
     TESS_ENTITY_TAILSCALE_PATH,
@@ -1126,7 +1169,7 @@ const entityTailscaleStatusRoute = (entity: TessEntityServiceModule.TessEntitySe
       const refused = yield* admit;
       if (refused) return refused;
       const hosts = yield* entity.listHosts.pipe(Effect.orElseSucceed(() => []));
-      return yield* readTailscalePeers().pipe(
+      return yield* readTailscalePeers.pipe(
         Effect.map((nodes) =>
           HttpServerResponse.jsonUnsafe(
             { available: true, error: null, nodes, hosts },
@@ -1140,11 +1183,12 @@ const entityTailscaleStatusRoute = (entity: TessEntityServiceModule.TessEntitySe
           ),
         ),
       );
-    }),
+    }).pipe(Effect.provide(hostServices)),
   );
 
 const entityTailscaleConnectRoute = (
   entity: TessEntityServiceModule.TessEntityService["Service"],
+  hostServices: EntityRouteHostServices,
 ) =>
   HttpRouter.add(
     "POST",
@@ -1152,7 +1196,7 @@ const entityTailscaleConnectRoute = (
     Effect.gen(function* () {
       const refused = yield* admit;
       if (refused) return refused;
-      const nodes = yield* readTailscalePeers().pipe(Effect.orElseSucceed(() => null));
+      const nodes = yield* readTailscalePeers.pipe(Effect.orElseSucceed(() => null));
       if (nodes === null) {
         const hosts = yield* entity.listHosts.pipe(Effect.orElseSucceed(() => []));
         return HttpServerResponse.jsonUnsafe(
@@ -1172,10 +1216,96 @@ const entityTailscaleConnectRoute = (
         { available: true, error: null, nodes, hosts },
         { headers: NO_STORE },
       );
-    }),
+    }).pipe(Effect.provide(hostServices)),
   );
 
-const entityTailscalePairRoute = (entity: TessEntityServiceModule.TessEntityService["Service"]) =>
+/**
+ * Durable pairing/enrollment audit trail: one JSON object per line, appended on both
+ * machines so either side can show who paired, when, and which device keys were exchanged.
+ */
+const encodeAuditEntry = Schema.encodeEffect(Schema.fromJsonString(TessEntityAuditEntry));
+
+const appendEntityAudit = Effect.fn("TessHttp.appendEntityAudit")(function* (entry: {
+  readonly event: string;
+  readonly hostId?: string | null;
+  readonly environmentId?: string | null;
+  readonly detail: string;
+}) {
+  const config = yield* ServerConfig.ServerConfig;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const auditPath = path.join(config.stateDir, "tess", "entity", "audit.jsonl");
+  const record: TessEntityAuditEntry = {
+    at: DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis)),
+    event: entry.event.slice(0, 80),
+    hostId: entry.hostId ?? null,
+    environmentId: entry.environmentId ?? null,
+    detail: entry.detail.slice(0, 500),
+  };
+  const line = yield* encodeAuditEntry(record);
+  yield* fs.makeDirectory(path.dirname(auditPath), { recursive: true });
+  yield* fs.writeFileString(auditPath, `${line}\n`, {
+    flag: "a",
+    mode: 0o600,
+  });
+});
+
+const decodeAuditEntry = Schema.decodeUnknownOption(Schema.fromJsonString(TessEntityAuditEntry));
+
+const readEntityAudit = Effect.gen(function* () {
+  const config = yield* ServerConfig.ServerConfig;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const auditPath = path.join(config.stateDir, "tess", "entity", "audit.jsonl");
+  const text = yield* fs.readFileString(auditPath).pipe(Effect.orElseSucceed(() => ""));
+  const entries: Array<TessEntityAuditEntry> = [];
+  for (const line of text.split("\n")) {
+    const entry = decodeAuditEntry(line);
+    if (Option.isSome(entry)) entries.push(entry.value);
+  }
+  return entries.slice(-500);
+});
+
+/** Where to send a tailnet machine that has no Tess answering. */
+const installHint = (node: { readonly hostName: string; readonly platform: string }) => ({
+  message: `Tess is not answering on ${node.hostName}. Install and start T3 Code there, then pair again.`,
+  downloadUrl: "https://github.com/pingdotgg/t3code/releases",
+  platform: node.platform,
+});
+
+/** JSON POST over a resolved peer link; null on any transport or status failure. */
+const postPeerJson = Effect.fn("TessHttp.postPeerJson")(function* (
+  client: HttpClient.HttpClient,
+  resolved: { readonly url: string; readonly token: string },
+  path: string,
+  body: unknown,
+) {
+  const encodedBody = yield* encodePeerJsonBody(body).pipe(Effect.orElseSucceed(() => null));
+  if (encodedBody === null) return null;
+  const response = yield* client
+    .execute(
+      HttpClientRequest.post(`${resolved.url.replace(/\/$/, "")}${path}`).pipe(
+        HttpClientRequest.setHeaders({
+          accept: "application/json",
+          authorization: `Bearer ${resolved.token}`,
+        }),
+        HttpClientRequest.setBody(HttpBody.text(encodedBody, "application/json")),
+      ),
+    )
+    .pipe(Effect.timeout(15_000), Effect.option);
+  if (Option.isNone(response) || response.value.status !== 200) return null;
+  return yield* response.value.json.pipe(Effect.orElseSucceed(() => null));
+});
+
+const decodePeerDeviceIdentity = Schema.decodeUnknownOption(TessEntityPeerDeviceIdentityResponse);
+const decodePeerEnrollAck = Schema.decodeUnknownOption(Schema.Struct({ enrolled: Schema.Boolean }));
+const encodePeerJsonBody = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const decodePeerVerifyInput = Schema.decodeOption(Schema.fromJsonString(IdentityVerifyInput));
+
+const entityTailscalePairRoute = (
+  entity: TessEntityServiceModule.TessEntityService["Service"],
+  hostServices: EntityRouteHostServices,
+) =>
   HttpRouter.add(
     "POST",
     TESS_ENTITY_TAILSCALE_PAIR_PATH,
@@ -1184,20 +1314,156 @@ const entityTailscalePairRoute = (entity: TessEntityServiceModule.TessEntityServ
       if (refused) return refused;
       const body = yield* readBody(decodeEntityTailscalePair);
       if (body === undefined || !body.consent) return invalidBody("explicit_consent_required");
-      const nodes = yield* readTailscalePeers().pipe(Effect.orElseSucceed(() => []));
+      const nodes = yield* readTailscalePeers.pipe(Effect.orElseSucceed(() => []));
       const node = nodes.find((entry) => entry.nodeId === body.nodeId);
       if (node === undefined) return refusal(404, "tailscale_node_not_found");
       return yield* Effect.gen(function* () {
-        const enrolled = yield* enrollTailscaleNode(entity, node);
-        if (enrolled.host === null) {
-          return refusal(
-            409,
-            "tess_not_running",
-            "Tess is not answering on this tailnet computer. Start T3 Code there, approve its pairing, then try again.",
+        const probe = yield* probeTailscaleTess(node);
+        if (probe === null) {
+          return HttpServerResponse.jsonUnsafe(
+            { error: "tess_not_running", install: installHint(node) },
+            { status: 409, headers: NO_STORE },
           );
         }
+
+        yield* appendEntityAudit({
+          event: "pairing_requested",
+          hostId: probe.descriptor.environmentId,
+          environmentId: probe.descriptor.environmentId,
+          detail: `Owner asked to pair with ${node.hostName} (${probe.descriptor.label}).`,
+        }).pipe(Effect.ignore);
+
+        // Explicit confirmation on both machines: the owner mints a pairing code on the
+        // target and types it here, so link creation itself is the two-sided approval.
+        const links = yield* PeerLinks.PeerLinks;
+        const stored = yield* links
+          .get(probe.descriptor.environmentId)
+          .pipe(Effect.option, Effect.map(Option.flatten));
+        let link = Option.isSome(stored) ? stored.value : null;
+        if (link === null) {
+          if (body.pairingCode === undefined) {
+            return HttpServerResponse.jsonUnsafe(
+              {
+                error: "pairing_code_required",
+                message: `Open Connections (or run \`t3 pair\`) on ${node.hostName}, copy the pairing code, and enter it here.`,
+              },
+              { status: 409, headers: NO_STORE },
+            );
+          }
+          const linked = yield* links
+            .link({
+              url: probe.baseUrl,
+              pairingCode: body.pairingCode,
+              access: "approval-required",
+              expectedEnvironmentId: probe.descriptor.environmentId,
+            })
+            .pipe(Effect.option);
+          if (Option.isNone(linked)) {
+            yield* appendEntityAudit({
+              event: "pairing_rejected",
+              hostId: probe.descriptor.environmentId,
+              environmentId: probe.descriptor.environmentId,
+              detail: `The peer at ${probe.baseUrl} rejected the link.`,
+            }).pipe(Effect.ignore);
+            return refusal(502, "pairing_rejected");
+          }
+          link = linked.value;
+          yield* appendEntityAudit({
+            event: "peer_link_created",
+            hostId: link.environmentId,
+            environmentId: link.environmentId,
+            detail: `Linked ${link.label} (${link.urls[0] ?? probe.baseUrl}) as ${link.access}.`,
+          }).pipe(Effect.ignore);
+        }
+
+        // Device-key exchange: fetch the peer's key over the authenticated link, enroll it
+        // here, then offer ours so both machines verify each other's attestations.
+        const resolved = yield* links.resolve(probe.descriptor.environmentId).pipe(Effect.option);
+        let deviceKeysExchanged = false;
+        let peerEnrolled = false;
+        if (Option.isSome(resolved)) {
+          const client = yield* HttpClient.HttpClient;
+          const peerRaw = yield* postPeerJson(
+            client,
+            resolved.value,
+            TESS_ENTITY_PEER_DEVICE_IDENTITY_PATH,
+            {},
+          );
+          const peerIdentity = decodePeerDeviceIdentity(peerRaw);
+          const identity = yield* IdentityVerification.IdentityVerificationService;
+          if (
+            Option.isSome(peerIdentity) &&
+            peerIdentity.value.environmentId === probe.descriptor.environmentId &&
+            peerIdentity.value.device.deviceId.length > 0
+          ) {
+            const enrolled = yield* identity
+              .enrollDevice({
+                deviceId: peerIdentity.value.device.deviceId,
+                environmentId: peerIdentity.value.environmentId,
+                label: peerIdentity.value.label,
+                publicKey: peerIdentity.value.device.publicKey,
+                keyStorage: peerIdentity.value.device.keyStorage,
+                source: "pairing",
+                operations: peerIdentity.value.operations,
+              })
+              .pipe(Effect.option);
+            if (Option.isSome(enrolled)) {
+              deviceKeysExchanged = true;
+              yield* appendEntityAudit({
+                event: "device_key_enrolled",
+                hostId: probe.descriptor.environmentId,
+                environmentId: peerIdentity.value.environmentId,
+                detail: `Enrolled ${peerIdentity.value.label}'s device key (${peerIdentity.value.device.keyStorage}).`,
+              }).pipe(Effect.ignore);
+            }
+          }
+          const [descriptor, selfDevice, selfStatus] = yield* Effect.all([
+            (yield* ServerEnvironment.ServerEnvironment).getDescriptor,
+            identity.deviceIdentity,
+            identity.status.pipe(Effect.option),
+          ]);
+          const enrollAck = yield* postPeerJson(
+            client,
+            resolved.value,
+            TESS_ENTITY_PEER_ENROLL_DEVICE_PATH,
+            {
+              environmentId: descriptor.environmentId,
+              label: descriptor.label,
+              device: selfDevice,
+              operations:
+                Option.isSome(selfStatus) && selfStatus.value.helperAvailable
+                  ? [
+                      ...(selfStatus.value.cameraAvailable ? (["face_verify"] as const) : []),
+                      ...(selfStatus.value.touchIdAvailable ? (["biometric_verify"] as const) : []),
+                    ]
+                  : [],
+            },
+          );
+          const enrollAckDecoded = decodePeerEnrollAck(enrollAck);
+          peerEnrolled = Option.isSome(enrollAckDecoded) && enrollAckDecoded.value.enrolled;
+        }
+
+        const enrolled = yield* enrollTailscaleNode(entity, node);
+        if (enrolled.host === null) {
+          return HttpServerResponse.jsonUnsafe(
+            { error: "tess_not_running", install: installHint(node) },
+            { status: 409, headers: NO_STORE },
+          );
+        }
+        yield* appendEntityAudit({
+          event: "pairing_completed",
+          hostId: enrolled.host.hostId,
+          environmentId: probe.descriptor.environmentId,
+          detail: `${enrolled.host.label} joined the ownership group; device keys exchanged: ${deviceKeysExchanged}, peer enrolled us: ${peerEnrolled}.`,
+        }).pipe(Effect.ignore);
         return HttpServerResponse.jsonUnsafe(
-          { host: enrolled.host, membership: enrolled.membership },
+          {
+            host: enrolled.host,
+            membership: enrolled.membership,
+            link,
+            deviceKeysExchanged,
+            peerEnrolled,
+          },
           { headers: NO_STORE },
         );
       }).pipe(
@@ -1205,7 +1471,7 @@ const entityTailscalePairRoute = (entity: TessEntityServiceModule.TessEntityServ
           TessEntityError: (error) => Effect.succeed(entityErrorResponse(error)),
         }),
       );
-    }),
+    }).pipe(Effect.provide(hostServices)),
   );
 
 const entityAuthStatusRoute = HttpRouter.add(
@@ -1470,11 +1736,149 @@ const entityPeerDeactivateRoute = (entity: TessEntityServiceModule.TessEntitySer
     }),
   );
 
+/** The device key this machine signs attestations with, plus what it can verify locally. */
+const entityPeerDeviceIdentityRoute = (hostServices: EntityRouteHostServices) =>
+  HttpRouter.add(
+    "POST",
+    TESS_ENTITY_PEER_DEVICE_IDENTITY_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitPeer;
+      if (refused) return refused;
+      const identity = yield* IdentityVerification.IdentityVerificationService;
+      const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+      const [device, descriptor, status] = yield* Effect.all([
+        identity.deviceIdentity,
+        serverEnvironment.getDescriptor,
+        identity.status.pipe(Effect.option),
+      ]);
+      const helperAvailable = Option.isSome(status) && status.value.helperAvailable;
+      const response: TessEntityPeerDeviceIdentityResponse = {
+        environmentId: descriptor.environmentId,
+        label: descriptor.label,
+        device,
+        operations: [
+          ...(helperAvailable && status.value.cameraAvailable ? (["face_verify"] as const) : []),
+          ...(helperAvailable && status.value.touchIdAvailable
+            ? (["biometric_verify"] as const)
+            : []),
+        ],
+      };
+      return HttpServerResponse.jsonUnsafe(response, { headers: NO_STORE });
+    }).pipe(Effect.provide(hostServices)),
+  );
+
+/** A linked machine registering its device signing key here, during pairing. */
+const entityPeerEnrollDeviceRoute = (hostServices: EntityRouteHostServices) =>
+  HttpRouter.add(
+    "POST",
+    TESS_ENTITY_PEER_ENROLL_DEVICE_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitPeer;
+      if (refused) return refused;
+      const body = yield* readEntityBody(decodeEntityPeerEnrollDevice);
+      if (body === undefined) return invalidBody("invalid_request");
+      const identity = yield* IdentityVerification.IdentityVerificationService;
+      const enrolled = yield* identity
+        .enrollDevice({
+          deviceId: body.device.deviceId,
+          environmentId: body.environmentId,
+          label: body.label,
+          publicKey: body.device.publicKey,
+          keyStorage: body.device.keyStorage,
+          source: "pairing",
+          operations: body.operations,
+        })
+        .pipe(Effect.option);
+      if (Option.isNone(enrolled)) return refusal(400, "invalid_device_key");
+      yield* appendEntityAudit({
+        event: "device_key_enrolled",
+        hostId: body.environmentId,
+        environmentId: body.environmentId,
+        detail: `Enrolled ${body.label}'s device key (${body.device.keyStorage}) over the peer link.`,
+      }).pipe(Effect.ignore);
+      return HttpServerResponse.jsonUnsafe({ enrolled: true }, { headers: NO_STORE });
+    }).pipe(Effect.provide(hostServices)),
+  );
+
+/**
+ * Runs a device-bound operation here for the linked host: today only owner verification,
+ * which prompts this machine's owner via the local identity helper and returns the signed
+ * attestation. Raw media never crosses the link.
+ */
+const entityPeerDeviceExecuteRoute = (hostServices: EntityRouteHostServices) =>
+  HttpRouter.add(
+    "POST",
+    TESS_ENTITY_PEER_DEVICE_EXECUTE_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitPeer;
+      if (refused) return refused;
+      const body = yield* readEntityBody(decodeEntityPeerDeviceExecute);
+      if (body === undefined) return invalidBody("invalid_request");
+      const reject = (failure: string): HttpServerResponse.HttpServerResponse =>
+        HttpServerResponse.jsonUnsafe(
+          {
+            executionId: body.executionId,
+            ok: false,
+            failure,
+          } satisfies TessCallerDeviceExecutionResult,
+          { headers: NO_STORE },
+        );
+      if (body.operation !== "face_verify" && body.operation !== "biometric_verify") {
+        return reject("unsupported_operation");
+      }
+      const verifyInput = decodePeerVerifyInput(body.inputJson);
+      if (Option.isNone(verifyInput)) return reject("invalid_input");
+      // The action the peer claims must equal the action it asks this device to sign for.
+      if (verifyInput.value.action !== body.action) return reject("action_mismatch");
+      const identity = yield* IdentityVerification.IdentityVerificationService;
+      const verification = yield* identity
+        .verify({
+          ...verifyInput.value,
+          preferTouchId: body.operation === "biometric_verify",
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      const result: TessCallerDeviceExecutionResult =
+        verification !== null && verification.verified
+          ? { executionId: body.executionId, ok: true, attestation: verification }
+          : {
+              executionId: body.executionId,
+              ok: false,
+              failure:
+                verification !== null && !verification.verified
+                  ? verification.reason
+                  : "helper_unavailable",
+            };
+      return HttpServerResponse.jsonUnsafe(result, { headers: NO_STORE });
+    }).pipe(Effect.provide(hostServices)),
+  );
+
+const entityAuditRoute = (hostServices: EntityRouteHostServices) =>
+  HttpRouter.add(
+    "GET",
+    TESS_ENTITY_AUDIT_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admit;
+      if (refused) return refused;
+      const entries = yield* readEntityAudit.pipe(Effect.orElseSucceed(() => []));
+      return HttpServerResponse.jsonUnsafe({ entries }, { headers: NO_STORE });
+    }).pipe(Effect.provide(hostServices)),
+  );
+
 // Entity routes capture the ownership service while the router layer is built. That keeps the
 // long-lived service in the server scope without leaking it into every request's environment type.
 const entityRoutes = Layer.unwrap(
   Effect.gen(function* () {
     const entity = yield* TessEntityServiceModule.TessEntityService;
+    const hostServices = yield* Effect.context<
+      | ServerConfig.ServerConfig
+      | FileSystem.FileSystem
+      | Path.Path
+      | HttpClient.HttpClient
+      | ChildProcessSpawner.ChildProcessSpawner
+      | IdentityVerification.IdentityVerificationService
+      | ServerEnvironment.ServerEnvironment
+      | PeerLinks.PeerLinks
+    >();
     return Layer.mergeAll(
       entityStatusRoute(entity),
       entityHostsRoute(entity),
@@ -1482,9 +1886,9 @@ const entityRoutes = Layer.unwrap(
       entityPinRoute(entity),
       entityPolicyRoute(entity),
       entityMembershipRoute(entity),
-      entityTailscaleStatusRoute(entity),
-      entityTailscaleConnectRoute(entity),
-      entityTailscalePairRoute(entity),
+      entityTailscaleStatusRoute(entity, hostServices),
+      entityTailscaleConnectRoute(entity, hostServices),
+      entityTailscalePairRoute(entity, hostServices),
       entityAuthStatusRoute,
       entityAuthRegisterRoute,
       entityAuthChallengeRoute,
@@ -1500,6 +1904,10 @@ const entityRoutes = Layer.unwrap(
       entityPeerChangesSinceRoute(entity),
       entityPeerActivateRoute(entity),
       entityPeerDeactivateRoute(entity),
+      entityPeerDeviceIdentityRoute(hostServices),
+      entityPeerEnrollDeviceRoute(hostServices),
+      entityPeerDeviceExecuteRoute(hostServices),
+      entityAuditRoute(hostServices),
     );
   }),
 );
@@ -1530,6 +1938,7 @@ const runtimeRoutes = Layer.mergeAll(
   statusRoute,
   turnRoute,
   policyRoute,
+  callingDeviceRoute,
   confirmRoute,
   abortRoute,
   resetRoute,

@@ -66,6 +66,7 @@ import { speechStreamRouteLayer } from "./speech/stream.ts";
 import { wakeWordStreamRouteLayer } from "./speech/wakeStream.ts";
 // tess: Tess's fast server-side agent runtime
 import * as TessHttp from "./tess/http.ts";
+import * as TessCallerDeviceBridge from "./tess/TessCallerDeviceBridge.ts";
 import * as TessModelClient from "./tess/TessModelClient.ts";
 import * as TessContextService from "./tess/TessContextService.ts";
 import * as TessIntentDecisionService from "./tess/TessIntentDecisionService.ts";
@@ -964,6 +965,7 @@ const layerTessIntent = TessIntentDecisionService.layer.pipe(
 const layerTessRuntime = Layer.mergeAll(
   TessKernel.layer,
   layerTessRuntimeCore,
+  TessCallerDeviceBridge.layer.pipe(Layer.provide(PeerLinks.layer)),
   layerTessMemory,
   layerTessProfile,
   layerTessLive,

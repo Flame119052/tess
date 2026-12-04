@@ -260,6 +260,7 @@ export const layer = Layer.effect(
           { role: "assistant", content: encodeUnknownJson(decision) },
         ],
         tools: [],
+        confirmations: [],
         meta: {
           thread_id: "tess-runtime:intent-decision",
           title: "Tess intent decision",
