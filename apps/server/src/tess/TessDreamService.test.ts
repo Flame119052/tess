@@ -1,3 +1,4 @@
+import type { TessSessionArchiveRecord, TessSessionArchiveSummary } from "@t3tools/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -68,6 +69,7 @@ it.effect("reviews a sourced dream and refuses rollback after a later edit", () 
         },
       ]),
     );
+    if (!dreamId) throw new Error("Expected dream proposal");
     const dream = yield* service.get(dreamId);
     expect(dream.model).toBe("synthetic-model");
     expect(dream.changes[0]?.sources[0]?.id).toBe(source);
@@ -390,7 +392,7 @@ it.effect("replays only matching scrubbed session evidence into the dream model"
         total_ms: 1,
       },
     };
-    const summary = {
+    const summary: TessSessionArchiveSummary = {
       sessionId: "archive-1",
       logicalSessionId: "default",
       state: "ended" as const,
@@ -399,6 +401,12 @@ it.effect("replays only matching scrubbed session evidence into the dream model"
       endedAt: "1970-01-01T00:00:00.000Z",
       endReason: "grace_expired" as const,
       summary: null,
+      pinnedRaw: false,
+      compactedAt: null,
+      rawRetentionExpiresAt: null,
+      dreamPending: false,
+      dreamAttempts: 0,
+      dreamNextRetryAt: null,
       messageCount: 1,
       traceCount: 1,
     };
@@ -417,7 +425,7 @@ it.effect("replays only matching scrubbed session evidence into the dream model"
               messages: [{ role: "user" as const, content: "unrelated-private-canary" }],
             },
           ],
-        }),
+        } satisfies TessSessionArchiveRecord),
     });
     const model = Layer.mock(TessModelClient.TessModelClient)({
       streamChat: (request) => {
