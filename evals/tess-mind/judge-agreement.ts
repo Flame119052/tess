@@ -1,4 +1,4 @@
-// Do batched grades match single grades, and does Neon agree with Terra? Re-grades saved LoCoMo
+// Do batched grades match single grades, and does the free GLM judge agree with Terra? Re-grades saved LoCoMo
 // answers with Mem0's prompt three ways and prints agreement. Usage: judge-agreement.ts --from <result.json>
 import * as NodeFS from "node:fs";
 import * as NodeUtil from "node:util";
@@ -9,7 +9,7 @@ import {
   judgeChat,
   mapLimit,
   mem0JudgeMessages,
-  NEON_JUDGE,
+  GLM_JUDGE,
   newUsage,
   perItem,
   TERRA,
@@ -32,8 +32,8 @@ const items = rows
   .filter((x) => x.answer)
   .slice(0, Number(values.n));
 const verdict = (text: string) => /\bCORRECT\b/i.test(text) && !/\bWRONG\b/i.test(text);
-const usage = { single: newUsage(), batched: newUsage(), neon: newUsage() };
-const [single, batched, neon] = await Promise.all([
+const usage = { single: newUsage(), batched: newUsage(), glm: newUsage() };
+const [single, batched, glm] = await Promise.all([
   mapLimit(items, 4, async (x) =>
     verdict(
       (
@@ -55,7 +55,7 @@ const [single, batched, neon] = await Promise.all([
   Promise.all(
     items.map(async (x) =>
       verdict(
-        await judgeChat(NEON_JUDGE, mem0JudgeMessages(x.question, x.gold, x.answer), usage.neon),
+        await judgeChat(GLM_JUDGE, mem0JudgeMessages(x.question, x.gold, x.answer), usage.glm),
       ),
     ),
   ),
@@ -77,10 +77,10 @@ console.log(
       correctRate: {
         terraSingle: single.filter(Boolean).length / items.length,
         terraBatched: batched.filter(Boolean).length / items.length,
-        neonBatched: neon.filter(Boolean).length / items.length,
+        glmBatched: glm.filter(Boolean).length / items.length,
       },
       batchedVsSingle: { agree: agree(single, batched), kappa: +kappa(single, batched).toFixed(2) },
-      neonVsTerra: { agree: agree(batched, neon), kappa: +kappa(batched, neon).toFixed(2) },
+      glmVsTerra: { agree: agree(batched, glm), kappa: +kappa(batched, glm).toFixed(2) },
       perItem: Object.fromEntries(
         Object.entries(usage).map(([k, u]) => [k, perItem(u, items.length)]),
       ),

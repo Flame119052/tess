@@ -300,3 +300,38 @@ export async function claudeChat(
 }
 
 export const closeFrontier = () => devin?.close();
+
+/** OpenCode's `run` in an empty folder, for free hosted judges (e.g. NVIDIA's GLM flash). */
+export async function opencodeChat(
+  model: string,
+  messages: readonly ChatMessage[],
+): Promise<FrontierReply> {
+  const system = systemOf(messages);
+  const prompt =
+    `${system ? `${system}\n\n` : ""}${transcript(messages)}\n\n` +
+    "Answer directly in text. Do not run commands, read files or use any tool.";
+  const out = await run(
+    "opencode",
+    ["run", "-m", model, "--archived", "--format", "json", prompt],
+    "",
+  );
+  let text = "";
+  let promptTokens = 0;
+  let completionTokens = 0;
+  for (const line of out.split("\n")) {
+    if (!line.trim()) continue;
+    const event = JSON.parse(line) as {
+      type?: string;
+      error?: { message?: string };
+      part?: { type?: string; text?: string; tokens?: { input?: number; output?: number } };
+    };
+    if (event.type === "error") throw new Error(`opencode: ${event.error?.message ?? line}`);
+    if (event.part?.type === "text" && event.part.text) text += event.part.text;
+    if (event.part?.tokens) {
+      promptTokens += event.part.tokens.input ?? 0;
+      completionTokens += event.part.tokens.output ?? 0;
+    }
+  }
+  if (!text.trim()) throw new Error("opencode: empty reply");
+  return { text: text.trim(), promptTokens, completionTokens };
+}

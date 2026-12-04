@@ -4,7 +4,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { agyChat, claudeChat, codexChat, devinChat } from "./frontier.ts";
+import { agyChat, claudeChat, codexChat, devinChat, opencodeChat } from "./frontier.ts";
 
 export interface ChatMessage {
   readonly role: "system" | "user" | "assistant";
@@ -18,7 +18,7 @@ export interface ModelEndpoint {
   /** Real-thread data may only go to loopback endpoints. */
   readonly local: boolean;
   /** How it is called: an OpenAI-compatible URL, `codex exec`, or Devin's ACP server. */
-  readonly kind?: "openai" | "codex" | "devin-acp" | "agy" | "claude";
+  readonly kind?: "openai" | "codex" | "devin-acp" | "agy" | "claude" | "opencode";
   readonly thought?: string;
 }
 
@@ -42,19 +42,20 @@ export const TERRA: ModelEndpoint = {
   local: false,
   kind: "codex",
 };
-export const NEON_JUDGE: ModelEndpoint = {
-  name: "gemini-4-neon-medium (Antigravity)",
-  baseUrl: "agy",
-  model: "gemini-4-neon-medium",
-  local: false,
-  kind: "agy",
-};
 export const HAIKU: ModelEndpoint = {
   name: "claude-haiku-5-5 (Claude subscription)",
   baseUrl: "claude-cli",
   model: "claude-haiku-5-5",
   local: false,
   kind: "claude",
+};
+/** Free hosted judge for iterating; final numbers use Terra. */
+export const GLM_JUDGE: ModelEndpoint = {
+  name: "glm-5.3-flash (NVIDIA via OpenCode)",
+  baseUrl: "opencode",
+  model: "nvidia/z-ai/glm-5.3-flash",
+  local: false,
+  kind: "opencode",
 };
 export const SWE_ANSWERER: ModelEndpoint = {
   name: "swe-2-1-medium, thought high (Devin ACP)",
@@ -66,11 +67,11 @@ export const SWE_ANSWERER: ModelEndpoint = {
 };
 /**
  * `TESS_EVAL_TIER=cheap` runs the local MLX pair. The default is SWE-2.1 answering and Terra
- * grading; `TESS_EVAL_JUDGE=neon|haiku` swaps the grader when Codex usage runs high.
+ * grading; `TESS_EVAL_JUDGE=glm|haiku` swaps the grader (Gemini/Neon is off-limits).
  */
 export const EVAL_TIER = process.env.TESS_EVAL_TIER === "cheap" ? "cheap" : "frontier";
 export const ANSWERER = EVAL_TIER === "cheap" ? LOCAL_ANSWERER : SWE_ANSWERER;
-const JUDGES: Record<string, ModelEndpoint> = { terra: TERRA, neon: NEON_JUDGE, haiku: HAIKU };
+const JUDGES: Record<string, ModelEndpoint> = { terra: TERRA, glm: GLM_JUDGE, haiku: HAIKU };
 const judgeOverride = process.env.TESS_EVAL_JUDGE ? JUDGES[process.env.TESS_EVAL_JUDGE] : undefined;
 export const JUDGE = judgeOverride ?? (EVAL_TIER === "cheap" ? LOCAL_JUDGE : TERRA);
 
@@ -162,7 +163,9 @@ export async function chat(
               ? await agyChat(endpoint.model, messages)
               : endpoint.kind === "claude"
                 ? await claudeChat(endpoint.model, messages)
-                : await devinChat(endpoint.model, endpoint.thought ?? "high", messages);
+                : endpoint.kind === "opencode"
+                  ? await opencodeChat(endpoint.model, messages)
+                  : await devinChat(endpoint.model, endpoint.thought ?? "high", messages);
         const result: ChatResult = {
           ...reply,
           ms: Math.round(performance.now() - started),
