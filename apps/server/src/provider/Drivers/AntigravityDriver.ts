@@ -16,6 +16,7 @@ import {
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -84,6 +85,7 @@ import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/
 import {
   enrichProviderSnapshotWithVersionAdvisory,
   makeManualOnlyProviderMaintenanceCapabilities,
+  makeSelfUpdateProviderMaintenanceCapabilities,
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
 import { discoverAntigravitySkills, resolveAntigravityUserHome } from "./AntigravitySkills.ts";
@@ -597,12 +599,43 @@ export const AntigravityDriver: ProviderDriver<
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     );
 
+    // An instance that names its own binary keeps it; otherwise T3 Code installs and updates its own.
+    const ownsInstallation = settings.binaryPath === undefined;
     const maintenanceCapabilities = {
-      ...makeManualOnlyProviderMaintenanceCapabilities({
-        provider: DRIVER,
-        packageName: null,
-        ...(settings.binaryPath ? { installPath: settings.binaryPath } : {}),
-      }),
+      ...(ownsInstallation
+        ? makeSelfUpdateProviderMaintenanceCapabilities({
+            provider: DRIVER,
+            packageName: null,
+            selfUpdate: {
+              command: "antigravity install",
+              lockKey: "antigravity-install",
+              run: installation.start.pipe(
+                Effect.map((state) =>
+                  state.phase === "succeeded"
+                    ? { exitCode: 0 as number | null, stdout: "", stderr: "" }
+                    : {
+                        exitCode: 1 as number | null,
+                        stdout: "",
+                        stderr: state.message ?? "The Antigravity install did not finish.",
+                      },
+                ),
+                Effect.catchCause((cause) => {
+                  const error = Cause.squash(cause);
+                  return Effect.succeed({
+                    exitCode: 1 as number | null,
+                    stdout: "",
+                    stderr:
+                      error instanceof Error ? error.message : "The Antigravity install failed.",
+                  });
+                }),
+              ),
+            },
+          })
+        : makeManualOnlyProviderMaintenanceCapabilities({
+            provider: DRIVER,
+            packageName: null,
+            ...(settings.binaryPath ? { installPath: settings.binaryPath } : {}),
+          })),
       latestVersionCacheKey: "antigravity-native-release",
       lookupLatestVersion: installation.checkForUpdate.pipe(
         Effect.andThen(installation.state),
