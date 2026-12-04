@@ -571,6 +571,38 @@ export const TessRuntimeBrainCatalog = Schema.Struct({
 });
 export type TessRuntimeBrainCatalog = typeof TessRuntimeBrainCatalog.Type;
 
+export interface TessHarnessLeanProfile {
+  readonly driverKind: string;
+  readonly label: string;
+  readonly status: "lean" | "partial";
+  readonly detail: string;
+}
+
+/** Officially supported lean posture by harness; provider instances supply the live connection state. */
+export const TESS_HARNESS_LEAN_PROFILES: ReadonlyArray<TessHarnessLeanProfile> = [
+  {
+    driverKind: "claudeAgent",
+    label: "Claude Code",
+    status: "lean",
+    detail:
+      "Official Agent SDK custom prompt, no built-in tools or skills, no project settings, and scoped MCP connectors. Endpoint-managed policy may still apply.",
+  },
+  {
+    driverKind: "codex",
+    label: "Codex",
+    status: "lean",
+    detail:
+      "Official app-server ephemeral read-only thread with project documents, hosted search, coding features, hooks, and skills disabled.",
+  },
+  {
+    driverKind: "acpRegistry",
+    label: "ACP providers",
+    status: "partial",
+    detail:
+      "Official ACP MCP negotiation and model selection are used. ACP has no standard tool stripping, replacement system prompt, or per-server tool allowlist.",
+  },
+];
+
 /** API-key modes stay explicit options; subscription mode names an instance and may omit its model. */
 export const TessRuntimeBrainSelection = Schema.Struct({
   providerMode: TessRuntimeProviderMode,

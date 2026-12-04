@@ -30,6 +30,8 @@ import {
   type SpeechModelUnloadTimeout,
   type VoiceShortcutMode,
 } from "@t3tools/contracts";
+import * as Option from "effect/Option";
+
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { resolveSpeechPostProcessingModelSelection } from "@t3tools/shared/serverSettings";
 import {
@@ -86,8 +88,12 @@ import {
   resolveAppModelSelectionState,
 } from "../../modelSelection";
 import { useTextGenerationTargets } from "../../textGenerators";
-import { useEnvironmentProviders, useEnvironments } from "../../state/environments";
-import { useEnvironmentScope } from "../../state/session";
+import {
+  useEnvironmentProviders,
+  useEnvironments,
+  usePrimaryEnvironmentId,
+} from "../../state/environments";
+import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
 import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
 import {
   useEnvironmentSpeechInput,
@@ -137,6 +143,7 @@ import { ModelBenchmarks, orderSpeechLanguages } from "./SpeechModelComparison";
 import { languageLabel, SpeechLanguageSelect } from "./SpeechLanguageSelect";
 import { filterSpeechModels, type SpeechModelSort } from "./speechModelBrowser";
 import { AdvancedSettings } from "./AdvancedSettings";
+import { TessRuntimeSettingsSection } from "./TessRuntimeSettingsSection";
 import { TessVoiceSettingsSection } from "./TessVoiceSettingsSection";
 import {
   SETTINGS_PICKER_TRIGGER_CLASSNAME,
@@ -1366,6 +1373,8 @@ export function VoiceSettingsPanel() {
   const { environments } = useEnvironments();
   const [microphones, setMicrophones] = useState<BrowserMicrophone[]>([]);
   const prepared = destination.cloudProvider ? null : destination.prepared;
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const runtimePrepared = Option.getOrNull(usePreparedConnection(primaryEnvironmentId));
   const catalog = useVoiceModels(prepared);
 
   const refreshMicrophones = useStableCallback(async () => {
@@ -1931,6 +1940,7 @@ export function VoiceSettingsPanel() {
       </SettingsSection>
 
       <TessVoiceSettingsSection prepared={prepared} />
+      <TessRuntimeSettingsSection prepared={runtimePrepared} />
     </SettingsPageContainer>
   );
 }
