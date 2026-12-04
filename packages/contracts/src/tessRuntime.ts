@@ -3,6 +3,12 @@ import * as Schema from "effect/Schema";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
+import {
+  TESS_MIND_SWE_MODEL,
+  TESS_MIND_SWE_PROVIDER_INSTANCE_ID,
+  TESS_MIND_TERRA_MODEL,
+  TESS_MIND_TERRA_PROVIDER_INSTANCE_ID,
+} from "./tessMind.ts";
 import { SettingsSecretValue } from "./settingsSecretValue.ts";
 
 export const TESS_RUNTIME_STATUS_PATH = "/api/tess/runtime/status";
@@ -388,12 +394,21 @@ export const TessRuntimeRoleModelOverrides = Schema.Struct({
 });
 export type TessRuntimeRoleModelOverrides = typeof TessRuntimeRoleModelOverrides.Type;
 
+const terraSelection = (): TessRuntimeRoleModelSelection => ({
+  instanceId: ProviderInstanceId.make(TESS_MIND_TERRA_PROVIDER_INSTANCE_ID),
+  model: TESS_MIND_TERRA_MODEL,
+});
+const sweSelection = (): TessRuntimeRoleModelSelection => ({
+  instanceId: ProviderInstanceId.make(TESS_MIND_SWE_PROVIDER_INSTANCE_ID),
+  model: TESS_MIND_SWE_MODEL,
+});
+
 const DEFAULT_TESS_RUNTIME_ROLE_MODEL_OVERRIDES: TessRuntimeRoleModelOverrides = {
-  dreaming: null,
-  selfImprovementScout: null,
-  selfImprovementResearcher: null,
-  selfImprovementReviewer: null,
-  evalJudge: null,
+  dreaming: terraSelection(),
+  selfImprovementScout: terraSelection(),
+  selfImprovementResearcher: terraSelection(),
+  selfImprovementReviewer: terraSelection(),
+  evalJudge: sweSelection(),
 };
 
 /** A role-model patch. Null clears that role's override, so the role falls back to the brain. */

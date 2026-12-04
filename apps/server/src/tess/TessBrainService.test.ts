@@ -487,6 +487,13 @@ describe("TessBrainService", () => {
               tessRuntime: {
                 ...DEFAULT_TESS_RUNTIME_CONFIG,
                 providerMode: "subscription-cli",
+                roleModels: {
+                  dreaming: null,
+                  selfImprovementScout: null,
+                  selfImprovementResearcher: null,
+                  selfImprovementReviewer: null,
+                  evalJudge: null,
+                },
               },
             },
           }),

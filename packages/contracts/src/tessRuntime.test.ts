@@ -3,6 +3,12 @@ import * as Schema from "effect/Schema";
 
 import { ProviderInstanceId } from "./providerInstance.ts";
 import {
+  TESS_MIND_SWE_MODEL,
+  TESS_MIND_SWE_PROVIDER_INSTANCE_ID,
+  TESS_MIND_TERRA_MODEL,
+  TESS_MIND_TERRA_PROVIDER_INSTANCE_ID,
+} from "./tessMind.ts";
+import {
   DEFAULT_TESS_RUNTIME_CONFIG,
   TESS_RUNTIME_ROLE_MODEL_OVERRIDE_ROLES,
   TessRuntimeConfig,
@@ -24,22 +30,55 @@ const configuredBrain = {
 };
 
 describe("Tess runtime role models", () => {
-  it("defaults every override to null and resolves every role to the brain", () => {
+  it("defaults mind roles to Terra and the judge to SWE while the brain stays automatic", () => {
     const config = decodeConfig({});
+    const terra = {
+      instanceId: ProviderInstanceId.make(TESS_MIND_TERRA_PROVIDER_INSTANCE_ID),
+      model: TESS_MIND_TERRA_MODEL,
+    };
 
     expect(config.roleModels).toEqual({
-      dreaming: null,
-      selfImprovementScout: null,
-      selfImprovementResearcher: null,
-      selfImprovementReviewer: null,
-      evalJudge: null,
+      dreaming: terra,
+      selfImprovementScout: terra,
+      selfImprovementResearcher: terra,
+      selfImprovementReviewer: terra,
+      evalJudge: {
+        instanceId: ProviderInstanceId.make(TESS_MIND_SWE_PROVIDER_INSTANCE_ID),
+        model: TESS_MIND_SWE_MODEL,
+      },
     });
-    for (const role of ["brain", ...TESS_RUNTIME_ROLE_MODEL_OVERRIDE_ROLES] as const) {
+    expect(resolveTessRuntimeRoleModel(config, "brain")).toEqual({
+      providerMode: "subscription-cli",
+      providerInstanceId: "",
+      model: "",
+      inherited: false,
+    });
+    expect(resolveTessRuntimeRoleModel(config, "dreaming")).toEqual({
+      providerMode: "subscription-cli",
+      providerInstanceId: TESS_MIND_TERRA_PROVIDER_INSTANCE_ID,
+      model: TESS_MIND_TERRA_MODEL,
+      inherited: false,
+    });
+  });
+
+  it("resolves every cleared role back to the brain", () => {
+    const config = {
+      ...configuredBrain,
+      roleModels: {
+        dreaming: null,
+        selfImprovementScout: null,
+        selfImprovementResearcher: null,
+        selfImprovementReviewer: null,
+        evalJudge: null,
+      },
+    };
+
+    for (const role of TESS_RUNTIME_ROLE_MODEL_OVERRIDE_ROLES) {
       expect(resolveTessRuntimeRoleModel(config, role)).toEqual({
         providerMode: "subscription-cli",
-        providerInstanceId: "",
-        model: "",
-        inherited: role !== "brain",
+        providerInstanceId: "claude-main",
+        model: "claude-haiku-5-5",
+        inherited: true,
       });
     }
   });
@@ -49,6 +88,7 @@ describe("Tess runtime role models", () => {
       ...configuredBrain,
       roleModels: {
         ...configuredBrain.roleModels,
+        dreaming: null,
         selfImprovementScout: {
           instanceId: ProviderInstanceId.make("opencode-main"),
           model: "opencode/deepseek-v4.1-flash-free",
