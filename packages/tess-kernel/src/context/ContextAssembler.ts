@@ -2,8 +2,8 @@ import type { Genome } from "../genome/GenomeStore.ts";
 import { sha256 } from "../ledger/HashChainLedger.ts";
 import { fit } from "./budget.ts";
 
-const caps = { voice: 350, chat: 1500, briefing: 2500 } as const;
-type Mode = keyof typeof caps;
+const defaultCaps = { voice: 350, chat: 1500, briefing: 2500 } as const;
+type Mode = keyof typeof defaultCaps;
 const rules =
   "Voice: one short spoken answer. Chat: answer directly. Morning briefing: summarize changes and decisions.";
 function publicIdentity({ constitution, dials }: Pick<Genome, "constitution" | "dials">) {
@@ -30,6 +30,10 @@ interface Session {
   vendorPrompt?: string;
   instructions?: string;
   toolDefinitions?: string;
+  /** Overrides the derived private block. Pass an empty string for context-only probes. */
+  privateBlock?: string;
+  /** Prototype and eval harnesses may tune caps without copying the assembler. */
+  caps?: Partial<Record<Mode, number>>;
 }
 interface Turn {
   mode: Mode;
@@ -108,9 +112,11 @@ export class ContextAssembler {
   readonly prefix: string;
   readonly prefixHash: string;
   readonly #private: string | undefined;
+  readonly #caps: Record<Mode, number>;
   readonly genomeGeneration: string;
   constructor(session: Session) {
     this.genomeGeneration = session.genomeGeneration;
+    this.#caps = { ...defaultCaps, ...session.caps };
     this.prefix = [
       session.vendorPrompt,
       session.instructions,
@@ -121,18 +127,22 @@ export class ContextAssembler {
       .join("\n\n");
     this.prefixHash = sha256(this.prefix);
     if (session.retentionOk === true) {
-      const preferences = session.genome.preferences.filter(
-        (p) => p.scope === "global" || p.scope === session.project,
-      );
-      this.#private = fit(
-        [
-          `Open proposals: ${session.openProposals}`,
-          session.ownerProfile,
-          ...preferences.map((p) => `${p.key}: ${p.value}`),
-          session.projectSummary,
-        ].join("\n"),
-        800,
-      );
+      if (session.privateBlock !== undefined) {
+        this.#private = session.privateBlock.trim().length > 0 ? session.privateBlock : undefined;
+      } else {
+        const preferences = session.genome.preferences.filter(
+          (p) => p.scope === "global" || p.scope === session.project,
+        );
+        this.#private = fit(
+          [
+            `Open proposals: ${session.openProposals}`,
+            session.ownerProfile,
+            ...preferences.map((p) => `${p.key}: ${p.value}`),
+            session.projectSummary,
+          ].join("\n"),
+          800,
+        );
+      }
     }
   }
 
@@ -163,7 +173,7 @@ export class ContextAssembler {
       );
     if (turn.sources !== undefined) {
       const base = tail.join("\n");
-      const remaining = Math.max(0, caps[turn.mode] - byteLength(base) - 1);
+      const remaining = Math.max(0, this.#caps[turn.mode] - byteLength(base) - 1);
       const budgeted = budgetContextSources(turn.sources, remaining);
       if (budgeted.text) tail.push(budgeted.text);
     }
@@ -171,7 +181,7 @@ export class ContextAssembler {
       prefix: this.prefix,
       prefixHash: this.prefixHash,
       ...(privateAllowed ? { privateBlock: this.#private } : {}),
-      tail: fit(tail.join("\n"), caps[turn.mode]),
+      tail: fit(tail.join("\n"), this.#caps[turn.mode]),
     };
   }
 }

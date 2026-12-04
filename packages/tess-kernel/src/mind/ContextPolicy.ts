@@ -13,6 +13,8 @@ export const CONTEXT_SLOTS = [
   "graph",
   "skills",
   "dream_briefing",
+  "project_memory",
+  "pending_notifications",
 ] as const;
 export type ContextSlot = (typeof CONTEXT_SLOTS)[number];
 
@@ -130,6 +132,23 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyKnobs = {
       voiceBytes: 0,
       textBytes: 300,
       halfLifeHours: 36,
+    }),
+    project_memory: slot({
+      trigger: "relevant",
+      priority: 78,
+      voiceBytes: 120,
+      textBytes: 600,
+      minRelevance: 0.55,
+      maxItems: 2,
+    }),
+    pending_notifications: slot({
+      trigger: "notable",
+      priority: 96,
+      voiceBytes: 100,
+      textBytes: 240,
+      minRelevance: 0.7,
+      halfLifeHours: 24,
+      maxItems: 2,
     }),
   },
   voiceTotalBytes: 520,
@@ -518,5 +537,9 @@ export function slotLabel(slot: ContextSlot): string {
       return "Skill";
     case "dream_briefing":
       return "Briefing";
+    case "project_memory":
+      return "Project memory";
+    case "pending_notifications":
+      return "Notifications";
   }
 }
