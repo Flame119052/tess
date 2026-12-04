@@ -894,6 +894,29 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
             ),
             Effect.orElseSucceed(() => null),
           ),
+          // A command override is the user's own install, so only T3's managed copy updates here.
+          ...(effectiveConfig.commandPath
+            ? {}
+            : {
+                selfUpdate: {
+                  command: `${effectiveConfig.agentId} (installed by T3 Code)`,
+                  lockKey: `acp-registry\0${effectiveConfig.agentId}`,
+                  run: catalog.updateAction(effectiveConfig, processEnvironment).pipe(
+                    Effect.flatMap((action) =>
+                      action === undefined
+                        ? Effect.succeed({
+                            exitCode: 1 as number | null,
+                            stdout: "",
+                            stderr: "This ACP Registry agent is not installed by T3 Code.",
+                          })
+                        : action.run,
+                    ),
+                    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                    Effect.provideService(FileSystem.FileSystem, fileSystem),
+                    Effect.provideService(Path.Path, path),
+                  ),
+                },
+              }),
         }
       : MAINTENANCE;
     const withVersionAdvisory = (provider: ServerProvider, enableProviderUpdateChecks: boolean) =>

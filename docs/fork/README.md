@@ -181,9 +181,26 @@ Nightly shows the update button and the changelog on hover, like any T3 Code bui
 
 The fork release also includes the Linux server archive and AppImage.
 
+"Update everything" on the Mac moves every machine here that is behind, and each machine's own row in the update
+dialog does the same for that machine. A machine updates in whichever of these ways applies:
+
+| How the server runs                                          | What updates it                                                      |
+| ------------------------------------------------------------ | -------------------------------------------------------------------- |
+| The desktop app's own backend (the iMac, omarchy)            | the desktop app's update, on its track                               |
+| `t3 service install` — the unit runs `t3 __service-launcher` | T3 Code's service launcher, which restarts the server itself         |
+| Any other install that sets `T3CODE_SELF_UPDATE_COMMAND`     | that command, after T3 Code stages the release and points `t3` at it |
+| Anything else                                                | nothing: the row says "needs a manual update" and why                |
+
+`T3CODE_SELF_UPDATE_COMMAND` is for an install T3 Code cannot restart by itself, such as a hand-written unit that
+runs `~/.local/bin/t3` directly. T3 Code downloads and verifies the release, moves the `t3` launcher to it, runs the
+command with the version as its last argument, and the app that reconnects is what proves the new version came up.
+The command must restart the service, e.g. `systemctl --user --no-block restart t3code.service`. Machines on another
+track or on a preview build still skip, with the reason on the row.
+
 - **paperclip-vps** runs the `t3` server (`systemctl --user` unit `t3code.service`, as root). Its drop-in
   `t3code.service.d/fork-releases.conf` sets `T3CODE_RELEASE_BASE_URL` to the fork's releases, so "Update everything"
-  on the Mac updates it to the Mac's version.
+  on the Mac updates it to the Mac's version. The unit starts the launcher, so T3 Code restarts it itself and it
+  needs no updater command.
 - **omarchy** runs the desktop app unpacked under `~/.local/share/t3code/current/` (never the AppImage itself: its
   FUSE mount can vanish and kill the app). The `t3-omarchy-update.timer` user timer runs `scripts/fork/omarchy-update`
   every 15 minutes: it unpacks a new release beside the old one and points `current` at it. The new version runs the
@@ -193,6 +210,24 @@ The fork release also includes the Linux server archive and AppImage.
   `t3code.service` user unit with `Restart=on-failure`, so an OOM kill or a crash brings it back within seconds and
   the machine does not sit unreachable; quitting the app (exit 0) stays quit. `t3-omarchy-update` is not inside the
   release, so it is installed by hand: copy it to `~/.local/bin/` after changing it here.
+
+## Providers
+
+Every provider T3 Code runs is updated from T3 Code: the row button in Settings, "Update everything", and the
+`autoUpdateProviders` preference all use the same path. "Update manually using …" appears only for an install T3 Code
+cannot prove it owns. See [03_providers.md](../internals/03_providers.md).
+
+| Provider                                                                              | How it updates                                                                                             |
+| ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Codex, Claude, OpenCode, Pi                                                           | its own updater when the install is proven T3 Code's, else npm/Homebrew/mise (Claude also `claude update`) |
+| Grok                                                                                  | `grok update` for a script install, npm/Homebrew/mise otherwise                                            |
+| Cursor                                                                                | ships inside T3 Code, so it updates with the app                                                           |
+| Antigravity                                                                           | its installer path, when T3 Code owns the install                                                          |
+| ACP Registry agents (Devin, Copilot, Cline, Mistral Vibe, ZCode, DeepSeek Harness, …) | T3 Code installs the newest registry version into `~/.t3/tools/<agent>` itself                             |
+
+An ACP Registry instance that sets its own command (`commandPath`) is the user's install, so it stays manual: T3 Code
+will not replace a binary it did not write. Everything else in `~/.t3/tools` is T3 Code's, and one click installs the
+newest version beside the old one and points the instance at it.
 
 ## Branches
 

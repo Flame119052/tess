@@ -46,9 +46,11 @@ const isServerProviderUpdateError = Schema.is(ServerProviderUpdateError);
 
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
 const NATIVE_CLI_DRIVER = ProviderDriverKind.make("nativeCli");
+const MANAGED_DRIVER = ProviderDriverKind.make("managedCli");
 const OPENCODE_DRIVER = ProviderDriverKind.make("opencode");
 const CODEX_INSTANCE_ID = ProviderInstanceId.make("codex");
 const NATIVE_CLI_INSTANCE_ID = ProviderInstanceId.make("nativeCli");
+const MANAGED_INSTANCE_ID = ProviderInstanceId.make("managedCli");
 const OPENCODE_INSTANCE_ID = ProviderInstanceId.make("opencode");
 const encoder = new TextEncoder();
 
@@ -95,6 +97,12 @@ const baseNativeCliProvider: ServerProvider = {
   ...baseProvider,
   instanceId: NATIVE_CLI_INSTANCE_ID,
   driver: NATIVE_CLI_DRIVER,
+};
+
+const baseManagedProvider: ServerProvider = {
+  ...baseProvider,
+  instanceId: MANAGED_INSTANCE_ID,
+  driver: MANAGED_DRIVER,
 };
 
 const baseOpenCodeProvider: ServerProvider = {
@@ -168,6 +176,8 @@ function makeRegistry(
   initialProviders: ServerProvider | ReadonlyArray<ServerProvider> = baseProvider,
   options?: {
     readonly installedVersionAfterUpdate?: string;
+    /** What the update replaces for this driver, when T3 Code installs it itself. */
+    readonly capabilities?: ProviderMaintenanceCapabilities;
   },
 ) {
   return Effect.gen(function* () {
@@ -228,7 +238,11 @@ function makeRegistry(
       invalidateModelCaches: () => Effect.void,
       refreshModelCatalog: Effect.void,
       getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>
-        Effect.succeed(lifecycleFor(provider)),
+        Effect.succeed(
+          options?.capabilities !== undefined && provider === MANAGED_DRIVER
+            ? options.capabilities
+            : lifecycleFor(provider),
+        ),
       setProviderMaintenanceActionState,
       streamChanges: Stream.empty,
     };
@@ -312,6 +326,69 @@ describe("providerMaintenanceRunner", () => {
           ["running", "Checking for the latest version"],
           ["running", "Waiting for running provider work to finish."],
           ["running", "Running native-agent update"],
+          ["running", "Verifying the installed version"],
+          ["succeeded", "Provider updated."],
+        ],
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner((command, args) => {
+            calls.push({ command, args });
+            return { stdout: "updated" };
+          }),
+        ),
+      ),
+    );
+  });
+
+  it.effect("installs the update itself for a provider T3 Code owns", () => {
+    const calls: Array<{ command: string; args: ReadonlyArray<string> }> = [];
+    const installs: string[] = [];
+    return Effect.gen(function* () {
+      const { registry, updateStatesRef } = yield* makeRegistry(baseManagedProvider, {
+        installedVersionAfterUpdate: "1.0.1",
+        capabilities: {
+          provider: MANAGED_DRIVER,
+          packageName: null,
+          update: null,
+          latestVersion: "1.0.1",
+          selfUpdate: {
+            command: "acp-registry example-agent",
+            lockKey: "acp-registry\0example-agent",
+            run: Effect.sync(() => {
+              installs.push("example-agent");
+              return { exitCode: 0, stdout: "", stderr: "" };
+            }),
+          },
+        },
+      });
+      const updater = yield* makeTestRunner(registry, {
+        version: 1,
+        currentModels: {},
+        compatibility: [
+          {
+            driver: MANAGED_DRIVER,
+            t3CodeRange: ">=0.0.42",
+            ranges: [{ range: ">=0.0.0", status: "supported" as const }],
+          },
+        ],
+      });
+
+      const result = yield* updater.updateProvider(MANAGED_DRIVER);
+      // No installer command runs: T3 Code replaces its own copy of the agent.
+      assert.deepStrictEqual(calls, []);
+      assert.deepStrictEqual(installs, ["example-agent"]);
+      assert.strictEqual(result.providers[0]?.updateState?.status, "succeeded");
+      assert.deepStrictEqual(
+        (yield* Ref.get(updateStatesRef)).map((state) => [state.status, state.message]),
+        [
+          ["queued", "Waiting for another provider update to finish."],
+          ["running", "Checking for the latest version"],
+          ["running", "Waiting for running provider work to finish."],
+          ["running", "Running acp-registry example-agent"],
           ["running", "Verifying the installed version"],
           ["succeeded", "Provider updated."],
         ],

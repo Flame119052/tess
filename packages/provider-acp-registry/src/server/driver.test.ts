@@ -73,6 +73,7 @@ function catalogWithInspection(
     inspect: () => Effect.succeed(inspection),
     resolve: () => Effect.die("unused resolve"),
     uninstallManagedBinary: () => Effect.die("unused uninstall"),
+    updateAction: () => Effect.die("unused update action"),
   };
 }
 
