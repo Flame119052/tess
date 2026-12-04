@@ -280,14 +280,24 @@ function ProfileTab({ prepared }: { readonly prepared: Prepared }) {
     const entity =
       found.entities.find((e) => e.name.toLowerCase() === target.toLowerCase()) ??
       (found.entities.length === 1 ? found.entities[0] : undefined);
-    if (!entity)
-      throw new Error(gt("Tess doesn't know anything called {name} yet.", { name: target }));
     // Like never-say rules, an alias must be backed by his own words, so they are saved first.
     const source = await saveTessRuntimeMemory(prepared, {
       // oxlint-disable-next-line t3code/no-untranslated-copy -- stored as his words, not shown as UI copy
-      text: `When I say "${said}" I mean ${entity.name}`,
+      text: `When I say "${said}" I mean ${entity?.name ?? target}`,
       provenance: "settings",
     });
+    // A name Tess has not met yet becomes an entity, with this alias, when she next dreams.
+    if (!entity) {
+      toastManager.add({
+        type: "success",
+        title: gt("Saved"),
+        description: gt("Tess will link “{said}” to {name} the next time she dreams.", {
+          said,
+          name: target,
+        }),
+      });
+      return;
+    }
     await updateTessPersonalMemory(prepared, {
       type: "alias_add",
       phrase: said,
@@ -702,7 +712,26 @@ function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
               variant="outline"
               disabled={rsi === null || rsi.killSwitchEngaged || page.busy}
               onClick={() =>
-                void page.act(() => startTessRsiCycle(prepared, { layer: "tess-memory" }))
+                void page.act(async () => {
+                  const run = await startTessRsiCycle(prepared, { layer: "tess-memory" });
+                  toastManager.add({
+                    type: "info",
+                    title: gt("Tuning finished"),
+                    description:
+                      run.cycle.variantsGenerated === 0
+                        ? gt(
+                            "Not enough of your own turns to tune on yet. Talk with Tess a while and try again.",
+                          )
+                        : run.proposals.length === 0
+                          ? gt(
+                              "Tried {count} changes; none beat the current setup on your held-back turns.",
+                              {
+                                count: run.cycle.variantsGenerated,
+                              },
+                            )
+                          : gt("Found a better setup. Review it below."),
+                  });
+                })
               }
             >
               {gt("Tune now")}
@@ -809,6 +838,17 @@ function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
   );
 }
 
+const POLICY_PRE =
+  "max-h-96 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted/40 p-2 text-xs";
+
+function prettyJson(text: string) {
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2);
+  } catch {
+    return text;
+  }
+}
+
 function ContextTab({ prepared }: { readonly prepared: Prepared }) {
   const gt = useGT();
   const [input, setInput] = useState("");
@@ -821,41 +861,49 @@ function ContextTab({ prepared }: { readonly prepared: Prepared }) {
     <>
       <SettingsSection title={gt("What Tess would see")}>
         <SettingsRow
-          title={
+          title={gt("A message to Tess")}
+          control={
+            <ToggleGroup
+              aria-label={gt("Context mode")}
+              variant="segmented"
+              value={[mode]}
+              onValueChange={(next) => {
+                if (next[0] === "voice" || next[0] === "chat") setMode(next[0]);
+              }}
+            >
+              <Toggle value="voice">{gt("Voice")}</Toggle>
+              <Toggle value="chat">{gt("Chat")}</Toggle>
+            </ToggleGroup>
+          }
+        >
+          <div className="flex flex-col gap-2 pt-2 pb-2">
             <Textarea
               aria-label={gt("A message to Tess")}
               value={input}
               onChange={(event) => setInput(event.target.value)}
             />
-          }
-          control={
-            <div className="flex flex-col gap-2">
-              <ToggleGroup
-                aria-label={gt("Context mode")}
-                variant="segmented"
-                value={[mode]}
-                onValueChange={(next) => {
-                  if (next[0] === "voice" || next[0] === "chat") setMode(next[0]);
-                }}
-              >
-                <Toggle value="voice">{gt("Voice")}</Toggle>
-                <Toggle value="chat">{gt("Chat")}</Toggle>
-              </ToggleGroup>
-              <Button size="sm" variant="outline" disabled={!input.trim()} onClick={run}>
-                {gt("Preview")}
-              </Button>
-            </div>
-          }
-        />
+            <Button
+              className="self-end"
+              size="sm"
+              variant="outline"
+              disabled={!input.trim()}
+              onClick={run}
+            >
+              {gt("Preview")}
+            </Button>
+          </div>
+        </SettingsRow>
         {preview ? (
           <>
             <SettingsRow
-              title={<pre className="whitespace-pre-wrap text-xs">{preview.text}</pre>}
+              title={gt("Context")}
               description={gt("{bytes} bytes in {ms} ms", {
                 bytes: preview.bytes,
                 ms: Math.round(preview.ms),
               })}
-            />
+            >
+              <pre className={POLICY_PRE}>{preview.text}</pre>
+            </SettingsRow>
             {preview.decisions.map((decision) => (
               <SettingsRow
                 key={`${decision.slot}:${decision.id}`}
@@ -873,16 +921,16 @@ function ContextTab({ prepared }: { readonly prepared: Prepared }) {
       </SettingsSection>
       <SettingsSection title={gt("Context policy")}>
         <SettingsRow
-          title={
-            <pre className="whitespace-pre-wrap text-xs">{settings.data?.contextPolicy ?? ""}</pre>
-          }
+          title={gt("Current policy")}
           description={
             <T>
               Changes go through the review journal; revision{" "}
               <Var>{settings.data?.revision ?? 0}</Var>.
             </T>
           }
-        />
+        >
+          <pre className={POLICY_PRE}>{prettyJson(settings.data?.contextPolicy ?? "")}</pre>
+        </SettingsRow>
       </SettingsSection>
     </>
   );

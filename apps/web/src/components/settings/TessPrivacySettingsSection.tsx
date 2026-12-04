@@ -209,7 +209,9 @@ export function TessPrivacySettingsSection({
             }}
           >
             <SelectTrigger size="sm" aria-label={gt("Turn priority")}>
-              <SelectValue />
+              <SelectValue>
+                {priority === "voice_first" ? gt("Voice first") : gt("Typed first")}
+              </SelectValue>
             </SelectTrigger>
             <SelectPopup>
               <SelectItem value="typed_first">
