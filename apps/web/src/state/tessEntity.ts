@@ -48,8 +48,11 @@ export function useTessEntityHost() {
           stream.abort();
           return;
         }
-        for await (const event of stream.events) {
-          if (cancelled) return;
+        const events = stream.events[Symbol.asyncIterator]();
+        while (!cancelled) {
+          const next = await events.next();
+          if (next.done) return;
+          const event = next.value;
           if (event.type === "status_changed") {
             setObserved({ prepared: primaryPrepared, status: event.status });
           } else if (event.type === "migration" || event.type === "follow") {
