@@ -118,8 +118,6 @@ export class TessMindService extends Context.Service<
       readonly recentUserTexts: ReadonlyArray<string>;
       readonly assistantText?: string;
       readonly outcome?: "success" | "failure" | "cancelled";
-      /** Overheard speech not meant for Tess: nothing is logged, remembered or appraised. */
-      readonly quarantined?: boolean;
     }) => Effect.Effect<void>;
     readonly voiceAffect: (input: {
       readonly subject: MemorySubject;
@@ -157,6 +155,9 @@ export class TessMindService extends Context.Service<
     readonly run: <A>(op: (mind: MindStores) => A) => Effect.Effect<A, TessMindError>;
     /** The mind's eraser for the privacy registry; memory rows go to the memory store's eraser. */
     readonly erase: (input: MindErasure) => Effect.Effect<MindErasureResult, TessMindError>;
+    readonly previewErase: (input: MindErasure) => Effect.Effect<MindErasureResult, TessMindError>;
+    /** Mind rows that still hold the erasure's tokens or sessions; zero after a clean erase. */
+    readonly eraseRemaining: (input: MindErasure) => Effect.Effect<number, TessMindError>;
     readonly roles: Effect.Effect<TessMindRoles, TessMindError>;
     readonly setRoles: (
       roles: ReadonlyArray<TessMindRoleConfig>,
@@ -300,7 +301,6 @@ export const layer = Layer.effect(
     const ingestTurn: TessMindService["Service"]["ingestTurn"] = Effect.fn(
       "TessMindService.ingestTurn",
     )(function* (input) {
-      if (input.quarantined) return;
       const turnAt = yield* Clock.currentTimeMillis;
       const signals = classifyTurn({
         text: input.userText,
@@ -992,6 +992,12 @@ export const layer = Layer.effect(
       run,
       erase: Effect.fn("TessMindService.erase")((input: MindErasure) =>
         run((mind) => mind.erase(input)),
+      ),
+      previewErase: Effect.fn("TessMindService.previewErase")((input: MindErasure) =>
+        run((mind) => mind.previewErase(input)),
+      ),
+      eraseRemaining: Effect.fn("TessMindService.eraseRemaining")((input: MindErasure) =>
+        run((mind) => mind.remaining(input)),
       ),
       roles,
       setRoles,

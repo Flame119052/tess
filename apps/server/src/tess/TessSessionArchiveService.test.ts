@@ -3,6 +3,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { TessTurnTrace } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Ref from "effect/Ref";
+import * as TestClock from "effect/testing/TestClock";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 
@@ -163,6 +165,115 @@ it.effect("deletes an archive only through the explicit delete operation", () =>
       expect(yield* archive.list).toEqual([]);
       expect(yield* fs.readDirectory(directory)).toEqual([]);
       const missing = yield* archive.read("default-delete").pipe(Effect.flip);
+      expect(missing).toMatchObject({ code: "not_found" });
+    }),
+  ),
+);
+
+it.effect(
+  "keeps raw archives dream-pending after hook failure until a later successful dream",
+  () =>
+    withArchive((archive) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(1_800_000_000_000);
+        yield* archive.recordTurn({
+          sessionId: "dream-pending-test",
+          logicalSessionId: "default",
+          startedAtMs: 1_000,
+          turnMessages: trace("turn-dream").messages,
+          trace: trace("turn-dream"),
+        });
+        yield* archive.close({
+          sessionId: "dream-pending-test",
+          logicalSessionId: "default",
+          startedAtMs: 1_000,
+          endedAtMs: 2_000,
+          reason: "manual",
+          summary: null,
+        });
+        yield* archive.registerPreCompactHook(() =>
+          Effect.fail(
+            new TessSessionArchiveService.TessSessionArchiveError({
+              code: "operation_failed",
+              detail: "synthetic dream failure",
+            }),
+          ),
+        );
+        const failed = yield* archive.compactExpired();
+        expect(failed).toMatchObject({ compacted: 0, hookTimedOut: true });
+        const retained = yield* archive.read("dream-pending-test");
+        expect(retained.messages).toHaveLength(2);
+        expect(retained.traces).toHaveLength(1);
+        expect(retained.dreamPending).toBe(true);
+        expect(retained.dreamAttempts).toBe(1);
+        expect(retained.dreamNextRetryAt).not.toBeNull();
+
+        const dreamed = yield* Ref.make(false);
+        yield* archive.registerPreCompactHook(() => Ref.set(dreamed, true));
+        yield* TestClock.adjust("61 seconds");
+        const compacted = yield* archive.compactExpired();
+        expect(compacted.compacted).toBe(1);
+        expect(yield* Ref.get(dreamed)).toBe(true);
+        const stored = yield* archive.read("dream-pending-test");
+        expect(stored.messages).toEqual([]);
+        expect(stored.traces).toEqual([]);
+        expect(stored.dreamPending).toBe(false);
+        expect(stored.summary).toContain("What were we working on?");
+      }),
+    ),
+);
+
+it.effect("explicit erasure removes raw archives without waiting for the dream hook", () =>
+  withArchive((archive) =>
+    Effect.gen(function* () {
+      const calls = yield* Ref.make(0);
+      yield* archive.recordTurn({
+        sessionId: "erase-skips-dream-test",
+        logicalSessionId: "default",
+        startedAtMs: 1_000,
+        turnMessages: trace("turn-erase").messages,
+        trace: trace("turn-erase"),
+      });
+      yield* archive.close({
+        sessionId: "erase-skips-dream-test",
+        logicalSessionId: "default",
+        startedAtMs: 1_000,
+        endedAtMs: 2_000,
+        reason: "manual",
+        summary: null,
+      });
+      yield* archive.registerPreCompactHook(() => Ref.update(calls, (count) => count + 1));
+      expect(yield* archive.eraseRaw({ sessionId: "erase-skips-dream-test" })).toEqual({
+        deleted: 1,
+      });
+      expect(yield* Ref.get(calls)).toBe(0);
+      expect(yield* archive.list).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("never persists quarantined overheard turns or uses them in archive summaries", () =>
+  withArchive((archive) =>
+    Effect.gen(function* () {
+      const quarantinedTrace: TessTurnTrace = {
+        ...trace("turn-overheard"),
+        meta: { ...trace("turn-overheard").meta, quarantined: true },
+        messages: [
+          { role: "user", content: "private overheard secret plans" },
+          { role: "assistant", content: "must never answer" },
+        ],
+      };
+      const summary = yield* archive.recordTurn({
+        sessionId: "overheard-archive-test",
+        logicalSessionId: "default",
+        startedAtMs: 1_000,
+        turnMessages: quarantinedTrace.messages,
+        trace: quarantinedTrace,
+      });
+      expect(summary.messageCount).toBe(0);
+      expect(summary.traceCount).toBe(0);
+      expect(yield* archive.list).toEqual([]);
+      const missing = yield* archive.read("overheard-archive-test").pipe(Effect.flip);
       expect(missing).toMatchObject({ code: "not_found" });
     }),
   ),

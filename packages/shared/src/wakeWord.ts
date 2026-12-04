@@ -207,12 +207,21 @@ export function scoreWakeSamples(
  */
 export function formatTessVoicePrompt(
   command: string,
-  options?: { readonly includeSystemPreamble?: boolean },
+  options?: { readonly includeSystemPreamble?: boolean; readonly speakerSubject?: string },
 ): string {
   const trimmed = command.trim();
   if (!trimmed) return "";
+  const subject = options?.speakerSubject?.trim();
+  const speakerContext =
+    subject && subject !== "owner"
+      ? `Speaker identity subject: ${subject}. First-person statements belong to that speaker, not to Krishay.
+
+`
+      : "";
   if (options?.includeSystemPreamble) {
-    return `${TESS_COORDINATOR_SYSTEM_PREAMBLE}\n\nUser voice request: ${trimmed}`;
+    return `${TESS_COORDINATOR_SYSTEM_PREAMBLE}
+
+${speakerContext}User voice request: ${trimmed}`;
   }
-  return trimmed;
+  return speakerContext ? `${speakerContext}User voice request: ${trimmed}` : trimmed;
 }

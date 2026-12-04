@@ -1,0 +1,236 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import type { TessTurnTrace } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+
+import * as ServerConfig from "../config.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as TessKernel from "./TessKernelService.ts";
+import * as TessPrivacyService from "./TessPrivacyService.ts";
+import * as TessSessionArchiveService from "./TessSessionArchiveService.ts";
+import * as TessTraceRecorder from "./TessTraceRecorder.ts";
+import * as TessMindPrivacyEraser from "./mind/TessMindPrivacyEraser.ts";
+import * as TessMindService from "./mind/TessMindService.ts";
+
+const layerTest = TessPrivacyService.layer.pipe(
+  Layer.provideMerge(TessSessionArchiveService.layer),
+  Layer.provideMerge(TessTraceRecorder.layer),
+  Layer.provideMerge(TessKernel.layer),
+  Layer.provideMerge(ServerSecretStore.layer),
+  Layer.provide(ServerConfig.layerTest(".", { prefix: "t3-tess-privacy-proof-" })),
+  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
+
+const trace = (token: string): TessTurnTrace => ({
+  messages: [
+    { role: "user", content: `incident says ${token}` },
+    { role: "assistant", content: `remembered ${token}` },
+  ],
+  tools: [],
+  meta: {
+    thread_id: "tess-runtime:default",
+    title: "Tess",
+    run_id: `run-${token}`,
+    provider_instance: "tess-runtime:test",
+    label: null,
+    model: "test-model",
+    outcome: "completed",
+    started_at: "1970-01-01T00:00:00.000Z",
+    first_token_ms: null,
+    first_sentence_ms: null,
+    total_ms: 1,
+  },
+});
+
+it.effect("erases one incident from archives, traces, and SQLite memory with verification", () =>
+  Effect.gen(function* () {
+    const privacy = yield* TessPrivacyService.TessPrivacyService;
+    const archives = yield* TessSessionArchiveService.TessSessionArchiveService;
+    const traces = yield* TessTraceRecorder.TessTraceRecorder;
+    const kernel = yield* TessKernel.TessKernelService;
+    const token = "incident-proof-token";
+    const sessionId = "erase-proof-session";
+
+    yield* archives.recordTurn({
+      sessionId,
+      logicalSessionId: "default",
+      startedAtMs: 1_000,
+      turnMessages: trace(token).messages,
+      trace: trace(token),
+    });
+    yield* archives.close({
+      sessionId,
+      logicalSessionId: "default",
+      startedAtMs: 1_000,
+      endedAtMs: 2_000,
+      reason: "manual",
+      summary: `summary with ${token}`,
+    });
+    yield* traces.record(trace(token));
+    yield* kernel.run((stores) =>
+      stores.memory.remember({
+        kind: "episodic",
+        text: `episode containing ${token}`,
+        scope: "user",
+        provenance: `session:${sessionId}`,
+        subject: "owner",
+      }),
+    );
+
+    const preview = yield* privacy.erase({
+      sessionId,
+      tokens: [token],
+      phase: { phase: "preview" },
+    });
+    expect(preview.phase).toBe("preview");
+    if (preview.phase !== "preview") throw new Error("Expected erase preview");
+    expect(preview.stores.map((store) => store.storeId)).toEqual(
+      expect.arrayContaining(["session_archives", "turn_traces", "memory_sqlite"]),
+    );
+    expect(preview.stores.find((store) => store.storeId === "session_archives")?.itemCount).toBe(1);
+    expect(preview.stores.find((store) => store.storeId === "memory_sqlite")?.itemCount).toBe(1);
+
+    const confirmed = yield* privacy.erase({
+      incidentId: preview.incidentId,
+      sessionId,
+      tokens: [token],
+      phase: { phase: "confirm", token: preview.token },
+    });
+    expect(confirmed.phase).toBe("confirm");
+    if (confirmed.phase !== "confirm") throw new Error("Expected erase confirmation");
+    expect(confirmed.verification.every((entry) => entry.passed)).toBe(true);
+    expect(yield* archives.list).toEqual([]);
+
+    const fs = yield* FileSystem.FileSystem;
+    const readIfExists = (path: string) =>
+      fs.readFileString(path).pipe(Effect.orElseSucceed(() => ""));
+    const traceText = yield* readIfExists(traces.tracesPath);
+    const sessionTraceText = yield* readIfExists(traces.sessionsPath);
+    expect(traceText + sessionTraceText).not.toContain(token);
+    expect(traceText + sessionTraceText).not.toContain(sessionId);
+    const memories = yield* kernel.run((stores) => stores.memory.exportAll({ limit: 100 }));
+    expect(JSON.stringify(memories)).not.toContain(token);
+
+    const tombstones = yield* privacy.listTombstones;
+    expect(tombstones.some((tombstone) => tombstone.incidentId === preview.incidentId)).toBe(true);
+    expect(JSON.stringify(tombstones)).not.toContain(token);
+  }).pipe(Effect.provide(layerTest), Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+const layerConfig = ServerConfig.layerTest(".", { prefix: "t3-tess-privacy-mind-" });
+const layerWithMind = TessMindPrivacyEraser.layer.pipe(
+  Layer.provideMerge(TessMindService.layer),
+  Layer.provideMerge(TessPrivacyService.layer),
+  Layer.provideMerge(TessSessionArchiveService.layer),
+  Layer.provideMerge(TessTraceRecorder.layer),
+  Layer.provideMerge(TessKernel.layer),
+  Layer.provideMerge(ServerSecretStore.layer),
+  Layer.provideMerge(layerConfig),
+  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
+
+it.effect(
+  "erases an incident from the mind and its dreams too: the canary is in no file afterwards",
+  () =>
+    Effect.gen(function* () {
+      const privacy = yield* TessPrivacyService.TessPrivacyService;
+      const archives = yield* TessSessionArchiveService.TessSessionArchiveService;
+      const traces = yield* TessTraceRecorder.TessTraceRecorder;
+      const kernel = yield* TessKernel.TessKernelService;
+      const mind = yield* TessMindService.TessMindService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const canary = "canary-locker-4417";
+      const sessionId = "erase-mind-session";
+
+      yield* archives.recordTurn({
+        sessionId,
+        logicalSessionId: "default",
+        startedAtMs: 1_000,
+        turnMessages: trace(canary).messages,
+        trace: trace(canary),
+      });
+      yield* traces.record(trace(canary));
+      yield* mind.ingestTurn({
+        sessionId,
+        messageId: "m1",
+        subject: "owner",
+        source: "typed",
+        userText: `my gym locker code is ${canary}`,
+        recentUserTexts: [],
+        assistantText: "Noted.",
+      });
+      // The same session, without the canary: it goes because the mind traces it to the session.
+      yield* mind.ingestTurn({
+        sessionId,
+        messageId: "m2",
+        subject: "owner",
+        source: "typed",
+        userText: "meet me at the usual bench after",
+        recentUserTexts: [],
+      });
+      yield* kernel.run((stores) => {
+        const episode = stores.memory
+          .exportAll({ limit: 100 })
+          .find((m) => m.text.includes(canary))!;
+        stores.mind.dream.apply({
+          subject: "owner",
+          scope: "tess/owner",
+          actor: "dream",
+          ops: [
+            {
+              op: "fact",
+              src: "Krish",
+              rel: "locker_code",
+              dst: "gym locker",
+              fact: `Krish's gym locker code is ${canary}`,
+              validFrom: null,
+              exclusive: true,
+              sources: [episode.id],
+            },
+            {
+              op: "trait",
+              facet: "preference",
+              key: "gym",
+              statement: `Krish keeps his locker code (${canary}) in his head`,
+              confidence: 0.5,
+              sources: [episode.id],
+            },
+          ],
+        });
+      });
+
+      const preview = yield* privacy.erase({
+        sessionId,
+        tokens: [canary],
+        phase: { phase: "preview" },
+      });
+      if (preview.phase !== "preview") throw new Error("Expected erase preview");
+      expect(preview.stores.find((s) => s.storeId === "tess_mind")?.itemCount).toBeGreaterThan(0);
+      const confirmed = yield* privacy.erase({
+        incidentId: preview.incidentId,
+        sessionId,
+        tokens: [canary],
+        phase: { phase: "confirm", token: preview.token },
+      });
+      if (confirmed.phase !== "confirm") throw new Error("Expected erase confirmation");
+      expect(confirmed.verification.filter((v) => !v.passed)).toEqual([]);
+
+      const memories = yield* kernel.run((stores) => stores.memory.exportAll({ limit: 100 }));
+      expect(JSON.stringify(memories)).not.toContain("usual bench");
+      expect(yield* mind.eraseRemaining({ sessionIds: [sessionId], tokens: [canary] })).toBe(0);
+      // Every byte Tess wrote: archives, traces, SQLite and its WAL, the mind, dreams, tombstones.
+      const files = yield* fs.readDirectory(config.baseDir, { recursive: true });
+      const leaks: string[] = [];
+      for (const file of files) {
+        const path = `${config.baseDir}/${file}`;
+        if ((yield* fs.stat(path)).type !== "File") continue;
+        const bytes = yield* fs.readFile(path);
+        if (Buffer.from(bytes).includes(canary)) leaks.push(file);
+      }
+      expect(leaks).toEqual([]);
+    }).pipe(Effect.provide(layerWithMind), Effect.provide(NodeServices.layer), Effect.scoped),
+);

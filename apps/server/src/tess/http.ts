@@ -41,6 +41,21 @@ import {
   TESS_RUNTIME_SESSION_READ_PATH,
   TESS_RUNTIME_SESSION_DELETE_PATH,
   TESS_RUNTIME_SESSION_ARCHIVE_EVENTS_PATH,
+  TESS_RUNTIME_SESSION_PIN_PATH,
+  TESS_RUNTIME_SESSION_COMPACT_PATH,
+  TESS_RUNTIME_NOTIFICATIONS_PATH,
+  TESS_RUNTIME_NOTIFICATIONS_CLEAR_PATH,
+  TESS_RUNTIME_NOTIFICATIONS_MUTE_PATH,
+  TESS_RUNTIME_NOTIFICATIONS_EVENTS_PATH,
+  TESS_RUNTIME_TURN_QUEUE_PATH,
+  TESS_RUNTIME_TURN_QUEUE_ACTION_PATH,
+  TESS_RUNTIME_TURN_QUEUE_EVENTS_PATH,
+  TESS_RUNTIME_QUARANTINE_PATH,
+  TESS_RUNTIME_QUARANTINE_ACTION_PATH,
+  TESS_RUNTIME_QUARANTINE_EVENTS_PATH,
+  TESS_RUNTIME_ERASE_PATH,
+  TESS_RUNTIME_ERASE_TOMBSTONES_PATH,
+  TESS_RUNTIME_ERASE_EVENTS_PATH,
   TESS_RUNTIME_ACTIVITY_PATH,
   TESS_RUNTIME_ACTIVITY_LIST_PATH,
   TESS_RUNTIME_ACTIVITY_PAUSE_PATH,
@@ -104,6 +119,16 @@ import {
   TessRsiKillSwitchRequest,
   TessRsiRollbackRequest,
   TessRsiStartCycleRequest,
+  TessSessionArchivePinRequest,
+  TessNotificationMuteRequest,
+  TessNotificationEvent,
+  TessTurnQueueActionRequest,
+  TessTurnQueueEvent,
+  TessOverheardActionRequest,
+  TessOverheardQuarantineRequest,
+  TessOverheardEvent,
+  TessEraseRequest,
+  TessErasureEvent,
 } from "@t3tools/contracts";
 import * as ByteSize from "effect/ByteSize";
 import * as Clock from "effect/Clock";
@@ -129,6 +154,8 @@ import * as TessProfileService from "./TessProfileService.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
 import * as TessRsiService from "./rsi/TessRsiService.ts";
 import * as TessSessionArchiveService from "./TessSessionArchiveService.ts";
+import * as TessNotificationService from "./TessNotificationService.ts";
+import * as TessPrivacyService from "./TessPrivacyService.ts";
 
 // One voice turn's text plus its emotion cue; nothing here needs a large body.
 const MAX_RUNTIME_BODY_BYTES = 64 * 1024;
@@ -165,6 +192,12 @@ const decodeActivityPause = Schema.decodeUnknownEffect(TessActivityPauseRequest)
 const decodeActivityAppRule = Schema.decodeUnknownEffect(TessActivityAppRuleRequest);
 const decodeActivityDelete = Schema.decodeUnknownEffect(TessActivityDeleteRequest);
 const decodeActivityDeepLook = Schema.decodeUnknownEffect(TessActivityDeepLookRequest);
+const decodeArchivePin = Schema.decodeUnknownEffect(TessSessionArchivePinRequest);
+const decodeNotificationMute = Schema.decodeUnknownEffect(TessNotificationMuteRequest);
+const decodeTurnQueueAction = Schema.decodeUnknownEffect(TessTurnQueueActionRequest);
+const decodeOverheardQuarantine = Schema.decodeUnknownEffect(TessOverheardQuarantineRequest);
+const decodeOverheardAction = Schema.decodeUnknownEffect(TessOverheardActionRequest);
+const decodeErase = Schema.decodeUnknownEffect(TessEraseRequest);
 
 const encodeStreamEvent = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(TessRuntimeStreamEvent)),
@@ -196,6 +229,18 @@ const encodeArchiveEvent = Schema.encodeEffect(
 );
 const encodeActivityEvent = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(TessActivityEvent)),
+);
+const encodeNotificationEvent = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.toCodecJson(TessNotificationEvent)),
+);
+const encodeTurnQueueEvent = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.toCodecJson(TessTurnQueueEvent)),
+);
+const encodeOverheardEvent = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.toCodecJson(TessOverheardEvent)),
+);
+const encodeErasureEvent = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.toCodecJson(TessErasureEvent)),
 );
 
 const decodeLimit = Schema.decodeUnknownOption(
@@ -668,12 +713,18 @@ const dreamsGetRoute = HttpRouter.add(
     const request = yield* HttpServerRequest.HttpServerRequest;
     const dreamId = queryParams(request.url).get("id");
     const service = yield* TessDreamService.TessDreamService;
-    const result =
-      dreamId === null
-        ? service.list.pipe(Effect.map((dreams) => ({ dreams })))
-        : service.get(dreamId).pipe(Effect.map((dream) => ({ dream })));
-    return yield* result.pipe(
-      Effect.map((value) => HttpServerResponse.jsonUnsafe(value, { headers: NO_STORE })),
+    const respond = (value: unknown) => HttpServerResponse.jsonUnsafe(value, { headers: NO_STORE });
+    if (dreamId === null) {
+      return yield* service.list.pipe(
+        Effect.map((dreams) => respond({ dreams })),
+        Effect.catchTags({
+          TessDreamError: (error) =>
+            Effect.succeed(refusal(error.code === "unavailable" ? 503 : 409, error.code)),
+        }),
+      );
+    }
+    return yield* service.get(dreamId).pipe(
+      Effect.map((dream) => respond({ dream })),
       Effect.catchTags({
         TessDreamError: (error) =>
           Effect.succeed(refusal(error.code === "unavailable" ? 503 : 409, error.code)),
@@ -1009,6 +1060,250 @@ const sessionArchiveEventsRoute = HttpRouter.add(
     if (refused) return refused;
     const archives = yield* TessSessionArchiveService.TessSessionArchiveService;
     return eventStreamResponse(archives.events, encodeArchiveEvent);
+  }),
+);
+
+const sessionArchivePinRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_SESSION_PIN_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const body = yield* readBody(decodeArchivePin);
+    if (body === undefined) return invalidBody("invalid_request");
+    const archives = yield* TessSessionArchiveService.TessSessionArchiveService;
+    return yield* archives.setPinned(body).pipe(
+      Effect.map((session) =>
+        HttpServerResponse.jsonUnsafe({ updated: true, session }, { headers: NO_STORE }),
+      ),
+      Effect.catchTags({
+        TessSessionArchiveError: (error) => Effect.succeed(archiveRefusal(error)),
+      }),
+    );
+  }),
+);
+
+const sessionArchiveCompactRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_SESSION_COMPACT_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const archives = yield* TessSessionArchiveService.TessSessionArchiveService;
+    return yield* archives.compactExpired().pipe(
+      Effect.map((result) => HttpServerResponse.jsonUnsafe(result, { headers: NO_STORE })),
+      Effect.catchTags({
+        TessSessionArchiveError: (error) => Effect.succeed(archiveRefusal(error)),
+      }),
+    );
+  }),
+);
+
+const notificationError = (error: TessNotificationService.TessNotificationError) =>
+  refusal(503, error.code);
+const notificationsStateRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_NOTIFICATIONS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitRead;
+    if (refused) return refused;
+    const notifications = yield* TessNotificationService.TessNotificationService;
+    return yield* notifications.state.pipe(
+      Effect.map((state) => HttpServerResponse.jsonUnsafe({ state }, { headers: NO_STORE })),
+      Effect.catchTags({
+        TessNotificationError: (error) => Effect.succeed(notificationError(error)),
+      }),
+    );
+  }),
+);
+const notificationsReadRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_NOTIFICATIONS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const notifications = yield* TessNotificationService.TessNotificationService;
+    return yield* notifications.markRead.pipe(
+      Effect.map((state) => HttpServerResponse.jsonUnsafe({ state }, { headers: NO_STORE })),
+      Effect.catchTags({
+        TessNotificationError: (error) => Effect.succeed(notificationError(error)),
+      }),
+    );
+  }),
+);
+const notificationsClearRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_NOTIFICATIONS_CLEAR_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const notifications = yield* TessNotificationService.TessNotificationService;
+    return yield* notifications.clear.pipe(
+      Effect.map((state) => HttpServerResponse.jsonUnsafe({ state }, { headers: NO_STORE })),
+      Effect.catchTags({
+        TessNotificationError: (error) => Effect.succeed(notificationError(error)),
+      }),
+    );
+  }),
+);
+const notificationsMuteRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_NOTIFICATIONS_MUTE_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const body = yield* readBody(decodeNotificationMute);
+    if (body === undefined) return invalidBody("invalid_request");
+    const notifications = yield* TessNotificationService.TessNotificationService;
+    return yield* notifications.setMuted(body.muted).pipe(
+      Effect.map((state) => HttpServerResponse.jsonUnsafe({ state }, { headers: NO_STORE })),
+      Effect.catchTags({
+        TessNotificationError: (error) => Effect.succeed(notificationError(error)),
+      }),
+    );
+  }),
+);
+const notificationsEventsRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_NOTIFICATIONS_EVENTS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitRead;
+    if (refused) return refused;
+    const notifications = yield* TessNotificationService.TessNotificationService;
+    return eventStreamResponse(notifications.events, encodeNotificationEvent);
+  }),
+);
+
+const turnQueueStateRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_TURN_QUEUE_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitRead;
+    if (refused) return refused;
+    const runtime = yield* TessRuntimeService.TessRuntimeService;
+    const state = yield* runtime.turnQueueState;
+    return HttpServerResponse.jsonUnsafe({ state }, { headers: NO_STORE });
+  }),
+);
+const turnQueueActionRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_TURN_QUEUE_ACTION_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const body = yield* readBody(decodeTurnQueueAction);
+    if (body === undefined) return invalidBody("invalid_request");
+    const runtime = yield* TessRuntimeService.TessRuntimeService;
+    return yield* runtime.actOnTurnQueue(body).pipe(
+      Effect.map((state) => HttpServerResponse.jsonUnsafe({ state }, { headers: NO_STORE })),
+      Effect.catchTags({ TessRuntimeError: (error) => Effect.succeed(refusal(422, error.code)) }),
+    );
+  }),
+);
+const turnQueueEventsRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_TURN_QUEUE_EVENTS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitRead;
+    if (refused) return refused;
+    const runtime = yield* TessRuntimeService.TessRuntimeService;
+    return eventStreamResponse(runtime.turnQueueEvents, encodeTurnQueueEvent);
+  }),
+);
+
+const privacyError = (error: TessPrivacyService.TessPrivacyError) =>
+  refusal(
+    error.code === "not_found" ? 404 : error.code === "invalid_confirmation" ? 409 : 503,
+    error.code,
+  );
+const quarantineCreateRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_QUARANTINE_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const body = yield* readBody(decodeOverheardQuarantine);
+    if (body === undefined) return invalidBody("invalid_request");
+    const privacy = yield* TessPrivacyService.TessPrivacyService;
+    return yield* privacy.quarantineOverheard(body).pipe(
+      Effect.map((item) => HttpServerResponse.jsonUnsafe({ item }, { headers: NO_STORE })),
+      Effect.catchTags({ TessPrivacyError: (error) => Effect.succeed(refusal(503, error.code)) }),
+    );
+  }),
+);
+
+const quarantineListRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_QUARANTINE_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitRead;
+    if (refused) return refused;
+    const privacy = yield* TessPrivacyService.TessPrivacyService;
+    return yield* privacy.listOverheard.pipe(
+      Effect.map((items) => HttpServerResponse.jsonUnsafe({ items }, { headers: NO_STORE })),
+      Effect.catchTags({ TessPrivacyError: (error) => Effect.succeed(privacyError(error)) }),
+    );
+  }),
+);
+const quarantineActionRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_QUARANTINE_ACTION_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const body = yield* readBody(decodeOverheardAction);
+    if (body === undefined) return invalidBody("invalid_request");
+    const privacy = yield* TessPrivacyService.TessPrivacyService;
+    return yield* privacy.actOnOverheard(body).pipe(
+      Effect.map((item) => HttpServerResponse.jsonUnsafe({ item }, { headers: NO_STORE })),
+      Effect.catchTags({ TessPrivacyError: (error) => Effect.succeed(privacyError(error)) }),
+    );
+  }),
+);
+const quarantineEventsRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_QUARANTINE_EVENTS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitRead;
+    if (refused) return refused;
+    const privacy = yield* TessPrivacyService.TessPrivacyService;
+    return eventStreamResponse(privacy.overheardEvents, encodeOverheardEvent);
+  }),
+);
+const eraseRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_ERASE_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const body = yield* readBody(decodeErase);
+    if (body === undefined) return invalidBody("invalid_request");
+    const privacy = yield* TessPrivacyService.TessPrivacyService;
+    return yield* privacy.erase(body).pipe(
+      Effect.map((result) => HttpServerResponse.jsonUnsafe(result, { headers: NO_STORE })),
+      Effect.catchTags({ TessPrivacyError: (error) => Effect.succeed(privacyError(error)) }),
+    );
+  }),
+);
+const tombstonesRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_ERASE_TOMBSTONES_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitRead;
+    if (refused) return refused;
+    const privacy = yield* TessPrivacyService.TessPrivacyService;
+    const tombstones = yield* privacy.listTombstones;
+    return HttpServerResponse.jsonUnsafe({ tombstones }, { headers: NO_STORE });
+  }),
+);
+const erasureEventsRoute = HttpRouter.add(
+  "GET",
+  TESS_RUNTIME_ERASE_EVENTS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitRead;
+    if (refused) return refused;
+    const privacy = yield* TessPrivacyService.TessPrivacyService;
+    return eventStreamResponse(privacy.erasureEvents, encodeErasureEvent);
   }),
 );
 
@@ -1364,6 +1659,23 @@ export const layer = Layer.mergeAll(
   sessionArchiveReadRoute,
   sessionArchiveDeleteRoute,
   sessionArchiveEventsRoute,
+  sessionArchivePinRoute,
+  sessionArchiveCompactRoute,
+  notificationsStateRoute,
+  notificationsReadRoute,
+  notificationsClearRoute,
+  notificationsMuteRoute,
+  notificationsEventsRoute,
+  turnQueueStateRoute,
+  turnQueueActionRoute,
+  turnQueueEventsRoute,
+  quarantineCreateRoute,
+  quarantineListRoute,
+  quarantineActionRoute,
+  quarantineEventsRoute,
+  eraseRoute,
+  tombstonesRoute,
+  erasureEventsRoute,
   activityStatusRoute,
   activityListRoute,
   activityPauseRoute,

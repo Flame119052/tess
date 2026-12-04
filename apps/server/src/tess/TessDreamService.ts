@@ -32,11 +32,12 @@ import * as ServerSettings from "../serverSettings.ts";
 import { BackgroundPolicy } from "../background/BackgroundPolicy.ts";
 import { HostPowerMonitor } from "../background/HostPowerMonitor.ts";
 import { TessKernelService } from "./TessKernelService.ts";
+import { TessMindService } from "./mind/TessMindService.ts";
 import { TessMemoryService } from "./TessMemoryService.ts";
 import { TessModelClient } from "./TessModelClient.ts";
 import { TessSessionLifecycle } from "./TessSessionLifecycle.ts";
 import { TessSubscriptionAdapter } from "./TessSubscriptionAdapter.ts";
-import { TessSessionArchiveService } from "./TessSessionArchiveService.ts";
+import { TessSessionArchiveError, TessSessionArchiveService } from "./TessSessionArchiveService.ts";
 import { scrubTessText } from "./TessTracePrivacy.ts";
 
 const LOCAL_DREAM_MODEL = "local-rule-based-v1";
@@ -100,6 +101,7 @@ export const layer = Layer.effect(
     const memory = yield* TessMemoryService;
     const lifecycleOption = yield* Effect.serviceOption(TessSessionLifecycle);
     const archivesOption = yield* Effect.serviceOption(TessSessionArchiveService);
+    const mindOption = yield* Effect.serviceOption(TessMindService);
     const settingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
     const secretResolverOption = yield* Effect.serviceOption(SecretResolver.SecretResolver);
     const modelClientOption = yield* Effect.serviceOption(TessModelClient);
@@ -502,6 +504,77 @@ export const layer = Layer.effect(
       if (action.type === "accept" || action.type === "rollback") yield* memory.notifyDreamChanged;
       yield* publish;
     });
+
+    if (
+      Option.isSome(archivesOption) &&
+      typeof archivesOption.value.registerPreCompactHook === "function"
+    ) {
+      yield* archivesOption.value.registerPreCompactHook((record) =>
+        Effect.gen(function* () {
+          const existing = yield* kernel.run((stores) =>
+            stores.memory.exportAll({ limit: 10_000 }),
+          );
+          const alreadyRead = existing.some(
+            (memory) => memory.provenance === `session:${record.sessionId}:episodes`,
+          );
+          if (!alreadyRead) {
+            const sourceMessages = record.traces.some((trace) => trace.meta.quarantined === true)
+              ? []
+              : record.messages;
+            const episodes: string[] = [];
+            for (let index = 0; index < sourceMessages.length - 1; index += 1) {
+              const user = sourceMessages[index];
+              const assistant = sourceMessages[index + 1];
+              if (user?.role !== "user" || assistant?.role !== "assistant") continue;
+              episodes.push(
+                `Said: ${user.content.replace(/\s+/g, " ").trim().slice(0, 500)} -> Tess: ${assistant.content.replace(/\s+/g, " ").trim().slice(0, 500)}`,
+              );
+            }
+            if (episodes.length > 0) {
+              const episodeText = episodes.slice(-40).join("\n").slice(0, 12_000);
+              yield* kernel.run((stores) =>
+                stores.memory.remember({
+                  kind: "episodic",
+                  text: episodeText,
+                  scope: "user",
+                  provenance: `session:${record.sessionId}:episodes`,
+                  subject: "owner",
+                }),
+              );
+            }
+          }
+          const memories = yield* kernel.run((stores) => stores.memory.listAll(100, false));
+          const aliases = yield* kernel.run((stores) => stores.personal.listAliases());
+          const proposals = planDream({
+            memories,
+            aliases,
+            now: Date.parse(record.updatedAt) || 0,
+          });
+          if (proposals.length > 0) {
+            yield* kernel.run((stores) => stores.dreams.propose(LOCAL_DREAM_MODEL, proposals));
+          }
+          // The mind dreams over the session's turns before the raw log is replaced. A failed
+          // dream holds compaction back for a few retries, never forever.
+          if (Option.isSome(mindOption)) {
+            const dreamt = yield* mindOption.value.dream({});
+            if (dreamt.status === "failed" && (record.dreamAttempts ?? 0) < 3)
+              return yield* new TessSessionArchiveError({
+                code: "operation_failed",
+                detail: "Tess's mind could not dream this session yet.",
+              });
+          }
+        }).pipe(
+          Effect.mapError(
+            (cause) =>
+              new TessSessionArchiveError({
+                code: "operation_failed",
+                detail: "The pre-compaction dream could not read this session.",
+                cause,
+              }),
+          ),
+        ),
+      );
+    }
 
     yield* Effect.forever(
       Effect.sleep(Duration.seconds(30)).pipe(Effect.andThen(run().pipe(Effect.ignore))),

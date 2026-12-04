@@ -26,7 +26,30 @@ export {
   setCloudSpeechKey,
   transcribeCloudPcm,
   getEnvironmentSpeechStatus,
+  resetEnvironmentFailover,
+  sendEnvironmentFailoverHeartbeat,
+  getEnvironmentFailoverStatus,
+  verifyEnvironmentSpeaker,
+  parseEnvironmentExpressiveSpeech,
+  analyzeEnvironmentProsody,
+  selectEnvironmentPersonalSpeechModel,
+  clearEnvironmentVoiceProfiles,
+  deleteEnvironmentVoiceProfile,
+  getEnvironmentVoiceProfileState,
+  listEnvironmentVoiceProfileClips,
+  matchEnvironmentVoiceSpeaker,
+  mergeEnvironmentVoiceProfiles,
+  observeEnvironmentVoiceProfile,
+  renameEnvironmentVoiceProfile,
+  setEnvironmentVoiceProfileOwner,
+  splitEnvironmentVoiceProfile,
+  updateEnvironmentVoiceProfileSettings,
+  clearEnvironmentWakeRecordings,
+  saveEnvironmentWakeRecording,
+  updateEnvironmentWakeSettings,
+  getEnvironmentWakeStatus,
   getEnvironmentSpeechStreamUrl,
+  getEnvironmentWakeStreamUrl,
   getSpeechModelDownloadOutcome,
   installEnvironmentSpeechModel,
   linkEnvironmentSpeechModels,
@@ -43,6 +66,9 @@ export {
   updateEnvironmentTtsSettings,
 } from "./environment.ts";
 export { openSpeechStream } from "./stream.ts";
+export { streamTtsEvents, type TtsEventStream } from "./ttsEvents.ts";
+export { streamVoiceProfileEvents, type VoiceProfileEventStream } from "./voiceProfileEvents.ts";
+export { openWakeWordStream } from "./wakeStream.ts";
 export {
   VoiceTranscriptionError,
   throwIfVoiceTranscriptionAborted,

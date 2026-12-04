@@ -54,6 +54,21 @@ export const TESS_RUNTIME_ACTIVITY_DELETE_PATH = "/api/tess/runtime/activity/del
 export const TESS_RUNTIME_ACTIVITY_DEEP_LOOK_PATH = "/api/tess/runtime/activity/deep-look";
 export const TESS_RUNTIME_ACTIVITY_ROLLUP_PATH = "/api/tess/runtime/activity/rollup";
 export const TESS_RUNTIME_ACTIVITY_EVENTS_PATH = "/api/tess/runtime/activity/events";
+export const TESS_RUNTIME_SESSION_PIN_PATH = "/api/tess/runtime/sessions/pin";
+export const TESS_RUNTIME_SESSION_COMPACT_PATH = "/api/tess/runtime/sessions/compact";
+export const TESS_RUNTIME_NOTIFICATIONS_PATH = "/api/tess/runtime/notifications";
+export const TESS_RUNTIME_NOTIFICATIONS_CLEAR_PATH = "/api/tess/runtime/notifications/clear";
+export const TESS_RUNTIME_NOTIFICATIONS_MUTE_PATH = "/api/tess/runtime/notifications/mute";
+export const TESS_RUNTIME_NOTIFICATIONS_EVENTS_PATH = "/api/tess/runtime/notifications/events";
+export const TESS_RUNTIME_TURN_QUEUE_PATH = "/api/tess/runtime/turn-queue";
+export const TESS_RUNTIME_TURN_QUEUE_ACTION_PATH = "/api/tess/runtime/turn-queue/action";
+export const TESS_RUNTIME_TURN_QUEUE_EVENTS_PATH = "/api/tess/runtime/turn-queue/events";
+export const TESS_RUNTIME_QUARANTINE_PATH = "/api/tess/runtime/quarantine";
+export const TESS_RUNTIME_QUARANTINE_ACTION_PATH = "/api/tess/runtime/quarantine/action";
+export const TESS_RUNTIME_QUARANTINE_EVENTS_PATH = "/api/tess/runtime/quarantine/events";
+export const TESS_RUNTIME_ERASE_PATH = "/api/tess/runtime/erase";
+export const TESS_RUNTIME_ERASE_TOMBSTONES_PATH = "/api/tess/runtime/erase/tombstones";
+export const TESS_RUNTIME_ERASE_EVENTS_PATH = "/api/tess/runtime/erase/events";
 
 export const DEFAULT_TESS_SESSION_ID = "default";
 const DEFAULT_TESS_MAX_TOOL_STEPS = 8;
@@ -63,6 +78,9 @@ export const DEFAULT_TESS_INACTIVITY_TIMEOUT_MS = 900_000;
 /** How long the end-of-session prompt waits for an answer before ending on its own. */
 export const DEFAULT_TESS_END_PROMPT_GRACE_MS = 25_000;
 const DEFAULT_TESS_PROACTIVE_RATE_LIMIT_MS = 300_000;
+/** Raw voice/session archives are exact for one day, then only their written summary remains. */
+const DEFAULT_TESS_SESSION_ARCHIVE_RETENTION_MS = 86_400_000;
+const DEFAULT_TESS_TURN_QUEUE_PRIORITY = "typed_first" as const;
 
 /**
  * `subscription-cli` runs turns through T3's own connected provider CLIs, so a plan subscription
@@ -78,6 +96,22 @@ export type TessRuntimeProviderMode = typeof TessRuntimeProviderMode.Type;
 
 export const TessToolRiskLevel = Schema.Literals(["read", "reversible", "destructive"]);
 export type TessToolRiskLevel = typeof TessToolRiskLevel.Type;
+
+/** The answer Tess heard out loud. The server never treats this alone as owner presence. */
+export const TessVoiceHeard = Schema.Literals(["yes", "no"]);
+export type TessVoiceHeard = typeof TessVoiceHeard.Type;
+
+/** Speaker verification state; unavailable means the local voice-profile module cannot prove either way. */
+export const TessSpeakerMatch = Schema.Literals(["matched", "mismatched", "unavailable"]);
+export type TessSpeakerMatch = typeof TessSpeakerMatch.Type;
+
+/** Small plug-in boundary for the SpeakerIdentityPolicy module. */
+export const TessVoiceConfirmationResult = Schema.Struct({
+  heard: TessVoiceHeard,
+  speakerMatch: TessSpeakerMatch,
+  speakerProfileId: Schema.optionalKey(Schema.String),
+});
+export type TessVoiceConfirmationResult = typeof TessVoiceConfirmationResult.Type;
 
 export const TessTurnOutcome = Schema.Literals(["completed", "aborted", "denied", "error"]);
 export type TessTurnOutcome = typeof TessTurnOutcome.Type;
@@ -211,6 +245,12 @@ export const TessRuntimeConfig = Schema.Struct({
   endPromptGraceMs: TessSessionEndPromptGraceMs.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_END_PROMPT_GRACE_MS)),
   ),
+  sessionArchiveRetentionMs: Schema.Int.check(
+    Schema.isBetween({ minimum: 60_000, maximum: 604_800_000 }),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_SESSION_ARCHIVE_RETENTION_MS))),
+  turnQueuePriority: Schema.Literals(["typed_first", "voice_first"]).pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_TURN_QUEUE_PRIORITY)),
+  ),
   /** Off by default: proactive mode may suggest, but never act. */
   proactiveEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   proactiveRateLimitMs: Schema.Int.check(
@@ -236,6 +276,10 @@ export const TessRuntimeConfigPatch = Schema.Struct({
   subscriptionModel: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
   inactivityTimeoutMs: Schema.optionalKey(TessSessionInactivityTimeoutMs),
   endPromptGraceMs: Schema.optionalKey(TessSessionEndPromptGraceMs),
+  sessionArchiveRetentionMs: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 60_000, maximum: 604_800_000 })),
+  ),
+  turnQueuePriority: Schema.optionalKey(Schema.Literals(["typed_first", "voice_first"])),
   proactiveEnabled: Schema.optionalKey(Schema.Boolean),
   proactiveRateLimitMs: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 86_400_000 })),
@@ -281,9 +325,18 @@ export const TessRuntimeTurnRequest = Schema.Struct({
   input: TrimmedNonEmptyString.check(Schema.isMaxLength(16_000)),
   sessionId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
   emotionCue: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(240))),
+  speakerSubject: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(180))),
   modelOverride: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
   preferFast: Schema.optionalKey(Schema.Boolean),
   speaker: Schema.optionalKey(TessSpeakerSignal),
+  /** Input channel used by runtime arbitration; typed text wins by default while it is being written. */
+  channel: Schema.optionalKey(Schema.Literals(["typed", "voice"])),
+  /** Marks overheard content. It is quarantined and never enters the model, memory, trace, or archive path. */
+  quarantined: Schema.optionalKey(Schema.Boolean),
+  /** Per-case operator override: hold this typed message behind voice work until unstashed or sent now. */
+  stashed: Schema.optionalKey(Schema.Boolean),
+  /** Per-case operator override: run this queued item before normal priority order. */
+  sendNow: Schema.optionalKey(Schema.Boolean),
 });
 export type TessRuntimeTurnRequest = typeof TessRuntimeTurnRequest.Type;
 
@@ -332,6 +385,11 @@ export const TessRuntimeStreamEvent = Schema.Union([
     turnId: Schema.String,
     index: Schema.Int,
     text: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("speech_direction"),
+    turnId: Schema.String,
+    direction: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(280)),
   }),
   Schema.Struct({
     type: Schema.Literal("tool_call"),
@@ -423,6 +481,8 @@ export const TessTurnTraceMeta = Schema.Struct({
   label: Schema.NullOr(Schema.Literals(["good", "bad"])),
   model: Schema.String,
   outcome: TessTurnOutcome,
+  speaker_subject: Schema.optionalKey(Schema.String),
+  quarantined: Schema.optionalKey(Schema.Boolean),
   started_at: Schema.String,
   first_token_ms: Schema.NullOr(Schema.Finite),
   first_sentence_ms: Schema.NullOr(Schema.Finite),
@@ -1081,6 +1141,19 @@ export const TessSessionArchiveSummary = Schema.Struct({
   endedAt: Schema.NullOr(Schema.String),
   endReason: Schema.NullOr(TessSessionEndReason),
   summary: Schema.NullOr(Schema.String),
+  /** Raw retention reverse: pinning keeps exact messages and traces until unpinned. */
+  pinnedRaw: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Set when exact content has been replaced by the written summary. */
+  compactedAt: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  rawRetentionExpiresAt: Schema.NullOr(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** True while raw content is retained because the pre-compaction dream has not completed. */
+  dreamPending: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  dreamAttempts: Schema.Int.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
+  dreamNextRetryAt: Schema.NullOr(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   messageCount: Schema.Int,
   traceCount: Schema.Int,
 });
@@ -1119,6 +1192,208 @@ export const TessSessionArchiveEvent = Schema.Union([
   Schema.Struct({ type: Schema.Literal("session_deleted"), sessionId: Schema.String }),
 ]);
 export type TessSessionArchiveEvent = typeof TessSessionArchiveEvent.Type;
+
+export const TessSessionArchivePinRequest = Schema.Struct({
+  sessionId: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+  pinned: Schema.Boolean,
+});
+export type TessSessionArchivePinRequest = typeof TessSessionArchivePinRequest.Type;
+export const TessSessionArchivePinResponse = Schema.Struct({
+  updated: Schema.Boolean,
+  session: TessSessionArchiveSummary,
+});
+export type TessSessionArchivePinResponse = typeof TessSessionArchivePinResponse.Type;
+export const TessSessionArchiveCompactResponse = Schema.Struct({
+  scanned: Schema.Int,
+  compacted: Schema.Int,
+  skippedPinned: Schema.Int,
+  hookTimedOut: Schema.Boolean,
+});
+export type TessSessionArchiveCompactResponse = typeof TessSessionArchiveCompactResponse.Type;
+
+/** Priority for typed drafts and heard voice prompts. One turn runs at a time in every mode. */
+export const TessTurnQueuePriority = Schema.Literals(["typed_first", "voice_first"]);
+export type TessTurnQueuePriority = typeof TessTurnQueuePriority.Type;
+export const TessTurnQueueChannel = Schema.Literals(["typed", "voice"]);
+export type TessTurnQueueChannel = typeof TessTurnQueueChannel.Type;
+export const TessTurnQueueEntry = Schema.Struct({
+  queueId: Schema.String,
+  sessionId: Schema.String,
+  channel: TessTurnQueueChannel,
+  inputPreview: Schema.String,
+  status: Schema.Literals(["queued", "running"]),
+  stashed: Schema.Boolean,
+  sendNow: Schema.Boolean,
+  position: Schema.Int,
+  enqueuedAt: Schema.String,
+});
+export type TessTurnQueueEntry = typeof TessTurnQueueEntry.Type;
+export const TessTurnQueueState = Schema.Struct({
+  priority: TessTurnQueuePriority,
+  activeTurnId: Schema.NullOr(Schema.String),
+  entries: Schema.Array(TessTurnQueueEntry),
+});
+export type TessTurnQueueState = typeof TessTurnQueueState.Type;
+export const TessTurnQueueStateResponse = Schema.Struct({ state: TessTurnQueueState });
+export type TessTurnQueueStateResponse = typeof TessTurnQueueStateResponse.Type;
+export const TessTurnQueueActionRequest = Schema.Struct({
+  action: Schema.Literals(["cancel", "send_now", "stash", "unstash", "move_up", "move_down"]),
+  queueId: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+});
+export type TessTurnQueueActionRequest = typeof TessTurnQueueActionRequest.Type;
+export const TessTurnQueuePriorityRequest = Schema.Struct({
+  priority: TessTurnQueuePriority,
+});
+export type TessTurnQueuePriorityRequest = typeof TessTurnQueuePriorityRequest.Type;
+export const TessTurnQueueEvent = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("queue_changed"), state: TessTurnQueueState }),
+  Schema.Struct({ type: Schema.Literal("queue_item_cancelled"), queueId: Schema.String }),
+]);
+export type TessTurnQueueEvent = typeof TessTurnQueueEvent.Type;
+
+export const TessDelegatedNotificationKind = Schema.Literals([
+  "finished",
+  "failed",
+  "needs_input",
+  "question",
+]);
+export type TessDelegatedNotificationKind = typeof TessDelegatedNotificationKind.Type;
+export const TessDelegatedNotification = Schema.Struct({
+  id: Schema.String,
+  kind: TessDelegatedNotificationKind,
+  dedupeKey: Schema.String,
+  threadId: Schema.NullOr(Schema.String),
+  taskId: Schema.NullOr(Schema.String),
+  summary: Schema.String,
+  createdAt: Schema.String,
+  deliveredAt: Schema.NullOr(Schema.String),
+});
+export type TessDelegatedNotification = typeof TessDelegatedNotification.Type;
+export const TessNotificationQueueState = Schema.Struct({
+  muted: Schema.Boolean,
+  items: Schema.Array(TessDelegatedNotification),
+  rateLimitedUntil: Schema.NullOr(Schema.String),
+});
+export type TessNotificationQueueState = typeof TessNotificationQueueState.Type;
+export const TessNotificationQueueResponse = Schema.Struct({ state: TessNotificationQueueState });
+export type TessNotificationQueueResponse = typeof TessNotificationQueueResponse.Type;
+export const TessNotificationMuteRequest = Schema.Struct({ muted: Schema.Boolean });
+export type TessNotificationMuteRequest = typeof TessNotificationMuteRequest.Type;
+export const TessNotificationEvent = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("notification_queued"), item: TessDelegatedNotification }),
+  Schema.Struct({
+    type: Schema.Literal("notification_batch_due"),
+    items: Schema.Array(TessDelegatedNotification),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("notifications_changed"),
+    state: TessNotificationQueueState,
+  }),
+]);
+export type TessNotificationEvent = typeof TessNotificationEvent.Type;
+
+export const TessOverheardStatus = Schema.Literals(["pending", "saved", "erased"]);
+export type TessOverheardStatus = typeof TessOverheardStatus.Type;
+export const TessOverheardItem = Schema.Struct({
+  id: Schema.String,
+  sessionId: Schema.String,
+  status: TessOverheardStatus,
+  snippet: Schema.String,
+  token: Schema.String,
+  createdAt: Schema.String,
+  expiresAt: Schema.String,
+  provenance: Schema.String,
+});
+export type TessOverheardItem = typeof TessOverheardItem.Type;
+export const TessOverheardListResponse = Schema.Struct({ items: Schema.Array(TessOverheardItem) });
+export type TessOverheardListResponse = typeof TessOverheardListResponse.Type;
+export const TessOverheardQuarantineRequest = Schema.Struct({
+  sessionId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(160))),
+  text: TrimmedNonEmptyString.check(Schema.isMaxLength(4_000)),
+  provenance: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(300))),
+});
+export type TessOverheardQuarantineRequest = typeof TessOverheardQuarantineRequest.Type;
+
+export const TessOverheardActionRequest = Schema.Struct({
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+  action: Schema.Literals(["save", "erase"]),
+});
+export type TessOverheardActionRequest = typeof TessOverheardActionRequest.Type;
+export const TessOverheardEvent = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("overheard_quarantined"), item: TessOverheardItem }),
+  Schema.Struct({ type: Schema.Literal("overheard_saved"), item: TessOverheardItem }),
+  Schema.Struct({ type: Schema.Literal("overheard_erased"), item: TessOverheardItem }),
+]);
+export type TessOverheardEvent = typeof TessOverheardEvent.Type;
+
+export const TessEraseStorePreview = Schema.Struct({
+  storeId: Schema.String,
+  label: Schema.String,
+  itemCount: Schema.Int,
+  detail: Schema.String,
+});
+export type TessEraseStorePreview = typeof TessEraseStorePreview.Type;
+export const TessEraseRequest = Schema.Struct({
+  sessionId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(160))),
+  incidentId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(160))),
+  overheardId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(160))),
+  from: Schema.optionalKey(Schema.String),
+  to: Schema.optionalKey(Schema.String),
+  tokens: Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(240))).pipe(
+    Schema.withDecodingDefault(Effect.succeed([] as ReadonlyArray<string>)),
+  ),
+  phase: Schema.Union([
+    Schema.Struct({ phase: Schema.Literal("preview") }),
+    Schema.Struct({ phase: Schema.Literal("confirm"), token: TrimmedNonEmptyString }),
+  ]),
+});
+export type TessEraseRequest = typeof TessEraseRequest.Type;
+export const TessEraseVerification = Schema.Struct({
+  storeId: Schema.String,
+  passed: Schema.Boolean,
+  detail: Schema.String,
+});
+export type TessEraseVerification = typeof TessEraseVerification.Type;
+export const TessEraseResponse = Schema.Union([
+  Schema.Struct({
+    phase: Schema.Literal("preview"),
+    token: Schema.String,
+    incidentId: Schema.String,
+    stores: Schema.Array(TessEraseStorePreview),
+    warning: Schema.String,
+  }),
+  Schema.Struct({
+    phase: Schema.Literal("confirm"),
+    incidentId: Schema.String,
+    erasedStores: Schema.Array(TessEraseStorePreview),
+    verification: Schema.Array(TessEraseVerification),
+    tombstone: Schema.String,
+    freshSessionId: Schema.String,
+    cloudLimit: Schema.String,
+  }),
+]);
+export type TessEraseResponse = typeof TessEraseResponse.Type;
+export const TessErasureTombstone = Schema.Struct({
+  incidentId: Schema.String,
+  erasedAt: Schema.String,
+  note: Schema.String,
+  stores: Schema.Array(Schema.String),
+  verificationPassed: Schema.Boolean,
+  cloudLimit: Schema.String,
+});
+export type TessErasureTombstone = typeof TessErasureTombstone.Type;
+export const TessErasureTombstonesResponse = Schema.Struct({
+  tombstones: Schema.Array(TessErasureTombstone),
+});
+export type TessErasureTombstonesResponse = typeof TessErasureTombstonesResponse.Type;
+export const TessErasureEvent = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("erasure_completed"), tombstone: TessErasureTombstone }),
+  Schema.Struct({
+    type: Schema.Literal("erasure_tombstone_replicated"),
+    tombstone: TessErasureTombstone,
+  }),
+]);
+export type TessErasureEvent = typeof TessErasureEvent.Type;
 
 export const TessActivityPermissionState = Schema.Literals([
   "granted",

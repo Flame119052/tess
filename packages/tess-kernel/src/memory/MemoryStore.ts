@@ -476,4 +476,98 @@ export class MemoryStore {
     if (result.phase === "confirm") this.#db.checkpoint();
     return result;
   }
+
+  /** Incident erasure removes raw memory and derived rows by time/text token, then physically reclaims pages. */
+  eraseIncident(input: {
+    incidentId: string;
+    tokens?: readonly string[];
+    from?: number;
+    to?: number;
+    /** Rows another store traced to the incident, such as the mind's session-derived memories. */
+    ids?: readonly string[];
+  }) {
+    const tokens = [
+      ...new Set((input.tokens ?? []).map((token) => token.trim()).filter(Boolean)),
+    ].slice(0, 24);
+    const like = (token: string) => `%${token.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+    const result = this.#db.transaction(() => {
+      const clauses: string[] = [];
+      const args: (string | number)[] = [];
+      if (input.from !== undefined) {
+        clauses.push("created>=?");
+        args.push(input.from);
+      }
+      if (input.to !== undefined) {
+        clauses.push("created<=?");
+        args.push(input.to);
+      }
+      for (const token of tokens) {
+        clauses.push("text LIKE ? ESCAPE '\\'");
+        args.push(like(token));
+      }
+      if (input.ids !== undefined && input.ids.length > 0) {
+        clauses.push("id IN (SELECT value FROM json_each(?))");
+        args.push(JSON.stringify(input.ids));
+      }
+      if (clauses.length === 0) throw new Error("Incident erasure needs a time range or token.");
+      const rows = this.#db.sql
+        .prepare(`SELECT id FROM memories WHERE ${clauses.join(" OR ")} LIMIT 1000`)
+        .all(...args);
+      const ids = rows.map((row) => String(row.id));
+      const idsJson = JSON.stringify(ids);
+      if (ids.length > 0) {
+        this.#db.sql
+          .prepare("DELETE FROM memories WHERE id IN (SELECT value FROM json_each(?))")
+          .run(idsJson);
+        this.#db.sql
+          .prepare("DELETE FROM memory_aliases WHERE source_id IN (SELECT value FROM json_each(?))")
+          .run(idsJson);
+        this.#db.sql
+          .prepare(
+            "DELETE FROM memory_never_say WHERE source_id IN (SELECT value FROM json_each(?))",
+          )
+          .run(idsJson);
+      }
+      // A derived row citing both erased and kept sources is dropped: partial redaction cannot prove
+      // which surviving clause still carries the erased incident.
+      for (const token of tokens) {
+        const pattern = like(token);
+        this.#db.sql
+          .prepare(
+            "DELETE FROM dream_changes WHERE text LIKE ? ESCAPE '\\' OR reason LIKE ? ESCAPE '\\' OR sources LIKE ? ESCAPE '\\'",
+          )
+          .run(pattern, pattern, pattern);
+        this.#db.sql
+          .prepare(
+            "DELETE FROM memory_context_cache WHERE text LIKE ? ESCAPE '\\' OR sources LIKE ? ESCAPE '\\'",
+          )
+          .run(pattern, pattern);
+      }
+      if (input.from !== undefined || input.to !== undefined) {
+        this.#db.sql
+          .prepare("DELETE FROM memory_context_cache WHERE created BETWEEN ? AND ?")
+          .run(input.from ?? 0, input.to ?? Number.MAX_SAFE_INTEGER);
+      }
+      this.#db.sql.exec(
+        "DELETE FROM dream_runs WHERE NOT EXISTS (SELECT 1 FROM dream_changes WHERE dream_id=dream_runs.id)",
+      );
+      // Older pre-split databases can carry a mind_events table with raw event payloads. Scrub it in
+      // place when present; the table is legacy and no live service reads it.
+      if (
+        this.#db.sql
+          .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='mind_events'")
+          .get()
+      ) {
+        this.#db.sql.exec("DELETE FROM mind_events");
+      }
+      this.#ledger.append("erase", input.incidentId, ids.length);
+      return { deleted: ids.length, ids };
+    });
+    // FTS deletion is trigger-driven; optimize, reclaim pages, and checkpoint so secure_delete zeroes
+    // are not left behind in the WAL.
+    this.#db.sql.exec("INSERT INTO memory_fts(memory_fts) VALUES('optimize')");
+    this.#db.sql.exec("PRAGMA incremental_vacuum");
+    this.#db.checkpoint();
+    return result;
+  }
 }

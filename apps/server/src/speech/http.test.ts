@@ -32,6 +32,9 @@ import type * as NetAddress from "effect/net/NetAddress";
 import * as SpeechService from "./SpeechService.ts";
 import * as TtsService from "./TtsService.ts";
 import * as VoiceMemoryCoordinator from "./VoiceMemoryCoordinator.ts";
+import * as VoiceModulesService from "./VoiceModulesService.ts";
+import * as VoiceProfileService from "./VoiceProfileService.ts";
+import * as WakeWordService from "./WakeWordService.ts";
 import * as CloudSpeech from "./CloudSpeech.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -60,6 +63,9 @@ const dependencies = Layer.mergeAll(
     getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
   }),
   VoiceMemoryCoordinator.layer,
+  Layer.mock(VoiceModulesService.VoiceModulesService)({}),
+  Layer.mock(VoiceProfileService.VoiceProfileService)({}),
+  Layer.mock(WakeWordService.WakeWordService)({}),
   Layer.mock(TtsService.TtsService)({
     status: Effect.succeed({ supported: false as const, reason: "test" }),
     models: Effect.succeed({ models: [] }),
@@ -100,6 +106,7 @@ effectIt.live("rejects oversized chunked audio without invoking transcription", 
           downloadModel: () => Effect.succeed({ models: [], cancelled: false }),
           linkModels: () => Effect.succeed({ models: [] }),
           selectModel: () => Effect.succeed({ models: [] }),
+          selectPersonalModel: () => Effect.succeed({ supported: false as const, reason: "test" }),
           cancelDownload: () => Effect.succeed({ models: [] }),
           updateAcceleration: () => Effect.succeed({ supported: false as const, reason: "test" }),
           updateModelUnloadTimeout: () =>
@@ -214,6 +221,15 @@ effectIt.effect(
             Layer.mock(SpeechService.SpeechService)({
               models: () => Effect.succeed({ models: [linkedModel] }),
               downloadModel: () => Effect.succeed({ models: [linkedModel], cancelled: true }),
+              selectPersonalModel: () =>
+                Effect.succeed({ supported: false as const, reason: "test" }),
+              detectSpeech: () =>
+                Effect.succeed({
+                  hasSpeech: false,
+                  maxProbability: 0,
+                  speechFrames: 0,
+                  totalFrames: 0,
+                }),
             }),
           ),
           Layer.provide(cloud),
@@ -361,11 +377,13 @@ effectIt.effect.each([
         downloadModel: () => Effect.fail(error),
         linkModels: () => Effect.fail(error),
         selectModel: () => Effect.fail(error),
+        selectPersonalModel: () => Effect.fail(error),
         cancelDownload: () => Effect.fail(error),
         updateAcceleration: () => Effect.fail(error),
         updateModelUnloadTimeout: () => Effect.fail(error),
         transcribe,
         startStream: () => Effect.fail(error),
+        detectSpeech: () => Effect.fail(error),
         removeModel: () => Effect.fail(error),
         detectSpeech: () => Effect.fail(error),
       });

@@ -21,8 +21,12 @@ export interface MindStores {
   readonly persona: Persona;
   readonly retriever: HybridRetriever;
   readonly dream: DreamApplier;
-  /** Erases everything the mind derived from these sessions, memories or times. */
+  /** Erases everything the mind derived from these sessions, memories, times or tokens. */
   readonly erase: (input: MindErasure) => MindErasureResult;
+  /** What `erase` would remove, without removing it. */
+  readonly previewErase: (input: MindErasure) => MindErasureResult;
+  /** Mind rows that still carry any of the tokens, or meta and event bodies of the sessions. */
+  readonly remaining: (input: MindErasure) => number;
   /** Raw owner turns usable as self-probes for tuning the context knobs. */
   readonly policyProbes: () => ReturnType<typeof policyProbeSet>;
   readonly kv: {
@@ -36,6 +40,8 @@ export interface MindErasure {
   readonly memoryIds?: readonly string[];
   readonly from?: number;
   readonly to?: number;
+  /** Literal strings of the incident; any mind row whose text holds one is deleted. */
+  readonly tokens?: readonly string[];
 }
 export interface MindErasureResult {
   readonly eventBodies: number;
@@ -46,16 +52,71 @@ export interface MindErasureResult {
   readonly traits: number;
   readonly reviews: number;
   readonly skillEvidence: number;
+  /** Rows deleted because their own text held an incident token. */
+  readonly tokenRows: number;
+}
+
+/** Mind text columns an incident token can hide in. */
+const TEXT_COLUMNS: ReadonlyArray<readonly [string, string, ReadonlyArray<string>]> = [
+  ["mind_edges", "id", ["fact"]],
+  ["mind_traits", "id", ["statement", "key"]],
+  ["mind_entities", "id", ["name", "summary"]],
+  ["mind_skills", "id", ["name", "trigger", "steps"]],
+  ["mind_skill_evidence", "id", ["note"]],
+  ["mind_reviews", "id", ["summary", "before", "after"]],
+  ["mind_log_bodies", "event_id", ["payload"]],
+  ["mind_kv", "key", ["value"]],
+];
+const likeOf = (token: string) => `%${token.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+const tokensOf = (input: MindErasure) =>
+  [...new Set((input.tokens ?? []).map((t) => t.trim()).filter((t) => t.length >= 4))].slice(0, 24);
+
+function tokenMatches(db: TessDatabase, input: MindErasure) {
+  const out: { table: string; key: string; id: string }[] = [];
+  for (const token of tokensOf(input))
+    for (const [table, key, columns] of TEXT_COLUMNS)
+      for (const r of db.sql
+        .prepare(
+          `SELECT ${key} AS id FROM ${table} WHERE ${columns.map((c) => `${c} LIKE ?1 ESCAPE '\\'`).join(" OR ")}`,
+        )
+        .all(likeOf(token)))
+        out.push({ table, key, id: String(r.id) });
+  return out;
+}
+
+class DryRun extends Error {
+  readonly result: MindErasureResult;
+  constructor(result: MindErasureResult) {
+    super("dry run");
+    this.result = result;
+  }
 }
 
 const ids = (text: unknown) => JSON.parse(String(text)) as string[];
 
-function eraseMind(db: TessDatabase, events: MindEventLog, input: MindErasure): MindErasureResult {
+function eraseMind(
+  db: TessDatabase,
+  events: MindEventLog,
+  input: MindErasure,
+  dryRun = false,
+): MindErasureResult {
   const sessions = input.sessionIds ?? [];
   const ranged = input.from !== undefined || input.to !== undefined;
   return db.transaction(() => {
     const eventBodies = events.erase(input);
     const gone = new Set(input.memoryIds ?? []);
+    for (const token of tokensOf(input))
+      for (const r of db.sql
+        .prepare("SELECT id FROM memories WHERE text LIKE ? ESCAPE '\\'")
+        .all(likeOf(token)))
+        gone.add(String(r.id));
+    // Memories another eraser already deleted leave their meta behind; it goes with them.
+    for (const r of db.sql
+      .prepare(
+        "SELECT memory_id FROM mind_memory_meta WHERE memory_id NOT IN (SELECT id FROM memories)",
+      )
+      .all())
+      gone.add(String(r.memory_id));
     if (sessions.length > 0 || ranged)
       for (const r of db.sql
         .prepare(
@@ -134,7 +195,12 @@ function eraseMind(db: TessDatabase, events: MindEventLog, input: MindErasure): 
     db.sql
       .prepare("DELETE FROM mind_memory_meta WHERE memory_id IN (SELECT value FROM json_each(?))")
       .run(list);
-    return {
+    let tokenRows = 0;
+    for (const m of tokenMatches(db, input))
+      tokenRows += Number(
+        db.sql.prepare(`DELETE FROM ${m.table} WHERE ${m.key}=?`).run(m.id).changes,
+      );
+    const result = {
       eventBodies,
       memoryIds: [...gone],
       facts,
@@ -142,8 +208,29 @@ function eraseMind(db: TessDatabase, events: MindEventLog, input: MindErasure): 
       traits,
       reviews,
       skillEvidence,
+      tokenRows,
     };
+    if (dryRun) throw new DryRun(result);
+    return result;
   });
+}
+
+function remainingMind(db: TessDatabase, input: MindErasure) {
+  const sessions = JSON.stringify(input.sessionIds ?? []);
+  const scalar = (sql: string, ...args: (string | number)[]) =>
+    Number(db.sql.prepare(sql).get(...args)?.n ?? 0);
+  return (
+    tokenMatches(db, input).length +
+    scalar(
+      "SELECT COUNT(*) AS n FROM mind_memory_meta WHERE session_id IN (SELECT value FROM json_each(?))",
+      sessions,
+    ) +
+    scalar(
+      `SELECT COUNT(*) AS n FROM mind_log_bodies WHERE event_id IN
+       (SELECT id FROM mind_log WHERE session_id IN (SELECT value FROM json_each(?)))`,
+      sessions,
+    )
+  );
 }
 
 /** All mind stores over one tess.sqlite, so a change and its journal entry share a transaction. */
@@ -156,6 +243,15 @@ export function createMindStores(db: TessDatabase, personal: PersonalMemoryStore
   return {
     events,
     erase: (input) => eraseMind(db, events, input),
+    previewErase: (input) => {
+      try {
+        return eraseMind(db, events, input, true);
+      } catch (error) {
+        if (error instanceof DryRun) return error.result;
+        throw error;
+      }
+    },
+    remaining: (input) => remainingMind(db, input),
     policyProbes: () => policyProbeSet(db),
     reviews,
     graph,

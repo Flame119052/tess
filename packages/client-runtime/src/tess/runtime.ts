@@ -105,6 +105,21 @@ import {
   TESS_RUNTIME_SESSION_READ_PATH,
   TESS_RUNTIME_SESSION_DELETE_PATH,
   TESS_RUNTIME_SESSION_ARCHIVE_EVENTS_PATH,
+  TESS_RUNTIME_SESSION_PIN_PATH,
+  TESS_RUNTIME_SESSION_COMPACT_PATH,
+  TESS_RUNTIME_NOTIFICATIONS_PATH,
+  TESS_RUNTIME_NOTIFICATIONS_CLEAR_PATH,
+  TESS_RUNTIME_NOTIFICATIONS_MUTE_PATH,
+  TESS_RUNTIME_NOTIFICATIONS_EVENTS_PATH,
+  TESS_RUNTIME_TURN_QUEUE_PATH,
+  TESS_RUNTIME_TURN_QUEUE_ACTION_PATH,
+  TESS_RUNTIME_TURN_QUEUE_EVENTS_PATH,
+  TESS_RUNTIME_QUARANTINE_PATH,
+  TESS_RUNTIME_QUARANTINE_ACTION_PATH,
+  TESS_RUNTIME_QUARANTINE_EVENTS_PATH,
+  TESS_RUNTIME_ERASE_PATH,
+  TESS_RUNTIME_ERASE_TOMBSTONES_PATH,
+  TESS_RUNTIME_ERASE_EVENTS_PATH,
   TESS_RUNTIME_STATUS_PATH,
   TESS_RUNTIME_TURN_PATH,
   TessActivityEvent,
@@ -117,6 +132,10 @@ import {
   TessRuntimeSessionEvent,
   TessSessionArchiveEvent,
   TessRuntimeStreamEvent,
+  TessNotificationEvent,
+  TessTurnQueueEvent,
+  TessOverheardEvent,
+  TessErasureEvent,
   type TessActivityAppRuleRequest,
   type TessActivityDeepLookRequest,
   type TessActivityDeepLookResponse,
@@ -171,6 +190,19 @@ import {
   type TessSessionArchiveDeleteResponse,
   type TessSessionArchiveListResponse,
   type TessSessionArchiveReadResponse,
+  type TessSessionArchivePinRequest,
+  type TessSessionArchivePinResponse,
+  type TessSessionArchiveCompactResponse,
+  type TessNotificationQueueResponse,
+  type TessTurnQueueStateResponse,
+  type TessTurnQueueActionRequest,
+  type TessOverheardListResponse,
+  type TessOverheardActionRequest,
+  type TessOverheardQuarantineRequest,
+  type TessOverheardItem,
+  type TessEraseRequest,
+  type TessEraseResponse,
+  type TessErasureTombstonesResponse,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -220,6 +252,12 @@ const decodeActivityEvent = Schema.decodeUnknownOption(Schema.fromJsonString(Tes
 const decodeArchiveEvent = Schema.decodeUnknownOption(
   Schema.fromJsonString(TessSessionArchiveEvent),
 );
+const decodeNotificationEvent = Schema.decodeUnknownOption(
+  Schema.fromJsonString(TessNotificationEvent),
+);
+const decodeTurnQueueEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessTurnQueueEvent));
+const decodeOverheardEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessOverheardEvent));
+const decodeErasureEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessErasureEvent));
 
 type Fetch = typeof globalThis.fetch;
 
@@ -1117,6 +1155,144 @@ export const rollupTessRuntimeActivity = (
     fetchFn,
   ) as Promise<TessActivityRollupResponse>;
 
+export const pinTessRuntimeSessionArchive = (
+  prepared: PreparedConnection,
+  request: TessSessionArchivePinRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessSessionArchivePinResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_SESSION_PIN_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessSessionArchivePinResponse>;
+
+export const compactTessRuntimeSessionArchives = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessSessionArchiveCompactResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_SESSION_COMPACT_PATH,
+    {},
+    fetchFn,
+  ) as Promise<TessSessionArchiveCompactResponse>;
+
+export const getTessRuntimeNotifications = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessNotificationQueueResponse> =>
+  call(
+    prepared,
+    TESS_RUNTIME_NOTIFICATIONS_PATH,
+    { method: "GET" },
+    fetchFn,
+  ) as Promise<TessNotificationQueueResponse>;
+
+export const markTessRuntimeNotificationsRead = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessNotificationQueueResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_NOTIFICATIONS_PATH,
+    {},
+    fetchFn,
+  ) as Promise<TessNotificationQueueResponse>;
+
+export const clearTessRuntimeNotifications = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessNotificationQueueResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_NOTIFICATIONS_CLEAR_PATH,
+    {},
+    fetchFn,
+  ) as Promise<TessNotificationQueueResponse>;
+
+export const setTessRuntimeNotificationsMuted = (
+  prepared: PreparedConnection,
+  muted: boolean,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessNotificationQueueResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_NOTIFICATIONS_MUTE_PATH,
+    { muted },
+    fetchFn,
+  ) as Promise<TessNotificationQueueResponse>;
+
+export const getTessRuntimeTurnQueue = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessTurnQueueStateResponse> =>
+  call(
+    prepared,
+    TESS_RUNTIME_TURN_QUEUE_PATH,
+    { method: "GET" },
+    fetchFn,
+  ) as Promise<TessTurnQueueStateResponse>;
+
+export const actOnTessRuntimeTurnQueue = (
+  prepared: PreparedConnection,
+  request: TessTurnQueueActionRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessTurnQueueStateResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_TURN_QUEUE_ACTION_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessTurnQueueStateResponse>;
+
+export const listTessRuntimeOverheard = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessOverheardListResponse> =>
+  call(
+    prepared,
+    TESS_RUNTIME_QUARANTINE_PATH,
+    { method: "GET" },
+    fetchFn,
+  ) as Promise<TessOverheardListResponse>;
+
+export const quarantineTessRuntimeOverheard = (
+  prepared: PreparedConnection,
+  request: TessOverheardQuarantineRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<{ item: TessOverheardItem }> =>
+  postJson(prepared, TESS_RUNTIME_QUARANTINE_PATH, request, fetchFn) as Promise<{
+    item: TessOverheardItem;
+  }>;
+
+export const actOnTessRuntimeOverheard = (
+  prepared: PreparedConnection,
+  request: TessOverheardActionRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<{ item: TessOverheardItem }> =>
+  postJson(prepared, TESS_RUNTIME_QUARANTINE_ACTION_PATH, request, fetchFn) as Promise<{
+    item: TessOverheardItem;
+  }>;
+
+export const eraseTessRuntimeIncident = (
+  prepared: PreparedConnection,
+  request: TessEraseRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessEraseResponse> =>
+  postJson(prepared, TESS_RUNTIME_ERASE_PATH, request, fetchFn) as Promise<TessEraseResponse>;
+
+export const listTessRuntimeErasureTombstones = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessErasureTombstonesResponse> =>
+  call(
+    prepared,
+    TESS_RUNTIME_ERASE_TOMBSTONES_PATH,
+    { method: "GET" },
+    fetchFn,
+  ) as Promise<TessErasureTombstonesResponse>;
+
 interface TessRuntimeEventStream<Event> {
   readonly events: AsyncIterable<Event>;
   readonly abort: () => void;
@@ -1174,6 +1350,10 @@ const openTessEventStream = async <Event>(input: {
   };
 };
 
+export type TessRuntimeNotificationEventStream = TessRuntimeEventStream<TessNotificationEvent>;
+export type TessRuntimeTurnQueueEventStream = TessRuntimeEventStream<TessTurnQueueEvent>;
+export type TessRuntimeOverheardEventStream = TessRuntimeEventStream<TessOverheardEvent>;
+export type TessRuntimeErasureEventStream = TessRuntimeEventStream<TessErasureEvent>;
 export type TessRuntimeProfileEventStream = TessRuntimeEventStream<TessProfileEvent>;
 export type TessPersonalMemoryEventStream = TessRuntimeEventStream<TessPersonalMemoryEvent>;
 export type TessDreamEventStream = TessRuntimeEventStream<TessDreamEvent>;
@@ -1369,4 +1549,52 @@ export const streamTessRuntimeActivityEvents = (input: {
     path: TESS_RUNTIME_ACTIVITY_EVENTS_PATH,
     decode: decodeActivityEvent,
     empty: emptyTypedEvents<TessActivityEvent>,
+  });
+
+export const streamTessRuntimeNotificationEvents = (input: {
+  readonly prepared: PreparedConnection;
+  readonly signal?: AbortSignal;
+  readonly fetch?: Fetch;
+}): Promise<TessRuntimeNotificationEventStream> =>
+  openTessEventStream({
+    ...input,
+    path: TESS_RUNTIME_NOTIFICATIONS_EVENTS_PATH,
+    decode: decodeNotificationEvent,
+    empty: emptyTypedEvents<TessNotificationEvent>,
+  });
+
+export const streamTessRuntimeTurnQueueEvents = (input: {
+  readonly prepared: PreparedConnection;
+  readonly signal?: AbortSignal;
+  readonly fetch?: Fetch;
+}): Promise<TessRuntimeTurnQueueEventStream> =>
+  openTessEventStream({
+    ...input,
+    path: TESS_RUNTIME_TURN_QUEUE_EVENTS_PATH,
+    decode: decodeTurnQueueEvent,
+    empty: emptyTypedEvents<TessTurnQueueEvent>,
+  });
+
+export const streamTessRuntimeOverheardEvents = (input: {
+  readonly prepared: PreparedConnection;
+  readonly signal?: AbortSignal;
+  readonly fetch?: Fetch;
+}): Promise<TessRuntimeOverheardEventStream> =>
+  openTessEventStream({
+    ...input,
+    path: TESS_RUNTIME_QUARANTINE_EVENTS_PATH,
+    decode: decodeOverheardEvent,
+    empty: emptyTypedEvents<TessOverheardEvent>,
+  });
+
+export const streamTessRuntimeErasureEvents = (input: {
+  readonly prepared: PreparedConnection;
+  readonly signal?: AbortSignal;
+  readonly fetch?: Fetch;
+}): Promise<TessRuntimeErasureEventStream> =>
+  openTessEventStream({
+    ...input,
+    path: TESS_RUNTIME_ERASE_EVENTS_PATH,
+    decode: decodeErasureEvent,
+    empty: emptyTypedEvents<TessErasureEvent>,
   });

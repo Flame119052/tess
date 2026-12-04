@@ -6,6 +6,8 @@ import {
   type TessTraceMessage,
   type TessTurnTrace,
 } from "@t3tools/contracts";
+// @effect-diagnostics nodeBuiltinImport:off - archive encryption uses synchronous AES-GCM inside atomic file writes.
+import * as NodeCrypto from "node:crypto";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -15,11 +17,14 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { containsSecretLike } from "@t3tools/tess-kernel";
 import { scrubTessMessage, scrubTessText, scrubTessTrace } from "./TessTracePrivacy.ts";
 
@@ -48,12 +53,66 @@ const summaryOf = (record: TessSessionArchiveRecord): TessSessionArchiveSummary 
   endedAt: record.endedAt,
   endReason: record.endReason,
   summary: record.summary,
+  pinnedRaw: record.pinnedRaw ?? false,
+  compactedAt: record.compactedAt ?? null,
+  rawRetentionExpiresAt: record.rawRetentionExpiresAt ?? null,
+  dreamPending: record.dreamPending ?? false,
+  dreamAttempts: record.dreamAttempts ?? 0,
+  dreamNextRetryAt: record.dreamNextRetryAt ?? null,
   messageCount: record.messages.length,
   traceCount: record.traces.length,
 });
 
 const fileName = (sessionId: string) => `${encodeURIComponent(sessionId)}.json`;
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
+const parseStoredJson = (text: string) => JSON.parse(text) as unknown;
+const keyName = (sessionId: string) =>
+  `tess-session-archive-${NodeCrypto.createHash("sha256").update(sessionId).digest("hex").slice(0, 32)}`;
+const ENCRYPTION_VERSION = "aes-256-gcm/v1";
+// Long enough for one dream call on a local model, which runs 20-50 s.
+const HOOK_TIMEOUT_MS = 120_000;
+
+type StoredArchivePayload =
+  | TessSessionArchiveRecord
+  | {
+      readonly encryption: typeof ENCRYPTION_VERSION;
+      readonly iv: string;
+      readonly tag: string;
+      readonly data: string;
+    };
+
+const isEncryptedPayload = (
+  value: unknown,
+): value is Exclude<StoredArchivePayload, TessSessionArchiveRecord> =>
+  typeof value === "object" &&
+  value !== null &&
+  (value as { encryption?: unknown }).encryption === ENCRYPTION_VERSION;
+
+const emptyRecord = (input: {
+  readonly sessionId: string;
+  readonly logicalSessionId: string;
+  readonly startedAtMs: number;
+  readonly updatedAtMs: number;
+}): TessSessionArchiveRecord => ({
+  sessionId: input.sessionId,
+  logicalSessionId: input.logicalSessionId,
+  state: "active",
+  startedAt: iso(input.startedAtMs),
+  updatedAt: iso(input.updatedAtMs),
+  endedAt: null,
+  endReason: null,
+  summary: null,
+  pinnedRaw: false,
+  compactedAt: null,
+  rawRetentionExpiresAt: null,
+  dreamPending: false,
+  dreamAttempts: 0,
+  dreamNextRetryAt: null,
+  messageCount: 0,
+  traceCount: 0,
+  messages: [],
+  traces: [],
+});
 
 export class TessSessionArchiveService extends Context.Service<
   TessSessionArchiveService,
@@ -80,6 +139,27 @@ export class TessSessionArchiveService extends Context.Service<
     readonly delete: (
       sessionId: string,
     ) => Effect.Effect<{ readonly deleted: true }, TessSessionArchiveError>;
+    readonly setPinned: (input: {
+      readonly sessionId: string;
+      readonly pinned: boolean;
+    }) => Effect.Effect<TessSessionArchiveSummary, TessSessionArchiveError>;
+    readonly compactExpired: () => Effect.Effect<
+      {
+        readonly scanned: number;
+        readonly compacted: number;
+        readonly skippedPinned: number;
+        readonly hookTimedOut: boolean;
+      },
+      TessSessionArchiveError
+    >;
+    readonly registerPreCompactHook: (
+      hook: (record: TessSessionArchiveRecord) => Effect.Effect<void, TessSessionArchiveError>,
+    ) => Effect.Effect<void>;
+    readonly eraseRaw: (input: {
+      readonly sessionId?: string;
+      readonly from?: string;
+      readonly to?: string;
+    }) => Effect.Effect<{ readonly deleted: number }, TessSessionArchiveError>;
     readonly latestSummary: (
       logicalSessionId?: string,
     ) => Effect.Effect<string | null, TessSessionArchiveError>;
@@ -92,6 +172,8 @@ const makeWithDirectory = Effect.fn("TessSessionArchiveService.makeWithDirectory
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const secretsOption = yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore);
+  const settingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const events = yield* PubSub.unbounded<TessSessionArchiveEvent>();
   const archiveWrites = yield* Semaphore.make(1);
 
@@ -102,6 +184,48 @@ const makeWithDirectory = Effect.fn("TessSessionArchiveService.makeWithDirectory
       ...(cause !== undefined ? { cause } : {}),
     });
   const fileFor = (sessionId: string) => path.join(directory, fileName(sessionId));
+
+  const encryptionKey = (sessionId: string) =>
+    secretsOption._tag === "Some"
+      ? secretsOption.value.getOrCreateRandom(keyName(sessionId), 32).pipe(Effect.option)
+      : Effect.succeedNone;
+
+  const encryptRecord = (record: TessSessionArchiveRecord, encoded: string) =>
+    encryptionKey(record.sessionId).pipe(
+      Effect.map((keyOption) => {
+        if (Option.isNone(keyOption)) return encoded;
+        const iv = NodeCrypto.randomBytes(12);
+        const cipher = NodeCrypto.createCipheriv("aes-256-gcm", Buffer.from(keyOption.value), iv);
+        const data = Buffer.concat([cipher.update(encoded, "utf8"), cipher.final()]);
+        return JSON.stringify({
+          encryption: ENCRYPTION_VERSION,
+          iv: iv.toString("base64"),
+          tag: cipher.getAuthTag().toString("base64"),
+          data: data.toString("base64"),
+        });
+      }),
+    );
+
+  const decryptPayload = Effect.fn("TessSessionArchiveService.decryptPayload")(function* (
+    sessionId: string,
+    text: string,
+  ) {
+    const parsed: unknown = parseStoredJson(text);
+    if (!isEncryptedPayload(parsed)) return text;
+    if (secretsOption._tag === "None") throw new Error("Archive encryption key store unavailable.");
+    const key = yield* secretsOption.value.get(keyName(sessionId));
+    if (Option.isNone(key)) throw new Error("Archive encryption key was destroyed.");
+    const decipher = NodeCrypto.createDecipheriv(
+      "aes-256-gcm",
+      Buffer.from(key.value),
+      Buffer.from(parsed.iv, "base64"),
+    );
+    decipher.setAuthTag(Buffer.from(parsed.tag, "base64"));
+    return Buffer.concat([
+      decipher.update(Buffer.from(parsed.data, "base64")),
+      decipher.final(),
+    ]).toString("utf8");
+  });
 
   const write = Effect.fn("TessSessionArchiveService.write")(function* (
     record: TessSessionArchiveRecord,
@@ -117,11 +241,14 @@ const makeWithDirectory = Effect.fn("TessSessionArchiveService.makeWithDirectory
       messageCount: record.messages.length,
       traceCount: record.traces.length,
     };
-    const encoded = yield* encodeRecord(normalized).pipe(
+    const plain = yield* encodeRecord(normalized).pipe(
       Effect.mapError((cause) => failure("Could not encode a Tess session archive.", cause)),
     );
+    const encoded = yield* encryptRecord(normalized, plain).pipe(
+      Effect.mapError((cause) => failure("Could not encrypt a Tess session archive.", cause)),
+    );
     const file = fileFor(record.sessionId);
-    const temporary = `${file}.tmp`;
+    const temporary = `${file}.${NodeCrypto.randomBytes(6).toString("hex")}.tmp`;
     yield* fs.makeDirectory(directory, { recursive: true }).pipe(
       Effect.andThen(fs.writeFileString(temporary, encoded)),
       Effect.andThen(fs.rename(temporary, file)),
@@ -146,10 +273,19 @@ const makeWithDirectory = Effect.fn("TessSessionArchiveService.makeWithDirectory
         detail: "Tess does not have that archived session.",
       });
     }
-    const contents = yield* fs
+    const stored = yield* fs
       .readFileString(file)
       .pipe(Effect.mapError((cause) => failure("Could not read a Tess session archive.", cause)));
-    return yield* decodeRecord(contents).pipe(
+    const parsed = yield* Effect.try({
+      try: () => parseStoredJson(stored),
+      catch: (cause) => failure("Could not decode a Tess session archive.", cause),
+    });
+    const decrypted = isEncryptedPayload(parsed)
+      ? yield* decryptPayload(sessionId, stored).pipe(
+          Effect.mapError((cause) => failure("Could not decrypt a Tess session archive.", cause)),
+        )
+      : stored;
+    return yield* decodeRecord(decrypted).pipe(
       Effect.mapError((cause) => failure("Could not decode a Tess session archive.", cause)),
     );
   });
@@ -170,25 +306,24 @@ const makeWithDirectory = Effect.fn("TessSessionArchiveService.makeWithDirectory
     const existing = yield* readOption(input.sessionId);
     const base: TessSessionArchiveRecord = Option.isSome(existing)
       ? existing.value
-      : {
+      : emptyRecord({
           sessionId: input.sessionId,
           logicalSessionId: input.logicalSessionId,
-          state: "active",
-          startedAt: iso(input.startedAtMs),
-          updatedAt: iso(nowMs),
-          endedAt: null,
-          endReason: null,
-          summary: null,
-          messageCount: 0,
-          traceCount: 0,
-          messages: [],
-          traces: [],
-        };
+          startedAtMs: input.startedAtMs,
+          updatedAtMs: nowMs,
+        });
+    if (input.trace.meta.quarantined === true) {
+      return summaryOf(base);
+    }
     const hasTrace = base.traces.some((trace) => trace.meta.run_id === input.trace.meta.run_id);
     return yield* write({
       ...base,
       state: "active",
       updatedAt: iso(nowMs),
+      rawRetentionExpiresAt:
+        base.compactedAt === null
+          ? iso(input.startedAtMs + 86_400_000)
+          : base.rawRetentionExpiresAt,
       messages: [...base.messages, ...input.turnMessages],
       traces: hasTrace ? base.traces : [...base.traces, input.trace],
     });
@@ -204,20 +339,12 @@ const makeWithDirectory = Effect.fn("TessSessionArchiveService.makeWithDirectory
     const existing = yield* readOption(input.sessionId);
     const base: TessSessionArchiveRecord = Option.isSome(existing)
       ? existing.value
-      : {
+      : emptyRecord({
           sessionId: input.sessionId,
           logicalSessionId: input.logicalSessionId,
-          state: "active",
-          startedAt: iso(input.startedAtMs),
-          updatedAt: iso(input.endedAtMs),
-          endedAt: null,
-          endReason: null,
-          summary: null,
-          messageCount: 0,
-          traceCount: 0,
-          messages: [],
-          traces: [],
-        };
+          startedAtMs: input.startedAtMs,
+          updatedAtMs: input.endedAtMs,
+        });
     return yield* write({
       ...base,
       state: "ended",
@@ -258,6 +385,136 @@ const makeWithDirectory = Effect.fn("TessSessionArchiveService.makeWithDirectory
     return { deleted: true as const };
   });
 
+  const setPinned: TessSessionArchiveService["Service"]["setPinned"] = Effect.fn(
+    "TessSessionArchiveService.setPinned",
+  )(function* (input) {
+    const record = yield* read(input.sessionId);
+    return yield* write({
+      ...record,
+      pinnedRaw: input.pinned,
+      updatedAt: iso(yield* Clock.currentTimeMillis),
+    });
+  });
+
+  const preCompactHookRef = yield* Ref.make<
+    (record: TessSessionArchiveRecord) => Effect.Effect<void, TessSessionArchiveError>
+  >(() => Effect.void);
+  const registerPreCompactHook: TessSessionArchiveService["Service"]["registerPreCompactHook"] = (
+    hook,
+  ) => Ref.set(preCompactHookRef, hook);
+
+  const compactOne = Effect.fn("TessSessionArchiveService.compactOne")(function* (
+    record: TessSessionArchiveRecord,
+    retentionMs: number,
+  ) {
+    if ((record.pinnedRaw ?? false) || record.compactedAt !== null || record.state !== "ended") {
+      return { compacted: false, hookTimedOut: false };
+    }
+    const rawExpires =
+      Date.parse(record.rawRetentionExpiresAt ?? "") || Date.parse(record.startedAt) + retentionMs;
+    if ((yield* Clock.currentTimeMillis) < rawExpires)
+      return { compacted: false, hookTimedOut: false };
+    const nowMs = yield* Clock.currentTimeMillis;
+    const retryAt = Date.parse(record.dreamNextRetryAt ?? "") || 0;
+    if ((record.dreamPending ?? false) && retryAt > nowMs) {
+      return { compacted: false, hookTimedOut: false };
+    }
+    const hook = yield* Ref.get(preCompactHookRef);
+    const hookExit = yield* hook(record).pipe(Effect.timeout(HOOK_TIMEOUT_MS), Effect.result);
+    const hookTimedOut = hookExit._tag === "Failure";
+    if (hookTimedOut) {
+      const attempts = (record.dreamAttempts ?? 0) + 1;
+      const backoffMs = Math.min(60 * 60_000, 60_000 * 2 ** Math.min(attempts - 1, 10));
+      yield* write({
+        ...record,
+        dreamPending: true,
+        dreamAttempts: attempts,
+        dreamNextRetryAt: iso(nowMs + backoffMs),
+        updatedAt: iso(nowMs),
+      });
+      return { compacted: false, hookTimedOut: true };
+    }
+    const summary =
+      record.summary ??
+      `Tess session from ${record.startedAt}: ${
+        (record.traces.some((trace) => trace.meta.quarantined === true) ? [] : record.messages)
+          .filter((message) => message.role === "user")
+          .slice(-3)
+          .map((message) => message.content.replace(/\s+/g, " ").trim())
+          .join(" | ")
+          .slice(0, 260) || "private conversation summary unavailable"
+      }`;
+    yield* write({
+      ...record,
+      summary,
+      messages: [],
+      traces: [],
+      messageCount: 0,
+      traceCount: 0,
+      compactedAt: iso(yield* Clock.currentTimeMillis),
+      dreamPending: false,
+      dreamAttempts: record.dreamAttempts ?? 0,
+      dreamNextRetryAt: null,
+      updatedAt: iso(yield* Clock.currentTimeMillis),
+    });
+    return { compacted: true, hookTimedOut };
+  });
+
+  const compactExpired: TessSessionArchiveService["Service"]["compactExpired"] = Effect.fn(
+    "TessSessionArchiveService.compactExpired",
+  )(function* () {
+    const settings =
+      settingsOption._tag === "Some"
+        ? yield* settingsOption.value.getSettings.pipe(Effect.option)
+        : Option.none();
+    const retentionMs =
+      settingsOption._tag === "Some" && Option.isSome(settings)
+        ? settings.value.tessRuntime.sessionArchiveRetentionMs
+        : 86_400_000;
+    const sessions = yield* list;
+    let compacted = 0;
+    let skippedPinned = 0;
+    let hookTimedOut = false;
+    for (const session of sessions) {
+      const recordOption = yield* read(session.sessionId).pipe(Effect.option);
+      if (Option.isNone(recordOption)) continue;
+      const result = yield* compactOne(recordOption.value, retentionMs);
+      if (recordOption.value.pinnedRaw) skippedPinned += 1;
+      if (result.compacted) compacted += 1;
+      hookTimedOut ||= result.hookTimedOut;
+    }
+    return { scanned: sessions.length, compacted, skippedPinned, hookTimedOut };
+  });
+
+  const eraseRaw: TessSessionArchiveService["Service"]["eraseRaw"] = Effect.fn(
+    "TessSessionArchiveService.eraseRaw",
+  )(function* (input) {
+    const sessions = yield* list;
+    const fromMs = input.from === undefined ? null : Date.parse(input.from);
+    const toMs = input.to === undefined ? null : Date.parse(input.to);
+    let deleted = 0;
+    for (const session of sessions) {
+      if (
+        input.sessionId !== undefined &&
+        session.sessionId !== input.sessionId &&
+        session.logicalSessionId !== input.sessionId
+      )
+        continue;
+      const started = Date.parse(session.startedAt);
+      if ((fromMs !== null && started < fromMs) || (toMs !== null && started > toMs)) continue;
+      yield* remove(session.sessionId).pipe(Effect.ignore);
+      if (secretsOption._tag === "Some") {
+        yield* secretsOption.value.remove(keyName(session.sessionId)).pipe(Effect.ignore);
+      }
+      deleted += 1;
+    }
+    return { deleted };
+  });
+
+  yield* Effect.forever(
+    Effect.sleep("1 minute").pipe(Effect.andThen(compactExpired().pipe(Effect.ignore))),
+  ).pipe(Effect.forkScoped);
+
   const latestSummary: TessSessionArchiveService["Service"]["latestSummary"] = Effect.fn(
     "TessSessionArchiveService.latestSummary",
   )(function* (logicalSessionId) {
@@ -278,6 +535,10 @@ const makeWithDirectory = Effect.fn("TessSessionArchiveService.makeWithDirectory
     list,
     read,
     delete: remove,
+    setPinned,
+    compactExpired,
+    registerPreCompactHook,
+    eraseRaw,
     latestSummary,
     events: Stream.fromPubSub(events),
   });

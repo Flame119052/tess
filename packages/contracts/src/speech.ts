@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
-import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ForwardCompatibleOptional, TrimmedNonEmptyString, TrimmedString } from "./baseSchemas.ts";
 
 export const CloudSpeechApiKey = TrimmedNonEmptyString.check(
   Schema.isMaxLength(4096),
@@ -217,6 +217,48 @@ export const EnvironmentSpeechModelLinkRequest = Schema.Struct({
   path: TrimmedNonEmptyString.check(Schema.isMaxLength(4096)),
 });
 
+export const PersonalSpeechModelSettings = Schema.Struct({
+  enabled: Schema.Boolean,
+  modelPath: TrimmedString,
+  expectedSha256: TrimmedString,
+});
+export type PersonalSpeechModelSettings = typeof PersonalSpeechModelSettings.Type;
+
+export const DEFAULT_PERSONAL_SPEECH_MODEL_SETTINGS: PersonalSpeechModelSettings = {
+  enabled: false,
+  modelPath: "",
+  expectedSha256: "",
+};
+
+export const PersonalSpeechModelSettingsPatch = Schema.Struct({
+  enabled: Schema.optionalKey(Schema.Boolean),
+  modelPath: Schema.optionalKey(TrimmedString),
+  expectedSha256: Schema.optionalKey(TrimmedString),
+});
+export type PersonalSpeechModelSettingsPatch = typeof PersonalSpeechModelSettingsPatch.Type;
+
+export const SpeechModelSource = Schema.Literals(["personal_local_gguf", "catalog_default"]);
+export type SpeechModelSource = typeof SpeechModelSource.Type;
+
+export const EnvironmentPersonalSpeechModelStatus = Schema.Struct({
+  enabled: Schema.Boolean,
+  modelPath: Schema.String,
+  expectedSha256: Schema.String,
+  activeSource: SpeechModelSource,
+  resolvedPath: Schema.NullOr(Schema.String),
+  actualSha256: Schema.NullOr(Schema.String),
+  fallbackReason: Schema.NullOr(Schema.String),
+});
+export type EnvironmentPersonalSpeechModelStatus = typeof EnvironmentPersonalSpeechModelStatus.Type;
+
+export const EnvironmentPersonalSpeechModelRequest = Schema.Struct({
+  enabled: Schema.Boolean,
+  modelPath: TrimmedString,
+  expectedSha256: TrimmedString,
+});
+export type EnvironmentPersonalSpeechModelRequest =
+  typeof EnvironmentPersonalSpeechModelRequest.Type;
+
 export const EnvironmentSpeechState = Schema.Literals(["missing-model", "ready", "transcribing"]);
 export type EnvironmentSpeechState = typeof EnvironmentSpeechState.Type;
 
@@ -236,6 +278,7 @@ const SupportedSpeechStatus = Schema.Struct({
   benchmarkTier: SpeechBenchmarkTier,
   modelUnloadTimeout: SpeechModelUnloadTimeout,
   gpuDevices: Schema.Array(SpeechGpuDevice),
+  personalModel: ForwardCompatibleOptional(EnvironmentPersonalSpeechModelStatus),
 });
 const SupportedSpeechStatusWire = SupportedSpeechStatus.mapFields((fields) => ({
   ...fields,

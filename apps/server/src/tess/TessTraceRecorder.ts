@@ -37,6 +37,12 @@ export class TessTraceRecorder extends Context.Service<
     readonly listRecent: (
       limit?: number,
     ) => Effect.Effect<ReadonlyArray<TessTurnTrace>, TessTraceRecorderError>;
+    readonly eraseIncident: (input: {
+      readonly sessionId?: string;
+      readonly tokens?: readonly string[];
+      readonly from?: string;
+      readonly to?: string;
+    }) => Effect.Effect<{ readonly removed: number }, TessTraceRecorderError>;
   }
 >()("t3/tess/TessTraceRecorder") {}
 
@@ -153,12 +159,62 @@ const makeWithPath = Effect.fn("TessTraceRecorder.makeWithPath")(function* (trac
     return traces;
   });
 
+  const eraseIncident: TessTraceRecorder["Service"]["eraseIncident"] = Effect.fn(
+    "TessTraceRecorder.eraseIncident",
+  )(function* (input) {
+    const matches = (line: string) => {
+      if (input.sessionId !== undefined && line.includes(input.sessionId)) return true;
+      for (const token of input.tokens ?? []) if (token && line.includes(token)) return true;
+      if (input.from !== undefined || input.to !== undefined) {
+        const decoded = decodeTraceJsonLine(line.trim());
+        if (Option.isSome(decoded)) {
+          const at = Date.parse(decoded.value.meta.started_at);
+          const from = input.from === undefined ? Number.MIN_SAFE_INTEGER : Date.parse(input.from);
+          const to = input.to === undefined ? Number.MAX_SAFE_INTEGER : Date.parse(input.to);
+          if (Number.isFinite(at) && at >= from && at <= to) return true;
+        }
+      }
+      return false;
+    };
+    return yield* writeLock.withPermits(1)(
+      Effect.gen(function* () {
+        let removed = 0;
+        for (const file of [tracesPath, sessionsPath]) {
+          const exists = yield* fs.exists(file).pipe(Effect.orElseSucceed(() => false));
+          if (!exists) continue;
+          const content = yield* fs
+            .readFileString(file)
+            .pipe(
+              Effect.mapError(
+                (cause) => new TessTraceRecorderError({ operation: "record", path: file, cause }),
+              ),
+            );
+          const kept: string[] = [];
+          for (const line of content.split(/\r?\n/)) {
+            if (!line.trim()) continue;
+            if (matches(line)) removed += 1;
+            else kept.push(line);
+          }
+          const temporary = `${file}.erase.tmp`;
+          yield* fs.writeFileString(temporary, kept.length ? `${kept.join("\n")}\n` : "").pipe(
+            Effect.andThen(fs.rename(temporary, file)),
+            Effect.mapError(
+              (cause) => new TessTraceRecorderError({ operation: "record", path: file, cause }),
+            ),
+          );
+        }
+        return { removed };
+      }),
+    );
+  });
+
   return TessTraceRecorder.of({
     tracesPath,
     sessionsPath,
     record,
     recordSessionClose,
     listRecent,
+    eraseIncident,
   });
 });
 
