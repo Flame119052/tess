@@ -1,4 +1,4 @@
-import type { ModelPreferences } from "@t3tools/contracts/settings";
+import type { ClientSettings, ModelPreferences } from "@t3tools/contracts/settings";
 import {
   DEFAULT_MODEL_BY_PROVIDER,
   DEFAULT_TEXT_GENERATION_MODEL,
@@ -692,6 +692,35 @@ export function resolveModelPreferences(
     favorites: settings.favorites ?? legacy.favorites ?? [],
     providerModelPreferences:
       settings.providerModelPreferences ?? legacy.providerModelPreferences ?? {},
+  };
+}
+
+/** Browser storage used to own these Tess preferences. Copy it once, then the server value is the only live source. */
+export function tessOwnerSettingsMigrationPatch(
+  settings: Pick<ServerSettings, "tessOwnerSettingsMigrationRevision">,
+  legacy: Pick<
+    ClientSettings,
+    | "tessVoiceHudEnabled"
+    | "tessWakeWordEnabled"
+    | "tessWakeWordSensitivity"
+    | "tessAutoSpeakResponses"
+    | "tessFastRuntimeEnabled"
+    | "tessVoiceProfile"
+    | "tessModelSelection"
+    | "ttsRate"
+  >,
+): ServerSettingsPatch | null {
+  if (settings.tessOwnerSettingsMigrationRevision > 0) return null;
+  return {
+    tessOwnerSettingsMigrationRevision: 1,
+    tessVoiceHudEnabled: legacy.tessVoiceHudEnabled,
+    tessWakeWordEnabled: legacy.tessWakeWordEnabled,
+    tessWakeWordSensitivity: legacy.tessWakeWordSensitivity,
+    tessAutoSpeakResponses: legacy.tessAutoSpeakResponses,
+    tessFastRuntimeEnabled: legacy.tessFastRuntimeEnabled,
+    tessVoiceProfile: legacy.tessVoiceProfile,
+    tessModelSelection: legacy.tessModelSelection,
+    ttsRate: legacy.ttsRate,
   };
 }
 

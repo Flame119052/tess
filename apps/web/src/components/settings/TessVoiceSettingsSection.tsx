@@ -12,6 +12,7 @@ import {
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import {
   AuthSettingsWriteScope,
+  DEFAULT_SERVER_SETTINGS,
   type EnvironmentTtsModel,
   type EnvironmentTtsStatus,
   type WakeWordSensitivity,
@@ -29,12 +30,13 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
-import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
+import { useMergedSettings, useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { m } from "../../i18n/messages";
 import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
 import { TtsPlaybackController } from "../../speech/ttsPlayback";
 import { useEnvironmentScope } from "../../state/session";
+import { useEnvironment } from "../../state/environments";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -55,7 +57,11 @@ export function TessVoiceSettingsSection({
 }) {
   const gt = useGT();
   const setting = useSearchableSetting();
-  const clientSettings = useClientSettings();
+  const tessEnvironment = useEnvironment(prepared?.environmentId ?? null);
+  const settings = useMergedSettings(
+    tessEnvironment?.serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
+  );
+  const updateTessSettings = useUpdateEnvironmentSettings(prepared?.environmentId ?? null);
   const canManage = useEnvironmentScope(prepared?.environmentId ?? null, AuthSettingsWriteScope);
 
   const [status, setStatus] = useState<EnvironmentTtsStatus | null>(null);
@@ -166,6 +172,11 @@ export function TessVoiceSettingsSection({
   return (
     <>
       <SettingsSection id="tess-voice-coordinator" title={gt("Tess Voice & Wake Word")}>
+        <p className="mb-3 text-xs text-muted-foreground">
+          <T>
+            These choices follow Tess when she moves. Microphone hardware stays this computer only.
+          </T>
+        </p>
         <SettingsRow
           {...setting("tess-wake-word")}
           title={gt("Tess Voice HUD")}
@@ -175,9 +186,9 @@ export function TessVoiceSettingsSection({
           control={
             <Switch
               aria-label={gt("Tess Voice HUD")}
-              checked={clientSettings.tessVoiceHudEnabled}
+              checked={settings.tessVoiceHudEnabled}
               onCheckedChange={(checked) =>
-                void updateClientSettings({ tessVoiceHudEnabled: checked })
+                void updateTessSettings({ tessVoiceHudEnabled: checked })
               }
             />
           }
@@ -190,9 +201,9 @@ export function TessVoiceSettingsSection({
           control={
             <Switch
               aria-label={gt("Wake word “Tess”")}
-              checked={clientSettings.tessWakeWordEnabled}
+              checked={settings.tessWakeWordEnabled}
               onCheckedChange={(checked) =>
-                void updateClientSettings({
+                void updateTessSettings({
                   tessWakeWordEnabled: checked,
                   ...(checked ? { tessVoiceHudEnabled: true } : {}),
                 })
@@ -205,17 +216,15 @@ export function TessVoiceSettingsSection({
           description={gt("Higher sensitivity catches softer speech; lower reduces false wakes.")}
           control={
             <Select
-              value={clientSettings.tessWakeWordSensitivity}
+              value={settings.tessWakeWordSensitivity}
               onValueChange={(value) => {
                 if (value === "low" || value === "balanced" || value === "high") {
-                  void updateClientSettings({ tessWakeWordSensitivity: value });
+                  void updateTessSettings({ tessWakeWordSensitivity: value });
                 }
               }}
             >
               <SelectTrigger size="sm" aria-label={gt("Wake word sensitivity")}>
-                <SelectValue>
-                  {sensitivityLabels[clientSettings.tessWakeWordSensitivity]}
-                </SelectValue>
+                <SelectValue>{sensitivityLabels[settings.tessWakeWordSensitivity]}</SelectValue>
               </SelectTrigger>
               <SelectPopup align="end" alignItemWithTrigger={false}>
                 {(["low", "balanced", "high"] as const).map((tier) => (
@@ -234,9 +243,9 @@ export function TessVoiceSettingsSection({
           control={
             <Switch
               aria-label={gt("Speak Tess replies aloud")}
-              checked={clientSettings.tessAutoSpeakResponses}
+              checked={settings.tessAutoSpeakResponses}
               onCheckedChange={(checked) =>
-                void updateClientSettings({ tessAutoSpeakResponses: checked })
+                void updateTessSettings({ tessAutoSpeakResponses: checked })
               }
             />
           }
@@ -244,6 +253,11 @@ export function TessVoiceSettingsSection({
       </SettingsSection>
 
       <SettingsSection id="tess-local-tts" title={gt("Local Voice Output (TTS)")}>
+        <p className="mb-3 text-xs text-muted-foreground">
+          <T>
+            Her voice and speaking rate follow Tess. Downloaded model files stay on each computer.
+          </T>
+        </p>
         <SettingsRow
           {...setting("tess-tts")}
           title={gt("Voice & speaking rate")}
@@ -291,7 +305,6 @@ export function TessVoiceSettingsSection({
                     onValueChange={(value) => {
                       const nextRate = Number(value);
                       if (Number.isFinite(nextRate) && prepared) {
-                        void updateClientSettings({ ttsRate: nextRate });
                         void runAction(gt("Could not change speaking rate"), () =>
                           runEnvironmentSpeech(
                             updateEnvironmentTtsSettings(prepared, { rate: nextRate }),

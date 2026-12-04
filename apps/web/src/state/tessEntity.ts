@@ -1,0 +1,134 @@
+import {
+  getTessEntityStatus,
+  resolveTessEntityFollowUrl,
+  streamTessEntityEvents,
+} from "@t3tools/client-runtime/tess-runtime";
+import type { PreparedConnection } from "@t3tools/client-runtime/connection";
+import type { TessEntityHost, TessEntityStatus } from "@t3tools/contracts";
+import { tessOwnerSettingsMigrationPatch } from "@t3tools/shared/serverSettings";
+import * as Option from "effect/Option";
+import { useEffect, useState } from "react";
+
+import { useClientSettings, useClientSettingsHydrated } from "../hooks/useSettings";
+import { useEnvironment, usePrimaryEnvironmentId } from "./environments";
+import { usePreparedConnection } from "./session";
+import { serverEnvironment } from "./server";
+import { useAtomCommand } from "./use-atom-command";
+
+const attemptedOwnerSettingsMigration = new Set<string>();
+
+/**
+ * The one host picker for Tess surfaces. The primary connection only watches ownership; Tess
+ * herself is read through the environment that currently owns her, without reconnecting the app.
+ */
+export function useTessEntityHost() {
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const primaryPrepared = Option.getOrNull(usePreparedConnection(primaryEnvironmentId));
+  const [observed, setObserved] = useState<{
+    readonly prepared: PreparedConnection;
+    readonly status: TessEntityStatus;
+  } | null>(null);
+  const status = observed?.prepared === primaryPrepared ? observed.status : null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- owns the live entity event stream and a slow recovery read while the app is open
+  useEffect(() => {
+    if (primaryPrepared === null) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    const readStatus = () =>
+      getTessEntityStatus(primaryPrepared)
+        .then((next) => {
+          if (!cancelled) setObserved({ prepared: primaryPrepared, status: next });
+        })
+        .catch(() => undefined);
+    void readStatus();
+    void streamTessEntityEvents({ prepared: primaryPrepared, signal: controller.signal })
+      .then(async (stream) => {
+        if (cancelled) {
+          stream.abort();
+          return;
+        }
+        for await (const event of stream.events) {
+          if (cancelled) return;
+          if (event.type === "status_changed") {
+            setObserved({ prepared: primaryPrepared, status: event.status });
+          } else if (event.type === "migration" || event.type === "follow") {
+            void readStatus();
+          }
+        }
+      })
+      .catch(() => undefined);
+    const recovery = window.setInterval(() => void readStatus(), 10_000);
+    return () => {
+      cancelled = true;
+      controller.abort();
+      window.clearInterval(recovery);
+    };
+  }, [primaryPrepared]);
+
+  const followUrl =
+    status === null
+      ? null
+      : resolveTessEntityFollowUrl(status.follow, primaryPrepared?.httpBaseUrl);
+  const followHost =
+    followUrl === null
+      ? null
+      : (status?.hosts.find((host) =>
+          host.urls.some((url) => {
+            try {
+              return new URL(url).origin === followUrl;
+            } catch {
+              return false;
+            }
+          }),
+        ) ?? null);
+  const activeHost: TessEntityHost | null =
+    status?.hosts.find((host) => host.hostId === status.activeHostId) ?? followHost;
+  const environmentId = activeHost?.environmentId ?? primaryEnvironmentId;
+  const environment = useEnvironment(environmentId);
+  const prepared = Option.getOrNull(usePreparedConnection(environmentId));
+  const clientSettings = useClientSettings();
+  const clientSettingsHydrated = useClientSettingsHydrated();
+  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    label: "Tess settings migration",
+    reportFailure: false,
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- converges legacy browser-stored Tess preferences onto her active host once per connection
+  useEffect(() => {
+    const settings = environment?.serverConfig?.settings;
+    if (
+      !clientSettingsHydrated ||
+      environmentId === null ||
+      prepared === null ||
+      settings === undefined ||
+      attemptedOwnerSettingsMigration.has(environmentId)
+    ) {
+      return;
+    }
+    const patch = tessOwnerSettingsMigrationPatch(settings, clientSettings);
+    if (patch === null) return;
+    attemptedOwnerSettingsMigration.add(environmentId);
+    void updateSettings({ environmentId, input: { patch } }).then((result) => {
+      if (result._tag !== "Success") attemptedOwnerSettingsMigration.delete(environmentId);
+    });
+  }, [
+    clientSettings,
+    clientSettingsHydrated,
+    environment,
+    environmentId,
+    prepared,
+    updateSettings,
+  ]);
+
+  return {
+    status,
+    activeHost,
+    followUrl,
+    environmentId,
+    environment,
+    prepared,
+    followsRemoteHost:
+      activeHost?.environmentId != null && activeHost.environmentId !== primaryEnvironmentId,
+  };
+}

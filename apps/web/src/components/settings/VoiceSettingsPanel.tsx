@@ -147,6 +147,7 @@ import {
 } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
+import { useTessEntityHost } from "../../state/tessEntity";
 import { useScopedModelDisabledReason } from "./useScopedModelAvailability";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -1366,6 +1367,7 @@ export function VoiceSettingsPanel() {
   const { environments } = useEnvironments();
   const [microphones, setMicrophones] = useState<BrowserMicrophone[]>([]);
   const prepared = destination.cloudProvider ? null : destination.prepared;
+  const tessHost = useTessEntityHost();
   const catalog = useVoiceModels(prepared);
 
   const refreshMicrophones = useStableCallback(async () => {
@@ -1930,7 +1932,7 @@ export function VoiceSettingsPanel() {
         ) : null}
       </SettingsSection>
 
-      <TessVoiceSettingsSection prepared={prepared} />
+      <TessVoiceSettingsSection prepared={tessHost.prepared} />
     </SettingsPageContainer>
   );
 }

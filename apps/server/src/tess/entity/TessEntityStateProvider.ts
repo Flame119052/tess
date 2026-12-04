@@ -400,6 +400,14 @@ export const layerRuntimeStateProvider = Layer.effect(
       return {
         settings: {
           tessRuntime: settings.tessRuntime,
+          tessOwnerSettingsMigrationRevision: settings.tessOwnerSettingsMigrationRevision,
+          tessVoiceHudEnabled: settings.tessVoiceHudEnabled,
+          tessWakeWordEnabled: settings.tessWakeWordEnabled,
+          tessWakeWordSensitivity: settings.tessWakeWordSensitivity,
+          tessAutoSpeakResponses: settings.tessAutoSpeakResponses,
+          tessFastRuntimeEnabled: settings.tessFastRuntimeEnabled,
+          tessVoiceProfile: settings.tessVoiceProfile,
+          tessModelSelection: settings.tessModelSelection,
           tessWakeModel: settings.tessWakeModel,
           ttsModelId: settings.ttsModelId,
           ttsVoiceId: settings.ttsVoiceId,
@@ -511,6 +519,14 @@ export const layerRuntimeStateProvider = Layer.effect(
         yield* serverSettings
           .updateSettings({
             tessRuntime: state.settings.tessRuntime,
+            tessOwnerSettingsMigrationRevision: state.settings.tessOwnerSettingsMigrationRevision,
+            tessVoiceHudEnabled: state.settings.tessVoiceHudEnabled,
+            tessWakeWordEnabled: state.settings.tessWakeWordEnabled,
+            tessWakeWordSensitivity: state.settings.tessWakeWordSensitivity,
+            tessAutoSpeakResponses: state.settings.tessAutoSpeakResponses,
+            tessFastRuntimeEnabled: state.settings.tessFastRuntimeEnabled,
+            tessVoiceProfile: state.settings.tessVoiceProfile,
+            tessModelSelection: state.settings.tessModelSelection,
             tessWakeModel: state.settings.tessWakeModel,
             ttsModelId: state.settings.ttsModelId,
             ttsVoiceId: state.settings.ttsVoiceId,

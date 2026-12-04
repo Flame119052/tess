@@ -559,6 +559,8 @@ describe("Tess entity two real servers", () => {
         await NodeFSP.readFile(activeSettingsPath, "utf8"),
       ) as Record<string, unknown>;
       activeSettings.ttsRate = 1.4;
+      activeSettings.tessWakeWordEnabled = true;
+      activeSettings.tessAutoSpeakResponses = false;
       await NodeFSP.writeFile(activeSettingsPath, `${JSON.stringify(activeSettings, null, 2)}\n`);
       await sleep(500);
 
@@ -579,7 +581,11 @@ describe("Tess entity two real servers", () => {
           const settings = JSON.parse(
             await NodeFSP.readFile(NodePath.join(standby.home, "userdata/settings.json"), "utf8"),
           ) as Record<string, unknown>;
-          return settings.ttsRate === 1.4 ? settings : null;
+          return settings.ttsRate === 1.4 &&
+            settings.tessWakeWordEnabled === true &&
+            settings.tessAutoSpeakResponses === false
+            ? settings
+            : null;
         },
       );
       expect(targetSettings.enablePreviewTunnel).toBe(targetPreviewTunnel);

@@ -14,6 +14,7 @@ import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   AuthOrchestrationOperateScope,
+  DEFAULT_SERVER_SETTINGS,
   DEFAULT_TESS_SESSION_ID,
   EnvironmentId,
   type EnvironmentTtsStatus,
@@ -33,13 +34,12 @@ import {
 } from "@t3tools/shared/wakeWord";
 import { confirmTessActionWithPasskey } from "./tessPasskeyFallback";
 import { useNavigate } from "@tanstack/react-router";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-react";
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 
 import { useLocalStorage } from "../hooks/useLocalStorage";
-import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
+import { useMergedSettings, useUpdateEnvironmentSettings } from "../hooks/useSettings";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { m } from "../i18n/messages";
 import { newMessageId, newThreadId } from "../lib/utils";
@@ -49,13 +49,10 @@ import {
   useThreadShells,
   useThreadVisibleTurnItems,
 } from "../state/entities";
-import {
-  readEnvironmentProviders,
-  useEnvironment,
-  usePrimaryEnvironmentId,
-} from "../state/environments";
+import { readEnvironmentProviders, useEnvironment } from "../state/environments";
 import { serverEnvironment } from "../state/server";
-import { useEnvironmentScope, usePreparedConnection } from "../state/session";
+import { useTessEntityHost } from "../state/tessEntity";
+import { useEnvironmentScope } from "../state/session";
 import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -388,12 +385,16 @@ const detectCallingDeviceCapabilities = async () => {
 
 export function useTessVoiceCoordinator() {
   const navigate = useNavigate();
-  const settings = useClientSettings();
+  const tessHost = useTessEntityHost();
+  const settings = useMergedSettings(
+    tessHost.environment?.serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
+  );
+  const updateTessSettings = useUpdateEnvironmentSettings(tessHost.environmentId);
   const audioChoice = useAudioChoice();
   const voiceDestination = useVoiceTranscriptionDestination();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const primaryEnvironmentId = tessHost.environmentId;
   const primaryEnvironment = useEnvironment(primaryEnvironmentId);
-  const primaryConnection = Option.getOrNull(usePreparedConnection(primaryEnvironmentId));
+  const primaryConnection = tessHost.prepared;
   const canOperatePrimary = useEnvironmentScope(
     primaryEnvironmentId,
     AuthOrchestrationOperateScope,
@@ -1009,7 +1010,7 @@ export function useTessVoiceCoordinator() {
 
   const toggleWakeWord = useStableCallback(() => {
     const next = !settings.tessWakeWordEnabled;
-    void updateClientSettings({
+    void updateTessSettings({
       tessWakeWordEnabled: next,
       ...(next ? { tessVoiceHudEnabled: true } : {}),
     });
@@ -1041,6 +1042,9 @@ export function useTessVoiceCoordinator() {
 
   return {
     state: hudState,
+    settings,
+    updateTessSettings,
+    tessEnvironmentId: tessHost.environmentId,
     level,
     prepared,
     ttsStatus,

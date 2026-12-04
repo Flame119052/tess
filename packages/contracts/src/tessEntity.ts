@@ -1,9 +1,10 @@
 import * as Schema from "effect/Schema";
 import { EnvironmentId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { IdentityDeviceIdentity, IdentityDeviceOperation } from "./identity.ts";
+import { ModelSelection } from "./modelSelection.ts";
 import { PeerLink, PeerLinkCreateInput } from "./peerLink.ts";
 import { SpeechModelUnloadTimeout } from "./speech.ts";
-import { TtsModelId, TtsRate, TtsVoiceId } from "./tts.ts";
+import { TessVoiceProfile, TtsModelId, TtsRate, TtsVoiceId, WakeWordSensitivity } from "./tts.ts";
 import { TessWakeModelSettings } from "./voiceModules.ts";
 import {
   TessCallerDeviceExecutionRequest,
@@ -409,6 +410,14 @@ export const TESS_ENTITY_PERSONALITY_ARTIFACTS = [
 /** Server-owned settings that are part of Tess herself rather than the machine she is using. */
 export const TessEntityPortableSettings = Schema.Struct({
   tessRuntime: TessRuntimeConfig,
+  tessOwnerSettingsMigrationRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  tessVoiceHudEnabled: Schema.Boolean,
+  tessWakeWordEnabled: Schema.Boolean,
+  tessWakeWordSensitivity: WakeWordSensitivity,
+  tessAutoSpeakResponses: Schema.Boolean,
+  tessFastRuntimeEnabled: Schema.Boolean,
+  tessVoiceProfile: Schema.NullOr(TessVoiceProfile),
+  tessModelSelection: Schema.NullOr(ModelSelection),
   tessWakeModel: TessWakeModelSettings,
   ttsModelId: TtsModelId,
   ttsVoiceId: TtsVoiceId,

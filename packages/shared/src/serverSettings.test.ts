@@ -20,6 +20,7 @@ import {
   applyServerSettingsPatch,
   fallbackTextGenerationModelSelection,
   modelPreferencesMigrationPatch,
+  tessOwnerSettingsMigrationPatch,
   resolveModelPreferences,
   isModelSelectionProviderEnabled,
   parsePersistedServerObservabilitySettings,
@@ -976,6 +977,33 @@ describe("synchronized model preferences", () => {
         setProviderModelOrder: { provider, modelOrder: [] },
       }).providerModelPreferences?.[provider],
     ).toEqual({ hiddenModels: ["luna", "sol"], modelOrder: [] });
+  });
+
+  it("migrates legacy browser Tess owner settings exactly once", () => {
+    const legacy = {
+      tessVoiceHudEnabled: true,
+      tessWakeWordEnabled: true,
+      tessWakeWordSensitivity: "high" as const,
+      tessAutoSpeakResponses: false,
+      tessFastRuntimeEnabled: true,
+      tessVoiceProfile: {
+        speechGate: 0.02,
+        wakeAliases: ["tes"],
+        calibratedAt: "2026-01-01T00:00:00.000Z",
+      },
+      tessModelSelection: null,
+      ttsRate: 1.4,
+    };
+    const patch = tessOwnerSettingsMigrationPatch(DEFAULT_SERVER_SETTINGS, legacy);
+    expect(patch).toMatchObject({
+      tessOwnerSettingsMigrationRevision: 1,
+      tessWakeWordEnabled: true,
+      tessAutoSpeakResponses: false,
+      ttsRate: 1.4,
+    });
+    const migrated = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, patch!);
+    expect(migrated.tessVoiceProfile?.wakeAliases).toEqual(["tes"]);
+    expect(tessOwnerSettingsMigrationPatch(migrated, legacy)).toBeNull();
   });
 
   it("migrates saved lists independently without claiming empty legacy lists", () => {

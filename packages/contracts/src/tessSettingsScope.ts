@@ -28,6 +28,56 @@ export const TESS_SETTING_SCOPE_ENTRIES = [
   },
   {
     surface: "server",
+    key: "tessOwnerSettingsMigrationRevision",
+    scope: "follows_tess",
+    reason:
+      "The marker that legacy browser-stored Tess preferences have converged must move with the settings it protects.",
+  },
+  {
+    surface: "server",
+    key: "tessVoiceHudEnabled",
+    scope: "follows_tess",
+    reason:
+      "Whether her coordinator is visible is an owner preference for Tess, not a machine capability.",
+  },
+  {
+    surface: "server",
+    key: "tessWakeWordEnabled",
+    scope: "follows_tess",
+    reason: "Whether she listens for her wake word is an owner preference for Tess.",
+  },
+  {
+    surface: "server",
+    key: "tessWakeWordSensitivity",
+    scope: "follows_tess",
+    reason: "Wake sensitivity tunes how Tess listens for her name.",
+  },
+  {
+    surface: "server",
+    key: "tessAutoSpeakResponses",
+    scope: "follows_tess",
+    reason: "Whether she speaks replies is an owner preference for Tess.",
+  },
+  {
+    surface: "server",
+    key: "tessFastRuntimeEnabled",
+    scope: "follows_tess",
+    reason: "Whether she uses her own fast runtime is part of Tess.",
+  },
+  {
+    surface: "server",
+    key: "tessVoiceProfile",
+    scope: "follows_tess",
+    reason: "Her calibrated voice profile belongs to Tess.",
+  },
+  {
+    surface: "server",
+    key: "tessModelSelection",
+    scope: "follows_tess",
+    reason: "Her default mind belongs to Tess.",
+  },
+  {
+    surface: "server",
     key: "tessWakeModel",
     scope: "follows_tess",
     reason:

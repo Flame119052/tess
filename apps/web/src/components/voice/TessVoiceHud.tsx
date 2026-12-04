@@ -17,7 +17,6 @@ import {
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { cn } from "../../lib/utils";
 import { useTessVoiceCoordinator } from "../../speech/useTessVoiceCoordinator";
@@ -37,10 +36,10 @@ function formatMb(bytes: number): string {
 /** Floating Voice Coordinator HUD for Tess with mute, talk, barge-in, and pinned thread controls. */
 export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) {
   const gt = useGT();
-  const settings = useClientSettings();
   const [expanded, setExpanded] = useState(false);
   const [popout, setPopout] = useState<Window | null>(null);
   const tess = useTessVoiceCoordinator();
+  const settings = tess.settings;
 
   const popOut = useStableCallback(async () => {
     const opened = await openTessPopout({
@@ -62,12 +61,12 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
       if (event.repeat) return;
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.code === "KeyV") {
         event.preventDefault();
-        void updateClientSettings({ tessVoiceHudEnabled: !settings.tessVoiceHudEnabled });
+        void tess.updateTessSettings({ tessVoiceHudEnabled: !settings.tessVoiceHudEnabled });
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [settings.tessVoiceHudEnabled]);
+  }, [settings.tessVoiceHudEnabled, tess]);
 
   const visible =
     popout !== null ||
