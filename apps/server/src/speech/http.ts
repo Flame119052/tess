@@ -33,6 +33,7 @@ import * as SpeechService from "./SpeechService.ts";
 import * as TtsService from "./TtsService.ts";
 import * as VoiceMemoryCoordinator from "./VoiceMemoryCoordinator.ts";
 import * as VoiceModulesService from "./VoiceModulesService.ts";
+import * as VoiceProfileService from "./VoiceProfileService.ts";
 import * as WakeWordService from "./WakeWordService.ts";
 
 const MAX_TRANSCRIBE_BODY_BYTES = SpeechService.MAX_SPEECH_BYTES + SPEECH_MAX_OPTIONS_BYTES + 4;
@@ -100,6 +101,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
     const tts = yield* TtsService.TtsService;
     const memory = yield* VoiceMemoryCoordinator.VoiceMemoryCoordinator;
     const voiceModules = yield* VoiceModulesService.VoiceModulesService;
+    const voiceProfiles = yield* VoiceProfileService.VoiceProfileService;
     const wake = yield* WakeWordService.WakeWordService;
     const guard = Effect.fnUntraced(function* (
       endpoint: string,
@@ -402,10 +404,80 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
         }),
       )
       .handle(
-        "evaluateSpeakerAuthority",
-        Effect.fn("environment.voice.evaluateSpeakerAuthority")(function* (args) {
+        "voiceProfileState",
+        Effect.fn("environment.voice.voiceProfileState")(function* (args) {
           yield* guard(args.endpoint.name);
-          return yield* voiceModules.evaluateAuthority(args.payload);
+          return yield* voiceProfiles.state;
+        }),
+      )
+      .handle(
+        "updateVoiceProfileSettings",
+        Effect.fn("environment.voice.updateVoiceProfileSettings")(function* (args) {
+          yield* guard(args.endpoint.name, AuthSettingsWriteScope);
+          return yield* voiceProfiles.updateSettings(args.payload);
+        }),
+      )
+      .handle(
+        "observeVoiceProfile",
+        Effect.fn("environment.voice.observeVoiceProfile")(function* (args) {
+          yield* guard(args.endpoint.name);
+          return yield* voiceProfiles.observe(args.payload, args.query.source);
+        }),
+      )
+      .handle(
+        "matchVoiceSpeaker",
+        Effect.fn("environment.voice.matchVoiceSpeaker")(function* (args) {
+          yield* guard(args.endpoint.name);
+          return yield* voiceProfiles.matchSpeaker(args.payload);
+        }),
+      )
+      .handle(
+        "listVoiceProfileClips",
+        Effect.fn("environment.voice.listVoiceProfileClips")(function* (args) {
+          yield* guard(args.endpoint.name);
+          return yield* voiceProfiles.listClips(args.query);
+        }),
+      )
+      .handle(
+        "renameVoiceProfile",
+        Effect.fn("environment.voice.renameVoiceProfile")(function* (args) {
+          yield* guard(args.endpoint.name, AuthSettingsWriteScope);
+          return yield* voiceProfiles.renameProfile(args.params.profileId, args.payload);
+        }),
+      )
+      .handle(
+        "setVoiceProfileOwner",
+        Effect.fn("environment.voice.setVoiceProfileOwner")(function* (args) {
+          yield* guard(args.endpoint.name, AuthSettingsWriteScope);
+          return yield* voiceProfiles.setOwner(args.params.profileId);
+        }),
+      )
+      .handle(
+        "mergeVoiceProfiles",
+        Effect.fn("environment.voice.mergeVoiceProfiles")(function* (args) {
+          yield* guard(args.endpoint.name, AuthSettingsWriteScope);
+          return yield* voiceProfiles.mergeProfiles(args.payload);
+        }),
+      )
+      .handle(
+        "splitVoiceProfile",
+        Effect.fn("environment.voice.splitVoiceProfile")(function* (args) {
+          yield* guard(args.endpoint.name, AuthSettingsWriteScope);
+          return yield* voiceProfiles.splitProfile(args.params.profileId, args.payload);
+        }),
+      )
+      .handle(
+        "deleteVoiceProfile",
+        Effect.fn("environment.voice.deleteVoiceProfile")(function* (args) {
+          yield* guard(args.endpoint.name, AuthSettingsWriteScope);
+          return yield* voiceProfiles.deleteProfile(args.params.profileId);
+        }),
+      )
+      .handle(
+        "clearVoiceProfiles",
+        Effect.fn("environment.voice.clearVoiceProfiles")(function* (args) {
+          yield* guard(args.endpoint.name, AuthSettingsWriteScope);
+          return yield* voiceProfiles.clearAll;
         }),
       );
   }),

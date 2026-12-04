@@ -4,6 +4,7 @@ import { TrimmedString } from "./baseSchemas.ts";
 export const WAKE_WORD_STREAM_PATH = "/ws/voice/wake";
 export const WAKE_WORD_STREAM_MAX_CHUNK_BYTES = 256 * 1024;
 export const WAKE_WORD_MAX_OPTIONS_BYTES = 4 * 1024;
+export const VOICE_PROFILE_EVENTS_PATH = "/api/voice/profiles/events";
 
 export const WakeBackend = Schema.Literals(["openwakeword_onnx", "stt_regex_fallback"]);
 export type WakeBackend = typeof WakeBackend.Type;
@@ -98,6 +99,7 @@ export class VoiceModuleError extends Schema.TaggedError<VoiceModuleError>()(
       "wake",
       "personal_stt",
       "speaker",
+      "voice_profiles",
       "prosody",
       "failover",
       "expressive",
@@ -140,6 +142,15 @@ export const VoiceAffectFeatures = Schema.Struct({
 });
 export type VoiceAffectFeatures = typeof VoiceAffectFeatures.Type;
 
+export const SenseVoiceSecondOpinion = Schema.Struct({
+  status: Schema.Literals(["unconfigured", "unavailable", "available", "error"]),
+  emotion: Schema.NullOr(Schema.String),
+  events: Schema.Array(Schema.String),
+  text: Schema.NullOr(Schema.String),
+  detail: Schema.NullOr(Schema.String),
+});
+export type SenseVoiceSecondOpinion = typeof SenseVoiceSecondOpinion.Type;
+
 export const VoiceAffectResult = Schema.Struct({
   features: VoiceAffectFeatures,
   tone: VoiceToneLabel,
@@ -148,6 +159,7 @@ export const VoiceAffectResult = Schema.Struct({
   confidence: Schema.Finite,
   cues: Schema.Array(Schema.String),
   emotionCue: Schema.String,
+  senseVoice: Schema.optionalKey(SenseVoiceSecondOpinion),
 });
 export type VoiceAffectResult = typeof VoiceAffectResult.Type;
 
@@ -201,24 +213,190 @@ export const SpeakerVerificationResult = Schema.Struct({
 });
 export type SpeakerVerificationResult = typeof SpeakerVerificationResult.Type;
 
-export const VoiceActionSensitivity = Schema.Literals([
-  "wake",
-  "read",
-  "standard",
-  "privileged",
-  "destructive",
+export const VoiceSpeakerMatch = Schema.Literals(["matched", "mismatched", "unavailable"]);
+export type VoiceSpeakerMatch = typeof VoiceSpeakerMatch.Type;
+
+/** Memory ownership for one spoken turn: owner facts and guest facts must never share a subject. */
+export const VoiceMemorySubject = Schema.String.check(
+  Schema.isPattern(/^(owner|unknown|guest:[A-Za-z0-9_-]+)$/),
+);
+export type VoiceMemorySubject = typeof VoiceMemorySubject.Type;
+
+export const voiceMemorySubjectFor = (input: {
+  readonly speakerMatch: VoiceSpeakerMatch;
+  readonly profileId?: string | null;
+}): VoiceMemorySubject => {
+  if (input.speakerMatch === "matched") return "owner";
+  if (input.profileId) return `guest:${input.profileId}`;
+  return "unknown";
+};
+
+export const TessVoiceProfileSettings = Schema.Struct({
+  enabled: Schema.Boolean,
+  /** Local WeSpeaker/ECAPA-class ONNX embedding model. Blank means voice profiles are unavailable. */
+  modelPath: TrimmedString,
+  matchThreshold: Schema.Finite.check(Schema.isBetween({ minimum: 0.5, maximum: 0.95 })),
+  minSamplesForProfile: Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: 8 })),
+  clipRetentionDays: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 90 })),
+  maxClips: Schema.Int.check(Schema.isBetween({ minimum: 10, maximum: 1_000 })),
+  clipMaxMs: Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 20_000 })),
+});
+export type TessVoiceProfileSettings = typeof TessVoiceProfileSettings.Type;
+
+export const DEFAULT_TESS_VOICE_PROFILE_SETTINGS: TessVoiceProfileSettings = {
+  enabled: true,
+  modelPath: "",
+  matchThreshold: 0.75,
+  minSamplesForProfile: 3,
+  clipRetentionDays: 7,
+  maxClips: 100,
+  clipMaxMs: 5_000,
+};
+
+export const TessVoiceProfileSettingsPatch = Schema.Struct({
+  enabled: Schema.optionalKey(Schema.Boolean),
+  modelPath: Schema.optionalKey(TrimmedString),
+  matchThreshold: Schema.optionalKey(
+    Schema.Finite.check(Schema.isBetween({ minimum: 0.5, maximum: 0.95 })),
+  ),
+  minSamplesForProfile: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: 8 })),
+  ),
+  clipRetentionDays: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 90 })),
+  ),
+  maxClips: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 10, maximum: 1_000 }))),
+  clipMaxMs: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 20_000 })),
+  ),
+});
+export type TessVoiceProfileSettingsPatch = typeof TessVoiceProfileSettingsPatch.Type;
+
+export const VoiceProfileModelState = Schema.Literals([
+  "disabled",
+  "unconfigured",
+  "missing",
+  "ready",
+  "dependency_missing",
+  "error",
 ]);
-export type VoiceActionSensitivity = typeof VoiceActionSensitivity.Type;
+export type VoiceProfileModelState = typeof VoiceProfileModelState.Type;
 
-export const VoiceAuthorityDecision = Schema.Struct({
-  allowed: Schema.Boolean,
-  requiresTapConfirm: Schema.Boolean,
-  reason: Schema.String,
+export const VoiceProfileSummary = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  isOwner: Schema.Boolean,
+  sampleCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  clipCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+  lastHeardAt: Schema.String,
 });
-export type VoiceAuthorityDecision = typeof VoiceAuthorityDecision.Type;
+export type VoiceProfileSummary = typeof VoiceProfileSummary.Type;
 
-export const SpeakerAuthorityRequest = Schema.Struct({
-  sensitivity: VoiceActionSensitivity,
-  verification: Schema.NullOr(SpeakerVerificationResult),
+export const VoiceProfileCandidateSummary = Schema.Struct({
+  id: Schema.String,
+  sampleCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  clipCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  firstHeardAt: Schema.String,
+  lastHeardAt: Schema.String,
 });
-export type SpeakerAuthorityRequest = typeof SpeakerAuthorityRequest.Type;
+export type VoiceProfileCandidateSummary = typeof VoiceProfileCandidateSummary.Type;
+
+export const VoiceProfileLibraryState = Schema.Struct({
+  settings: TessVoiceProfileSettings,
+  modelState: VoiceProfileModelState,
+  ownerProfileId: Schema.NullOr(Schema.String),
+  profiles: Schema.Array(VoiceProfileSummary),
+  candidates: Schema.Array(VoiceProfileCandidateSummary),
+  totalClipCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  lastError: Schema.NullOr(Schema.String),
+});
+export type VoiceProfileLibraryState = typeof VoiceProfileLibraryState.Type;
+
+export const VoiceProfileClipSummary = Schema.Struct({
+  id: Schema.String,
+  profileId: Schema.NullOr(Schema.String),
+  candidateId: Schema.NullOr(Schema.String),
+  createdAt: Schema.String,
+  durationMs: Schema.Finite,
+});
+export type VoiceProfileClipSummary = typeof VoiceProfileClipSummary.Type;
+
+export const VoiceProfileClipList = Schema.Struct({
+  clips: Schema.Array(VoiceProfileClipSummary),
+});
+export type VoiceProfileClipList = typeof VoiceProfileClipList.Type;
+
+export const VoiceProfileClipListQuery = Schema.Struct({
+  profileId: Schema.optionalKey(Schema.String),
+  candidateId: Schema.optionalKey(Schema.String),
+});
+export type VoiceProfileClipListQuery = typeof VoiceProfileClipListQuery.Type;
+
+export const VoiceProfileObservation = Schema.Struct({
+  status: Schema.Literals(["recorded", "disabled", "unavailable"]),
+  reason: Schema.NullOr(Schema.String),
+  speakerMatch: VoiceSpeakerMatch,
+  speakerProfileId: Schema.NullOr(Schema.String),
+  memorySubject: VoiceMemorySubject,
+  profileId: Schema.NullOr(Schema.String),
+  candidateId: Schema.NullOr(Schema.String),
+  clipId: Schema.NullOr(Schema.String),
+  score: Schema.NullOr(Schema.Finite),
+  createdProfile: Schema.Boolean,
+  observedAt: Schema.String,
+});
+export type VoiceProfileObservation = typeof VoiceProfileObservation.Type;
+
+export const VoiceSpeakerMatchResult = Schema.Struct({
+  speakerMatch: VoiceSpeakerMatch,
+  speakerProfileId: Schema.NullOr(Schema.String),
+  memorySubject: VoiceMemorySubject,
+  score: Schema.NullOr(Schema.Finite),
+  observedAt: Schema.NullOr(Schema.String),
+  reason: Schema.NullOr(Schema.String),
+});
+export type VoiceSpeakerMatchResult = typeof VoiceSpeakerMatchResult.Type;
+
+export const VoiceProfileObserveQuery = Schema.Struct({
+  source: Schema.optionalKey(SpeakerAudioSource),
+});
+export type VoiceProfileObserveQuery = typeof VoiceProfileObserveQuery.Type;
+
+export const VoiceProfileRenameRequest = Schema.Struct({
+  name: TrimmedString.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+});
+export type VoiceProfileRenameRequest = typeof VoiceProfileRenameRequest.Type;
+
+export const VoiceProfileMergeRequest = Schema.Struct({
+  sourceProfileId: TrimmedString.check(Schema.isMinLength(1)),
+  targetProfileId: TrimmedString.check(Schema.isMinLength(1)),
+});
+export type VoiceProfileMergeRequest = typeof VoiceProfileMergeRequest.Type;
+
+export const VoiceProfileSplitRequest = Schema.Struct({
+  clipIds: Schema.Array(Schema.String).check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  name: Schema.optionalKey(TrimmedString.check(Schema.isMinLength(1), Schema.isMaxLength(80))),
+});
+export type VoiceProfileSplitRequest = typeof VoiceProfileSplitRequest.Type;
+
+export const VoiceProfileEvent = Schema.Struct({
+  type: Schema.Literal("state"),
+  reason: Schema.Literals([
+    "snapshot",
+    "observation",
+    "settings_updated",
+    "profile_renamed",
+    "owner_changed",
+    "profiles_merged",
+    "profile_split",
+    "profile_deleted",
+    "clips_pruned",
+    "cleared",
+  ]),
+  profileId: Schema.optionalKey(Schema.String),
+  clipId: Schema.optionalKey(Schema.String),
+  state: VoiceProfileLibraryState,
+});
+export type VoiceProfileEvent = typeof VoiceProfileEvent.Type;

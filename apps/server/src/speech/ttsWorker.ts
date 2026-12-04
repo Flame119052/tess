@@ -4,7 +4,9 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import type { TtsEngineKind } from "@t3tools/contracts";
+import type { KokoroRenderPlan } from "./kokoroDirection.ts";
 import { encodeWavPcm16 } from "@t3tools/shared/tts";
+
 
 // Exact IPA vocabulary from onnx-community/Kokoro-82M-v1.0-ONNX tokenizer.json
 // (shared by Kokoro-82M and StyleTTS2-derived KittenTTS ONNX models).
@@ -242,6 +244,86 @@ async function resolveStyleVector(voicePath, voiceId, tokenCount) {
   return raw.subarray(start, start + STYLE_DIM);
 }
 
+async function resolveDirectedStyleVector(voicePath, voiceId, tokenCount, blend) {
+  const base = await resolveStyleVector(voicePath, voiceId, tokenCount);
+  if (!blend || typeof blend.voicePath !== "string" || typeof blend.voiceId !== "string") return base;
+  const target = await resolveStyleVector(blend.voicePath, blend.voiceId, tokenCount);
+  const weight = Math.max(0, Math.min(0.5, Number(blend.weight) || 0));
+  if (weight === 0 || target.length !== base.length) return base;
+  const mixed = new Float32Array(base.length);
+  for (let index = 0; index < base.length; index += 1) {
+    mixed[index] = base[index] * (1 - weight) + target[index] * weight;
+  }
+  return mixed;
+}
+
+function silenceSamples(ms) {
+  return new Float32Array(Math.max(0, Math.round((Number(ms) || 0) * SAMPLE_RATE / 1000)));
+}
+
+function concatPcm(parts) {
+  const length = parts.reduce((sum, part) => sum + part.length, 0);
+  const joined = new Float32Array(length);
+  let offset = 0;
+  for (const part of parts) {
+    joined.set(part, offset);
+    offset += part.length;
+  }
+  return joined;
+}
+
+function trimEdgeSilence(pcm) {
+  const threshold = 0.004;
+  let start = 0;
+  while (start < pcm.length && Math.abs(pcm[start]) < threshold) start += 1;
+  let end = pcm.length;
+  while (end > start && Math.abs(pcm[end - 1]) < threshold) end -= 1;
+  const trimmed = Float32Array.from(pcm.subarray(start, end));
+  const fadeLength = Math.min(Math.floor(SAMPLE_RATE * 0.008), Math.floor(trimmed.length / 2));
+  for (let index = 0; index < fadeLength; index += 1) {
+    const gain = 0.5 - 0.5 * Math.cos((Math.PI * index) / fadeLength);
+    trimmed[index] *= gain;
+    trimmed[trimmed.length - 1 - index] *= gain;
+  }
+  return trimmed;
+}
+
+function limitPeak(pcm) {
+  let peak = 0;
+  for (const sample of pcm) peak = Math.max(peak, Math.abs(sample));
+  if (peak <= 0.98) return pcm;
+  const scale = 0.98 / peak;
+  const limited = new Float32Array(pcm.length);
+  for (let index = 0; index < pcm.length; index += 1) limited[index] = pcm[index] * scale;
+  return limited;
+}
+
+async function synthesizePcmSegment(input) {
+  const accent = input.voiceId?.startsWith("b") ? "uk" : "us";
+  const phonemes = await textToPhonemes(input.text, accent);
+  const tokenIds = tokenizePhonemes(phonemes || input.text.toLowerCase());
+  const style = await resolveDirectedStyleVector(
+    input.voicePath,
+    input.voiceId,
+    tokenIds.length,
+    input.voiceBlend,
+  );
+  const inputIds = BigInt64Array.from(tokenIds, (id) => BigInt(id));
+  const feeds = {};
+  const inputNames = session.inputNames;
+  const tokensName = inputNames.includes("input_ids") ? "input_ids" : inputNames[0];
+  const styleName = inputNames.includes("style") ? "style" : inputNames[1];
+  const speedName = inputNames.includes("speed") ? "speed" : inputNames[2];
+  const rate = Math.max(0.5, Math.min(2, Number(input.rate) || 1));
+  feeds[tokensName] = new ort.Tensor("int64", inputIds, [1, tokenIds.length]);
+  feeds[styleName] = new ort.Tensor("float32", Float32Array.from(style), [1, style.length]);
+  feeds[speedName] = new ort.Tensor("float32", Float32Array.from([rate]), [1]);
+  const outputs = await session.run(feeds);
+  const outputKey = session.outputNames[0];
+  const tensor = outputs[outputKey];
+  return Float32Array.from(tensor.data);
+}
+
 process.on("message", async (message) => {
   try {
     if (message.kind === "load") {
@@ -265,23 +347,32 @@ process.on("message", async (message) => {
         rssBytes: process.memoryUsage().rss,
       });
     } else if (message.kind === "synthesize") {
-      const accent = message.voiceId?.startsWith("b") ? "uk" : "us";
-      const phonemes = await textToPhonemes(message.text, accent);
-      const tokenIds = tokenizePhonemes(phonemes || message.text.toLowerCase());
-      const style = await resolveStyleVector(message.voicePath, message.voiceId, tokenIds.length);
-      const inputIds = BigInt64Array.from(tokenIds, (id) => BigInt(id));
-      const feeds = {};
-      const inputNames = session.inputNames;
-      const tokensName = inputNames.includes("input_ids") ? "input_ids" : inputNames[0];
-      const styleName = inputNames.includes("style") ? "style" : inputNames[1];
-      const speedName = inputNames.includes("speed") ? "speed" : inputNames[2];
-      feeds[tokensName] = new ort.Tensor("int64", inputIds, [1, tokenIds.length]);
-      feeds[styleName] = new ort.Tensor("float32", Float32Array.from(style), [1, style.length]);
-      feeds[speedName] = new ort.Tensor("float32", Float32Array.from([message.rate ?? 1.0]), [1]);
-      const outputs = await session.run(feeds);
-      const outputKey = session.outputNames[0];
-      const tensor = outputs[outputKey];
-      const pcm = Float32Array.from(tensor.data);
+      let pcm;
+      const plan = message.renderPlan;
+      if (plan && Array.isArray(plan.segments) && plan.segments.length > 0) {
+        const parts = [];
+        if (plan.leadingSilenceMs > 0) parts.push(silenceSamples(plan.leadingSilenceMs));
+        for (const segment of plan.segments) {
+          const segmentPcm = await synthesizePcmSegment({
+            text: segment.text,
+            voiceId: message.voiceId,
+            voicePath: message.voicePath,
+            voiceBlend: segment.voiceBlend,
+            rate: (message.rate ?? 1) * (segment.rateScale ?? 1),
+          });
+          parts.push(trimEdgeSilence(segmentPcm));
+          if (segment.trailingSilenceMs > 0) parts.push(silenceSamples(segment.trailingSilenceMs));
+        }
+        if (plan.trailingSilenceMs > 0) parts.push(silenceSamples(plan.trailingSilenceMs));
+        pcm = limitPeak(concatPcm(parts));
+      } else {
+        pcm = await synthesizePcmSegment({
+          text: message.text,
+          voiceId: message.voiceId,
+          voicePath: message.voicePath,
+          rate: message.rate ?? 1,
+        });
+      }
       process.send({
         type: "t3-tts-reply",
         ok: true,
@@ -318,6 +409,7 @@ export type LoadedTtsWorker = {
     readonly voiceId: string;
     readonly voicePath: string;
     readonly rate: number;
+    readonly renderPlan?: KokoroRenderPlan;
   }) => Promise<Uint8Array<ArrayBuffer>>;
   readonly rssBytes: () => number;
   readonly dispose: () => Promise<void>;
@@ -415,8 +507,8 @@ export async function loadNativeTtsWorker(input: {
 
   return {
     engine: input.engine,
-    synthesize: async ({ text, voiceId, voicePath, rate }) => {
-      const reply = await send({ kind: "synthesize", text, voiceId, voicePath, rate });
+    synthesize: async ({ text, voiceId, voicePath, rate, renderPlan }) => {
+      const reply = await send({ kind: "synthesize", text, voiceId, voicePath, rate, renderPlan });
       if (!(reply.pcm instanceof Float32Array)) {
         throw new Error("Invalid TTS worker response.");
       }

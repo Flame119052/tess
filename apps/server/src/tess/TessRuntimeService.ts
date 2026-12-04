@@ -65,6 +65,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { buildTessSystemPrompt } from "./TessConstitution.ts";
 import * as TessContextService from "./TessContextService.ts";
 import * as TessMemoryService from "./TessMemoryService.ts";
+import { TessSpeechDirectionExtractor } from "./speechDirection.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessProactiveService from "./TessProactiveService.ts";
 import * as TessProfileService from "./TessProfileService.ts";
@@ -188,7 +189,6 @@ interface PendingConfirmationEntry {
 }
 
 const MAX_SESSION_MESSAGES = 60;
-
 const summarizeSessionMessages = (messages: ReadonlyArray<TessTraceMessage>) => {
   const clean = (text: string) => text.replace(/\s+/g, " ").trim();
   const userLines = messages.flatMap((message) =>
@@ -1238,6 +1238,9 @@ const make = Effect.gen(function* () {
                 override: config.systemPromptOverride,
                 ...(context.text ? { memoryContext: context.text } : {}),
                 ...(request.emotionCue !== undefined ? { emotionCue: request.emotionCue } : {}),
+                ...(request.speakerSubject !== undefined
+                  ? { speakerSubject: request.speakerSubject }
+                  : {}),
                 toolNames: tools.map((tool) => tool.name),
               });
               const modelTools: ReadonlyArray<TessModelClient.TessModelToolSpec> = tools.map(
@@ -1290,6 +1293,7 @@ const make = Effect.gen(function* () {
               };
 
               const sentenceStream = createTessSentenceStream();
+              const directionExtractor = new TessSpeechDirectionExtractor();
               const emitSentences = (sentences: ReadonlyArray<string>) =>
                 Effect.forEach(
                   sentences,
@@ -1329,10 +1333,23 @@ const make = Effect.gen(function* () {
                   Effect.gen(function* () {
                     if (chunk.type === "text_delta") {
                       yield* markFirstToken;
-                      stepText += chunk.text;
-                      yield* Ref.update(partialTextRef, (current) => current + chunk.text);
-                      yield* emit({ type: "delta", turnId, text: chunk.text });
-                      yield* emitSentences(sentenceStream.push(chunk.text));
+                      const directed = directionExtractor.push(chunk.text);
+                      if (directed.direction !== undefined) {
+                        yield* emit({
+                          type: "speech_direction",
+                          turnId,
+                          direction: directed.direction,
+                        });
+                      }
+                      if (directed.visibleText.length > 0) {
+                        stepText += directed.visibleText;
+                        yield* Ref.update(
+                          partialTextRef,
+                          (current) => current + directed.visibleText,
+                        );
+                        yield* emit({ type: "delta", turnId, text: directed.visibleText });
+                        yield* emitSentences(sentenceStream.push(directed.visibleText));
+                      }
                     } else if (chunk.type === "reasoning_delta") {
                       yield* markFirstToken;
                       stepReasoning += chunk.text;
@@ -1357,6 +1374,17 @@ const make = Effect.gen(function* () {
                   }),
                 );
 
+                // Flush withheld control text first; malformed directions become visible rather than disappearing.
+                const flushedDirection = directionExtractor.flush();
+                if (flushedDirection.visibleText.length > 0) {
+                  stepText += flushedDirection.visibleText;
+                  yield* Ref.update(
+                    partialTextRef,
+                    (current) => current + flushedDirection.visibleText,
+                  );
+                  yield* emit({ type: "delta", turnId, text: flushedDirection.visibleText });
+                  yield* emitSentences(sentenceStream.push(flushedDirection.visibleText));
+                }
                 // Flush any partial sentence accumulated during this model step.
                 yield* emitSentences(sentenceStream.flush());
 
@@ -2011,6 +2039,9 @@ const make = Effect.gen(function* () {
                         label: null,
                         model: routed.model,
                         outcome,
+                        ...(request.speakerSubject !== undefined
+                          ? { speaker_subject: request.speakerSubject }
+                          : {}),
                         started_at: startedAt,
                         first_token_ms: firstTokenMs,
                         first_sentence_ms: firstSentenceMs,

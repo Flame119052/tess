@@ -377,8 +377,9 @@ export function analyzePreVadProsody(
 }
 
 export function formatHeardAffectTag(result: VoiceAffectResult): string {
-  const cueAttr = result.cues.length > 0 ? ` cues="${result.cues.slice(0, 3).join(",")}"` : "";
-  return `<heard tone="${result.tone}" sarcasm="${result.sarcasmCue}" arousal="${result.arousal.toFixed(2)}" confidence="${result.confidence.toFixed(2)}"${cueAttr}/>`;
+  const cues =
+    result.cues.length > 0 ? ` Observable cues: ${result.cues.slice(0, 4).join(", ")}.` : "";
+  return `Owner-relative prosody evidence, uncertain and never a conclusion: tone pattern ${result.tone}, arousal ${result.arousal.toFixed(2)}, sarcasm cue ${result.sarcasmCue}, confidence ${result.confidence.toFixed(2)}.${cues}`;
 }
 
 export function calibrateOwnerProsodyBaseline(

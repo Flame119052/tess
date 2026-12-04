@@ -53,6 +53,7 @@ function waitForPause(ms: number, signal: AbortSignal): Promise<boolean> {
 /** One streaming reply's speech: sentences go in as they arrive, and it ends when `finish` does. */
 export interface TtsSentenceStream {
   readonly push: (sentence: string) => void;
+  readonly setDirection: (direction: string) => void;
   readonly finish: () => Promise<void>;
   readonly cancel: () => void;
 }
@@ -166,6 +167,7 @@ export class TtsPlaybackController {
       readonly prepared: PreparedConnection | null;
       readonly voiceId?: string;
       readonly rate?: number;
+      readonly direction?: string;
     },
   ): Promise<void> {
     const sentences = speechUnits(text, options.rate ?? 1.0);
@@ -185,6 +187,7 @@ export class TtsPlaybackController {
             text: unit.text,
             ...(options.voiceId ? { voiceId: options.voiceId } : {}),
             rate: unit.rate,
+            ...(options.direction ? { direction: options.direction } : {}),
           },
           () => !controller.signal.aborted,
         ),
@@ -240,6 +243,7 @@ export class TtsPlaybackController {
     const controller = new AbortController();
     this.activeAbort = controller;
     const queue: TtsSpeechUnit[] = [];
+    let direction: string | undefined;
     let running: Promise<void> | null = null;
     let closed = false;
 
@@ -253,6 +257,7 @@ export class TtsPlaybackController {
             text: unit.text,
             ...(options.voiceId ? { voiceId: options.voiceId } : {}),
             rate: unit.rate,
+            ...(direction ? { direction } : {}),
           },
           () => !controller.signal.aborted,
         ),
@@ -308,6 +313,9 @@ export class TtsPlaybackController {
         if (parts.length === 0) return;
         queue.push(...parts);
         void drain();
+      },
+      setDirection: (nextDirection) => {
+        direction = nextDirection.trim().slice(0, 280) || undefined;
       },
       finish: async () => {
         closed = true;

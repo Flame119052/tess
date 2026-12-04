@@ -33,6 +33,7 @@ import * as SpeechService from "./SpeechService.ts";
 import * as TtsService from "./TtsService.ts";
 import * as VoiceMemoryCoordinator from "./VoiceMemoryCoordinator.ts";
 import * as VoiceModulesService from "./VoiceModulesService.ts";
+import * as VoiceProfileService from "./VoiceProfileService.ts";
 import * as WakeWordService from "./WakeWordService.ts";
 import * as CloudSpeech from "./CloudSpeech.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -63,6 +64,7 @@ const dependencies = Layer.mergeAll(
   }),
   VoiceMemoryCoordinator.layer,
   Layer.mock(VoiceModulesService.VoiceModulesService)({}),
+  Layer.mock(VoiceProfileService.VoiceProfileService)({}),
   Layer.mock(WakeWordService.WakeWordService)({}),
   Layer.mock(TtsService.TtsService)({
     status: Effect.succeed({ supported: false as const, reason: "test" }),

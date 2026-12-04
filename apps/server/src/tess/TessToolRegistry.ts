@@ -97,9 +97,17 @@ const DEFAULT_THREAD_LIST_LIMIT = 15;
 const MAX_THREAD_LIST_LIMIT = 40;
 const DEFAULT_THREAD_MESSAGE_LIMIT = 8;
 const MAX_MESSAGE_SNIPPET_CHARS = 320;
+const encodeToolOutput = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const truncate = (value: string, maxChars: number): string =>
   value.length <= maxChars ? value : `${value.slice(0, maxChars - 1)}…`;
+
+const isShellWorkActive = (status: OrchestrationV2ShellThreadStatus) =>
+  status === "queued" ||
+  status === "preparing" ||
+  status === "starting" ||
+  status === "running" ||
+  status === "waiting";
 
 const formatNumberArg = (value: unknown, fallback: number, min: number, max: number): number => {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;

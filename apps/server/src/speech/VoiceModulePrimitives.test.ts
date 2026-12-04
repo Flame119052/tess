@@ -6,11 +6,7 @@ import {
   calibrateOwnerProsodyBaseline,
   formatHeardAffectTag,
 } from "./ProsodyAnalyzer.ts";
-import {
-  cosineSimilarity,
-  evaluateVoiceAuthority,
-  scoreSpeakerEmbedding,
-} from "./SpeakerIdentityPolicy.ts";
+import { cosineSimilarity, scoreSpeakerEmbedding } from "./SpeakerIdentityPolicy.ts";
 
 it("parses expressive speech directives without leaking them into display text", () => {
   const parsed = parseExpressiveSpeech(
@@ -28,41 +24,9 @@ it("parses expressive speech directives without leaking them into display text",
   expect(parsed.segments[1]?.emphasisWords).toEqual(["definitely"]);
 });
 
-it("never voiceprint-gates waking but requires owner host audio for privileged actions", () => {
-  expect(evaluateVoiceAuthority("wake", null)).toEqual({
-    allowed: true,
-    requiresTapConfirm: false,
-    reason: "always_allowed",
-  });
-  expect(evaluateVoiceAuthority("privileged", null).allowed).toBe(false);
-  expect(
-    evaluateVoiceAuthority("privileged", {
-      isOwner: true,
-      score: 0.9,
-      threshold: 0.8,
-      source: "host_mic",
-      checkedAt: "1970-01-01T00:00:00.000Z",
-    }),
-  ).toMatchObject({ allowed: true, requiresTapConfirm: false });
-  expect(
-    evaluateVoiceAuthority("privileged", {
-      isOwner: true,
-      score: 0.9,
-      threshold: 0.8,
-      source: "remote_client",
-      checkedAt: "1970-01-01T00:00:00.000Z",
-    }).reason,
-  ).toBe("remote_mic_cannot_grant_full_authority");
-  expect(
-    evaluateVoiceAuthority("destructive", {
-      isOwner: true,
-      score: 0.9,
-      threshold: 0.8,
-      source: "host_mic",
-      checkedAt: "1970-01-01T00:00:00.000Z",
-    }),
-  ).toMatchObject({ allowed: false, requiresTapConfirm: true });
+it("treats speaker scoring as evidence only, never as a confirmation decision", () => {
   expect(cosineSimilarity([1, 0], [1, 0])).toBeCloseTo(1);
+  expect(cosineSimilarity([1, 0], [0, 1])).toBeCloseTo(0);
 });
 
 it("returns a deterministic low-confidence result for too-short prosody input", () => {
@@ -70,7 +34,8 @@ it("returns a deterministic low-confidence result for too-short prosody input", 
   expect(result.tone).toBe("neutral");
   expect(result.confidence).toBe(0);
   expect(result.cues).toEqual(["too_short"]);
-  expect(formatHeardAffectTag(result)).toContain('tone="neutral"');
+  expect(formatHeardAffectTag(result)).toContain("tone pattern neutral");
+  expect(formatHeardAffectTag(result)).toContain("uncertain");
 });
 
 it("calibrates an owner prosody baseline from deterministic voiced clips", () => {

@@ -8,18 +8,16 @@ import * as NodeURL from "node:url";
 
 import {
   type ParseExpressiveSpeechRequest,
-  type SpeakerAuthorityRequest,
   type SpeakerVerificationRequest,
   type SpeakerVerificationResult,
+  type SenseVoiceSecondOpinion,
   type VoiceAffectResult,
-  type VoiceAuthorityDecision,
   VoiceModuleError,
 } from "@t3tools/contracts";
 import * as ServerConfig from "../config.ts";
 import { expandHomePath } from "../os-jank.ts";
 import { parseExpressiveSpeech } from "@t3tools/shared/expressiveSpeech";
 import { analyzePreVadProsody, formatHeardAffectTag } from "./ProsodyAnalyzer.ts";
-import { evaluateVoiceAuthority } from "./SpeakerIdentityPolicy.ts";
 import { decodeSpeechPcm } from "./SpeechService.ts";
 import { PythonJsonLinesProcess } from "./pythonJsonLines.ts";
 
@@ -36,15 +34,16 @@ export class VoiceModulesService extends Context.Service<
       pcmBytes: Uint8Array,
       request: SpeakerVerificationRequest,
     ) => Effect.Effect<SpeakerVerificationResult, VoiceModuleError>;
-    readonly evaluateAuthority: (
-      request: SpeakerAuthorityRequest,
-    ) => Effect.Effect<VoiceAuthorityDecision>;
   }
 >()("t3/speech/VoiceModulesService") {}
 
 const speakerSidecarPath = NodeURL.fileURLToPath(
   new URL("./sidecars/speaker_verify_sidecar.py", import.meta.url),
 );
+const senseVoiceSidecarPath = NodeURL.fileURLToPath(
+  new URL("./sidecars/sense_voice_sidecar.py", import.meta.url),
+);
+
 const isVoiceModuleError = Schema.is(VoiceModuleError);
 
 const moduleError = (
@@ -84,12 +83,18 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const config = yield* ServerConfig.ServerConfig;
   const speakerProcesses = new Map<string, Promise<PythonJsonLinesProcess>>();
+  let senseVoiceProcess: Promise<PythonJsonLinesProcess> | undefined;
 
   yield* Effect.addFinalizer(() =>
     Effect.promise(async () => {
       const processes = await Promise.allSettled(speakerProcesses.values());
       for (const process of processes) if (process.status === "fulfilled") process.value.close();
       speakerProcesses.clear();
+      if (senseVoiceProcess) {
+        const senseVoice = await senseVoiceProcess.catch(() => undefined);
+        senseVoice?.close();
+        senseVoiceProcess = undefined;
+      }
     }),
   );
 
@@ -140,6 +145,78 @@ const make = Effect.gen(function* () {
     return started;
   };
 
+  const startSenseVoiceProcess = async (modelPath: string, tokensPath: string) => {
+    if (senseVoiceProcess) return senseVoiceProcess;
+    const started = (async () => {
+      const child = PythonJsonLinesProcess.start(
+        "uv",
+        [
+          "run",
+          "--no-project",
+          "--python",
+          "3.11",
+          "--with",
+          "sherpa-onnx==1.13.2",
+          "--with",
+          "numpy==2.2.6",
+          "python",
+          senseVoiceSidecarPath,
+          "--model",
+          modelPath,
+          "--tokens",
+          tokensPath,
+        ],
+        config.cwd,
+      );
+      await child.startup;
+      return child;
+    })();
+    senseVoiceProcess = started;
+    started.catch(() => {
+      if (senseVoiceProcess === started) senseVoiceProcess = undefined;
+    });
+    return started;
+  };
+
+  const analyzeSenseVoice = async (pcm16: Int16Array): Promise<SenseVoiceSecondOpinion> => {
+    const modelPath = process.env.TESS_SENSEVOICE_MODEL?.trim();
+    const tokensPath = process.env.TESS_SENSEVOICE_TOKENS?.trim();
+    if (!modelPath || !tokensPath) {
+      return { status: "unconfigured", emotion: null, events: [], text: null, detail: null };
+    }
+    try {
+      const child = await startSenseVoiceProcess(modelPath, tokensPath);
+      const response = await child.request(
+        {
+          cmd: "analyze_pcm",
+          pcm_int16_b64: Buffer.from(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength).toString(
+            "base64",
+          ),
+          sample_rate: 16_000,
+        },
+        12_000,
+      );
+      return {
+        status: "available",
+        emotion: typeof response.emotion === "string" ? response.emotion : null,
+        events: Array.isArray(response.events)
+          ? response.events.filter((event): event is string => typeof event === "string")
+          : [],
+        text: typeof response.text === "string" ? response.text : null,
+        detail: null,
+      };
+    } catch (cause) {
+      return {
+        status: "error",
+        emotion: null,
+        events: [],
+        text: null,
+        detail: cause instanceof Error ? cause.message : String(cause),
+      };
+    }
+  };
+
+
   return VoiceModulesService.of({
     analyzeProsody: Effect.fn("VoiceModulesService.analyzeProsody")(function* (pcmBytes) {
       const pcm = yield* Effect.try({
@@ -147,7 +224,18 @@ const make = Effect.gen(function* () {
         catch: (cause) => moduleError("prosody", "invalid_audio", cause),
       });
       const result = analyzePreVadProsody(pcm);
-      return { ...result, emotionCue: formatHeardAffectTag(result) } satisfies VoiceAffectResult;
+      const pcm16 = floatToInt16(pcm);
+      const senseVoice = yield* Effect.promise(() => analyzeSenseVoice(pcm16));
+      const secondOpinion =
+        senseVoice.status === "available" &&
+        (senseVoice.emotion !== null || senseVoice.events.length > 0)
+          ? ` SenseVoice second opinion, also uncertain: emotion hint ${senseVoice.emotion ?? "none"}${senseVoice.events.length > 0 ? `; events ${senseVoice.events.join(", ")}` : ""}.`
+          : "";
+      return {
+        ...result,
+        emotionCue: `${formatHeardAffectTag(result)}${secondOpinion}`,
+        senseVoice,
+      } satisfies VoiceAffectResult;
     }),
     parseExpressive: Effect.fn("VoiceModulesService.parseExpressive")(function* (request) {
       return yield* Effect.try({
@@ -197,9 +285,6 @@ const make = Effect.gen(function* () {
         checkedAt: DateTime.formatIso(yield* DateTime.now),
       } satisfies SpeakerVerificationResult;
     }),
-    evaluateAuthority: Effect.fn("VoiceModulesService.evaluateAuthority")((request) =>
-      Effect.succeed(evaluateVoiceAuthority(request.sensitivity, request.verification)),
-    ),
   });
 });
 

@@ -68,6 +68,9 @@ import {
 } from "./speech.ts";
 import {
   DEFAULT_TESS_WAKE_MODEL_SETTINGS,
+  DEFAULT_TESS_VOICE_PROFILE_SETTINGS,
+  TessVoiceProfileSettings,
+  TessVoiceProfileSettingsPatch,
   TessWakeModelSettings,
   TessWakeModelSettingsPatch,
 } from "./voiceModules.ts";
@@ -1505,6 +1508,9 @@ export const ServerSettings = Schema.Struct({
   tessWakeModel: TessWakeModelSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_WAKE_MODEL_SETTINGS)),
   ),
+  tessVoiceProfiles: TessVoiceProfileSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_VOICE_PROFILE_SETTINGS)),
+  ),
   speechAcceleration: SpeechAcceleration.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
   speechModelUnloadTimeout: SpeechModelUnloadTimeout.pipe(
     Schema.withDecodingDefault(Effect.succeed("min_15")),
@@ -1512,6 +1518,7 @@ export const ServerSettings = Schema.Struct({
   ttsModelId: TtsModelId.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_MODEL_ID))),
   ttsVoiceId: TtsVoiceId.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_VOICE_ID))),
   ttsRate: TtsRate.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_RATE))),
+  ttsDirectionEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   ttsModelUnloadTimeout: SpeechModelUnloadTimeout.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_UNLOAD_TIMEOUT)),
   ),
@@ -1993,11 +2000,13 @@ export const ServerSettingsPatch = Schema.Struct({
   speechModelId: Schema.optionalKey(Schema.String),
   speechPersonalModel: Schema.optionalKey(PersonalSpeechModelSettingsPatch),
   tessWakeModel: Schema.optionalKey(TessWakeModelSettingsPatch),
+  tessVoiceProfiles: Schema.optionalKey(TessVoiceProfileSettingsPatch),
   speechAcceleration: Schema.optionalKey(SpeechAcceleration),
   speechModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
   ttsModelId: Schema.optionalKey(TtsModelId),
   ttsVoiceId: Schema.optionalKey(TtsVoiceId),
   ttsRate: Schema.optionalKey(TtsRate),
+  ttsDirectionEnabled: Schema.optionalKey(Schema.Boolean),
   ttsModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
   // tess: server-side fast agent runtime patch
   tessRuntime: Schema.optionalKey(TessRuntimeConfigPatch),
