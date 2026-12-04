@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDateInEffect:off globalErrorInEffectFailure:off -- fallback credentials must be random, constant-time and synchronously durable before a response.
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalDateInEffect:off globalJsonInEffect:off globalErrorInEffectCatch:off globalErrorInEffectFailure:off -- fallback credentials must be random, constant-time and synchronously durable before a response.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

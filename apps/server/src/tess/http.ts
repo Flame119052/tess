@@ -1156,6 +1156,7 @@ type EntityRouteHostServices = Context.Context<
   | IdentityVerification.IdentityVerificationService
   | ServerEnvironment.ServerEnvironment
   | PeerLinks.PeerLinks
+  | TessEntityAuthServiceModule.TessEntityAuthService
 >;
 
 const entityTailscaleStatusRoute = (
@@ -1474,68 +1475,72 @@ const entityTailscalePairRoute = (
     }).pipe(Effect.provide(hostServices)),
   );
 
-const entityAuthStatusRoute = HttpRouter.add(
-  "GET",
-  TESS_ENTITY_AUTH_STATUS_PATH,
-  Effect.gen(function* () {
-    const refused = yield* admit;
-    if (refused) return refused;
-    const auth = yield* TessEntityAuthServiceModule.TessEntityAuthService;
-    return yield* auth.status.pipe(
-      Effect.map((status) => HttpServerResponse.jsonUnsafe(status, { headers: NO_STORE })),
-    );
-  }),
-);
+const entityAuthStatusRoute = (hostServices: EntityRouteHostServices) =>
+  HttpRouter.add(
+    "GET",
+    TESS_ENTITY_AUTH_STATUS_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admit;
+      if (refused) return refused;
+      const auth = yield* TessEntityAuthServiceModule.TessEntityAuthService;
+      return yield* auth.status.pipe(
+        Effect.map((status) => HttpServerResponse.jsonUnsafe(status, { headers: NO_STORE })),
+      );
+    }).pipe(Effect.provide(hostServices)),
+  );
 
-const entityAuthRegisterRoute = HttpRouter.add(
-  "POST",
-  TESS_ENTITY_AUTH_REGISTER_PATH,
-  Effect.gen(function* () {
-    const refused = yield* admit;
-    if (refused) return refused;
-    const body = yield* readBody(decodeEntityAuthRegister);
-    if (body === undefined) return invalidBody("invalid_request");
-    const request = yield* HttpServerRequest.HttpServerRequest;
-    const auth = yield* TessEntityAuthServiceModule.TessEntityAuthService;
-    return yield* auth.register(body, passkeyOptions(request)).pipe(
-      Effect.map((status) => HttpServerResponse.jsonUnsafe(status, { headers: NO_STORE })),
-      Effect.catch((error) => Effect.succeed(refusal(403, error.message))),
-    );
-  }),
-);
+const entityAuthRegisterRoute = (hostServices: EntityRouteHostServices) =>
+  HttpRouter.add(
+    "POST",
+    TESS_ENTITY_AUTH_REGISTER_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admit;
+      if (refused) return refused;
+      const body = yield* readBody(decodeEntityAuthRegister);
+      if (body === undefined) return invalidBody("invalid_request");
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const auth = yield* TessEntityAuthServiceModule.TessEntityAuthService;
+      return yield* auth.register(body, passkeyOptions(request)).pipe(
+        Effect.map((status) => HttpServerResponse.jsonUnsafe(status, { headers: NO_STORE })),
+        Effect.catch((error) => Effect.succeed(refusal(403, error.message))),
+      );
+    }).pipe(Effect.provide(hostServices)),
+  );
 
-const entityAuthChallengeRoute = HttpRouter.add(
-  "POST",
-  TESS_ENTITY_AUTH_CHALLENGE_PATH,
-  Effect.gen(function* () {
-    const refused = yield* admit;
-    if (refused) return refused;
-    const body = yield* readBody(decodeEntityAuthChallenge);
-    if (body === undefined) return invalidBody("invalid_request");
-    const auth = yield* TessEntityAuthServiceModule.TessEntityAuthService;
-    return yield* auth.challenge(body).pipe(
-      Effect.map((response) => HttpServerResponse.jsonUnsafe(response, { headers: NO_STORE })),
-      Effect.catch((error) => Effect.succeed(refusal(403, error.message))),
-    );
-  }),
-);
+const entityAuthChallengeRoute = (hostServices: EntityRouteHostServices) =>
+  HttpRouter.add(
+    "POST",
+    TESS_ENTITY_AUTH_CHALLENGE_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admit;
+      if (refused) return refused;
+      const body = yield* readBody(decodeEntityAuthChallenge);
+      if (body === undefined) return invalidBody("invalid_request");
+      const auth = yield* TessEntityAuthServiceModule.TessEntityAuthService;
+      return yield* auth.challenge(body).pipe(
+        Effect.map((response) => HttpServerResponse.jsonUnsafe(response, { headers: NO_STORE })),
+        Effect.catch((error) => Effect.succeed(refusal(403, error.message))),
+      );
+    }).pipe(Effect.provide(hostServices)),
+  );
 
-const entityAuthVerifyRoute = HttpRouter.add(
-  "POST",
-  TESS_ENTITY_AUTH_VERIFY_PATH,
-  Effect.gen(function* () {
-    const refused = yield* admit;
-    if (refused) return refused;
-    const body = yield* readBody(decodeEntityAuthVerify);
-    if (body === undefined) return invalidBody("invalid_request");
-    const request = yield* HttpServerRequest.HttpServerRequest;
-    const auth = yield* TessEntityAuthServiceModule.TessEntityAuthService;
-    return yield* auth.verify(body, passkeyOptions(request)).pipe(
-      Effect.map((response) => HttpServerResponse.jsonUnsafe(response, { headers: NO_STORE })),
-      Effect.catch((error) => Effect.succeed(refusal(403, error.message))),
-    );
-  }),
-);
+const entityAuthVerifyRoute = (hostServices: EntityRouteHostServices) =>
+  HttpRouter.add(
+    "POST",
+    TESS_ENTITY_AUTH_VERIFY_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admit;
+      if (refused) return refused;
+      const body = yield* readBody(decodeEntityAuthVerify);
+      if (body === undefined) return invalidBody("invalid_request");
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const auth = yield* TessEntityAuthServiceModule.TessEntityAuthService;
+      return yield* auth.verify(body, passkeyOptions(request)).pipe(
+        Effect.map((response) => HttpServerResponse.jsonUnsafe(response, { headers: NO_STORE })),
+        Effect.catch((error) => Effect.succeed(refusal(403, error.message))),
+      );
+    }).pipe(Effect.provide(hostServices)),
+  );
 
 const entityLogRoute = (entity: TessEntityServiceModule.TessEntityService["Service"]) =>
   HttpRouter.add(
@@ -1878,6 +1883,7 @@ const entityRoutes = Layer.unwrap(
       | IdentityVerification.IdentityVerificationService
       | ServerEnvironment.ServerEnvironment
       | PeerLinks.PeerLinks
+      | TessEntityAuthServiceModule.TessEntityAuthService
     >();
     return Layer.mergeAll(
       entityStatusRoute(entity),
@@ -1889,10 +1895,10 @@ const entityRoutes = Layer.unwrap(
       entityTailscaleStatusRoute(entity, hostServices),
       entityTailscaleConnectRoute(entity, hostServices),
       entityTailscalePairRoute(entity, hostServices),
-      entityAuthStatusRoute,
-      entityAuthRegisterRoute,
-      entityAuthChallengeRoute,
-      entityAuthVerifyRoute,
+      entityAuthStatusRoute(hostServices),
+      entityAuthRegisterRoute(hostServices),
+      entityAuthChallengeRoute(hostServices),
+      entityAuthVerifyRoute(hostServices),
       entityLogRoute(entity),
       entityEventsRoute(entity),
       entityPeerHeartbeatRoute(entity),

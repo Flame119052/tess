@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - isolated ONNX TTS worker and system fallback need killable child process boundaries.
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off globalRandom:off cryptoRandomUUID:off - isolated ONNX TTS worker and system fallback need killable child process boundaries.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -437,10 +437,7 @@ export async function synthesizeWithMacOsSay(input: {
   readonly signal: AbortSignal;
 }): Promise<Uint8Array<ArrayBuffer>> {
   input.signal.throwIfAborted();
-  const tempFile = NodePath.join(
-    NodeOS.tmpdir(),
-    `t3-tts-${Date.now()}-${Math.random().toString(36).slice(2)}.wav`,
-  );
+  const tempFile = NodePath.join(NodeOS.tmpdir(), `t3-tts-${crypto.randomUUID()}.wav`);
   const wpm = Math.round(Math.max(100, Math.min(360, 185 * input.rate)));
   const voiceName = input.voiceId.startsWith("system:")
     ? input.voiceId.slice("system:".length)

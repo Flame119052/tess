@@ -34,7 +34,7 @@ const shell = (input: {
     projectId: ProjectId.make(input.projectId),
     title: input.title,
     status: input.status,
-    activeRunId: input.activeRunId === undefined ? null : RunId.make(input.activeRunId),
+    activeRunId: input.activeRunId == null ? null : RunId.make(input.activeRunId),
     branch: input.branch ?? null,
     worktreePath: null,
     updatedAt: DateTime.makeUnsafe(NOW),
@@ -127,7 +127,7 @@ describe("TessToolRegistry", () => {
       );
       expect(result.isError).toBeUndefined();
       const output = JSON.parse(result.output) as Record<string, unknown>;
-      expect(output.iso).toBe(new Date(NOW).toISOString());
+      expect(output.iso).toBe(DateTime.formatIso(DateTime.makeUnsafe(NOW)));
       expect(output.localDate).toContain("2026");
       expect(output.timeZone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
     }).pipe(Effect.provide(layerRegistry)),

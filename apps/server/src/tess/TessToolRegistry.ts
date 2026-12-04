@@ -1,4 +1,8 @@
-import { type TessToolRiskLevel, ThreadId, isOrchestrationV2WorkActive } from "@t3tools/contracts";
+import {
+  type OrchestrationV2ShellThreadStatus,
+  type TessToolRiskLevel,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -96,6 +100,41 @@ const formatNumberArg = (value: unknown, fallback: number, min: number, max: num
   return Math.max(min, Math.min(max, Math.trunc(value)));
 };
 
+// Tool results are plain text for the agent: serialize output shapes synchronously at module scope.
+const stringifyToolOutput = (value: unknown): string => JSON.stringify(value);
+
+const formatLocalDateTime = (nowMs: number) => {
+  const date = DateTime.toDate(DateTime.makeUnsafe(nowMs));
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const localTime = new Intl.DateTimeFormat("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+    timeZone,
+  }).format(date);
+  const localDate = new Intl.DateTimeFormat("en-US", {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    timeZone,
+  }).format(date);
+  return {
+    iso: DateTime.formatIso(DateTime.makeUnsafe(nowMs)),
+    localTime,
+    localDate,
+    timeZone,
+  } as const;
+};
+
+// A thread has live orchestration work while it is queued, preparing, starting, running, or waiting.
+const isShellWorkActive = (status: OrchestrationV2ShellThreadStatus): boolean =>
+  status === "queued" ||
+  status === "preparing" ||
+  status === "starting" ||
+  status === "running" ||
+  status === "waiting";
+
 export const makeGetCurrentTimeTool = (): TessToolDefinition => ({
   name: "get_current_time",
   description: "Returns the current local date, time, weekday, ISO timestamp, and timezone.",
@@ -107,28 +146,8 @@ export const makeGetCurrentTimeTool = (): TessToolDefinition => ({
   riskLevel: "read",
   execute: Effect.fn("TessTool.get_current_time")(function* () {
     const nowMs = yield* Clock.currentTimeMillis;
-    const date = new Date(nowMs);
-    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-    const localTime = new Intl.DateTimeFormat("en-US", {
-      hour: "numeric",
-      minute: "2-digit",
-      hour12: true,
-      timeZone,
-    }).format(date);
-    const localDate = new Intl.DateTimeFormat("en-US", {
-      weekday: "long",
-      year: "numeric",
-      month: "long",
-      day: "numeric",
-      timeZone,
-    }).format(date);
     return {
-      output: JSON.stringify({
-        iso: date.toISOString(),
-        localTime,
-        localDate,
-        timeZone,
-      }),
+      output: stringifyToolOutput(formatLocalDateTime(nowMs)),
     };
   }),
 });
@@ -217,7 +236,7 @@ const makeStarterTools = Effect.gen(function* () {
         .flatMap((entry) => {
           const shell = shellsById.get(entry.id);
           if (!shell) return [];
-          const active = shell.activeRunId !== null || isOrchestrationV2WorkActive(shell.status);
+          const active = shell.activeRunId !== null || isShellWorkActive(shell.status);
           if (onlyRunning && !active) return [];
           return [
             {
@@ -245,7 +264,7 @@ const makeStarterTools = Effect.gen(function* () {
 
       const runningCount = summaries.filter((thread) => thread.running).length;
       return {
-        output: JSON.stringify({
+        output: stringifyToolOutput({
           total: summaries.length,
           runningCount,
           threads: summaries,
@@ -277,14 +296,14 @@ const makeStarterTools = Effect.gen(function* () {
       const rawThreadId = typeof args.threadId === "string" ? args.threadId.trim() : "";
       if (!rawThreadId) {
         return {
-          output: JSON.stringify({ error: "threadId is required." }),
+          output: stringifyToolOutput({ error: "threadId is required." }),
           isError: true,
         };
       }
       const threadId = ThreadId.make(rawThreadId);
       const messageLimit = formatNumberArg(args.messageLimit, DEFAULT_THREAD_MESSAGE_LIMIT, 1, 20);
 
-      const shellOption = yield* threadManagement.getThreadShell(threadId).pipe(
+      const shell = yield* threadManagement.getThreadShell(threadId).pipe(
         Effect.mapError(
           (cause) =>
             new TessToolExecutionError({
@@ -294,13 +313,12 @@ const makeStarterTools = Effect.gen(function* () {
             }),
         ),
       );
-      if (Option.isNone(shellOption)) {
+      if (shell === null) {
         return {
-          output: JSON.stringify({ error: `Thread ${rawThreadId} was not found.` }),
+          output: stringifyToolOutput({ error: `Thread ${rawThreadId} was not found.` }),
           isError: true,
         };
       }
-      const shell = shellOption.value;
 
       const timeline = yield* threadManagement
         .getTimelinePage(threadId, {
@@ -358,11 +376,11 @@ const makeStarterTools = Effect.gen(function* () {
       });
 
       return {
-        output: JSON.stringify({
+        output: stringifyToolOutput({
           threadId: shell.id,
           title: shell.title,
           status: shell.status,
-          running: shell.activeRunId !== null || isOrchestrationV2WorkActive(shell.status),
+          running: shell.activeRunId !== null || isShellWorkActive(shell.status),
           branch: shell.branch,
           updatedAt: DateTime.formatIso(shell.updatedAt),
           ...(shell.lastError ? { lastError: truncate(shell.lastError, 240) } : {}),
@@ -375,60 +393,61 @@ const makeStarterTools = Effect.gen(function* () {
   return [makeGetCurrentTimeTool(), listActiveThreadsTool, readThreadSummaryTool] as const;
 });
 
-const makeRegistry = (initialTools: ReadonlyArray<TessToolDefinition>) =>
-  Effect.fn("TessToolRegistry.make")(function* () {
-    const toolsRef = yield* Ref.make(
-      new Map<string, TessToolDefinition>(initialTools.map((tool) => [tool.name, tool])),
-    );
+const makeRegistry = Effect.fn("TessToolRegistry.make")(function* (
+  initialTools: ReadonlyArray<TessToolDefinition>,
+) {
+  const toolsRef = yield* Ref.make(
+    new Map<string, TessToolDefinition>(initialTools.map((tool) => [tool.name, tool])),
+  );
 
-    const register: TessToolRegistry["Service"]["register"] = (tool) =>
-      Ref.update(toolsRef, (current) => new Map(current).set(tool.name, tool));
+  const register: TessToolRegistry["Service"]["register"] = (tool) =>
+    Ref.update(toolsRef, (current) => new Map(current).set(tool.name, tool));
 
-    const unregister: TessToolRegistry["Service"]["unregister"] = (name) =>
-      Ref.modify(toolsRef, (current) => {
-        if (!current.has(name)) return [false, current] as const;
-        const next = new Map(current);
-        next.delete(name);
-        return [true, next] as const;
-      });
-
-    const get: TessToolRegistry["Service"]["get"] = (name) =>
-      Ref.get(toolsRef).pipe(Effect.map((map) => Option.fromUndefinedOr(map.get(name))));
-
-    const list: TessToolRegistry["Service"]["list"] = Ref.get(toolsRef).pipe(
-      Effect.map((map) => [...map.values()]),
-    );
-
-    const descriptors: TessToolRegistry["Service"]["descriptors"] = list.pipe(
-      Effect.map((tools) =>
-        tools.map(({ name, description, parameters, riskLevel }) => ({
-          name,
-          description,
-          parameters,
-          riskLevel,
-        })),
-      ),
-    );
-
-    const execute: TessToolRegistry["Service"]["execute"] = Effect.fn("TessToolRegistry.execute")(
-      function* (name, args, context) {
-        const maybeTool = yield* get(name);
-        if (Option.isNone(maybeTool)) {
-          return yield* new TessToolNotFoundError({ toolName: name });
-        }
-        return yield* maybeTool.value.execute(args, context);
-      },
-    );
-
-    return TessToolRegistry.of({
-      register,
-      unregister,
-      get,
-      list,
-      descriptors,
-      execute,
+  const unregister: TessToolRegistry["Service"]["unregister"] = (name) =>
+    Ref.modify(toolsRef, (current) => {
+      if (!current.has(name)) return [false, current] as const;
+      const next = new Map(current);
+      next.delete(name);
+      return [true, next] as const;
     });
-  })();
+
+  const get: TessToolRegistry["Service"]["get"] = (name) =>
+    Ref.get(toolsRef).pipe(Effect.map((map) => Option.fromUndefinedOr(map.get(name))));
+
+  const list: TessToolRegistry["Service"]["list"] = Ref.get(toolsRef).pipe(
+    Effect.map((map) => [...map.values()]),
+  );
+
+  const descriptors: TessToolRegistry["Service"]["descriptors"] = list.pipe(
+    Effect.map((tools) =>
+      tools.map(({ name, description, parameters, riskLevel }) => ({
+        name,
+        description,
+        parameters,
+        riskLevel,
+      })),
+    ),
+  );
+
+  const execute: TessToolRegistry["Service"]["execute"] = Effect.fn("TessToolRegistry.execute")(
+    function* (name, args, context) {
+      const maybeTool = yield* get(name);
+      if (Option.isNone(maybeTool)) {
+        return yield* new TessToolNotFoundError({ toolName: name });
+      }
+      return yield* maybeTool.value.execute(args, context);
+    },
+  );
+
+  return TessToolRegistry.of({
+    register,
+    unregister,
+    get,
+    list,
+    descriptors,
+    execute,
+  });
+});
 
 export const layer = Layer.effect(
   TessToolRegistry,

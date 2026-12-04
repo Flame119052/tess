@@ -9,12 +9,12 @@ import * as TessIntentDecisionService from "./TessIntentDecisionService.ts";
 import * as TessContextService from "./TessContextService.ts";
 import * as TessTraceRecorder from "./TessTraceRecorder.ts";
 
-const withDecisions = <A, E>(
+const withDecisions = <A, E, R>(
   body: (fixture: {
     readonly decide: TessIntentDecisionService.TessIntentDecisionService["Service"]["decide"];
     readonly prompts: Ref.Ref<ReadonlyArray<string>>;
     readonly tracesPath: string;
-  }) => Effect.Effect<A, E>,
+  }) => Effect.Effect<A, E, R>,
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

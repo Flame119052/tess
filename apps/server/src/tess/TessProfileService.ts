@@ -150,11 +150,9 @@ export const layer = Layer.effect(
         profile,
       } satisfies TessProfileEvent).pipe(Effect.ignore);
 
-    const get: TessProfileService["Service"]["get"] = Effect.fn("TessProfileService.get")(
-      function* () {
-        return storedOut(yield* run((stores) => stores.profile.current()));
-      },
-    )();
+    const get: TessProfileService["Service"]["get"] = Effect.gen(function* () {
+      return storedOut(yield* run((stores) => stores.profile.current()));
+    }).pipe(Effect.withSpan("TessProfileService.get"));
 
     const update: TessProfileService["Service"]["update"] = Effect.fn("TessProfileService.update")(
       function* (input) {
@@ -178,13 +176,11 @@ export const layer = Layer.effect(
       },
     );
 
-    const reset: TessProfileService["Service"]["reset"] = Effect.fn("TessProfileService.reset")(
-      function* () {
-        const stored = storedOut(yield* run((stores) => stores.profile.reset()));
-        yield* publish("reset", stored);
-        return stored;
-      },
-    )();
+    const reset: TessProfileService["Service"]["reset"] = Effect.gen(function* () {
+      const stored = storedOut(yield* run((stores) => stores.profile.reset()));
+      yield* publish("reset", stored);
+      return stored;
+    }).pipe(Effect.withSpan("TessProfileService.reset"));
 
     const learn: TessProfileService["Service"]["learn"] = Effect.fn("TessProfileService.learn")(
       function* ({ input }) {

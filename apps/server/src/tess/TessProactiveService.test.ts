@@ -27,18 +27,19 @@ const withProactive = <A, E>(
       Layer.mergeAll(
         TessProactiveService.layer.pipe(Layer.provide(TessLiveAwarenessService.layerState)),
         TessLiveAwarenessService.layerState,
+      ).pipe(
+        Layer.provideMerge(
+          ServerSettings.layerTest({
+            tessRuntime: {
+              enabled: true,
+              baseUrl: "https://api.test/v1",
+              model: "test-model",
+              proactiveEnabled,
+              proactiveRateLimitMs: 60_000,
+            },
+          }),
+        ),
       ),
-    ),
-    Effect.provide(
-      ServerSettings.layerTest({
-        tessRuntime: {
-          enabled: true,
-          baseUrl: "https://api.test/v1",
-          model: "test-model",
-          proactiveEnabled,
-          proactiveRateLimitMs: 60_000,
-        },
-      }),
     ),
     Effect.scoped,
   );
