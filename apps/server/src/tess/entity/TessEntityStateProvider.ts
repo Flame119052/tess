@@ -22,6 +22,7 @@ import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import * as TessKernelService from "../TessKernelService.ts";
 import * as TessLiveAwarenessService from "../TessLiveAwarenessService.ts";
 import * as TessProactiveService from "../TessProactiveService.ts";
@@ -234,6 +235,7 @@ export const layerRuntimeStateProvider = Layer.effect(
     const kernel = yield* TessKernelService.TessKernelService;
     const proactive = yield* TessProactiveService.TessProactiveService;
     const live = yield* TessLiveAwarenessService.TessLiveAwarenessService;
+    const serverSettings = yield* ServerSettings.ServerSettingsService;
     const config = yield* ServerConfig.ServerConfig;
     const environment = yield* ServerEnvironment.ServerEnvironment;
     const descriptor = yield* environment.getDescriptor;
@@ -381,6 +383,9 @@ export const layerRuntimeStateProvider = Layer.effect(
       );
       const kernelState = yield* captureKernel;
       const artifacts = yield* captureArtifacts;
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError((cause) => providerError("capture", cause)),
+      );
       const nowMs = yield* Clock.currentTimeMillis;
       const partialReplies: ReadonlyArray<TessEntityPartialReply> = interrupted.map((turn) => ({
         replyId: `partial-${turn.turnId}`,
@@ -393,6 +398,14 @@ export const layerRuntimeStateProvider = Layer.effect(
         replayRequested: false,
       }));
       return {
+        settings: {
+          tessRuntime: settings.tessRuntime,
+          tessWakeModel: settings.tessWakeModel,
+          ttsModelId: settings.ttsModelId,
+          ttsVoiceId: settings.ttsVoiceId,
+          ttsRate: settings.ttsRate,
+          ttsModelUnloadTimeout: settings.ttsModelUnloadTimeout,
+        },
         conversations: portableRuntime.conversations,
         sessionStatuses,
         pendingConfirmations: portableRuntime.pendingConfirmations,
@@ -494,6 +507,18 @@ export const layerRuntimeStateProvider = Layer.effect(
         .run((stores) => restoreKernelState(stores.database, state.kernel))
         .pipe(Effect.mapError((cause) => providerError("restore", cause)));
       yield* restoreArtifacts(state.artifacts);
+      if (state.settings !== undefined) {
+        yield* serverSettings
+          .updateSettings({
+            tessRuntime: state.settings.tessRuntime,
+            tessWakeModel: state.settings.tessWakeModel,
+            ttsModelId: state.settings.ttsModelId,
+            ttsVoiceId: state.settings.ttsVoiceId,
+            ttsRate: state.settings.ttsRate,
+            ttsModelUnloadTimeout: state.settings.ttsModelUnloadTimeout,
+          })
+          .pipe(Effect.mapError((cause) => providerError("restore", cause)));
+      }
     });
 
     return TessEntityStateProvider.of({

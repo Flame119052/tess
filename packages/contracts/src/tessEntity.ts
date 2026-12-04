@@ -2,6 +2,9 @@ import * as Schema from "effect/Schema";
 import { EnvironmentId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { IdentityDeviceIdentity, IdentityDeviceOperation } from "./identity.ts";
 import { PeerLink, PeerLinkCreateInput } from "./peerLink.ts";
+import { SpeechModelUnloadTimeout } from "./speech.ts";
+import { TtsModelId, TtsRate, TtsVoiceId } from "./tts.ts";
+import { TessWakeModelSettings } from "./voiceModules.ts";
 import {
   TessCallerDeviceExecutionRequest,
   TessCallerDeviceExecutionResult,
@@ -12,6 +15,7 @@ import {
   TessProactiveSuggestion,
   TessSessionStatus,
   TessTraceMessage,
+  TessRuntimeConfig,
 } from "./tessRuntime.ts";
 
 export const TESS_ENTITY_STATUS_PATH = "/api/tess/entity/status";
@@ -402,7 +406,19 @@ export const TESS_ENTITY_PERSONALITY_ARTIFACTS = [
   "rsi-ledger.jsonl",
 ] as const;
 
+/** Server-owned settings that are part of Tess herself rather than the machine she is using. */
+export const TessEntityPortableSettings = Schema.Struct({
+  tessRuntime: TessRuntimeConfig,
+  tessWakeModel: TessWakeModelSettings,
+  ttsModelId: TtsModelId,
+  ttsVoiceId: TtsVoiceId,
+  ttsRate: TtsRate,
+  ttsModelUnloadTimeout: SpeechModelUnloadTimeout,
+});
+export type TessEntityPortableSettings = typeof TessEntityPortableSettings.Type;
+
 export const TessEntityPortableState = Schema.Struct({
+  settings: Schema.optionalKey(TessEntityPortableSettings),
   conversations: Schema.Array(TessEntityConversationSnapshot),
   sessionStatuses: Schema.Array(TessSessionStatus),
   pendingConfirmations: Schema.Array(TessPendingConfirmation),

@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off globalFetch:off globalTimers:off globalDate:off globalConsole:off -- this integration test owns two real server processes and loopback HTTP clients.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -7,6 +8,9 @@ import * as NodeUtil from "node:util";
 import * as NodeURL from "node:url";
 
 import {
+  TESS_ENTITY_AUTH_CHALLENGE_PATH,
+  TESS_ENTITY_AUTH_REGISTER_PATH,
+  TESS_ENTITY_AUTH_VERIFY_PATH,
   TESS_ENTITY_HOSTS_PATH,
   TESS_ENTITY_MOVE_PATH,
   TESS_ENTITY_STATUS_PATH,
@@ -18,6 +22,122 @@ import {
 import { describe, expect, it } from "@effect/vitest";
 
 const execFileAsync = NodeUtil.promisify(NodeChildProcess.execFile);
+
+const cborHead = (major: number, value: number) => {
+  if (value < 24) return Buffer.from([(major << 5) | value]);
+  if (value < 256) return Buffer.from([(major << 5) | 24, value]);
+  if (value < 65_536) {
+    const out = Buffer.alloc(3);
+    out[0] = (major << 5) | 25;
+    out.writeUInt16BE(value, 1);
+    return out;
+  }
+  const out = Buffer.alloc(5);
+  out[0] = (major << 5) | 26;
+  out.writeUInt32BE(value, 1);
+  return out;
+};
+const cborInt = (value: number) => (value >= 0 ? cborHead(0, value) : cborHead(1, -1 - value));
+const cborBytes = (value: Buffer) => Buffer.concat([cborHead(2, value.length), value]);
+const cborText = (value: string) => {
+  const bytes = Buffer.from(value, "utf8");
+  return Buffer.concat([cborHead(3, bytes.length), bytes]);
+};
+const cborMap = (entries: ReadonlyArray<readonly [Buffer, Buffer]>) =>
+  Buffer.concat([cborHead(5, entries.length), ...entries.flatMap(([key, value]) => [key, value])]);
+
+const coseEc2Key = (x: Buffer, y: Buffer) =>
+  cborMap([
+    [cborInt(1), cborInt(2)],
+    [cborInt(3), cborInt(-7)],
+    [cborInt(-1), cborInt(1)],
+    [cborInt(-2), cborBytes(x)],
+    [cborInt(-3), cborBytes(y)],
+  ]);
+
+const testPasskey = () => {
+  const pair = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const publicJwk = pair.publicKey.export({ format: "jwk" }) as { x: string; y: string };
+  return {
+    credentialId: NodeCrypto.randomBytes(24).toString("base64url"),
+    privateKey: pair.privateKey,
+    x: Buffer.from(publicJwk.x, "base64url"),
+    y: Buffer.from(publicJwk.y, "base64url"),
+  };
+};
+
+const passkeyClientData = (
+  type: "webauthn.create" | "webauthn.get",
+  nonce: string,
+  origin: string,
+) =>
+  Buffer.from(
+    JSON.stringify({
+      type,
+      challenge: Buffer.from(nonce, "utf8").toString("base64url"),
+      origin,
+      crossOrigin: false,
+    }),
+  );
+
+const passkeyAttestation = (input: {
+  readonly credentialId: string;
+  readonly x: Buffer;
+  readonly y: Buffer;
+  readonly relyingPartyId: string;
+  readonly nonce: string;
+  readonly origin: string;
+}) => {
+  const credentialId = Buffer.from(input.credentialId, "base64url");
+  const credentialLength = Buffer.alloc(2);
+  credentialLength.writeUInt16BE(credentialId.length);
+  const authData = Buffer.concat([
+    NodeCrypto.createHash("sha256").update(input.relyingPartyId).digest(),
+    Buffer.from([0x45]),
+    Buffer.from([0, 0, 0, 1]),
+    Buffer.alloc(16),
+    credentialLength,
+    credentialId,
+    coseEc2Key(input.x, input.y),
+  ]);
+  const attestationObject = cborMap([
+    [cborText("fmt"), cborText("none")],
+    [cborText("attStmt"), cborMap([])],
+    [cborText("authData"), cborBytes(authData)],
+  ]);
+  return {
+    credentialId: input.credentialId,
+    clientDataJSON: passkeyClientData("webauthn.create", input.nonce, input.origin).toString(
+      "base64",
+    ),
+    attestationObject: attestationObject.toString("base64"),
+  };
+};
+
+const passkeyAssertion = (input: {
+  readonly credentialId: string;
+  readonly privateKey: NodeCrypto.KeyObject;
+  readonly relyingPartyId: string;
+  readonly nonce: string;
+  readonly origin: string;
+}) => {
+  const clientDataBytes = passkeyClientData("webauthn.get", input.nonce, input.origin);
+  const authenticatorBytes = Buffer.concat([
+    NodeCrypto.createHash("sha256").update(input.relyingPartyId).digest(),
+    Buffer.from([0x05]),
+    Buffer.from([0, 0, 0, 2]),
+  ]);
+  const message = Buffer.concat([
+    authenticatorBytes,
+    NodeCrypto.createHash("sha256").update(clientDataBytes).digest(),
+  ]);
+  return {
+    credentialId: input.credentialId,
+    clientDataJSON: clientDataBytes.toString("base64"),
+    authenticatorData: authenticatorBytes.toString("base64"),
+    signature: NodeCrypto.sign("sha256", message, input.privateKey).toString("base64"),
+  };
+};
 const repositoryRoot = NodePath.join(import.meta.dirname, "../../../..");
 const serverEntrypoint = NodePath.join(repositoryRoot, "apps/server/src/bin.ts");
 interface RunningServer {
@@ -102,6 +222,7 @@ async function startServer(input: {
   };
   readonly tailscaleIp: string;
   readonly machineName: string;
+  readonly initialSettings?: Record<string, unknown>;
 }): Promise<RunningServer> {
   const home = NodePath.join(input.root, input.name);
   const binDir = NodePath.join(input.root, `${input.name}-bin`);
@@ -109,7 +230,7 @@ async function startServer(input: {
   await NodeFSP.mkdir(binDir, { recursive: true });
   await NodeFSP.writeFile(
     NodePath.join(home, "userdata/settings.json"),
-    `${JSON.stringify({ linkedEnvironmentsEnabled: true }, null, 2)}\n`,
+    `${JSON.stringify({ linkedEnvironmentsEnabled: true, ...input.initialSettings }, null, 2)}\n`,
   );
   const statusPath = NodePath.join(input.root, `${input.name}-tailscale.json`);
   await NodeFSP.writeFile(
@@ -247,7 +368,11 @@ async function issueSession(server: RunningServer) {
 async function api<A = unknown>(
   server: RunningServer,
   path: string,
-  init: { readonly method?: string; readonly body?: unknown } = {},
+  init: {
+    readonly method?: string;
+    readonly body?: unknown;
+    readonly headers?: Record<string, string>;
+  } = {},
 ): Promise<A> {
   if (server.token === undefined) throw new Error(`Server ${server.label} has no session token.`);
   const response = await fetch(`${server.origin}${path}`, {
@@ -255,6 +380,7 @@ async function api<A = unknown>(
     headers: {
       authorization: `Bearer ${server.token}`,
       ...(init.body !== undefined ? { "content-type": "application/json" } : {}),
+      ...init.headers,
     },
     ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
   });
@@ -384,8 +510,55 @@ describe("Tess entity two real servers", () => {
           : null;
       });
       const standby = before.a.localHostId === before.activeHostId ? vps : imac;
+      const active = standby === vps ? imac : vps;
+      expect(active).toBe(imac);
+      expect(standby).toBe(vps);
+      const relyingPartyId = "tess-fixture.ts.net";
+      const originFor = (server: RunningServer) =>
+        server === imac ? `http://${imacName}:${imacPort}` : `http://${vpsName}:${vpsPort}`;
+      const passkey = testPasskey();
+      const registrationChallenge = await api<{ challengeId: string; nonce: string }>(
+        active,
+        TESS_ENTITY_AUTH_CHALLENGE_PATH,
+        {
+          method: "POST",
+          body: { action: "tess-entity-auth-register", method: "passkey" },
+        },
+      );
+      const registered = await api<{ passkeyRegistered: boolean }>(
+        active,
+        TESS_ENTITY_AUTH_REGISTER_PATH,
+        {
+          method: "POST",
+          headers: { origin: originFor(active) },
+          body: {
+            challengeId: registrationChallenge.challengeId,
+            method: "passkey",
+            passkeyAttestation: passkeyAttestation({
+              credentialId: passkey.credentialId,
+              x: passkey.x,
+              y: passkey.y,
+              relyingPartyId,
+              nonce: registrationChallenge.nonce,
+              origin: originFor(active),
+            }),
+          },
+        },
+      );
+      expect(registered.passkeyRegistered).toBe(true);
       const standbyStatus = await entityStatus(standby);
       const targetHostId = standbyStatus.localHostId;
+      const targetPreviewTunnel = JSON.parse(
+        await NodeFSP.readFile(NodePath.join(standby.home, "userdata/settings.json"), "utf8"),
+      ).enablePreviewTunnel as boolean;
+
+      const activeSettingsPath = NodePath.join(active.home, "userdata/settings.json");
+      const activeSettings = JSON.parse(
+        await NodeFSP.readFile(activeSettingsPath, "utf8"),
+      ) as Record<string, unknown>;
+      activeSettings.ttsRate = 1.4;
+      await NodeFSP.writeFile(activeSettingsPath, `${JSON.stringify(activeSettings, null, 2)}\n`);
+      await sleep(500);
 
       const moved = await api<{ status: TessEntityStatus }>(standby, TESS_ENTITY_MOVE_PATH, {
         method: "POST",
@@ -396,8 +569,47 @@ describe("Tess entity two real servers", () => {
       await waitFor("both servers to agree on the moved owner", async () => {
         const a = await entityStatus(imac);
         const b = await entityStatus(vps);
-        return a.activeHostId === targetHostId && b.activeHostId === targetHostId;
+        return a.activeHostId === targetHostId && b.activeHostId === targetHostId ? true : null;
       });
+      const targetSettings = await waitFor(
+        "Tess settings to arrive on the move target",
+        async () => {
+          const settings = JSON.parse(
+            await NodeFSP.readFile(NodePath.join(standby.home, "userdata/settings.json"), "utf8"),
+          ) as Record<string, unknown>;
+          return settings.ttsRate === 1.4 ? settings : null;
+        },
+      );
+      expect(targetSettings.enablePreviewTunnel).toBe(targetPreviewTunnel);
+
+      const verificationChallenge = await api<{ challengeId: string; nonce: string }>(
+        standby,
+        TESS_ENTITY_AUTH_CHALLENGE_PATH,
+        {
+          method: "POST",
+          body: { action: "prove passkey after Tess moves", method: "passkey" },
+        },
+      );
+      const verified = await api<{ approved: boolean; refusal: string | null }>(
+        standby,
+        TESS_ENTITY_AUTH_VERIFY_PATH,
+        {
+          method: "POST",
+          headers: { origin: originFor(standby) },
+          body: {
+            challengeId: verificationChallenge.challengeId,
+            method: "passkey",
+            passkeyAssertion: passkeyAssertion({
+              credentialId: passkey.credentialId,
+              privateKey: passkey.privateKey,
+              relyingPartyId,
+              nonce: verificationChallenge.nonce,
+              origin: originFor(standby),
+            }),
+          },
+        },
+      );
+      expect(verified).toMatchObject({ approved: true, refusal: null });
     } finally {
       await Promise.all([stopServer(imac), stopServer(vps)]);
       if (process.env.KEEP_TESS_TWO_SERVER_TEMP === "1") {

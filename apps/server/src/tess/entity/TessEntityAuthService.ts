@@ -14,6 +14,7 @@ import {
 import { hashArgon2idPassword, verifyArgon2idPassword } from "@t3tools/shared/argon2id";
 import {
   type TessPasskeyCredential,
+  tessPasskeyRelyingPartyId,
   verifyTessPasskeyAssertion,
   verifyTessPasskeyRegistration,
 } from "@t3tools/shared/tessPasskeys";
@@ -231,12 +232,12 @@ const makeWithStateDir = (stateDir: string) =>
     const relyingPartyFor = (relyingPartyId: string | undefined, expectedOrigin?: string) => {
       if (expectedOrigin !== undefined) {
         try {
-          return new URL(expectedOrigin).hostname;
+          return tessPasskeyRelyingPartyId(new URL(expectedOrigin).hostname);
         } catch {
           throw new Error("The browser origin for this passkey ceremony is invalid.");
         }
       }
-      return relyingPartyId ?? "localhost";
+      return tessPasskeyRelyingPartyId(relyingPartyId ?? "localhost");
     };
 
     const register = Effect.fn("TessEntityAuthService.register")(function* (
