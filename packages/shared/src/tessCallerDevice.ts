@@ -55,37 +55,31 @@ export function chooseTessCallerDeviceRoute(input: {
 }
 
 export interface CallerDeviceTrust {
-  /** The key the attestation must have been signed with, when one is pinned. */
-  readonly trustedKey: string | undefined;
-  /** "enrolled" when the key came from pairing, "session" for first-use pinning. */
-  readonly source: "enrolled" | "session";
+  readonly trustedKey: string;
+  readonly source: "enrolled";
 }
 
 /**
- * Which public key a caller attestation is checked against. An enrolled device — one whose
- * key arrived over an authenticated peer link at pairing — is strict: the attestation's
- * claimed device id must match the enrolled record's key exactly. Otherwise the session's
- * advertised or previously-pinned key applies (trust on first use).
+ * Which public key a caller attestation is checked against. Only a device key enrolled
+ * over an authenticated peer link at pairing may sign caller attestations; an unenrolled
+ * caller has no trust path here and must use fallback authentication instead.
  */
 export function resolveCallerDeviceTrust(input: {
   readonly attestationDeviceId?: string;
   readonly callingDeviceEnvironmentId?: string;
-  readonly advertisedKey?: string;
-  readonly sessionKey?: string;
   readonly enrolled: ReadonlyArray<{
     readonly deviceId: string;
     readonly environmentId?: string;
     readonly publicKey: string;
   }>;
-}): CallerDeviceTrust {
+}): CallerDeviceTrust | undefined {
   const enrolledDevice = input.enrolled.find(
     (device) =>
       device.deviceId === input.attestationDeviceId ||
       (input.callingDeviceEnvironmentId !== undefined &&
         device.environmentId === input.callingDeviceEnvironmentId),
   );
-  if (enrolledDevice !== undefined) {
-    return { trustedKey: enrolledDevice.publicKey, source: "enrolled" };
-  }
-  return { trustedKey: input.advertisedKey ?? input.sessionKey, source: "session" };
+  return enrolledDevice === undefined
+    ? undefined
+    : { trustedKey: enrolledDevice.publicKey, source: "enrolled" };
 }

@@ -1,4 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- caller-attestation tests need real P-256 keys.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
 import {
@@ -24,6 +26,11 @@ import * as Ref from "effect/Ref";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+
+import {
+  callerDeviceHasOperation,
+  chooseTessCallerDeviceRoute,
+} from "@t3tools/shared/tessCallerDevice";
 
 import * as IdentityVerification from "../identity/IdentityVerificationService.ts";
 import type { ActiveThreadListEntry } from "../orchestration-v2/ProjectionStore.ts";
@@ -525,6 +532,115 @@ const collect = (events: TessRuntimeStreamEvent[]) => (event: TessRuntimeStreamE
     events.push(event);
   });
 
+interface TestCallerKey {
+  readonly deviceId: string;
+  readonly publicKey: string;
+  readonly enrolledDevice: IdentityEnrolledDevice;
+  readonly attest: (input: {
+    readonly action: string;
+    readonly requestId: string;
+    readonly method: "face" | "touchid";
+  }) => Extract<IdentityVerificationResult, { readonly verified: true }>;
+}
+
+const testAttestationPayload = (
+  attestation: Omit<Extract<IdentityVerificationResult, { readonly verified: true }>, "signature">,
+) =>
+  JSON.stringify([
+    attestation.verified,
+    attestation.attestationId,
+    attestation.requestId,
+    attestation.action,
+    attestation.nonce,
+    attestation.method,
+    attestation.confidence,
+    attestation.verifiedAt,
+    attestation.expiresAt,
+    attestation.deviceId ?? null,
+    attestation.devicePublicKey ?? null,
+    attestation.deviceKeyStorage ?? null,
+  ]);
+
+/** A real P-256 caller key, so runtime tests verify the same signatures production verifies. */
+const makeTestCallerKey = (environmentId = "env-imac"): TestCallerKey => {
+  const pair = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const publicJwk = pair.publicKey.export({ format: "jwk" }) as { x: string; y: string };
+  const privateJwk = pair.privateKey.export({ format: "jwk" }) as {
+    x: string;
+    y: string;
+    d: string;
+  };
+  const publicKey = Buffer.concat([
+    Buffer.from([4]),
+    Buffer.from(publicJwk.x, "base64url"),
+    Buffer.from(publicJwk.y, "base64url"),
+  ]).toString("base64url");
+  const deviceId = NodeCrypto.createHash("sha256")
+    .update(Buffer.from(publicKey, "base64url"))
+    .digest("base64url");
+  return {
+    deviceId,
+    publicKey,
+    enrolledDevice: {
+      deviceId,
+      environmentId,
+      label: "Krish's iMac",
+      algorithm: "ES256",
+      publicKey,
+      keyStorage: "keychain",
+      enrolledAt: "2026-12-03T00:00:00.000Z",
+      source: "pairing",
+      operations: ["face_verify", "biometric_verify"],
+    },
+    attest: ({ action, requestId, method }) => {
+      const unsigned = {
+        verified: true as const,
+        requestId,
+        attestationId: `caller-attestation-${requestId}`,
+        method,
+        action,
+        nonce: `nonce-${requestId}`,
+        confidence: 0.93,
+        verifiedAt: "2026-12-03T00:00:00.000Z",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+        deviceId,
+        devicePublicKey: publicKey,
+        deviceKeyStorage: "keychain" as const,
+      };
+      const signature = NodeCrypto.sign(
+        "sha256",
+        Buffer.from(testAttestationPayload(unsigned)),
+        NodeCrypto.createPrivateKey({ key: privateJwk, format: "jwk" }),
+      ).toString("base64url");
+      return { ...unsigned, signature };
+    },
+  };
+};
+
+/** Answers the spoken layer, then supplies the caller machine's signed biometric proof. */
+const collectAnsweringCaller =
+  (
+    runtime: TessRuntimeService.TessRuntimeService["Service"],
+    events: TessRuntimeStreamEvent[],
+    callerKey: TestCallerKey,
+    method: "face" | "touchid",
+  ) =>
+  (event: TessRuntimeStreamEvent) =>
+    Effect.gen(function* () {
+      events.push(event);
+      if (event.type !== "confirmation_required") return;
+      yield* runtime.confirmAction({ confirmationId: event.confirmationId, approved: true });
+      yield* runtime.confirmAction({
+        confirmationId: event.confirmationId,
+        approved: true,
+        callerAttestation: callerKey.attest({
+          action: event.action,
+          requestId: `caller-proof-${event.confirmationId}`,
+          method,
+        }),
+      });
+    });
+
 /** Answers the mandatory spoken layer as soon as Tess asks, while recording every stream event. */
 const collectAnsweringVoice =
   (
@@ -540,6 +656,124 @@ const collectAnsweringVoice =
     });
 
 describe("TessRuntimeService", () => {
+  it.effect("keeps mic, TTS, Glance, and Touch ID on an enrolled iMac caller", () =>
+    Effect.gen(function* () {
+      for (const method of ["face", "touchid"] as const) {
+        const callerKey = makeTestCallerKey();
+        const enrolledDevicesRef = yield* Ref.make<ReadonlyArray<IdentityEnrolledDevice>>([
+          callerKey.enrolledDevice,
+        ]);
+        const identity = yield* makeFakeIdentity({ enrolledDevicesRef });
+        const callingDevice = {
+          microphone: true,
+          camera: method === "face",
+          touchId: method === "touchid",
+          platformPasskey: true,
+          hardwarePasskey: false,
+          speakers: true,
+          face: method === "face",
+          platformBiometric: method === "touchid",
+          screen: false,
+          computerUse: false,
+          pairedBrowser: false,
+          environmentId: "env-imac",
+          deviceId: callerKey.deviceId,
+          devicePublicKey: callerKey.publicKey,
+          deviceKeyStorage: "keychain" as const,
+          label: "Krish's iMac",
+        };
+        for (const operation of [
+          "voice_input",
+          "tts_output",
+          method === "face" ? "face_verify" : "biometric_verify",
+        ] as const) {
+          expect(callerDeviceHasOperation(callingDevice, operation)).toBe(true);
+          expect(chooseTessCallerDeviceRoute({ operation, callingDevice })).toBe("caller");
+        }
+
+        yield* withRuntime(
+          {
+            identity: identity.service,
+            tools: [destructiveTool],
+            steps: [
+              step(
+                toolCall({ id: "call-1", name: "delete_thread", args: '{"threadId":"thread-1"}' }),
+                finish,
+              ),
+              step(text("Done."), finish),
+            ],
+          },
+          ({ runtime }) =>
+            Effect.gen(function* () {
+              const events: TessRuntimeStreamEvent[] = [];
+              yield* runtime
+                .runTurn({ input: "Delete thread one", callingDevice })
+                .pipe(
+                  Stream.runForEach(collectAnsweringCaller(runtime, events, callerKey, method)),
+                );
+
+              const [resolved] = eventsOfType(events, "confirmation_resolved");
+              expect(resolved).toMatchObject({ outcome: "approved", method });
+              const [result] = eventsOfType(events, "tool_result");
+              expect(result?.isError).toBe(false);
+              expect(yield* Ref.get(identity.verifyInputs)).toEqual([]);
+            }),
+        );
+      }
+    }),
+  );
+
+  it.effect("rejects an unpaired caller key even when the attestation signature is valid", () =>
+    Effect.gen(function* () {
+      const callerKey = makeTestCallerKey();
+      const identity = yield* makeFakeIdentity();
+      const callingDevice = {
+        microphone: true,
+        camera: true,
+        touchId: false,
+        platformPasskey: true,
+        hardwarePasskey: false,
+        speakers: true,
+        face: true,
+        platformBiometric: false,
+        screen: false,
+        computerUse: false,
+        pairedBrowser: false,
+        environmentId: "env-imac",
+        deviceId: callerKey.deviceId,
+        devicePublicKey: callerKey.publicKey,
+        deviceKeyStorage: "keychain" as const,
+        label: "Unpaired iMac",
+      };
+      yield* withRuntime(
+        {
+          identity: identity.service,
+          tools: [destructiveTool],
+          steps: [
+            step(
+              toolCall({ id: "call-1", name: "delete_thread", args: '{"threadId":"thread-1"}' }),
+              finish,
+            ),
+            step(text("I did not delete it."), finish),
+          ],
+        },
+        ({ runtime }) =>
+          Effect.gen(function* () {
+            const events: TessRuntimeStreamEvent[] = [];
+            yield* runtime
+              .runTurn({ input: "Delete thread one", callingDevice })
+              .pipe(Stream.runForEach(collectAnsweringCaller(runtime, events, callerKey, "face")));
+
+            const [resolved] = eventsOfType(events, "confirmation_resolved");
+            expect(resolved).toMatchObject({ outcome: "failed", failureReason: "replay_detected" });
+            const [result] = eventsOfType(events, "tool_result");
+            expect(result?.isError).toBe(true);
+            expect(yield* Ref.get(identity.verifyInputs)).toEqual([]);
+          }),
+      );
+    }),
+  );
+
   it.effect("answers a tool call and speaks the reply in sentences", () =>
     withRuntime(
       {

@@ -329,7 +329,6 @@ const make = Effect.gen(function* () {
   const activeTurnsRef = yield* Ref.make(new Map<string, ActiveTurnHandle>());
   const pendingConfirmationsRef = yield* Ref.make(new Map<string, PendingConfirmationEntry>());
   const callerAttestationsRef = yield* Ref.make(new Set<string>());
-  const sessionCallerDeviceKeysRef = yield* Ref.make(new Map<string, string>());
   const sessionCallerDevicesRef = yield* Ref.make(new Map<string, TessCallingDeviceCapabilities>());
   const sessionArchiveRef = yield* Ref.make(new Map<string, ActiveSessionArchive>());
   const migrationModeRef = yield* Ref.make(false);
@@ -537,11 +536,6 @@ const make = Effect.gen(function* () {
       next.set(sessionId, capabilities);
       return next;
     });
-    if (capabilities.devicePublicKey !== undefined) {
-      yield* Ref.update(sessionCallerDeviceKeysRef, (current) =>
-        new Map(current).set(sessionId, capabilities.devicePublicKey as string),
-      );
-    }
   });
 
   const consumeCallerAttestation = Effect.fn("TessRuntimeService.consumeCallerAttestation")(
@@ -556,8 +550,6 @@ const make = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       if (Date.parse(attestation.expiresAt) <= now) return false;
       if (now - Date.parse(attestation.verifiedAt) > 60_000) return false;
-      const sessionKeys = yield* Ref.get(sessionCallerDeviceKeysRef);
-      const sessionKey = sessionKeys.get(sessionId);
       const enrolled = yield* identityVerification.enrolledDevices;
       const trust = resolveCallerDeviceTrust({
         ...(attestation.deviceId !== undefined
@@ -566,33 +558,14 @@ const make = Effect.gen(function* () {
         ...(details.callingDevice?.environmentId !== undefined
           ? { callingDeviceEnvironmentId: details.callingDevice.environmentId }
           : {}),
-        ...(details.callingDevice?.devicePublicKey !== undefined
-          ? { advertisedKey: details.callingDevice.devicePublicKey }
-          : {}),
-        ...(sessionKey !== undefined ? { sessionKey } : {}),
         enrolled,
       });
+      if (trust === undefined) return false;
       const signatureValid = IdentityVerification.verifyIdentityAttestationSignature(
         attestation,
         trust.trustedKey,
       );
       if (!signatureValid || attestation.devicePublicKey === undefined) return false;
-      if (trust.source === "enrolled") {
-        // The enrolled key was already pinned at pairing; nothing else may sign for it.
-        return yield* Ref.modify(callerAttestationsRef, (current) => {
-          if (current.has(attestation.attestationId)) return [false, current] as const;
-          const next = new Set(current);
-          next.add(attestation.attestationId);
-          return [true, next] as const;
-        });
-      }
-      if (trust.trustedKey === undefined) {
-        yield* Ref.update(sessionCallerDeviceKeysRef, (current) =>
-          new Map(current).set(sessionId, attestation.devicePublicKey as string),
-        );
-      } else if (trust.trustedKey !== attestation.devicePublicKey) {
-        return false;
-      }
       return yield* Ref.modify(callerAttestationsRef, (current) => {
         if (current.has(attestation.attestationId)) return [false, current] as const;
         const next = new Set(current);
