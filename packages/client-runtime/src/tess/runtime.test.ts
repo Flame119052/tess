@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { BearerConnectionTarget } from "../connection/model.ts";
 import type { PreparedConnection } from "../connection/model.ts";
@@ -20,6 +20,8 @@ import {
   streamTessRuntimeSessionEvents,
   updateTessRuntimeConnectorScope,
   setTessRuntimeBrain,
+  setTessRuntimeRoleModel,
+  clearTessRuntimeRoleModel,
   streamTessRuntimeTurn,
   TessRuntimeClientError,
 } from "./index.ts";
@@ -289,6 +291,43 @@ describe("Tess runtime client", () => {
       providerMode: "subscription-cli",
       providerInstanceId: "claude-main",
       model: "claude-haiku-5-5",
+    });
+  });
+
+  it("posts a role model override and clears it through the reverse helper", async () => {
+    const catalog = { brain: {}, roleModels: {}, providers: [] };
+    const fetchMock = vi.fn<Fetch>(async () => Response.json(catalog));
+
+    await expect(
+      setTessRuntimeRoleModel(
+        prepared(bearer),
+        {
+          role: "selfImprovementScout",
+          selection: {
+            instanceId: ProviderInstanceId.make("opencode-main"),
+            model: "opencode/deepseek-v4.1-flash-free",
+          },
+        },
+        fetchMock,
+      ),
+    ).resolves.toEqual(catalog);
+    await expect(
+      clearTessRuntimeRoleModel(prepared(bearer), "selfImprovementScout", fetchMock),
+    ).resolves.toEqual(catalog);
+
+    expect(fetchMock.mock.calls[0]![0]).toBe(
+      "https://tess.example.test/api/tess/runtime/role-models",
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[0]![1]?.body))).toEqual({
+      role: "selfImprovementScout",
+      selection: {
+        instanceId: "opencode-main",
+        model: "opencode/deepseek-v4.1-flash-free",
+      },
+    });
+    expect(JSON.parse(String(fetchMock.mock.calls[1]![1]?.body))).toEqual({
+      role: "selfImprovementScout",
+      selection: null,
     });
   });
 

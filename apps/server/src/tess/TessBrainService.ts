@@ -1,11 +1,16 @@
 import {
   isSecretReference,
+  resolveTessRuntimeRoleModel,
   TESS_DEFAULT_SUBSCRIPTION_MODEL,
   type TessRuntimeBrain,
   type TessRuntimeBrainCatalog,
   type TessRuntimeBrainProvider,
   type TessRuntimeBrainSelection,
   type TessRuntimeConfig,
+  type TessRuntimeRoleModelOverrideRole,
+  type TessRuntimeRoleModelOverridesPatch,
+  type TessRuntimeRoleModelSelection,
+  type TessRuntimeSetRoleModelRequest,
   type ServerProviderModel,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -65,6 +70,24 @@ const chooseModel = (
   );
 };
 
+const singleRolePatch = (
+  role: TessRuntimeRoleModelOverrideRole,
+  selection: TessRuntimeRoleModelSelection | null,
+): TessRuntimeRoleModelOverridesPatch => {
+  switch (role) {
+    case "dreaming":
+      return { dreaming: selection };
+    case "selfImprovementScout":
+      return { selfImprovementScout: selection };
+    case "selfImprovementResearcher":
+      return { selfImprovementResearcher: selection };
+    case "selfImprovementReviewer":
+      return { selfImprovementReviewer: selection };
+    case "evalJudge":
+      return { evalJudge: selection };
+  }
+};
+
 /** Picks the connected subscription brain: Claude Haiku 5.5 when any supported provider offers it. */
 export function selectTessBrainProvider(
   providers: ReadonlyArray<TessRuntimeBrainProvider>,
@@ -121,6 +144,9 @@ export class TessBrainService extends Context.Service<
     readonly setBrain: (
       selection: TessRuntimeBrainSelection,
     ) => Effect.Effect<TessRuntimeBrainCatalog, TessBrainError>;
+    readonly setRoleModel: (
+      request: TessRuntimeSetRoleModelRequest,
+    ) => Effect.Effect<TessRuntimeBrainCatalog, TessBrainError>;
     readonly resolveConfig: (
       config: TessRuntimeConfig,
     ) => Effect.Effect<TessRuntimeConfig, TessBrainError>;
@@ -140,9 +166,8 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const snapshot = yield* instance.snapshot.getSnapshot.pipe(Effect.option);
           const supported = instance.tess !== undefined;
-          const usable = supported && instance.enabled;
           const choices =
-            usable && snapshot._tag === "Some" ? modelChoices(snapshot.value.models) : [];
+            instance.enabled && snapshot._tag === "Some" ? modelChoices(snapshot.value.models) : [];
           return {
             instanceId: instance.instanceId,
             driverKind: instance.driverKind,
@@ -213,6 +238,15 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const roleModelsFor = (config: TessRuntimeConfig) => ({
+    brain: resolveTessRuntimeRoleModel(config, "brain"),
+    dreaming: resolveTessRuntimeRoleModel(config, "dreaming"),
+    selfImprovementScout: resolveTessRuntimeRoleModel(config, "selfImprovementScout"),
+    selfImprovementResearcher: resolveTessRuntimeRoleModel(config, "selfImprovementResearcher"),
+    selfImprovementReviewer: resolveTessRuntimeRoleModel(config, "selfImprovementReviewer"),
+    evalJudge: resolveTessRuntimeRoleModel(config, "evalJudge"),
+  });
+
   const catalogWith = (config: TessRuntimeConfig, all: ReadonlyArray<TessRuntimeBrainProvider>) => {
     const selected = usesSubscriptionSelection(config)
       ? selectTessBrainProvider(
@@ -236,6 +270,7 @@ const make = Effect.gen(function* () {
         usesSubscriptionSelection(config) &&
           config.subscriptionProviderInstanceId.trim().length === 0,
       ),
+      roleModels: roleModelsFor(resolved),
       providers: all,
     } satisfies TessRuntimeBrainCatalog;
   };
@@ -329,7 +364,58 @@ const make = Effect.gen(function* () {
     return yield* catalog;
   });
 
-  return TessBrainService.of({ catalog, setBrain, resolveConfig });
+  const validateRoleSelection = Effect.fn("TessBrainService.validateRoleSelection")(function* (
+    selection: TessRuntimeRoleModelSelection,
+  ) {
+    const instanceId = selection.instanceId;
+    const model = selection.model;
+    const provider = (yield* providers()).find((candidate) => candidate.instanceId === instanceId);
+    if (provider === undefined) {
+      return yield* new TessBrainError({
+        code: "provider_unknown",
+        detail: `No connected provider instance is named "${instanceId}".`,
+      });
+    }
+    if (!provider.enabled) {
+      return yield* new TessBrainError({
+        code: "provider_disabled",
+        detail: `The provider instance "${instanceId}" is disabled.`,
+      });
+    }
+    if (!provider.models.some((candidate) => candidate.id === model)) {
+      return yield* new TessBrainError({
+        code: "model_unavailable",
+        detail: `"${model}" is not a model of the provider instance "${instanceId}".`,
+      });
+    }
+    return selection;
+  });
+
+  const setRoleModel: (
+    request: TessRuntimeSetRoleModelRequest,
+  ) => Effect.Effect<TessRuntimeBrainCatalog, TessBrainError> = Effect.fn(
+    "TessBrainService.setRoleModel",
+  )(function* (request: TessRuntimeSetRoleModelRequest) {
+    const selection =
+      request.selection === null ? null : yield* validateRoleSelection(request.selection);
+    yield* settingsService
+      .updateSettings({
+        tessRuntime: { roleModels: singleRolePatch(request.role, selection) },
+      })
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new TessBrainError({
+              code: "settings_failed",
+              detail: "Could not save Tess role model settings.",
+              cause,
+            }),
+        ),
+      );
+    return yield* catalog;
+  });
+
+  return TessBrainService.of({ catalog, setBrain, setRoleModel, resolveConfig });
 });
 
 export const layer = Layer.effect(TessBrainService, make);
@@ -346,6 +432,14 @@ export const layerTest = Layer.succeed(
         new TessBrainError({
           code: "settings_failed",
           detail: "Tess brain settings are not wired.",
+        }),
+      ),
+    ),
+    setRoleModel: Effect.fn("TessBrainService.setRoleModel")(() =>
+      Effect.fail(
+        new TessBrainError({
+          code: "settings_failed",
+          detail: "Tess role model settings are not wired.",
         }),
       ),
     ),

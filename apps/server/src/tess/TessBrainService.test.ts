@@ -110,7 +110,7 @@ const providerChoice = (
   }>,
   overrides: Partial<TessRuntimeBrainProvider> = {},
 ): TessRuntimeBrainProvider => ({
-  instanceId,
+  instanceId: ProviderInstanceId.make(instanceId),
   driverKind: "claudeAgent",
   displayName: instanceId,
   enabled: true,
@@ -401,6 +401,115 @@ describe("TessBrainService", () => {
       expect(error).toBeInstanceOf(TessBrainService.TessBrainError);
       expect(error.code).toBe("model_unavailable");
       expect(error.detail).toContain("not-a-claude-model");
+    }).pipe(
+      Effect.provide(
+        layerBrain({
+          instances: [claude],
+          settings: {
+            tessRuntime: {
+              ...DEFAULT_TESS_RUNTIME_CONFIG,
+              providerMode: "subscription-cli",
+            },
+          },
+        }),
+      ),
+    ),
+  );
+
+  it.effect("falls roles back to the brain and lets one role use a free OpenCode model", () =>
+    Effect.gen(function* () {
+      const opencode = makeInstance({
+        instanceId: "opencode-main",
+        driverKind: "opencode",
+        supported: false,
+        displayName: "OpenCode",
+        models: [providerModel("opencode/deepseek-v4.1-flash-free")],
+      });
+      yield* Effect.gen(function* () {
+        const brain = yield* TessBrainService.TessBrainService;
+        const before = yield* brain.catalog;
+        expect(before.roleModels.brain).toEqual({
+          providerMode: "subscription-cli",
+          providerInstanceId: "claude-main",
+          model: HAIKU,
+          inherited: false,
+        });
+        expect(before.roleModels.dreaming).toEqual({
+          providerMode: "subscription-cli",
+          providerInstanceId: "claude-main",
+          model: HAIKU,
+          inherited: true,
+        });
+
+        const selected = yield* brain.setRoleModel({
+          role: "selfImprovementScout",
+          selection: {
+            instanceId: ProviderInstanceId.make("opencode-main"),
+            model: "opencode/deepseek-v4.1-flash-free",
+          },
+        });
+        expect(selected.roleModels.selfImprovementScout).toEqual({
+          providerMode: "subscription-cli",
+          providerInstanceId: "opencode-main",
+          model: "opencode/deepseek-v4.1-flash-free",
+          inherited: false,
+        });
+        expect(selected.roleModels.evalJudge.inherited).toBe(true);
+        expect(selected.roleModels.evalJudge.model).toBe(HAIKU);
+
+        const settings = yield* ServerSettings.ServerSettingsService.pipe(
+          Effect.flatMap((service) => service.getSettings),
+        );
+        expect(settings.tessRuntime.roleModels.selfImprovementScout).toEqual({
+          instanceId: ProviderInstanceId.make("opencode-main"),
+          model: "opencode/deepseek-v4.1-flash-free",
+        });
+
+        const cleared = yield* brain.setRoleModel({
+          role: "selfImprovementScout",
+          selection: null,
+        });
+        expect(cleared.roleModels.selfImprovementScout).toEqual({
+          providerMode: "subscription-cli",
+          providerInstanceId: "claude-main",
+          model: HAIKU,
+          inherited: true,
+        });
+        const clearedSettings = yield* ServerSettings.ServerSettingsService.pipe(
+          Effect.flatMap((service) => service.getSettings),
+        );
+        expect(clearedSettings.tessRuntime.roleModels.selfImprovementScout).toBeNull();
+      }).pipe(
+        Effect.provide(
+          layerBrain({
+            instances: [claude, opencode],
+            settings: {
+              tessRuntime: {
+                ...DEFAULT_TESS_RUNTIME_CONFIG,
+                providerMode: "subscription-cli",
+              },
+            },
+          }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("refuses a role model the selected provider does not offer", () =>
+    Effect.gen(function* () {
+      const brain = yield* TessBrainService.TessBrainService;
+      const error = yield* brain
+        .setRoleModel({
+          role: "evalJudge",
+          selection: {
+            instanceId: ProviderInstanceId.make("claude-main"),
+            model: "not-a-claude-model",
+          },
+        })
+        .pipe(Effect.flip);
+
+      expect(error).toBeInstanceOf(TessBrainService.TessBrainError);
+      expect(error.code).toBe("model_unavailable");
     }).pipe(
       Effect.provide(
         layerBrain({

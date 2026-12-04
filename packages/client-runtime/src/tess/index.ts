@@ -16,6 +16,8 @@ export {
   streamTessRuntimeSessionEvents,
   updateTessRuntimeConnectorScope,
   setTessRuntimeBrain,
+  setTessRuntimeRoleModel,
+  clearTessRuntimeRoleModel,
   streamTessRuntimeTurn,
   TessRuntimeClientError,
 } from "./runtime.ts";

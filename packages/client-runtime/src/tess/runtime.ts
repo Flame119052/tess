@@ -14,6 +14,7 @@ import {
   TESS_RUNTIME_SESSION_RESPOND_PATH,
   TESS_RUNTIME_STATUS_PATH,
   TESS_RUNTIME_RESET_PATH,
+  TESS_RUNTIME_ROLE_MODELS_PATH,
   TESS_RUNTIME_TRACES_PATH,
   TESS_RUNTIME_TURN_PATH,
   TessConnectorEvent,
@@ -38,6 +39,8 @@ import {
   type TessRuntimeSessionMaintainResponse,
   type TessRuntimeSessionRespondRequest,
   type TessRuntimeSessionRespondResponse,
+  type TessRuntimeRoleModelOverrideRole,
+  type TessRuntimeSetRoleModelRequest,
   type TessRuntimeStatus,
   type TessRuntimeTurnRequest,
 } from "@t3tools/contracts";
@@ -207,6 +210,27 @@ export const setTessRuntimeBrain = (
     selection,
     fetchFn,
   ) as Promise<TessRuntimeBrainCatalog>;
+
+/** Saves one non-brain role override, or clears it when `selection` is null. */
+export const setTessRuntimeRoleModel = (
+  prepared: PreparedConnection,
+  request: TessRuntimeSetRoleModelRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessRuntimeBrainCatalog> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_ROLE_MODELS_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessRuntimeBrainCatalog>;
+
+/** Reverse action for a role override: the role follows Tess's brain again. */
+export const clearTessRuntimeRoleModel = (
+  prepared: PreparedConnection,
+  role: TessRuntimeRoleModelOverrideRole,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessRuntimeBrainCatalog> =>
+  setTessRuntimeRoleModel(prepared, { role, selection: null }, fetchFn);
 
 export const confirmTessRuntimeAction = (
   prepared: PreparedConnection,

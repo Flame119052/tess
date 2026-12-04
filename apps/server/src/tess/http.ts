@@ -10,6 +10,7 @@ import {
   TESS_RUNTIME_CONNECTORS_EVENTS_PATH,
   TESS_RUNTIME_CONNECTORS_PATH,
   TESS_RUNTIME_RESET_PATH,
+  TESS_RUNTIME_ROLE_MODELS_PATH,
   TESS_RUNTIME_SESSION_EVENTS_PATH,
   TESS_RUNTIME_SESSION_MAINTAIN_PATH,
   TESS_RUNTIME_SESSION_RESPOND_PATH,
@@ -26,6 +27,7 @@ import {
   TessRuntimeBrainSelection,
   TessRuntimeConfirmRequest,
   TessRuntimeResetRequest,
+  TessRuntimeSetRoleModelRequest,
   TessRuntimeSessionEvent,
   TessRuntimeSessionMaintainRequest,
   TessRuntimeSessionRespondRequest,
@@ -55,6 +57,7 @@ const decodeTurn = Schema.decodeUnknownEffect(TessRuntimeTurnRequest);
 const decodeConfirm = Schema.decodeUnknownEffect(TessRuntimeConfirmRequest);
 const decodeAbort = Schema.decodeUnknownEffect(TessRuntimeAbortRequest);
 const decodeBrainSelection = Schema.decodeUnknownEffect(TessRuntimeBrainSelection);
+const decodeSetRoleModel = Schema.decodeUnknownEffect(TessRuntimeSetRoleModelRequest);
 const decodeConnectorAdd = Schema.decodeUnknownEffect(TessConnectorAddRequest);
 const decodeConnectorAuthorize = Schema.decodeUnknownEffect(TessConnectorAuthorizeRequest);
 const decodeConnectorScope = Schema.decodeUnknownEffect(TessConnectorScopeRequest);
@@ -139,6 +142,28 @@ const brainRoutes = Layer.mergeAll(
       if (body === undefined) return invalidBody("invalid_request");
       const brain = yield* TessBrainService.TessBrainService;
       return yield* brain.setBrain(body).pipe(
+        Effect.map((catalog) => HttpServerResponse.jsonUnsafe(catalog, { headers: NO_STORE })),
+        Effect.catch((error) =>
+          Effect.succeed(
+            brainRefusal(
+              error.code === "settings_failed" || error.code === "catalog_failed" ? 500 : 409,
+              error,
+            ),
+          ),
+        ),
+      );
+    }),
+  ),
+  HttpRouter.add(
+    "POST",
+    TESS_RUNTIME_ROLE_MODELS_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admit;
+      if (refused) return refused;
+      const body = yield* readBody(decodeSetRoleModel);
+      if (body === undefined) return invalidBody("invalid_request");
+      const brain = yield* TessBrainService.TessBrainService;
+      return yield* brain.setRoleModel(body).pipe(
         Effect.map((catalog) => HttpServerResponse.jsonUnsafe(catalog, { headers: NO_STORE })),
         Effect.catch((error) =>
           Effect.succeed(

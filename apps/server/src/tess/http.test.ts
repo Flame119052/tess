@@ -8,6 +8,8 @@ import {
   type AuthEnvironmentScope,
   TessConnectorListResponse,
   TessConnectorMutationResponse,
+  type TessRuntimeEffectiveRoleModel,
+  type TessRuntimeRoleModels,
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_BRAIN_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
@@ -17,6 +19,7 @@ import {
   TESS_RUNTIME_CONNECTOR_SCOPE_PATH,
   TESS_RUNTIME_CONNECTORS_PATH,
   TESS_RUNTIME_RESET_PATH,
+  TESS_RUNTIME_ROLE_MODELS_PATH,
   TESS_RUNTIME_SESSION_EVENTS_PATH,
   TESS_RUNTIME_SESSION_MAINTAIN_PATH,
   TESS_RUNTIME_SESSION_RESPOND_PATH,
@@ -76,6 +79,27 @@ const destructiveTool: TessToolRegistry.TessToolDefinition = {
   describeConfirmation: (args) => `Delete thread ${String(args.threadId)}?`,
   execute: (args) =>
     Effect.succeed({ output: JSON.stringify({ deleted: true, threadId: args.threadId }) }),
+};
+
+const testRoleModels = (
+  brain: Omit<TessRuntimeEffectiveRoleModel, "inherited">,
+  overrides: Partial<Omit<TessRuntimeRoleModels, "brain">> = {},
+): TessRuntimeRoleModels => {
+  const inherited = { ...brain, inherited: true };
+  return {
+    brain: { ...brain, inherited: false },
+    dreaming: overrides.dreaming ?? inherited,
+    selfImprovementScout: overrides.selfImprovementScout ?? inherited,
+    selfImprovementResearcher: overrides.selfImprovementResearcher ?? inherited,
+    selfImprovementReviewer: overrides.selfImprovementReviewer ?? inherited,
+    evalJudge: overrides.evalJudge ?? inherited,
+  };
+};
+
+const testBrainCore = {
+  providerMode: "openai-compatible" as const,
+  providerInstanceId: "",
+  model: "test-model",
 };
 
 const layerAuth = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
@@ -200,6 +224,7 @@ const withServer = <A, E>(
               model: "test-model",
               automatic: false,
             },
+            roleModels: testRoleModels(testBrainCore),
             providers: [],
           }),
           setBrain: (selection) =>
@@ -210,6 +235,30 @@ const withServer = <A, E>(
                 model: selection.model ?? "test-model",
                 automatic: false,
               },
+              roleModels: testRoleModels(testBrainCore),
+              providers: [],
+            }),
+          setRoleModel: (request) =>
+            Effect.succeed({
+              brain: {
+                providerMode: "openai-compatible",
+                providerInstanceId: "",
+                model: "test-model",
+                automatic: false,
+              },
+              roleModels: testRoleModels(
+                testBrainCore,
+                request.selection === null
+                  ? {}
+                  : {
+                      [request.role]: {
+                        providerMode: "subscription-cli" as const,
+                        providerInstanceId: request.selection.instanceId,
+                        model: request.selection.model,
+                        inherited: false,
+                      },
+                    },
+              ),
               providers: [],
             }),
           resolveConfig: (config) => Effect.succeed(config),
@@ -338,6 +387,7 @@ describe("Tess runtime routes", () => {
             model: "test-model",
             automatic: false,
           },
+          roleModels: testRoleModels(testBrainCore),
           providers: [],
         });
       }),
@@ -367,6 +417,61 @@ describe("Tess runtime routes", () => {
             automatic: false,
           },
         });
+      }),
+    ),
+  );
+
+  it.effect("saves and clears a Tess role model through its route", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() =>
+          postJson(
+            TESS_RUNTIME_ROLE_MODELS_PATH,
+            {
+              role: "selfImprovementScout",
+              selection: {
+                instanceId: "opencode-main",
+                model: "opencode/deepseek-v4.1-flash-free",
+              },
+            },
+            call,
+          ),
+        );
+        expect(response.status).toBe(200);
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({
+          roleModels: {
+            selfImprovementScout: {
+              providerMode: "subscription-cli",
+              providerInstanceId: "opencode-main",
+              model: "opencode/deepseek-v4.1-flash-free",
+              inherited: false,
+            },
+          },
+        });
+
+        const cleared = yield* Effect.promise(() =>
+          postJson(
+            TESS_RUNTIME_ROLE_MODELS_PATH,
+            { role: "selfImprovementScout", selection: null },
+            call,
+          ),
+        );
+        expect(cleared.status).toBe(200);
+        expect(yield* Effect.promise(() => cleared.json())).toMatchObject({
+          roleModels: {
+            selfImprovementScout: {
+              providerMode: "openai-compatible",
+              providerInstanceId: "",
+              model: "test-model",
+              inherited: true,
+            },
+          },
+        });
+
+        const invalid = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_ROLE_MODELS_PATH, { role: "planner", selection: null }, call),
+        );
+        expect(invalid.status).toBe(400);
       }),
     ),
   );

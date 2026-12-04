@@ -1,6 +1,8 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ModelSelection } from "./modelSelection.ts";
+import { ProviderInstanceId } from "./providerInstance.ts";
 import { SettingsSecretValue } from "./settingsSecretValue.ts";
 
 export const TESS_RUNTIME_STATUS_PATH = "/api/tess/runtime/status";
@@ -13,6 +15,7 @@ export const TESS_RUNTIME_SESSION_MAINTAIN_PATH = "/api/tess/runtime/session/mai
 export const TESS_RUNTIME_SESSION_RESPOND_PATH = "/api/tess/runtime/session/respond";
 export const TESS_RUNTIME_SESSION_EVENTS_PATH = "/api/tess/runtime/session/events";
 export const TESS_RUNTIME_BRAIN_PATH = "/api/tess/runtime/brain";
+export const TESS_RUNTIME_ROLE_MODELS_PATH = "/api/tess/runtime/role-models";
 export const TESS_RUNTIME_CONNECTORS_PATH = "/api/tess/runtime/connectors";
 export const TESS_RUNTIME_CONNECTORS_EVENTS_PATH = "/api/tess/runtime/connectors/events";
 export const TESS_RUNTIME_CONNECTOR_AUTHORIZE_PATH = "/api/tess/runtime/connectors/authorize";
@@ -344,6 +347,65 @@ export const TessConnectorEvent = Schema.Union([
 ]);
 export type TessConnectorEvent = typeof TessConnectorEvent.Type;
 
+const TESS_RUNTIME_MODEL_ROLES = [
+  "brain",
+  "dreaming",
+  "selfImprovementScout",
+  "selfImprovementResearcher",
+  "selfImprovementReviewer",
+  "evalJudge",
+] as const;
+export const TessRuntimeModelRole = Schema.Literals(TESS_RUNTIME_MODEL_ROLES);
+export type TessRuntimeModelRole = typeof TessRuntimeModelRole.Type;
+
+export const TESS_RUNTIME_ROLE_MODEL_OVERRIDE_ROLES = [
+  "dreaming",
+  "selfImprovementScout",
+  "selfImprovementResearcher",
+  "selfImprovementReviewer",
+  "evalJudge",
+] as const;
+export const TessRuntimeRoleModelOverrideRole = Schema.Literals(
+  TESS_RUNTIME_ROLE_MODEL_OVERRIDE_ROLES,
+);
+export type TessRuntimeRoleModelOverrideRole = typeof TessRuntimeRoleModelOverrideRole.Type;
+
+/** One connected provider/model pair a non-conversation Tess role may use instead of the brain. */
+export const TessRuntimeRoleModelSelection = ModelSelection;
+export type TessRuntimeRoleModelSelection = typeof TessRuntimeRoleModelSelection.Type;
+
+const roleModelOverrideField = Schema.NullOr(TessRuntimeRoleModelSelection).pipe(
+  Schema.withDecodingDefault(Effect.succeed(null)),
+);
+
+/** Sparse owner overrides. A null role follows the brain; it never blocks the brain from changing. */
+export const TessRuntimeRoleModelOverrides = Schema.Struct({
+  dreaming: roleModelOverrideField,
+  selfImprovementScout: roleModelOverrideField,
+  selfImprovementResearcher: roleModelOverrideField,
+  selfImprovementReviewer: roleModelOverrideField,
+  evalJudge: roleModelOverrideField,
+});
+export type TessRuntimeRoleModelOverrides = typeof TessRuntimeRoleModelOverrides.Type;
+
+const DEFAULT_TESS_RUNTIME_ROLE_MODEL_OVERRIDES: TessRuntimeRoleModelOverrides = {
+  dreaming: null,
+  selfImprovementScout: null,
+  selfImprovementResearcher: null,
+  selfImprovementReviewer: null,
+  evalJudge: null,
+};
+
+/** A role-model patch. Null clears that role's override, so the role falls back to the brain. */
+export const TessRuntimeRoleModelOverridesPatch = Schema.Struct({
+  dreaming: Schema.optionalKey(Schema.NullOr(TessRuntimeRoleModelSelection)),
+  selfImprovementScout: Schema.optionalKey(Schema.NullOr(TessRuntimeRoleModelSelection)),
+  selfImprovementResearcher: Schema.optionalKey(Schema.NullOr(TessRuntimeRoleModelSelection)),
+  selfImprovementReviewer: Schema.optionalKey(Schema.NullOr(TessRuntimeRoleModelSelection)),
+  evalJudge: Schema.optionalKey(Schema.NullOr(TessRuntimeRoleModelSelection)),
+});
+export type TessRuntimeRoleModelOverridesPatch = typeof TessRuntimeRoleModelOverridesPatch.Type;
+
 export const TessRuntimeConfig = Schema.Struct({
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   providerMode: TessRuntimeProviderMode.pipe(
@@ -375,6 +437,9 @@ export const TessRuntimeConfig = Schema.Struct({
   subscriptionModel: Schema.String.check(Schema.isMaxLength(200)).pipe(
     Schema.withDecodingDefault(Effect.succeed("")),
   ),
+  roleModels: TessRuntimeRoleModelOverrides.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_RUNTIME_ROLE_MODEL_OVERRIDES)),
+  ),
   inactivityTimeoutMs: TessSessionInactivityTimeoutMs.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_INACTIVITY_TIMEOUT_MS)),
   ),
@@ -387,6 +452,42 @@ export type TessRuntimeConfig = typeof TessRuntimeConfig.Type;
 export const DEFAULT_TESS_RUNTIME_CONFIG: TessRuntimeConfig = Schema.decodeSync(TessRuntimeConfig)(
   {},
 );
+
+/** Resolves every role from one config. Non-brain overrides are connected-provider selections. */
+export function resolveTessRuntimeRoleModel(
+  config: Pick<
+    TessRuntimeConfig,
+    "providerMode" | "model" | "subscriptionProviderInstanceId" | "subscriptionModel" | "roleModels"
+  >,
+  role: TessRuntimeModelRole,
+): TessRuntimeEffectiveRoleModel {
+  const brain = {
+    providerMode: config.providerMode,
+    providerInstanceId:
+      config.providerMode === "subscription-cli"
+        ? config.subscriptionProviderInstanceId.trim()
+        : "",
+    model:
+      config.providerMode === "subscription-cli"
+        ? config.subscriptionModel.trim()
+        : config.model.trim(),
+  };
+  if (role === "brain") return { ...brain, inherited: false };
+  const override = {
+    dreaming: config.roleModels.dreaming,
+    selfImprovementScout: config.roleModels.selfImprovementScout,
+    selfImprovementResearcher: config.roleModels.selfImprovementResearcher,
+    selfImprovementReviewer: config.roleModels.selfImprovementReviewer,
+    evalJudge: config.roleModels.evalJudge,
+  }[role];
+  if (override === null) return { ...brain, inherited: true };
+  return {
+    providerMode: "subscription-cli",
+    providerInstanceId: override.instanceId,
+    model: override.model,
+    inherited: false,
+  };
+}
 
 export const TESS_DEFAULT_SUBSCRIPTION_MODEL = "claude-haiku-5-5";
 
@@ -402,7 +503,7 @@ export type TessRuntimeBrainModel = typeof TessRuntimeBrainModel.Type;
 
 /** Whether one connected provider can run Tess, and the models it offers when it can. */
 export const TessRuntimeBrainProvider = Schema.Struct({
-  instanceId: Schema.String,
+  instanceId: ProviderInstanceId,
   driverKind: Schema.String,
   displayName: Schema.NullOr(Schema.String),
   enabled: Schema.Boolean,
@@ -422,8 +523,35 @@ export const TessRuntimeBrain = Schema.Struct({
 });
 export type TessRuntimeBrain = typeof TessRuntimeBrain.Type;
 
+/** The effective provider and model one Tess role uses after applying the brain fallback. */
+export const TessRuntimeEffectiveRoleModel = Schema.Struct({
+  providerMode: TessRuntimeProviderMode,
+  providerInstanceId: Schema.String,
+  model: Schema.String,
+  inherited: Schema.Boolean,
+});
+export type TessRuntimeEffectiveRoleModel = typeof TessRuntimeEffectiveRoleModel.Type;
+
+/** Every Tess model role in one fixed shape, including the brain itself. */
+export const TessRuntimeRoleModels = Schema.Struct({
+  brain: TessRuntimeEffectiveRoleModel,
+  dreaming: TessRuntimeEffectiveRoleModel,
+  selfImprovementScout: TessRuntimeEffectiveRoleModel,
+  selfImprovementResearcher: TessRuntimeEffectiveRoleModel,
+  selfImprovementReviewer: TessRuntimeEffectiveRoleModel,
+  evalJudge: TessRuntimeEffectiveRoleModel,
+});
+export type TessRuntimeRoleModels = typeof TessRuntimeRoleModels.Type;
+
+export const TessRuntimeSetRoleModelRequest = Schema.Struct({
+  role: TessRuntimeRoleModelOverrideRole,
+  selection: Schema.NullOr(TessRuntimeRoleModelSelection),
+});
+export type TessRuntimeSetRoleModelRequest = typeof TessRuntimeSetRoleModelRequest.Type;
+
 export const TessRuntimeBrainCatalog = Schema.Struct({
   brain: TessRuntimeBrain,
+  roleModels: TessRuntimeRoleModels,
   providers: Schema.Array(TessRuntimeBrainProvider),
 });
 export type TessRuntimeBrainCatalog = typeof TessRuntimeBrainCatalog.Type;
@@ -447,6 +575,7 @@ export const TessRuntimeConfigPatch = Schema.Struct({
   maxToolSteps: Schema.optionalKey(TessRuntimeMaxToolSteps),
   subscriptionProviderInstanceId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
   subscriptionModel: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+  roleModels: Schema.optionalKey(TessRuntimeRoleModelOverridesPatch),
   inactivityTimeoutMs: Schema.optionalKey(TessSessionInactivityTimeoutMs),
   endPromptGraceMs: Schema.optionalKey(TessSessionEndPromptGraceMs),
 });
