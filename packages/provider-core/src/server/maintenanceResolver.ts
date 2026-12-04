@@ -3,10 +3,13 @@ import * as NodeCrypto from "node:crypto";
 export type {
   ProviderMaintenanceCapabilities,
   ProviderMaintenanceCommandAction,
+  ProviderSelfUpdateAction,
+  ProviderSelfUpdateOutcome,
 } from "@t3tools/provider-core/server/maintenance";
 import type {
   ProviderMaintenanceCapabilities,
   ProviderMaintenanceCommandAction,
+  ProviderSelfUpdateAction,
 } from "@t3tools/provider-core/server/maintenance";
 import {
   ProviderDriverKind,
@@ -230,6 +233,30 @@ export function makeManualOnlyProviderMaintenanceCapabilities(input: {
     }),
     ...(input.installPath ? { installPath: input.installPath } : {}),
     ...(input.manualCommand ? { manualCommand: input.manualCommand } : {}),
+  };
+}
+
+/** T3 Code owns this install, so it replaces it instead of running the provider's own updater. */
+export function makeSelfUpdateProviderMaintenanceCapabilities(input: {
+  readonly provider: ProviderDriverKind;
+  readonly packageName: string | null;
+  readonly selfUpdate: ProviderSelfUpdateAction;
+  readonly lookupLatestVersion?: Effect.Effect<string | null>;
+  readonly latestVersion?: string | null;
+}): ProviderMaintenanceCapabilities {
+  return {
+    ...makeProviderMaintenanceCapabilities({
+      provider: input.provider,
+      packageName: input.packageName,
+      updateExecutable: null,
+      updateArgs: [],
+      updateLockKey: null,
+      ...(input.lookupLatestVersion
+        ? { latestVersion: null, lookupLatestVersion: input.lookupLatestVersion }
+        : {}),
+      ...("latestVersion" in input ? { latestVersion: input.latestVersion } : {}),
+    }),
+    selfUpdate: input.selfUpdate,
   };
 }
 
@@ -1446,6 +1473,18 @@ function manualUpdateMessage(latestVersion: string, installPath: string | undefi
     : `Version ${latestVersion} is out. Update it with the app or tool that installed it.`;
 }
 
+/** T3 Code can replace this install itself, either through an installer command or its own. */
+function canUpdateProviderInstall(capabilities: ProviderMaintenanceCapabilities): boolean {
+  return capabilities.update !== null || capabilities.selfUpdate !== undefined;
+}
+
+/** Names the install an update replaces, so two instances of it never update at once. */
+export function providerUpdateLockKey(
+  capabilities: ProviderMaintenanceCapabilities,
+): string | null {
+  return capabilities.update?.lockKey ?? capabilities.selfUpdate?.lockKey ?? null;
+}
+
 function deriveVersionAdvisory(input: {
   readonly currentVersion: string | null;
   readonly latestVersion: string | null;
@@ -1465,10 +1504,9 @@ function deriveVersionAdvisory(input: {
   ) {
     return {
       status: "behind_latest",
-      message:
-        input.capabilities.update === null
-          ? manualUpdateMessage(input.latestVersion, input.capabilities.installPath)
-          : PROVIDER_UPDATE_ACTION_TOAST_MESSAGE,
+      message: canUpdateProviderInstall(input.capabilities)
+        ? PROVIDER_UPDATE_ACTION_TOAST_MESSAGE
+        : manualUpdateMessage(input.latestVersion, input.capabilities.installPath),
     };
   }
   return { status: "current", message: null };
@@ -1498,7 +1536,7 @@ export function createProviderVersionAdvisory(input: {
       resolveLatestProviderUpdateAction(capabilities, latestVersion)?.command ??
       capabilities.manualCommand ??
       null,
-    canUpdate: capabilities.update !== null,
+    canUpdate: canUpdateProviderInstall(capabilities),
     canInstallVersion: makeTargetedProviderUpdateAction(capabilities, "0.0.0") !== null,
     checkedAt: input.checkedAt ?? null,
     message: advisory.message,
@@ -1529,6 +1567,7 @@ function installerLatestVersionKey(capabilities: ProviderMaintenanceCapabilities
   if (capabilities.latestVersionCacheKey) return capabilities.latestVersionCacheKey;
   const update = capabilities.update;
   if (update) return [update.lockKey, update.executable, ...update.args].join("\0");
+  if (capabilities.selfUpdate) return ["self", capabilities.selfUpdate.lockKey].join("\0");
   return capabilities.installPath
     ? ["manual", capabilities.installPath].join("\0")
     : capabilities.packageName && `npm-registry\0${capabilities.packageName}`;

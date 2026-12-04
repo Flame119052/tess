@@ -5,6 +5,11 @@ export interface ProviderMaintenanceCapabilities {
   readonly provider: ProviderDriverKind;
   readonly packageName: string | null;
   readonly update: ProviderMaintenanceCommandAction | null;
+  /**
+   * An install T3 Code owns and replaces itself, such as an ACP Registry agent unpacked into
+   * T3's tools directory. The runner runs it where an installer command would have run.
+   */
+  readonly selfUpdate?: ProviderSelfUpdateAction;
   /** undefined defers to npm; null means the installer could not determine the latest version. */
   readonly latestVersion?: string | null;
   /**
@@ -28,4 +33,20 @@ export interface ProviderMaintenanceCommandAction {
   readonly lockKey: string;
   /** The provider's environment, including its PATH and custom home. */
   readonly env?: NodeJS.ProcessEnv;
+}
+
+/** What an installer reports, in the shape the update runner already understands. */
+export interface ProviderSelfUpdateOutcome {
+  readonly exitCode: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+export interface ProviderSelfUpdateAction {
+  /** Shown while it runs and in provider settings; T3 Code runs this work, not the shell. */
+  readonly command: string;
+  /** Serializes updates that replace the same install, like a command action's lock key. */
+  readonly lockKey: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly run: Effect.Effect<ProviderSelfUpdateOutcome>;
 }

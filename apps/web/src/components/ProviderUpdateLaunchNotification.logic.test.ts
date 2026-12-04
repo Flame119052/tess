@@ -92,6 +92,18 @@ describe("provider update launch notification logic", () => {
     ).toBe(false);
   });
 
+  it("plans an update T3 Code installs itself, which has no command to run", () => {
+    const candidate = updateCandidate({
+      driver: driver("acpRegistry"),
+      updateCommand: null,
+    });
+
+    // An ACP Registry agent lives in T3's tools directory, so one click installs the new version.
+    expect(hasOneClickUpdateProviderCandidate(candidate, [candidate])).toBe(true);
+    expect(canOneClickUpdateProviderCandidate(candidate, [candidate])).toBe(true);
+    expect(isProviderSettingsUpdateCandidate(candidate)).toBe(true);
+  });
+
   it("keeps one-click updates enabled when sibling instances are already current", () => {
     const candidate = updateCandidate({
       driver: driver("claudeAgent"),

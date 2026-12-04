@@ -368,6 +368,7 @@ describe("ACP Registry probe", () => {
       invalidateIndex: () => Effect.void,
       inspect: () => Effect.die("unused inspect"),
       uninstallManagedBinary: () => Effect.die("unused uninstall"),
+      updateAction: () => Effect.die("unused update action"),
       resolve: () =>
         Effect.succeed({
           agent: {
@@ -431,6 +432,7 @@ describe("ACP Registry probe", () => {
           invalidateIndex: () => Effect.void,
           inspect: () => Effect.die("unused inspect"),
           uninstallManagedBinary: () => Effect.die("unused uninstall"),
+          updateAction: () => Effect.die("unused update action"),
           resolve: () =>
             Effect.succeed({
               agent: {
@@ -502,6 +504,7 @@ await import(pathToFileURL(agentPath).href);
         invalidateIndex: () => Effect.void,
         inspect: () => Effect.die("unused inspect"),
         uninstallManagedBinary: () => Effect.die("unused uninstall"),
+        updateAction: () => Effect.die("unused update action"),
         resolve: () =>
           Effect.succeed({
             distribution: "local",
@@ -555,6 +558,7 @@ await import(pathToFileURL(agentPath).href);
           invalidateIndex: () => Effect.void,
           inspect: () => Effect.die("unused inspect"),
           uninstallManagedBinary: () => Effect.die("unused uninstall"),
+          updateAction: () => Effect.die("unused update action"),
           resolve: () =>
             failResolution
               ? Effect.fail(
