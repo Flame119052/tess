@@ -5,6 +5,7 @@ import {
   type OrchestrationV2ThreadShellSnapshot,
   ProjectId,
   ThreadId,
+  type TessRuntimeSessionEvent,
   type TessRuntimeStreamEvent,
   type TessTraceMessage,
 } from "@t3tools/contracts";

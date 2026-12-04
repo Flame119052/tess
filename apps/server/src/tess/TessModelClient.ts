@@ -13,7 +13,7 @@ import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 export class TessModelClientError extends Schema.TaggedError<TessModelClientError>()(
   "TessModelClientError",
   {
-    providerMode: Schema.Literals(["openai-compatible", "anthropic"]),
+    providerMode: Schema.Literals(["openai-compatible", "anthropic", "subscription-cli"]),
     detail: Schema.String,
     status: Schema.optional(Schema.Int),
     cause: Schema.optional(Schema.Defect()),

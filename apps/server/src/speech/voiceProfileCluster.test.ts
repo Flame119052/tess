@@ -1,3 +1,4 @@
+import * as DateTime from "effect/DateTime";
 import { expect, it } from "vite-plus/test";
 
 import {
@@ -32,7 +33,7 @@ const observe = (
 ) =>
   recordVoiceProfileObservation(library, {
     embedding,
-    createdAt: new Date(createdAtMs).toISOString(),
+    createdAt: DateTime.formatIso(DateTime.makeUnsafe(createdAtMs)),
     createdAtMs,
     durationMs: 1_000,
     settings,
@@ -121,7 +122,7 @@ it("merges two profiles by moving clips and preserving owner identity on the tar
   const merged = mergeVoiceProfiles(guest.library, {
     sourceProfileId: "vp_2",
     targetProfileId: owned.ownerProfileId,
-    updatedAt: new Date(50_000).toISOString(),
+    updatedAt: DateTime.formatIso(DateTime.makeUnsafe(50_000)),
   });
 
   expect(merged.profiles).toHaveLength(1);
@@ -137,7 +138,7 @@ it("moves the owner marker when the owner profile is merged into another profile
   const merged = mergeVoiceProfiles(guest.library, {
     sourceProfileId: owned.ownerProfileId,
     targetProfileId: "vp_2",
-    updatedAt: new Date(50_000).toISOString(),
+    updatedAt: DateTime.formatIso(DateTime.makeUnsafe(50_000)),
   });
 
   expect(merged.ownerProfileId).toBe("vp_2");
@@ -151,7 +152,7 @@ it("splits selected clips into a new profile and removes their weight from the s
     profileId: "vp_1",
     clipIds: moving,
     name: "Alex",
-    updatedAt: new Date(60_000).toISOString(),
+    updatedAt: DateTime.formatIso(DateTime.makeUnsafe(60_000)),
   });
 
   const source = split.library.profiles.find((profile) => profile.id === "vp_1");
@@ -171,7 +172,7 @@ it("renames a profile and deletes a profile with every one of its clips", () => 
   const renamed = renameVoiceProfile(owned.library, {
     profileId: owned.ownerProfileId,
     name: "Krish",
-    updatedAt: new Date(70_000).toISOString(),
+    updatedAt: DateTime.formatIso(DateTime.makeUnsafe(70_000)),
   });
   expect(renamed.profiles[0]?.name).toBe("Krish");
 

@@ -7,6 +7,8 @@ import type { TtsEngineKind } from "@t3tools/contracts";
 import type { KokoroRenderPlan } from "./kokoroDirection.ts";
 import { encodeWavPcm16 } from "@t3tools/shared/tts";
 
+let macOsSayTempFileCounter = 0;
+
 // Exact IPA vocabulary from onnx-community/Kokoro-82M-v1.0-ONNX tokenizer.json
 // (shared by Kokoro-82M and StyleTTS2-derived KittenTTS ONNX models).
 const KOKORO_VOCAB: Readonly<Record<string, number>> = {
@@ -530,7 +532,7 @@ export async function synthesizeWithMacOsSay(input: {
   input.signal.throwIfAborted();
   const tempFile = NodePath.join(
     NodeOS.tmpdir(),
-    `t3-tts-${Date.now()}-${Math.random().toString(36).slice(2)}.wav`,
+    `t3-tts-${process.pid}-${macOsSayTempFileCounter++}.wav`,
   );
   const wpm = Math.round(Math.max(100, Math.min(360, 185 * input.rate)));
   const voiceName = input.voiceId.startsWith("system:")
