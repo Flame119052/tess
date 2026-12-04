@@ -53,8 +53,10 @@ import {
   useEnvironment,
   usePrimaryEnvironmentId,
 } from "../state/environments";
+import { serverEnvironment } from "../state/server";
 import { useEnvironmentScope, usePreparedConnection } from "../state/session";
 import { threadEnvironment } from "../state/threads";
+import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { chooseRecordingMicrophone } from "./browserMicrophones";
@@ -293,6 +295,9 @@ async function speakTessTurn(
   handlers: {
     readonly push: (sentence: string) => void;
     readonly confirmation: (confirmationId: string) => void;
+    readonly callerVerification?: (
+      event: Extract<TessRuntimeStreamEvent, { readonly type: "confirmation_layer_started" }>,
+    ) => void;
   },
 ): Promise<TessTurnSpeech> {
   let handled = false;
@@ -308,6 +313,8 @@ async function speakTessTurn(
         spoke = true;
         handlers.confirmation(event.confirmationId);
         handlers.push(event.summary);
+      } else if (event.type === "confirmation_layer_started") {
+        handlers.callerVerification?.(event);
       } else if (event.type === "done" || event.type === "error") {
         handled = true;
       }
@@ -328,6 +335,14 @@ const detectCallingDeviceCapabilities = async () => {
       touchId: false,
       platformPasskey: false,
       hardwarePasskey: false,
+      speakers: false,
+      face: false,
+      platformBiometric: false,
+      screen: false,
+      computerUse: false,
+      pairedBrowser: false,
+      ownerAuthenticationMethods: [],
+      updatedAt: new Date().toISOString(),
     } as const;
   }
   const devices = await navigator.mediaDevices?.enumerateDevices().catch(() => []);
@@ -336,13 +351,29 @@ const detectCallingDeviceCapabilities = async () => {
     (await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable?.().catch(
       () => false,
     ));
+  const microphone = devices?.some((device) => device.kind === "audioinput") ?? false;
+  const camera = devices?.some((device) => device.kind === "videoinput") ?? false;
+  const speakers = devices?.some((device) => device.kind === "audiooutput") ?? true;
+  const platformBiometric = publicKeyCredentialAvailable === true;
   return {
-    microphone: devices?.some((device) => device.kind === "audioinput") ?? false,
-    camera: devices?.some((device) => device.kind === "videoinput") ?? false,
+    microphone,
+    camera,
     touchId: false,
     platformPasskey: publicKeyCredentialAvailable === true,
     hardwarePasskey: typeof PublicKeyCredential !== "undefined",
-    ...(navigator.platform ? { label: navigator.platform } : {}),
+    speakers,
+    face: camera,
+    platformBiometric,
+    screen: false,
+    computerUse: false,
+    pairedBrowser: false,
+    ownerAuthenticationMethods: [
+      ...(camera ? (["face"] as const) : []),
+      ...(platformBiometric ? (["platform_biometric"] as const) : []),
+    ],
+    sessionId: DEFAULT_TESS_SESSION_ID,
+    updatedAt: new Date().toISOString(),
+    ...(navigator.platform ? { label: navigator.platform, platform: navigator.platform } : {}),
   } as const;
 };
 
@@ -360,6 +391,10 @@ export function useTessVoiceCoordinator() {
   );
   const projects = useProjects();
   const threadShells = useThreadShells();
+  const verifyCallerIdentity = useAtomCommand(
+    serverEnvironment.identityVerify,
+    "caller identity verification",
+  );
 
   const primaryVoiceCapable =
     primaryEnvironment?.serverConfig?.environment.capabilities.voiceTranscription === true &&
@@ -555,6 +590,32 @@ export function useTessVoiceCoordinator() {
         push: (sentence) => speech.push(sentence),
         confirmation: (confirmationId) => {
           fastConfirmationRef.current = { confirmationId };
+        },
+        callerVerification: (event) => {
+          const callerEnvironmentId = prepared?.environmentId;
+          if (callerEnvironmentId === undefined || callerEnvironmentId === null) return;
+          void verifyCallerIdentity({
+            environmentId: callerEnvironmentId,
+            input: {
+              ...(event.verificationRequestId !== null
+                ? { requestId: event.verificationRequestId }
+                : {}),
+              action: event.action,
+              reason: event.summary,
+              displayAction: event.summary,
+              challenge: event.challenge,
+              requireFreshMs: 60_000,
+              preferTouchId: event.layer === "touchid",
+              allowTouchIdFallback: event.layer === "touchid",
+            },
+          }).then((result) => {
+            if (result._tag !== "Success" || !result.value.verified) return;
+            void confirmTessRuntimeAction(connection, {
+              confirmationId: event.confirmationId,
+              approved: true,
+              callerAttestation: result.value,
+            }).catch(() => undefined);
+          });
         },
       });
       fastTurnRef.current = null;

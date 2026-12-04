@@ -639,6 +639,10 @@
       "types": "./src/tts.ts",
       "import": "./src/tts.ts"
     },
+    "./tessCallerDevice": {
+      "types": "./src/tessCallerDevice.ts",
+      "import": "./src/tessCallerDevice.ts"
+    },
     "./tessSentenceStream": {
       "types": "./src/tessSentenceStream.ts",
       "import": "./src/tessSentenceStream.ts"

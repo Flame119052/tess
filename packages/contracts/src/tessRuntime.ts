@@ -2,6 +2,8 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 import {
+  IdentityDeviceKeyStorage,
+  IdentityVerificationAttestation,
   IdentityVerificationChallenge,
   IdentityVerificationFailureReason,
   IdentityVerificationMethod,
@@ -409,16 +411,76 @@ export const TessTurnTimingMetrics = Schema.Struct({
 });
 export type TessTurnTimingMetrics = typeof TessTurnTimingMetrics.Type;
 
-/** Hardware and secure-authenticator faculties belonging to the computer that asked for this turn, never the possibly headless active server. */
+export const TessCallerOwnerAuthenticationMethod = Schema.Literals([
+  "face",
+  "touchid",
+  "platform_biometric",
+  "device_passcode",
+]);
+export type TessCallerOwnerAuthenticationMethod = typeof TessCallerOwnerAuthenticationMethod.Type;
+
 export const TessCallingDeviceCapabilities = Schema.Struct({
   microphone: Schema.Boolean,
   camera: Schema.Boolean,
   touchId: Schema.Boolean,
   platformPasskey: Schema.Boolean,
   hardwarePasskey: Schema.Boolean,
+  speakers: Schema.optionalKey(Schema.Boolean),
+  face: Schema.optionalKey(Schema.Boolean),
+  platformBiometric: Schema.optionalKey(Schema.Boolean),
+  screen: Schema.optionalKey(Schema.Boolean),
+  computerUse: Schema.optionalKey(Schema.Boolean),
+  pairedBrowser: Schema.optionalKey(Schema.Boolean),
+  ownerAuthenticationMethods: Schema.optionalKey(Schema.Array(TessCallerOwnerAuthenticationMethod)),
+  platform: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(80))),
+  sessionId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(120))),
+  environmentId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
+  deviceId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128))),
+  devicePublicKey: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+  deviceKeyStorage: Schema.optionalKey(IdentityDeviceKeyStorage),
+  updatedAt: Schema.optionalKey(Schema.String),
   label: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
 });
 export type TessCallingDeviceCapabilities = typeof TessCallingDeviceCapabilities.Type;
+
+export const TessCallerDeviceOperation = Schema.Literals([
+  "voice_input",
+  "tts_output",
+  "face_verify",
+  "biometric_verify",
+  "screen_observe",
+  "computer_use",
+  "browser_use",
+]);
+export type TessCallerDeviceOperation = typeof TessCallerDeviceOperation.Type;
+
+export const TessCallerDeviceExecutionRequest = Schema.Struct({
+  executionId: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+  sessionId: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
+  operation: TessCallerDeviceOperation,
+  action: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
+  inputJson: Schema.String.check(Schema.isMaxLength(64_000)),
+  timeoutMs: Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 120_000 })),
+  createdAt: Schema.String,
+});
+export type TessCallerDeviceExecutionRequest = typeof TessCallerDeviceExecutionRequest.Type;
+
+export const TessCallerDeviceExecutionResult = Schema.Struct({
+  executionId: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+  ok: Schema.Boolean,
+  outputJson: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64_000))),
+  attestation: Schema.optionalKey(IdentityVerificationAttestation),
+  failure: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
+});
+export type TessCallerDeviceExecutionResult = typeof TessCallerDeviceExecutionResult.Type;
+
+export const TessCallerDeviceRoute = Schema.Literals([
+  "caller",
+  "other_enrolled_device",
+  "fallback_auth",
+  "unavailable",
+]);
+export type TessCallerDeviceRoute = typeof TessCallerDeviceRoute.Type;
 
 export const TessPendingConfirmation = Schema.Struct({
   confirmationId: TrimmedNonEmptyString,
@@ -469,6 +531,7 @@ export const TessRuntimeConfirmRequest = Schema.Struct({
   confirmationId: TrimmedNonEmptyString,
   approved: Schema.Boolean,
   reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
+  callerAttestation: Schema.optionalKey(IdentityVerificationAttestation),
   fallback: Schema.optionalKey(TessRuntimeFallbackConfirmation),
 });
 export type TessRuntimeConfirmRequest = typeof TessRuntimeConfirmRequest.Type;
@@ -538,6 +601,7 @@ export const TessRuntimeStreamEvent = Schema.Union([
     callId: Schema.String,
     toolName: Schema.String,
     argumentsJson: Schema.String,
+    action: Schema.String,
     actionFingerprint: Schema.String,
     currentLayer: TessConfirmationLayer,
     layers: Schema.Array(TessConfirmationLayerPolicy),
@@ -553,6 +617,9 @@ export const TessRuntimeStreamEvent = Schema.Union([
     toolName: Schema.String,
     layer: TessConfirmationLayer,
     verificationRequestId: Schema.NullOr(Schema.String),
+    action: Schema.String,
+    challenge: IdentityVerificationChallenge,
+    summary: Schema.String,
   }),
   Schema.Struct({
     type: Schema.Literal("confirmation_resolved"),

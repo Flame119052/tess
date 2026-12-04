@@ -80,6 +80,9 @@ describe("tess runtime security contracts", () => {
       toolName: "send_message",
       layer: "touchid",
       verificationRequestId: "identity-request-2",
+      action: "action-1",
+      challenge: "blink",
+      summary: "Run a shell command",
     });
     assert.equal(started.type, "confirmation_layer_started");
 

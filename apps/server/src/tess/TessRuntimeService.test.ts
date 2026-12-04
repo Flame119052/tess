@@ -200,6 +200,12 @@ const makeFakeIdentity = (options: FakeIdentityOptions = {}) =>
     >([]);
     const consumedActions = yield* Ref.make<ReadonlyArray<string>>([]);
     const service = IdentityVerification.IdentityVerificationService.of({
+      deviceIdentity: Effect.succeed({
+        deviceId: "fake-identity-device",
+        algorithm: "ES256",
+        publicKey: "fake-identity-public-key",
+        keyStorage: "software_file",
+      }),
       status: Effect.succeed({
         ...readyIdentityStatus,
         touchIdAvailable: options.touchIdAvailable ?? readyIdentityStatus.touchIdAvailable,

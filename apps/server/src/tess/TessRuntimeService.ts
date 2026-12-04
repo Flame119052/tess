@@ -2,6 +2,7 @@ import {
   DEFAULT_TESS_SESSION_ID,
   TESS_TOOL_RISK_POLICY,
   type IdentityVerificationMethod,
+  type IdentityVerificationResult,
   type TessConfirmationFailureReason,
   type TessConfirmationLayer,
   type TessConfirmationLayerTrace,
@@ -169,6 +170,8 @@ type TessRuntimeConfirmationStart = TessVoiceConfirmationResult & {
 interface PendingConfirmationEntry {
   readonly details: TessPendingConfirmation;
   readonly voice: Deferred.Deferred<TessRuntimeConfirmationStart>;
+  readonly faceProof: Deferred.Deferred<IdentityVerificationResult>;
+  readonly touchProof: Deferred.Deferred<IdentityVerificationResult>;
 }
 
 const MAX_SESSION_MESSAGES = 60;
@@ -310,6 +313,8 @@ const make = Effect.gen(function* () {
   const sessionsRef = yield* Ref.make(new Map<string, SessionHistory>());
   const activeTurnsRef = yield* Ref.make(new Map<string, ActiveTurnHandle>());
   const pendingConfirmationsRef = yield* Ref.make(new Map<string, PendingConfirmationEntry>());
+  const callerAttestationsRef = yield* Ref.make(new Set<string>());
+  const sessionCallerDeviceKeysRef = yield* Ref.make(new Map<string, string>());
   const sessionArchiveRef = yield* Ref.make(new Map<string, ActiveSessionArchive>());
   const migrationModeRef = yield* Ref.make(false);
 
@@ -507,6 +512,42 @@ const make = Effect.gen(function* () {
     }).pipe(Effect.ignore({ log: true })),
   );
 
+  const consumeCallerAttestation = Effect.fn("TessRuntimeService.consumeCallerAttestation")(
+    function* (
+      sessionId: string,
+      details: TessPendingConfirmation,
+      attestation: Extract<IdentityVerificationResult, { readonly verified: true }>,
+      expectedMethod: "face" | "touchid",
+    ) {
+      if (attestation.method !== expectedMethod || attestation.action !== details.action)
+        return false;
+      const now = yield* Clock.currentTimeMillis;
+      if (Date.parse(attestation.expiresAt) <= now) return false;
+      if (now - Date.parse(attestation.verifiedAt) > 60_000) return false;
+      const sessionKeys = yield* Ref.get(sessionCallerDeviceKeysRef);
+      const advertisedKey = details.callingDevice?.devicePublicKey;
+      const trustedKey = advertisedKey ?? sessionKeys.get(sessionId);
+      const signatureValid = IdentityVerification.verifyIdentityAttestationSignature(
+        attestation,
+        trustedKey,
+      );
+      if (!signatureValid || attestation.devicePublicKey === undefined) return false;
+      if (trustedKey === undefined) {
+        yield* Ref.update(sessionCallerDeviceKeysRef, (current) =>
+          new Map(current).set(sessionId, attestation.devicePublicKey as string),
+        );
+      } else if (trustedKey !== attestation.devicePublicKey) {
+        return false;
+      }
+      return yield* Ref.modify(callerAttestationsRef, (current) => {
+        if (current.has(attestation.attestationId)) return [false, current] as const;
+        const next = new Set(current);
+        next.add(attestation.attestationId);
+        return [true, next] as const;
+      });
+    },
+  );
+
   const status: TessRuntimeService["Service"]["status"] = Effect.gen(function* () {
     const config = yield* readConfig();
     const [sessions, activeTurns, pending, tools] = yield* Effect.all([
@@ -584,10 +625,25 @@ const make = Effect.gen(function* () {
   )(function* (request) {
     const pending = (yield* Ref.get(pendingConfirmationsRef)).get(request.confirmationId);
     if (!pending) return { resolved: false, refusal: "not_found", method: null, voice: null };
+    if (request.callerAttestation !== undefined) {
+      const proof =
+        request.callerAttestation.method === "face" ? pending.faceProof : pending.touchProof;
+      const accepted = yield* Deferred.succeed(proof, request.callerAttestation);
+      return {
+        resolved: accepted,
+        refusal: accepted ? null : "verification_in_progress",
+        method: accepted ? request.callerAttestation.method : null,
+        voice: null,
+      };
+    }
     if (request.fallback !== undefined) {
       const device = pending.details.callingDevice;
       const callerHasNoBiometrics =
-        device !== undefined && device.camera === false && device.touchId === false;
+        device !== undefined &&
+        device.camera !== true &&
+        device.face !== true &&
+        device.touchId !== true &&
+        device.platformBiometric !== true;
       if (!callerHasNoBiometrics || Option.isNone(fallbackAuth)) {
         return {
           resolved: false,
@@ -746,10 +802,12 @@ const make = Effect.gen(function* () {
     "TessRuntimeService.importPortableState",
   )(function* (state) {
     const pendingEntries = yield* Effect.forEach(state.pendingConfirmations, (details) =>
-      Effect.map(
-        Deferred.make<TessVoiceConfirmationResult>(),
-        (voice) => [details.confirmationId, { details, voice }] as const,
-      ),
+      Effect.gen(function* () {
+        const voice = yield* Deferred.make<TessVoiceConfirmationResult>();
+        const faceProof = yield* Deferred.make<IdentityVerificationResult>();
+        const touchProof = yield* Deferred.make<IdentityVerificationResult>();
+        return [details.confirmationId, { details, voice, faceProof, touchProof }] as const;
+      }),
     );
     yield* Ref.set(
       sessionsRef,
@@ -1019,6 +1077,9 @@ const make = Effect.gen(function* () {
                   toolName: details.toolName,
                   layer,
                   verificationRequestId,
+                  action: details.action,
+                  challenge: details.challenge,
+                  summary: details.summary,
                 });
                 return nextDetails;
               },
@@ -1244,6 +1305,8 @@ const make = Effect.gen(function* () {
                   ) {
                     const confirmationId = nextId("confirm");
                     const voiceDeferred = yield* Deferred.make<TessVoiceConfirmationResult>();
+                    const faceProofDeferred = yield* Deferred.make<IdentityVerificationResult>();
+                    const touchProofDeferred = yield* Deferred.make<IdentityVerificationResult>();
                     const summary =
                       maybeTool.value.describeConfirmation?.(parsedArgs) ??
                       `Allow Tess to run ${maybeTool.value.riskLevel} action ${toolName}?`;
@@ -1271,6 +1334,8 @@ const make = Effect.gen(function* () {
                       new Map(current).set(confirmationId, {
                         details,
                         voice: voiceDeferred,
+                        faceProof: faceProofDeferred,
+                        touchProof: touchProofDeferred,
                       }),
                     );
                     yield* emit({
@@ -1280,6 +1345,7 @@ const make = Effect.gen(function* () {
                       callId: call.id,
                       toolName,
                       argumentsJson,
+                      action: binding.action,
                       actionFingerprint: binding.fingerprint,
                       currentLayer: "voice",
                       layers: riskPolicyEntry.confirmationLayers,
@@ -1350,29 +1416,48 @@ const make = Effect.gen(function* () {
                           "face",
                           faceRequestId,
                         );
-                        const faceVerification = yield* identityVerification
-                          .verify({
-                            requestId: faceRequestId,
-                            action: binding.action,
-                            displayAction: summary,
-                            reason: summary,
-                            challenge: riskPolicyEntry.challenge,
-                            requireFreshMs: 60_000,
-                            allowTouchIdFallback: false,
-                          })
-                          .pipe(
-                            Effect.orElseSucceed(() => ({
-                              verified: false as const,
-                              requestId: faceRequestId,
-                              reason: "helper_unavailable" as const,
-                            })),
-                            Effect.onInterrupt(() =>
-                              finalizeConfirmation(
-                                currentDetails,
-                                cancelledConfirmationDecision(layerResults),
+                        const useCallerFaceBridge =
+                          details.callingDevice !== undefined &&
+                          (details.callingDevice.face === true ||
+                            details.callingDevice.camera === true);
+                        const faceVerification = useCallerFaceBridge
+                          ? yield* Deferred.await(faceProofDeferred).pipe(
+                              Effect.onInterrupt(() =>
+                                finalizeConfirmation(
+                                  currentDetails,
+                                  cancelledConfirmationDecision(layerResults),
+                                ),
                               ),
-                            ),
-                          );
+                            )
+                          : details.callingDevice !== undefined
+                            ? {
+                                verified: false as const,
+                                requestId: faceRequestId,
+                                reason: "no_face" as const,
+                              }
+                            : yield* identityVerification
+                                .verify({
+                                  requestId: faceRequestId,
+                                  action: binding.action,
+                                  displayAction: summary,
+                                  reason: summary,
+                                  challenge: riskPolicyEntry.challenge,
+                                  requireFreshMs: 60_000,
+                                  allowTouchIdFallback: false,
+                                })
+                                .pipe(
+                                  Effect.orElseSucceed(() => ({
+                                    verified: false as const,
+                                    requestId: faceRequestId,
+                                    reason: "helper_unavailable" as const,
+                                  })),
+                                  Effect.onInterrupt(() =>
+                                    finalizeConfirmation(
+                                      currentDetails,
+                                      cancelledConfirmationDecision(layerResults),
+                                    ),
+                                  ),
+                                );
 
                         if (faceVerification.verified) {
                           const nowMs = yield* Clock.currentTimeMillis;
@@ -1385,10 +1470,17 @@ const make = Effect.gen(function* () {
                                 : null;
                           const consumed =
                             bindingFailure === null &&
-                            (yield* identityVerification.consumeAttestation(faceVerification, {
-                              action: binding.action,
-                              requireFreshMs: 60_000,
-                            }));
+                            (useCallerFaceBridge
+                              ? yield* consumeCallerAttestation(
+                                  sessionId,
+                                  currentDetails,
+                                  faceVerification,
+                                  "face",
+                                )
+                              : yield* identityVerification.consumeAttestation(faceVerification, {
+                                  action: binding.action,
+                                  requireFreshMs: 60_000,
+                                }));
                           if (consumed) {
                             layerResults.push(yield* layerTrace("face", "passed"));
                             decision = {
@@ -1443,9 +1535,12 @@ const make = Effect.gen(function* () {
                             Effect.option,
                           );
                           const touchIdAvailable =
-                            Option.isSome(touchIdStatus) &&
-                            touchIdStatus.value.touchIdAvailable &&
-                            touchIdStatus.value.settings.touchIdFallbackEnabled;
+                            details.callingDevice !== undefined
+                              ? details.callingDevice.touchId === true ||
+                                details.callingDevice.platformBiometric === true
+                              : Option.isSome(touchIdStatus) &&
+                                touchIdStatus.value.touchIdAvailable &&
+                                touchIdStatus.value.settings.touchIdFallbackEnabled;
                           if (!touchIdAvailable) {
                             const detail = "Touch ID is unavailable or disabled on this Mac.";
                             layerResults.push(
@@ -1463,29 +1558,48 @@ const make = Effect.gen(function* () {
                               layers: layerResults,
                             };
                           } else {
-                            const touchIdVerification = yield* identityVerification
-                              .verify({
-                                requestId: touchIdRequestId,
-                                action: binding.action,
-                                displayAction: summary,
-                                reason: summary,
-                                challenge: "none",
-                                requireFreshMs: 60_000,
-                                preferTouchId: true,
-                              })
-                              .pipe(
-                                Effect.orElseSucceed(() => ({
-                                  verified: false as const,
-                                  requestId: touchIdRequestId,
-                                  reason: "helper_unavailable" as const,
-                                })),
-                                Effect.onInterrupt(() =>
-                                  finalizeConfirmation(
-                                    currentDetails,
-                                    cancelledConfirmationDecision(layerResults),
+                            const useCallerTouchBridge =
+                              details.callingDevice !== undefined &&
+                              (details.callingDevice.touchId === true ||
+                                details.callingDevice.platformBiometric === true);
+                            const touchIdVerification = useCallerTouchBridge
+                              ? yield* Deferred.await(touchProofDeferred).pipe(
+                                  Effect.onInterrupt(() =>
+                                    finalizeConfirmation(
+                                      currentDetails,
+                                      cancelledConfirmationDecision(layerResults),
+                                    ),
                                   ),
-                                ),
-                              );
+                                )
+                              : details.callingDevice !== undefined
+                                ? {
+                                    verified: false as const,
+                                    requestId: touchIdRequestId,
+                                    reason: "helper_unavailable" as const,
+                                  }
+                                : yield* identityVerification
+                                    .verify({
+                                      requestId: touchIdRequestId,
+                                      action: binding.action,
+                                      displayAction: summary,
+                                      reason: summary,
+                                      challenge: "none",
+                                      requireFreshMs: 60_000,
+                                      preferTouchId: true,
+                                    })
+                                    .pipe(
+                                      Effect.orElseSucceed(() => ({
+                                        verified: false as const,
+                                        requestId: touchIdRequestId,
+                                        reason: "helper_unavailable" as const,
+                                      })),
+                                      Effect.onInterrupt(() =>
+                                        finalizeConfirmation(
+                                          currentDetails,
+                                          cancelledConfirmationDecision(layerResults),
+                                        ),
+                                      ),
+                                    );
 
                             if (touchIdVerification.verified) {
                               const nowMs = yield* Clock.currentTimeMillis;
@@ -1498,13 +1612,20 @@ const make = Effect.gen(function* () {
                                     : null;
                               const consumed =
                                 bindingFailure === null &&
-                                (yield* identityVerification.consumeAttestation(
-                                  touchIdVerification,
-                                  {
-                                    action: binding.action,
-                                    requireFreshMs: 60_000,
-                                  },
-                                ));
+                                (useCallerTouchBridge
+                                  ? yield* consumeCallerAttestation(
+                                      sessionId,
+                                      currentDetails,
+                                      touchIdVerification,
+                                      "touchid",
+                                    )
+                                  : yield* identityVerification.consumeAttestation(
+                                      touchIdVerification,
+                                      {
+                                        action: binding.action,
+                                        requireFreshMs: 60_000,
+                                      },
+                                    ));
                               if (consumed) {
                                 layerResults.push(yield* layerTrace("touchid", "passed"));
                                 decision = {
