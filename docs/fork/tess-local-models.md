@@ -38,7 +38,14 @@ python3 -m mlx_lm.server --model /Volumes/DellSSD/tess-models/Llama-3.2-3B-Instr
 
 ## Measurements
 
-Speed and memory were not measured: the drive was unplugged before they could be captured. The rates below come from the usage logs of recorded runs. They include prefill, so they understate decode speed.
+Measured with `mlx_lm.generate --verbose` on a ~3.3k-token prompt and 400 output tokens, with a LongMemEval run going alongside:
+
+| Model                  | Prefill   | Decode     | Peak memory |
+| ---------------------- | --------- | ---------- | ----------- |
+| Qwen3-4B-Instruct-2507 | 229 tok/s | 20.8 tok/s | 3.4 GB      |
+| Llama-3.2-3B-Instruct  | 341 tok/s | 29.4 tok/s | 2.8 GB      |
+
+Both together need about 6.2 GB before prompt caches. That is why running both servers beside an eval on 16 GB got one killed. The rates below come from the usage logs of recorded runs. They include prefill.
 
 **Cheap mode (Qwen):**
 
