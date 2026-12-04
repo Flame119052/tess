@@ -47,15 +47,16 @@ export function TessMachinesSettings() {
       const [nextStatus, hostResponse, tailscale, nextAuth] = await Promise.all([
         get<TessEntityStatus>("/api/tess/entity/status"),
         get<{ hosts: TessEntityHost[] }>("/api/tess/entity/hosts"),
-        get<{ connected: boolean; nodes: TessEntityTailscaleNode[] }>(
-          "/api/tess/entity/tailscale/status",
-        ),
+        // Tailscale not installed is a routine state, not an error worth a banner.
+        get<{ available: boolean; nodes: TessEntityTailscaleNode[] }>(
+          "/api/tess/entity/tailscale",
+        ).catch(() => ({ available: false, nodes: [] as TessEntityTailscaleNode[] })),
         get<TessEntityAuthStatus>("/api/tess/entity/auth/status"),
       ]);
       setStatus(nextStatus);
       setHosts(hostResponse.hosts);
       setNodes(tailscale.nodes);
-      setTailscaleConnected(tailscale.connected);
+      setTailscaleConnected(tailscale.available);
       setAuth(nextAuth);
       setError(null);
     } catch (cause) {
