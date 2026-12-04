@@ -114,12 +114,14 @@ export class TessEntityAuthService extends Context.Service<
     readonly status: Effect.Effect<TessEntityAuthStatus>;
     readonly register: (
       input: TessEntityAuthRegisterRequest,
+      options?: { readonly expectedOrigin?: string },
     ) => Effect.Effect<TessEntityAuthStatus, Error>;
     readonly challenge: (
       input: TessEntityAuthChallengeRequest,
     ) => Effect.Effect<TessEntityAuthChallenge, Error>;
     readonly verify: (
       input: TessEntityAuthVerifyRequest,
+      options?: { readonly expectedOrigin?: string },
     ) => Effect.Effect<TessEntityAuthVerifyResponse, Error>;
   }
 >()("t3/tess/entity/TessEntityAuthService") {}
@@ -226,10 +228,22 @@ const makeWithStateDir = (stateDir: string) =>
         : []),
     ];
 
+    const relyingPartyFor = (relyingPartyId: string | undefined, expectedOrigin?: string) => {
+      if (expectedOrigin !== undefined) {
+        try {
+          return new URL(expectedOrigin).hostname;
+        } catch {
+          throw new Error("The browser origin for this passkey ceremony is invalid.");
+        }
+      }
+      return relyingPartyId ?? "localhost";
+    };
+
     const register = Effect.fn("TessEntityAuthService.register")(function* (
       input: TessEntityAuthRegisterRequest,
+      options?: { readonly expectedOrigin?: string },
     ) {
-      const relyingPartyId = input.relyingPartyId ?? "localhost";
+      const relyingPartyId = relyingPartyFor(input.relyingPartyId, options?.expectedOrigin);
       return yield* mutate((current, nowMs) => {
         const next = {
           ...current,
@@ -271,6 +285,9 @@ const makeWithStateDir = (stateDir: string) =>
             ...attestation,
             challenge: challenge.nonce,
             relyingPartyId,
+            ...(options?.expectedOrigin !== undefined
+              ? { expectedOrigin: options.expectedOrigin }
+              : {}),
           });
           next.passkeys = [
             ...next.passkeys.filter((entry) => entry.credentialId !== credential.credentialId),
@@ -317,9 +334,10 @@ const makeWithStateDir = (stateDir: string) =>
 
     const verify = Effect.fn("TessEntityAuthService.verify")(function* (
       input: TessEntityAuthVerifyRequest,
+      options?: { readonly expectedOrigin?: string },
     ) {
       yield* checkedState(`verify with ${input.method}`);
-      const relyingPartyId = input.relyingPartyId ?? "localhost";
+      const relyingPartyId = relyingPartyFor(input.relyingPartyId, options?.expectedOrigin);
       const result = mutate((current, nowMs) => {
         const storedChallenge = current.challenges.find(
           (entry) => entry.challengeId === input.challengeId,
@@ -352,6 +370,9 @@ const makeWithStateDir = (stateDir: string) =>
             ...input.passkeyAssertion,
             challenge: challenge.nonce,
             relyingPartyId,
+            ...(options?.expectedOrigin !== undefined
+              ? { expectedOrigin: options.expectedOrigin }
+              : {}),
           });
           if (
             assertion.signatureCounter > 0 &&

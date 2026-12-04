@@ -138,6 +138,15 @@ const MAX_RUNTIME_BODY_BYTES = 64 * 1024;
 const MAX_ENTITY_BODY_BYTES = 64 * 1024 * 1024;
 const NO_STORE = { "cache-control": "no-store" } as const;
 
+const passkeyOrigin = (request: HttpServerRequest.HttpServerRequest) =>
+  request.headers.origin ??
+  (request.headers.host === undefined ? undefined : `http://${request.headers.host}`);
+
+const passkeyOptions = (request: HttpServerRequest.HttpServerRequest) => {
+  const expectedOrigin = passkeyOrigin(request);
+  return expectedOrigin === undefined ? {} : { expectedOrigin };
+};
+
 const decodeTurn = Schema.decodeUnknownEffect(TessRuntimeTurnRequest);
 const decodeConfirm = Schema.decodeUnknownEffect(TessRuntimeConfirmRequest);
 const decodeAbort = Schema.decodeUnknownEffect(TessRuntimeAbortRequest);
@@ -1220,8 +1229,9 @@ const entityAuthRegisterRoute = HttpRouter.add(
     if (refused) return refused;
     const body = yield* readBody(decodeEntityAuthRegister);
     if (body === undefined) return invalidBody("invalid_request");
+    const request = yield* HttpServerRequest.HttpServerRequest;
     const auth = yield* TessEntityAuthServiceModule.TessEntityAuthService;
-    return yield* auth.register(body).pipe(
+    return yield* auth.register(body, passkeyOptions(request)).pipe(
       Effect.map((status) => HttpServerResponse.jsonUnsafe(status, { headers: NO_STORE })),
       Effect.catch((error) => Effect.succeed(refusal(403, error.message))),
     );
@@ -1252,8 +1262,9 @@ const entityAuthVerifyRoute = HttpRouter.add(
     if (refused) return refused;
     const body = yield* readBody(decodeEntityAuthVerify);
     if (body === undefined) return invalidBody("invalid_request");
+    const request = yield* HttpServerRequest.HttpServerRequest;
     const auth = yield* TessEntityAuthServiceModule.TessEntityAuthService;
-    return yield* auth.verify(body).pipe(
+    return yield* auth.verify(body, passkeyOptions(request)).pipe(
       Effect.map((response) => HttpServerResponse.jsonUnsafe(response, { headers: NO_STORE })),
       Effect.catch((error) => Effect.succeed(refusal(403, error.message))),
     );

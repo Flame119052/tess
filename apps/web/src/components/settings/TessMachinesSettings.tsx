@@ -110,7 +110,7 @@ export function TessMachinesSettings() {
       const credential = (await navigator.credentials.create({
         publicKey: {
           challenge: challengeBytes,
-          rp: { name: "T3 Code", id: window.location.hostname },
+          rp: { name: "T3 Code" },
           user: {
             id: crypto.getRandomValues(new Uint8Array(32)),
             name: "tess-owner",
@@ -134,6 +134,33 @@ export function TessMachinesSettings() {
           credentialId: credential.id,
           clientDataJSON: base64(response.clientDataJSON),
           attestationObject: base64(response.attestationObject),
+        },
+      });
+    });
+
+  const testPasskey = () =>
+    act(async () => {
+      if (!window.PublicKeyCredential) throw new Error("This browser does not support passkeys.");
+      const challenge = await post("/api/tess/entity/auth/challenge", {
+        action: "tess-entity-auth-test",
+      });
+      const credential = (await navigator.credentials.get({
+        publicKey: {
+          challenge: new TextEncoder().encode(challenge.nonce),
+          userVerification: "required",
+        },
+      })) as PublicKeyCredential | null;
+      if (credential === null) throw new Error("Passkey verification was cancelled.");
+      const response = credential.response as AuthenticatorAssertionResponse;
+      await post("/api/tess/entity/auth/verify", {
+        challengeId: challenge.challengeId,
+        method: "passkey",
+        relyingPartyId: window.location.hostname,
+        passkeyAssertion: {
+          credentialId: credential.id,
+          clientDataJSON: base64(response.clientDataJSON),
+          authenticatorData: base64(response.authenticatorData),
+          signature: base64(response.signature),
         },
       });
     });
@@ -372,6 +399,14 @@ export function TessMachinesSettings() {
             </Button>
             <Button size="sm" variant="outline" disabled={busy} onClick={() => void setupPasskey()}>
               <T>Register passkey</T>
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || auth?.passkeyRegistered !== true}
+              onClick={() => void testPasskey()}
+            >
+              <T>Test passkey</T>
             </Button>
           </div>
         </div>

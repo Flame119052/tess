@@ -39,11 +39,13 @@ export function verifyTessPasskeyRegistration(input: {
   readonly credentialId: string;
   readonly challenge: string;
   readonly relyingPartyId: string;
+  readonly expectedOrigin?: string;
 }): TessPasskeyCredential {
   const clientData = parseClientDataJSON(bytes(input.clientDataJSON));
   if (
     clientData.type !== ClientDataType.Create ||
-    !challengeMatches(clientData.challenge, input.challenge)
+    !challengeMatches(clientData.challenge, input.challenge) ||
+    (input.expectedOrigin !== undefined && clientData.origin !== input.expectedOrigin)
   ) {
     throw new Error("The passkey registration answer does not match its single-use challenge.");
   }
@@ -118,6 +120,7 @@ export function verifyTessPasskeyAssertion(input: {
   readonly signature: string;
   readonly challenge: string;
   readonly relyingPartyId: string;
+  readonly expectedOrigin?: string;
 }): { readonly signatureCounter: number } {
   if (input.credential.credentialId !== input.credentialId) {
     throw new Error("This passkey is not registered for Tess fallback authentication.");
@@ -129,6 +132,7 @@ export function verifyTessPasskeyAssertion(input: {
   if (
     clientData.type !== ClientDataType.Get ||
     !challengeMatches(clientData.challenge, input.challenge) ||
+    (input.expectedOrigin !== undefined && clientData.origin !== input.expectedOrigin) ||
     !authenticatorData.userPresent ||
     !authenticatorData.userVerified ||
     !authenticatorData.verifyRelyingPartyIdHash(input.relyingPartyId)
