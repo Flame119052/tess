@@ -80,9 +80,8 @@ export function TessMachinesSettings() {
       await refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   };
 
   const setupPassword = () =>
