@@ -8,6 +8,7 @@ import {
   editTessRuntimeMemory,
   forgetTessRuntimeMemory,
   getTessDream,
+  getTessHome,
   getTessMindGraph,
   getTessMindSettings,
   getTessMindWeekly,
@@ -19,10 +20,12 @@ import {
   listTessRuntimeMemories,
   pinTessRuntimeMemory,
   previewTessMindContext,
+  restoreTessTidy,
   rollbackTessRsiProposal,
   saveTessRuntimeMemory,
   setTessRsiKillSwitch,
   startTessRsiCycle,
+  tidyTessHome,
   updateTessPersonalMemory,
 } from "@t3tools/client-runtime/tess-runtime";
 import {
@@ -48,7 +51,7 @@ import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 
-type Tab = "memory" | "profile" | "dreams" | "improve" | "context";
+type Tab = "memory" | "profile" | "dreams" | "improve" | "home" | "context";
 type Prepared = PreparedConnection;
 
 /** Loads one server resource and runs actions that reload it; failures become toasts. */
@@ -110,6 +113,7 @@ export function TessMindSettingsPanel() {
         <Toggle value="profile">{gt("Profile")}</Toggle>
         <Toggle value="dreams">{gt("Dreams")}</Toggle>
         <Toggle value="improve">{gt("Self-improvement")}</Toggle>
+        <Toggle value="home">{gt("Home")}</Toggle>
         <Toggle value="context">{gt("Context")}</Toggle>
       </ToggleGroup>
       {prepared === null ? (
@@ -132,6 +136,8 @@ export function TessMindSettingsPanel() {
         <DreamsTab prepared={prepared} />
       ) : tab === "improve" ? (
         <ImproveTab prepared={prepared} />
+      ) : tab === "home" ? (
+        <HomeTab prepared={prepared} />
       ) : (
         <ContextTab prepared={prepared} />
       )}
@@ -648,6 +654,132 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
           );
         })}
       </SettingsSection>
+      <TidyLog prepared={prepared} />
+    </>
+  );
+}
+
+const kb = (bytes: number) =>
+  bytes < 1024
+    ? `${bytes} B`
+    : bytes < 1048576
+      ? `${Math.round(bytes / 1024)} KB`
+      : `${(bytes / 1048576).toFixed(1)} MB`;
+
+/** Every tidy step dreaming took in scratch, each one undoable. */
+function TidyLog({ prepared }: { readonly prepared: Prepared }) {
+  const gt = useGT();
+  const home = useServerResource(prepared, getTessHome);
+  const log = home.data?.tidyLog ?? [];
+  return (
+    <SettingsSection
+      title={gt("Scratch tidying")}
+      headerAction={
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={home.busy}
+          onClick={() => void home.act(() => tidyTessHome(prepared))}
+        >
+          {gt("Tidy now")}
+        </Button>
+      }
+    >
+      {log.length === 0 ? <SettingsRow title={gt("Nothing tidied yet.")} /> : null}
+      {log.map((action) => (
+        <SettingsRow
+          key={action.id}
+          title={`${action.kind} · ${action.from}${action.to ? ` → ${action.to}` : ""}`}
+          description={`${new Date(action.at).toLocaleString()} · ${action.reason}`}
+          control={
+            action.kind === "restore" || action.kind === "purge" ? null : action.restored ? (
+              <Badge variant="outline">{gt("Restored")}</Badge>
+            ) : (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={home.busy}
+                onClick={() =>
+                  void home.act(() => restoreTessTidy(prepared, { actionId: action.id }))
+                }
+              >
+                {gt("Restore")}
+              </Button>
+            )
+          }
+        />
+      ))}
+    </SettingsSection>
+  );
+}
+
+/** Tess's home repo: accepted improvements as commits, and the private scratch area. */
+function HomeTab({ prepared }: { readonly prepared: Prepared }) {
+  const gt = useGT();
+  const home = useServerResource(prepared, getTessHome);
+  const data = home.data;
+  return (
+    <>
+      <SettingsSection title={gt("Home repo")}>
+        <SettingsRow
+          title={<code className="text-xs">{data?.root ?? ""}</code>}
+          description={
+            data?.created
+              ? gt("{count} improvements waiting for your approval on their own branches.", {
+                  count: data.pendingProposals.length,
+                })
+              : gt(
+                  "Created the first time Tess proposes an improvement or takes on a one-off task.",
+                )
+          }
+          control={
+            <Badge variant={data?.created ? "success" : "outline"}>
+              {data?.created ? gt("Ready") : gt("Not created yet")}
+            </Badge>
+          }
+        />
+      </SettingsSection>
+      <SettingsSection title={gt("Accepted improvements")}>
+        {(data?.history.length ?? 0) === 0 ? <SettingsRow title={gt("No commits yet.")} /> : null}
+        {data?.history.map((commit) => (
+          <SettingsRow
+            key={commit.sha}
+            title={commit.subject}
+            description={`${commit.sha.slice(0, 8)} · ${new Date(commit.at).toLocaleString()}`}
+            control={
+              commit.revertOf ? (
+                <Badge variant="outline">{gt("Rollback")}</Badge>
+              ) : commit.proposalId ? (
+                <Badge variant="success">{gt("Approved")}</Badge>
+              ) : null
+            }
+          />
+        ))}
+      </SettingsSection>
+      <SettingsSection title={gt("Scratch")}>
+        {(data?.scratch.length ?? 0) === 0 ? (
+          <SettingsRow
+            title={gt("No scratch folders.")}
+            description={gt(
+              "One-off tasks that belong to no project work here. Scratch is never committed.",
+            )}
+          />
+        ) : null}
+        {data?.scratch.map((folder) => (
+          <SettingsRow
+            key={folder.name}
+            title={folder.title}
+            description={gt("scratch/{name} · {count} files · {size} · {date}", {
+              name: folder.name,
+              count: folder.files,
+              size: kb(folder.bytes),
+              date: new Date(folder.modifiedAt).toLocaleDateString(),
+            })}
+            control={folder.active ? <Badge variant="warning">{gt("In use")}</Badge> : null}
+          />
+        ))}
+      </SettingsSection>
+      <TidyLog prepared={prepared} />
     </>
   );
 }

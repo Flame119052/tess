@@ -138,3 +138,15 @@ export {
   type PolicyScore,
   type RetrievalCache,
 } from "./mind/PolicyTuner.ts";
+export {
+  TessHome,
+  TessHomeRefusal,
+  TRACKED_DIRS,
+  guardContent,
+  hashToken,
+  type GuardContext,
+  type HomeFile,
+  type TessHomeCommit,
+  type TessScratchFolder,
+  type TessTidyAction,
+} from "./home/TessHome.ts";

@@ -6,6 +6,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 
+import * as TessHomeService from "../home/TessHomeService.ts";
 import { TessMindError, TessMindService } from "../mind/TessMindService.ts";
 import * as TessRsiService from "./TessRsiService.ts";
 
@@ -75,6 +76,43 @@ const withService = <A, E>(
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 
 describe("TessRsiService", () => {
+  it.effect(
+    "keeps each proposal on a home-repo branch, lands approval as one commit, and reverts it",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "tess-rsi-home-" });
+        const homeLayer = Layer.effect(
+          TessHomeService.TessHomeService,
+          TessHomeService.make({ root: `${root}/Tess`, stateDir: `${root}/state` }),
+        );
+        const context = yield* Layer.build(
+          TessRsiService.layer(`${root}/state`).pipe(
+            Layer.provideMerge(homeLayer),
+            Layer.provideMerge(NodeServices.layer),
+          ),
+        );
+        const service = Context.get(context, TessRsiService.TessRsiService);
+        const home = Context.get(context, TessHomeService.TessHomeService);
+
+        const started = yield* service.startCycle({ maxVariants: 6 });
+        const [first, second] = started.proposals;
+        expect((yield* home.status).pendingProposals).toHaveLength(started.proposals.length);
+        const commits = (yield* home.status).history.length;
+
+        yield* service.decideApproval({ proposalId: first!.id, approved: true });
+        yield* service.decideApproval({ proposalId: second!.id, approved: false });
+        let status = yield* home.status;
+        expect(status.history).toHaveLength(commits + 1);
+        expect(status.history[0]).toMatchObject({ proposalId: first!.id, subject: first!.title });
+        expect(status.pendingProposals).toHaveLength(started.proposals.length - 2);
+
+        yield* service.rollback({ proposalId: first!.id });
+        status = yield* home.status;
+        expect(status.history[0]!.revertOf).toBe(status.history[1]!.sha);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("runs a cycle, records owner approval, and rolls back the isolated overlay", () =>
     withService((service) =>
       Effect.gen(function* () {

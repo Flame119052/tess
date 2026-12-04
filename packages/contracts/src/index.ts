@@ -40,6 +40,7 @@ export * from "./voiceModules.ts";
 export * from "./tessRuntime.ts";
 export * from "./tessRsi.ts";
 export * from "./tessMind.ts";
+export * from "./tessHome.ts";
 export * from "./pullRequest.ts";
 export * from "./pullRequestReviewGuide.ts";
 export * from "./issue.ts";

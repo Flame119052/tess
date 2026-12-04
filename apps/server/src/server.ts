@@ -91,6 +91,8 @@ import * as TessRsiService from "./tess/rsi/TessRsiService.ts";
 import * as TessMindIdleScheduler from "./tess/mind/TessMindIdleScheduler.ts";
 import * as TessMindPrivacyEraser from "./tess/mind/TessMindPrivacyEraser.ts";
 import * as TessMindHttp from "./tess/mind/http.ts";
+import * as TessHomeService from "./tess/home/TessHomeService.ts";
+import * as TessHomeHttp from "./tess/home/http.ts";
 import * as TessMindService from "./tess/mind/TessMindService.ts";
 import * as TessNotificationService from "./tess/TessNotificationService.ts";
 import * as TessPrivacyService from "./tess/TessPrivacyService.ts";
@@ -1017,12 +1019,18 @@ const layerTessIntent = TessIntentDecisionService.layer.pipe(
   Layer.provide(layerTessContext),
   Layer.provide(TessTraceRecorder.layer),
 );
+const layerTessHome = TessHomeService.layer.pipe(Layer.provide(TessKernel.layer));
+const layerTessHomePrivacy = TessHomeService.layerPrivacyEraser.pipe(
+  Layer.provide(layerTessPrivacy),
+  Layer.provide(layerTessHome),
+);
 const layerTessRsi = Layer.unwrap(
   Effect.map(ServerConfig.ServerConfig, (config) => TessRsiService.layer(config.stateDir)),
-).pipe(Layer.provide(layerTessMind));
+).pipe(Layer.provide(layerTessMind), Layer.provide(layerTessHome));
 const layerTessMindIdle = TessMindIdleScheduler.layer.pipe(
   Layer.provide(layerTessMind),
   Layer.provide(layerTessRsi),
+  Layer.provide(layerTessHome),
   Layer.provide(TessSessionLifecycle.layer),
   Layer.provide(layerHostPowerMonitor),
   Layer.provide(layerBackground),
@@ -1045,6 +1053,8 @@ const layerTessRuntime = Layer.mergeAll(
   layerTessNotifications,
   layerTessPrivacy,
   layerTessMindPrivacy,
+  layerTessHome,
+  layerTessHomePrivacy,
 );
 
 const layerMakeRoutes = Layer.mergeAll(
@@ -1081,6 +1091,7 @@ const layerMakeRoutes = Layer.mergeAll(
     // tess: Tess's fast agent runtime routes
     TessHttp.layer,
     TessMindHttp.layer,
+    TessHomeHttp.layer,
   ),
   McpHttpServer.layer.pipe(
     Layer.provide(TessKernel.layer), // tess: database lifetime belongs to this server.

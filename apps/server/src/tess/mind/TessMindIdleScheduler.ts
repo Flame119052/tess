@@ -7,6 +7,7 @@ import * as Schedule from "effect/Schedule";
 
 import { BackgroundPolicy } from "../../background/BackgroundPolicy.ts";
 import { HostPowerMonitor } from "../../background/HostPowerMonitor.ts";
+import { TessHomeService } from "../home/TessHomeService.ts";
 import { TessRsiService } from "../rsi/TessRsiService.ts";
 import { TessSessionLifecycle } from "../TessSessionLifecycle.ts";
 import { TessMindService } from "./TessMindService.ts";
@@ -23,6 +24,7 @@ const CYCLE_EVERY_MS = 24 * 3_600_000;
 export const makeIdleTick = Effect.fn("TessMindIdleScheduler.tick")(function* (deps: {
   readonly mind: TessMindService["Service"];
   readonly rsi: Option.Option<TessRsiService["Service"]>;
+  readonly home?: Option.Option<TessHomeService["Service"]>;
   readonly idle: Effect.Effect<boolean>;
   readonly last: Ref.Ref<{ readonly dream: number; readonly cycle: number }>;
 }) {
@@ -33,6 +35,8 @@ export const makeIdleTick = Effect.fn("TessMindIdleScheduler.tick")(function* (d
   if (now - last.dream >= DREAM_EVERY_MS) {
     yield* Ref.update(deps.last, (l) => ({ ...l, dream: now }));
     yield* deps.mind.dream({});
+    // Dreaming also tidies scratch: every step is reversible and journaled.
+    if (deps.home && Option.isSome(deps.home)) yield* deps.home.value.tidy.pipe(Effect.ignore);
   }
   if (Option.isSome(deps.rsi) && now - last.cycle >= CYCLE_EVERY_MS) {
     const page = yield* deps.rsi.value.approvalPage();
@@ -49,6 +53,7 @@ export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const mind = yield* TessMindService;
     const rsi = yield* Effect.serviceOption(TessRsiService);
+    const home = yield* Effect.serviceOption(TessHomeService);
     const power = yield* Effect.serviceOption(HostPowerMonitor);
     const policy = yield* Effect.serviceOption(BackgroundPolicy);
     const lifecycle = yield* Effect.serviceOption(TessSessionLifecycle);
@@ -61,7 +66,7 @@ export const layer = Layer.effectDiscard(
       return (yield* lifecycle.value.minimumIdleMs) >= IDLE_MS;
     });
     const last = yield* Ref.make({ dream: 0, cycle: 0 });
-    yield* makeIdleTick({ mind, rsi, idle, last }).pipe(
+    yield* makeIdleTick({ mind, rsi, home, idle, last }).pipe(
       Effect.ignore,
       Effect.repeat(Schedule.spaced("15 minutes")),
       Effect.delay("10 minutes"),

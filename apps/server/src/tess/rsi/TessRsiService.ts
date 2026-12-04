@@ -27,6 +27,7 @@ import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
+import { TessHomeService } from "../home/TessHomeService.ts";
 import { TessMindService } from "../mind/TessMindService.ts";
 
 import * as TessRsiArchive from "./TessRsiArchive.ts";
@@ -185,6 +186,7 @@ const make = Effect.fn("TessRsiService.make")(function* (rsiDir: string) {
   const archive = yield* TessRsiArchive.TessRsiArchive;
   const ledger = yield* TessRsiLedger.TessRsiLedger;
   const mindOption = yield* Effect.serviceOption(TessMindService);
+  const homeOption = yield* Effect.serviceOption(TessHomeService);
   const fileSystem = yield* FileSystem.FileSystem;
   // The kill switch and mind-knob proposals outlive a restart: an applied knob change persists,
   // so its rollback must too.
@@ -215,6 +217,23 @@ const make = Effect.fn("TessRsiService.make")(function* (rsiDir: string) {
 
   const serviceError = (code: TessRsiServiceError["code"], detail: string, cause?: unknown) =>
     new TessRsiServiceError({ code, detail, ...(cause !== undefined ? { cause } : {}) });
+
+  // Tess's home repo records each proposal as a branch and each approval as one commit. A
+  // proposal the commit guard refuses is never applied.
+  const homeRecord = (proposal: TessRsiProposal) => ({
+    id: proposal.id,
+    title: proposal.title,
+    artifact: proposal.artifact,
+  });
+  const homeBestEffort = <A>(
+    work: (home: TessHomeService["Service"]) => Effect.Effect<A, unknown>,
+  ) =>
+    Option.isSome(homeOption)
+      ? work(homeOption.value).pipe(
+          Effect.asVoid,
+          Effect.catchCause((cause) => Effect.logWarning("Tess home repo was not updated", cause)),
+        )
+      : Effect.void;
 
   const status: TessRsiService["Service"]["status"] = Effect.fn("TessRsiService.status")(
     function* () {
@@ -329,6 +348,7 @@ const make = Effect.fn("TessRsiService.make")(function* (rsiDir: string) {
       }
     }
     for (const proposal of result.proposals) {
+      yield* homeBestEffort((home) => home.propose(homeRecord(proposal)));
       yield* publish({
         type: "proposal_created",
         at,
@@ -421,9 +441,27 @@ const make = Effect.fn("TessRsiService.make")(function* (rsiDir: string) {
         `Proposal ${proposal.id} is ${proposal.status}.`,
       );
     }
-    if (request.approved && proposal.artifact.kind === "mind-policy") {
-      yield* applyMindPolicy(proposal, proposal.artifact.before, proposal.artifact.after);
+    if (request.approved && Option.isSome(homeOption)) {
+      yield* homeOption.value
+        .accept(homeRecord(proposal))
+        .pipe(
+          Effect.mapError((cause) =>
+            serviceError(
+              "engine_failed",
+              cause.code === "refused"
+                ? `Tess's home repo refused this change: ${cause.detail}`
+                : "Could not record the change in Tess's home repo.",
+              cause,
+            ),
+          ),
+        );
     }
+    if (request.approved && proposal.artifact.kind === "mind-policy") {
+      yield* applyMindPolicy(proposal, proposal.artifact.before, proposal.artifact.after).pipe(
+        Effect.tapError(() => homeBestEffort((home) => home.revert(proposal.id))),
+      );
+    }
+    if (!request.approved) yield* homeBestEffort((home) => home.reject(proposal.id));
     const at = yield* nowIso;
     const next: TessRsiProposal = {
       ...proposal,
@@ -537,6 +575,7 @@ const make = Effect.fn("TessRsiService.make")(function* (rsiDir: string) {
       if (proposal.artifact.kind === "mind-policy") {
         yield* applyMindPolicy(proposal, proposal.artifact.after, proposal.artifact.before);
       }
+      yield* homeBestEffort((home) => home.revert(proposal.id));
       const at = yield* nowIso;
       const restoredArtifact = {
         ...proposal.artifact,

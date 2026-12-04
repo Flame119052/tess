@@ -12,6 +12,7 @@ import * as TessKernel from "./TessKernelService.ts";
 import * as TessPrivacyService from "./TessPrivacyService.ts";
 import * as TessSessionArchiveService from "./TessSessionArchiveService.ts";
 import * as TessTraceRecorder from "./TessTraceRecorder.ts";
+import * as TessHomeService from "./home/TessHomeService.ts";
 import * as TessMindPrivacyEraser from "./mind/TessMindPrivacyEraser.ts";
 import * as TessMindService from "./mind/TessMindService.ts";
 
@@ -121,7 +122,11 @@ it.effect("erases one incident from archives, traces, and SQLite memory with ver
 );
 
 const layerConfig = ServerConfig.layerTest(".", { prefix: "t3-tess-privacy-mind-" });
-const layerWithMind = TessMindPrivacyEraser.layer.pipe(
+const layerWithMind = Layer.mergeAll(
+  TessMindPrivacyEraser.layer,
+  TessHomeService.layerPrivacyEraser,
+).pipe(
+  Layer.provideMerge(TessHomeService.layer),
   Layer.provideMerge(TessMindService.layer),
   Layer.provideMerge(TessPrivacyService.layer),
   Layer.provideMerge(TessSessionArchiveService.layer),
@@ -133,7 +138,7 @@ const layerWithMind = TessMindPrivacyEraser.layer.pipe(
 );
 
 it.effect(
-  "erases an incident from the mind and its dreams too: the canary is in no file afterwards",
+  "erases an incident from the mind, its dreams and Tess's scratch: the canary is in no file afterwards",
   () =>
     Effect.gen(function* () {
       const privacy = yield* TessPrivacyService.TessPrivacyService;
@@ -143,8 +148,12 @@ it.effect(
       const mind = yield* TessMindService.TessMindService;
       const config = yield* ServerConfig.ServerConfig;
       const fs = yield* FileSystem.FileSystem;
+      const home = yield* TessHomeService.TessHomeService;
       const canary = "canary-locker-4417";
       const sessionId = "erase-mind-session";
+      const scratch = yield* home.resolveScratchTarget({ title: "Gym locker notes" });
+      yield* fs.writeFileString(`${scratch.path}/codes.md`, `locker: ${canary}\n`);
+      yield* home.finishScratchTask({ path: scratch.path, summary: "Saved the locker code." });
 
       yield* archives.recordTurn({
         sessionId,
@@ -232,5 +241,19 @@ it.effect(
         if (Buffer.from(bytes).includes(canary)) leaks.push(file);
       }
       expect(leaks).toEqual([]);
+      // Git history would outlive the erase, so the home repo now refuses the token outright.
+      const refused = yield* home
+        .propose({
+          id: "p-canary",
+          title: "Remember the locker",
+          artifact: {
+            kind: "mind-policy",
+            label: "note",
+            before: "{}",
+            after: JSON.stringify({ note: canary }),
+          },
+        })
+        .pipe(Effect.flip);
+      expect(refused.detail).toContain("erased incident");
     }).pipe(Effect.provide(layerWithMind), Effect.provide(NodeServices.layer), Effect.scoped),
 );

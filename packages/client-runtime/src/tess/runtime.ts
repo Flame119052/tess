@@ -17,6 +17,9 @@ import {
   TESS_MIND_TRAITS_PATH,
   TESS_MIND_VOICE_AFFECT_PATH,
   TESS_MIND_WEEKLY_PATH,
+  TESS_HOME_RESTORE_PATH,
+  TESS_HOME_STATUS_PATH,
+  TESS_HOME_TIDY_PATH,
   TESS_RSI_APPROVAL_DECISION_PATH,
   TESS_RSI_APPROVAL_PAGE_PATH,
   TESS_RSI_CYCLE_PATH,
@@ -57,6 +60,8 @@ import {
   type TessMindTraitDecisionRequest,
   type TessMindVoiceAffectRequest,
   type TessMindWeeklyPage,
+  type TessHomeStatus,
+  type TessTidyRestoreRequest,
   DEFAULT_TESS_SESSION_ID,
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_ACTIVITY_PATH,
@@ -1508,6 +1513,13 @@ export const runTessMindDream = mindPost<Req<typeof TessMindDreamRequest>, TessM
   TESS_MIND_DREAM_PATH,
 );
 export const getTessMindWeekly = mindGet<TessMindWeeklyPage>(TESS_MIND_WEEKLY_PATH);
+
+export const getTessHome = mindGet<TessHomeStatus>(TESS_HOME_STATUS_PATH);
+export const tidyTessHome = (prepared: PreparedConnection, fetchFn: Fetch = globalThis.fetch) =>
+  postJson(prepared, TESS_HOME_TIDY_PATH, {}, fetchFn) as Promise<TessHomeStatus>;
+export const restoreTessTidy = mindPost<TessTidyRestoreRequest, TessHomeStatus>(
+  TESS_HOME_RESTORE_PATH,
+);
 
 export const getTessRsiApprovalPage = mindGet<TessRsiApprovalPage>(TESS_RSI_APPROVAL_PAGE_PATH);
 export const decideTessRsiProposal = mindPost<
