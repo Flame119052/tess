@@ -364,12 +364,23 @@ describe("DesktopLinuxUrlHandler", () => {
     });
   });
 
-  it.effect("writes the portal identity without claiming the URL scheme in development", () => {
+  it.effect("does nothing off Linux", () => {
     const nonLinux = emptyRecording();
-    const unpackaged = emptyRecording();
 
     return Effect.gen(function* () {
       yield* runRegister(nonLinux, { environment: { platform: "darwin" } });
+
+      assert.deepEqual(nonLinux.files, []);
+      assert.deepEqual(nonLinux.commands, []);
+    });
+  });
+
+  // An unpacked build writes the same entry, so it must claim the scheme too: a launch from a
+  // .desktop entry otherwise leaves t3code:// links with no handler and they never arrive.
+  it.effect("claims the URL scheme from an unpacked build, without installing icons", () => {
+    const unpackaged = emptyRecording();
+
+    return Effect.gen(function* () {
       yield* runRegister(unpackaged, {
         environment: {
           isPackaged: false,
@@ -377,12 +388,19 @@ describe("DesktopLinuxUrlHandler", () => {
         },
       });
 
-      assert.deepEqual(nonLinux.files, []);
       assert.equal(
         unpackaged.files[0]?.path,
         "/home/alice/.local/share/applications/com.t3tools.T3Code.Development.desktop",
       );
-      assert.deepEqual(unpackaged.commands, []);
+      assert.deepEqual(
+        unpackaged.commands.map(({ command }) => command),
+        ["update-desktop-database", "xdg-mime"],
+      );
+      // No icon files beside the entry: they come from the packaged bundle.
+      assert.deepEqual(
+        unpackaged.files.slice(1).map(({ path }) => path),
+        [],
+      );
     });
   });
 
@@ -604,12 +622,25 @@ const themeIconFixture = (source: Uint8Array) =>
 const iconCacheRuns = (run: ThemeIconRun) =>
   run.commands.filter(({ command }) => command === "gtk-update-icon-cache").length;
 
+/**
+ * The app id spellings below differ only in case, so a case-insensitive filesystem (the macOS
+ * default) stores them as one file and cannot show the behavior these two tests describe.
+ */
+const caseInsensitiveFileSystem = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-case-probe-" });
+  yield* fileSystem.writeFile(path.join(directory, "probe"), new Uint8Array([1]));
+  return yield* fileSystem.exists(path.join(directory, "PROBE"));
+});
+
 it.layer(NodeServices.layer)("DesktopLinuxUrlHandler theme icons", (it) => {
   it.effect("installs both app id spellings without creating an icon cache", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const icon = new Uint8Array([137, 80, 78, 71, 1, 2, 3]);
+      if (yield* caseInsensitiveFileSystem) return;
       const fixture = yield* themeIconFixture(icon);
       const run: ThemeIconRun = { root: fixture.root, commands: [] };
 
@@ -638,6 +669,7 @@ it.layer(NodeServices.layer)("DesktopLinuxUrlHandler theme icons", (it) => {
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
+      if (yield* caseInsensitiveFileSystem) return;
       const fixture = yield* themeIconFixture(new Uint8Array([1, 2, 3]));
       yield* fixture.seedCache;
       const lower = path.join(fixture.appsDir, "com.t3tools.t3code.png");
