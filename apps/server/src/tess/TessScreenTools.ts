@@ -78,157 +78,173 @@ const act = (
     say,
   );
 
+/** Screen tools that only look; the rest drive input and need computer use on the caller. */
+const SCREEN_OBSERVE_TOOLS: ReadonlySet<string> = new Set([
+  "screen_status",
+  "screen_windows",
+  "screen_capture",
+]);
+
 const makeTessScreenTools = (
   service: ScreenControlService["Service"],
-): ReadonlyArray<TessToolRegistry.TessToolDefinition> => [
-  {
-    name: "screen_status",
-    description:
-      "Inspect the user's real screen: permission state, visible windows, and whether Tess control is active.",
-    parameters: schema({}),
-    riskLevel: "read",
-    execute: () => run(service.status({}), "I checked the screen."),
-  },
-  {
-    name: "screen_start",
-    description:
-      "Start explicit control of the user's real screen. Use only when the user asks for screen control rather than hidden automation.",
-    parameters: schema({ label: { type: "string" } }),
-    riskLevel: "destructive",
-    describeConfirmation: () => "Start controlling your real screen? You can stop it at any time.",
-    execute: (args) =>
-      run(
-        service.start(typeof args.label === "string" ? { label: args.label } : {}),
-        "Screen control is on.",
-      ),
-  },
-  {
-    name: "screen_windows",
-    description:
-      "List visible windows on the user's real screen with app names, titles, and process IDs.",
-    parameters: schema({}),
-    riskLevel: "read",
-    execute: () => act(service, () => ({ kind: "windows" }), "I listed the windows."),
-  },
-  {
-    name: "screen_capture",
-    description: "Capture the real screen or one visible window. Returns a PNG image payload.",
-    parameters: schema({ windowId: { type: "number" } }),
-    riskLevel: "read",
-    execute: (args) =>
-      act(
-        service,
-        () => ({
-          kind: "capture",
-          ...(typeof args.windowId === "number" ? { windowId: args.windowId } : {}),
-        }),
-        "I captured the screen.",
-      ),
-  },
-  {
-    name: "screen_click",
-    description:
-      "Click coordinates in an app on the user's real screen. Requires confirmation because it can activate controls.",
-    parameters: schema(
+): ReadonlyArray<TessToolRegistry.TessToolDefinition> =>
+  TessToolRegistry.withToolDevice(
+    (name) => ({
+      operation: SCREEN_OBSERVE_TOOLS.has(name) ? "screen_observe" : "computer_use",
+      userSurface: true,
+    }),
+    [
       {
-        pid: { type: "number" },
-        x: { type: "number" },
-        y: { type: "number" },
-        button: { type: "string", enum: ["left", "middle", "right"] },
+        name: "screen_status",
+        description:
+          "Inspect the user's real screen: permission state, visible windows, and whether Tess control is active.",
+        parameters: schema({}),
+        riskLevel: "read",
+        execute: () => run(service.status({}), "I checked the screen."),
       },
-      ["pid", "x", "y"],
-    ),
-    riskLevel: "destructive",
-    describeConfirmation: (args) =>
-      `Click at (${String(args.x)}, ${String(args.y)}) on your real screen?`,
-    execute: (args) =>
-      act(
-        service,
-        () => ({
-          kind: "click",
-          pid: pid(args),
-          x: point(args, "x"),
-          y: point(args, "y"),
-          ...(typeof args.button === "string"
-            ? { button: args.button as "left" | "middle" | "right" }
-            : {}),
-        }),
-        "I clicked the screen.",
-      ),
-  },
-  {
-    name: "screen_type",
-    description:
-      "Type text into an app on the user's real screen. Requires confirmation because text may submit or change data.",
-    parameters: schema({ pid: { type: "number" }, text: { type: "string" } }, ["pid", "text"]),
-    riskLevel: "destructive",
-    describeConfirmation: () => "Type text into the app on your real screen?",
-    execute: (args) =>
-      act(
-        service,
-        () => ({ kind: "type", pid: pid(args), text: text(args, "text") }),
-        "I typed it.",
-      ),
-  },
-  {
-    name: "screen_key",
-    description: "Press a key or shortcut in an app on the user's real screen.",
-    parameters: schema(
       {
-        pid: { type: "number" },
-        key: { type: "string" },
-        modifiers: { type: "array", items: { type: "string" } },
+        name: "screen_start",
+        description:
+          "Start explicit control of the user's real screen. Use only when the user asks for screen control rather than hidden automation.",
+        parameters: schema({ label: { type: "string" } }),
+        riskLevel: "destructive",
+        describeConfirmation: () =>
+          "Start controlling your real screen? You can stop it at any time.",
+        execute: (args) =>
+          run(
+            service.start(typeof args.label === "string" ? { label: args.label } : {}),
+            "Screen control is on.",
+          ),
       },
-      ["pid", "key"],
-    ),
-    riskLevel: "destructive",
-    describeConfirmation: (args) => `Press ${String(args.key ?? "the key")} on your real screen?`,
-    execute: (args) =>
-      act(
-        service,
-        () => ({
-          kind: "key",
-          pid: pid(args),
-          key: text(args, "key"),
-          modifiers: Array.isArray(args.modifiers)
-            ? args.modifiers.filter(
-                (m): m is "Shift" | "Control" | "Alt" | "Meta" =>
-                  m === "Shift" || m === "Control" || m === "Alt" || m === "Meta",
-              )
-            : [],
-        }),
-        "I pressed the key.",
-      ),
-  },
-  {
-    name: "screen_scroll",
-    description: "Scroll an app on the user's real screen.",
-    parameters: schema(
-      { pid: { type: "number" }, deltaX: { type: "number" }, deltaY: { type: "number" } },
-      ["pid"],
-    ),
-    riskLevel: "reversible",
-    execute: (args) =>
-      act(
-        service,
-        () => ({
-          kind: "scroll",
-          pid: pid(args),
-          deltaX: typeof args.deltaX === "number" ? args.deltaX : 0,
-          deltaY: typeof args.deltaY === "number" ? args.deltaY : 0,
-        }),
-        "I scrolled.",
-      ),
-  },
-  {
-    name: "screen_stop",
-    description:
-      "Immediately stop Tess's control of the user's real screen. This is the reverse action and kill switch for screen control.",
-    parameters: schema({}),
-    riskLevel: "reversible",
-    execute: () => run(service.stop({ reason: "user stop" }), "Screen control is off."),
-  },
-];
+      {
+        name: "screen_windows",
+        description:
+          "List visible windows on the user's real screen with app names, titles, and process IDs.",
+        parameters: schema({}),
+        riskLevel: "read",
+        execute: () => act(service, () => ({ kind: "windows" }), "I listed the windows."),
+      },
+      {
+        name: "screen_capture",
+        description: "Capture the real screen or one visible window. Returns a PNG image payload.",
+        parameters: schema({ windowId: { type: "number" } }),
+        riskLevel: "read",
+        execute: (args) =>
+          act(
+            service,
+            () => ({
+              kind: "capture",
+              ...(typeof args.windowId === "number" ? { windowId: args.windowId } : {}),
+            }),
+            "I captured the screen.",
+          ),
+      },
+      {
+        name: "screen_click",
+        description:
+          "Click coordinates in an app on the user's real screen. Requires confirmation because it can activate controls.",
+        parameters: schema(
+          {
+            pid: { type: "number" },
+            x: { type: "number" },
+            y: { type: "number" },
+            button: { type: "string", enum: ["left", "middle", "right"] },
+          },
+          ["pid", "x", "y"],
+        ),
+        riskLevel: "destructive",
+        describeConfirmation: (args) =>
+          `Click at (${String(args.x)}, ${String(args.y)}) on your real screen?`,
+        execute: (args) =>
+          act(
+            service,
+            () => ({
+              kind: "click",
+              pid: pid(args),
+              x: point(args, "x"),
+              y: point(args, "y"),
+              ...(typeof args.button === "string"
+                ? { button: args.button as "left" | "middle" | "right" }
+                : {}),
+            }),
+            "I clicked the screen.",
+          ),
+      },
+      {
+        name: "screen_type",
+        description:
+          "Type text into an app on the user's real screen. Requires confirmation because text may submit or change data.",
+        parameters: schema({ pid: { type: "number" }, text: { type: "string" } }, ["pid", "text"]),
+        riskLevel: "destructive",
+        describeConfirmation: () => "Type text into the app on your real screen?",
+        execute: (args) =>
+          act(
+            service,
+            () => ({ kind: "type", pid: pid(args), text: text(args, "text") }),
+            "I typed it.",
+          ),
+      },
+      {
+        name: "screen_key",
+        description: "Press a key or shortcut in an app on the user's real screen.",
+        parameters: schema(
+          {
+            pid: { type: "number" },
+            key: { type: "string" },
+            modifiers: { type: "array", items: { type: "string" } },
+          },
+          ["pid", "key"],
+        ),
+        riskLevel: "destructive",
+        describeConfirmation: (args) =>
+          `Press ${String(args.key ?? "the key")} on your real screen?`,
+        execute: (args) =>
+          act(
+            service,
+            () => ({
+              kind: "key",
+              pid: pid(args),
+              key: text(args, "key"),
+              modifiers: Array.isArray(args.modifiers)
+                ? args.modifiers.filter(
+                    (m): m is "Shift" | "Control" | "Alt" | "Meta" =>
+                      m === "Shift" || m === "Control" || m === "Alt" || m === "Meta",
+                  )
+                : [],
+            }),
+            "I pressed the key.",
+          ),
+      },
+      {
+        name: "screen_scroll",
+        description: "Scroll an app on the user's real screen.",
+        parameters: schema(
+          { pid: { type: "number" }, deltaX: { type: "number" }, deltaY: { type: "number" } },
+          ["pid"],
+        ),
+        riskLevel: "reversible",
+        execute: (args) =>
+          act(
+            service,
+            () => ({
+              kind: "scroll",
+              pid: pid(args),
+              deltaX: typeof args.deltaX === "number" ? args.deltaX : 0,
+              deltaY: typeof args.deltaY === "number" ? args.deltaY : 0,
+            }),
+            "I scrolled.",
+          ),
+      },
+      {
+        name: "screen_stop",
+        description:
+          "Immediately stop Tess's control of the user's real screen. This is the reverse action and kill switch for screen control.",
+        parameters: schema({}),
+        riskLevel: "reversible",
+        execute: () => run(service.stop({ reason: "user stop" }), "Screen control is off."),
+      },
+    ],
+  );
 
 export const layerTessScreenToolRegistration = Layer.effectDiscard(
   Effect.gen(function* () {

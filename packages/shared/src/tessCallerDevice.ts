@@ -1,7 +1,9 @@
 import type {
   TessCallerDeviceOperation,
   TessCallerDeviceRoute,
+  TessCallerOwnerAuthenticationMethod,
   TessCallingDeviceCapabilities,
+  TessDeviceRouteDecision,
 } from "@t3tools/contracts";
 
 const capabilityForOperation = (
@@ -82,4 +84,64 @@ export function resolveCallerDeviceTrust(input: {
   return enrolledDevice === undefined
     ? undefined
     : { trustedKey: enrolledDevice.publicKey, source: "enrolled" };
+}
+
+/** Operations bound to the owner's body: mic, speakers, face, fingerprint. They run where the owner is. */
+const OWNER_BOUND_OPERATIONS: ReadonlySet<TessCallerDeviceOperation> = new Set([
+  "voice_input",
+  "tts_output",
+  "face_verify",
+  "biometric_verify",
+]);
+
+/**
+ * Picks the machine for one device-bound tool call. Advertised capabilities only route; the
+ * caller's own server still decides whether the use is allowed. When the caller is chosen and
+ * then refuses or is unreachable, the call fails — it never quietly borrows the host's device.
+ */
+export function chooseTessToolDevice(input: {
+  readonly operation: TessCallerDeviceOperation;
+  /** The tool acts on the owner's own screen or browser. Owner-bound operations always do. */
+  readonly userSurface?: boolean;
+  readonly hostEnvironmentId: string;
+  readonly hostDevice: TessCallingDeviceCapabilities;
+  readonly callingDevice?: TessCallingDeviceCapabilities | undefined;
+}): TessDeviceRouteDecision {
+  const { operation, callingDevice } = input;
+  const callerEnvironmentId = callingDevice?.environmentId;
+  if (callerEnvironmentId !== undefined && callerEnvironmentId === input.hostEnvironmentId) {
+    return { operation, target: "host", reason: "caller_is_host" };
+  }
+  const callerCan =
+    callerEnvironmentId !== undefined &&
+    callingDevice !== undefined &&
+    capabilityForOperation(callingDevice, operation);
+  const hostCan = capabilityForOperation(input.hostDevice, operation);
+  const userSurface = input.userSurface === true || OWNER_BOUND_OPERATIONS.has(operation);
+  if (callerCan && userSurface) {
+    return { operation, target: "caller", reason: "user_surface", callerEnvironmentId };
+  }
+  if (hostCan) return { operation, target: "host", reason: "host_has_device" };
+  if (callerCan) {
+    return { operation, target: "caller", reason: "host_lacks_device", callerEnvironmentId };
+  }
+  return { operation, target: "unavailable", reason: "no_device" };
+}
+
+/**
+ * The owner-proof order on a caller. Phones prove with Face ID and fall back to the device
+ * passcode only when no biometric is enrolled; a passcode never stands in for a failed face.
+ */
+export function callerOwnerProofOrder(
+  device: TessCallingDeviceCapabilities,
+): ReadonlyArray<TessCallerOwnerAuthenticationMethod> {
+  const declared = new Set(device.ownerAuthenticationMethods ?? []);
+  if (device.face === true) declared.add("face");
+  if (device.touchId) declared.add("touchid");
+  if (device.platformBiometric === true) declared.add("platform_biometric");
+  const biometric = (["face", "touchid", "platform_biometric"] as const).filter((method) =>
+    declared.has(method),
+  );
+  if (biometric.length > 0) return biometric;
+  return declared.has("device_passcode") ? ["device_passcode"] : [];
 }

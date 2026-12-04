@@ -2,8 +2,13 @@ import { describe, expect, it } from "@effect/vitest";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- caller-attestation tests need real P-256 keys.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodePath from "@effect/platform-node/NodePath";
 import {
+  AuthOrchestrationOperateScope,
+  EnvironmentId,
+  type ExecutionEnvironmentDescriptor,
   type IdentityEnrolledDevice,
   type IdentityVerificationResult,
   type IdentityVerificationStatus,
@@ -11,6 +16,11 @@ import {
   ProjectId,
   ThreadId,
   type TessRuntimeSessionEvent,
+  TESS_CALLER_DEVICES_GRANT_PATH,
+  TESS_CALLER_DEVICES_PATH,
+  TESS_CALLER_DEVICES_REVOKE_PATH,
+  TessCallerDeviceState,
+  type TessCallingDeviceCapabilities,
   type TessRuntimeStreamEvent,
   type TessTraceMessage,
 } from "@t3tools/contracts";
@@ -23,16 +33,28 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientRequest,
+  HttpRouter,
+  HttpServer,
+} from "effect/http";
 
 import {
   callerDeviceHasOperation,
   chooseTessCallerDeviceRoute,
 } from "@t3tools/shared/tessCallerDevice";
 
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as IdentityVerification from "../identity/IdentityVerificationService.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
 import type { ActiveThreadListEntry } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -49,6 +71,12 @@ import * as TessSpeakerIdentityPolicy from "./TessSpeakerIdentityPolicy.ts";
 import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
 import * as TessTraceRecorder from "./TessTraceRecorder.ts";
+import * as TessCallerDeviceBridge from "./TessCallerDeviceBridge.ts";
+import * as TessCallerDevicesHttp from "./callerDevices/http.ts";
+import * as TessCallerDeviceGrants from "./callerDevices/TessCallerDeviceGrants.ts";
+import * as TessCallerDeviceRemote from "./callerDevices/TessCallerDeviceRemote.ts";
+import * as TessDeviceToolRouter from "./callerDevices/TessDeviceToolRouter.ts";
+import * as TessLocalDevices from "./callerDevices/TessLocalDevices.ts";
 
 type Chunk = TessModelClient.TessModelStreamChunk;
 type Step = Stream.Stream<Chunk>;
@@ -182,6 +210,8 @@ const unavailableIdentity = IdentityVerification.IdentityVerificationService.of(
       operations: [...input.operations],
     }),
   removeEnrolledDevice: () => Effect.succeed(false),
+  signDevicePayload: () =>
+    Effect.succeed({ deviceId: "fake-device", publicKey: "fake-key", signature: "fake-signature" }),
 });
 
 const readyIdentityStatus: IdentityVerificationStatus = {
@@ -303,6 +333,12 @@ const makeFakeIdentity = (options: FakeIdentityOptions = {}) =>
           operations: [...input.operations],
         }),
       removeEnrolledDevice: () => Effect.succeed(false),
+      signDevicePayload: () =>
+        Effect.succeed({
+          deviceId: "fake-device",
+          publicKey: "fake-key",
+          signature: "fake-signature",
+        }),
     });
     return { service, verifyInputs, consumedActions };
   });
@@ -397,6 +433,10 @@ interface RuntimeOptions {
   readonly fallbackAuth?: TessEntityAuthService.TessEntityAuthService["Service"];
   /** Owner-speaker result returned by the small plug-in boundary; unavailable unless named. */
   readonly speakerMatch?: "matched" | "mismatched" | "unavailable";
+  /** Caller-device routing (router and bridge); absent unless a test wires a calling computer. */
+  readonly deviceLayer?: Layer.Layer<
+    TessDeviceToolRouter.TessDeviceToolRouter | TessCallerDeviceBridge.TessCallerDeviceBridge
+  >;
 }
 
 /** A driver that would reach a real CLI; tests that do not name one must never call it. */
@@ -445,6 +485,7 @@ const layerRuntime = (options: RuntimeOptions, requests: Requests) =>
         options.identity ?? unavailableIdentity,
       ),
     ),
+    Layer.provide(options.deviceLayer ?? Layer.empty),
     Layer.provide(
       options.fallbackAuth === undefined
         ? Layer.empty
@@ -547,6 +588,8 @@ interface TestCallerKey {
   readonly deviceId: string;
   readonly publicKey: string;
   readonly enrolledDevice: IdentityEnrolledDevice;
+  /** Signs a device payload the way `IdentityVerificationService.signDevicePayload` does. */
+  readonly sign: (payload: string) => IdentityVerification.IdentityDevicePayloadSignature;
   readonly attest: (input: {
     readonly action: string;
     readonly requestId: string;
@@ -573,7 +616,7 @@ const testAttestationPayload = (
   ]);
 
 /** A real P-256 caller key, so runtime tests verify the same signatures production verifies. */
-const makeTestCallerKey = (environmentId = "env-imac"): TestCallerKey => {
+const makeTestCallerKey = (environmentId = "env-imac", label = "Krish's iMac"): TestCallerKey => {
   const pair = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
   const publicJwk = pair.publicKey.export({ format: "jwk" }) as { x: string; y: string };
   const privateJwk = pair.privateKey.export({ format: "jwk" }) as {
@@ -595,7 +638,7 @@ const makeTestCallerKey = (environmentId = "env-imac"): TestCallerKey => {
     enrolledDevice: {
       deviceId,
       environmentId,
-      label: "Krish's iMac",
+      label,
       algorithm: "ES256",
       publicKey,
       keyStorage: "keychain",
@@ -603,6 +646,15 @@ const makeTestCallerKey = (environmentId = "env-imac"): TestCallerKey => {
       source: "pairing",
       operations: ["face_verify", "biometric_verify"],
     },
+    sign: (payload) => ({
+      deviceId,
+      publicKey,
+      signature: NodeCrypto.sign(
+        "sha256",
+        Buffer.from(payload),
+        NodeCrypto.createPrivateKey({ key: privateJwk, format: "jwk" }),
+      ).toString("base64url"),
+    }),
     attest: ({ action, requestId, method }) => {
       const unsigned = {
         verified: true as const,
@@ -2041,5 +2093,294 @@ describe("TessRuntimeService", () => {
           }),
       );
     }).pipe(Effect.scoped),
+  );
+});
+
+const CALLER_PEER_TOKEN = "peer-link-token";
+
+/** A screen tool tagged for the owner's own surface; `where` records which machine ran it. */
+const screenCaptureTool = (where: string, ranOn: Ref.Ref<ReadonlyArray<string>>) =>
+  TessToolRegistry.withToolDevice({ operation: "screen_observe", userSurface: true }, [
+    {
+      name: "screen_capture",
+      description: "Capture the owner's screen.",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+      riskLevel: "read",
+      execute: () =>
+        Ref.update(ranOn, (seen) => [...seen, where]).pipe(
+          Effect.as({ output: JSON.stringify({ capturedOn: where }) }),
+        ),
+    },
+  ]);
+
+/** The iMac's own server: camera, screen and a pinned key, but no microphone of its own here. */
+const imacMachine = (key: TestCallerKey): TessCallingDeviceCapabilities => ({
+  microphone: true,
+  speakers: true,
+  camera: true,
+  face: true,
+  touchId: false,
+  platformBiometric: false,
+  platformPasskey: false,
+  hardwarePasskey: false,
+  screen: true,
+  computerUse: true,
+  pairedBrowser: false,
+  platform: "macos",
+  environmentId: "env-imac",
+  deviceId: key.deviceId,
+  devicePublicKey: key.publicKey,
+  deviceKeyStorage: "keychain",
+  label: "Krish's iMac",
+});
+
+/** A VPS: no camera, screen, mic, speakers or browser. */
+const sensorlessHost: TessCallingDeviceCapabilities = {
+  microphone: false,
+  speakers: false,
+  camera: false,
+  face: false,
+  touchId: false,
+  platformBiometric: false,
+  platformPasskey: false,
+  hardwarePasskey: false,
+  screen: false,
+  computerUse: false,
+  pairedBrowser: false,
+  platform: "linux",
+  environmentId: "env-vps",
+};
+
+/**
+ * The owner's browser tab on the iMac. The browser itself cannot run a face check, so the
+ * host must reach the iMac's server for it; the screen comes from that same machine.
+ */
+const imacBrowserCaller: TessCallingDeviceCapabilities = {
+  microphone: true,
+  speakers: true,
+  camera: false,
+  face: false,
+  touchId: false,
+  platformBiometric: false,
+  platformPasskey: false,
+  hardwarePasskey: false,
+  screen: true,
+  computerUse: false,
+  pairedBrowser: false,
+  environmentId: "env-imac",
+  label: "Krish's iMac",
+};
+
+const decodeCallerState = Schema.decodeUnknownEffect(TessCallerDeviceState);
+
+/**
+ * A real caller server on a local port: the caller-device routes, grant store and audit log,
+ * over an identity that signs real attestations with the iMac's pinned key.
+ */
+const makeCallerMachine = Effect.fn("test.makeCallerMachine")(function* (input: {
+  readonly callerKey: TestCallerKey;
+  readonly hostKey: TestCallerKey;
+  readonly ranOn: Ref.Ref<ReadonlyArray<string>>;
+}) {
+  const verifiedActions = yield* Ref.make<ReadonlyArray<string>>([]);
+  const identity = IdentityVerification.IdentityVerificationService.of({
+    ...unavailableIdentity,
+    deviceIdentity: Effect.succeed({
+      deviceId: input.callerKey.deviceId,
+      algorithm: "ES256",
+      publicKey: input.callerKey.publicKey,
+      keyStorage: "keychain",
+    }),
+    status: Effect.succeed(readyIdentityStatus),
+    verify: (request) =>
+      Ref.update(verifiedActions, (seen) => [...seen, request.action]).pipe(
+        Effect.as(
+          input.callerKey.attest({
+            action: request.action,
+            requestId: request.requestId ?? "caller-verify",
+            method: request.preferTouchId === true ? "touchid" : "face",
+          }),
+        ),
+      ),
+    enrolledDevices: Effect.succeed([input.hostKey.enrolledDevice]),
+    signDevicePayload: (payload) => Effect.succeed(input.callerKey.sign(payload)),
+  });
+  const services = yield* Layer.build(
+    HttpRouter.serve(TessCallerDevicesHttp.layer, {
+      disableListenLog: true,
+      disableLogger: true,
+    }).pipe(
+      Layer.provideMerge(TessCallerDeviceGrants.layer),
+      Layer.provide(TessToolRegistry.layerWithTools(screenCaptureTool("caller", input.ranOn))),
+      Layer.provide(TessLocalDevices.layerFixed(imacMachine(input.callerKey))),
+      Layer.provide(Layer.succeed(IdentityVerification.IdentityVerificationService, identity)),
+      Layer.provide(
+        Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+          authenticateHttpRequest: () =>
+            Effect.succeed({
+              sessionId: "owner-session",
+              subject: "owner",
+              method: "browser-session-cookie",
+              scopes: [AuthOrchestrationOperateScope],
+            } as unknown as EnvironmentAuth.AuthenticatedSession),
+          authenticateMcpClient: () =>
+            Effect.succeed({
+              sessionId: "peer-session",
+              label: "Tess VPS",
+              access: "full-access",
+              peerLink: true,
+            } as unknown as EnvironmentAuth.McpClientSession),
+        }),
+      ),
+      Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "tess-caller-devices-" })),
+      Layer.provideMerge(NodeHttpServer.layerTest),
+    ),
+  );
+  const server = Context.get(services, HttpServer.HttpServer);
+  const client = Context.get(services, HttpClient.HttpClient);
+  const owner = (path: string, body: unknown) =>
+    client.execute(HttpClientRequest.post(path).pipe(HttpClientRequest.bodyJsonUnsafe(body))).pipe(
+      Effect.flatMap((response) => response.json),
+      Effect.flatMap(decodeCallerState),
+    );
+  const state = client.execute(HttpClientRequest.get(TESS_CALLER_DEVICES_PATH)).pipe(
+    Effect.flatMap((response) => response.json),
+    Effect.flatMap(decodeCallerState),
+  );
+  return {
+    url: HttpServer.formatAddress(server.address),
+    verifiedActions,
+    owner,
+    state,
+  };
+});
+
+/** The host's side of the bridge, reaching the caller only through its peer link. */
+const layerHostDevices = (input: {
+  readonly callerUrl: string;
+  readonly identity: IdentityVerification.IdentityVerificationService["Service"];
+}) =>
+  Layer.mergeAll(TessDeviceToolRouter.layer, TessCallerDeviceBridge.layer).pipe(
+    Layer.provide(TessCallerDeviceRemote.layer),
+    Layer.provide(TessLocalDevices.layerFixed(sensorlessHost)),
+    Layer.provide(
+      Layer.mock(PeerLinks.PeerLinks)({
+        resolve: () =>
+          Effect.succeed({
+            url: input.callerUrl,
+            token: CALLER_PEER_TOKEN,
+          } as unknown as PeerLinks.ResolvedPeerLink),
+      }),
+    ),
+    Layer.provide(
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getEnvironmentId: Effect.succeed(EnvironmentId.make("env-vps")),
+        getDescriptor: Effect.succeed({
+          environmentId: EnvironmentId.make("env-vps"),
+          label: "Tess VPS",
+        } as unknown as ExecutionEnvironmentDescriptor),
+      }),
+    ),
+    Layer.provide(Layer.succeed(IdentityVerification.IdentityVerificationService, input.identity)),
+    Layer.provide(FetchHttpClient.layer),
+  );
+
+describe("Tess on a sensorless host, using the calling computer's devices", () => {
+  it.effect(
+    "runs the screen tool and the face check on the iMac, and refuses once the owner revokes",
+    () =>
+      Effect.gen(function* () {
+        const callerKey = makeTestCallerKey("env-imac");
+        const hostKey = makeTestCallerKey("env-vps", "Tess VPS");
+        const ranOn = yield* Ref.make<ReadonlyArray<string>>([]);
+        const caller = yield* makeCallerMachine({ callerKey, hostKey, ranOn });
+        yield* caller.owner(TESS_CALLER_DEVICES_GRANT_PATH, {
+          hostEnvironmentId: "env-vps",
+          operations: ["screen_observe", "face_verify"],
+        });
+
+        const host = yield* makeFakeIdentity({
+          enrolledDevicesRef: yield* Ref.make<ReadonlyArray<IdentityEnrolledDevice>>([
+            callerKey.enrolledDevice,
+          ]),
+        });
+        const hostIdentity = IdentityVerification.IdentityVerificationService.of({
+          ...host.service,
+          signDevicePayload: (payload) => Effect.succeed(hostKey.sign(payload)),
+        });
+
+        yield* withRuntime(
+          {
+            identity: hostIdentity,
+            tools: [destructiveTool, ...screenCaptureTool("host", ranOn)],
+            deviceLayer: layerHostDevices({ callerUrl: caller.url, identity: hostIdentity }),
+            steps: [
+              step(toolCall({ id: "call-1", name: "screen_capture", args: "{}" }), finish),
+              step(text("I can see your screen."), finish),
+              step(
+                toolCall({ id: "call-2", name: "delete_thread", args: '{"threadId":"thread-1"}' }),
+                finish,
+              ),
+              step(text("Deleted."), finish),
+              step(toolCall({ id: "call-3", name: "screen_capture", args: "{}" }), finish),
+              step(text("I can no longer see it."), finish),
+            ],
+          },
+          ({ runtime }) =>
+            Effect.gen(function* () {
+              const looked: TessRuntimeStreamEvent[] = [];
+              yield* runtime
+                .runTurn({ input: "What's on my screen?", callingDevice: imacBrowserCaller })
+                .pipe(Stream.runForEach(collect(looked)));
+              const [route] = eventsOfType(looked, "device_route");
+              expect(route?.decision).toEqual({
+                operation: "screen_observe",
+                target: "caller",
+                reason: "user_surface",
+                callerEnvironmentId: "env-imac",
+              });
+              const [captured] = eventsOfType(looked, "tool_result");
+              expect(captured?.isError).toBe(false);
+              expect(JSON.parse(captured?.output ?? "{}")).toEqual({ capturedOn: "caller" });
+              expect(yield* Ref.get(ranOn)).toEqual(["caller"]);
+
+              const deleted: TessRuntimeStreamEvent[] = [];
+              yield* runtime
+                .runTurn({ input: "Delete thread one", callingDevice: imacBrowserCaller })
+                .pipe(Stream.runForEach(collectAnsweringVoice(runtime, deleted)));
+              const [resolved] = eventsOfType(deleted, "confirmation_resolved");
+              expect(resolved).toMatchObject({ outcome: "approved", method: "face" });
+              const [deleteResult] = eventsOfType(deleted, "tool_result");
+              expect(deleteResult?.isError).toBe(false);
+              expect(yield* Ref.get(caller.verifiedActions)).toHaveLength(1);
+              expect(yield* Ref.get(host.verifyInputs)).toEqual([]);
+
+              const revoked = yield* caller.owner(TESS_CALLER_DEVICES_REVOKE_PATH, {
+                hostEnvironmentId: "env-vps",
+              });
+              expect(revoked.grants).toEqual([]);
+
+              const refused: TessRuntimeStreamEvent[] = [];
+              yield* runtime
+                .runTurn({ input: "And now?", callingDevice: imacBrowserCaller })
+                .pipe(Stream.runForEach(collect(refused)));
+              const [refusedResult] = eventsOfType(refused, "tool_result");
+              expect(refusedResult?.isError).toBe(true);
+              expect(JSON.parse(refusedResult?.output ?? "{}")).toMatchObject({
+                refusal: "not_granted",
+              });
+              // Refused on the caller, and never quietly run on the host instead.
+              expect(yield* Ref.get(ranOn)).toEqual(["caller"]);
+
+              const audit = (yield* caller.state).recentAudit;
+              expect(audit.map((entry) => [entry.operation, entry.outcome])).toEqual([
+                ["screen_observe", "completed"],
+                ["face_verify", "completed"],
+                ["screen_observe", "refused"],
+              ]);
+              expect(audit.every((entry) => entry.hostEnvironmentId === "env-vps")).toBe(true);
+            }),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

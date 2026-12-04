@@ -40,6 +40,7 @@ export * from "./voiceModules.ts";
 // tess: fast agent runtime contracts
 export * from "./tessRuntime.ts";
 export * from "./tessEntity.ts";
+export * from "./tessCallerDevices.ts";
 export * from "./tessWorkers.ts";
 export * from "./tessBrowser.ts";
 export * from "./pullRequest.ts";

@@ -61,6 +61,7 @@ import { resolveCallerDeviceTrust } from "@t3tools/shared/tessCallerDevice";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import * as IdentityVerification from "../identity/IdentityVerificationService.ts";
 import * as TessCallerDeviceBridge from "./TessCallerDeviceBridge.ts";
+import * as TessDeviceToolRouter from "./callerDevices/TessDeviceToolRouter.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { buildTessSystemPrompt } from "./TessConstitution.ts";
 import * as TessContextService from "./TessContextService.ts";
@@ -338,6 +339,7 @@ const make = Effect.gen(function* () {
   const callerDeviceBridge = yield* Effect.serviceOption(
     TessCallerDeviceBridge.TessCallerDeviceBridge,
   );
+  const deviceToolRouter = yield* Effect.serviceOption(TessDeviceToolRouter.TessDeviceToolRouter);
   const clock = yield* Clock.Clock;
 
   const sessionsRef = yield* Ref.make(new Map<string, SessionHistory>());
@@ -1417,6 +1419,39 @@ const make = Effect.gen(function* () {
                 }
 
                 const stepToolResults: string[] = [];
+                const turnCallingDevice =
+                  request.callingDevice ?? (yield* Ref.get(sessionCallerDevicesRef)).get(sessionId);
+                // Device-bound tools go through the router, which may run them on the caller.
+                const runTool = (
+                  tool: TessToolRegistry.TessToolDefinition,
+                  args: Readonly<Record<string, unknown>>,
+                  callId: string,
+                ) => {
+                  const context = {
+                    sessionId,
+                    turnId,
+                    callId,
+                    ...(turnCallingDevice !== undefined
+                      ? { callingDevice: turnCallingDevice }
+                      : {}),
+                  };
+                  const device = tool.device;
+                  if (device === undefined || Option.isNone(deviceToolRouter)) {
+                    return tool.execute(args, context);
+                  }
+                  return deviceToolRouter.value.execute({ ...tool, device }, args, context).pipe(
+                    Effect.tap((routed) =>
+                      emit({
+                        type: "device_route",
+                        turnId,
+                        callId,
+                        toolName: tool.name,
+                        decision: routed.decision,
+                      }),
+                    ),
+                    Effect.map((routed) => routed.result),
+                  );
+                };
                 for (const call of assembledCalls) {
                   const toolName = call.function.name;
                   const argumentsJson = call.function.arguments;
@@ -1887,23 +1922,7 @@ const make = Effect.gen(function* () {
                         message: `${denialDetail} Do not execute it and acknowledge briefly.`,
                       });
                     } else {
-                      const result = yield* maybeTool.value
-                        .execute(parsedArgs, { sessionId, turnId, callId: call.id })
-                        .pipe(
-                          Effect.catch((error) =>
-                            Effect.succeed({
-                              output: encodeJson({ error: error.message }),
-                              isError: true,
-                            }),
-                          ),
-                        );
-                      toolOutput = result.output;
-                      isError = result.isError === true;
-                    }
-                  } else {
-                    const result = yield* maybeTool.value
-                      .execute(parsedArgs, { sessionId, turnId, callId: call.id })
-                      .pipe(
+                      const result = yield* runTool(maybeTool.value, parsedArgs, call.id).pipe(
                         Effect.catch((error) =>
                           Effect.succeed({
                             output: encodeJson({ error: error.message }),
@@ -1911,6 +1930,18 @@ const make = Effect.gen(function* () {
                           }),
                         ),
                       );
+                      toolOutput = result.output;
+                      isError = result.isError === true;
+                    }
+                  } else {
+                    const result = yield* runTool(maybeTool.value, parsedArgs, call.id).pipe(
+                      Effect.catch((error) =>
+                        Effect.succeed({
+                          output: encodeJson({ error: error.message }),
+                          isError: true,
+                        }),
+                      ),
+                    );
                     toolOutput = result.output;
                     isError = result.isError === true;
                   }

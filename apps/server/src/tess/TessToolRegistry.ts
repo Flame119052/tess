@@ -2,6 +2,8 @@ import {
   CommandId,
   MessageId,
   type OrchestrationV2ShellThreadStatus,
+  type TessCallerDeviceOperation,
+  type TessCallingDeviceCapabilities,
   type TessConfirmationAssurance,
   type TessToolRiskLevel,
   ThreadId,
@@ -49,7 +51,24 @@ export interface TessToolExecutionContext {
   readonly sessionId: string;
   readonly turnId: string;
   readonly callId: string;
+  /** The computer calling Tess this turn, as it advertised itself. Routing only, never authority. */
+  readonly callingDevice?: TessCallingDeviceCapabilities;
 }
+
+/** A tool that needs a physical device, and whether it acts on the owner's own screen or browser. */
+export interface TessToolDevice {
+  readonly operation: TessCallerDeviceOperation;
+  readonly userSurface: boolean;
+}
+
+export const withToolDevice = (
+  device: TessToolDevice | ((name: string) => TessToolDevice),
+  tools: ReadonlyArray<TessToolDefinition>,
+): ReadonlyArray<TessToolDefinition> =>
+  tools.map((tool) => ({
+    ...tool,
+    device: typeof device === "function" ? device(tool.name) : device,
+  }));
 
 export interface TessToolExecutionResult {
   readonly output: string;
@@ -62,6 +81,8 @@ export interface TessToolDefinition {
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly riskLevel: TessToolRiskLevel;
   readonly confirmationAssurance?: TessConfirmationAssurance;
+  /** Set on tools that may run on the caller's machine instead of the host's. */
+  readonly device?: TessToolDevice;
   readonly describeConfirmation?: (args: Readonly<Record<string, unknown>>) => string;
   readonly execute: (
     args: Readonly<Record<string, unknown>>,

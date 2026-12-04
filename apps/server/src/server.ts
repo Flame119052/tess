@@ -70,6 +70,11 @@ import { voiceProfileEventsRouteLayer } from "./speech/voiceProfileEvents.ts";
 // tess: Tess's fast server-side agent runtime
 import * as TessHttp from "./tess/http.ts";
 import * as TessCallerDeviceBridge from "./tess/TessCallerDeviceBridge.ts";
+import * as TessCallerDeviceGrants from "./tess/callerDevices/TessCallerDeviceGrants.ts";
+import * as TessCallerDeviceRemote from "./tess/callerDevices/TessCallerDeviceRemote.ts";
+import * as TessCallerDevicesHttp from "./tess/callerDevices/http.ts";
+import * as TessDeviceToolRouter from "./tess/callerDevices/TessDeviceToolRouter.ts";
+import * as TessLocalDevices from "./tess/callerDevices/TessLocalDevices.ts";
 import * as TessBrowserHttp from "./tess/browserHttp.ts";
 import { layerTessBrowserToolRegistration } from "./tess/TessBrowserTools.ts";
 import { layerTessScreenToolRegistration } from "./tess/TessScreenTools.ts";
@@ -1007,6 +1012,22 @@ const layerTessContext = TessContextService.layer.pipe(
   Layer.provide(layerTessSessionArchives),
 );
 
+// tess: the caller-device bridge. A host borrows the calling computer's devices over its peer
+// link; the caller's own grant service decides every use.
+const layerTessLocalDevices = TessLocalDevices.layer.pipe(
+  Layer.provide(BrowserExtensionService.layer),
+);
+const layerTessCallerDeviceRemote = TessCallerDeviceRemote.layer.pipe(
+  Layer.provide(PeerLinks.layer),
+);
+const layerTessDeviceToolRouter = TessDeviceToolRouter.layer.pipe(
+  Layer.provide(layerTessLocalDevices),
+  Layer.provide(layerTessCallerDeviceRemote),
+);
+const layerTessCallerDeviceGrants = TessCallerDeviceGrants.layer.pipe(
+  Layer.provide(layerTessLocalDevices),
+);
+
 // tess: speaker evidence for spoken confirmations, shared by the runtime and the speech routes.
 const layerTessSpeakerIdentity = TessSpeakerIdentityPolicy.layerFromVoiceProfiles.pipe(
   Layer.provideMerge(VoiceProfileService.layer.pipe(Layer.provide(layerServerSettings))),
@@ -1036,6 +1057,7 @@ const layerTessRuntimeCore = Layer.mergeAll(
   Layer.provide(layerTessProactive),
   Layer.provide(layerTessSessionArchives),
   Layer.provide(layerTessSpeakerIdentity),
+  Layer.provide(layerTessDeviceToolRouter),
   Layer.provideMerge(layerTessComputerUse),
 );
 const layerTessIntentModel = TessIntentDecisionService.layerTessIntentModel.pipe(
@@ -1050,7 +1072,9 @@ const layerTessIntent = TessIntentDecisionService.layer.pipe(
 const layerTessRuntime = Layer.mergeAll(
   TessKernel.layer,
   layerTessRuntimeCore,
-  TessCallerDeviceBridge.layer.pipe(Layer.provide(PeerLinks.layer)),
+  TessCallerDeviceBridge.layer.pipe(Layer.provide(layerTessCallerDeviceRemote)),
+  layerTessCallerDeviceGrants,
+  layerTessToolRegistry,
   layerTessMemory,
   layerTessProfile,
   layerTessLive,
@@ -1120,6 +1144,7 @@ const layerMakeRoutes = Layer.mergeAll(
     TessHttp.layer,
     TessWorkersHttp.layer,
     TessBrowserHttp.layer,
+    TessCallerDevicesHttp.layer,
   ),
   McpHttpServer.layer.pipe(
     Layer.provide(TessKernel.layer), // tess: database lifetime belongs to this server.

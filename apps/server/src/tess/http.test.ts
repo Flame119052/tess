@@ -163,6 +163,12 @@ const layerFacePassIdentity = Layer.succeed(
         operations: [...input.operations],
       }),
     removeEnrolledDevice: () => Effect.succeed(false),
+    signDevicePayload: () =>
+      Effect.succeed({
+        deviceId: "fake-device",
+        publicKey: "fake-key",
+        signature: "fake-signature",
+      }),
   }),
 );
 

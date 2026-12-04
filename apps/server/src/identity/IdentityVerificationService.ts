@@ -220,6 +220,28 @@ export const verifyIdentityAttestationSignature = (
   }
 };
 
+/** Checks an ES256 device signature over arbitrary bytes, such as a host's caller-device request. */
+export const verifyDevicePayloadSignature = (input: {
+  readonly payload: string;
+  readonly signature: string;
+  readonly deviceId: string;
+  readonly publicKey: string;
+}) => {
+  if (deviceIdForPublicKey(input.publicKey) !== input.deviceId) return false;
+  const jwk = decodeP256PublicKey(input.publicKey);
+  if (jwk === undefined) return false;
+  try {
+    return NodeCrypto.verify(
+      "sha256",
+      Buffer.from(input.payload),
+      NodeCrypto.createPublicKey({ key: jwk, format: "jwk" }),
+      Buffer.from(input.signature, "base64url"),
+    );
+  } catch {
+    return false;
+  }
+};
+
 const signaturesEqual = (expected: Buffer, provided: string) => {
   const providedBuffer = Buffer.from(provided, "base64url");
   return (
@@ -277,8 +299,18 @@ export class IdentityVerificationService extends Context.Service<
       input: IdentityEnrollDeviceInput,
     ) => Effect.Effect<IdentityEnrolledDevice, IdentityVerificationError>;
     readonly removeEnrolledDevice: (deviceId: string) => Effect.Effect<boolean>;
+    /** Signs `payload` with this machine's device key, so a paired peer can tell who asked. */
+    readonly signDevicePayload: (
+      payload: string,
+    ) => Effect.Effect<IdentityDevicePayloadSignature, IdentityVerificationError>;
   }
 >()("t3/identity/IdentityVerificationService") {}
+
+export interface IdentityDevicePayloadSignature {
+  readonly deviceId: string;
+  readonly publicKey: string;
+  readonly signature: string;
+}
 
 export interface IdentityEnrollDeviceInput {
   readonly deviceId: string;
@@ -993,6 +1025,20 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
     enrolledDevices: Ref.get(enrolledDevicesRef),
     enrollDevice,
     removeEnrolledDevice,
+    signDevicePayload: Effect.fn("IdentityVerificationService.signDevicePayload")(function* (
+      payload: string,
+    ) {
+      const [identity, keyFile] = yield* Effect.all([deviceIdentity, deviceKeyFile]);
+      const key = NodeCrypto.createPrivateKey({
+        key: { kty: "EC", crv: "P-256", x: keyFile.x, y: keyFile.y, d: keyFile.d },
+        format: "jwk",
+      });
+      return {
+        deviceId: identity.deviceId,
+        publicKey: identity.publicKey,
+        signature: NodeCrypto.sign("sha256", Buffer.from(payload), key).toString("base64url"),
+      };
+    }),
   });
 });
 

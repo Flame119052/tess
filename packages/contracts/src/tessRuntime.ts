@@ -486,6 +486,32 @@ export const TessCallerDeviceRoute = Schema.Literals([
 ]);
 export type TessCallerDeviceRoute = typeof TessCallerDeviceRoute.Type;
 
+export const TessDeviceTarget = Schema.Literals(["host", "caller", "unavailable"]);
+export type TessDeviceTarget = typeof TessDeviceTarget.Type;
+
+/** Where the host ran a device-bound tool call, and why. Streamed on the turn as `device_route`. */
+export const TessDeviceRouteReason = Schema.Literals([
+  /** The tool acts on the owner's own screen or browser, so it runs where the owner is. */
+  "user_surface",
+  /** The host lacks the device and the caller has it. */
+  "host_lacks_device",
+  /** The host has the device and the tool is not about the owner's own surface. */
+  "host_has_device",
+  /** The caller is this host. */
+  "caller_is_host",
+  /** Neither side can run it; the tool reports a typed error instead of borrowing the host. */
+  "no_device",
+]);
+export type TessDeviceRouteReason = typeof TessDeviceRouteReason.Type;
+
+export const TessDeviceRouteDecision = Schema.Struct({
+  operation: TessCallerDeviceOperation,
+  target: TessDeviceTarget,
+  reason: TessDeviceRouteReason,
+  callerEnvironmentId: Schema.optionalKey(Schema.String),
+});
+export type TessDeviceRouteDecision = typeof TessDeviceRouteDecision.Type;
+
 export const TessPendingConfirmation = Schema.Struct({
   confirmationId: TrimmedNonEmptyString,
   turnId: TrimmedNonEmptyString,
@@ -591,6 +617,13 @@ export const TessRuntimeStreamEvent = Schema.Union([
     turnId: Schema.String,
     index: Schema.Int,
     text: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("device_route"),
+    turnId: Schema.String,
+    callId: Schema.String,
+    toolName: Schema.String,
+    decision: TessDeviceRouteDecision,
   }),
   Schema.Struct({
     type: Schema.Literal("speech_direction"),

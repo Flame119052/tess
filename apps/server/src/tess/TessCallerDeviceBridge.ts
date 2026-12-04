@@ -1,7 +1,4 @@
 import {
-  EnvironmentId,
-  TESS_ENTITY_PEER_DEVICE_EXECUTE_PATH,
-  TessEntityPeerDeviceExecuteResult,
   type IdentityEnrolledDevice,
   type TessCallerDeviceExecutionRequest,
   type TessCallerDeviceExecutionResult,
@@ -12,25 +9,16 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
-import * as HttpBody from "effect/http/HttpBody";
-import * as HttpClient from "effect/http/HttpClient";
-import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import { callerDeviceHasOperation } from "@t3tools/shared/tessCallerDevice";
 import * as IdentityVerification from "../identity/IdentityVerificationService.ts";
-import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as TessCallerDeviceRemote from "./callerDevices/TessCallerDeviceRemote.ts";
 
 export interface EnrolledDeviceCandidate {
   readonly device: IdentityEnrolledDevice;
   readonly environmentId: string;
   readonly label: string;
 }
-
-const decodeExecutionResult = Schema.decodeEffect(
-  Schema.fromJsonString(TessEntityPeerDeviceExecuteResult),
-);
-const decodeEnvironmentId = Schema.decodeOption(EnvironmentId);
 
 /** The Tess device operations this bridge can carry to another machine. */
 const BRIDGED_OPERATIONS: ReadonlySet<TessCallerDeviceOperation> = new Set([
@@ -39,10 +27,8 @@ const BRIDGED_OPERATIONS: ReadonlySet<TessCallerDeviceOperation> = new Set([
 ]);
 
 /**
- * Routes a device-bound operation (face or Touch ID proof today) to another machine the
- * owner enrolled at pairing. The call travels over the authenticated peer link, the peer
- * runs its own identity helper locally — no raw media or biometric material crosses the
- * wire — and the answer is a signed attestation checked against the enrolled device key.
+ * Sends a face or Touch ID proof to another machine the owner paired, through the signed and
+ * granted caller-device route. Only the signed attestation crosses the wire, never media.
  */
 export class TessCallerDeviceBridge extends Context.Service<
   TessCallerDeviceBridge,
@@ -67,9 +53,7 @@ export const layer = Layer.effect(
   TessCallerDeviceBridge,
   Effect.gen(function* () {
     const identity = yield* IdentityVerification.IdentityVerificationService;
-    const links = yield* PeerLinks.PeerLinks;
-    const client = yield* HttpClient.HttpClient;
-    const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+    const remote = yield* TessCallerDeviceRemote.TessCallerDeviceRemote;
 
     const candidatesFor = Effect.fn("TessCallerDeviceBridge.candidatesFor")(function* (
       operation: TessCallerDeviceOperation,
@@ -80,9 +64,12 @@ export const layer = Layer.effect(
       const candidates: EnrolledDeviceCandidate[] = [];
       for (const device of enrolled) {
         if (device.environmentId === undefined) continue;
+        // The calling client relays its own proof when it can; a plain browser on that machine
+        // cannot, so its machine's server is still a candidate.
         if (
           callingDevice?.environmentId !== undefined &&
-          device.environmentId === callingDevice.environmentId
+          device.environmentId === callingDevice.environmentId &&
+          callerDeviceHasOperation(callingDevice, operation)
         ) {
           continue;
         }
@@ -106,28 +93,18 @@ export const layer = Layer.effect(
       readonly request: TessCallerDeviceExecutionRequest;
     }) {
       if (!BRIDGED_OPERATIONS.has(input.request.operation)) return null;
-      const environmentId = decodeEnvironmentId(input.environmentId);
-      if (Option.isNone(environmentId)) return null;
-      const resolved = yield* links.resolve(environmentId.value).pipe(Effect.option);
-      if (Option.isNone(resolved)) return null;
-      const baseUrl = resolved.value.url.replace(/\/$/, "");
-      const encodedBody = yield* encodeJson(input.request).pipe(Effect.orElseSucceed(() => null));
-      if (encodedBody === null) return null;
-      const response = yield* client
-        .execute(
-          HttpClientRequest.post(`${baseUrl}${TESS_ENTITY_PEER_DEVICE_EXECUTE_PATH}`).pipe(
-            HttpClientRequest.setHeaders({
-              accept: "application/json",
-              authorization: `Bearer ${resolved.value.token}`,
-            }),
-            HttpClientRequest.setBody(HttpBody.text(encodedBody, "application/json")),
-          ),
-        )
-        .pipe(Effect.timeout(130_000), Effect.option);
-      if (Option.isNone(response) || response.value.status !== 200) return null;
-      const text = yield* response.value.text.pipe(Effect.orElseSucceed(() => null));
-      if (text === null) return null;
-      return yield* decodeExecutionResult(text).pipe(Effect.orElseSucceed(() => null));
+      const result = yield* remote
+        .run({
+          callerEnvironmentId: input.environmentId,
+          sessionId: input.request.sessionId,
+          operation: input.request.operation,
+          action: input.request.action,
+          inputJson: input.request.inputJson,
+          executionId: input.request.executionId,
+          timeoutMs: input.request.timeoutMs,
+        })
+        .pipe(Effect.option);
+      return Option.getOrNull(result);
     });
 
     return TessCallerDeviceBridge.of({ candidatesFor, executeOnDevice });
