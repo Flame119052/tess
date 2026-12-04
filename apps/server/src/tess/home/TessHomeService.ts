@@ -1,5 +1,6 @@
 import type { TessHomeStatus, TessRsiArtifact, TessTidyAction } from "@t3tools/contracts";
 import { TessHome, TessHomeRefusal, type GuardContext, type HomeFile } from "@t3tools/tess-kernel";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -9,6 +10,7 @@ import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../../config.ts";
 import { evaluateFileAllowlist } from "../rsi/TessRsiSafety.ts";
+import { TessMindService } from "../mind/TessMindService.ts";
 import { TessKernelService } from "../TessKernelService.ts";
 import { TessPrivacyService, type TessEraseTarget } from "../TessPrivacyService.ts";
 
@@ -54,7 +56,7 @@ export class TessHomeService extends Context.Service<
     readonly propose: (proposal: HomeProposal) => Effect.Effect<void, TessHomeError>;
     readonly accept: (proposal: HomeProposal) => Effect.Effect<string, TessHomeError>;
     readonly reject: (proposalId: string) => Effect.Effect<void, TessHomeError>;
-    readonly revert: (proposalId: string) => Effect.Effect<string | null, TessHomeError>;
+    readonly revert: (proposal: HomeProposal) => Effect.Effect<string | null, TessHomeError>;
     /** The folder a one-off delegated task should work in; locked to `pid` until finished. */
     readonly resolveScratchTarget: (
       task: ScratchTask,
@@ -95,10 +97,15 @@ export const make = Effect.fn("TessHomeService.make")(function* (input: {
 }) {
   const path = yield* Path.Path;
   const kernel = yield* Effect.serviceOption(TessKernelService);
+  const mind = yield* Effect.serviceOption(TessMindService);
   const home = new TessHome(input.root, {
     erasedHashesPath: path.join(input.stateDir, "tess", "home", "erased-token-hashes.json"),
   });
   const sync = <A>(f: () => A) => Effect.try({ try: f, catch: toError });
+  // Created on first run; a failure here only leaves the home for the next start to create.
+  yield* sync(() => home.ensure()).pipe(
+    Effect.catchTags({ TessHomeError: (error) => Effect.logWarning(error.detail) }),
+  );
 
   const guardContext = Effect.gen(function* () {
     const memoryTexts = Option.isSome(kernel)
@@ -108,6 +115,43 @@ export const make = Effect.fn("TessHomeService.make")(function* (input: {
       : [];
     return { memoryTexts, erasedTokenHashes: home.erasedHashes() } satisfies GuardContext;
   });
+
+  // Tidy steps also go in the mind's review journal; rolling an entry back restores its moves.
+  if (Option.isSome(mind)) {
+    yield* mind.value
+      .run((stores) =>
+        stores.reviews.register("scratch", {
+          revert: (refId) => {
+            for (const id of refId.split(",").toReversed()) {
+              try {
+                home.restore(id);
+              } catch {
+                continue;
+              }
+            }
+          },
+        }),
+      )
+      .pipe(Effect.ignore);
+  }
+  const review = (actions: ReadonlyArray<TessTidyAction>, label: string) => {
+    const undoable = actions.filter((a) => a.kind !== "purge" && a.kind !== "restore");
+    if (Option.isNone(mind) || undoable.length === 0) return Effect.succeed(actions);
+    const counts = new Map<string, number>();
+    for (const a of undoable) counts.set(a.kind, (counts.get(a.kind) ?? 0) + 1);
+    return mind.value
+      .run((stores) =>
+        stores.reviews.record({
+          system: "scratch",
+          refId: undoable.map((a) => a.id).join(","),
+          summary: `${label}: ${[...counts].map(([kind, n]) => `${n} ${kind}`).join(", ")}`,
+          evidence: undoable.map((a) => `${a.kind} ${a.from}${a.to ? ` → ${a.to}` : ""}`),
+          actor: "dream",
+          status: "applied",
+        }),
+      )
+      .pipe(Effect.ignore, Effect.as(actions));
+  };
 
   // The RSI edit allowlist, enforced on absolute paths inside this repo.
   const checkAllowlist = (proposal: HomeProposal) => {
@@ -149,16 +193,25 @@ export const make = Effect.fn("TessHomeService.make")(function* (input: {
     reject: Effect.fn("TessHomeService.reject")((proposalId) =>
       sync(() => home.reject(proposalId)),
     ),
-    revert: Effect.fn("TessHomeService.revert")((proposalId) =>
-      sync(() => home.revert(proposalId)),
+    revert: Effect.fn("TessHomeService.revert")((proposal) =>
+      sync(() =>
+        home.revert(
+          proposal.id,
+          artifactFiles({ ...proposal.artifact, after: proposal.artifact.before }),
+        ),
+      ),
     ),
     resolveScratchTarget: Effect.fn("TessHomeService.resolveScratchTarget")(
       (task, pid = process.pid) => sync(() => home.resolveScratchTarget(task, pid)),
     ),
     finishScratchTask: Effect.fn("TessHomeService.finishScratchTask")((task) =>
-      sync(() => home.finishScratchTask(task)),
+      sync(() => home.finishScratchTask(task)).pipe(
+        Effect.flatMap((actions) => review(actions, "Cleaned up after a task")),
+      ),
     ),
-    tidy: Effect.suspend(() => sync(() => home.tidy())),
+    tidy: Effect.suspend(() => sync(() => home.tidy())).pipe(
+      Effect.flatMap((actions) => review(actions, "Tidied scratch")),
+    ),
     restore: Effect.fn("TessHomeService.restore")((actionId) => sync(() => home.restore(actionId))),
     previewErase: Effect.fn("TessHomeService.previewErase")((target) =>
       sync(() => home.previewErase(eraseRange(target))),
@@ -178,12 +231,13 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
     const path = yield* Path.Path;
-    const userHome = process.env.HOME ?? "";
+    const override = yield* Config.String("T3_TESS_HOME").pipe(Config.option);
+    const userHome = yield* Config.String("HOME").pipe(Config.withDefault(""));
     const realInstall =
       userHome !== "" && path.resolve(config.baseDir) === path.join(userHome, ".t3");
-    const root =
-      process.env.T3_TESS_HOME ??
-      (realInstall ? path.join(userHome, "Tess") : path.join(config.baseDir, "tess-home"));
+    const root = Option.getOrElse(override, () =>
+      realInstall ? path.join(userHome, "Tess") : path.join(config.baseDir, "tess-home"),
+    );
     return yield* make({ root, stateDir: config.stateDir });
   }),
 );

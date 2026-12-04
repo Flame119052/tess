@@ -47,6 +47,7 @@ export const TessMindReviewSystem = Schema.Literals([
   "retrieval",
   "persona",
   "rsi",
+  "scratch",
 ]);
 export const TessMindReviewStatus = Schema.Literals([
   "pending",

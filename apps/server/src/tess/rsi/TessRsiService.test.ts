@@ -96,20 +96,22 @@ describe("TessRsiService", () => {
         const home = Context.get(context, TessHomeService.TessHomeService);
 
         const started = yield* service.startCycle({ maxVariants: 6 });
-        const [first, second] = started.proposals;
+        const [first, second, third] = started.proposals;
         expect((yield* home.status).pendingProposals).toHaveLength(started.proposals.length);
         const commits = (yield* home.status).history.length;
 
+        // Siblings from one cycle edit the same file; both approvals must land cleanly.
         yield* service.decideApproval({ proposalId: first!.id, approved: true });
-        yield* service.decideApproval({ proposalId: second!.id, approved: false });
+        yield* service.decideApproval({ proposalId: second!.id, approved: true });
+        yield* service.decideApproval({ proposalId: third!.id, approved: false });
         let status = yield* home.status;
-        expect(status.history).toHaveLength(commits + 1);
-        expect(status.history[0]).toMatchObject({ proposalId: first!.id, subject: first!.title });
-        expect(status.pendingProposals).toHaveLength(started.proposals.length - 2);
+        expect(status.history).toHaveLength(commits + 2);
+        expect(status.history[1]).toMatchObject({ proposalId: first!.id, subject: first!.title });
+        expect(status.pendingProposals).toEqual([]);
 
         yield* service.rollback({ proposalId: first!.id });
         status = yield* home.status;
-        expect(status.history[0]!.revertOf).toBe(status.history[1]!.sha);
+        expect(status.history[0]!.revertOf).toBe(status.history[2]!.sha);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

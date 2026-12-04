@@ -331,18 +331,25 @@ export class TessHome {
     }
   }
 
-  /** Approval lands the proposal as exactly one commit on main. */
+  /**
+   * Approval lands the proposal as exactly one commit on main. Artifacts are whole files, so the
+   * commit writes them onto the current main rather than replaying the branch: sibling proposals
+   * from one cycle touch the same file and would otherwise conflict.
+   */
   accept(input: {
     readonly id: string;
     readonly title: string;
     readonly files: ReadonlyArray<HomeFile>;
     readonly context: GuardContext;
   }) {
-    const branch = this.#branch(input.id);
-    if (!this.created || !this.#hasBranch(branch)) this.propose(input);
-    this.git("cherry-pick", branch);
-    this.git("branch", "-q", "-D", branch);
-    return this.git("rev-parse", "HEAD");
+    this.#refuseUnless(input.files, input.context);
+    this.ensure();
+    return this.#onMain(() => {
+      this.#commitFiles(input.files, `${input.title}\n\nTess-Proposal: ${input.id}`);
+      const branch = this.#branch(input.id);
+      if (this.#hasBranch(branch)) this.git("branch", "-q", "-D", branch);
+      return this.git("rev-parse", "HEAD");
+    });
   }
 
   reject(id: string) {
@@ -350,13 +357,62 @@ export class TessHome {
     if (this.created && this.#hasBranch(branch)) this.git("branch", "-q", "-D", branch);
   }
 
-  /** Rollback is `git revert` of the proposal's commit. */
-  revert(id: string) {
+  /**
+   * Rollback is `git revert` of the proposal's commit. When a later approval touched the same
+   * file the revert would conflict, so it commits `restored` (the pre-approval content) instead,
+   * with the same revert message.
+   */
+  revert(id: string, restored: ReadonlyArray<HomeFile> = []) {
     if (!this.created) return null;
     const sha = this.git("log", "main", "-n", "1", "--format=%H", `--grep=Tess-Proposal: ${id}$`);
     if (!sha) return null;
-    this.git("revert", "--no-edit", sha);
-    return this.git("rev-parse", "HEAD");
+    return this.#onMain(() => {
+      try {
+        this.git("revert", "--no-edit", sha);
+      } catch (error) {
+        this.#abortInProgress();
+        if (restored.length === 0) throw error;
+        const subject = this.git("log", "-n", "1", "--format=%s", sha);
+        this.#commitFiles(restored, `Revert "${subject}"\n\nThis reverts commit ${sha}.`);
+      }
+      return this.git("rev-parse", "HEAD");
+    });
+  }
+
+  #commitFiles(files: ReadonlyArray<HomeFile>, message: string) {
+    for (const file of files) {
+      const abs = NodePath.join(this.root, file.path);
+      NodeFS.mkdirSync(NodePath.dirname(abs), { recursive: true });
+      NodeFS.writeFileSync(abs, file.content);
+    }
+    this.git("add", "--", ...files.map((f) => f.path));
+    this.git("commit", "-q", "--allow-empty", "-m", message);
+  }
+
+  #abortInProgress() {
+    for (const args of [
+      ["cherry-pick", "--abort"],
+      ["revert", "--abort"],
+    ]) {
+      try {
+        this.git(...args);
+      } catch {
+        continue;
+      }
+    }
+  }
+
+  /** Runs on a clean main; any git failure leaves main as it was, never mid-operation. */
+  #onMain<A>(work: () => A): A {
+    this.git("checkout", "-q", "-f", "main");
+    const head = this.git("rev-parse", "HEAD");
+    try {
+      return work();
+    } catch (error) {
+      this.#abortInProgress();
+      this.git("reset", "-q", "--hard", head);
+      throw error;
+    }
   }
 
   history(limit = 50): TessHomeCommit[] {
@@ -432,6 +488,7 @@ export class TessHome {
     const titleWords = topicWords(task.title);
     let best: { name: string; score: number } | null = null;
     for (const name of this.#folders()) {
+      if (this.isActive(name)) continue;
       const score = Math.max(
         jaccard(titleWords, this.#topic(name)),
         jaccard(want, this.#topic(name)),

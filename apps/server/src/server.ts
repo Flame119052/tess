@@ -1019,7 +1019,10 @@ const layerTessIntent = TessIntentDecisionService.layer.pipe(
   Layer.provide(layerTessContext),
   Layer.provide(TessTraceRecorder.layer),
 );
-const layerTessHome = TessHomeService.layer.pipe(Layer.provide(TessKernel.layer));
+const layerTessHome = TessHomeService.layer.pipe(
+  Layer.provide(TessKernel.layer),
+  Layer.provide(layerTessMind),
+);
 const layerTessHomePrivacy = TessHomeService.layerPrivacyEraser.pipe(
   Layer.provide(layerTessPrivacy),
   Layer.provide(layerTessHome),

@@ -257,3 +257,27 @@ it.effect(
       expect(refused.detail).toContain("erased incident");
     }).pipe(Effect.provide(layerWithMind), Effect.provide(NodeServices.layer), Effect.scoped),
 );
+
+it.effect(
+  "puts each scratch tidy in the mind's review journal, and rolling it back restores the moves",
+  () =>
+    Effect.gen(function* () {
+      const home = yield* TessHomeService.TessHomeService;
+      const mind = yield* TessMindService.TessMindService;
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.makeDirectory(`${home.root}/scratch/tokyo-flights`, { recursive: true });
+      yield* fs.makeDirectory(`${home.root}/scratch/flights-tokyo-march`, { recursive: true });
+      yield* fs.writeFileString(`${home.root}/scratch/tokyo-flights/a.csv`, "jal");
+      yield* fs.writeFileString(`${home.root}/scratch/flights-tokyo-march/b.csv`, "ana");
+
+      yield* home.tidy;
+      expect(yield* fs.exists(`${home.root}/scratch/flights-tokyo-march`)).toBe(false);
+      const entry = (yield* mind.run((s) => s.reviews.list({ system: "scratch" })))[0]!;
+      expect(entry.summary).toBe("Tidied scratch: 1 merge");
+
+      yield* mind.run((s) =>
+        s.reviews.decide({ id: entry.id, decision: "rollback", expectedRevision: entry.revision }),
+      );
+      expect(yield* fs.exists(`${home.root}/scratch/flights-tokyo-march/b.csv`)).toBe(true);
+    }).pipe(Effect.provide(layerWithMind), Effect.provide(NodeServices.layer), Effect.scoped),
+);

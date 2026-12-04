@@ -225,15 +225,15 @@ const make = Effect.fn("TessRsiService.make")(function* (rsiDir: string) {
     title: proposal.title,
     artifact: proposal.artifact,
   });
-  const homeBestEffort = <A>(
+  const homeBestEffort = Effect.fn("TessRsiService.homeBestEffort")(function* <A>(
     work: (home: TessHomeService["Service"]) => Effect.Effect<A, unknown>,
-  ) =>
-    Option.isSome(homeOption)
-      ? work(homeOption.value).pipe(
-          Effect.asVoid,
-          Effect.catchCause((cause) => Effect.logWarning("Tess home repo was not updated", cause)),
-        )
-      : Effect.void;
+  ) {
+    if (Option.isNone(homeOption)) return;
+    yield* work(homeOption.value).pipe(
+      Effect.asVoid,
+      Effect.catchCause((cause) => Effect.logWarning("Tess home repo was not updated", cause)),
+    );
+  });
 
   const status: TessRsiService["Service"]["status"] = Effect.fn("TessRsiService.status")(
     function* () {
@@ -458,7 +458,7 @@ const make = Effect.fn("TessRsiService.make")(function* (rsiDir: string) {
     }
     if (request.approved && proposal.artifact.kind === "mind-policy") {
       yield* applyMindPolicy(proposal, proposal.artifact.before, proposal.artifact.after).pipe(
-        Effect.tapError(() => homeBestEffort((home) => home.revert(proposal.id))),
+        Effect.tapError(() => homeBestEffort((home) => home.revert(homeRecord(proposal)))),
       );
     }
     if (!request.approved) yield* homeBestEffort((home) => home.reject(proposal.id));
@@ -575,7 +575,7 @@ const make = Effect.fn("TessRsiService.make")(function* (rsiDir: string) {
       if (proposal.artifact.kind === "mind-policy") {
         yield* applyMindPolicy(proposal, proposal.artifact.after, proposal.artifact.before);
       }
-      yield* homeBestEffort((home) => home.revert(proposal.id));
+      yield* homeBestEffort((home) => home.revert(homeRecord(proposal)));
       const at = yield* nowIso;
       const restoredArtifact = {
         ...proposal.artifact,

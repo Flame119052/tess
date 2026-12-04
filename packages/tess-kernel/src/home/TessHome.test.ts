@@ -83,6 +83,31 @@ describe("home repo", () => {
     expect(NodeFS.existsSync(NodePath.join(home.root, "tools/search.md"))).toBe(false);
   });
 
+  it("lands sibling proposals on the same file one after another, and rolls back past a later one", () => {
+    const home = new TessHome(tempRoot());
+    const policy = (id: string, rrfK: number) => ({
+      id,
+      title: `rrfK ${rrfK}`,
+      files: [{ path: "mind/policy.json", content: `{ "rrfK": ${rrfK} }\n` }],
+      context: clean,
+    });
+    home.propose(policy("a", 8));
+    home.propose(policy("b", 10));
+    const start = home.history().length;
+    home.accept(policy("a", 8));
+    home.accept(policy("b", 10));
+    expect(home.history()).toHaveLength(start + 2);
+    expect(home.git("status", "--porcelain")).toBe("");
+    expect(home.pendingBranches()).toEqual([]);
+
+    home.revert("a", [{ path: "mind/policy.json", content: `{ "rrfK": 15 }\n` }]);
+    expect(home.history()[0]!.revertOf).toBe(home.history().find((c) => c.proposalId === "a")!.sha);
+    expect(home.git("status", "--porcelain")).toBe("");
+    expect(NodeFS.readFileSync(NodePath.join(home.root, "mind/policy.json"), "utf8")).toContain(
+      "15",
+    );
+  });
+
   it("refuses paths outside the tracked folders and never commits scratch", () => {
     const home = new TessHome(tempRoot());
     for (const path of [
@@ -121,9 +146,14 @@ describe("scratch", () => {
       process.pid,
     );
     expect(first).toMatchObject({ topic: "compare-flight-prices-tokyo", reused: false });
+    home.finishScratchTask({ path: first.path, summary: "Compared three airlines." });
     const again = home.resolveScratchTarget({ title: "flight prices Tokyo, March" }, process.pid);
     expect(again).toMatchObject({ path: first.path, reused: true });
     expect(home.isActive(first.topic)).toBe(true);
+    // Another live agent's folder is never shared: a second task gets its own.
+    const live = new TessHome(home.root, { isAlive: () => true });
+    const parallel = live.resolveScratchTarget({ title: "Tokyo flight prices" }, 999_999);
+    expect(parallel.path).not.toBe(first.path);
   });
 
   it("cleans up behind a finished agent and leaves NOTES.md", () => {

@@ -24,7 +24,10 @@ const refusal = (status: number, error: string, detail?: string) =>
 const route = (
   method: "GET" | "POST",
   path: HttpRouter.PathInput,
-  handler: (home: TessHomeService["Service"]) => Effect.Effect<unknown, TessHomeError>,
+  handler: (
+    home: TessHomeService["Service"],
+    request: HttpServerRequest.HttpServerRequest,
+  ) => Effect.Effect<unknown, TessHomeError>,
 ) =>
   HttpRouter.add(
     method,
@@ -38,7 +41,7 @@ const route = (
         return refusal(403, "scope_required");
       }
       const home = yield* TessHomeService;
-      return yield* handler(home).pipe(
+      return yield* handler(home, request).pipe(
         Effect.map((body) => HttpServerResponse.jsonUnsafe(body, { headers: NO_STORE })),
         Effect.catchTags({
           TessHomeError: (error) =>
@@ -53,9 +56,8 @@ const decodeRestore = Schema.decodeUnknownEffect(TessTidyRestoreRequest);
 export const layer = Layer.mergeAll(
   route("GET", TESS_HOME_STATUS_PATH, (home) => home.status),
   route("POST", TESS_HOME_TIDY_PATH, (home) => home.tidy.pipe(Effect.andThen(home.status))),
-  route("POST", TESS_HOME_RESTORE_PATH, (home) =>
+  route("POST", TESS_HOME_RESTORE_PATH, (home, request) =>
     Effect.gen(function* () {
-      const request = yield* HttpServerRequest.HttpServerRequest;
       const body = yield* request.json.pipe(
         Effect.flatMap(decodeRestore),
         Effect.mapError(

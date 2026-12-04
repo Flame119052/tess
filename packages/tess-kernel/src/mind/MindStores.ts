@@ -1,3 +1,4 @@
+// @effect-diagnostics extendsNativeError:off - this standalone kernel package has no Effect runtime.
 import type { PersonalMemoryStore } from "../memory/PersonalMemoryStore.ts";
 import type { TessDatabase } from "../storage/TessDatabase.ts";
 import { DreamApplier } from "./DreamV2.ts";
