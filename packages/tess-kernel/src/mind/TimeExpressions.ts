@@ -1,3 +1,4 @@
+// @effect-diagnostics globalDate:off - Calendar math on given epoch ms; never reads the clock.
 // Deterministic time handling: relative dates become absolute when a memory is written, and a date
 // a question names becomes a retrieval window. UTC calendar days throughout.
 const DAY = 86_400_000;
