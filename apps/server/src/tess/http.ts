@@ -180,6 +180,11 @@ const passkeyOptions = (request: HttpServerRequest.HttpServerRequest) => {
   return expectedOrigin === undefined ? {} : { expectedOrigin };
 };
 
+const passkeyForwardOptions = (request: HttpServerRequest.HttpServerRequest) => {
+  const origin = passkeyOrigin(request);
+  return origin === undefined ? {} : { origin };
+};
+
 const decodeTurn = Schema.decodeUnknownEffect(TessRuntimeTurnRequest);
 const decodeConfirm = Schema.decodeUnknownEffect(TessRuntimeConfirmRequest);
 const decodeAbort = Schema.decodeUnknownEffect(TessRuntimeAbortRequest);
@@ -967,7 +972,7 @@ const postPeerJsonDetailed = Effect.fn("TessHttp.postPeerJsonDetailed")(function
   resolved: { readonly url: string; readonly token: string },
   path: string,
   body: unknown,
-  options?: { readonly timeoutMs?: number },
+  options?: { readonly timeoutMs?: number; readonly origin?: string },
 ) {
   const encodedBody = yield* encodePeerJsonBody(body).pipe(Effect.orElseSucceed(() => null));
   if (encodedBody === null) return null;
@@ -977,6 +982,7 @@ const postPeerJsonDetailed = Effect.fn("TessHttp.postPeerJsonDetailed")(function
         HttpClientRequest.setHeaders({
           accept: "application/json",
           authorization: `Bearer ${resolved.token}`,
+          ...(options?.origin === undefined ? {} : { origin: options.origin }),
         }),
         HttpClientRequest.setBody(HttpBody.text(encodedBody, "application/json")),
       ),
@@ -997,6 +1003,7 @@ const forwardEntityMutationIfInactive = Effect.fn("TessHttp.forwardEntityMutatio
     entity: TessEntityServiceModule.TessEntityService["Service"],
     path: string,
     body: unknown,
+    options?: { readonly origin?: string },
   ) {
     const status = yield* entity.getStatus;
     if (status.activeHostId === null || status.activeHostId === status.localHostId) return null;
@@ -1024,6 +1031,7 @@ const forwardEntityMutationIfInactive = Effect.fn("TessHttp.forwardEntityMutatio
     const client = yield* HttpClient.HttpClient;
     const forwarded = yield* postPeerJsonDetailed(client, resolved.value, path, body, {
       timeoutMs: 120_000,
+      ...(options?.origin === undefined ? {} : { origin: options.origin }),
     });
     if (forwarded === null) {
       return HttpServerResponse.jsonUnsafe(
@@ -1040,6 +1048,61 @@ const forwardEntityMutationIfInactive = Effect.fn("TessHttp.forwardEntityMutatio
     });
   },
 );
+
+/** Read-only entity authentication state also belongs to the active host, not the machine the page happened to load. */
+const forwardEntityGetIfInactive = Effect.fn("TessHttp.forwardEntityGetIfInactive")(function* (
+  entity: TessEntityServiceModule.TessEntityService["Service"],
+  path: string,
+) {
+  const status = yield* entity.getStatus;
+  if (status.activeHostId === null || status.activeHostId === status.localHostId) return null;
+  const active = status.hosts.find((host) => host.hostId === status.activeHostId);
+  if (active?.environmentId == null) {
+    return HttpServerResponse.jsonUnsafe(
+      {
+        code: "host_unreachable",
+        message: "Tess is active on a host that has no linked-environment address.",
+      },
+      { status: 503, headers: NO_STORE },
+    );
+  }
+  const links = yield* PeerLinks.PeerLinks;
+  const resolved = yield* links.resolve(active.environmentId).pipe(Effect.option);
+  if (Option.isNone(resolved)) {
+    return HttpServerResponse.jsonUnsafe(
+      {
+        code: "host_unreachable",
+        message: `Tess is active on ${active.label}, but this machine cannot reach that linked host.`,
+      },
+      { status: 503, headers: NO_STORE },
+    );
+  }
+  const client = yield* HttpClient.HttpClient;
+  const response = yield* client
+    .execute(
+      HttpClientRequest.get(`${resolved.value.url.replace(/\/$/, "")}${path}`).pipe(
+        HttpClientRequest.setHeaders({
+          accept: "application/json",
+          authorization: `Bearer ${resolved.value.token}`,
+        }),
+      ),
+    )
+    .pipe(Effect.timeout(15_000), Effect.option);
+  if (Option.isNone(response)) {
+    return HttpServerResponse.jsonUnsafe(
+      {
+        code: "host_unreachable",
+        message: `Tess is active on ${active.label}, but the forwarded read did not answer.`,
+      },
+      { status: 503, headers: NO_STORE },
+    );
+  }
+  const json = yield* response.value.json.pipe(Effect.orElseSucceed(() => null));
+  return HttpServerResponse.jsonUnsafe(json ?? {}, {
+    status: response.value.status,
+    headers: NO_STORE,
+  });
+});
 
 const entityErrorResponse = (error: TessEntityServiceModule.TessEntityError) => {
   const status =
@@ -1767,13 +1830,18 @@ const entityTailscalePairRoute = (
     }).pipe(Effect.provide(hostServices)),
   );
 
-const entityAuthStatusRoute = (hostServices: EntityRouteHostServices) =>
+const entityAuthStatusRoute = (
+  entity: TessEntityServiceModule.TessEntityService["Service"],
+  hostServices: EntityRouteHostServices,
+) =>
   HttpRouter.add(
     "GET",
     TESS_ENTITY_AUTH_STATUS_PATH,
     Effect.gen(function* () {
       const refused = yield* admit;
       if (refused) return refused;
+      const forwarded = yield* forwardEntityGetIfInactive(entity, TESS_ENTITY_AUTH_STATUS_PATH);
+      if (forwarded !== null) return forwarded;
       const auth = yield* TessEntityAuthServiceModule.TessEntityAuthService;
       return yield* auth.status.pipe(
         Effect.map((status) => HttpServerResponse.jsonUnsafe(status, { headers: NO_STORE })),
@@ -1781,7 +1849,10 @@ const entityAuthStatusRoute = (hostServices: EntityRouteHostServices) =>
     }).pipe(Effect.provide(hostServices)),
   );
 
-const entityAuthRegisterRoute = (hostServices: EntityRouteHostServices) =>
+const entityAuthRegisterRoute = (
+  entity: TessEntityServiceModule.TessEntityService["Service"],
+  hostServices: EntityRouteHostServices,
+) =>
   HttpRouter.add(
     "POST",
     TESS_ENTITY_AUTH_REGISTER_PATH,
@@ -1791,6 +1862,13 @@ const entityAuthRegisterRoute = (hostServices: EntityRouteHostServices) =>
       const body = yield* readBody(decodeEntityAuthRegister);
       if (body === undefined) return invalidBody("invalid_request");
       const request = yield* HttpServerRequest.HttpServerRequest;
+      const forwarded = yield* forwardEntityMutationIfInactive(
+        entity,
+        TESS_ENTITY_AUTH_REGISTER_PATH,
+        body,
+        passkeyForwardOptions(request),
+      );
+      if (forwarded !== null) return forwarded;
       const auth = yield* TessEntityAuthServiceModule.TessEntityAuthService;
       return yield* auth.register(body, passkeyOptions(request)).pipe(
         Effect.map((status) => HttpServerResponse.jsonUnsafe(status, { headers: NO_STORE })),
@@ -1799,7 +1877,10 @@ const entityAuthRegisterRoute = (hostServices: EntityRouteHostServices) =>
     }).pipe(Effect.provide(hostServices)),
   );
 
-const entityAuthChallengeRoute = (hostServices: EntityRouteHostServices) =>
+const entityAuthChallengeRoute = (
+  entity: TessEntityServiceModule.TessEntityService["Service"],
+  hostServices: EntityRouteHostServices,
+) =>
   HttpRouter.add(
     "POST",
     TESS_ENTITY_AUTH_CHALLENGE_PATH,
@@ -1808,15 +1889,26 @@ const entityAuthChallengeRoute = (hostServices: EntityRouteHostServices) =>
       if (refused) return refused;
       const body = yield* readBody(decodeEntityAuthChallenge);
       if (body === undefined) return invalidBody("invalid_request");
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const forwarded = yield* forwardEntityMutationIfInactive(
+        entity,
+        TESS_ENTITY_AUTH_CHALLENGE_PATH,
+        body,
+        passkeyForwardOptions(request),
+      );
+      if (forwarded !== null) return forwarded;
       const auth = yield* TessEntityAuthServiceModule.TessEntityAuthService;
-      return yield* auth.challenge(body).pipe(
+      return yield* auth.challenge(body, passkeyOptions(request)).pipe(
         Effect.map((response) => HttpServerResponse.jsonUnsafe(response, { headers: NO_STORE })),
         Effect.catch((error) => Effect.succeed(refusal(403, error.message))),
       );
     }).pipe(Effect.provide(hostServices)),
   );
 
-const entityAuthVerifyRoute = (hostServices: EntityRouteHostServices) =>
+const entityAuthVerifyRoute = (
+  entity: TessEntityServiceModule.TessEntityService["Service"],
+  hostServices: EntityRouteHostServices,
+) =>
   HttpRouter.add(
     "POST",
     TESS_ENTITY_AUTH_VERIFY_PATH,
@@ -1826,6 +1918,13 @@ const entityAuthVerifyRoute = (hostServices: EntityRouteHostServices) =>
       const body = yield* readBody(decodeEntityAuthVerify);
       if (body === undefined) return invalidBody("invalid_request");
       const request = yield* HttpServerRequest.HttpServerRequest;
+      const forwarded = yield* forwardEntityMutationIfInactive(
+        entity,
+        TESS_ENTITY_AUTH_VERIFY_PATH,
+        body,
+        passkeyForwardOptions(request),
+      );
+      if (forwarded !== null) return forwarded;
       const auth = yield* TessEntityAuthServiceModule.TessEntityAuthService;
       return yield* auth.verify(body, passkeyOptions(request)).pipe(
         Effect.map((response) => HttpServerResponse.jsonUnsafe(response, { headers: NO_STORE })),
@@ -2246,10 +2345,10 @@ const entityRoutes = Layer.unwrap(
       entityTailscaleStatusRoute(entity, hostServices),
       entityTailscaleConnectRoute(entity, hostServices),
       entityTailscalePairRoute(entity, hostServices),
-      entityAuthStatusRoute(hostServices),
-      entityAuthRegisterRoute(hostServices),
-      entityAuthChallengeRoute(hostServices),
-      entityAuthVerifyRoute(hostServices),
+      entityAuthStatusRoute(entity, hostServices),
+      entityAuthRegisterRoute(entity, hostServices),
+      entityAuthChallengeRoute(entity, hostServices),
+      entityAuthVerifyRoute(entity, hostServices),
       entityLogRoute(entity),
       entityEventsRoute(entity),
       entityPeerHeartbeatRoute(entity),

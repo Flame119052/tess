@@ -119,6 +119,7 @@ export class TessEntityAuthService extends Context.Service<
     ) => Effect.Effect<TessEntityAuthStatus, Error>;
     readonly challenge: (
       input: TessEntityAuthChallengeRequest,
+      options?: { readonly expectedOrigin?: string },
     ) => Effect.Effect<TessEntityAuthChallenge, Error>;
     readonly verify: (
       input: TessEntityAuthVerifyRequest,
@@ -308,7 +309,9 @@ const makeWithStateDir = (stateDir: string) =>
 
     const challenge = Effect.fn("TessEntityAuthService.challenge")(function* (
       input: TessEntityAuthChallengeRequest,
+      options?: { readonly expectedOrigin?: string },
     ) {
+      const relyingPartyId = relyingPartyFor(undefined, options?.expectedOrigin);
       return yield* mutate((state, nowMs) => {
         const nonce = NodeCrypto.randomBytes(32).toString("base64url");
         const entry: StoredChallenge = {
@@ -328,6 +331,7 @@ const makeWithStateDir = (stateDir: string) =>
             nonce,
             expiresAt: new Date(entry.expiresAtMs).toISOString(),
             methods: availableMethods(state),
+            relyingPartyId,
           },
         ] as const;
       });

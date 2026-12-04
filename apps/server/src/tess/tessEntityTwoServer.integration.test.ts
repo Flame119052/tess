@@ -517,20 +517,21 @@ describe("Tess entity two real servers", () => {
       const originFor = (server: RunningServer) =>
         server === imac ? `http://${imacName}:${imacPort}` : `http://${vpsName}:${vpsPort}`;
       const passkey = testPasskey();
-      const registrationChallenge = await api<{ challengeId: string; nonce: string }>(
-        active,
-        TESS_ENTITY_AUTH_CHALLENGE_PATH,
-        {
-          method: "POST",
-          body: { action: "tess-entity-auth-register", method: "passkey" },
-        },
-      );
+      const registrationChallenge = await api<{
+        challengeId: string;
+        nonce: string;
+        relyingPartyId?: string;
+      }>(standby, TESS_ENTITY_AUTH_CHALLENGE_PATH, {
+        method: "POST",
+        headers: { origin: originFor(standby) },
+        body: { action: "tess-entity-auth-register", method: "passkey" },
+      });
       const registered = await api<{ passkeyRegistered: boolean }>(
-        active,
+        standby,
         TESS_ENTITY_AUTH_REGISTER_PATH,
         {
           method: "POST",
-          headers: { origin: originFor(active) },
+          headers: { origin: originFor(standby) },
           body: {
             challengeId: registrationChallenge.challengeId,
             method: "passkey",
@@ -540,11 +541,12 @@ describe("Tess entity two real servers", () => {
               y: passkey.y,
               relyingPartyId,
               nonce: registrationChallenge.nonce,
-              origin: originFor(active),
+              origin: originFor(standby),
             }),
           },
         },
       );
+      expect(registrationChallenge.relyingPartyId).toBe(relyingPartyId);
       expect(registered.passkeyRegistered).toBe(true);
       const standbyStatus = await entityStatus(standby);
       const targetHostId = standbyStatus.localHostId;
@@ -582,20 +584,21 @@ describe("Tess entity two real servers", () => {
       );
       expect(targetSettings.enablePreviewTunnel).toBe(targetPreviewTunnel);
 
-      const verificationChallenge = await api<{ challengeId: string; nonce: string }>(
-        standby,
-        TESS_ENTITY_AUTH_CHALLENGE_PATH,
-        {
-          method: "POST",
-          body: { action: "prove passkey after Tess moves", method: "passkey" },
-        },
-      );
+      const verificationChallenge = await api<{
+        challengeId: string;
+        nonce: string;
+        relyingPartyId?: string;
+      }>(active, TESS_ENTITY_AUTH_CHALLENGE_PATH, {
+        method: "POST",
+        headers: { origin: originFor(active) },
+        body: { action: "prove passkey after Tess moves", method: "passkey" },
+      });
       const verified = await api<{ approved: boolean; refusal: string | null }>(
-        standby,
+        active,
         TESS_ENTITY_AUTH_VERIFY_PATH,
         {
           method: "POST",
-          headers: { origin: originFor(standby) },
+          headers: { origin: originFor(active) },
           body: {
             challengeId: verificationChallenge.challengeId,
             method: "passkey",
@@ -604,11 +607,12 @@ describe("Tess entity two real servers", () => {
               privateKey: passkey.privateKey,
               relyingPartyId,
               nonce: verificationChallenge.nonce,
-              origin: originFor(standby),
+              origin: originFor(active),
             }),
           },
         },
       );
+      expect(verificationChallenge.relyingPartyId).toBe(relyingPartyId);
       expect(verified).toMatchObject({ approved: true, refusal: null });
     } finally {
       await Promise.all([stopServer(imac), stopServer(vps)]);

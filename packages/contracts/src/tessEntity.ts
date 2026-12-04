@@ -766,6 +766,7 @@ export const TessEntityAuthChallenge = Schema.Struct({
   nonce: TrimmedNonEmptyString,
   expiresAt: Schema.String,
   methods: Schema.Array(TessEntityFallbackAuthMethod),
+  relyingPartyId: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type TessEntityAuthChallenge = typeof TessEntityAuthChallenge.Type;
 

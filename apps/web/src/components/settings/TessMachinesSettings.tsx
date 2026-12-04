@@ -57,6 +57,7 @@ export function TessMachinesSettings() {
   const [password, setPassword] = useState("");
   const [totpSecret, setTotpSecret] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const gt = useGT();
 
@@ -98,6 +99,7 @@ export function TessMachinesSettings() {
 
   const act = async (operation: () => Promise<unknown>) => {
     setBusy(true);
+    setAuthNotice(null);
     try {
       await operation();
       await refresh();
@@ -115,12 +117,13 @@ export function TessMachinesSettings() {
       await post("/api/tess/entity/auth/register", {
         challengeId: challenge.challengeId,
         method: totpSecret.trim() ? "password_totp" : "password",
-        relyingPartyId: window.location.hostname,
+        relyingPartyId: challenge.relyingPartyId ?? window.location.hostname,
         password,
         ...(totpSecret.trim() ? { totpSecret: totpSecret.trim() } : {}),
       });
       setPassword("");
       setTotpSecret("");
+      setAuthNotice(gt("Fallback password saved on Tess's active machine."));
     });
 
   const setupPasskey = () =>
@@ -130,10 +133,11 @@ export function TessMachinesSettings() {
         action: "tess-entity-auth-register",
       });
       const challengeBytes = new TextEncoder().encode(challenge.nonce);
+      const relyingPartyId = challenge.relyingPartyId ?? window.location.hostname;
       const credential = (await navigator.credentials.create({
         publicKey: {
           challenge: challengeBytes,
-          rp: { name: "T3 Code" },
+          rp: { name: "T3 Code", id: relyingPartyId },
           user: {
             id: crypto.getRandomValues(new Uint8Array(32)),
             name: "tess-owner",
@@ -152,13 +156,20 @@ export function TessMachinesSettings() {
       await post("/api/tess/entity/auth/register", {
         challengeId: challenge.challengeId,
         method: "passkey",
-        relyingPartyId: window.location.hostname,
+        relyingPartyId,
         passkeyAttestation: {
           credentialId: credential.id,
           clientDataJSON: base64(response.clientDataJSON),
           attestationObject: base64(response.attestationObject),
         },
       });
+      setAuthNotice(
+        relyingPartyId.endsWith(".ts.net")
+          ? gt("Passkey registered for this tailnet. Test passkey is ready.")
+          : gt(
+              "Passkey registered for this exact address. To use one passkey across machines, open Tess at her Tailscale machine address and register there.",
+            ),
+      );
     });
 
   const testPasskey = () =>
@@ -167,25 +178,31 @@ export function TessMachinesSettings() {
       const challenge = await post("/api/tess/entity/auth/challenge", {
         action: "tess-entity-auth-test",
       });
+      const relyingPartyId = challenge.relyingPartyId ?? window.location.hostname;
       const credential = (await navigator.credentials.get({
         publicKey: {
           challenge: new TextEncoder().encode(challenge.nonce),
+          rpId: relyingPartyId,
           userVerification: "required",
         },
       })) as PublicKeyCredential | null;
       if (credential === null) throw new Error("Passkey verification was cancelled.");
       const response = credential.response as AuthenticatorAssertionResponse;
-      await post("/api/tess/entity/auth/verify", {
+      const verified = (await post("/api/tess/entity/auth/verify", {
         challengeId: challenge.challengeId,
         method: "passkey",
-        relyingPartyId: window.location.hostname,
+        relyingPartyId,
         passkeyAssertion: {
           credentialId: credential.id,
           clientDataJSON: base64(response.clientDataJSON),
           authenticatorData: base64(response.authenticatorData),
           signature: base64(response.signature),
         },
-      });
+      })) as { approved?: boolean; refusal?: string | null };
+      if (verified.approved !== true) {
+        throw new Error(verified.refusal ?? "The passkey was not approved.");
+      }
+      setAuthNotice(gt("Passkey verified on Tess's active machine."));
     });
 
   const pairNode = (node: TessEntityTailscaleNode) =>
@@ -571,6 +588,11 @@ export function TessMachinesSettings() {
           )}{" "}
           {auth?.totpEnabled ? <T>TOTP is enabled.</T> : null}
         </p>
+        {authNotice ? (
+          <p className="mb-3 rounded-md border border-primary/30 bg-primary/10 p-3 text-sm">
+            {authNotice}
+          </p>
+        ) : null}
         <div className="grid max-w-xl gap-2">
           <input
             className="rounded-md border bg-background px-3 py-2 text-sm"
