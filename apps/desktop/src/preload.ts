@@ -8,7 +8,6 @@ import type {
   DesktopPreviewTabState,
   DesktopSnapShotEvent,
 } from "@t3tools/contracts";
-import { exposeClerkBridge } from "@clerk/electron/preload";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 
 import * as IpcChannels from "./ipc/channels.ts";
@@ -37,7 +36,6 @@ if (
   typeof __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__ === "undefined" ||
   __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__.trim().length > 0
 ) {
-  exposeClerkBridge({ passkeys: true });
 }
 
 // Runs before any app script reads localStorage. See DesktopLegacyLocalStorage.

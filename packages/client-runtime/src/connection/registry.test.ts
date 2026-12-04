@@ -2341,7 +2341,7 @@ describe("EnvironmentRegistry routes", () => {
   );
 
   it.effect(
-    "drops relay routes on startup, omits relay-only entries, and rejects new relay registrations when RelayConnectivity is disabled",
+    "drops relay routes from saved environments, deletes them from storage, and keeps the tailscale route",
     () =>
       Effect.gen(function* () {
         const mixedId = EnvironmentId.make("environment-mixed");
@@ -2375,6 +2375,10 @@ describe("EnvironmentRegistry routes", () => {
           const mixed = entries.get(mixedId);
           expect(mixed?.target).toEqual(tailscaleTarget);
           expect(mixed?.alternateRoutes ?? []).toEqual([]);
+
+          const stored = yield* Ref.get(harness.storedTargets);
+          expect(routesOf(stored, mixedId)).toEqual([tailscaleTarget]);
+          expect(routesOf(stored, RELAY_TARGET.environmentId)).toEqual([]);
 
           const error = yield* Effect.flip(
             registry.register(new RelayConnectionRegistration({ target: RELAY_TARGET })),
