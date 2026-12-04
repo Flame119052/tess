@@ -6,7 +6,6 @@ import {
   AuthGrantScope,
   EnvironmentAuthInvalidError,
   type EnvironmentAuthInvalidReason,
-  EnvironmentConnectApprovalPendingError,
   EnvironmentHttpApi,
   EnvironmentHttpForbiddenError,
   EnvironmentInternalError,
@@ -37,7 +36,6 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import * as SessionStore from "./SessionStore.ts";
-import { traceAuthenticatedRelayRequest, traceRelayRequest } from "../cloud/traceRelayRequest.ts";
 import { deriveAuthClientMetadata } from "./utils.ts";
 import { checkRequestDpopProof } from "./dpop.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -276,9 +274,7 @@ export const layerAuthenticatedAuth = Layer.effect(
             scopes: new Set(session.scopes),
           }),
         );
-        return yield* session.subject === EnvironmentAuth.CLOUD_CONNECT_SUBJECT
-          ? traceAuthenticatedRelayRequest(handler, { startTime, endTime })
-          : handler;
+        return yield* handler;
       }).pipe(Effect.catchTags({ EnvironmentAuthInvalidError: appendDpopChallengeOnUnauthorized }));
   }),
 );
@@ -439,26 +435,16 @@ export const layer = HttpApiBuilder.group(
               proof ? { proofKeyThumbprint: proof.thumbprint } : undefined,
             );
           },
-          traceRelayRequest,
+          // Connect issued the devices this waited on; without it no credential needs approval.
+          Effect.catchTag("ServerAuthConnectApprovalPendingError", () =>
+            failEnvironmentAuthInvalid("invalid_credential"),
+          ),
           Effect.catchIf(EnvironmentAuth.isServerAuthCredentialError, (error) =>
             failEnvironmentAuthInvalid(
               EnvironmentAuth.serverAuthCredentialReason(error),
               EnvironmentAuth.serverAuthDpopFailureReason(error),
             ),
           ),
-          Effect.catchTags({
-            ServerAuthConnectApprovalPendingError: () =>
-              currentEnvironmentTraceId.pipe(
-                Effect.flatMap((traceId) =>
-                  Effect.fail(
-                    new EnvironmentConnectApprovalPendingError({
-                      code: "connect_approval_pending",
-                      traceId,
-                    }),
-                  ),
-                ),
-              ),
-          }),
           Effect.catchIf(EnvironmentAuth.isServerAuthInvalidRequestError, (error) =>
             failEnvironmentInvalidRequest(EnvironmentAuth.serverAuthInvalidRequestReason(error)),
           ),
@@ -561,35 +547,7 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-      .handle(
-        "approveConnectDevice",
-        Effect.fn("environment.auth.approveConnectDevice")(
-          function* (args) {
-            yield* annotateEnvironmentRequest(args.endpoint.name);
-            yield* requireEnvironmentScope(AuthAccessWriteScope);
-            const approved = yield* serverAuth.approveConnectDevice(args.payload.pairingLinkId);
-            return { approved };
-          },
-          Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
-            failEnvironmentInternal("connect_device_approve_failed", error),
-          ),
-        ),
-      )
-      .handle(
-        "revokeConnectDevice",
-        Effect.fn("environment.auth.revokeConnectDevice")(
-          function* (args) {
-            yield* annotateEnvironmentRequest(args.endpoint.name);
-            yield* requireEnvironmentScope(AuthAccessWriteScope);
-            const revoked = yield* serverAuth.revokeConnectDevice(args.payload.proofKeyThumbprint);
-            return { revoked };
-          },
-          Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
-            failEnvironmentInternal("connect_device_revoke_failed", error),
-          ),
-        ),
-      )
-      .handle(
+          .handle(
         "revokeOtherClients",
         Effect.fn("environment.auth.revokeOtherClients")(
           function* (args) {

@@ -271,10 +271,6 @@
       "types": "./src/cliArgs.ts",
       "import": "./src/cliArgs.ts"
     },
-    "./connectAuth": {
-      "types": "./src/connectAuth.ts",
-      "import": "./src/connectAuth.ts"
-    },
     "./symlink": {
       "types": "./src/symlink.ts",
       "import": "./src/symlink.ts"
@@ -323,6 +319,10 @@
       "types": "./src/assistantCitations.ts",
       "import": "./src/assistantCitations.ts"
     },
+    "./hostedAppUrl": {
+      "types": "./src/hostedAppUrl.ts",
+      "import": "./src/hostedAppUrl.ts"
+    },
     "./promptLinks": {
       "types": "./src/promptLinks.ts",
       "import": "./src/promptLinks.ts"
@@ -346,14 +346,6 @@
     "./terminalLabels": {
       "types": "./src/terminalLabels.ts",
       "import": "./src/terminalLabels.ts"
-    },
-    "./relayClient": {
-      "types": "./src/relayClient.ts",
-      "import": "./src/relayClient.ts"
-    },
-    "./relayTracing": {
-      "types": "./src/relayTracing.ts",
-      "import": "./src/relayTracing.ts"
     },
     "./preview": {
       "types": "./src/preview.ts",
