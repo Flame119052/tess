@@ -188,6 +188,7 @@ const layerAuth = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
 const layerUnauthenticated = Layer.mock(EnvironmentAuth.EnvironmentAuth)({
   authenticateHttpRequest: () =>
     Effect.fail(new EnvironmentAuth.ServerAuthMissingCredentialError()),
+  authenticateMcpClient: () => Effect.fail(new EnvironmentAuth.ServerAuthMissingCredentialError()),
 });
 
 const layerEntityTransportTest = Layer.succeed(

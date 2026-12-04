@@ -267,9 +267,17 @@ const admit = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
   const session = yield* auth.authenticateHttpRequest(request).pipe(Effect.option);
-  if (Option.isNone(session)) return refusal(401, "unauthorized");
-  if (!session.value.scopes.includes(AuthOrchestrationOperateScope))
-    return refusal(403, "scope_required");
+  if (Option.isSome(session)) {
+    if (!session.value.scopes.includes(AuthOrchestrationOperateScope))
+      return refusal(403, "scope_required");
+    return null;
+  }
+  // Tess's machine-scoped API is also the active host's peer API. A linked machine with
+  // operate-level access may use it so a standby can forward owner actions without a user session.
+  const peer = yield* auth.authenticateMcpClient(request).pipe(Effect.option);
+  if (Option.isNone(peer)) return refusal(401, "unauthorized");
+  if (!peer.value.peerLink) return refusal(403, "peer_link_required");
+  if (peer.value.access === "read-only") return refusal(403, "scope_required");
   return null;
 });
 
@@ -950,6 +958,88 @@ const contextPreviewRoute = HttpRouter.add(
   }),
 );
 
+const encodePeerJsonBody = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+
+/** JSON POST over a resolved peer link, with its status and decoded JSON body when it answers. */
+const postPeerJsonDetailed = Effect.fn("TessHttp.postPeerJsonDetailed")(function* (
+  client: HttpClient.HttpClient,
+  resolved: { readonly url: string; readonly token: string },
+  path: string,
+  body: unknown,
+  options?: { readonly timeoutMs?: number },
+) {
+  const encodedBody = yield* encodePeerJsonBody(body).pipe(Effect.orElseSucceed(() => null));
+  if (encodedBody === null) return null;
+  const response = yield* client
+    .execute(
+      HttpClientRequest.post(`${resolved.url.replace(/\/$/, "")}${path}`).pipe(
+        HttpClientRequest.setHeaders({
+          accept: "application/json",
+          authorization: `Bearer ${resolved.token}`,
+        }),
+        HttpClientRequest.setBody(HttpBody.text(encodedBody, "application/json")),
+      ),
+    )
+    .pipe(Effect.timeout(options?.timeoutMs ?? 15_000), Effect.option);
+  if (Option.isNone(response)) return null;
+  const json = yield* response.value.json.pipe(Effect.orElseSucceed(() => null));
+  return { status: response.value.status, body: json } as const;
+});
+
+/**
+ * Tess mutations are ownership-cluster operations, not machine-local settings. When this host is
+ * a standby, forward exactly this operation to the active host over the peer link; the caller's
+ * main app connection is not involved.
+ */
+const forwardEntityMutationIfInactive = Effect.fn("TessHttp.forwardEntityMutationIfInactive")(
+  function* (
+    entity: TessEntityServiceModule.TessEntityService["Service"],
+    path: string,
+    body: unknown,
+  ) {
+    const status = yield* entity.getStatus;
+    if (status.activeHostId === null || status.activeHostId === status.localHostId) return null;
+    const active = status.hosts.find((host) => host.hostId === status.activeHostId);
+    if (active?.environmentId == null) {
+      return HttpServerResponse.jsonUnsafe(
+        {
+          code: "host_unreachable",
+          message: "Tess is active on a host that has no linked-environment address.",
+        },
+        { status: 503, headers: NO_STORE },
+      );
+    }
+    const links = yield* PeerLinks.PeerLinks;
+    const resolved = yield* links.resolve(active.environmentId).pipe(Effect.option);
+    if (Option.isNone(resolved)) {
+      return HttpServerResponse.jsonUnsafe(
+        {
+          code: "host_unreachable",
+          message: `Tess is active on ${active.label}, but this machine cannot reach that linked host.`,
+        },
+        { status: 503, headers: NO_STORE },
+      );
+    }
+    const client = yield* HttpClient.HttpClient;
+    const forwarded = yield* postPeerJsonDetailed(client, resolved.value, path, body, {
+      timeoutMs: 120_000,
+    });
+    if (forwarded === null) {
+      return HttpServerResponse.jsonUnsafe(
+        {
+          code: "host_unreachable",
+          message: `Tess is active on ${active.label}, but the forwarded action did not answer.`,
+        },
+        { status: 503, headers: NO_STORE },
+      );
+    }
+    return HttpServerResponse.jsonUnsafe(forwarded.body ?? {}, {
+      status: forwarded.status,
+      headers: NO_STORE,
+    });
+  },
+);
+
 const entityErrorResponse = (error: TessEntityServiceModule.TessEntityError) => {
   const status =
     error.code === "host_unknown"
@@ -1002,7 +1092,10 @@ const entityHostsRoute = (entity: TessEntityServiceModule.TessEntityService["Ser
     }),
   );
 
-const entityMoveRoute = (entity: TessEntityServiceModule.TessEntityService["Service"]) =>
+const entityMoveRoute = (
+  entity: TessEntityServiceModule.TessEntityService["Service"],
+  hostServices: EntityRouteHostServices,
+) =>
   HttpRouter.add(
     "POST",
     TESS_ENTITY_MOVE_PATH,
@@ -1011,16 +1104,21 @@ const entityMoveRoute = (entity: TessEntityServiceModule.TessEntityService["Serv
       if (refused) return refused;
       const body = yield* readEntityBody(decodeEntityMove);
       if (body === undefined) return invalidBody("invalid_request");
+      const forwarded = yield* forwardEntityMutationIfInactive(entity, TESS_ENTITY_MOVE_PATH, body);
+      if (forwarded !== null) return forwarded;
       return yield* entity.moveNow(body).pipe(
         Effect.map((moved) => HttpServerResponse.jsonUnsafe(moved, { headers: NO_STORE })),
         Effect.catchTags({
           TessEntityError: (error) => Effect.succeed(entityErrorResponse(error)),
         }),
       );
-    }),
+    }).pipe(Effect.provide(hostServices)),
   );
 
-const entityPinRoute = (entity: TessEntityServiceModule.TessEntityService["Service"]) =>
+const entityPinRoute = (
+  entity: TessEntityServiceModule.TessEntityService["Service"],
+  hostServices: EntityRouteHostServices,
+) =>
   HttpRouter.add(
     "POST",
     TESS_ENTITY_PIN_PATH,
@@ -1029,16 +1127,21 @@ const entityPinRoute = (entity: TessEntityServiceModule.TessEntityService["Servi
       if (refused) return refused;
       const body = yield* readEntityBody(decodeEntityPin);
       if (body === undefined) return invalidBody("invalid_request");
+      const forwarded = yield* forwardEntityMutationIfInactive(entity, TESS_ENTITY_PIN_PATH, body);
+      if (forwarded !== null) return forwarded;
       return yield* entity.setPin(body).pipe(
         Effect.map((pin) => HttpServerResponse.jsonUnsafe(pin, { headers: NO_STORE })),
         Effect.catchTags({
           TessEntityError: (error) => Effect.succeed(entityErrorResponse(error)),
         }),
       );
-    }),
+    }).pipe(Effect.provide(hostServices)),
   );
 
-const entityPolicyRoute = (entity: TessEntityServiceModule.TessEntityService["Service"]) =>
+const entityPolicyRoute = (
+  entity: TessEntityServiceModule.TessEntityService["Service"],
+  hostServices: EntityRouteHostServices,
+) =>
   HttpRouter.add(
     "POST",
     TESS_ENTITY_POLICY_PATH,
@@ -1047,16 +1150,25 @@ const entityPolicyRoute = (entity: TessEntityServiceModule.TessEntityService["Se
       if (refused) return refused;
       const body = yield* readBody(decodeEntityPolicy);
       if (body === undefined) return invalidBody("invalid_request");
+      const forwarded = yield* forwardEntityMutationIfInactive(
+        entity,
+        TESS_ENTITY_POLICY_PATH,
+        body,
+      );
+      if (forwarded !== null) return forwarded;
       return yield* entity.setPolicy(body).pipe(
         Effect.map((response) => HttpServerResponse.jsonUnsafe(response, { headers: NO_STORE })),
         Effect.catchTags({
           TessEntityError: (error) => Effect.succeed(entityErrorResponse(error)),
         }),
       );
-    }),
+    }).pipe(Effect.provide(hostServices)),
   );
 
-const entityMembershipRoute = (entity: TessEntityServiceModule.TessEntityService["Service"]) =>
+const entityMembershipRoute = (
+  entity: TessEntityServiceModule.TessEntityService["Service"],
+  hostServices: EntityRouteHostServices,
+) =>
   HttpRouter.add(
     "POST",
     TESS_ENTITY_MEMBERSHIP_PATH,
@@ -1065,13 +1177,19 @@ const entityMembershipRoute = (entity: TessEntityServiceModule.TessEntityService
       if (refused) return refused;
       const body = yield* readBody(decodeEntityMembership);
       if (body === undefined) return invalidBody("invalid_request");
+      const forwarded = yield* forwardEntityMutationIfInactive(
+        entity,
+        TESS_ENTITY_MEMBERSHIP_PATH,
+        body,
+      );
+      if (forwarded !== null) return forwarded;
       return yield* entity.setMembership(body).pipe(
         Effect.map((response) => HttpServerResponse.jsonUnsafe(response, { headers: NO_STORE })),
         Effect.catchTags({
           TessEntityError: (error) => Effect.succeed(entityErrorResponse(error)),
         }),
       );
-    }),
+    }).pipe(Effect.provide(hostServices)),
   );
 
 interface TailscaleTessProbe {
@@ -1319,31 +1437,6 @@ const installHint = (node: { readonly hostName: string; readonly platform: strin
   platform: node.platform,
 });
 
-/** JSON POST over a resolved peer link, with its status and decoded JSON body when it answers. */
-const postPeerJsonDetailed = Effect.fn("TessHttp.postPeerJsonDetailed")(function* (
-  client: HttpClient.HttpClient,
-  resolved: { readonly url: string; readonly token: string },
-  path: string,
-  body: unknown,
-) {
-  const encodedBody = yield* encodePeerJsonBody(body).pipe(Effect.orElseSucceed(() => null));
-  if (encodedBody === null) return null;
-  const response = yield* client
-    .execute(
-      HttpClientRequest.post(`${resolved.url.replace(/\/$/, "")}${path}`).pipe(
-        HttpClientRequest.setHeaders({
-          accept: "application/json",
-          authorization: `Bearer ${resolved.token}`,
-        }),
-        HttpClientRequest.setBody(HttpBody.text(encodedBody, "application/json")),
-      ),
-    )
-    .pipe(Effect.timeout(15_000), Effect.option);
-  if (Option.isNone(response)) return null;
-  const json = yield* response.value.json.pipe(Effect.orElseSucceed(() => null));
-  return { status: response.value.status, body: json } as const;
-});
-
 /** JSON POST over a resolved peer link; null on any transport or status failure. */
 const postPeerJson = Effect.fn("TessHttp.postPeerJson")(function* (
   client: HttpClient.HttpClient,
@@ -1384,7 +1477,6 @@ const localReversePairingUrls = Effect.gen(function* () {
 
 const decodePeerDeviceIdentity = Schema.decodeUnknownOption(TessEntityPeerDeviceIdentityResponse);
 const decodePeerEnrollAck = Schema.decodeUnknownOption(Schema.Struct({ enrolled: Schema.Boolean }));
-const encodePeerJsonBody = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodePeerVerifyInput = Schema.decodeOption(Schema.fromJsonString(IdentityVerifyInput));
 
 const entityTailscalePairRoute = (
@@ -2146,10 +2238,10 @@ const entityRoutes = Layer.unwrap(
     return Layer.mergeAll(
       entityStatusRoute(entity),
       entityHostsRoute(entity),
-      entityMoveRoute(entity),
-      entityPinRoute(entity),
-      entityPolicyRoute(entity),
-      entityMembershipRoute(entity),
+      entityMoveRoute(entity, hostServices),
+      entityPinRoute(entity, hostServices),
+      entityPolicyRoute(entity, hostServices),
+      entityMembershipRoute(entity, hostServices),
       entityTailscaleStatusRoute(entity, hostServices),
       entityTailscaleConnectRoute(entity, hostServices),
       entityTailscalePairRoute(entity, hostServices),
