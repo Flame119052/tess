@@ -13,6 +13,7 @@ import {
   requestPinsSessionOpen,
 } from "@t3tools/shared/tessSessionReply";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -166,7 +167,9 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
       inactivityTimeoutMs: config.inactivityTimeoutMs,
       endPromptGraceMs: config.endPromptGraceMs,
       promptExpiresAt:
-        record?.promptExpiresAtMs == null ? null : new Date(record.promptExpiresAtMs).toISOString(),
+        record?.promptExpiresAtMs == null
+          ? null
+          : DateTime.formatIso(DateTime.makeUnsafe(record.promptExpiresAtMs)),
     } satisfies TessSessionStatus;
   });
 
@@ -206,14 +209,7 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
       startedAtMs: ended.record.startedAtMs,
       endedAtMs: ended.endedAt,
       durationMs: Math.max(0, ended.endedAt - ended.record.startedAtMs),
-    }).pipe(
-      Effect.catch((cause) =>
-        Effect.logWarning("Tess session close handler failed.", {
-          cause,
-          sessionId: input.sessionId,
-        }),
-      ),
-    );
+    });
     return true;
   });
 
@@ -254,7 +250,7 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
       prompt: buildSessionEndPrompt(config.inactivityTimeoutMs),
       inactivityTimeoutMs: config.inactivityTimeoutMs,
       endPromptGraceMs: config.endPromptGraceMs,
-      expiresAt: new Date(prompt.expiresAtMs).toISOString(),
+      expiresAt: DateTime.formatIso(DateTime.makeUnsafe(prompt.expiresAtMs)),
     });
     yield* Effect.sleep(Duration.millis(Math.max(0, config.endPromptGraceMs)));
     // This fiber owns the timer entry: clearing it must not interrupt the cleanup below.
@@ -413,7 +409,9 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
     get events() {
       return Stream.fromPubSub(changes);
     },
-    registerEndedHandler: (handler) => Ref.set(endedHandlerRef, handler),
+    registerEndedHandler: Effect.fn("TessSessionLifecycle.registerEndedHandler")((handler) =>
+      Ref.set(endedHandlerRef, handler),
+    ),
   });
 });
 

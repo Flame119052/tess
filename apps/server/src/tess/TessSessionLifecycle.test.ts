@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import type { TessRuntimeSessionEvent } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
@@ -79,11 +80,11 @@ describe("TessSessionLifecycle", () => {
           "We've been quiet for 15 minutes. Alright if I end this session and start fresh next time?",
         inactivityTimeoutMs: FIFTEEN_MINUTES,
         endPromptGraceMs: GRACE,
-        expiresAt: new Date(15 * 60_000 + GRACE).toISOString(),
+        expiresAt: DateTime.formatIso(DateTime.makeUnsafe(15 * 60_000 + GRACE)),
       });
       expect(yield* lifecycle.status()).toMatchObject({
         state: "awaiting_end_decision",
-        promptExpiresAt: new Date(15 * 60_000 + GRACE).toISOString(),
+        promptExpiresAt: DateTime.formatIso(DateTime.makeUnsafe(15 * 60_000 + GRACE)),
       });
 
       // No answer: the grace window closes it on its own.

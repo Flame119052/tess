@@ -1,4 +1,4 @@
-import { type TessToolRiskLevel, ThreadId, isOrchestrationV2WorkActive } from "@t3tools/contracts";
+import { type TessToolRiskLevel, ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -87,9 +87,17 @@ const DEFAULT_THREAD_LIST_LIMIT = 15;
 const MAX_THREAD_LIST_LIMIT = 40;
 const DEFAULT_THREAD_MESSAGE_LIMIT = 8;
 const MAX_MESSAGE_SNIPPET_CHARS = 320;
+const encodeToolOutput = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const truncate = (value: string, maxChars: number): string =>
   value.length <= maxChars ? value : `${value.slice(0, maxChars - 1)}…`;
+
+const isShellWorkActive = (status: ThreadManagementService.ThreadShellStatus) =>
+  status === "queued" ||
+  status === "preparing" ||
+  status === "starting" ||
+  status === "running" ||
+  status === "waiting";
 
 const formatNumberArg = (value: unknown, fallback: number, min: number, max: number): number => {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
@@ -107,7 +115,8 @@ export const makeGetCurrentTimeTool = (): TessToolDefinition => ({
   riskLevel: "read",
   execute: Effect.fn("TessTool.get_current_time")(function* () {
     const nowMs = yield* Clock.currentTimeMillis;
-    const date = new Date(nowMs);
+    const now = DateTime.makeUnsafe(nowMs);
+    const date = DateTime.toDateUtc(now);
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     const localTime = new Intl.DateTimeFormat("en-US", {
       hour: "numeric",
@@ -123,8 +132,8 @@ export const makeGetCurrentTimeTool = (): TessToolDefinition => ({
       timeZone,
     }).format(date);
     return {
-      output: JSON.stringify({
-        iso: date.toISOString(),
+      output: encodeToolOutput({
+        iso: DateTime.formatIso(now),
         localTime,
         localDate,
         timeZone,
@@ -217,7 +226,7 @@ const makeStarterTools = Effect.gen(function* () {
         .flatMap((entry) => {
           const shell = shellsById.get(entry.id);
           if (!shell) return [];
-          const active = shell.activeRunId !== null || isOrchestrationV2WorkActive(shell.status);
+          const active = shell.activeRunId !== null || isShellWorkActive(shell.status);
           if (onlyRunning && !active) return [];
           return [
             {
@@ -245,7 +254,7 @@ const makeStarterTools = Effect.gen(function* () {
 
       const runningCount = summaries.filter((thread) => thread.running).length;
       return {
-        output: JSON.stringify({
+        output: encodeToolOutput({
           total: summaries.length,
           runningCount,
           threads: summaries,
@@ -277,7 +286,7 @@ const makeStarterTools = Effect.gen(function* () {
       const rawThreadId = typeof args.threadId === "string" ? args.threadId.trim() : "";
       if (!rawThreadId) {
         return {
-          output: JSON.stringify({ error: "threadId is required." }),
+          output: encodeToolOutput({ error: "threadId is required." }),
           isError: true,
         };
       }
@@ -294,13 +303,13 @@ const makeStarterTools = Effect.gen(function* () {
             }),
         ),
       );
-      if (Option.isNone(shellOption)) {
+      if (shellOption === null) {
         return {
-          output: JSON.stringify({ error: `Thread ${rawThreadId} was not found.` }),
+          output: encodeToolOutput({ error: `Thread ${rawThreadId} was not found.` }),
           isError: true,
         };
       }
-      const shell = shellOption.value;
+      const shell = shellOption;
 
       const timeline = yield* threadManagement
         .getTimelinePage(threadId, {
@@ -358,11 +367,11 @@ const makeStarterTools = Effect.gen(function* () {
       });
 
       return {
-        output: JSON.stringify({
+        output: encodeToolOutput({
           threadId: shell.id,
           title: shell.title,
           status: shell.status,
-          running: shell.activeRunId !== null || isOrchestrationV2WorkActive(shell.status),
+          running: shell.activeRunId !== null || isShellWorkActive(shell.status),
           branch: shell.branch,
           updatedAt: DateTime.formatIso(shell.updatedAt),
           ...(shell.lastError ? { lastError: truncate(shell.lastError, 240) } : {}),

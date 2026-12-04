@@ -1,6 +1,7 @@
 import { it } from "@effect/vitest";
 import { expect } from "vite-plus/test";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
@@ -43,7 +44,7 @@ it.effect("reports a fresh owner voice match and profile id without deciding con
     const result = yield* evaluateWith({
       speakerMatch: "matched",
       speakerProfileId: "vp_1",
-      observedAt: new Date(now).toISOString(),
+      observedAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
     });
     expect(result).toEqual({ heard: "yes", speakerMatch: "matched", speakerProfileId: "vp_1" });
   }),
