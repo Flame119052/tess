@@ -4,6 +4,8 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { agyChat, claudeChat, codexChat, devinChat } from "./frontier.ts";
+
 export interface ChatMessage {
   readonly role: "system" | "user" | "assistant";
   readonly content: string;
@@ -15,6 +17,9 @@ export interface ModelEndpoint {
   readonly model: string;
   /** Real-thread data may only go to loopback endpoints. */
   readonly local: boolean;
+  /** How it is called: an OpenAI-compatible URL, `codex exec`, or Devin's ACP server. */
+  readonly kind?: "openai" | "codex" | "devin-acp" | "agy" | "claude";
+  readonly thought?: string;
 }
 
 export const LOCAL_ANSWERER: ModelEndpoint = {
@@ -29,6 +34,50 @@ export const LOCAL_JUDGE: ModelEndpoint = {
   model: "/Volumes/DellSSD/tess-models/Llama-3.2-3B-Instruct-4bit",
   local: true,
 };
+
+export const TERRA: ModelEndpoint = {
+  name: "gpt-6.1-terra (Codex subscription)",
+  baseUrl: "codex-exec",
+  model: "gpt-6.1-terra",
+  local: false,
+  kind: "codex",
+};
+export const SWE_JUDGE: ModelEndpoint = {
+  name: "swe-2-1-medium, thought max (Devin ACP)",
+  baseUrl: "devin-acp",
+  model: "swe-2-1-medium",
+  local: false,
+  kind: "devin-acp",
+  thought: "max",
+};
+export const NEON_JUDGE: ModelEndpoint = {
+  name: "gemini-4-neon-medium (Antigravity)",
+  baseUrl: "agy",
+  model: "gemini-4-neon-medium",
+  local: false,
+  kind: "agy",
+};
+export const HAIKU: ModelEndpoint = {
+  name: "claude-haiku-5-5 (Claude subscription)",
+  baseUrl: "claude-cli",
+  model: "claude-haiku-5-5",
+  local: false,
+  kind: "claude",
+};
+/**
+ * `TESS_EVAL_TIER=cheap` runs the local MLX pair; the default is Terra answering, SWE-2.1 judging.
+ * `TESS_EVAL_JUDGE=neon|haiku` swaps the judge when SWE-2.1 is rate-limited.
+ */
+export const EVAL_TIER = process.env.TESS_EVAL_TIER === "cheap" ? "cheap" : "frontier";
+export const ANSWERER = EVAL_TIER === "cheap" ? LOCAL_ANSWERER : TERRA;
+export const JUDGE =
+  EVAL_TIER === "cheap"
+    ? LOCAL_JUDGE
+    : process.env.TESS_EVAL_JUDGE === "neon"
+      ? NEON_JUDGE
+      : process.env.TESS_EVAL_JUDGE === "haiku"
+        ? HAIKU
+        : SWE_JUDGE;
 
 const CACHE_DIR = process.env.TESS_EVAL_CACHE ?? "/Volumes/DellSSD/tess-bench/cache";
 
@@ -54,6 +103,17 @@ export const newUsage = (): UsageLedger => ({
   completionTokens: 0,
   ms: 0,
 });
+
+/** Per-item cost: fresh calls only (cache hits cost nothing), with their tokens and seconds. */
+export const perItem = (u: UsageLedger, items: number) => {
+  const n = Math.max(1, items);
+  return {
+    freshCalls: (u.calls - u.cachedCalls) / n,
+    promptTokens: Math.round(u.promptTokens / n),
+    completionTokens: Math.round(u.completionTokens / n),
+    modelSeconds: u.ms / 1000 / n,
+  };
+};
 
 const isLoopback = (url: string) =>
   /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\//.test(url);
@@ -96,6 +156,39 @@ export async function chat(
     return { ...hit, cached: true };
   }
   const started = performance.now();
+  if (endpoint.kind !== undefined && endpoint.kind !== "openai") {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const reply =
+          endpoint.kind === "codex"
+            ? await codexChat(endpoint.model, messages)
+            : endpoint.kind === "agy"
+              ? await agyChat(endpoint.model, messages)
+              : endpoint.kind === "claude"
+                ? await claudeChat(endpoint.model, messages)
+                : await devinChat(endpoint.model, endpoint.thought ?? "high", messages);
+        const result: ChatResult = {
+          ...reply,
+          ms: Math.round(performance.now() - started),
+          cached: false,
+        };
+        NodeFS.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        NodeFS.writeFileSync(file, JSON.stringify(result), { mode: 0o600 });
+        if (usage) {
+          usage.calls++;
+          usage.promptTokens += result.promptTokens;
+          usage.completionTokens += result.completionTokens;
+          usage.ms += result.ms;
+        }
+        return result;
+      } catch (error) {
+        lastError = error;
+        await new Promise((r) => setTimeout(r, 3000 * (attempt + 1)));
+      }
+    }
+    throw lastError;
+  }
   let lastError: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
@@ -155,10 +248,38 @@ export async function mapLimit<T, R>(
   return out;
 }
 
-/** LLM-as-judge correctness, LongMemEval/Mem0 style: CORRECT or WRONG. */
+// Mem0's LoCoMo judge prompt (also used by OpenViking's LoCoMo harness), asked for a bare label.
+const MEM0_JUDGE = `Your task is to label an answer to a question as 'CORRECT' or 'WRONG'. You will be given the following data:
+    (1) a question (posed by one user to another user),
+    (2) a 'gold' (ground truth) answer,
+    (3) a generated answer
+which you will score as CORRECT/WRONG.
+
+The point of the question is to ask about something one user should know about the other user based on their prior conversations.
+The gold answer will usually be a concise and short answer that includes the referenced topic, for example:
+Question: Do you remember what I got the last time I went to Hawaii?
+Gold answer: A shell necklace
+The generated answer might be much longer, but you should be generous with your grading - as long as it touches on the same topic as the gold answer, it should be counted as CORRECT.
+
+For time related questions, the gold answer will be a specific date, month, year, etc. The generated answer might be much longer or use relative time references (like "last Tuesday" or "next month"), but you should be generous with your grading - as long as it refers to the same date or time period as the gold answer, it should be counted as CORRECT. Even if the format differs (e.g., "May 7th" vs "7 May"), consider it CORRECT if it's the same date.
+
+Now it's time for the real question:
+Question: {question}
+Gold answer: {gold}
+Generated answer: {answer}
+
+Do NOT include both CORRECT and WRONG in your response. Reply with exactly one word: CORRECT or WRONG.`;
+
+/** LLM-as-judge correctness: a strict rubric by default, or Mem0's lenient LoCoMo prompt. */
 export async function judgeAnswer(
   judge: ModelEndpoint,
-  input: { question: string; gold: string; answer: string; abstention?: boolean },
+  input: {
+    question: string;
+    gold: string;
+    answer: string;
+    abstention?: boolean;
+    prompt?: "strict" | "mem0";
+  },
   usage?: UsageLedger,
   privateData = false,
 ): Promise<boolean> {
@@ -173,20 +294,32 @@ export async function judgeAnswer(
   const rubric = input.abstention
     ? "The question cannot be answered from the history. The response is CORRECT only if it says it does not know or that the information is not available."
     : "The response is CORRECT if it contains the gold answer or an equivalent of it (same meaning, dates may be formatted differently). It is WRONG if it gives a different answer, says it does not know, or only partially answers a multi-part gold answer.";
-  const r = await chat(
-    judge,
-    [
-      {
-        role: "system",
-        content: `You grade answers. ${rubric} Reply with exactly one word: CORRECT or WRONG.`,
-      },
-      {
-        role: "user",
-        content: `Question: ${input.question}\nGold answer: ${input.gold}\nResponse: ${input.answer}\nGrade:`,
-      },
-    ],
-    { maxTokens: 4, usage, privateData },
-  );
+  const messages: ChatMessage[] =
+    input.prompt === "mem0"
+      ? [
+          {
+            role: "system",
+            content:
+              "You are an expert grader that determines if answers to questions match a gold standard answer",
+          },
+          {
+            role: "user",
+            content: MEM0_JUDGE.replace("{question}", input.question)
+              .replace("{gold}", input.gold)
+              .replace("{answer}", input.answer),
+          },
+        ]
+      : [
+          {
+            role: "system",
+            content: `You grade answers. ${rubric} Reply with exactly one word: CORRECT or WRONG.`,
+          },
+          {
+            role: "user",
+            content: `Question: ${input.question}\nGold answer: ${input.gold}\nResponse: ${input.answer}\nGrade:`,
+          },
+        ];
+  const r = await chat(judge, messages, { maxTokens: 4, usage, privateData });
   return /\bCORRECT\b/i.test(r.text) && !/\bWRONG\b/i.test(r.text);
 }
 

@@ -16,12 +16,22 @@ import {
   type BuiltIndex,
   type HaystackItem,
 } from "./lib/memoryIndex.ts";
-import { judgeAnswer, LOCAL_ANSWERER, LOCAL_JUDGE, newUsage } from "./lib/model.ts";
+import {
+  ANSWERER,
+  EVAL_TIER,
+  JUDGE,
+  judgeAnswer,
+  mapLimit,
+  newUsage,
+  perItem,
+} from "./lib/model.ts";
+import { closeFrontier } from "./lib/frontier.ts";
 
 const { values } = NodeUtil.parseArgs({
   options: {
     "per-category": { type: "string", default: "15" },
     k: { type: "string", default: "10" },
+    concurrency: { type: "string", default: "4" },
     data: { type: "string", default: "/Volumes/DellSSD/tess-bench/locomo/locomo10.json" },
     out: { type: "string", default: "/Volumes/DellSSD/tess-bench/results" },
   },
@@ -121,19 +131,26 @@ console.error(`LoCoMo subset: ${subset.length} questions`);
 
 const embedder = await TessEmbedder.load("/Volumes/DellSSD/tess-models/bge-small-en-v1.5");
 const usage = newUsage();
+const judgeUsage = newUsage();
 const indexes = new Map<string, { index: BuiltIndex; turns: HaystackItem[]; today: number }>();
 const modes: RetrievalMode[] = ["fts", "hybrid"];
-const rows: Record<string, unknown>[] = [];
+const started = performance.now();
+let done = 0;
+let rows: Record<string, unknown>[] = [];
 try {
-  for (const [n, q] of subset.entries()) {
-    let conv = indexes.get(q.sample);
-    if (!conv) {
-      const { turns, today } = turnsOf(samples.find((s) => s.sample_id === q.sample)!);
-      conv = { index: await buildIndex(turns, embedder), turns, today };
-      indexes.set(q.sample, conv);
-    }
+  for (const id of new Set(subset.map((q) => q.sample))) {
+    const { turns, today } = turnsOf(samples.find((s) => s.sample_id === id)!);
+    indexes.set(id, { index: await buildIndex(turns, embedder), turns, today });
+  }
+  rows = await mapLimit(subset, Number(values.concurrency), async (q) => {
+    const conv = indexes.get(q.sample)!;
     const evidence = new Set(evidenceIds(q.evidence));
-    const row: Record<string, unknown> = { sample: q.sample, category: CATEGORY[q.category] };
+    const row: Record<string, unknown> = {
+      sample: q.sample,
+      category: CATEGORY[q.category],
+      question: q.question,
+      gold: String(q.answer),
+    };
     const tops: Record<string, { text: string; at: number }[]> = {};
     for (const mode of modes) {
       const r = await retrieveTop(conv.index, embedder, q.question, mode, K, conv.today);
@@ -145,29 +162,34 @@ try {
     tops.oracle = conv.turns
       .filter((t) => evidence.has(t.group))
       .map((t) => ({ text: t.text, at: t.at }));
-    for (const arm of ["fts", "hybrid", "oracle"]) {
-      const a = await readAnswer(LOCAL_ANSWERER, {
-        question: q.question,
-        today: conv.today,
-        memories: tops[arm]!,
-        usage,
-      });
-      row[`${arm}J`] = await judgeAnswer(
-        LOCAL_JUDGE,
-        { question: q.question, gold: String(q.answer), answer: a.answer },
-        usage,
-      );
-      row[`${arm}F1`] = f1(a.answer, String(q.answer));
-    }
-    rows.push(row);
+    await Promise.all(
+      ["fts", "hybrid", "oracle"].map(async (arm) => {
+        const a = await readAnswer(ANSWERER, {
+          question: q.question,
+          today: conv.today,
+          memories: tops[arm]!,
+          usage,
+        });
+        row[`${arm}J`] = await judgeAnswer(
+          JUDGE,
+          { question: q.question, gold: String(q.answer), answer: a.answer, prompt: "mem0" },
+          judgeUsage,
+        );
+        row[`${arm}F1`] = f1(a.answer, String(q.answer));
+        row[`${arm}Answer`] = a.answer;
+      }),
+    );
     console.error(
-      `[${n + 1}/${subset.length}] ${row.category} hybridAny=${row.hybridAny ? 1 : 0} ` +
+      `[${++done}/${subset.length}] ${row.category} hybridAny=${row.hybridAny ? 1 : 0} ` +
         `J fts=${row.ftsJ ? 1 : 0} hybrid=${row.hybridJ ? 1 : 0} oracle=${row.oracleJ ? 1 : 0}`,
     );
-  }
+    return row;
+  });
 } finally {
   for (const { index } of indexes.values()) index.close();
+  closeFrontier();
 }
+const wallSeconds = (performance.now() - started) / 1000;
 
 const mean = (xs: unknown[]) =>
   xs.length
@@ -179,8 +201,14 @@ const summary = {
   benchmark: "LoCoMo locomo10, categories 1-4 (stratified subset)",
   questions: rows.length,
   k: K,
-  answerModel: LOCAL_ANSWERER.name,
-  judgeModel: LOCAL_JUDGE.name,
+  tier: EVAL_TIER,
+  answerModel: ANSWERER.name,
+  judgeModel: JUDGE.name,
+  perItem: {
+    answer: perItem(usage, rows.length),
+    judge: perItem(judgeUsage, rows.length),
+    wallSeconds: wallSeconds / Math.max(1, rows.length),
+  },
   retrieval: Object.fromEntries(
     modes.map((m) => [m, { recallAny: by(`${m}Any`), recallAll: by(`${m}All`) }]),
   ),
@@ -197,9 +225,10 @@ const summary = {
     ]),
   ),
   usage,
+  judgeUsage,
 };
 NodeFS.mkdirSync(values.out!, { recursive: true });
-const file = NodePath.join(values.out!, `locomo-${Date.now()}.json`);
+const file = NodePath.join(values.out!, `locomo-${EVAL_TIER}-${Date.now()}.json`);
 NodeFS.writeFileSync(file, JSON.stringify({ summary, rows }, null, 2));
 console.log(JSON.stringify(summary, null, 2));
 console.error(`wrote ${file}`);
