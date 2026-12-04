@@ -457,6 +457,32 @@ export const layer = Layer.effect(
             messageId: input.messageId ?? null,
             source: input.source,
           });
+          // A long reply keeps its rest as continuation episodes, so "what did you say about…"
+          // can find a detail past the first lines. Same session, so erasing it takes them too.
+          const continued: { id: string; text: string }[] = [];
+          for (
+            let at = 300;
+            at < (input.assistantText?.length ?? 0) && continued.length < 4;
+            at += 600
+          ) {
+            const text = `Tess (continued): ${input.assistantText!.slice(at, at + 600)}`;
+            const id = memory.remember({
+              text,
+              kind: "episodic",
+              layer: "episodic",
+              scope: TESS_OWNER_MEMORY_SCOPE,
+              provenance: `${input.source}:${input.sessionId}`,
+              subject: input.subject,
+              confidence: 0.5,
+            });
+            mind.retriever.setMeta(id, {
+              eventAt: turnAt + continued.length + 1,
+              sessionId: input.sessionId,
+              messageId: input.messageId ?? null,
+              source: input.source,
+            });
+            continued.push({ id, text });
+          }
           const preferences: { id: string; statement: string }[] = [];
           if (input.subject !== "unknown") {
             const evidence = [episode];
@@ -495,21 +521,23 @@ export const layer = Layer.effect(
                   ? "praise"
                   : null;
           if (event) mind.persona.appraise(event, input.userText.slice(0, 80));
-          return { episode, event, preferences };
+          return { episode, event, preferences, continued };
         })
         .pipe(Effect.option);
       if (Option.isSome(appraisal)) {
         yield* scopePreferences(appraisal.value.preferences);
         const e = yield* embedder;
         if (e) {
+          const { episode, continued } = appraisal.value;
           const vector = yield* Effect.tryPromise({
-            try: () => e.embedPassages([input.userText]),
+            try: () => e.embedPassages([input.userText, ...continued.map((c) => c.text)]),
             catch: () => null,
           }).pipe(Effect.option);
           if (Option.isSome(vector))
-            yield* run((mind) =>
-              mind.retriever.setEmbedding(appraisal.value.episode, vector.value[0]!),
-            ).pipe(Effect.ignore);
+            yield* run((mind) => {
+              mind.retriever.setEmbedding(episode, vector.value[0]!);
+              continued.forEach((c, i) => mind.retriever.setEmbedding(c.id, vector.value[i + 1]!));
+            }).pipe(Effect.ignore);
         }
         if (appraisal.value.event) {
           const p = yield* persona.pipe(Effect.option);
@@ -723,7 +751,7 @@ export const layer = Layer.effect(
             query: input.query,
             queryEmbedding: embedding,
             subject: input.subject,
-            limit: Math.max(limit, RERANK_POOL),
+            limit: Math.max(limit * 2, RERANK_POOL),
             settings: {
               ...settings.retrieval,
               minRelevance: Math.min(settings.retrieval.minRelevance, 0.4),

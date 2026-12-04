@@ -296,7 +296,10 @@ it.effect(
         source: "typed",
         userText: "I follow a strict vegan diet and avoid honey.",
         recentUserTexts: [],
+        assistantText: `${"Noted, no animal products. ".repeat(14)}Also try the quarrystone lentil soup.`,
       });
+      const found = yield* mind.search({ query: "quarrystone lentil soup", subject: "owner" });
+      expect(found.hits.some((h) => h.text.includes("quarrystone"))).toBe(true);
       yield* mind.ingestTurn({
         sessionId: "guest-session",
         messageId: "g1",
@@ -328,6 +331,9 @@ it.effect(
       });
       const left = yield* mind.run((s) => s.owner.list("owner", { includeRetired: true }));
       expect(left).toEqual([]);
+      const kernel = yield* TessKernel.TessKernelService;
+      const memories = yield* kernel.run((stores) => stores.memory.exportAll({ limit: 100 }));
+      expect(JSON.stringify(memories)).not.toContain("quarrystone");
       const after = yield* mind.contextPlan({
         input: "What dishes should I try in Greece?",
         mode: "voice",

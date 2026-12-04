@@ -215,6 +215,16 @@ Memories are dated excerpts. Rules:
 - For time questions, compute from the dates shown and today's date.
 Write at most three short notes about the relevant memories, then a final line starting with "Answer:" giving a concise answer.`;
 
+/** v2, tuned on the dev splits only: personal recommendations, counts across sessions, updates. */
+export const READER_SYSTEM_V2 = `You are Tess, answering a question using your memory of past conversations with the user.
+Memories are dated excerpts, oldest first. Rules:
+- Check the question's premise against the memories first: if it names a role, place, item or event the memories describe differently or never mention, say the information is not enough and what you do remember.
+- For a factual question, use only the memories. If they do not hold the answer, say "I don't know".
+- When memories disagree, the most recent one is current; say the current value, not the history.
+- For time questions, compute from the dates shown (and dates in parentheses) and today's date; show the arithmetic in a note.
+- For "how many" or "list" questions, go through every memory, count each distinct item once, and name them.
+- For a suggestion, recommendation or advice, never answer "I don't know": give the suggestion, built on what the memories say about this user (their things, past experiences, successes, likes and constraints), and name the detail you used.
+Write at most four short notes about the relevant memories, then a final line starting with "Answer:" giving a concise answer.`;
 export async function readAnswer(
   reader: ModelEndpoint,
   input: {
@@ -226,6 +236,7 @@ export async function readAnswer(
     maxContextChars?: number;
     /** Standing preferences the user stated, from the preferences slot. */
     preferences?: readonly { text: string; at: number }[];
+    reader?: "v1" | "v2";
   },
 ): Promise<{ answer: string; raw: string; promptTokens: number; ms: number }> {
   const ordered = input.memories.toSorted((a, b) => a.at - b.at);
@@ -240,7 +251,7 @@ export async function readAnswer(
   const result = await chat(
     reader,
     [
-      { role: "system", content: READER_SYSTEM },
+      { role: "system", content: input.reader === "v2" ? READER_SYSTEM_V2 : READER_SYSTEM },
       {
         role: "user",
         content: `Today: ${fmtDate(input.today)}\n${

@@ -39,6 +39,9 @@ const { values } = NodeUtil.parseArgs({
     "time-weight": { type: "string", default: "1" },
     "annotate-dates": { type: "boolean", default: false },
     preferences: { type: "boolean", default: false },
+    "full-replies": { type: "boolean", default: false },
+    reader: { type: "string", default: "v1" },
+    types: { type: "string", default: "" },
     arms: { type: "string", default: "fts,hybrid,oracle" },
     data: {
       type: "string",
@@ -80,7 +83,9 @@ for (const item of all) {
   const key = `${item.question_type}${item.question_id.endsWith("_abs") ? "_abs" : ""}`;
   byType.set(key, [...(byType.get(key) ?? []), item]);
 }
+const onlyTypes = values.types ? values.types.split(",") : null;
 const subset = [...byType.entries()]
+  .filter(([type]) => !onlyTypes || onlyTypes.includes(type))
   .toSorted(([a], [b]) => a.localeCompare(b))
   .flatMap(([type, items]) => {
     const n = type.endsWith("_abs") ? Math.max(1, Math.round(perType / 3)) : perType;
@@ -132,6 +137,16 @@ function rounds(item: Item): HaystackItem[] {
         text: `user: ${user}${reply ? ` | assistant: ${reply.slice(0, 900)}` : ""}`,
         userText: turn.content,
       });
+      // Long replies continue in their own memories, as TessMindService.ingestTurn stores them.
+      if (values["full-replies"])
+        for (let c = 900, part = 1; c < reply.length && part <= 6; c += 1200, part++)
+          out.push({
+            key: `${sid}#${i}.${part}`,
+            group: sid,
+            session: sid,
+            at: at + i * 1000 + part,
+            text: `assistant (continued): ${reply.slice(c, c + 1200)}`,
+          });
     }
   });
   return out;
@@ -217,6 +232,7 @@ for (const [n, item] of subset.entries()) {
         today,
         memories,
         usage,
+        reader: values.reader === "v2" ? "v2" : "v1",
         ...(arm === "hybrid" && stated.length ? { preferences: stated } : {}),
       });
       const result = {
@@ -295,10 +311,12 @@ const summary = {
     ]),
   ),
   split: values.split,
+  reader: values.reader,
   rerankPool: RERANK_POOL,
   timeWeight: Number(values["time-weight"]),
   annotateDates: values["annotate-dates"],
   preferences: values.preferences,
+  fullReplies: values["full-replies"],
   qa: values["no-qa"]
     ? null
     : Object.fromEntries(

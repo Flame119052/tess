@@ -39,6 +39,8 @@ const { values } = NodeUtil.parseArgs({
     "time-weight": { type: "string", default: "1" },
     feedback: { type: "string", default: "0,0" },
     rerank: { type: "string", default: "0" },
+    reader: { type: "string", default: "v1" },
+    arms: { type: "string", default: "fts,hybrid,oracle" },
     k: { type: "string", default: "10" },
     concurrency: { type: "string", default: "4" },
     data: { type: "string", default: "/Volumes/DellSSD/tess-bench/locomo/locomo10.json" },
@@ -46,6 +48,7 @@ const { values } = NodeUtil.parseArgs({
   },
 });
 const K = Number(values.k);
+const ARMS = values.arms!.split(",");
 const NEIGHBORS = values.neighbors!.split(",").map(Number) as [number, number];
 const [FB_HITS, FB_WEIGHT] = values.feedback!.split(",").map(Number) as [number, number];
 if (values.split !== "dev" && values.split !== "heldout") throw new Error("--split dev|heldout");
@@ -209,12 +212,13 @@ try {
       .filter((t) => (t.groups ?? [t.group]).some((g) => evidence.has(g)))
       .map((t) => ({ text: t.text, at: t.at }));
     await Promise.all(
-      ["fts", "hybrid", "oracle"].map(async (arm) => {
+      ARMS.map(async (arm) => {
         const a = await readAnswer(ANSWERER, {
           question: q.question,
           today: conv.today,
           memories: tops[arm]!,
           usage,
+          reader: values.reader === "v2" ? "v2" : "v1",
         });
         grading.push(
           judgeAnswer(
@@ -260,6 +264,7 @@ const summary = {
     wallSeconds: wallSeconds / Math.max(1, rows.length),
   },
   split: values.split,
+  reader: values.reader,
   neighbors: NEIGHBORS,
   granularity: values.granularity,
   rerankPool: RERANK_POOL,
@@ -281,7 +286,7 @@ const summary = {
     ]),
   ),
   qa: Object.fromEntries(
-    ["fts", "hybrid", "oracle"].map((arm) => [
+    ARMS.map((arm) => [
       arm,
       {
         J: by(`${arm}J`),
