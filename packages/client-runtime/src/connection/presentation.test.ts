@@ -56,69 +56,6 @@ function supervisorState(overrides: Partial<SupervisorConnectionState>): Supervi
 }
 
 describe("connection presentation", () => {
-  it("copies the T3 Connect MCP address first, then the route this device is connected over", () => {
-    const route = (connectionId: string, httpBaseUrl: string): ConnectionRoute => {
-      const target = new BearerConnectionTarget({ ...TARGET, connectionId });
-      return {
-        target,
-        profile: Option.some(
-          new BearerConnectionProfile({
-            connectionId,
-            environmentId: TARGET.environmentId,
-            label: TARGET.label,
-            httpBaseUrl,
-            wsBaseUrl: httpBaseUrl.replace(/^http/, "ws"),
-          }),
-        ),
-      };
-    };
-    const lan = route("lan", "http://192.168.4.53:3773/");
-    const tailnet = route("tailnet", "http://100.115.1.44:3773/");
-    const serve = route("serve", "https://machine.tailnet.ts.net/");
-    const entry: ConnectionCatalogEntry = {
-      ...ENTRY,
-      target: lan.target,
-      profile: lan.profile,
-      alternateRoutes: [tailnet, serve],
-    };
-
-    expect(environmentMcpUrl({ entry, connectedTarget: tailnet.target })).toBe(
-      "http://100.115.1.44:3773/mcp",
-    );
-    expect(environmentMcpUrl({ entry })).toBe("http://192.168.4.53:3773/mcp");
-    expect(
-      environmentMcpUrl({
-        entry,
-        connectedTarget: lan.target,
-        relayHttpBaseUrl: "https://tunnel.example.test",
-      }),
-    ).toBe("https://tunnel.example.test/mcp");
-  });
-
-  // regression: #16909 Copy MCP URL falls back to an alternate route when the relay route has no address
-  it("passes over routes without an address of their own", () => {
-    const relay = new RelayConnectionTarget({
-      environmentId: TARGET.environmentId,
-      label: TARGET.label,
-    });
-    const entry: ConnectionCatalogEntry = {
-      ...ENTRY,
-      target: relay,
-      profile: Option.none(),
-      alternateRoutes: [{ target: ENTRY.target, profile: ENTRY.profile }],
-    };
-
-    expect(environmentMcpUrl({ entry, connectedTarget: relay })).toBe(
-      "https://environment.example.test/mcp",
-    );
-    expect(
-      environmentMcpUrl({
-        entry,
-        connectedTarget: relay,
-        relayHttpBaseUrl: "https://tunnel.example.test",
-      }),
-    ).toBe("https://tunnel.example.test/mcp");
-  });
 
   it("distinguishes initial connection, reconnect, and retry errors", () => {
     expect(presentConnectionState(supervisorState({ phase: "connecting", attempt: 1 }))).toEqual({

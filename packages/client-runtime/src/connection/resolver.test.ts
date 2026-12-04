@@ -61,7 +61,6 @@ const makeDependencies = Effect.fn("TestConnectionResolver.makeDependencies")((o
   readonly profileStore?: ConnectionProfileStore.ConnectionProfileStore["Service"];
   readonly credentials?: ReadonlyArray<readonly [string, ConnectionCredential]>;
   readonly authorizeBearer?: RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization["Service"]["authorizeBearer"];
-  readonly authorizeDpop?: RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization["Service"]["authorizeDpop"];
   readonly primaryBearerToken?: string;
   readonly prepareSsh?: ClientCapabilities.SshEnvironmentGateway["Service"]["prepare"];
   readonly descriptorProtocolVersion?: number | null | undefined;
@@ -96,21 +95,6 @@ const makeDependencies = Effect.fn("TestConnectionResolver.makeDependencies")((o
             token: input.bearerToken,
           },
         })),
-    authorizeDpop:
-      options?.authorizeDpop ??
-      ((input) =>
-        Effect.succeed({
-          environmentId: input.expectedEnvironmentId,
-          label: "Authorized relay environment",
-          httpBaseUrl: ENDPOINT.httpBaseUrl,
-          socketUrl: "wss://authorized.example.test/ws?wsTicket=dpop",
-          httpAuthorization: {
-            _tag: "Dpop" as const,
-            accessToken: "dpop-access-token",
-            expiresAtEpochMs: Number.MAX_SAFE_INTEGER,
-          },
-        })),
-    authorizeDpopHttp: () => Effect.die("unused"),
     authorizeDirectDpop: () => Effect.die("unused"),
     authorizeDirectDpopHttp: () => Effect.die("unused"),
     rememberCheckedDescriptor: () => Effect.void,
@@ -362,70 +346,5 @@ describe("ConnectionResolver", () => {
       }),
   );
 
-  it.effect(
-    "refuses relay and t3-connect routes without calling authorizeDpop when RelayConnectivity is disabled",
-    () =>
-      Effect.gen(function* () {
-        let dpopCalls = 0;
-        const layerBroker = (yield* makeDependencies({
-          authorizeDpop: () =>
-            Effect.sync(() => {
-              dpopCalls += 1;
-              return {
-                environmentId: ENVIRONMENT_ID,
-                label: "Relay environment",
-                httpBaseUrl: ENDPOINT.httpBaseUrl,
-                socketUrl: "wss://environment.example.test/ws?wsTicket=relay",
-                httpAuthorization: {
-                  _tag: "Dpop" as const,
-                  accessToken: "dpop-access-token",
-                  expiresAtEpochMs: Number.MAX_SAFE_INTEGER,
-                },
-              };
-            }),
-        })).pipe(
-          Layer.provide(Layer.succeed(ClientCapabilities.RelayConnectivity, { enabled: false })),
-        );
-        const broker = yield* ConnectionResolver.ConnectionResolver.pipe(
-          Effect.provide(layerBroker),
-        );
-        const relayError = yield* Effect.flip(
-          broker.prepare(
-            catalogEntry(
-              new RelayConnectionTarget({
-                environmentId: ENVIRONMENT_ID,
-                label: "Relay environment",
-              }),
-            ),
-          ),
-        );
-        const learnedProfile = new BearerConnectionProfile({
-          connectionId: `learned:${ENVIRONMENT_ID}:${ENDPOINT.httpBaseUrl}`,
-          environmentId: ENVIRONMENT_ID,
-          label: "Relay environment",
-          httpBaseUrl: ENDPOINT.httpBaseUrl,
-          wsBaseUrl: ENDPOINT.wsBaseUrl,
-          learned: true,
-          authorization: "t3-connect",
-        });
-        const learnedError = yield* Effect.flip(
-          broker.prepare(
-            catalogEntry(
-              new BearerConnectionTarget({
-                environmentId: ENVIRONMENT_ID,
-                label: "Relay environment",
-                connectionId: learnedProfile.connectionId,
-              }),
-              Option.some(learnedProfile),
-            ),
-          ),
-        );
 
-        expect(dpopCalls).toBe(0);
-        expect(relayError._tag).toBe("ConnectionBlockedError");
-        expect(relayError.reason).toBe("configuration");
-        expect(learnedError._tag).toBe("ConnectionBlockedError");
-        expect(learnedError.reason).toBe("configuration");
-      }),
-  );
 });

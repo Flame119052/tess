@@ -26,12 +26,12 @@ import { AsyncResult } from "effect/reactivity";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import {
+  BearerConnectionTarget,
   ConnectionTransientError,
-  RelayConnectionTarget,
   type PreparedConnection,
   type PreparedHttpAuthorization,
 } from "../connection/model.ts";
-import * as ManagedRelay from "../relay/managedRelay.ts";
+import * as DpopSigner from "../authorization/dpopSigner.ts";
 import { type RemoteEnvironmentRequestError } from "../rpc/http.ts";
 import * as RpcHttp from "../rpc/http.ts";
 import * as PullRequestDiffLoader from "./pullRequestDiffHttp.ts";
@@ -47,20 +47,30 @@ import { v2Projection } from "./orchestrationV2TestFixtures.ts";
 const encodeBoundedSnapshot = Schema.encodeSync(OrchestrationV2ThreadBoundedSnapshot);
 const encodeThreadTranscript = Schema.encodeSync(OrchestrationV2ThreadTranscript);
 
-const TARGET = new RelayConnectionTarget({
+const TARGET = new BearerConnectionTarget({
   environmentId: EnvironmentId.make("environment-1"),
   label: "Remote environment",
+  connectionId: "direct-1",
 });
 const PREPARED: PreparedConnection = {
   environmentId: TARGET.environmentId,
   label: TARGET.label,
-  httpBaseUrl: "https://previous.example.test",
-  socketUrl: "wss://previous.example.test/ws",
-  httpAuthorization: { _tag: "Dpop", accessToken: "expired-token", expiresAtEpochMs: 0 },
+  httpBaseUrl: "https://current.example.test",
+  socketUrl: "wss://current.example.test/ws",
+  httpAuthorization: {
+    _tag: "Dpop",
+    accessToken: "expired-token",
+    expiresAtEpochMs: 0,
+    directConnection: {
+      connectionId: "direct-1",
+      httpBaseUrl: "https://current.example.test",
+    },
+  },
   target: TARGET,
 };
 const CURRENT_ORIGIN = "https://current.example.test";
-const RENEWED_ORIGIN = "https://renewed.example.test";
+// Renewing a direct credential keeps the route's own origin.
+const RENEWED_ORIGIN = CURRENT_ORIGIN;
 const DIFF = {
   projectId: ProjectId.make("project-1"),
   repository: "owner/repository",
@@ -124,36 +134,30 @@ function credentialRejectedResponse(reason = "invalid_credential") {
 
 function makeHarness(reply: (requestNumber: number) => Response | Promise<Response>) {
   const calls: Array<{ readonly url: string; readonly init: RequestInit }> = [];
-  const authorizations: Array<
-    Parameters<
-      RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization["Service"]["authorizeDpopHttp"]
-    >[0]
-  > = [];
-  const proofs: Array<ManagedRelay.ManagedRelayDpopProofInput> = [];
+  const authorizations: Array<string | undefined> = [];
+  const proofs: Array<Parameters<DpopSigner.DpopSigner["Service"]["createProof"]>[0]> = [];
   const remoteAuthorization = RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization.of({
     authorizeBearer: () => Effect.die("Unexpected bearer connection preparation."),
-    authorizeDpop: () => Effect.die("HTTP requests must not prepare a WebSocket connection."),
-    authorizeDirectDpop: () => Effect.die("HTTP requests must not prepare a WebSocket connection."),
-    authorizeDirectDpopHttp: () => Effect.die("Unexpected direct DPoP authorization."),
-    authorizeDpopHttp: (input) =>
+    authorizeDirectDpop: () =>
+      Effect.die("HTTP requests must not prepare a WebSocket connection."),
+    authorizeDirectDpopHttp: (_connection, rejectedAccessToken) =>
       Effect.sync(() => {
-        authorizations.push(input);
-        const rejected = input.rejectedAccessToken !== undefined;
+        authorizations.push(rejectedAccessToken);
+        const rejected = rejectedAccessToken !== undefined;
         return {
-          environmentId: TARGET.environmentId,
-          label: TARGET.label,
-          httpBaseUrl: rejected ? RENEWED_ORIGIN : CURRENT_ORIGIN,
-          httpAuthorization: {
-            _tag: "Dpop" as const,
-            accessToken: rejected ? "renewed-token" : "current-token",
-            expiresAtEpochMs: 3_600_000,
+          _tag: "Dpop" as const,
+          accessToken: rejected ? "renewed-token" : "current-token",
+          expiresAtEpochMs: 3_600_000,
+          directConnection: {
+            connectionId: "direct-1",
+            httpBaseUrl: "https://previous.example.test",
           },
         };
       }),
     rememberCheckedDescriptor: () => Effect.void,
     renewDpopBeforeExpiry: () => Effect.die("HTTP requests must not renew a socket's token."),
   });
-  const signer = ManagedRelay.ManagedRelayDpopSigner.of({
+  const signer = DpopSigner.DpopSigner.of({
     thumbprint: Effect.succeed("test-thumbprint"),
     createProof: (input) =>
       Effect.sync(() => {
@@ -313,7 +317,7 @@ describe("authenticated environment HTTP requests", () => {
           ORCHESTRATION_PROTOCOL_VERSION_TEXT,
         );
       }
-      expect(harness.authorizations).toEqual([{ expectedEnvironmentId: TARGET.environmentId }]);
+      expect(harness.authorizations).toEqual([undefined]);
       // The proof signs exactly the URL sent; signers drop the query for `htu`.
       expect(harness.proofs).toEqual([
         { method: loader.method, url: call.url, accessToken: "current-token" },
@@ -379,10 +383,7 @@ describe("authenticated environment HTTP requests", () => {
       }).pipe(Effect.provide(harness.httpLayer));
 
       expect(result).toEqual(DIFF_RESULT);
-      expect(harness.authorizations).toEqual([
-        { expectedEnvironmentId: TARGET.environmentId },
-        { expectedEnvironmentId: TARGET.environmentId, rejectedAccessToken: "current-token" },
-      ]);
+      expect(harness.authorizations).toEqual([undefined, "current-token"]);
       expect(harness.calls.map((call) => call.url)).toEqual([
         `${CURRENT_ORIGIN}/api/pull-requests/diff`,
         `${RENEWED_ORIGIN}/api/pull-requests/diff`,
@@ -414,10 +415,7 @@ describe("authenticated environment HTTP requests", () => {
         Layer.provide(
           Layer.mergeAll(
             harness.httpLayer,
-            Layer.succeed(
-              ManagedRelay.ManagedRelayDpopSigner,
-              Option.getOrThrow(harness.input.signer),
-            ),
+            Layer.succeed(DpopSigner.DpopSigner, Option.getOrThrow(harness.input.signer)),
             Layer.succeed(
               RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
               harness.remoteAuthorization,
@@ -502,7 +500,7 @@ describe("authenticated environment HTTP requests", () => {
 
       expect(error._tag).toBe(errorTag);
       expect(harness.calls).toHaveLength(1);
-      expect(harness.authorizations).toEqual([{ expectedEnvironmentId: TARGET.environmentId }]);
+      expect(harness.authorizations).toEqual([undefined]);
     }),
   );
 
@@ -516,10 +514,7 @@ describe("authenticated environment HTTP requests", () => {
       );
 
       expect(result).toEqual(SESSION);
-      expect(harness.authorizations[1]).toEqual({
-        expectedEnvironmentId: TARGET.environmentId,
-        rejectedAccessToken: "current-token",
-      });
+      expect(harness.authorizations[1]).toEqual("current-token");
       expect(harness.calls).toHaveLength(2);
     }),
   );
@@ -635,11 +630,11 @@ describe("authenticated environment HTTP requests", () => {
       const harness = makeHarness(() => Response.json(SESSION));
       const failure = new ConnectionTransientError({
         reason: "transport",
-        detail: "Relay unavailable",
+        detail: "The host did not answer",
       });
       const remoteAuthorization = RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization.of({
         ...harness.remoteAuthorization,
-        authorizeDpopHttp: () => Effect.fail(failure),
+        authorizeDirectDpopHttp: () => Effect.fail(failure),
       });
       const error = yield* fetchEnvironmentSessionState({
         ...harness.input,
@@ -666,7 +661,7 @@ describe("authenticated environment HTTP requests", () => {
 
       expect(error).toMatchObject({
         _tag: "RemoteEnvironmentAuthFetchError",
-        message: "No relay authorization service is available for the environment request.",
+        message: "No authorization service is available for the environment request.",
       });
       expect(harness.calls).toEqual([]);
     }),

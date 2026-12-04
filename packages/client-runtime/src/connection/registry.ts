@@ -45,14 +45,12 @@ import {
   pullRequestRoutingConnectionKey,
 } from "./pullRequestRoutingPermissions.ts";
 import {
-  RELAY_ROUTE_ID,
   connectionRouteId,
   connectionRoutes,
   credentialConnectionId,
   entryWithRoutes,
   findRouteToSameAddress,
   hasSavedBearerRoute,
-  isRelayRoute,
   mergeLearnedRoutes,
   routesAfterRemoving,
   upsertRoute,
@@ -154,12 +152,6 @@ export class EnvironmentRegistry extends Context.Service<
       | PlatformEnvironmentRemovalError
       | ConnectionBlockedError
     >;
-    readonly removeRelayEnvironments: () => Effect.Effect<
-      void,
-      | Persistence.ConnectionPersistenceError
-      | ConnectionAttemptError
-      | PlatformEnvironmentRemovalError
-    >;
     readonly retryNow: (environmentId: EnvironmentId) => Effect.Effect<void>;
     readonly setEnabled: (
       environmentId: EnvironmentId,
@@ -223,7 +215,6 @@ export const make = Effect.gen(function* () {
   const driver = yield* ConnectionDriver.ConnectionDriver;
   const wakeups = yield* ConnectionWakeups.ConnectionWakeups;
   const ssh = yield* ClientCapabilities.SshEnvironmentGateway;
-  const relayConnectivity = yield* ClientCapabilities.RelayConnectivity;
   const persistedTargets = yield* storage.list;
   const disabledEnvironmentIds = new Set(yield* storage.listDisabled);
   const loadRoute = Effect.fn("EnvironmentRegistry.loadRoute")(function* (
@@ -235,15 +226,14 @@ export const make = Effect.gen(function* () {
         : Option.none();
     return { target, profile } satisfies ConnectionRoute;
   });
-  const persistedRoutesByEnvironment = new Map<EnvironmentId, Array<ConnectionTarget>>();
-  for (const target of persistedTargets) {
+  const persistedRoutesByEnvironment = new Map<EnvironmentId, Array<PersistedConnectionTarget>>();
+  for (const target of persistedTargets as ReadonlyArray<PersistedConnectionTarget>) {
     const routes = persistedRoutesByEnvironment.get(target.environmentId) ?? [];
     routes.push(target);
     persistedRoutesByEnvironment.set(target.environmentId, routes);
   }
-  // A build without T3 Connect cannot use a relay route, so it deletes those from storage too.
+  // Routes saved while T3 Connect existed cannot be used, so loading deletes them too.
   const isConnectRoute = (route: ConnectionRoute) => {
-    if (isRelayRoute(route)) return true;
     const profile = Option.getOrNull(route.profile);
     return profile?._tag === "BearerConnectionProfile" && profile.authorization === "t3-connect";
   };
@@ -255,25 +245,27 @@ export const make = Effect.gen(function* () {
   const loadedEntries = yield* Effect.forEach(
     persistedRoutesByEnvironment,
     Effect.fn("EnvironmentRegistry.loadCatalogEntry")(function* ([environmentId, targets]) {
-      const loaded = yield* Effect.forEach(targets, loadRoute, { concurrency: "unbounded" });
+      // A route saved while T3 Connect existed has no usable transport left.
+      const saved = targets
+        .filter((target) => target._tag !== "RelayConnectionTarget")
+        .map((target) => target as ConnectionTarget);
+      const loaded = yield* Effect.forEach(saved, loadRoute, { concurrency: "unbounded" });
       const seen = new Set<string>();
       const usable = loaded.filter((route) => {
-        if (!relayConnectivity.enabled && isConnectRoute(route)) return false;
+        if (isConnectRoute(route)) return false;
         const id = connectionRouteId(route.target);
         if (seen.has(id)) return false;
         seen.add(id);
         return !(id.startsWith("learned:") && Option.isNone(route.profile));
       });
-      const fallback = relayConnectivity.enabled
-        ? loaded.slice(0, 1)
-        : loaded.filter((route) => !isConnectRoute(route)).slice(0, 1);
+      const fallback = loaded.filter((route) => !isConnectRoute(route)).slice(0, 1);
       const routes = usable.length > 0 ? usable : fallback;
       const first = routes[0];
       if (first === undefined) {
         abandonedEnvironmentIds.add(environmentId);
         return null;
       }
-      if (!relayConnectivity.enabled) {
+      {
         const kept = loaded
           .filter((route) => !isConnectRoute(route))
           .map((route) => route.target as PersistedConnectionTarget);
@@ -609,12 +601,6 @@ export const make = Effect.gen(function* () {
     const registered = connectionRegistrationCatalogEntry(registration);
     const environmentId = registered.target.environmentId;
     const route: ConnectionRoute = { target: registered.target, profile: registered.profile };
-    if (!relayConnectivity.enabled && isRelayRoute(route)) {
-      return yield* new ConnectionBlockedError({
-        reason: "configuration",
-        ...translatableDetail(msg("This environment asks for a relay this build does not carry.")),
-      });
-    }
     return yield* withLeaseLock(
       environmentId,
       Effect.gen(function* () {
@@ -1079,28 +1065,6 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const removeRelayEnvironments = Effect.fn("EnvironmentRegistry.removeRelayEnvironments")(
-    function* () {
-      const relayEnvironmentIds = [...(yield* SubscriptionRef.get(entries)).values()]
-        .filter((entry) =>
-          connectionRoutes(entry).some((route) => route.target._tag === "RelayConnectionTarget"),
-        )
-        .map((entry) => entry.target.environmentId);
-
-      yield* Effect.forEach(
-        relayEnvironmentIds,
-        (environmentId) =>
-          removeRoute(environmentId, RELAY_ROUTE_ID).pipe(
-            Effect.catchTags({ EnvironmentNotRegisteredError: () => Effect.void }),
-          ),
-        {
-          concurrency: "unbounded",
-          discard: true,
-        },
-      );
-    },
-  );
-
   const retryNow = (environmentId: EnvironmentId) =>
     acquireSupervisor(environmentId).pipe(
       Effect.flatMap((supervisor) => supervisor.retryNow),
@@ -1247,7 +1211,6 @@ export const make = Effect.gen(function* () {
     remove,
     removeRoute,
     reorderRoutes,
-    removeRelayEnvironments,
     retryNow,
     setEnabled,
     setCompatibility,
