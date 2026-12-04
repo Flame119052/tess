@@ -428,6 +428,20 @@ const readAll = async (response: Response): Promise<ReadonlyArray<StreamEvent>> 
   }
 };
 
+describe("Tailscale Tess discovery", () => {
+  it("prefers MagicDNS HTTPS and never probes a raw tailnet address", () => {
+    expect(
+      TessHttp.tailscaleTessProbeBaseUrls({
+        tailscaleName: "paperclip-vps.tail56a61a.ts.net.",
+      }),
+    ).toEqual([
+      "https://paperclip-vps.tail56a61a.ts.net",
+      "http://paperclip-vps.tail56a61a.ts.net:3773",
+      "http://paperclip-vps.tail56a61a.ts.net:13773",
+    ]);
+  });
+});
+
 describe("Tess runtime routes", () => {
   it.effect("reports the runtime's status to an authenticated client", () =>
     withServer({ replies: [] }, ({ call }) =>

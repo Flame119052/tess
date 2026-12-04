@@ -1055,13 +1055,23 @@ interface TailscaleTessProbe {
 
 const decodeEnvironmentDescriptor = Schema.decodeUnknownEffect(ExecutionEnvironmentDescriptor);
 
-const probeTailscaleTess = Effect.fn("TessHttp.probeTailscaleTess")(function* (node: {
-  readonly addresses: ReadonlyArray<string>;
-}) {
+export const tailscaleTessProbeBaseUrls = (node: {
+  readonly tailscaleName: string;
+}): ReadonlyArray<string> => {
+  const name = node.tailscaleName.trim().replace(/\.$/u, "").toLowerCase();
+  if (!name.includes(".")) return [];
+  // Tailscale Serve terminates TLS at the node name. The plain-http candidates never leave
+  // WireGuard, and using the MagicDNS hostname (rather than a raw 100.x address) is also what
+  // PeerLinks accepts as an encrypted tailnet route.
+  return [`https://${name}`, `http://${name}:3773`, `http://${name}:13773`];
+};
+
+const probeTailscaleTess = Effect.fn("TessHttp.probeTailscaleTess")(function* (
+  node: TailscalePeerNode,
+  options?: { readonly expectedEnvironmentId?: string | null },
+) {
   const client = yield* HttpClient.HttpClient;
-  for (const address of node.addresses.slice(0, 2)) {
-    const host = address.includes(":") ? `[${address}]` : address;
-    const baseUrl = `http://${host}:13773`;
+  for (const baseUrl of tailscaleTessProbeBaseUrls(node)) {
     const response = yield* client
       .execute(HttpClientRequest.get(`${baseUrl}/.well-known/t3/environment`))
       .pipe(
@@ -1074,7 +1084,15 @@ const probeTailscaleTess = Effect.fn("TessHttp.probeTailscaleTess")(function* (n
     const descriptor = yield* decodeEnvironmentDescriptor(body).pipe(
       Effect.orElseSucceed(() => null),
     );
-    if (descriptor !== null) return { descriptor, baseUrl };
+    if (descriptor === null) continue;
+    if (
+      options?.expectedEnvironmentId !== undefined &&
+      options.expectedEnvironmentId !== null &&
+      descriptor.environmentId !== options.expectedEnvironmentId
+    ) {
+      continue;
+    }
+    return { descriptor, baseUrl };
   }
   return null;
 });
@@ -1337,6 +1355,19 @@ const entityTailscalePairRoute = (
         // Explicit confirmation on both machines: the owner mints a pairing code on the
         // target and types it here, so link creation itself is the two-sided approval.
         const links = yield* PeerLinks.PeerLinks;
+        if (!(yield* links.enabled.pipe(Effect.orElseSucceed(() => false)))) {
+          const message = PeerLinks.LINKED_ENVIRONMENTS_OFF;
+          yield* appendEntityAudit({
+            event: "pairing_rejected",
+            hostId: probe.descriptor.environmentId,
+            environmentId: probe.descriptor.environmentId,
+            detail: message,
+          }).pipe(Effect.ignore);
+          return HttpServerResponse.jsonUnsafe(
+            { error: "linked_environments_disabled", reason: "disabled", message },
+            { status: 409, headers: NO_STORE },
+          );
+        }
         const stored = yield* links
           .get(probe.descriptor.environmentId)
           .pipe(Effect.option, Effect.map(Option.flatten));
@@ -1346,7 +1377,7 @@ const entityTailscalePairRoute = (
             return HttpServerResponse.jsonUnsafe(
               {
                 error: "pairing_code_required",
-                message: `Open Connections (or run \`t3 pair\`) on ${node.hostName}, copy the pairing code, and enter it here.`,
+                message: `Show a full-access pairing code on ${node.hostName}, copy it, and enter it here. Pairing once links both machines.`,
               },
               { status: 409, headers: NO_STORE },
             );
@@ -1355,20 +1386,24 @@ const entityTailscalePairRoute = (
             .link({
               url: probe.baseUrl,
               pairingCode: body.pairingCode,
-              access: "approval-required",
+              access: "full-access",
               expectedEnvironmentId: probe.descriptor.environmentId,
             })
-            .pipe(Effect.option);
-          if (Option.isNone(linked)) {
+            .pipe(Effect.either);
+          if (linked._tag === "Left") {
+            const cause = linked.left;
             yield* appendEntityAudit({
               event: "pairing_rejected",
               hostId: probe.descriptor.environmentId,
               environmentId: probe.descriptor.environmentId,
-              detail: `The peer at ${probe.baseUrl} rejected the link.`,
+              detail: `${cause.reason}: ${cause.message}`,
             }).pipe(Effect.ignore);
-            return refusal(502, "pairing_rejected");
+            return HttpServerResponse.jsonUnsafe(
+              { error: "pairing_rejected", reason: cause.reason, message: cause.message },
+              { status: cause.reason === "disabled" ? 409 : 502, headers: NO_STORE },
+            );
           }
-          link = linked.value;
+          link = linked.right;
           yield* appendEntityAudit({
             event: "peer_link_created",
             hostId: link.environmentId,
