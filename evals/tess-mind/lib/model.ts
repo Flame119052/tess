@@ -71,8 +71,8 @@ export const SWE_ANSWERER: ModelEndpoint = {
 export const EVAL_TIER = process.env.TESS_EVAL_TIER === "cheap" ? "cheap" : "frontier";
 export const ANSWERER = EVAL_TIER === "cheap" ? LOCAL_ANSWERER : SWE_ANSWERER;
 const JUDGES: Record<string, ModelEndpoint> = { terra: TERRA, neon: NEON_JUDGE, haiku: HAIKU };
-export const JUDGE =
-  EVAL_TIER === "cheap" ? LOCAL_JUDGE : (JUDGES[process.env.TESS_EVAL_JUDGE ?? "terra"] ?? TERRA);
+const judgeOverride = process.env.TESS_EVAL_JUDGE ? JUDGES[process.env.TESS_EVAL_JUDGE] : undefined;
+export const JUDGE = judgeOverride ?? (EVAL_TIER === "cheap" ? LOCAL_JUDGE : TERRA);
 
 const CACHE_DIR = process.env.TESS_EVAL_CACHE ?? "/Volumes/DellSSD/tess-bench/cache";
 
