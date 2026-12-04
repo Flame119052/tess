@@ -3,6 +3,7 @@ import {
   ComputerUseError,
   type ComputerUseEvent,
   type ComputerUseMode,
+  type ComputerUseDelegationResult,
   type ComputerUseRouteInput,
   type ComputerUseRouteResult,
   type ComputerUseStatusInput,
@@ -24,6 +25,7 @@ import {
 } from "../browserExtension/BrowserExtensionService.ts";
 import { ScreenControlService } from "../screen/ScreenControlService.ts";
 import { TessBrowserService } from "../tess/TessBrowserService.ts";
+import { TessWorkerService, toTessWorkerView } from "../tess/TessWorkerService.ts";
 import { BackgroundWorkspaceService } from "../workspace/background/BackgroundWorkspaceService.ts";
 
 const now = () => new Date().toISOString();
@@ -75,9 +77,66 @@ const positiveMatch = (text: string, pattern: RegExp) => {
   return false;
 };
 
+const BACKGROUND_PREPARATION_PATTERN =
+  /\b(?:open|prepare|preload|load|arrange|position|stage)\b|\b(?:pull|bring) up\b|\b(?:keep|have|get) (?:it|them|this|that|things)? ?ready\b/i;
+
+const BACKGROUND_WORK_PATTERN =
+  /\b(?:run|execute|edit|change|fix|implement|build|write|refactor|migrate|review|deploy|debug|investigate|complete|finish|continue|code|commit|push)\b|\b(?:pull request|pr|long[- ]running|background job)\b|\bwork(?:ing)? on\b|\b(?:handle|take care of)\b/i;
+
+const BACKGROUND_CONTEXT_PATTERN = /\bbackground\b|\bahead of time\b|\bfor later\b/i;
+
+const BACKGROUND_WORK_REASON =
+  "This is real background work, so Tess delegates it to a T3 coding agent instead of driving the limited background workspace.";
+
+const isExplicitBackgroundWork = (task: string) =>
+  BACKGROUND_CONTEXT_PATTERN.test(task) && BACKGROUND_WORK_PATTERN.test(task);
+
+const isBackgroundPreparation = (task: string) =>
+  BACKGROUND_PREPARATION_PATTERN.test(task) && !BACKGROUND_WORK_PATTERN.test(task);
+
+const narrowBackgroundMode = (choice: { mode: ComputerUseMode; reason: string }, task: string) => {
+  if (choice.mode !== "backgroundWorkspace") return choice;
+  if (isBackgroundPreparation(task)) {
+    return {
+      mode: "backgroundWorkspace" as const,
+      reason:
+        "The request only opens, prepares, or arranges something for later, so it fits Tess's narrow background workspace.",
+    };
+  }
+  return {
+    mode: "delegatedAgent" as const,
+    reason: BACKGROUND_WORK_REASON,
+  };
+};
+
+const workerTargetState = (phase: string): ComputerUseTarget["state"] => {
+  switch (phase) {
+    case "starting":
+      return "starting";
+    case "running":
+      return "running";
+    case "waiting_for_approval":
+    case "needs_input":
+      return "waiting";
+    case "failed":
+      return "failed";
+    case "completed":
+    case "stopped":
+      return "stopped";
+    default:
+      return "active";
+  }
+};
+
 const inferredMode = (input: ComputerUseRouteInput): { mode: ComputerUseMode; reason: string } => {
   if (input.preferredMode !== undefined) {
-    return { mode: input.preferredMode, reason: "You or Tess explicitly chose this surface." };
+    if (input.preferredMode !== "realScreen" && isExplicitBackgroundWork(input.task)) {
+      return { mode: "delegatedAgent", reason: BACKGROUND_WORK_REASON };
+    }
+    return narrowBackgroundMode(
+      { mode: input.preferredMode, reason: "You or Tess explicitly chose this surface." },
+      input.task,
+    );
   }
   const text = input.task.toLowerCase();
   if (
@@ -89,6 +148,9 @@ const inferredMode = (input: ComputerUseRouteInput): { mode: ComputerUseMode; re
       mode: "realScreen",
       reason: "The task explicitly asks for the visible screen or mouse.",
     };
+  }
+  if (isExplicitBackgroundWork(text)) {
+    return { mode: "delegatedAgent", reason: BACKGROUND_WORK_REASON };
   }
   if (
     positiveMatch(text, /\b(?:my|real|existing) browser\b/gi) ||
@@ -106,10 +168,13 @@ const inferredMode = (input: ComputerUseRouteInput): { mode: ComputerUseMode; re
       reason: "The task is web work that does not need the user's signed-in browser.",
     };
   }
-  return {
-    mode: "backgroundWorkspace",
-    reason: "The task does not require the visible screen, so it starts hidden by default.",
-  };
+  return narrowBackgroundMode(
+    {
+      mode: "backgroundWorkspace",
+      reason: "The task does not require the visible screen, so it starts hidden by default.",
+    },
+    input.task,
+  );
 };
 
 export class ComputerUseService extends Context.Service<
@@ -133,8 +198,10 @@ const make = Effect.gen(function* () {
   const pairedBrowser = yield* BrowserExtensionService;
   const backgroundWorkspace = yield* BackgroundWorkspaceService;
   const realScreen = yield* ScreenControlService;
+  const workers = yield* TessWorkerService;
   const events = yield* PubSub.unbounded<ComputerUseEvent>();
   const lastRouteRef = yield* Ref.make<ComputerUseRouteResult | null>(null);
+  const delegatedWorkerRefs = yield* Ref.make<ReadonlySet<string>>(new Set());
 
   const publish = (event: ComputerUseEvent) => PubSub.publish(events, event).pipe(Effect.asVoid);
 
@@ -211,6 +278,32 @@ const make = Effect.gen(function* () {
         ),
       );
     }
+
+    const workerRefs = yield* Ref.get(delegatedWorkerRefs);
+    if (workerRefs.size > 0) {
+      const workerState = yield* settle(workers.state);
+      if (workerState.ok) {
+        for (const worker of workerState.value.workers) {
+          if (!workerRefs.has(worker.worker)) continue;
+          if (
+            worker.phase !== "starting" &&
+            worker.phase !== "running" &&
+            worker.phase !== "waiting_for_approval" &&
+            worker.phase !== "needs_input"
+          )
+            continue;
+          targets.push(
+            target(
+              "delegatedAgent",
+              worker.worker,
+              workerTargetState(worker.phase),
+              `T3 coding agent: ${worker.project}`,
+              worker.title,
+            ),
+          );
+        }
+      }
+    }
     return targets;
   });
 
@@ -235,12 +328,19 @@ const make = Effect.gen(function* () {
   const route = Effect.fn("ComputerUseService.route")(function* (input: ComputerUseRouteInput) {
     const choice = inferredMode(input);
     const fail = (cause: unknown) => Effect.fail(routeError("route", choice.mode, cause));
-    const complete = (routeTarget: ComputerUseTarget, result?: unknown) =>
+    const complete = (
+      routeTarget: ComputerUseTarget,
+      options: {
+        readonly result?: unknown;
+        readonly delegation?: ComputerUseDelegationResult;
+      } = {},
+    ) =>
       rememberRoute({
         mode: choice.mode,
         target: routeTarget,
         reason: choice.reason,
-        ...(result === undefined ? {} : { result }),
+        ...(options.result === undefined ? {} : { result: options.result }),
+        ...(options.delegation === undefined ? {} : { delegation: options.delegation }),
       });
 
     switch (choice.mode) {
@@ -262,7 +362,7 @@ const make = Effect.gen(function* () {
             "Tess private Chromium",
             input.url,
           ),
-          result,
+          { result },
         );
       }
       case "pairedBrowser": {
@@ -298,7 +398,7 @@ const make = Effect.gen(function* () {
             "Paired real browser",
             input.url,
           ),
-          session,
+          { result: session },
         );
       }
       case "backgroundWorkspace": {
@@ -310,7 +410,59 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError((cause) => routeError("route", choice.mode, cause)));
         return yield* complete(
           target("backgroundWorkspace", snapshot.id, snapshot.state, snapshot.label, input.url),
-          snapshot,
+          { result: snapshot },
+        );
+      }
+      case "delegatedAgent": {
+        const outcome = yield* workers
+          .startWorker({ task: input.task, request: input.task })
+          .pipe(Effect.mapError((cause) => routeError("route", choice.mode, cause)));
+        if (outcome.type === "clarification") {
+          const candidates = outcome.candidates.map((candidate) => ({
+            repo: candidate.spokenName,
+            confidence: candidate.confidence,
+            evidence: candidate.evidence.map((item) => item.detail),
+            machines: [
+              ...new Set(
+                candidate.projects.map((project) => project.environmentId ?? "this machine"),
+              ),
+            ],
+          }));
+          return yield* complete(
+            target(
+              "delegatedAgent",
+              "delegation-clarification",
+              "waiting",
+              "T3 coding agent",
+              outcome.question,
+            ),
+            {
+              delegation: {
+                _tag: "clarification",
+                question: outcome.question,
+                candidates,
+              },
+            },
+          );
+        }
+        const worker = toTessWorkerView(outcome.worker);
+        yield* Ref.update(delegatedWorkerRefs, (refs) => new Set(refs).add(outcome.worker.handle));
+        return yield* complete(
+          target(
+            "delegatedAgent",
+            outcome.worker.handle,
+            workerTargetState(outcome.worker.phase),
+            `T3 coding agent: ${outcome.worker.spokenProject}`,
+            outcome.worker.title,
+          ),
+          {
+            result: worker,
+            delegation: {
+              _tag: "started",
+              worker,
+              evidence: [...outcome.evidence],
+            },
+          },
         );
       }
       case "realScreen": {
@@ -319,7 +471,7 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError((cause) => routeError("route", choice.mode, cause)));
         return yield* complete(
           target("realScreen", snapshot.sessionId, snapshot.state, "Real screen"),
-          snapshot,
+          { result: snapshot },
         );
       }
     }
@@ -437,6 +589,54 @@ const make = Effect.gen(function* () {
       );
     } else if (!screenStatus.ok) {
       yield* recordError("realScreen", undefined, screenStatus.message);
+    }
+
+    const workerRefs = yield* Ref.get(delegatedWorkerRefs);
+    if (workerRefs.size > 0) {
+      const workerState = yield* settle(workers.state);
+      if (workerState.ok) {
+        yield* Effect.forEach(
+          workerState.value.workers.filter(
+            (worker) =>
+              workerRefs.has(worker.worker) &&
+              (worker.phase === "starting" ||
+                worker.phase === "running" ||
+                worker.phase === "waiting_for_approval" ||
+                worker.phase === "needs_input"),
+          ),
+          (worker) =>
+            settle(
+              workers.stopWorker(worker.worker, input.reason ?? "computer-use kill switch"),
+            ).pipe(
+              Effect.flatMap((outcome) =>
+                outcome.ok
+                  ? markStopped(
+                      target(
+                        "delegatedAgent",
+                        worker.worker,
+                        workerTargetState(worker.phase),
+                        `T3 coding agent: ${worker.project}`,
+                        worker.title,
+                      ),
+                    ).pipe(
+                      Effect.andThen(
+                        Ref.update(delegatedWorkerRefs, (refs) => {
+                          const next = new Set(refs);
+                          next.delete(worker.worker);
+                          return next;
+                        }),
+                      ),
+                    )
+                  : recordError("delegatedAgent", worker.worker, outcome.message).pipe(
+                      Effect.asVoid,
+                    ),
+              ),
+            ),
+          { discard: true },
+        );
+      } else {
+        yield* recordError("delegatedAgent", undefined, workerState.message);
+      }
     }
 
     const stopped = yield* Ref.get(stoppedRef);

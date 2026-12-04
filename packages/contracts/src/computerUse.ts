@@ -1,11 +1,13 @@
 import { Schema } from "effect";
 
 import { IsoDateTime, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { TessWorkerView } from "./tessWorkers.ts";
 
 export const ComputerUseMode = Schema.Literals([
   "privateBrowser",
   "pairedBrowser",
   "backgroundWorkspace",
+  "delegatedAgent",
   "realScreen",
 ]);
 export type ComputerUseMode = typeof ComputerUseMode.Type;
@@ -14,6 +16,7 @@ export const ComputerUseTargetState = Schema.Literals([
   "starting",
   "active",
   "running",
+  "waiting",
   "handoff",
   "paused",
   "stopping",
@@ -44,11 +47,32 @@ export const ComputerUseRouteInput = Schema.Struct({
 });
 export type ComputerUseRouteInput = typeof ComputerUseRouteInput.Type;
 
+export const ComputerUseDelegationCandidate = Schema.Struct({
+  repo: Schema.String,
+  confidence: Schema.Finite,
+  evidence: Schema.Array(Schema.String),
+  machines: Schema.Array(Schema.String),
+});
+export type ComputerUseDelegationCandidate = typeof ComputerUseDelegationCandidate.Type;
+
+export const ComputerUseDelegationResult = Schema.Union([
+  Schema.TaggedStruct("started", {
+    worker: TessWorkerView,
+    evidence: Schema.Array(Schema.String),
+  }),
+  Schema.TaggedStruct("clarification", {
+    question: Schema.String,
+    candidates: Schema.Array(ComputerUseDelegationCandidate),
+  }),
+]);
+export type ComputerUseDelegationResult = typeof ComputerUseDelegationResult.Type;
+
 export const ComputerUseRouteResult = Schema.Struct({
   mode: ComputerUseMode,
   target: ComputerUseTarget,
   reason: TrimmedNonEmptyString.check(Schema.isMaxLength(500)),
   result: Schema.optional(Schema.Unknown),
+  delegation: Schema.optional(ComputerUseDelegationResult),
 });
 export type ComputerUseRouteResult = typeof ComputerUseRouteResult.Type;
 

@@ -964,6 +964,8 @@ const layerTessWorker = TessWorkerService.layer.pipe(
 const layerTessComputerUse = ComputerUseService.layer.pipe(
   Layer.provide(TessBrowserService.layer),
   Layer.provideMerge(BrowserExtensionService.layer),
+  Layer.provideMerge(layerWorkspace),
+  Layer.provideMerge(layerTessWorker),
 );
 
 const layerTessToolRegistry = TessToolRegistry.layer.pipe(

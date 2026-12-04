@@ -13,6 +13,8 @@ import * as Stream from "effect/Stream";
 import { BrowserExtensionService } from "../browserExtension/BrowserExtensionService.ts";
 import { ScreenControlService } from "../screen/ScreenControlService.ts";
 import { TessBrowserService } from "../tess/TessBrowserService.ts";
+import { TessWorkerService, toTessWorkerView } from "../tess/TessWorkerService.ts";
+import type { WorkerRecord } from "../tess/workers/WorkerCoordinator.ts";
 import { BackgroundWorkspaceService } from "../workspace/background/BackgroundWorkspaceService.ts";
 import { ComputerUseService, layer } from "./ComputerUseService.ts";
 
@@ -84,6 +86,26 @@ const browserState = (running: boolean) => ({
   lastError: null,
 });
 
+const delegatedWorkerRecord = (): WorkerRecord => ({
+  phase: "running",
+  summary: null,
+  blocker: null,
+  filesChanged: [],
+  handle: "worker-1",
+  environmentId: null,
+  machine: "the iMac",
+  threadId: "thread-1",
+  projectId: "project-1",
+  repoKey: "t3code",
+  spokenProject: "T3 Code",
+  title: "Fix the flaky checkout tests",
+  task: "Fix the flaky checkout tests",
+  origin: "tess",
+  link: null,
+  startedAt: 0,
+  updatedAt: 1,
+});
+
 const fixture = (
   input: {
     readonly privateRunning?: boolean;
@@ -103,11 +125,14 @@ const fixture = (
     workspaceStops: [] as Array<unknown>,
     screenStarts: [] as Array<unknown>,
     screenStops: [] as Array<unknown>,
+    workerStarts: [] as Array<unknown>,
+    workerStops: [] as Array<unknown>,
   };
   let privateRunning = input.privateRunning === true;
   let extensionActive = input.extensionActive === true;
   let workspaceActive = input.workspaceActive === true;
   let screenActive = input.screenActive === true;
+  let delegatedWorkerActive = false;
   const privateBrowser = TessBrowserService.of({
     browserState: Effect.sync(() => browserState(privateRunning)),
     excalidrawState: Effect.succeed({
@@ -199,6 +224,39 @@ const fixture = (
     },
     events: Stream.empty,
   });
+
+  const workers = TessWorkerService.of({
+    state: Effect.sync(() => ({
+      workers: delegatedWorkerActive ? [toTessWorkerView(delegatedWorkerRecord())] : [],
+      unreachableMachines: [],
+      pendingAnnouncements: [],
+    })),
+    events: Stream.empty,
+    refresh: Effect.succeed([]),
+    pickRepo: () => Effect.die(new Error("unused")),
+    startWorker: (startInput) => {
+      calls.workerStarts.push(startInput);
+      delegatedWorkerActive = true;
+      return Effect.succeed({
+        type: "started" as const,
+        worker: delegatedWorkerRecord(),
+        evidence: ["explicit mention of T3 Code"],
+      });
+    },
+    readWorker: () => Effect.die(new Error("unused")),
+    messageWorker: () => Effect.die(new Error("unused")),
+    stopWorker: (ref, reason) => {
+      calls.workerStops.push({ ref, reason });
+      delegatedWorkerActive = false;
+      return Effect.succeed({
+        worker: delegatedWorkerRecord(),
+        result: { threadId: "thread-1", runId: "run-1", status: "interrupt_requested" as const },
+      });
+    },
+    resolveWorker: () => Effect.die(new Error("unused")),
+    setQuietHours: () => Effect.void,
+  });
+
   const testLayer = layer.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -206,6 +264,7 @@ const fixture = (
         Layer.succeed(BrowserExtensionService, pairedBrowser),
         Layer.succeed(BackgroundWorkspaceService, backgroundWorkspace),
         Layer.succeed(ScreenControlService, realScreen),
+        Layer.succeed(TessWorkerService, workers),
       ),
     ),
   );
@@ -257,6 +316,51 @@ it.effect("routes tasks to the safest matching computer-control surface", () => 
     });
     expect(negatedPairedBrowser.mode).toBe("backgroundWorkspace");
     expect(calls.extensionOpens).toHaveLength(1);
+
+    const preparationWorkspaceCount = calls.workspaceStarts.length;
+
+    const delegated = yield* service.route({
+      task: "Fix the flaky checkout tests in the background",
+    });
+    expect(delegated.mode).toBe("delegatedAgent");
+    expect(delegated.reason).toContain("real background work");
+    expect(delegated.delegation?._tag).toBe("started");
+    expect(calls.workerStarts[0]).toMatchObject({
+      task: "Fix the flaky checkout tests in the background",
+    });
+    expect(calls.workspaceStarts).toHaveLength(preparationWorkspaceCount);
+
+    const explicitWorkspaceWork = yield* service.route({
+      task: "Run the test suite and fix every failure",
+      preferredMode: "backgroundWorkspace",
+    });
+    expect(explicitWorkspaceWork.mode).toBe("delegatedAgent");
+    expect(calls.workspaceStarts).toHaveLength(preparationWorkspaceCount);
+    expect(calls.workerStarts).toHaveLength(2);
+
+    const backgroundWebWork = yield* service.route({
+      task: "In the background, use the documentation and implement the checkout fix",
+      url: "https://example.com/docs",
+    });
+    expect(backgroundWebWork.mode).toBe("delegatedAgent");
+    expect(backgroundWebWork.reason).toContain("real background work");
+    expect(calls.browserOpens).toHaveLength(1);
+    expect(calls.workerStarts).toHaveLength(3);
+
+    const explicitPrivateBackgroundWork = yield* service.route({
+      task: "Implement the checkout fix in the background",
+      preferredMode: "privateBrowser",
+      url: "https://example.com/docs",
+    });
+    expect(explicitPrivateBackgroundWork.mode).toBe("delegatedAgent");
+    expect(calls.browserOpens).toHaveLength(1);
+    expect(calls.workerStarts).toHaveLength(4);
+
+    const foregroundWork = yield* service.route({
+      task: "Use my screen to fix the form in front of me",
+    });
+    expect(foregroundWork.mode).toBe("realScreen");
+    expect(calls.screenStarts).toHaveLength(2);
 
     const privatePairedBrowser = yield* Effect.exit(
       service.route({
@@ -320,6 +424,24 @@ it.effect("the kill switch keeps stopping other surfaces when one backend fails"
     expect(calls.closeBrowser).toBe(1);
     expect(calls.workspaceStops).toHaveLength(1);
     expect(calls.screenStops).toHaveLength(1);
+  }).pipe(Effect.provide(testLayer), Effect.scoped);
+});
+
+it.effect("the kill switch stops a delegated agent started through computer use", () => {
+  const { calls, testLayer } = fixture();
+  return Effect.gen(function* () {
+    const service = yield* ComputerUseService;
+    const routed = yield* service.route({ task: "Implement the checkout fix in the background" });
+    expect(routed.mode).toBe("delegatedAgent");
+    expect((yield* service.status({})).targets.map((item) => item.mode)).toContain(
+      "delegatedAgent",
+    );
+
+    const result = yield* service.stopAll({ reason: "test kill switch" });
+    expect(result.errors).toEqual([]);
+    expect(result.stopped.map((item) => item.mode)).toContain("delegatedAgent");
+    expect(calls.workerStops).toEqual([{ ref: "worker-1", reason: "test kill switch" }]);
+    expect((yield* service.status({})).targets).toEqual([]);
   }).pipe(Effect.provide(testLayer), Effect.scoped);
 });
 
