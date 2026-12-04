@@ -27,6 +27,7 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 import { createTessSentenceStream } from "@t3tools/shared/tessSentenceStream";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -50,7 +51,13 @@ import * as TessToolRegistry from "./TessToolRegistry.ts";
 import * as TessTraceRecorder from "./TessTraceRecorder.ts";
 
 export class TessRuntimeError extends Schema.TaggedError<TessRuntimeError>()("TessRuntimeError", {
-  code: Schema.Literals(["not_configured", "disabled", "settings_failed", "trace_failed"]),
+  code: Schema.Literals([
+    "not_configured",
+    "disabled",
+    "settings_failed",
+    "trace_failed",
+    "model_failed",
+  ]),
   detail: Schema.String,
   cause: Schema.optional(Schema.Defect()),
 }) {
@@ -117,6 +124,16 @@ interface PendingConfirmationEntry {
 }
 
 const MAX_SESSION_MESSAGES = 60;
+const encodeToolOutput = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+
+const modelStepError = (
+  cause: TessModelClient.TessModelClientError | TessSubscriptionAdapter.TessSubscriptionError,
+) =>
+  new TessRuntimeError({
+    code: "model_failed",
+    detail: cause.message,
+    cause,
+  });
 
 function parseToolArgs(raw: string): Readonly<Record<string, unknown>> {
   if (!raw.trim()) return {};
@@ -272,7 +289,7 @@ const make = Effect.gen(function* () {
           run_id: nextId("tess_session"),
           session_id: outcome.sessionId,
           reason: outcome.reason,
-          closed_at: new Date(outcome.endedAtMs).toISOString(),
+          closed_at: DateTime.formatIso(DateTime.makeUnsafe(outcome.endedAtMs)),
           duration_ms: outcome.durationMs,
           cleared_messages: clearedMessages,
           prewarmed,
@@ -413,7 +430,7 @@ const make = Effect.gen(function* () {
   )(function* (sessionId = DEFAULT_TESS_SESSION_ID) {
     const sessions = yield* Ref.get(sessionsRef);
     const existing = sessions.get(sessionId);
-    const nowIso = new Date(yield* Clock.currentTimeMillis).toISOString();
+    const nowIso = DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis));
     return {
       sessionId,
       messages: existing?.messages ?? [],
@@ -514,7 +531,7 @@ const make = Effect.gen(function* () {
         return Stream.callback<TessRuntimeStreamEvent, TessRuntimeError>((queue) =>
           Effect.gen(function* () {
             const startedMs = yield* Clock.currentTimeMillis;
-            const startedAt = new Date(startedMs).toISOString();
+            const startedAt = DateTime.formatIso(DateTime.makeUnsafe(startedMs));
             let firstTokenMs: number | null = null;
             let firstSentenceMs: number | null = null;
             // A turn ends with exactly one `done`, from the body or from its final act.
@@ -571,18 +588,24 @@ const make = Effect.gen(function* () {
               // The warm session is keyed by this prompt, so it must be identical between turns.
               const subscriptionWarmRequest = yield* subscriptionSessionRequest(sessionId, config);
               // Subscription turns reuse the running CLI session, so only new text is sent each step.
-              const stepSource = (text: string) =>
+              const stepSource = (
+                text: string,
+              ): Stream.Stream<TessModelClient.TessModelStreamChunk, TessRuntimeError> =>
                 mode === "subscription-cli"
-                  ? subscription.streamTurn({ ...subscriptionWarmRequest, text })
-                  : modelClient.streamChat({
-                      providerMode: mode,
-                      baseUrl: config.baseUrl,
-                      apiKey,
-                      model: routed.model,
-                      systemPrompt,
-                      messages: workingMessages,
-                      tools: modelTools,
-                    });
+                  ? subscription
+                      .streamTurn({ ...subscriptionWarmRequest, text })
+                      .pipe(Stream.mapError(modelStepError))
+                  : modelClient
+                      .streamChat({
+                        providerMode: mode,
+                        baseUrl: config.baseUrl,
+                        apiKey,
+                        model: routed.model,
+                        systemPrompt,
+                        messages: workingMessages,
+                        tools: modelTools,
+                      })
+                      .pipe(Stream.mapError(modelStepError));
 
               const sentenceStream = createTessSentenceStream();
               const directionExtractor = new TessSpeechDirectionExtractor();
@@ -716,7 +739,7 @@ const make = Effect.gen(function* () {
                   let isError = false;
 
                   if (Option.isNone(maybeTool)) {
-                    toolOutput = JSON.stringify({ error: `Unknown tool: ${toolName}` });
+                    toolOutput = encodeToolOutput({ error: `Unknown tool: ${toolName}` });
                     isError = true;
                   } else if (maybeTool.value.riskLevel === "destructive") {
                     const confirmationId = nextId("confirm");
@@ -734,7 +757,9 @@ const make = Effect.gen(function* () {
                       toolName,
                       argumentsJson,
                       summary,
-                      createdAt: new Date(yield* Clock.currentTimeMillis).toISOString(),
+                      createdAt: DateTime.formatIso(
+                        DateTime.makeUnsafe(yield* Clock.currentTimeMillis),
+                      ),
                     };
                     ownedConfirmationIds.add(confirmationId);
                     yield* Ref.update(pendingConfirmationsRef, (current) =>
@@ -773,7 +798,7 @@ const make = Effect.gen(function* () {
                     if (!decision.approved) {
                       hadDenial = true;
                       isError = true;
-                      toolOutput = JSON.stringify({
+                      toolOutput = encodeToolOutput({
                         denied: true,
                         message: decision.reason
                           ? `Action denied by user: ${decision.reason}`
@@ -785,7 +810,7 @@ const make = Effect.gen(function* () {
                         .pipe(
                           Effect.catch((error) =>
                             Effect.succeed({
-                              output: JSON.stringify({ error: error.message }),
+                              output: encodeToolOutput({ error: error.message }),
                               isError: true,
                             }),
                           ),
@@ -799,7 +824,7 @@ const make = Effect.gen(function* () {
                       .pipe(
                         Effect.catch((error) =>
                           Effect.succeed({
-                            output: JSON.stringify({ error: error.message }),
+                            output: encodeToolOutput({ error: error.message }),
                             isError: true,
                           }),
                         ),
@@ -838,7 +863,9 @@ const make = Effect.gen(function* () {
                 outcome = "denied";
               }
 
-              const nowIso = new Date(yield* Clock.currentTimeMillis).toISOString();
+              const nowIso = DateTime.formatIso(
+                DateTime.makeUnsafe(yield* Clock.currentTimeMillis),
+              );
               const bounded =
                 workingMessages.length > MAX_SESSION_MESSAGES
                   ? workingMessages.slice(workingMessages.length - MAX_SESSION_MESSAGES)

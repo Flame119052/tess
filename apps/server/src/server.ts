@@ -927,6 +927,19 @@ const layerTessRuntime = TessRuntimeService.layer.pipe(
   Layer.provide(TessSubscriptionAdapter.layerFromProviderInstanceRegistry),
 );
 
+const layerSpeechServices = Layer.mergeAll(
+  SpeechService.layer.pipe(
+    Layer.provide(layerServerSettings),
+    Layer.provide(SpeechModelStore.layer),
+  ),
+  TtsService.layer.pipe(Layer.provide(layerServerSettings), Layer.provide(TtsModelStore.layer)),
+  VoiceModulesService.layer,
+  TessSpeakerIdentityPolicy.layerFromVoiceProfiles.pipe(
+    Layer.provideMerge(VoiceProfileService.layer.pipe(Layer.provide(layerServerSettings))),
+  ),
+  WakeWordService.layer.pipe(Layer.provide(layerServerSettings)),
+).pipe(Layer.provideMerge(VoiceMemoryCoordinator.layer));
+
 const layerMakeRoutes = Layer.mergeAll(
   Layer.mergeAll(
     HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
@@ -996,23 +1009,10 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provideMerge(PeerLinks.layer),
     ),
   ),
-  Layer.provide(
-    Layer.mergeAll(
-      SpeechService.layer.pipe(
-        Layer.provide(layerServerSettings),
-        Layer.provide(SpeechModelStore.layer),
-      ),
-      TtsService.layer.pipe(Layer.provide(layerServerSettings), Layer.provide(TtsModelStore.layer)),
-      VoiceModulesService.layer,
-      TessSpeakerIdentityPolicy.layerFromVoiceProfiles.pipe(
-        Layer.provideMerge(VoiceProfileService.layer.pipe(Layer.provide(layerServerSettings))),
-      ),
-      WakeWordService.layer.pipe(Layer.provide(layerServerSettings)),
-    ).pipe(Layer.provideMerge(VoiceMemoryCoordinator.layer)),
-  ),
+  Layer.provideMerge(layerSpeechServices),
   Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
   // tess: one fast runtime whose tools read the same thread and project services as the rest.
-  Layer.provide(layerTessRuntime),
+  Layer.provideMerge(layerTessRuntime),
   Layer.provide(layerServerSettings),
   Layer.provide(PreviewAutomationBroker.layer),
   Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
@@ -1469,6 +1469,8 @@ const layerMakeServer = Layer.unwrap(
     );
 
     return layerServerApplication.pipe(
+      Layer.provideMerge(layerSpeechServices),
+      Layer.provideMerge(layerTessRuntime),
       Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
       Layer.provideMerge(layerRuntimeServices),
       Layer.provideMerge(

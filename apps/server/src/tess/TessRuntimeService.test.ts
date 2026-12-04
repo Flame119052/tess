@@ -253,10 +253,10 @@ interface RuntimeFixture {
 }
 
 /** Runs `body` with a fast runtime built from `options` and a trace log in a temporary folder. */
-const withRuntime = <A, E>(
+const withRuntime = <A, E, R>(
   options: Omit<RuntimeOptions, "tracesPath">,
-  body: (fixture: RuntimeFixture) => Effect.Effect<A, E>,
-): Effect.Effect<A, E> =>
+  body: (fixture: RuntimeFixture) => Effect.Effect<A, E, R>,
+) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const directory = yield* fs.makeTempDirectoryScoped({ prefix: "tess-runtime-" });
@@ -353,7 +353,10 @@ describe("TessRuntimeService", () => {
           expect(sent).toHaveLength(2);
           const followUp: ReadonlyArray<TessTraceMessage> = sent[1]!.messages;
           const assistantTurn = followUp.find(
-            (message) => message.role === "assistant" && message.tool_calls !== undefined,
+            (message): message is Extract<TessTraceMessage, { readonly role: "assistant" }> =>
+              message.role === "assistant" &&
+              "tool_calls" in message &&
+              message.tool_calls !== undefined,
           );
           const toolTurn = followUp.findLast((message) => message.role === "tool");
           expect(assistantTurn?.tool_calls?.[0]?.function.name).toBe("get_current_time");

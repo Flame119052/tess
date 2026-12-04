@@ -1,4 +1,8 @@
-import { type TessToolRiskLevel, ThreadId } from "@t3tools/contracts";
+import {
+  type OrchestrationV2ShellThreadStatus,
+  type TessToolRiskLevel,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -92,7 +96,7 @@ const encodeToolOutput = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.U
 const truncate = (value: string, maxChars: number): string =>
   value.length <= maxChars ? value : `${value.slice(0, maxChars - 1)}…`;
 
-const isShellWorkActive = (status: ThreadManagementService.ThreadShellStatus) =>
+const isShellWorkActive = (status: OrchestrationV2ShellThreadStatus) =>
   status === "queued" ||
   status === "preparing" ||
   status === "starting" ||

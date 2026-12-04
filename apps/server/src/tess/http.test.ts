@@ -148,15 +148,15 @@ interface Served {
   readonly tracesPath: string;
 }
 
-const withServer = <A, E>(
+const withServer = <A, E, R>(
   input: {
     readonly replies: ReadonlyArray<Reply>;
     readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
     readonly enabled?: boolean;
     readonly unauthenticated?: boolean;
   },
-  body: (served: Served) => Effect.Effect<A, E>,
-): Effect.Effect<A, E> =>
+  body: (served: Served) => Effect.Effect<A, E, R>,
+) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const directory = yield* fs.makeTempDirectoryScoped({ prefix: "tess-http-" });
