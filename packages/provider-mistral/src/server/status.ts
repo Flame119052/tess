@@ -1,5 +1,6 @@
 import {
   ProviderDriverKind,
+  settingsSecretLiteral,
   type ServerProviderModel,
   type ServerProviderSkill,
   type ServerProviderSlashCommand,
@@ -89,7 +90,11 @@ export const checkMistralProviderStatus = Effect.fn("Mistral.checkProviderStatus
         );
   const installed = result._tag === "Some";
   const version = installed ? parseCliVersionResult(result.value) : null;
-  const usageLimits = installed ? yield* Effect.promise(() => usage.read(account)) : undefined;
+  // The key is T3's own billing credential, so it never reaches the agent process.
+  const settingsKey = settingsSecretLiteral(settings.apiKey);
+  const usageLimits = installed
+    ? yield* Effect.promise(() => usage.read(account, settingsKey))
+    : undefined;
   return snapshot(settings, refreshedCatalog ?? account.models, {
     installed,
     version,

@@ -125,6 +125,7 @@ describe("Mistral Vibe driver", () => {
     assert.deepEqual(MistralDriver.defaultConfig(), {
       enabled: false,
       binaryPath: "",
+      apiKey: "",
       customModels: [],
     });
     assert.strictEqual(MistralDriver.usage, mistralUsageReader);
@@ -516,7 +517,7 @@ describe("Mistral Vibe driver", () => {
 
 it.layer(layer)("Mistral status", (it) => {
   it.effect(
-    "reports cached plan and models using only --version, without starting ACP or login",
+    "reports the cached plan and models without a login, and asks Vibe for its plan usage",
     () =>
       Effect.gen(function* () {
         const home = yield* Effect.acquireRelease(
@@ -586,7 +587,8 @@ it.layer(layer)("Mistral status", (it) => {
         assert.equal(snapshot.status, "ready");
         assert.equal(snapshot.version, "3.1.4");
         assert.equal(snapshot.usageLimits?.plan, "EDU");
-        assert.equal(snapshot.usageLimits?.unavailable?.reason, "unsupported");
+        // The stub agent answers no ACP exchange, so the plan read has nothing to report.
+        assert.equal(snapshot.usageLimits?.unavailable?.reason, "probeFailed");
         assert.equal(snapshot.models[0]?.slug, "mistral-medium-latest");
         assert.deepEqual(snapshot.models[0]?.capabilities?.optionDescriptors, [
           {
@@ -600,8 +602,12 @@ it.layer(layer)("Mistral status", (it) => {
             role: "reasoning",
           },
         ]);
-        assert.isNotEmpty(args);
-        assert.isTrue(args.every((a) => a.length === 1 && a[0] === "--version"));
+        // `--version` for the status probe, and an argless ACP exchange for the plan reading.
+        assert.isTrue(args.some((a) => a.length === 1 && a[0] === "--version"));
+        assert.isTrue(args.some((a) => a.length === 0));
+        assert.isTrue(
+          args.every((a) => a.length === 0 || (a.length === 1 && a[0] === "--version")),
+        );
       }),
   );
 
@@ -633,7 +639,7 @@ it.layer(layer)("Mistral status", (it) => {
       const input = {
         cacheDir: host.paths.providerStatusCacheDir,
         instanceId: ProviderInstanceId.make("mistral-store"),
-        settings: { binaryPath: "" },
+        settings: { binaryPath: "", apiKey: "" },
       };
       const store = yield* makeMistralLearnedModelOptionsStore(input);
       yield* store.learnShared([mode]);

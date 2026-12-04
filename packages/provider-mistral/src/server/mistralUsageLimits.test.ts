@@ -93,3 +93,126 @@ describe("Mistral Vibe budget", () => {
     expect(r.current()?.windows[0]?.resetsAt).toBeUndefined();
   });
 });
+
+const REAL_PLAN = "Vibe plan: 86% used, resets on 1 Jan 2027.";
+const checkedAt = "2026-11-01T00:00:00.000Z";
+
+describe("Mistral Vibe plan", () => {
+  it("shows Vibe's own plan when no API key can read the billing budget", async () => {
+    const reader = makeMistralUsageLimitsReader({
+      now: () => now,
+      fetch: () => {
+        throw new Error("unexpected billing request");
+      },
+      readVibePlan: async () => REAL_PLAN,
+    });
+    expect(await reader.read(account)).toEqual({
+      checkedAt,
+      plan: "EDU",
+      credentialFingerprint: "account-a",
+      windows: [
+        {
+          id: "vibe-plan",
+          kind: "monthly",
+          label: "Vibe plan",
+          checkedAt,
+          usedPercent: 86,
+          resetsAt: "2027-01-01T00:00:00.000Z",
+        },
+      ],
+    });
+  });
+
+  it("keeps the billing budget ahead of the plan read, so a key never spawns Vibe", async () => {
+    let probes = 0;
+    const reader = makeMistralUsageLimitsReader({
+      fetch: async () => budget(29),
+      readVibePlan: async () => {
+        probes++;
+        return REAL_PLAN;
+      },
+    });
+    expect(await reader.read(api)).toMatchObject({
+      windows: [{ id: "vibe-monthly", label: "Vibe monthly budget", usedPercent: 29 }],
+    });
+    expect(probes).toBe(0);
+  });
+
+  it("asks Vibe when the key's budget reports no Vibe allowance", async () => {
+    const reader = makeMistralUsageLimitsReader({
+      fetch: async () => Response.json({ vibe_budget: null }),
+      readVibePlan: async () => REAL_PLAN,
+    });
+    expect(await reader.read(api)).toMatchObject({
+      windows: [{ id: "vibe-plan", usedPercent: 86 }],
+    });
+  });
+
+  it("reads the budget with the key from Mistral's settings", async () => {
+    const seen: string[] = [];
+    const reader = makeMistralUsageLimitsReader({
+      fetch: async (_url, init) => {
+        seen.push(new Headers(init?.headers).get("Authorization") ?? "");
+        return budget(12);
+      },
+      readVibePlan: async () => {
+        throw new Error("Vibe must not be spawned while the budget answers");
+      },
+    });
+    expect(await reader.read(account, "settings-key")).toMatchObject({
+      windows: [{ id: "vibe-monthly", usedPercent: 12 }],
+    });
+    expect(seen).toEqual(["Bearer settings-key"]);
+  });
+
+  it("keeps a failed billing read's last budget instead of spawning Vibe", async () => {
+    const answers = [budget(41), new Response(null, { status: 503 })];
+    let probes = 0;
+    const reader = makeMistralUsageLimitsReader({
+      fetch: async () => answers.shift()!,
+      readVibePlan: async () => {
+        probes++;
+        return REAL_PLAN;
+      },
+    });
+    expect((await reader.read(api)).windows[0]?.usedPercent).toBe(41);
+    expect(await reader.read(api)).toMatchObject({
+      windows: [{ id: "vibe-monthly", usedPercent: 41 }],
+    });
+    expect(probes).toBe(0);
+  });
+
+  it("repeats Vibe's own words when its reply holds no percentage", async () => {
+    const reply =
+      "Vibe plan usage only counts Mistral models. Switch to a Mistral model to see it.";
+    const reader = makeMistralUsageLimitsReader({ readVibePlan: async () => reply });
+    expect(await reader.read(account)).toMatchObject({
+      windows: [],
+      unavailable: { reason: "probeFailed", message: reply },
+    });
+  });
+
+  it("reuses a reading for five minutes and reports a probe that then fails", async () => {
+    let time = now;
+    let probes = 0;
+    const reader = makeMistralUsageLimitsReader({
+      now: () => time,
+      readVibePlan: async () => {
+        probes++;
+        return probes === 1 ? REAL_PLAN : undefined;
+      },
+    });
+    const first = await reader.read(account);
+    expect(first.windows[0]?.usedPercent).toBe(86);
+    time += 60_000;
+    const repeated = await reader.read(account);
+    expect(repeated.windows).toEqual(first.windows);
+    expect(repeated.checkedAt).not.toBe(first.checkedAt);
+    expect(probes).toBe(1);
+    time += 5 * 60_000;
+    expect(await reader.read(account)).toMatchObject({
+      unavailable: { reason: "probeFailed", message: "Could not read your Vibe plan usage." },
+    });
+    expect(probes).toBe(2);
+  });
+});
