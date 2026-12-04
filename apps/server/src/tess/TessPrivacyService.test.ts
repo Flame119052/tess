@@ -2,8 +2,8 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import type { TessTurnTrace } from "@t3tools/contracts";
-import * as NodeFS from "node:fs";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 
 import * as ServerConfig from "../config.ts";
@@ -102,10 +102,11 @@ it.effect("erases one incident from archives, traces, and SQLite memory with ver
     expect(confirmed.verification.every((entry) => entry.passed)).toBe(true);
     expect(yield* archives.list).toEqual([]);
 
+    const fs = yield* FileSystem.FileSystem;
     const readIfExists = (path: string) =>
-      NodeFS.existsSync(path) ? NodeFS.readFileSync(path, "utf8") : "";
-    const traceText = readIfExists(traces.tracesPath);
-    const sessionTraceText = readIfExists(traces.sessionsPath);
+      fs.readFileString(path).pipe(Effect.orElseSucceed(() => ""));
+    const traceText = yield* readIfExists(traces.tracesPath);
+    const sessionTraceText = yield* readIfExists(traces.sessionsPath);
     expect(traceText + sessionTraceText).not.toContain(token);
     expect(traceText + sessionTraceText).not.toContain(sessionId);
     const memories = yield* kernel.run((stores) => stores.memory.exportAll({ limit: 100 }));
@@ -114,5 +115,5 @@ it.effect("erases one incident from archives, traces, and SQLite memory with ver
     const tombstones = yield* privacy.listTombstones;
     expect(tombstones.some((tombstone) => tombstone.incidentId === preview.incidentId)).toBe(true);
     expect(JSON.stringify(tombstones)).not.toContain(token);
-  }).pipe(Effect.provide(layerTest), Effect.scoped),
+  }).pipe(Effect.provide(layerTest), Effect.provide(NodeServices.layer), Effect.scoped),
 );
