@@ -84,7 +84,7 @@ const layerRegistry = TessToolRegistry.layer.pipe(
     Layer.mock(ThreadManagementService.ThreadManagementService)({
       listProjectThreads: () => Effect.succeed(entries),
       getThreadShell: (threadId) =>
-        Effect.succeed(Option.fromUndefinedOr(shells.find((shell) => shell.id === threadId))),
+        Effect.succeed(shells.find((shell) => shell.id === threadId) ?? null),
       getShellSnapshot: () =>
         Effect.succeed({
           schemaVersion: 1,
