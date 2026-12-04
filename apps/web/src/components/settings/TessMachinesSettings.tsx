@@ -322,20 +322,22 @@ export function TessMachinesSettings() {
       <SettingsSection title={gt("Tailscale")}>
         <div className="mb-3 flex items-center gap-3 text-sm">
           <span>{tailscaleConnected ? <T>Connected</T> : <T>Unavailable</T>}</span>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            onClick={() =>
-              void act(async () => {
-                const result = await post("/api/tess/entity/tailscale/connect", {});
-                setTailscaleConnected(result.connected);
-                setNodes(result.nodes);
-              })
-            }
-          >
-            <T>Connect to Tailscale</T>
-          </Button>
+          {tailscaleConnected === false ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() =>
+                void act(async () => {
+                  const result = await post("/api/tess/entity/tailscale/connect", {});
+                  setTailscaleConnected(result.connected);
+                  setNodes(result.nodes);
+                })
+              }
+            >
+              <T>Connect to Tailscale</T>
+            </Button>
+          ) : null}
         </div>
         <div className="space-y-2">
           {nodes.map((node) => {
@@ -355,19 +357,41 @@ export function TessMachinesSettings() {
                     <span className="text-xs text-muted-foreground">
                       <T>Paired</T>
                     </span>
-                  ) : (
+                  ) : node.online ? (
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={busy || !node.online}
+                      disabled={busy}
                       onClick={() => void pairNode(node)}
                     >
                       <T>Pair this machine</T>
                     </Button>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">
+                      <T>Offline</T>
+                    </span>
                   )}
                 </div>
                 {!paired ? (
                   <div className="mt-3 rounded-md bg-muted/50 p-3 text-xs text-muted-foreground">
+                    {!node.online ? (
+                      <div className="mb-3 rounded-md border bg-background p-2">
+                        <p>
+                          {gt(
+                            "Install Tess on {hostName}: download T3 Code on that machine, install and start it there, then return here. Tess is never installed remotely.",
+                            { hostName: node.hostName },
+                          )}
+                        </p>
+                        <a
+                          className="underline"
+                          href="https://github.com/pingdotgg/t3code/releases"
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          <T>Download T3 Code for that machine</T>
+                        </a>
+                      </div>
+                    ) : null}
                     <p>
                       <T>
                         Pairing is confirmed on both machines. On the other computer, open T3 Code's
@@ -375,28 +399,30 @@ export function TessMachinesSettings() {
                         here. Tess is never installed remotely.
                       </T>
                     </p>
-                    <div className="mt-2 flex flex-wrap items-center gap-2">
-                      <input
-                        className="min-w-52 flex-1 rounded-md border bg-background px-2 py-1.5 text-sm text-foreground"
-                        value={pairingCodes[node.nodeId] ?? ""}
-                        onChange={(event) =>
-                          setPairingCodes((current) => ({
-                            ...current,
-                            [node.nodeId]: event.target.value,
-                          }))
-                        }
-                        placeholder={gt("Pairing code from the other machine")}
-                        aria-label={gt("Pairing code from the other machine")}
-                      />
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={busy || !node.online || !(pairingCodes[node.nodeId] ?? "").trim()}
-                        onClick={() => void pairNode(node)}
-                      >
-                        <T>Confirm both sides</T>
-                      </Button>
-                    </div>
+                    {node.online ? (
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <input
+                          className="min-w-52 flex-1 rounded-md border bg-background px-2 py-1.5 text-sm text-foreground"
+                          value={pairingCodes[node.nodeId] ?? ""}
+                          onChange={(event) =>
+                            setPairingCodes((current) => ({
+                              ...current,
+                              [node.nodeId]: event.target.value,
+                            }))
+                          }
+                          placeholder={gt("Pairing code from the other machine")}
+                          aria-label={gt("Pairing code from the other machine")}
+                        />
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={busy || !(pairingCodes[node.nodeId] ?? "").trim()}
+                          onClick={() => void pairNode(node)}
+                        >
+                          <T>Confirm both sides</T>
+                        </Button>
+                      </div>
+                    ) : null}
                     {notice ? (
                       <div className="mt-2 text-xs">
                         <p>{notice.message}</p>
