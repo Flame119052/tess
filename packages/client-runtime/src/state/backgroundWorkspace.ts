@@ -32,6 +32,10 @@ export function createBackgroundWorkspaceEnvironmentAtoms<R, E>(
       transform: (stream) => stream.pipe(Stream.rechunk(1)),
       idleTtlMs: 0,
     }),
+    start: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:background-workspace:start",
+      tag: WS_METHODS.backgroundWorkspaceStart,
+    }),
     act: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:background-workspace:act",
       tag: WS_METHODS.backgroundWorkspaceAct,
