@@ -132,6 +132,7 @@ console.error(`LoCoMo subset: ${subset.length} questions`);
 const embedder = await TessEmbedder.load("/Volumes/DellSSD/tess-models/bge-small-en-v1.5");
 const usage = newUsage();
 const judgeUsage = newUsage();
+const grading: Promise<void>[] = [];
 const indexes = new Map<string, { index: BuiltIndex; turns: HaystackItem[]; today: number }>();
 const modes: RetrievalMode[] = ["fts", "hybrid"];
 const started = performance.now();
@@ -170,21 +171,25 @@ try {
           memories: tops[arm]!,
           usage,
         });
-        row[`${arm}J`] = await judgeAnswer(
-          JUDGE,
-          { question: q.question, gold: String(q.answer), answer: a.answer, prompt: "mem0" },
-          judgeUsage,
+        grading.push(
+          judgeAnswer(
+            JUDGE,
+            { question: q.question, gold: String(q.answer), answer: a.answer, prompt: "mem0" },
+            judgeUsage,
+          ).then((j) => {
+            row[`${arm}J`] = j;
+          }),
         );
         row[`${arm}F1`] = f1(a.answer, String(q.answer));
         row[`${arm}Answer`] = a.answer;
       }),
     );
     console.error(
-      `[${++done}/${subset.length}] ${row.category} hybridAny=${row.hybridAny ? 1 : 0} ` +
-        `J fts=${row.ftsJ ? 1 : 0} hybrid=${row.hybridJ ? 1 : 0} oracle=${row.oracleJ ? 1 : 0}`,
+      `[${++done}/${subset.length}] ${row.category} hybridAny=${row.hybridAny ? 1 : 0} answered`,
     );
     return row;
   });
+  await Promise.all(grading);
 } finally {
   for (const { index } of indexes.values()) index.close();
   closeFrontier();

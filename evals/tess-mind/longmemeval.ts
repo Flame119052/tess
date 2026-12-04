@@ -9,7 +9,17 @@ import * as NodeUtil from "node:util";
 import { TessEmbedder } from "../../apps/server/src/tess/mind/TessEmbedder.ts";
 import type { RetrievalMode } from "../../packages/tess-kernel/src/index.ts";
 import { buildIndex, readAnswer, retrieveTop, type HaystackItem } from "./lib/memoryIndex.ts";
-import { judgeAnswer, ANSWERER, JUDGE, mapLimit, newUsage, percentile } from "./lib/model.ts";
+import { closeFrontier } from "./lib/frontier.ts";
+import {
+  ANSWERER,
+  EVAL_TIER,
+  JUDGE,
+  judgeAnswer,
+  mapLimit,
+  newUsage,
+  percentile,
+  perItem,
+} from "./lib/model.ts";
 
 const { values } = NodeUtil.parseArgs({
   options: {
@@ -68,6 +78,8 @@ console.error(`LongMemEval subset: ${subset.length} questions`);
 const embedder = await TessEmbedder.load("/Volumes/DellSSD/tess-models/bge-small-en-v1.5");
 const modes: RetrievalMode[] = ["fts", "vector", "hybrid"];
 const usage = newUsage();
+const judgeUsage = newUsage();
+const grading: Promise<void>[] = [];
 
 function rounds(item: Item): HaystackItem[] {
   const out: HaystackItem[] = [];
@@ -155,22 +167,35 @@ for (const [n, item] of subset.entries()) {
       ["hybrid", tops.hybrid!],
       ["oracle", oracle],
     ];
-    const answers = await mapLimit(arms, 1, async ([arm, memories]) => {
+    const answers = await mapLimit(arms, 3, async ([arm, memories]) => {
       const a = await readAnswer(ANSWERER, {
         question: item.question,
         today,
         memories,
         usage,
       });
-      const correct = await judgeAnswer(
-        JUDGE,
-        { question: item.question, gold: String(item.answer), answer: a.answer, abstention },
-        usage,
+      const result = {
+        correct: false,
+        answer: a.answer.slice(0, 300),
+        promptTokens: a.promptTokens,
+      };
+      grading.push(
+        judgeAnswer(
+          JUDGE,
+          {
+            question: item.question,
+            gold: String(item.answer),
+            answer: a.answer,
+            abstention,
+            prompt: "lme",
+            type: item.question_type,
+          },
+          judgeUsage,
+        ).then((c) => {
+          result.correct = c;
+        }),
       );
-      return [
-        arm,
-        { correct, answer: a.answer.slice(0, 300), promptTokens: a.promptTokens },
-      ] as const;
+      return [arm, result] as const;
     });
     for (const [arm, result] of answers) row.qa[arm] = result;
   }
@@ -184,12 +209,14 @@ for (const [n, item] of subset.entries()) {
         ? ""
         : " " +
           Object.entries(row.qa)
-            .map(([a, r]) => `${a}=${r.correct ? 1 : 0}`)
+            .map(([a, r]) => `${a}=${r.answer.length}ch`)
             .join(" ")) +
       ` embed=${Math.round(index.embedMs)}ms total=${Math.round(performance.now() - qStarted)}ms`,
   );
 }
 
+await Promise.all(grading);
+closeFrontier();
 const mean = (xs: boolean[]) => (xs.length ? xs.filter(Boolean).length / xs.length : 0);
 const answerable = rows.filter((r) => !r.abstention);
 const types = [...new Set(rows.map((r) => r.type))].toSorted();
@@ -198,8 +225,10 @@ const summary = {
   questions: rows.length,
   k: K,
   embedder: embedder.info,
+  tier: EVAL_TIER,
   answerModel: ANSWERER.name,
   judgeModel: JUDGE.name,
+  judgePrompt: "LongMemEval evaluate_qa.py per-type",
   retrieval: Object.fromEntries(
     modes.map((m) => [
       m,
@@ -249,9 +278,11 @@ const summary = {
     50,
   ),
   usage,
+  judgeUsage,
+  perItem: { answer: perItem(usage, rows.length), judge: perItem(judgeUsage, rows.length) },
 };
 NodeFS.mkdirSync(values.out!, { recursive: true });
-const file = NodePath.join(values.out!, `longmemeval-${Date.now()}.json`);
+const file = NodePath.join(values.out!, `longmemeval-${EVAL_TIER}-${Date.now()}.json`);
 NodeFS.writeFileSync(file, JSON.stringify({ summary, rows }, null, 2));
 console.log(JSON.stringify(summary, null, 2));
 console.error(`wrote ${file}`);

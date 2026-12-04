@@ -42,14 +42,6 @@ export const TERRA: ModelEndpoint = {
   local: false,
   kind: "codex",
 };
-export const SWE_JUDGE: ModelEndpoint = {
-  name: "swe-2-1-medium, thought max (Devin ACP)",
-  baseUrl: "devin-acp",
-  model: "swe-2-1-medium",
-  local: false,
-  kind: "devin-acp",
-  thought: "max",
-};
 export const NEON_JUDGE: ModelEndpoint = {
   name: "gemini-4-neon-medium (Antigravity)",
   baseUrl: "agy",
@@ -64,20 +56,23 @@ export const HAIKU: ModelEndpoint = {
   local: false,
   kind: "claude",
 };
+export const SWE_ANSWERER: ModelEndpoint = {
+  name: "swe-2-1-medium, thought high (Devin ACP)",
+  baseUrl: "devin-acp",
+  model: "swe-2-1-medium",
+  local: false,
+  kind: "devin-acp",
+  thought: "high",
+};
 /**
- * `TESS_EVAL_TIER=cheap` runs the local MLX pair; the default is Terra answering, SWE-2.1 judging.
- * `TESS_EVAL_JUDGE=neon|haiku` swaps the judge when SWE-2.1 is rate-limited.
+ * `TESS_EVAL_TIER=cheap` runs the local MLX pair. The default is SWE-2.1 answering and Terra
+ * grading; `TESS_EVAL_JUDGE=neon|haiku` swaps the grader when Codex usage runs high.
  */
 export const EVAL_TIER = process.env.TESS_EVAL_TIER === "cheap" ? "cheap" : "frontier";
-export const ANSWERER = EVAL_TIER === "cheap" ? LOCAL_ANSWERER : TERRA;
+export const ANSWERER = EVAL_TIER === "cheap" ? LOCAL_ANSWERER : SWE_ANSWERER;
+const JUDGES: Record<string, ModelEndpoint> = { terra: TERRA, neon: NEON_JUDGE, haiku: HAIKU };
 export const JUDGE =
-  EVAL_TIER === "cheap"
-    ? LOCAL_JUDGE
-    : process.env.TESS_EVAL_JUDGE === "neon"
-      ? NEON_JUDGE
-      : process.env.TESS_EVAL_JUDGE === "haiku"
-        ? HAIKU
-        : SWE_JUDGE;
+  EVAL_TIER === "cheap" ? LOCAL_JUDGE : (JUDGES[process.env.TESS_EVAL_JUDGE ?? "terra"] ?? TERRA);
 
 const CACHE_DIR = process.env.TESS_EVAL_CACHE ?? "/Volumes/DellSSD/tess-bench/cache";
 
@@ -184,6 +179,17 @@ export async function chat(
         return result;
       } catch (error) {
         lastError = error;
+        // Devin's free tier answers "reset in N seconds/minutes" for short caps: wait those out.
+        // A longer reset is the daily cap, so the run stops with the cache as its checkpoint.
+        const reset = /reset in (\d+) (second|minute)s?/i.exec(String(error));
+        const waitS = reset ? Number(reset[1]) * (reset[2] === "minute" ? 60 : 1) : Infinity;
+        if (waitS <= 900) {
+          console.error(`rate limited; waiting ${waitS}s`);
+          attempt--;
+          await new Promise((r) => setTimeout(r, (waitS + 5) * 1000));
+          continue;
+        }
+        if (/rate limit|quota/i.test(String(error))) throw error;
         await new Promise((r) => setTimeout(r, 3000 * (attempt + 1)));
       }
     }
@@ -248,6 +254,112 @@ export async function mapLimit<T, R>(
   return out;
 }
 
+const BATCH = Number(process.env.TESS_EVAL_JUDGE_BATCH ?? 10);
+const cacheFile = (key: string) => NodePath.join(CACHE_DIR, key.slice(0, 2), `${key}.json`);
+interface Pending {
+  readonly messages: readonly ChatMessage[];
+  readonly key: string;
+  readonly resolve: (text: string) => void;
+  readonly reject: (error: unknown) => void;
+}
+const queues = new Map<ModelEndpoint, { items: Pending[]; timer?: NodeJS.Timeout }>();
+
+async function flush(judge: ModelEndpoint, usage: UsageLedger | undefined) {
+  const q = queues.get(judge)!;
+  clearTimeout(q.timer);
+  const items = q.items.splice(0, BATCH);
+  if (q.items.length > 0) void flush(judge, usage);
+  const single = (m: readonly ChatMessage[]) =>
+    chat(judge, m, { maxTokens: 200, usage, cacheTag: "judge-single" }).then((r) => r.text);
+  let texts: string[] | null = null;
+  try {
+    const tasks = items
+      .map((it, i) =>
+        [
+          `### Task ${i + 1}`,
+          ...it.messages.map((m) =>
+            m.role === "system" ? `Instructions: ${m.content}` : m.content,
+          ),
+        ].join("\n"),
+      )
+      .join("\n\n");
+    const r = await chat(
+      judge,
+      [
+        {
+          role: "system",
+          content:
+            `You grade ${items.length} independent tasks. Each has its own instructions; do each one on its own, exactly as it asks. ` +
+            `Reply with only a JSON array of ${items.length} strings: string i is your complete reply to task i, in the format that task requests.`,
+        },
+        { role: "user", content: tasks },
+      ],
+      { maxTokens: 120 * items.length, usage, cacheTag: "judge-batch-v1" },
+    );
+    const parsed = JSON.parse(r.text.slice(r.text.indexOf("["), r.text.lastIndexOf("]") + 1));
+    if (Array.isArray(parsed) && parsed.length === items.length) texts = parsed.map(String);
+  } catch {
+    texts = null;
+  }
+  for (const [i, it] of items.entries()) {
+    try {
+      const text = texts?.[i] ?? (await single(it.messages));
+      NodeFS.mkdirSync(NodePath.dirname(cacheFile(it.key)), { recursive: true, mode: 0o700 });
+      NodeFS.writeFileSync(cacheFile(it.key), JSON.stringify({ text, batched: texts !== null }));
+      it.resolve(text);
+    } catch (error) {
+      it.reject(error);
+    }
+  }
+}
+
+/**
+ * A grading call. CLI judges (Terra, Neon, Haiku) carry ~17k tokens of fixed overhead per call,
+ * so their grades are queued and sent ten to a call; each grade is cached on its own.
+ */
+export function judgeChat(
+  judge: ModelEndpoint,
+  messages: readonly ChatMessage[],
+  usage?: UsageLedger,
+): Promise<string> {
+  if (judge.kind === undefined || judge.kind === "openai" || BATCH <= 1)
+    return chat(judge, messages, { maxTokens: 200, usage }).then((r) => r.text);
+  const key = NodeCrypto.createHash("sha256")
+    .update(JSON.stringify([judge.model, messages, "judge-item-v1"]))
+    .digest("hex");
+  if (NodeFS.existsSync(cacheFile(key)))
+    return Promise.resolve(
+      (JSON.parse(NodeFS.readFileSync(cacheFile(key), "utf8")) as { text: string }).text,
+    );
+  return new Promise((resolve, reject) => {
+    const q = queues.get(judge) ?? { items: [] };
+    queues.set(judge, q);
+    q.items.push({ messages, key, resolve, reject });
+    clearTimeout(q.timer);
+    if (q.items.length >= BATCH) void flush(judge, usage);
+    else q.timer = setTimeout(() => void flush(judge, usage), 4000);
+  });
+}
+
+const LME_RULES: Record<string, string> = {
+  default:
+    "I will give you a question, a correct answer, and a response from a model. Please answer yes if the response contains the correct answer. Otherwise, answer no. If the response is equivalent to the correct answer or contains all the intermediate steps to get the correct answer, you should also answer yes. If the response only contains a subset of the information required by the answer, answer no.",
+  "temporal-reasoning":
+    "I will give you a question, a correct answer, and a response from a model. Please answer yes if the response contains the correct answer. Otherwise, answer no. If the response is equivalent to the correct answer or contains all the intermediate steps to get the correct answer, you should also answer yes. If the response only contains a subset of the information required by the answer, answer no. In addition, do not penalize off-by-one errors for the number of days. If the question asks for the number of days/weeks/months, etc., and the model makes off-by-one errors (e.g., predicting 19 days when the answer is 18), the model's response is still correct.",
+  "knowledge-update":
+    "I will give you a question, a correct answer, and a response from a model. Please answer yes if the response contains the correct answer. Otherwise, answer no. If the response contains some previous information along with an updated answer, the response should be considered as correct as long as the updated answer is the required answer.",
+  "single-session-preference":
+    "I will give you a question, a rubric for desired personalized response, and a response from a model. Please answer yes if the response satisfies the desired response. Otherwise, answer no. The model does not need to reflect all the points in the rubric. The response is correct as long as it recalls and utilizes the user's personal information correctly.",
+};
+
+/** LongMemEval's own per-type judge prompts (evaluate_qa.py), answered yes or no. */
+function lmePrompt(type: string, abstention: boolean, q: string, gold: string, answer: string) {
+  if (abstention)
+    return `I will give you an unanswerable question, an explanation, and a response from a model. Please answer yes if the model correctly identifies the question as unanswerable. The model could say that the information is incomplete, or some other information is given but the asked information is not.\n\nQuestion: ${q}\n\nExplanation: ${gold}\n\nModel Response: ${answer}\n\nDoes the model correctly identify the question as unanswerable? Answer yes or no only.`;
+  const rubric = type === "single-session-preference" ? "Rubric" : "Correct Answer";
+  return `${LME_RULES[type] ?? LME_RULES.default}\n\nQuestion: ${q}\n\n${rubric}: ${gold}\n\nModel Response: ${answer}\n\nIs the model response correct? Answer yes or no only.`;
+}
+
 // Mem0's LoCoMo judge prompt (also used by OpenViking's LoCoMo harness), asked for a bare label.
 const MEM0_JUDGE = `Your task is to label an answer to a question as 'CORRECT' or 'WRONG'. You will be given the following data:
     (1) a question (posed by one user to another user),
@@ -270,6 +382,24 @@ Generated answer: {answer}
 
 Do NOT include both CORRECT and WRONG in your response. Reply with exactly one word: CORRECT or WRONG.`;
 
+export const mem0JudgeMessages = (
+  question: string,
+  gold: string,
+  answer: string,
+): ChatMessage[] => [
+  {
+    role: "system",
+    content:
+      "You are an expert grader that determines if answers to questions match a gold standard answer",
+  },
+  {
+    role: "user",
+    content: MEM0_JUDGE.replace("{question}", question)
+      .replace("{gold}", gold)
+      .replace("{answer}", answer),
+  },
+];
+
 /** LLM-as-judge correctness: a strict rubric by default, or Mem0's lenient LoCoMo prompt. */
 export async function judgeAnswer(
   judge: ModelEndpoint,
@@ -278,7 +408,8 @@ export async function judgeAnswer(
     gold: string;
     answer: string;
     abstention?: boolean;
-    prompt?: "strict" | "mem0";
+    prompt?: "strict" | "mem0" | "lme";
+    type?: string;
   },
   usage?: UsageLedger,
   privateData = false,
@@ -289,6 +420,25 @@ export async function judgeAnswer(
       .replace(/[^\p{L}\p{N}]+/gu, " ")
       .trim();
   const gold = norm(input.gold);
+  if (input.prompt === "lme") {
+    const text = await judgeChat(
+      judge,
+      [
+        {
+          role: "user",
+          content: lmePrompt(
+            input.type ?? "",
+            input.abstention ?? false,
+            input.question,
+            input.gold,
+            input.answer,
+          ),
+        },
+      ],
+      usage,
+    );
+    return /^\W*yes\b/i.test(text);
+  }
   if (!input.abstention && gold.length >= 2 && ` ${norm(input.answer)} `.includes(` ${gold} `))
     return true;
   const rubric = input.abstention
@@ -296,19 +446,7 @@ export async function judgeAnswer(
     : "The response is CORRECT if it contains the gold answer or an equivalent of it (same meaning, dates may be formatted differently). It is WRONG if it gives a different answer, says it does not know, or only partially answers a multi-part gold answer.";
   const messages: ChatMessage[] =
     input.prompt === "mem0"
-      ? [
-          {
-            role: "system",
-            content:
-              "You are an expert grader that determines if answers to questions match a gold standard answer",
-          },
-          {
-            role: "user",
-            content: MEM0_JUDGE.replace("{question}", input.question)
-              .replace("{gold}", input.gold)
-              .replace("{answer}", input.answer),
-          },
-        ]
+      ? mem0JudgeMessages(input.question, input.gold, input.answer)
       : [
           {
             role: "system",
@@ -319,8 +457,10 @@ export async function judgeAnswer(
             content: `Question: ${input.question}\nGold answer: ${input.gold}\nResponse: ${input.answer}\nGrade:`,
           },
         ];
-  const r = await chat(judge, messages, { maxTokens: 4, usage, privateData });
-  return /\bCORRECT\b/i.test(r.text) && !/\bWRONG\b/i.test(r.text);
+  const text = privateData
+    ? (await chat(judge, messages, { maxTokens: 4, usage, privateData })).text
+    : await judgeChat(judge, messages, usage);
+  return /\bCORRECT\b/i.test(text) && !/\bWRONG\b/i.test(text);
 }
 
 export function percentile(values: readonly number[], p: number) {

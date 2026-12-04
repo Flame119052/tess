@@ -25,6 +25,7 @@
     "tess-mind:real-threads-sweep": "node tess-mind/real-threads-sweep.ts",
     "tess-mind:prefeval": "node tess-mind/prefeval.ts",
     "tess-mind:locomo": "node tess-mind/locomo.ts",
+    "tess-mind:judge-agreement": "node tess-mind/judge-agreement.ts",
     "tess-mind:mind-policy-cycle": "node tess-mind/mind-policy-cycle.ts"
   },
   "dependencies": {

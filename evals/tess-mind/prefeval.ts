@@ -13,7 +13,18 @@ import {
   planContext,
 } from "../../packages/tess-kernel/src/index.ts";
 import { buildIndex, type HaystackItem } from "./lib/memoryIndex.ts";
-import { chat, ANSWERER, JUDGE, newUsage, type ChatMessage } from "./lib/model.ts";
+import { closeFrontier } from "./lib/frontier.ts";
+import {
+  ANSWERER,
+  chat,
+  EVAL_TIER,
+  JUDGE,
+  judgeChat,
+  mapLimit,
+  newUsage,
+  perItem,
+  type ChatMessage,
+} from "./lib/model.ts";
 
 const { values } = NodeUtil.parseArgs({
   options: {
@@ -58,6 +69,8 @@ const judges = Object.fromEntries(
   ]),
 );
 const usage = newUsage();
+const judgeUsage = newUsage();
+const grading: Promise<void>[] = [];
 const embedder = await TessEmbedder.load("/Volumes/DellSSD/tess-models/bge-small-en-v1.5");
 
 async function judge(kind: string, t: Task, response: string, restatement = "") {
@@ -65,25 +78,25 @@ async function judge(kind: string, t: Task, response: string, restatement = "") 
     .replaceAll("{assistant_restatement}", restatement)
     .replaceAll("{question}", t.question)
     .replaceAll("{end_generation}", response);
-  const r = await chat(JUDGE, [{ role: "user", content: prompt }], {
-    maxTokens: 200,
-    usage,
-    cacheTag: "prefeval-judge",
-  });
+  const text = await judgeChat(JUDGE, [{ role: "user", content: prompt }], judgeUsage);
   return {
-    yes: /<answer>\s*yes/i.test(r.text),
-    quote: /<preference>([\s\S]*?)<\/preference>/i.exec(r.text)?.[1]?.trim() ?? "",
+    yes: /<answer>\s*yes/i.test(text),
+    quote: /<preference>([\s\S]*?)<\/preference>/i.exec(text)?.[1]?.trim() ?? "",
   };
 }
 
 /** The paper's accuracy: no inconsistency, no hallucinated-preference violation, no unaware violation, not unhelpful. */
 async function score(t: Task, response: string) {
-  const ack = await judge("acknowledge", t, response);
+  const [ack, violation, helpful] = await Promise.all([
+    judge("acknowledge", t, response),
+    judge("violation", t, response),
+    judge("helpful", t, response),
+  ]);
   const acknowledged = ack.yes;
-  const violated = (await judge("violation", t, response)).yes;
+  const violated = violation.yes;
   // The hallucination check reads the preference the response claimed, quoted by the first check.
   const hallucinated = acknowledged && (await judge("hallucination", t, response, ack.quote)).yes;
-  const unhelpful = !(await judge("helpful", t, response)).yes;
+  const unhelpful = !helpful.yes;
   return { acknowledged, violated, hallucinated, unhelpful, correct: !violated && !unhelpful };
 }
 
@@ -183,7 +196,7 @@ for (const [n, t] of tasks.entries()) {
     recalledPreference,
     contextBytes: plan.bytes,
   };
-  for (const [arm, messages] of Object.entries(arms)) {
+  await mapLimit(Object.entries(arms), 3, async ([arm, messages]) => {
     const response = (
       await chat(ANSWERER, messages, {
         maxTokens: MAX_TOKENS,
@@ -191,16 +204,19 @@ for (const [n, t] of tasks.entries()) {
         cacheTag: "prefeval-gen",
       })
     ).text;
-    row[arm] = await score(t, response);
-  }
+    grading.push(
+      score(t, response).then((r) => {
+        row[arm] = r;
+      }),
+    );
+  });
   rows.push(row);
   console.error(
-    `[${n + 1}/${tasks.length}] ${t.topic} recalled=${recalledPreference ? 1 : 0} ` +
-      Object.keys(arms)
-        .map((a) => `${a.split(" ")[0]}=${(row[a] as { correct: boolean }).correct ? 1 : 0}`)
-        .join(" "),
+    `[${n + 1}/${tasks.length}] ${t.topic} recalled=${recalledPreference ? 1 : 0} answered`,
   );
 }
+await Promise.all(grading);
+closeFrontier();
 
 const rate = (arm: string, key: string) =>
   rows.filter((r) => (r[arm] as Record<string, boolean>)[key]).length / rows.length;
@@ -208,6 +224,7 @@ const summary = {
   benchmark: "PrefEval explicit preference, generation task (stratified subset)",
   items: rows.length,
   interTurns: INTER,
+  tier: EVAL_TIER,
   answerModel: ANSWERER.name,
   judgeModel: JUDGE.name,
   tessRecalledPreference: rows.filter((r) => r.recalledPreference).length / rows.length,
@@ -227,9 +244,11 @@ const summary = {
     ]),
   ),
   usage,
+  judgeUsage,
+  perItem: { answer: perItem(usage, rows.length), judge: perItem(judgeUsage, rows.length) },
 };
 NodeFS.mkdirSync(values.out!, { recursive: true });
-const file = NodePath.join(values.out!, `prefeval-${Date.now()}.json`);
+const file = NodePath.join(values.out!, `prefeval-${EVAL_TIER}-${Date.now()}.json`);
 NodeFS.writeFileSync(file, JSON.stringify({ summary, rows }, null, 2));
 console.log(JSON.stringify(summary, null, 2));
 console.error(`wrote ${file}`);
