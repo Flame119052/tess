@@ -151,43 +151,62 @@ interface TessShutdownStatus {
   readonly policy?: { readonly shutdownGuardEnabled?: boolean };
 }
 
-const tessShutdownChoice = Effect.fn("desktop.lifecycle.tessShutdownChoice")(function* () {
-  const backendPoolOption = yield* Effect.serviceOption(DesktopBackendPool.DesktopBackendPool);
-  const dialogOption = yield* Effect.serviceOption(ElectronDialog.ElectronDialog);
-  const authOption = yield* Effect.serviceOption(
-    DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth,
-  );
-  const httpOption = yield* Effect.serviceOption(HttpClient.HttpClient);
-  if (
-    backendPoolOption._tag === "None" ||
-    dialogOption._tag === "None" ||
-    authOption._tag === "None" ||
-    httpOption._tag === "None"
-  ) {
-    return "allow" as const;
-  }
-  const primary = yield* backendPoolOption.value.primary;
-  const configOption = yield* primary.currentConfig;
-  if (configOption._tag === "None") return "allow" as const;
-  const token = yield* authOption.value.getBearerToken.pipe(Effect.orElseSucceed(() => null));
-  if (token === null) return "allow" as const;
-  const http = httpOption.value;
-  const execute = (request: HttpClientRequest.HttpClientRequest) =>
-    http.execute(request).pipe(Effect.orElseSucceed(() => null));
-  const readStatus = Effect.fn("desktop.lifecycle.readTessShutdownStatus")(function* () {
-    const response = yield* execute(
-      HttpClientRequest.bearerToken(
-        HttpClientRequest.get(
-          new URL("/api/tess/entity/status", configOption.value.httpBaseUrl).href,
+/**
+ * The Tess shutdown machinery the interactive guard and the Windows session-end path share:
+ * a status reader plus a move request, or null when the guard does not apply on this machine.
+ */
+const tessShutdownPreparation = Effect.fn("desktop.lifecycle.tessShutdownPreparation")(
+  function* () {
+    const backendPoolOption = yield* Effect.serviceOption(DesktopBackendPool.DesktopBackendPool);
+    const authOption = yield* Effect.serviceOption(
+      DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth,
+    );
+    const httpOption = yield* Effect.serviceOption(HttpClient.HttpClient);
+    if (
+      backendPoolOption._tag === "None" ||
+      authOption._tag === "None" ||
+      httpOption._tag === "None"
+    ) {
+      return null;
+    }
+    const primary = yield* backendPoolOption.value.primary;
+    const configOption = yield* primary.currentConfig;
+    if (configOption._tag === "None") return null;
+    const token = yield* authOption.value.getBearerToken.pipe(Effect.orElseSucceed(() => null));
+    if (token === null) return null;
+    const http = httpOption.value;
+    const baseUrl = configOption.value.httpBaseUrl;
+    const execute = (request: HttpClientRequest.HttpClientRequest) =>
+      http.execute(request).pipe(Effect.orElseSucceed(() => null));
+    const readStatus = Effect.fn("desktop.lifecycle.readTessShutdownStatus")(function* () {
+      const response = yield* execute(
+        HttpClientRequest.bearerToken(
+          HttpClientRequest.get(new URL("/api/tess/entity/status", baseUrl).href),
+          token,
         ),
+      );
+      if (response === null || response.status !== 200) return null;
+      return (yield* response.json.pipe(
+        Effect.orElseSucceed((): unknown => null),
+      )) as TessShutdownStatus | null;
+    });
+    const requestMove = HttpClientRequest.bodyJsonUnsafe(
+      HttpClientRequest.bearerToken(
+        HttpClientRequest.post(new URL("/api/tess/entity/move", baseUrl).href),
         token,
       ),
+      { reason: "The active computer is shutting down." },
     );
-    if (response === null || response.status !== 200) return null;
-    return (yield* response.json.pipe(
-      Effect.orElseSucceed((): unknown => null),
-    )) as TessShutdownStatus | null;
-  });
+    return { execute, readStatus, requestMove } as const;
+  },
+);
+
+const tessShutdownChoice = Effect.fn("desktop.lifecycle.tessShutdownChoice")(function* () {
+  const dialogOption = yield* Effect.serviceOption(ElectronDialog.ElectronDialog);
+  if (dialogOption._tag === "None") return "allow" as const;
+  const preparation = yield* tessShutdownPreparation();
+  if (preparation === null) return "allow" as const;
+  const { execute, readStatus, requestMove } = preparation;
 
   const status = yield* readStatus();
   if (
@@ -215,14 +234,7 @@ const tessShutdownChoice = Effect.fn("desktop.lifecycle.tessShutdownChoice")(fun
   if (choice.response === 2) return "cancel" as const;
   if (choice.response === 1) return "allow" as const;
 
-  const moveRequest = HttpClientRequest.bodyJsonUnsafe(
-    HttpClientRequest.bearerToken(
-      HttpClientRequest.post(new URL("/api/tess/entity/move", configOption.value.httpBaseUrl).href),
-      token,
-    ),
-    { reason: "The active computer is shutting down." },
-  );
-  yield* execute(moveRequest);
+  yield* execute(requestMove);
   for (let attempt = 0; attempt < 12; attempt += 1) {
     yield* Effect.sleep(500);
     const moved = yield* readStatus();
@@ -241,6 +253,33 @@ const tessShutdownChoice = Effect.fn("desktop.lifecycle.tessShutdownChoice")(fun
     })
     .pipe(Effect.orElseSucceed(() => ({ response: 1 }) as Electron.MessageBoxReturnValue));
   return failed.response === 0 ? ("allow" as const) : ("cancel" as const);
+});
+
+/**
+ * Windows ends the logon session without a cancellable quit: `session-end` fires on logoff and
+ * shutdown while `before-quit` may never run. Electron cannot veto it and a dialog would be
+ * pointless, so the guard spends the seconds the OS still gives the process moving Tess silently.
+ */
+const tessSessionEndMove = Effect.fn("desktop.lifecycle.tessSessionEndMove")(function* () {
+  const preparation = yield* tessShutdownPreparation();
+  if (preparation === null) return;
+  const { execute, readStatus, requestMove } = preparation;
+  const status = yield* readStatus();
+  if (
+    status === null ||
+    status.policy?.shutdownGuardEnabled === false ||
+    status.activeHostId === null ||
+    status.activeHostId !== status.localHostId
+  ) {
+    return;
+  }
+  yield* execute(requestMove);
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    yield* Effect.sleep(500);
+    const moved = yield* readStatus();
+    if (moved !== null && moved.activeHostId !== moved.localHostId) return;
+  }
+  yield* logLifecycleInfo("session end: Tess handoff did not finish before Windows moved on");
 });
 
 function handleBeforeQuit(
@@ -442,7 +481,12 @@ export const make = DesktopLifecycle.of({
       { prepend: true },
     );
 
-    if (environment.platform !== "win32") {
+    if (environment.platform === "win32") {
+      // Logoff/shutdown never reaches SIGINT; `session-end` is the only signal the OS gives us.
+      yield* electronApp.on("session-end", () => {
+        void runEffect(tessSessionEndMove().pipe(Effect.withSpan("desktop.lifecycle.sessionEnd")));
+      });
+    } else {
       yield* addScopedListener(process, "SIGINT", () => {
         quitFromSignal("SIGINT", runEffect, quit);
       });
