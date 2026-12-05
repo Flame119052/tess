@@ -274,6 +274,78 @@ describe("Mind erasure", () => {
     expect(mind.owner.list("owner")[0]?.evidence).toEqual([kept]);
   });
 
+  it("fires the configurable voice erase hook with subject and epoch-second bounds", () => {
+    const db = fresh();
+    const calls: Array<{ subject?: string; since?: number; until?: number }> = [];
+    const mind = createMindStores(db, new PersonalMemoryStore(db), {
+      voiceErase: {
+        erase: (call) => {
+          calls.push(call);
+        },
+      },
+    });
+
+    mind.previewErase({ subject: "owner", since: 10_000, until: 20_000 });
+    expect(calls).toEqual([]);
+    mind.erase({ subject: "owner", since: 10_000, until: 20_000 });
+
+    expect(calls).toEqual([{ subject: "owner", since: 10, until: 20 }]);
+  });
+
+  it("erases pending scene-decision envelopes inside a time range", () => {
+    const db = fresh();
+    const mind = createMindStores(db, new PersonalMemoryStore(db));
+    for (const [index, at] of [5_000, 15_000, 25_000].entries()) {
+      mind.sceneDecisions.record({
+        momentId: `moment-${index}`,
+        sceneState: "owner_alone",
+        decision: "answer",
+        reaction: "engaged",
+        topic: "calendar",
+        now: at,
+      });
+    }
+
+    const preview = mind.previewErase({ from: 10_000, to: 20_000 });
+    expect(preview.sceneEvents).toBe(1);
+    expect(mind.sceneDecisions.pending()).toHaveLength(3);
+    expect(mind.remaining({ from: 10_000, to: 20_000 })).toBe(1);
+
+    const erased = mind.erase({ from: 10_000, to: 20_000 });
+    expect(erased.sceneEvents).toBe(1);
+    expect(mind.sceneDecisions.pending().map((event) => event.at)).toEqual([5_000, 25_000]);
+    expect(mind.remaining({ from: 10_000, to: 20_000 })).toBe(0);
+  });
+
+  it("removes consolidated scene envelopes and rollback copies inside a time range", () => {
+    const db = fresh();
+    const mind = createMindStores(db, new PersonalMemoryStore(db));
+    for (const [index, at] of [15_000, 25_000].entries()) {
+      mind.sceneDecisions.record({
+        momentId: `moment-${index}`,
+        sceneState: "owner_alone",
+        decision: "answer",
+        reaction: "engaged",
+        topic: "calendar",
+        now: at,
+      });
+    }
+    const dream = mind.dream.consolidateSceneDecisions({ actor: "dream:test", now: 30_000 })!;
+    const entryId = dream.entry!.id;
+
+    const erased = mind.erase({ from: 10_000, to: 20_000 });
+
+    expect(erased.sceneEvents).toBe(1);
+    expect(mind.sceneDecisions.state().recent.map((event) => event.momentId)).toEqual(["moment-1"]);
+    expect(mind.reviews.get(entryId)).toBeNull();
+    expect(JSON.stringify(db.sql.prepare("SELECT value FROM mind_kv").all())).not.toContain(
+      "moment-0",
+    );
+    expect(
+      JSON.stringify(db.sql.prepare("SELECT before, after FROM mind_reviews").all()),
+    ).not.toContain("moment-0");
+  });
+
   it("erases a session or a time range, not only their overlap", () => {
     const db = fresh();
     const log = new MindEventLog(db);

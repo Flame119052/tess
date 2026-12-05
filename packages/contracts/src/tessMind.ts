@@ -47,7 +47,7 @@ export const TessMindReviewSystem = Schema.Literals([
   "retrieval",
   "persona",
   "proactivity",
-  "soft-check",
+  "scene-decision",
   "rsi",
   "scratch",
 ]);
@@ -265,34 +265,54 @@ export const TessMindDreamResult = Schema.Struct({
 });
 export type TessMindDreamResult = typeof TessMindDreamResult.Type;
 
-export const TessMindSoftCheckOutcome = Schema.Literals(["yes", "no", "silence", "dismissed"]);
-export type TessMindSoftCheckOutcome = typeof TessMindSoftCheckOutcome.Type;
+export const TessSceneState = Schema.Literals(["owner_alone", "others_present", "on_call"]);
+export type TessSceneState = typeof TessSceneState.Type;
+export const TessSpeakDecision = Schema.Literals([
+  "answer",
+  "micro_ack",
+  "soft_offer",
+  "park",
+  "silent",
+]);
+export type TessSpeakDecision = typeof TessSpeakDecision.Type;
+export const TessSceneReaction = Schema.Literals(["engaged", "ignored", "not_now", "repeated"]);
+export type TessSceneReaction = typeof TessSceneReaction.Type;
 
-/** Labels only: the voice side sends what happened, never audio or transcript text. */
-export const TessMindSoftCheckRecordRequest = Schema.Struct({
-  outcome: TessMindSoftCheckOutcome,
-  confidence: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
-  topic: Schema.String.check(Schema.isMaxLength(120)),
-  app: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(120)))),
-  activity: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(120)))),
+export const TessSceneThresholdMap = Schema.Struct({
+  owner_alone: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+  others_present: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+  on_call: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
 });
-export type TessMindSoftCheckRecordRequest = typeof TessMindSoftCheckRecordRequest.Type;
-export const TessMindSoftCheckRecordResponse = Schema.Struct({
+export type TessSceneThresholdMap = typeof TessSceneThresholdMap.Type;
+export const TessSceneThresholds = Schema.Struct({
+  name_fusion_threshold: TessSceneThresholdMap,
+  speak_threshold: TessSceneThresholdMap,
+});
+export type TessSceneThresholds = typeof TessSceneThresholds.Type;
+
+/** Ids and labels only: the voice side sends what happened, never audio or transcript text. */
+export const TessSceneDecisionRecordRequest = Schema.Struct({
+  moment_id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160)),
+  scene_state: TessSceneState,
+  decision: TessSpeakDecision,
+  reaction: TessSceneReaction,
+  topic: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(120)))),
+  app: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(120)))),
+  time: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(120)))),
+});
+export type TessSceneDecisionRecordRequest = typeof TessSceneDecisionRecordRequest.Type;
+export const TessSceneDecisionRecordResponse = Schema.Struct({
   id: Schema.String,
+  moment_id: Schema.String,
   recorded: Schema.Literal(true),
 });
-export type TessMindSoftCheckRecordResponse = typeof TessMindSoftCheckRecordResponse.Type;
+export type TessSceneDecisionRecordResponse = typeof TessSceneDecisionRecordResponse.Type;
 
-export const TessMindSoftCheckThresholds = Schema.Struct({
-  low: Schema.Number,
-  high: Schema.Number,
-  samples: Schema.Int,
-  acceptanceRate: Schema.Number,
-  rejectionRate: Schema.Number,
-  source: Schema.Literals(["overall", "topic", "time_of_day", "app", "activity"]),
-  updated: Schema.Number,
+export const TessSceneToleranceResponse = Schema.Struct({
+  scene_state: TessSceneState,
+  tolerance: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
 });
-export type TessMindSoftCheckThresholds = typeof TessMindSoftCheckThresholds.Type;
+export type TessSceneToleranceResponse = typeof TessSceneToleranceResponse.Type;
 
 export const TessMindLocalModelEndpoint = Schema.Struct({
   baseUrl: Schema.String,
@@ -346,8 +366,9 @@ export type TessMindErrorCode = typeof TessMindErrorCode.Type;
 
 export const TESS_MIND_ROLES_PATH = "/api/tess/mind/roles";
 export const TESS_MIND_LOCAL_MODELS_PATH = "/api/tess/mind/local-models";
-export const TESS_MIND_SOFT_CHECKS_PATH = "/api/tess/mind/soft-checks";
-export const TESS_MIND_SOFT_CHECK_THRESHOLDS_PATH = "/api/tess/mind/soft-checks/thresholds";
+export const TESS_MIND_SCENE_DECISIONS_PATH = "/api/tess/mind/scene-decisions";
+export const TESS_MIND_SCENE_THRESHOLDS_PATH = "/api/tess/mind/scene-decisions/thresholds";
+export const TESS_MIND_SCENE_TOLERANCE_PATH = "/api/tess/mind/scene-decisions/tolerance";
 export const TESS_MIND_REVIEWS_PATH = "/api/tess/mind/reviews";
 export const TESS_MIND_REVIEW_DECISION_PATH = "/api/tess/mind/reviews/decide";
 export const TESS_MIND_TRAITS_PATH = "/api/tess/mind/traits";

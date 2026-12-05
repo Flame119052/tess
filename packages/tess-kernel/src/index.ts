@@ -135,18 +135,25 @@ export {
   type RuntimeInjectionSlotSpec,
 } from "./context/RuntimeInstructions.ts";
 export {
-  SoftCheckStats,
-  calibrateSoftCheckBand,
-  SOFT_CHECK_DEFAULT_HIGH,
-  SOFT_CHECK_DEFAULT_LOW,
-  type SoftCheckContextCounts,
-  type SoftCheckDreamConsolidation,
-  type SoftCheckEvent,
-  type SoftCheckOutcome,
-  type SoftCheckStatsState,
-  type SoftCheckThresholds,
-  type SoftCheckThresholdSource,
-} from "./mind/SoftCheckStats.ts";
+  HttpVoiceEraseTransport,
+  NoopVoiceEraseTransport,
+  type VoiceEraseCall,
+  type VoiceEraseTransport,
+} from "./mind/VoiceErase.ts";
+export {
+  DEFAULT_SCENE_THRESHOLDS,
+  SCENE_STATES,
+  SceneDecisionStats,
+  type SceneDecisionDreamConsolidation,
+  type SceneDecisionEvent,
+  type SceneDecisionSceneStats,
+  type SceneDecisionStatsState,
+  type SceneReaction,
+  type SceneReactionCounts,
+  type SceneState,
+  type SceneThresholds,
+  type SpeakDecision,
+} from "./mind/SceneDecisionStats.ts";
 export {
   ProactivityMeter,
   timeOfDayBucket,
@@ -156,6 +163,7 @@ export {
   type ProactivityFeedbackEvent,
   type ProactivityMeterState,
   type ProactivityOutcome,
+  type ProactivitySceneState,
   type TimeOfDayBucket,
   type TopicProactivityState,
 } from "./mind/ProactivityMeter.ts";

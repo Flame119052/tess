@@ -209,6 +209,7 @@ export class MindEventLog {
   /** Deletes event content in any of the sessions or the time range; the chain stays valid. */
   erase(input: {
     readonly sessionIds?: readonly string[];
+    readonly subject?: string;
     readonly from?: number;
     readonly to?: number;
   }): number {
@@ -219,13 +220,16 @@ export class MindEventLog {
           `DELETE FROM mind_log_bodies WHERE event_id IN (
              SELECT id FROM mind_log
              WHERE session_id IN (SELECT value FROM json_each(?))
-             OR (? AND at >= ? AND at <= ?))`,
+             OR (? AND at >= ? AND at <= ?)
+             OR (? IS NOT NULL AND subject = ?))`,
         )
         .run(
           JSON.stringify(input.sessionIds ?? []),
           ranged ? 1 : 0,
           input.from ?? 0,
           input.to ?? Number.MAX_SAFE_INTEGER,
+          input.subject ?? null,
+          input.subject ?? null,
         ).changes,
     );
   }

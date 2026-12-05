@@ -11,7 +11,7 @@ import type {
   ProactivityMeter,
 } from "./ProactivityMeter.ts";
 import type { MindReviewEntry, MindReviewJournal } from "./ReviewJournal.ts";
-import type { SoftCheckDreamConsolidation, SoftCheckStats } from "./SoftCheckStats.ts";
+import type { SceneDecisionDreamConsolidation, SceneDecisionStats } from "./SceneDecisionStats.ts";
 import type { SkillLibrary } from "./SkillLibrary.ts";
 import { ensureMindSchema } from "./schema.ts";
 
@@ -255,7 +255,7 @@ interface DreamStores {
   readonly personal: PersonalMemoryStore;
   readonly journal: MindReviewJournal;
   readonly proactivity?: ProactivityMeter;
-  readonly softCheck?: SoftCheckStats;
+  readonly sceneDecisions?: SceneDecisionStats;
 }
 
 export class DreamApplier {
@@ -284,30 +284,36 @@ export class DreamApplier {
       const meter = stores.proactivity;
       stores.journal.register("proactivity", {
         revert: (refId) => {
-          meter.restoreSnapshot(refId);
+          if (!meter.restoreSnapshot(refId)) {
+            throw new Error("Proactivity rollback snapshot is missing or unreadable.");
+          }
         },
       });
     }
-    if (stores.softCheck) {
-      const softCheck = stores.softCheck;
+    if (stores.sceneDecisions) {
+      const sceneDecisions = stores.sceneDecisions;
       const meter = stores.proactivity;
-      stores.journal.register("soft-check", {
+      stores.journal.register("scene-decision", {
         revert: (refId) => {
-          const [softRef, meterRef] = refId.split(":");
-          if (softRef) softCheck.restoreSnapshot(softRef);
-          if (meter && meterRef) meter.restoreSnapshot(meterRef);
+          const [sceneRef, meterRef] = refId.split(":");
+          if (!sceneRef || !sceneDecisions.restoreSnapshot(sceneRef)) {
+            throw new Error("Scene-decision rollback snapshot is missing or unreadable.");
+          }
+          if (!meter || !meterRef || !meter.restoreSnapshot(meterRef)) {
+            throw new Error("Scene-decision meter rollback snapshot is missing or unreadable.");
+          }
         },
       });
     }
   }
 
-  /** Consolidates pending soft-check outcomes and the meter shift they imply as one reversible entry. */
-  consolidateSoftChecks(input: {
+  /** Consolidates pending scene-decision outcomes and the meter shift they imply as one reversible entry. */
+  consolidateSceneDecisions(input: {
     readonly actor: string;
     readonly now?: number;
-  }): SoftCheckDreamConsolidation | null {
-    if (!this.stores.softCheck || !this.stores.proactivity) return null;
-    return this.stores.softCheck.consolidateDream({
+  }): SceneDecisionDreamConsolidation | null {
+    if (!this.stores.sceneDecisions || !this.stores.proactivity) return null;
+    return this.stores.sceneDecisions.consolidateDream({
       journal: this.stores.journal,
       proactivity: this.stores.proactivity,
       actor: input.actor,

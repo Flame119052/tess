@@ -155,6 +155,33 @@ describe("ProactivityMeter", () => {
     }
   });
 
+  it("keeps voice-scene tolerance monotone with the meter", () => {
+    const day = Date.UTC(2026, 11, 5, 10, 0, 0);
+    const { mind, cleanup } = makeMind(day);
+    try {
+      mind.proactivity.setLevel({ level: 0.2, now: day });
+      const low = mind.proactivity.tolerance("owner_alone");
+      mind.proactivity.setLevel({ level: 0.5, now: day + 1_000 });
+      const neutral = mind.proactivity.tolerance("owner_alone");
+      mind.proactivity.setLevel({ level: 0.8, now: day + 2_000 });
+      const high = mind.proactivity.tolerance("owner_alone");
+      expect(low).toBeLessThan(neutral);
+      expect(neutral).toBeLessThan(high);
+      for (const value of [low, neutral, high]) {
+        expect(value).toBeGreaterThanOrEqual(0);
+        expect(value).toBeLessThanOrEqual(1);
+      }
+      expect(mind.proactivity.tolerance("owner_alone")).toBeGreaterThan(
+        mind.proactivity.tolerance("others_present"),
+      );
+      expect(mind.proactivity.tolerance("others_present")).toBeGreaterThan(
+        mind.proactivity.tolerance("on_call"),
+      );
+    } finally {
+      cleanup();
+    }
+  });
+
   it("consolidates a day of feedback in a dream pass and restores the prior meter on journal rollback", () => {
     const day = new Date(2026, 11, 5, 9, 0, 0).getTime();
     const { mind, cleanup } = makeMind(day);

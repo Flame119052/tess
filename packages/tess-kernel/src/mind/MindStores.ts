@@ -9,7 +9,8 @@ import { MoodBaseline } from "./MoodBaseline.ts";
 import { OwnerModel } from "./OwnerModel.ts";
 import { Persona } from "./Persona.ts";
 import { ProactivityMeter } from "./ProactivityMeter.ts";
-import { SoftCheckStats } from "./SoftCheckStats.ts";
+import { SceneDecisionStats } from "./SceneDecisionStats.ts";
+import { NoopVoiceEraseTransport, type VoiceEraseTransport } from "./VoiceErase.ts";
 import { MindReviewJournal } from "./ReviewJournal.ts";
 import { SkillLibrary } from "./SkillLibrary.ts";
 import { policyProbeSet } from "./PolicyTuner.ts";
@@ -23,7 +24,7 @@ export interface MindStores {
   readonly mood: MoodBaseline;
   readonly persona: Persona;
   readonly proactivity: ProactivityMeter;
-  readonly softCheck: SoftCheckStats;
+  readonly sceneDecisions: SceneDecisionStats;
   readonly retriever: HybridRetriever;
   readonly dream: DreamApplier;
   /** Erases everything the mind derived from these sessions, memories, times or tokens. */
@@ -43,8 +44,12 @@ export interface MindStores {
 export interface MindErasure {
   readonly sessionIds?: readonly string[];
   readonly memoryIds?: readonly string[];
+  readonly subject?: string;
   readonly from?: number;
   readonly to?: number;
+  /** Millisecond aliases for callers using the voice storage budget's since/until vocabulary. */
+  readonly since?: number;
+  readonly until?: number;
   /** Literal strings of the incident; any mind row whose text holds one is deleted. */
   readonly tokens?: readonly string[];
 }
@@ -59,6 +64,8 @@ export interface MindErasureResult {
   readonly skillEvidence: number;
   /** Rows deleted because their own text held an incident token. */
   readonly tokenRows: number;
+  /** Pending scene-decision envelopes inside the erased time range. */
+  readonly sceneEvents: number;
 }
 
 /** Mind text columns an incident token can hide in. */
@@ -102,18 +109,30 @@ const ids = (text: unknown) => JSON.parse(String(text)) as string[];
 function eraseMind(
   db: TessDatabase,
   events: MindEventLog,
-  input: MindErasure,
+  rawInput: MindErasure,
   dryRun = false,
+  sceneDecisions?: SceneDecisionStats,
 ): MindErasureResult {
+  const input: MindErasure = {
+    ...rawInput,
+    ...(rawInput.from === undefined && rawInput.since !== undefined
+      ? { from: rawInput.since }
+      : {}),
+    ...(rawInput.to === undefined && rawInput.until !== undefined ? { to: rawInput.until } : {}),
+  };
   const sessions = input.sessionIds ?? [];
   const ranged = input.from !== undefined || input.to !== undefined;
   return db.transaction(() => {
     const eventBodies = events.erase(input);
+    const sceneEvents = sceneDecisions?.eraseTimeRange(input) ?? 0;
     const gone = new Set(input.memoryIds ?? []);
     for (const token of tokensOf(input))
       for (const r of db.sql
         .prepare("SELECT id FROM memories WHERE text LIKE ? ESCAPE '\\'")
         .all(likeOf(token)))
+        gone.add(String(r.id));
+    if (input.subject)
+      for (const r of db.sql.prepare("SELECT id FROM memories WHERE subject=?").all(input.subject))
         gone.add(String(r.id));
     // Memories another eraser already deleted leave their meta behind; it goes with them.
     for (const r of db.sql
@@ -214,17 +233,32 @@ function eraseMind(
       reviews,
       skillEvidence,
       tokenRows,
+      sceneEvents,
     };
     if (dryRun) throw new DryRun(result);
     return result;
   });
 }
 
-function remainingMind(db: TessDatabase, input: MindErasure) {
+function remainingMind(db: TessDatabase, input: MindErasure, sceneDecisions?: SceneDecisionStats) {
   const sessions = JSON.stringify(input.sessionIds ?? []);
+  const from = input.from ?? input.since ?? 0;
+  const to = input.to ?? input.until ?? Number.MAX_SAFE_INTEGER;
+  const ranged =
+    input.from !== undefined ||
+    input.to !== undefined ||
+    input.since !== undefined ||
+    input.until !== undefined;
+  const sceneEvents =
+    ranged && sceneDecisions
+      ? [...sceneDecisions.pending(), ...sceneDecisions.state().recent].filter(
+          (event) => event.at >= from && event.at <= to,
+        ).length
+      : 0;
   const scalar = (sql: string, ...args: (string | number)[]) =>
     Number(db.sql.prepare(sql).get(...args)?.n ?? 0);
   return (
+    sceneEvents +
     tokenMatches(db, input).length +
     scalar(
       "SELECT COUNT(*) AS n FROM mind_memory_meta WHERE session_id IN (SELECT value FROM json_each(?))",
@@ -239,26 +273,48 @@ function remainingMind(db: TessDatabase, input: MindErasure) {
 }
 
 /** All mind stores over one tess.sqlite, so a change and its journal entry share a transaction. */
-export function createMindStores(db: TessDatabase, personal: PersonalMemoryStore): MindStores {
+export function createMindStores(
+  db: TessDatabase,
+  personal: PersonalMemoryStore,
+  options: { readonly voiceErase?: VoiceEraseTransport } = {},
+): MindStores {
+  const voiceErase = options.voiceErase ?? new NoopVoiceEraseTransport();
   const reviews = new MindReviewJournal(db);
   const graph = new KnowledgeGraph(db);
   const skills = new SkillLibrary(db);
   const owner = new OwnerModel(db);
   const events = new MindEventLog(db);
   const proactivity = new ProactivityMeter(db);
-  const softCheck = new SoftCheckStats(db);
+  const sceneDecisions = new SceneDecisionStats(db);
   return {
     events,
-    erase: (input) => eraseMind(db, events, input),
+    erase: (input) => {
+      const result = eraseMind(db, events, input, false, sceneDecisions);
+      const since = input.since ?? input.from;
+      const until = input.until ?? input.to;
+      if (input.subject || since !== undefined || until !== undefined) {
+        try {
+          const sent = voiceErase.erase({
+            ...(input.subject ? { subject: input.subject } : {}),
+            ...(since !== undefined ? { since: since / 1000 } : {}),
+            ...(until !== undefined ? { until: until / 1000 } : {}),
+          });
+          void Promise.resolve(sent).catch(() => undefined);
+        } catch {
+          // A voice receiver can be offline; local erasure still completes.
+        }
+      }
+      return result;
+    },
     previewErase: (input) => {
       try {
-        return eraseMind(db, events, input, true);
+        return eraseMind(db, events, input, true, sceneDecisions);
       } catch (error) {
         if (error instanceof DryRun) return error.result;
         throw error;
       }
     },
-    remaining: (input) => remainingMind(db, input),
+    remaining: (input) => remainingMind(db, input, sceneDecisions),
     policyProbes: () => policyProbeSet(db),
     reviews,
     graph,
@@ -267,7 +323,7 @@ export function createMindStores(db: TessDatabase, personal: PersonalMemoryStore
     mood: new MoodBaseline(db),
     persona: new Persona(db),
     proactivity,
-    softCheck,
+    sceneDecisions,
     retriever: new HybridRetriever(db, graph),
     dream: new DreamApplier(db, {
       graph,
@@ -276,7 +332,7 @@ export function createMindStores(db: TessDatabase, personal: PersonalMemoryStore
       personal,
       journal: reviews,
       proactivity,
-      softCheck,
+      sceneDecisions,
     }),
     kv: {
       get: (key) => {

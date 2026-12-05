@@ -8,6 +8,7 @@ import { ensureMindSchema } from "./schema.ts";
 export type ProactivityOutcome = "acted" | "welcomed" | "ignored" | "dismissed";
 
 export type TimeOfDayBucket = "morning" | "afternoon" | "evening" | "night";
+export type ProactivitySceneState = "owner_alone" | "others_present" | "on_call";
 
 export interface ProactivityFeedbackEvent {
   readonly id: string;
@@ -298,7 +299,7 @@ export class ProactivityMeter {
     readonly actor: string;
     readonly feedback?: readonly ProactivityFeedbackEvent[];
     readonly now?: number;
-    /** Stable snapshot id; soft-check consolidation uses it so one rollback can restore both stores. */
+    /** Stable snapshot id; scene-decision consolidation uses it so one rollback can restore both stores. */
     readonly refId?: string;
     /** False when a caller combines this meter shift into its own review-journal entry. */
     readonly recordEntry?: boolean;
@@ -382,7 +383,7 @@ export class ProactivityMeter {
         ? `Proactivity updated: ${briefingParts.join("; ")}.`
         : null;
 
-    this.#putKv(snapshotKey(refId), JSON.stringify(before), now);
+    this.#putKv(snapshotKey(refId), JSON.stringify({ before, after: next }), now);
     this.#save(next);
     if (usingQueue) {
       this.#putKv(KV_PENDING, "[]", now);
@@ -421,7 +422,14 @@ export class ProactivityMeter {
     const r = this.#db.sql.prepare("SELECT value FROM mind_kv WHERE key=?").get(snapshotKey(refId));
     if (!r) return false;
     try {
-      const prior = JSON.parse(String(r.value)) as ProactivityMeterState;
+      const parsed = JSON.parse(String(r.value)) as Partial<{
+        before: ProactivityMeterState;
+        after: ProactivityMeterState;
+      }>;
+      const prior = parsed.before ?? (parsed as ProactivityMeterState);
+      if (parsed.after && JSON.stringify(this.state()) !== JSON.stringify(parsed.after)) {
+        return false;
+      }
       this.#save(prior);
       const b = this.#db.sql.prepare("SELECT value FROM mind_kv WHERE key=?").get(KV_BRIEFING);
       if (b) {
@@ -522,6 +530,17 @@ export class ProactivityMeter {
     }
     this.#putKv(KV_PENDING, "[]", now);
     return this.#save(defaultState(now));
+  }
+
+  /** Voice-protocol tolerance for one scene, derived from the meter's overall and scene-specific scores. */
+  tolerance(sceneState: ProactivitySceneState): number {
+    const current = this.state();
+    const scene = current.activities[sceneState];
+    const sceneScore = scene?.score ?? current.overall;
+    const receptivity = clamp01(current.overall * 0.6 + sceneScore * 0.4);
+    const sceneStrictness =
+      sceneState === "owner_alone" ? 1 : sceneState === "others_present" ? 0.65 : 0.2;
+    return Number(clamp01(receptivity * sceneStrictness).toFixed(4));
   }
 
   /** Decides whether Tess may speak unprompted for this candidate note. */
