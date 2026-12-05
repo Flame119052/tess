@@ -80,10 +80,9 @@ export function usePeerLinkHosts() {
 }
 
 /**
- * The user's other machines, for picking one to link `environmentId` to,
- * including those only on their T3 Connect account. Reads that environment's
- * links only while `enabled`, since listing them asks every linked machine
- * whether it answers.
+ * The user's other reachable machines, for picking one to link `environmentId` to.
+ * Reads that environment's links only while `enabled`, since listing them asks every
+ * linked machine whether it answers.
  */
 export function useLinkableMachines(environmentId: EnvironmentId, enabled: boolean) {
   const { environments } = useEnvironments();

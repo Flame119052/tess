@@ -59,7 +59,7 @@ function MachineName({ machine }: { readonly machine: LinkableMachine }) {
   );
 }
 
-/** The user's other machines, including those on their T3 Connect account, then an address. */
+/** The user's other reachable machines, then an address. */
 export function LinkMachineSelect({
   machines,
   value,

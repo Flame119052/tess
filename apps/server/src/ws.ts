@@ -2880,7 +2880,7 @@ export const layerWsRpc = (
               ),
             ),
           ),
-        // A guest link is served over the T3 Connect tunnel, which this build does not have.
+        // A guest link is served over a public tunnel, which this build does not have.
         [WS_METHODS.guestShareCreate]: () =>
           Effect.fail(new GuestShareCreateError({ reason: "connect_unavailable" })),
         [WS_METHODS.pullRequestsList]: (input) => pullRequests.list(input),

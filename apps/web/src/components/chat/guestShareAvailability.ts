@@ -1,21 +1,10 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
-import { environmentPresentations } from "~/state/presentation";
-import { serverEnvironment } from "~/state/server";
-
 /**
- * Whether this environment offers "Share with guest": the user may create links there, and its
- * Guest links beta is on (Settings > Labs). New guest links also need the hosted tunnel this
- * fork removed, so the action stays hidden.
+ * Whether this environment offers "Share with guest". New guest links need the hosted tunnel
+ * this fork removed, so the action stays hidden while old projections remain decodable.
  */
 export const canShareWithGuestAtom = Atom.family((environmentId: EnvironmentId) =>
-  Atom.make((get) => {
-    const serverConfig = get(environmentPresentations.serverConfigsAtom).get(environmentId);
-    return (
-      get(serverEnvironment.createGuestShare.permissionAtom(environmentId)) &&
-      serverConfig?.settings.guestSharingEnabled === true &&
-      false
-    );
-  }).pipe(Atom.withLabel(`guest-share:available:${environmentId}`)),
+  Atom.make(false).pipe(Atom.withLabel(`guest-share:available:${environmentId}`)),
 );

@@ -237,16 +237,16 @@ describe("buildFleetGraph", () => {
     expect(routeStates(graph, "up")).toEqual({
       tailnet: "standby",
       lan: "in-use",
-      relay: "refused",
+      public: "refused",
     });
     expect(routeStates(graph, "dialling")).toEqual({
       tailnet: "trying",
       lan: "trying",
-      relay: "trying",
+      public: "trying",
     });
-    expect(routeStates(graph, "gone")).toEqual({ tailnet: "down", lan: "down", relay: "down" });
-    expect(routeStates(graph, "off")).toEqual({ tailnet: "idle", lan: "idle", relay: "idle" });
-    expect(routeStates(graph, "old")).toEqual({ tailnet: "idle", lan: "idle", relay: "idle" });
+    expect(routeStates(graph, "gone")).toEqual({ tailnet: "down", lan: "down", public: "down" });
+    expect(routeStates(graph, "off")).toEqual({ tailnet: "idle", lan: "idle", public: "idle" });
+    expect(routeStates(graph, "old")).toEqual({ tailnet: "idle", lan: "idle", public: "idle" });
   });
 
   it("keeps one node per machine and one edge per link, whatever names it twice", () => {
@@ -446,7 +446,7 @@ describe("fleetLinkOffer", () => {
       target: { kind: "machine", environmentId: id("cups") },
     });
     expect(offer("cups", "nucbox")).toMatchObject({ path: "code-less", renews: true });
-    for (const target of ["guest", "ssh-only", "asleep", "gpu"]) {
+    for (const target of ["guest", "ssh-only", "asleep"]) {
       expect(offer("cups", target), target).toMatchObject({
         path: "pairing-code",
         target: { kind: "machine", environmentId: id(target) },
@@ -698,10 +698,10 @@ describe("layoutFleetGraph", () => {
     const closed = fleetStacks(large, new Set());
     const layout = layoutFleetGraph(large, closed);
     expectNoOverlap(layout, membersOf(closed));
-    // Forty machines cost one node: 6 environments, the client, the Connect machine, 5 targets.
-    expect(layout.nodes.size).toBe(13);
+    // Forty machines cost one node: 6 environments, the client, and 5 targets.
+    expect(layout.nodes.size).toBe(12);
     expect(layout.stacks.size).toBe(1);
-    expect(layout.routes.size).toBe(9);
+    expect(layout.routes.size).toBe(8);
     expect(layout.columns.map((column) => column.id)).toEqual([
       "client",
       "environments",
@@ -719,7 +719,7 @@ describe("layoutFleetGraph", () => {
       const layout = layoutFleetGraph(large, open, width);
       expectNoOverlap(layout, membersOf(open));
       // Forty machines open to the first 24 and one card for the other 16, never forty cards.
-      expect(layout.nodes.size).toBe(13 + FLEET_STACK_SHOWN_MAX);
+      expect(layout.nodes.size).toBe(12 + FLEET_STACK_SHOWN_MAX);
       const { face, tray } = layout.stacks.get(stackId)!;
       const more = fleetFocusRects(layout).get(fleetMoreNodeId(stackId))!;
       expect(layout.nodes.has(open[0]!.memberIds[FLEET_STACK_SHOWN_MAX]!)).toBe(false);
