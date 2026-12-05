@@ -167,16 +167,11 @@ export const AuthStandardClientScopes = [
   AuthSourceControlWriteScope,
   AuthFilesystemReadScope,
   AuthFilesystemWriteScope,
-  AuthRelayReadScope,
   AuthAccessReadScope,
   AuthAccessWriteScope,
-  AuthRelayWriteScope,
 ] as const;
 
-export const AuthAdministrativeClientScopes = [
-  ...AuthStandardClientScopes,
-  AuthRelayConfigureScope,
-] as const;
+export const AuthAdministrativeClientScopes = AuthStandardClientScopes;
 
 export const AuthTokenExchangeGrantType =
   "urn:ietf:params:oauth:grant-type:token-exchange" as const;

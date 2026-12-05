@@ -1,4 +1,4 @@
-import { msg, useGT } from "gt-react-native";
+import { useGT } from "gt-react-native";
 
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -10,7 +10,7 @@ export function SettingsNotificationsRouteScreen() {
     <SettingsScreen title={gt("Notifications")}>
       <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerClassName="px-5 pt-4">
         <Text className="text-base text-foreground-muted">
-          {gt(msg("Notifications are unavailable in this app build."))}
+          {gt("Notifications are unavailable in this app build.")}
         </Text>
       </ScrollView>
     </SettingsScreen>
