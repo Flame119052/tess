@@ -572,7 +572,9 @@ export const migrateLegacyDocuments = Effect.gen(function* () {
   const catalogPath = path.join(stateDir, "connection-catalog.json");
   const environmentsPath = path.join(stateDir, "saved-environments.json");
   const keyPath = path.join(stateDir, fileKeyName);
-  yield* Effect.gen(function* () {
+  // The marker claims that every saved login in this state directory reads with the file key right
+  // now, so a launch that cannot prove it takes the old marker away again.
+  const migrateAndMark = Effect.gen(function* () {
     yield* fileSystem.remove(markerPath, { force: true });
     if (yield* fileSystem.exists(keyPath)) {
       yield* readExistingFileKey(fileSystem, keyPath);
@@ -621,10 +623,22 @@ export const migrateLegacyDocuments = Effect.gen(function* () {
       yield* fileSystem.rename(tempPath, markerPath);
     }).pipe(Effect.ensuring(fileSystem.remove(tempPath, { force: true }).pipe(Effect.ignore)));
   }).pipe(
+    Effect.as(true),
     Effect.catch((error) =>
-      Effect.logWarning("Could not verify migrated saved logins.", { error }),
+      Effect.logWarning("Could not verify migrated saved logins.", { error }).pipe(
+        Effect.as(false),
+      ),
     ),
   );
+
+  // A keychain item that was locked or a file another process held can be bad luck on the first
+  // pass, so the launch tries once more and then leaves the marker off until the next one. A refused
+  // keychain read is not asked for twice: the service fails it fast after the first denial.
+  if (yield* migrateAndMark) {
+    return;
+  }
+  yield* Effect.logWarning("Retrying the saved-login migration once this launch.", { markerPath });
+  yield* migrateAndMark;
 }).pipe(Effect.withSpan("ElectronSafeStorage.migrateLegacyDocuments"));
 
 /** @public */
