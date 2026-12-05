@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - synchronous local eval code runs outside Effect.
 // Do batched grades match single grades, and does the free GLM judge agree with Terra? Re-grades saved LoCoMo
 // answers with Mem0's prompt three ways and prints agreement. Usage: judge-agreement.ts --from <result.json>
 import * as NodeFS from "node:fs";

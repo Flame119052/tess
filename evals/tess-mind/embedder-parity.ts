@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - synchronous local eval code runs outside Effect.
 // Checks the TS WordPiece + ONNX embedder against Hugging Face `tokenizers` + Python onnxruntime.
 // Usage: node evals/tess-mind/embedder-parity.ts <modelDir> <pythonReferenceScript>
 import * as NodeChildProcess from "node:child_process";

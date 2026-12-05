@@ -29,6 +29,7 @@ import {
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { createTessSentenceStream } from "@t3tools/shared/tessSentenceStream";
+import type { MemorySubject } from "@t3tools/tess-kernel";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -161,6 +162,13 @@ interface PendingConfirmationEntry {
 }
 
 const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+const parseRuntimeMemorySubject = (subject: string | undefined): MemorySubject | undefined => {
+  if (subject === "owner" || subject === "unknown") return subject;
+  return subject !== undefined && /^guest:[^\s:]+$/.test(subject)
+    ? `guest:${subject.slice(6)}`
+    : undefined;
+};
 
 const MAX_SESSION_MESSAGES = 60;
 
@@ -891,6 +899,7 @@ const make = Effect.gen(function* () {
                 { role: "user", content: request.input },
               ];
               const tools = yield* toolRegistry.list;
+              const speakerSubject = parseRuntimeMemorySubject(request.speakerSubject);
               const providerInstanceId =
                 config.providerMode === "subscription-cli"
                   ? config.subscriptionProviderInstanceId.trim()
@@ -903,9 +912,7 @@ const make = Effect.gen(function* () {
                   model: routed.model,
                   mode: "voice",
                   sessionId,
-                  ...(request.speakerSubject !== undefined
-                    ? { speakerSubject: request.speakerSubject }
-                    : {}),
+                  ...(speakerSubject !== undefined ? { speakerSubject } : {}),
                 })
                 .pipe(Effect.orElseSucceed(() => TessContextService.emptyContext));
               const systemPrompt = buildTessSystemPrompt({
@@ -1196,9 +1203,7 @@ const make = Effect.gen(function* () {
                           sessionId,
                           turnId,
                           callId: call.id,
-                          ...(request.speakerSubject !== undefined
-                            ? { speakerSubject: request.speakerSubject }
-                            : {}),
+                          ...(speakerSubject !== undefined ? { speakerSubject } : {}),
                         })
                         .pipe(
                           Effect.catch((error) =>
@@ -1217,9 +1222,7 @@ const make = Effect.gen(function* () {
                         sessionId,
                         turnId,
                         callId: call.id,
-                        ...(request.speakerSubject !== undefined
-                          ? { speakerSubject: request.speakerSubject }
-                          : {}),
+                        ...(speakerSubject !== undefined ? { speakerSubject } : {}),
                       })
                       .pipe(
                         Effect.catch((error) =>

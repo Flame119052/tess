@@ -41,6 +41,7 @@ import { TessSessionArchiveError, TessSessionArchiveService } from "./TessSessio
 import { scrubTessText } from "./TessTracePrivacy.ts";
 
 const LOCAL_DREAM_MODEL = "local-rule-based-v1";
+const encodeUnknownJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 function isLocalModelEndpoint(value: string) {
   try {
@@ -112,7 +113,9 @@ export const layer = Layer.effect(
     const activeRef = yield* Ref.make<ActiveDream | null>(null);
     const unavailable = () => new TessDreamError({ code: "unavailable" });
     const conflict = () => new TessDreamError({ code: "conflict_or_missing" });
-    const publish = PubSub.publish(events, { type: "dream_changed" }).pipe(Effect.ignore);
+    const publish = PubSub.publish(events, {
+      type: "dream_changed",
+    } satisfies TessDreamEvent).pipe(Effect.ignore);
     const list = kernel
       .run((stores) => stores.dreams.listRuns())
       .pipe(Effect.mapError(unavailable));
@@ -176,7 +179,7 @@ export const layer = Layer.effect(
       readonly allowRemote: boolean;
       readonly now: number;
       readonly leaseId: string;
-    }): Effect.Effect<
+    }): Effect.fn.Return<
       {
         readonly proposals: ReturnType<typeof planDream>;
         readonly model: string;
@@ -347,8 +350,11 @@ export const layer = Layer.effect(
       const aliases = yield* kernel
         .run((stores) => stores.personal.listAliases())
         .pipe(Effect.mapError(unavailable));
+      const dreamInputJson = yield* encodeUnknownJson(dreamInput).pipe(
+        Effect.mapError(unavailable),
+      );
       const inputBytes = Math.max(
-        Buffer.byteLength(JSON.stringify(dreamInput)),
+        Buffer.byteLength(dreamInputJson),
         Buffer.byteLength(DREAM_MODEL_SYSTEM_PROMPT) +
           Buffer.byteLength(dreamModelUserPrompt(dreamInput)),
       );

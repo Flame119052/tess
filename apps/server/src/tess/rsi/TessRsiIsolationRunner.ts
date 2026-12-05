@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - sandbox profile names use a synchronous, deterministic local digest.
 import * as NodeCrypto from "node:crypto";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -17,7 +18,7 @@ export interface TessRsiSandboxRunInput {
   readonly stdin?: string | undefined;
   readonly stagingDir: string;
   readonly scratchDir: string;
-  readonly timeout?: Duration.DurationInput | undefined;
+  readonly timeout?: Duration.Input | undefined;
   readonly maxOutputBytes?: number | undefined;
 }
 

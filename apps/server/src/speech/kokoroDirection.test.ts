@@ -4,9 +4,7 @@ import { buildKokoroDirectionPlan, withKokoroBlendVoicePath } from "./kokoroDire
 
 describe("buildKokoroDirectionPlan", () => {
   it("returns no plan for plain text or unrecognized direction", () => {
-    expect(
-      buildKokoroDirectionPlan({ text: "All set.", direction: undefined, voiceId: "af_heart" }),
-    ).toBeUndefined();
+    expect(buildKokoroDirectionPlan({ text: "All set.", voiceId: "af_heart" })).toBeUndefined();
     expect(
       buildKokoroDirectionPlan({
         text: "All set.",

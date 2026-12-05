@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - RSI variant hashes are synchronous, deterministic local digests.
 import * as NodeCrypto from "node:crypto";
 import type { TessRsiCycleState, TessRsiProposal, TessRsiVariant } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
@@ -5,6 +6,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 
 import * as TessRsiArchive from "./TessRsiArchive.ts";
 import * as TessRsiLedger from "./TessRsiLedger.ts";
@@ -40,6 +42,7 @@ export class TessRsiEngine extends Context.Service<
   }
 >()("t3/tess/rsi/TessRsiEngine") {}
 
+const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const sha256 = (value: string) => NodeCrypto.createHash("sha256").update(value).digest("hex");
 const shortHash = (value: string) => sha256(value).slice(0, 16);
 
@@ -180,7 +183,7 @@ const make = Effect.fn("TessRsiEngine.make")(function* () {
         }
 
         const inputHash = sha256(
-          JSON.stringify({ artifact: draft.artifact, baseline: baselineToolDescriptions }),
+          encodeUnknownJson({ artifact: draft.artifact, baseline: baselineToolDescriptions }),
         );
         const variantId = `variant-${shortHash(`${cycleId}:${draft.noveltyKey}:${inputHash}`)}`;
         const baseVariant: TessRsiVariant = {
@@ -419,7 +422,7 @@ const make = Effect.fn("TessRsiEngine.make")(function* () {
             cycleId,
             proposalId,
             variantId,
-            diffHash: sha256(JSON.stringify(draft.artifact)),
+            diffHash: sha256(encodeUnknownJson(draft.artifact)),
             signalCount: brief.failureClasses.length,
             evalBefore: baselineExpensive.passRate,
             evalAfter: expensive.passRate,

@@ -4,6 +4,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as PlatformError from "effect/PlatformError";
 
 import * as TessRsiIsolationRunner from "./TessRsiIsolationRunner.ts";
 
@@ -16,7 +17,9 @@ interface Fixture {
   readonly sealedDir: string;
 }
 
-const withRunner = <A, E>(body: (fixture: Fixture) => Effect.Effect<A, E>): Effect.Effect<A, E> =>
+const withRunner = <A, E>(
+  body: (fixture: Fixture) => Effect.Effect<A, E>,
+): Effect.Effect<A, E | PlatformError.PlatformError> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const root = yield* fs.makeTempDirectoryScoped({ prefix: "tess-rsi-isolation-" });

@@ -402,6 +402,8 @@ export function useTessVoiceCoordinator() {
   const [hudState, dispatch] = useReducer(transitionTessHudState, INITIAL_TESS_HUD_STATE);
   const [level, setLevel] = useState(0);
   const [ttsStatus, setTtsStatus] = useState<EnvironmentTtsStatus | null>(null);
+  // Narrowed once for the effect dependency lists, which key on the voice id itself.
+  const ttsVoiceId = ttsStatus?.supported ? ttsStatus.voiceId : undefined;
 
   const ttsRef = useRef<TtsPlaybackController | null>(null);
   const wakeListenerRef = useRef<WakeWordListenerHandle | null>(null);
@@ -948,11 +950,10 @@ export function useTessVoiceCoordinator() {
           const event = next.value;
           if (disposed || event.type !== "session_end_prompt") continue;
           pendingSessionEndRef.current = event.sessionId;
-          const voiceId = ttsStatus?.supported ? ttsStatus.voiceId : undefined;
           if (settingsRef.current.tessAutoSpeakResponses) {
             await getTtsController().speak(event.prompt, {
               prepared,
-              ...(voiceId ? { voiceId } : {}),
+              ...(ttsVoiceId ? { voiceId: ttsVoiceId } : {}),
               rate: settingsRef.current.ttsRate,
             });
           }
@@ -969,8 +970,7 @@ export function useTessVoiceCoordinator() {
     settings.tessFastRuntimeEnabled,
     getTtsController,
     startCommandCapture,
-    ttsStatus?.supported,
-    ttsStatus?.voiceId,
+    ttsVoiceId,
   ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- owns server-sent delegated-work notification delivery
@@ -1001,10 +1001,9 @@ export function useTessVoiceCoordinator() {
           const controller = getTtsController();
           const speak = () => {
             if (disposed || stateRef.current.muted) return;
-            const voiceId = ttsStatus?.supported ? ttsStatus.voiceId : undefined;
             void controller.speak(text, {
               prepared,
-              ...(voiceId ? { voiceId } : {}),
+              ...(ttsVoiceId ? { voiceId: ttsVoiceId } : {}),
               rate: settingsRef.current.ttsRate,
             });
           };
@@ -1029,8 +1028,7 @@ export function useTessVoiceCoordinator() {
     settings.tessAutoSpeakResponses,
     settings.tessFastRuntimeEnabled,
     getTtsController,
-    ttsStatus?.supported,
-    ttsStatus?.voiceId,
+    ttsVoiceId,
   ]);
 
   const toggleMute = useStableCallback(() => {

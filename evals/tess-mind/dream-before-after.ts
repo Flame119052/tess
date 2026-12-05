@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off - synchronous local eval code runs outside Effect.
 // Dreaming with the eval answerer, before vs after, on synthetic episodes: alias resolution,
 // current-vs-stale facts, skills promoted from repeated work, and how many proposed ops the kernel
 // validator rejected. Same prompt, parser and applier as TessMindService.dream.

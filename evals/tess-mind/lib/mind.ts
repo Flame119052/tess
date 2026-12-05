@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - synchronous local eval code runs outside Effect.
 // The production mind, opened on an isolated state dir: evals ingest and plan through the same
 // TessMindService the server runs, so every write-time signal, trait and embedding is real.
 import * as NodeFS from "node:fs";

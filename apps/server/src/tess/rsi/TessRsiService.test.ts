@@ -122,9 +122,9 @@ describe("TessRsiService", () => {
         expect(started.variants).toHaveLength(6);
         expect(started.proposals).toHaveLength(3);
         expect(started.cycle.bestScore?.passRate).toBeGreaterThan(
-          started.cycle.baselineScore.passRate,
+          started.cycle.baselineScore!.passRate,
         );
-        const proposal = started.proposals[0];
+        const proposal = started.proposals[0]!;
         expect(proposal.status).toBe("pending");
 
         const approved = yield* service.decideApproval({ proposalId: proposal.id, approved: true });

@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off - synchronous local eval code runs outside Effect.
 // PrefEval explicit preferences. Zero-shot and RAG see the full history; Tess sees only what the
 // production mind injects. Dev: first 2 per topic by sha1(question). Held-out: the rest in seeded
 // order; --offset skips that many per topic so later slices never overlap a reported one.

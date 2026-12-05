@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off - synchronous local eval code runs outside Effect.
 // LongMemEval_S through Tess's kernel retrieval: recall per search mode, then QA over each mode's
 // top-k plus an oracle control. Dev = the first --per-type per type by sha1(id); held-out = the
 // next ones in seeded order. Usage: longmemeval.ts --split dev|heldout [--per-type 10] [--no-qa]

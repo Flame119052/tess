@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - ledger hashes are synchronous, deterministic local digests.
 import * as NodeCrypto from "node:crypto";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -51,7 +52,8 @@ export class TessRsiLedger extends Context.Service<
 const GENESIS_HASH = "0".repeat(64);
 const sha256 = (value: string) => NodeCrypto.createHash("sha256").update(value).digest("hex");
 
-const hashBase = (base: Omit<TessRsiLedgerEntry, "hash">) => sha256(JSON.stringify(base));
+const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const hashBase = (base: Omit<TessRsiLedgerEntry, "hash">) => sha256(encodeUnknownJson(base));
 
 const parseEntry = (line: string): TessRsiLedgerEntry | null => {
   try {
@@ -133,16 +135,18 @@ const make = Effect.fn("TessRsiLedger.make")(function* (ledgerPath: string) {
                 }),
             ),
           );
-          yield* fs.writeFileString(ledgerPath, `${JSON.stringify(entry)}\n`, { flag: "a" }).pipe(
-            Effect.mapError(
-              (cause) =>
-                new TessRsiLedgerError({
-                  code: "write_failed",
-                  detail: "Could not append to the ledger.",
-                  cause,
-                }),
-            ),
-          );
+          yield* fs
+            .writeFileString(ledgerPath, `${encodeUnknownJson(entry)}\n`, { flag: "a" })
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new TessRsiLedgerError({
+                    code: "write_failed",
+                    detail: "Could not append to the ledger.",
+                    cause,
+                  }),
+              ),
+            );
           return entry;
         }),
       );

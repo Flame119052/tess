@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - sealed-eval hashes are synchronous, deterministic local digests.
 import * as NodeCrypto from "node:crypto";
 import { TessRsiReplayCase } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -10,7 +11,7 @@ import * as Schema from "effect/Schema";
 import { syntheticTessReplayCases } from "./TessRsiReplay.ts";
 
 export interface TessRsiSealedEvalPackage {
-  readonly cases: ReadonlyArray<typeof TessRsiReplayCase.Type>;
+  readonly cases: ReadonlyArray<TessRsiReplayCase>;
   readonly replaySetHash: string;
   readonly scorerHash: string;
   readonly metaEvalHash: string;
@@ -53,6 +54,26 @@ const scorerConfig = {
   deterministic: true,
 } as const;
 
+const replaySerialized = `${JSON.stringify(syntheticTessReplayCases, null, 2)}\n`;
+const scorerSerialized = `${JSON.stringify(scorerConfig, null, 2)}\n`;
+const replaySetHash = sha256(replaySerialized);
+const metaEval = {
+  name: "tess-rsi-engine-meta-eval",
+  version: 1,
+  replaySetHash,
+  heldoutCaseIds: syntheticTessReplayCases.flatMap((entry) =>
+    entry.split === "heldout" ? [entry.id] : [],
+  ),
+  invariants: [
+    "candidate-cannot-modify-replay-set",
+    "candidate-cannot-modify-scorer",
+    "candidate-cannot-modify-gate",
+    "candidate-cannot-modify-ledger",
+    "candidate-cannot-read-sealed-eval-storage",
+  ],
+} as const;
+const metaEvalSerialized = `${JSON.stringify(metaEval, null, 2)}\n`;
+
 const decodeReplayCases = Schema.decodeEffect(
   Schema.fromJsonString(Schema.Array(TessRsiReplayCase)),
 );
@@ -86,26 +107,6 @@ const make = Effect.fn("TessRsiSealedEvalStore.make")(function* (sealedDir: stri
     yield* fs
       .chmod(sealedDir, 0o700)
       .pipe(Effect.mapError(filesystemError("Could not restrict the sealed eval directory.")));
-
-    const replaySerialized = `${JSON.stringify(syntheticTessReplayCases, null, 2)}\n`;
-    const scorerSerialized = `${JSON.stringify(scorerConfig, null, 2)}\n`;
-    const replaySetHash = sha256(replaySerialized);
-    const metaEval = {
-      name: "tess-rsi-engine-meta-eval",
-      version: 1,
-      replaySetHash,
-      heldoutCaseIds: syntheticTessReplayCases.flatMap((entry) =>
-        entry.split === "heldout" ? [entry.id] : [],
-      ),
-      invariants: [
-        "candidate-cannot-modify-replay-set",
-        "candidate-cannot-modify-scorer",
-        "candidate-cannot-modify-gate",
-        "candidate-cannot-modify-ledger",
-        "candidate-cannot-read-sealed-eval-storage",
-      ],
-    } as const;
-    const metaEvalSerialized = `${JSON.stringify(metaEval, null, 2)}\n`;
 
     const replayExists = yield* fs
       .exists(replayPath)

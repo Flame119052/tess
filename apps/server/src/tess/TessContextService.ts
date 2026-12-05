@@ -348,7 +348,7 @@ export const layer = Layer.effect(
         memories: plan === null && isOwner ? kernelResult.memories : [],
         projects: plan === null && isOwner ? projectLines : [],
         threads: plan === null && isOwner ? threadLines : [],
-        recentTranscript: plan === null ? transcriptLines(messages.slice(-8), input) : undefined,
+        ...(plan === null ? { recentTranscript: transcriptLines(messages.slice(-8), input) } : {}),
         sources:
           plan !== null
             ? [

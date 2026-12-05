@@ -78,7 +78,9 @@ export const layer = Layer.effect(
           .run((stores) => stores.personal.removeNeverSay(action.id))
           .pipe(Effect.mapError(failure));
       }
-      yield* PubSub.publish(events, { type: "personal_memory_changed" }).pipe(Effect.ignore);
+      yield* PubSub.publish(events, {
+        type: "personal_memory_changed",
+      } satisfies TessPersonalMemoryEvent).pipe(Effect.ignore);
     });
     return TessPersonalMemoryService.of({
       state,

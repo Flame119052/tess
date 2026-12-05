@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off - synchronous local eval code runs outside Effect.
 // Real-thread recall, local only. `seal` turns a narrow read-only copy of Krish's typed messages
 // into a scrubbed, owner-only eval file outside the repo; `run` scores the old keyword path and the
 // mind's retrieval + context policy on it. Nothing here calls a model or the network.

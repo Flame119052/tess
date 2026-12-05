@@ -1,5 +1,3 @@
-import * as NodeFS from "node:fs";
-import * as NodePath from "node:path";
 import {
   type OrchestrationV2ThreadShell,
   type TessToolRiskLevel,
@@ -10,8 +8,10 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
@@ -156,6 +156,8 @@ const makeStarterTools = Effect.gen(function* () {
   const mindOption = yield* Effect.serviceOption(TessMindService);
   const activityOption = yield* Effect.serviceOption(TessActivityAwarenessService);
   const kernelOption = yield* Effect.serviceOption(TessKernelService);
+  const fsOption = yield* Effect.serviceOption(FileSystem.FileSystem);
+  const pathOption = yield* Effect.serviceOption(Path.Path);
 
   const listActiveThreadsTool: TessToolDefinition = {
     name: "list_active_threads",
@@ -460,13 +462,15 @@ const makeStarterTools = Effect.gen(function* () {
               text: truncate(hit.text, 320),
               layer: hit.layer,
               relevance: hit.relevance,
-              ...(hit.eventAt !== null ? { eventAt: new Date(hit.eventAt).toISOString() } : {}),
+              ...(hit.eventAt !== null
+                ? { eventAt: DateTime.formatIso(DateTime.makeUnsafe(hit.eventAt)) }
+                : {}),
             })),
             facts: result.facts.slice(0, 6).map((fact) => ({
               fact: fact.fact,
               rel: fact.rel,
               ...(fact.validFrom !== null
-                ? { validFrom: new Date(fact.validFrom).toISOString() }
+                ? { validFrom: DateTime.formatIso(DateTime.makeUnsafe(fact.validFrom)) }
                 : {}),
             })),
             resolved: result.resolved,
@@ -595,9 +599,11 @@ const makeStarterTools = Effect.gen(function* () {
                 rel: fact.rel,
                 current: fact.invalidated === null,
                 ...(fact.validFrom !== null
-                  ? { validFrom: new Date(fact.validFrom).toISOString() }
+                  ? { validFrom: DateTime.formatIso(DateTime.makeUnsafe(fact.validFrom)) }
                   : {}),
-                ...(fact.validTo !== null ? { validTo: new Date(fact.validTo).toISOString() } : {}),
+                ...(fact.validTo !== null
+                  ? { validTo: DateTime.formatIso(DateTime.makeUnsafe(fact.validTo)) }
+                  : {}),
               })),
             );
             return {
@@ -684,15 +690,15 @@ const makeStarterTools = Effect.gen(function* () {
             }));
           })
           .pipe(Effect.orElseSucceed(() => []));
-        let fileNotes: string | null = null;
-        const memoryFile = NodePath.join(matched.workspaceRoot, ".tess", "memory.md");
-        if (NodeFS.existsSync(memoryFile)) {
-          try {
-            fileNotes = truncate(NodeFS.readFileSync(memoryFile, "utf8").trim(), 1_200);
-          } catch {
-            fileNotes = null;
-          }
-        }
+        const fileNotes =
+          Option.isSome(fsOption) && Option.isSome(pathOption)
+            ? yield* fsOption.value
+                .readFileString(pathOption.value.join(matched.workspaceRoot, ".tess", "memory.md"))
+                .pipe(
+                  Effect.map((contents) => truncate(contents.trim(), 1_200)),
+                  Effect.orElseSucceed(() => null),
+                )
+            : null;
         return {
           output: stringifyToolPayload({
             project: matched.title,
@@ -734,7 +740,7 @@ const makeStarterTools = Effect.gen(function* () {
         required: ["action"],
         additionalProperties: false,
       },
-      riskLevel: "write",
+      riskLevel: "reversible",
       execute: Effect.fn("TessTool.proactivity_meter")(function* (args, context) {
         if (resolveSubject(context) !== "owner") {
           return {
