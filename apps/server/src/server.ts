@@ -996,9 +996,14 @@ const layerTessContext = TessContextService.layer.pipe(
   Layer.provide(layerTessActivityAwareness),
   Layer.provide(layerTessMind),
 );
+const layerTessTools = TessToolRegistry.layer.pipe(
+  Layer.provide(TessKernel.layer),
+  Layer.provide(layerTessActivityAwareness),
+  Layer.provide(layerTessMind),
+);
 const layerTessRuntimeCore = TessRuntimeService.layer.pipe(
   Layer.provide(TessModelClient.layer),
-  Layer.provide(TessToolRegistry.layer),
+  Layer.provide(layerTessTools),
   Layer.provide(TessTraceRecorder.layer),
   Layer.provide(TessSessionLifecycle.layer),
   Layer.provide(TessSubscriptionAdapter.layerFromProviderInstanceRegistry),

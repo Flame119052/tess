@@ -130,10 +130,25 @@ export {
 } from "./mind/ContextPolicy.ts";
 export {
   TESS_RUNTIME_INSTRUCTIONS,
-  LEGACY_TESS_INSTRUCTIONS,
   TESS_RUNTIME_INJECTION_TABLE,
-  TESS_RUNTIME_PROTOTYPE_CONTEXT_POLICY,
   buildTessRuntimeInstructions,
+  type RuntimeInjectionSlotSpec,
+} from "./context/RuntimeInstructions.ts";
+export {
+  ProactivityMeter,
+  timeOfDayBucket,
+  type ContextProactivityBucket,
+  type ProactivityDecision,
+  type ProactivityDreamConsolidation,
+  type ProactivityFeedbackEvent,
+  type ProactivityMeterState,
+  type ProactivityOutcome,
+  type TimeOfDayBucket,
+  type TopicProactivityState,
+} from "./mind/ProactivityMeter.ts";
+export {
+  LEGACY_TESS_INSTRUCTIONS,
+  TESS_RUNTIME_PROTOTYPE_CONTEXT_POLICY,
   createRuntimeProbeState,
   assembleRuntimeProbe,
   stateForProbeTurn,
@@ -142,7 +157,6 @@ export {
   countJarvisPasses,
   RUNTIME_PROBE_TURNS,
   runtimeProbeNow,
-  type RuntimeInjectionSlotSpec,
   type RuntimeProbeAssembly,
   type RuntimeProbeMemory,
   type RuntimeProbeMode,

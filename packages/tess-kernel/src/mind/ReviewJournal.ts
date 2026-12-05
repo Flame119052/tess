@@ -12,6 +12,7 @@ export type MindReviewSystem =
   | "context-policy"
   | "retrieval"
   | "persona"
+  | "proactivity"
   | "rsi"
   | "scratch";
 export type MindReviewStatus = "pending" | "applied" | "accepted" | "rejected" | "rolled_back";

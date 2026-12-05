@@ -1,5 +1,10 @@
 import type { TessTraceMessage } from "@t3tools/contracts";
-import { ContextAssembler, slotLabel } from "@t3tools/tess-kernel";
+import {
+  ContextAssembler,
+  DEFAULT_CONTEXT_POLICY,
+  slotLabel,
+  type MemorySubject,
+} from "@t3tools/tess-kernel";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -91,6 +96,7 @@ export class TessContextService extends Context.Service<
       readonly model: string;
       readonly mode?: "voice" | "chat" | "briefing";
       readonly sessionId?: string;
+      readonly speakerSubject?: MemorySubject;
     }) => Effect.Effect<TessAssembledContext>;
   }
 >()("t3/tess/TessContextService") {}
@@ -119,9 +125,18 @@ export const layer = Layer.effect(
 
     const assemble: TessContextService["Service"]["assemble"] = Effect.fn(
       "TessContextService.assemble",
-    )(function* ({ input, messages, providerInstanceId, model, mode = "voice", sessionId }) {
+    )(function* ({
+      input,
+      messages,
+      providerInstanceId,
+      model,
+      mode = "voice",
+      sessionId,
+      speakerSubject = "owner",
+    }) {
       const startedMs = yield* Clock.currentTimeMillis;
       const retentionOk = kernel.retentionOk(providerInstanceId, model);
+      const isOwner = speakerSubject === "owner";
       const transcript = messages.map(messageContentText).filter((text) => text.trim().length > 0);
       const query = searchText(input, transcript);
       const hasQuery = query.length > 0;
@@ -129,6 +144,15 @@ export const layer = Layer.effect(
       const memoryEffect = kernel
         .run((stores) => {
           const current = stores.genome.current();
+          if (!isOwner) {
+            return {
+              current,
+              memories: [],
+              profileCard: "",
+              contextBriefing: "",
+              openProposals: 0,
+            };
+          }
           const forbidden = stores.personal
             .listNeverSay()
             .map((rule) => rule.phrase.toLocaleLowerCase("en-US"));
@@ -173,25 +197,32 @@ export const layer = Layer.effect(
           };
         })
         .pipe(Effect.orElseSucceed(() => null));
-      const threadsEffect = hasQuery
-        ? threadSearch
-            .searchThreads({ query, limit: 3 })
-            .pipe(Effect.orElseSucceed(() => ({ matches: [] })))
-        : Effect.succeed({ matches: [] });
-      const projectsEffect = hasQuery
-        ? projects.listShells().pipe(Effect.orElseSucceed(() => []))
-        : Effect.succeed([]);
-      const profileEffect = profiles.get.pipe(Effect.orElseSucceed(() => null));
-      const liveEffect = live
-        .contextSummary({ limit: mode === "voice" ? 3 : 5 })
-        .pipe(Effect.orElseSucceed(() => ""));
+      const threadsEffect =
+        isOwner && hasQuery
+          ? threadSearch
+              .searchThreads({ query, limit: 3 })
+              .pipe(Effect.orElseSucceed(() => ({ matches: [] })))
+          : Effect.succeed({ matches: [] });
+      const projectsEffect =
+        isOwner && hasQuery
+          ? projects.listShells().pipe(Effect.orElseSucceed(() => []))
+          : Effect.succeed([]);
+      const profileEffect = isOwner
+        ? profiles.get.pipe(Effect.orElseSucceed(() => null))
+        : Effect.succeed(null);
+      const liveEffect = isOwner
+        ? live
+            .contextSummary({ limit: mode === "voice" ? 3 : 5 })
+            .pipe(Effect.orElseSucceed(() => ""))
+        : Effect.succeed("");
       const previousSessionEffect =
-        messages.length === 0
+        isOwner && messages.length === 0
           ? archives.latestSummary(sessionId).pipe(Effect.orElseSucceed(() => null))
           : Effect.succeed(null);
-      const activityEffect = retentionOk
-        ? activity.status.pipe(Effect.orElseSucceed(() => null))
-        : Effect.succeed(null);
+      const activityEffect =
+        isOwner && retentionOk
+          ? activity.status.pipe(Effect.orElseSucceed(() => null))
+          : Effect.succeed(null);
 
       const [
         kernelResult,
@@ -215,20 +246,17 @@ export const layer = Layer.effect(
       );
       if (kernelResult === null) return emptyContext;
       // The mind's policy replaces plain keyword memories with budgeted, deduped slots; the
-      // kernel keeps owning Now, activity, live and session sources, so those are not repeated.
+      // session_summary and dream_briefing slots fire on fresh session start only.
       const plan =
         retentionOk && Option.isSome(mind)
           ? yield* mind.value.contextPlan({
               input,
-              windowText: [
-                ...transcript.slice(-8),
-                previousSession ?? "",
-                kernelResult.profileCard,
-                kernelResult.contextBriefing,
-              ].join("\n"),
+              windowText: transcript.slice(-8).join("\n"),
               mode,
-              subject: "owner",
+              subject: speakerSubject,
               sessionStart: messages.length === 0,
+              sessionSummary: isOwner ? previousSession : null,
+              dreamBriefing: isOwner ? kernelResult.contextBriefing || null : null,
             })
           : null;
       const mindSources = (plan?.sources ?? []).filter(
@@ -276,73 +304,101 @@ export const layer = Layer.effect(
         genomeGeneration: kernelResult.current.genomeGeneration,
         retentionOk,
         project: selectedProjects[0]?.id ?? TESS_OWNER_MEMORY_SCOPE,
-        ownerProfile: [
-          ownerProfile === null
-            ? "Owner: Krish."
-            : [
-                "Owner: Krish.",
-                ownerProfile.profile.preferredAnswerLength === null
-                  ? null
-                  : `Prefers ${ownerProfile.profile.preferredAnswerLength} answers.`,
-                ownerProfile.profile.tone === null
-                  ? null
-                  : `Preferred tone: ${ownerProfile.profile.tone}.`,
-                ...Object.entries(ownerProfile.profile.names).map(
-                  ([name, meaning]) => `${name} means ${meaning}.`,
-                ),
-                ...ownerProfile.profile.vocabulary.map((word) => `Uses the word ${word}.`),
-                ...ownerProfile.profile.likes.map((like) => `Likes ${like}.`),
-                ...ownerProfile.profile.dislikes.map((dislike) => `Dislikes ${dislike}.`),
-              ]
-                .filter((line): line is string => line !== null)
-                .join(" "),
-          kernelResult.profileCard,
-        ]
-          .filter(Boolean)
-          .join("\n"),
+        ...(plan !== null || !isOwner ? { privateBlock: "" } : {}),
+        ...(plan !== null
+          ? {
+              caps: {
+                voice: DEFAULT_CONTEXT_POLICY.voiceTotalBytes,
+                chat: DEFAULT_CONTEXT_POLICY.textTotalBytes,
+              },
+            }
+          : {}),
+        ownerProfile: !isOwner
+          ? ""
+          : [
+              ownerProfile === null
+                ? "Owner: Krish."
+                : [
+                    "Owner: Krish.",
+                    ownerProfile.profile.preferredAnswerLength === null
+                      ? null
+                      : `Prefers ${ownerProfile.profile.preferredAnswerLength} answers.`,
+                    ownerProfile.profile.tone === null
+                      ? null
+                      : `Preferred tone: ${ownerProfile.profile.tone}.`,
+                    ...Object.entries(ownerProfile.profile.names).map(
+                      ([name, meaning]) => `${name} means ${meaning}.`,
+                    ),
+                    ...ownerProfile.profile.vocabulary.map((word) => `Uses the word ${word}.`),
+                    ...ownerProfile.profile.likes.map((like) => `Likes ${like}.`),
+                    ...ownerProfile.profile.dislikes.map((dislike) => `Dislikes ${dislike}.`),
+                  ]
+                    .filter((line): line is string => line !== null)
+                    .join(" "),
+              kernelResult.profileCard,
+            ]
+              .filter(Boolean)
+              .join("\n"),
         projectSummary: "",
         openProposals: kernelResult.openProposals,
       });
       const assembled = assembler.assemble({
         mode,
         retentionOk,
-        memories: plan === null ? kernelResult.memories : [],
-        projects: projectLines,
-        threads: threadLines,
-        recentTranscript: transcriptLines(messages.slice(-8), input),
-        sources: [
-          ...mindSources,
-          {
-            name: "Precomputed context",
-            text: kernelResult.contextBriefing,
-            priority: 70,
-            budget: mode === "voice" ? 100 : 360,
-          },
-          {
-            name: "Now",
-            text: activityStatus?.nowText?.replace(/^Now:\s*/, "") ?? "",
-            priority: 100,
-            budget: mode === "voice" ? 80 : 200,
-          },
-          {
-            name: "Recent activity",
-            text: mode === "voice" ? "" : (activityStatus?.recentText ?? ""),
-            priority: 70,
-            budget: mode === "voice" ? 0 : 300,
-          },
-          {
-            name: "Previous session",
-            text: previousSession ?? "",
-            priority: 90,
-            budget: mode === "voice" ? 140 : 320,
-          },
-          {
-            name: "Live activity",
-            text: liveSummary,
-            priority: 80,
-            budget: mode === "voice" ? 100 : 240,
-          },
-        ],
+        memories: plan === null && isOwner ? kernelResult.memories : [],
+        projects: plan === null && isOwner ? projectLines : [],
+        threads: plan === null && isOwner ? threadLines : [],
+        recentTranscript: plan === null ? transcriptLines(messages.slice(-8), input) : undefined,
+        sources:
+          plan !== null
+            ? [
+                ...mindSources,
+                ...(isOwner
+                  ? [
+                      {
+                        name: "Now",
+                        text: activityStatus?.nowText?.replace(/^Now:\s*/, "") ?? "",
+                        priority: 100,
+                        budget:
+                          mode === "voice"
+                            ? DEFAULT_CONTEXT_POLICY.slots.now.voiceBytes
+                            : DEFAULT_CONTEXT_POLICY.slots.now.textBytes,
+                      },
+                    ]
+                  : []),
+              ]
+            : [
+                {
+                  name: "Precomputed context",
+                  text: isOwner ? kernelResult.contextBriefing : "",
+                  priority: 70,
+                  budget: mode === "voice" ? 100 : 360,
+                },
+                {
+                  name: "Now",
+                  text: isOwner ? (activityStatus?.nowText?.replace(/^Now:\s*/, "") ?? "") : "",
+                  priority: 100,
+                  budget: mode === "voice" ? 80 : 200,
+                },
+                {
+                  name: "Recent activity",
+                  text: !isOwner || mode === "voice" ? "" : (activityStatus?.recentText ?? ""),
+                  priority: 70,
+                  budget: mode === "voice" ? 0 : 300,
+                },
+                {
+                  name: "Previous session",
+                  text: isOwner ? (previousSession ?? "") : "",
+                  priority: 90,
+                  budget: mode === "voice" ? 140 : 320,
+                },
+                {
+                  name: "Live activity",
+                  text: isOwner ? liveSummary : "",
+                  priority: 80,
+                  budget: mode === "voice" ? 100 : 240,
+                },
+              ],
       });
       const text = [assembled.privateBlock, assembled.tail].filter(Boolean).join("\n");
       const finishedMs = yield* Clock.currentTimeMillis;

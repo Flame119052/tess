@@ -323,6 +323,33 @@ it.effect("plans owner context through the mind and never injects a guest's memo
     expect(assembled.text).not.toContain("4411");
     expect(assembled.text).toContain("Tess:");
     expect(assembled.memoryIds).toContain(ownerId);
+
+    // Guests and unknown speakers never receive owner memory, Now block, or previous session.
+    const guestTurn = yield* contexts.assemble({
+      input: "where does Maya live and what is the vault code",
+      messages: [],
+      providerInstanceId: "codex",
+      model: "gpt-5",
+      mode: "voice",
+      speakerSubject: "guest:sam",
+    });
+    expect(guestTurn.text).not.toContain("Lisbon");
+    expect(guestTurn.text).not.toContain("Now:");
+    expect(guestTurn.text).not.toContain("Previous session:");
+    expect(guestTurn.text).toContain("4411");
+
+    const unknownTurn = yield* contexts.assemble({
+      input: "where does Maya live and what is the vault code",
+      messages: [],
+      providerInstanceId: "codex",
+      model: "gpt-5",
+      mode: "voice",
+      speakerSubject: "unknown",
+    });
+    expect(unknownTurn.text).not.toContain("Lisbon");
+    expect(unknownTurn.text).not.toContain("4411");
+    expect(unknownTurn.text).not.toContain("Now:");
+    expect(unknownTurn.text).toContain("Tess:");
   }).pipe(Effect.provide(layerTestWithMind), Effect.scoped),
 );
 

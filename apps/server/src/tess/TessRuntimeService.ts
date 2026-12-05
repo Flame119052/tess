@@ -903,6 +903,9 @@ const make = Effect.gen(function* () {
                   model: routed.model,
                   mode: "voice",
                   sessionId,
+                  ...(request.speakerSubject !== undefined
+                    ? { speakerSubject: request.speakerSubject }
+                    : {}),
                 })
                 .pipe(Effect.orElseSucceed(() => TessContextService.emptyContext));
               const systemPrompt = buildTessSystemPrompt({
@@ -1189,7 +1192,14 @@ const make = Effect.gen(function* () {
                       });
                     } else {
                       const result = yield* maybeTool.value
-                        .execute(parsedArgs, { sessionId, turnId, callId: call.id })
+                        .execute(parsedArgs, {
+                          sessionId,
+                          turnId,
+                          callId: call.id,
+                          ...(request.speakerSubject !== undefined
+                            ? { speakerSubject: request.speakerSubject }
+                            : {}),
+                        })
                         .pipe(
                           Effect.catch((error) =>
                             Effect.succeed({
@@ -1203,7 +1213,14 @@ const make = Effect.gen(function* () {
                     }
                   } else {
                     const result = yield* maybeTool.value
-                      .execute(parsedArgs, { sessionId, turnId, callId: call.id })
+                      .execute(parsedArgs, {
+                        sessionId,
+                        turnId,
+                        callId: call.id,
+                        ...(request.speakerSubject !== undefined
+                          ? { speakerSubject: request.speakerSubject }
+                          : {}),
+                      })
                       .pipe(
                         Effect.catch((error) =>
                           Effect.succeed({

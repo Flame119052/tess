@@ -39,13 +39,16 @@ it("covers every required injection slot exactly once", () => {
   expect(TESS_RUNTIME_INJECTION_TABLE.map((row) => row.slot)).toEqual([
     "core identity and profile card",
     "the Now block",
-    "relevant memories",
-    "project memory",
-    "dream briefing",
-    "session summary",
-    "Krish's emotional state",
     "Tess's own state",
     "pending notifications",
+    "stated preferences",
+    "session summary",
+    "Krish's emotional state",
+    "relevant memories",
+    "project memory",
+    "knowledge graph facts",
+    "dream briefing",
+    "activity timeline, full memory archive, and entity history",
   ]);
   for (const row of TESS_RUNTIME_INJECTION_TABLE) {
     expect(row.trigger.length).toBeGreaterThan(0);

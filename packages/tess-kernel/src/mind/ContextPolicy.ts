@@ -66,19 +66,20 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyKnobs = {
     now: slot({
       trigger: "every_turn",
       priority: 100,
-      voiceBytes: 80,
-      textBytes: 200,
-      halfLifeHours: 0.5,
+      voiceBytes: 100,
+      textBytes: 220,
+      halfLifeHours: 0.25,
     }),
-    tess_state: slot({ trigger: "every_turn", priority: 95, voiceBytes: 90, textBytes: 140 }),
-    owner_mood: slot({
+    tess_state: slot({ trigger: "every_turn", priority: 97, voiceBytes: 90, textBytes: 140 }),
+    pending_notifications: slot({
       trigger: "notable",
-      priority: 85,
-      voiceBytes: 70,
-      textBytes: 120,
-      halfLifeHours: 0.2,
+      priority: 96,
+      voiceBytes: 100,
+      textBytes: 240,
+      minRelevance: 0.7,
+      halfLifeHours: 24,
+      maxItems: 2,
     }),
-    profile: slot({ trigger: "every_turn", priority: 90, voiceBytes: 120, textBytes: 420 }),
     // His stated likes, dislikes and constraints that bear on this turn even when it never names
     // them. Placed before memories, so it holds its bytes within the voice total.
     preferences: slot({
@@ -91,6 +92,7 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyKnobs = {
       minRelevance: 0.55,
       maxItems: 3,
     }),
+    profile: slot({ trigger: "every_turn", priority: 90, voiceBytes: 120, textBytes: 420 }),
     session_summary: slot({
       trigger: "session_start",
       priority: 88,
@@ -98,10 +100,17 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyKnobs = {
       textBytes: 320,
       halfLifeHours: 72,
     }),
+    owner_mood: slot({
+      trigger: "notable",
+      priority: 86,
+      voiceBytes: 70,
+      textBytes: 120,
+      halfLifeHours: 0.17,
+    }),
     // Several short snippets beat one long one: tuned on the real-thread dev split.
     memories: slot({
       trigger: "relevant",
-      priority: 80,
+      priority: 84,
       voiceBytes: 240,
       textBytes: 600,
       voiceItemBytes: 75,
@@ -109,6 +118,14 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyKnobs = {
       minRelevance: 0.5,
       halfLifeHours: 24 * 180,
       maxItems: 4,
+    }),
+    project_memory: slot({
+      trigger: "relevant",
+      priority: 82,
+      voiceBytes: 120,
+      textBytes: 600,
+      minRelevance: 0.55,
+      maxItems: 2,
     }),
     graph: slot({
       trigger: "relevant",
@@ -128,31 +145,16 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyKnobs = {
     }),
     dream_briefing: slot({
       trigger: "session_start",
-      priority: 60,
-      voiceBytes: 0,
+      priority: 65,
+      voiceBytes: 100,
       textBytes: 300,
       halfLifeHours: 36,
     }),
-    project_memory: slot({
-      trigger: "relevant",
-      priority: 78,
-      voiceBytes: 120,
-      textBytes: 600,
-      minRelevance: 0.55,
-      maxItems: 2,
-    }),
-    pending_notifications: slot({
-      trigger: "notable",
-      priority: 96,
-      voiceBytes: 100,
-      textBytes: 240,
-      minRelevance: 0.7,
-      halfLifeHours: 24,
-      maxItems: 2,
-    }),
   },
-  voiceTotalBytes: 520,
-  textTotalBytes: 2200,
+  // Reconciled voice/text totals: 640 B voice (~160 tokens max; typical turn ~350-450 B) leaves room
+  // for now + tess_state + profile + preferences + 1-2 short memories without starving recall.
+  voiceTotalBytes: 640,
+  textTotalBytes: 2400,
   dedupThreshold: 0.6,
 };
 

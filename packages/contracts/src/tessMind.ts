@@ -46,6 +46,7 @@ export const TessMindReviewSystem = Schema.Literals([
   "context-policy",
   "retrieval",
   "persona",
+  "proactivity",
   "rsi",
   "scratch",
 ]);

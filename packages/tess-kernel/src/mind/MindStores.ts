@@ -8,6 +8,7 @@ import { KnowledgeGraph } from "./KnowledgeGraph.ts";
 import { MoodBaseline } from "./MoodBaseline.ts";
 import { OwnerModel } from "./OwnerModel.ts";
 import { Persona } from "./Persona.ts";
+import { ProactivityMeter } from "./ProactivityMeter.ts";
 import { MindReviewJournal } from "./ReviewJournal.ts";
 import { SkillLibrary } from "./SkillLibrary.ts";
 import { policyProbeSet } from "./PolicyTuner.ts";
@@ -20,6 +21,7 @@ export interface MindStores {
   readonly owner: OwnerModel;
   readonly mood: MoodBaseline;
   readonly persona: Persona;
+  readonly proactivity: ProactivityMeter;
   readonly retriever: HybridRetriever;
   readonly dream: DreamApplier;
   /** Erases everything the mind derived from these sessions, memories, times or tokens. */
@@ -241,6 +243,7 @@ export function createMindStores(db: TessDatabase, personal: PersonalMemoryStore
   const skills = new SkillLibrary(db);
   const owner = new OwnerModel(db);
   const events = new MindEventLog(db);
+  const proactivity = new ProactivityMeter(db);
   return {
     events,
     erase: (input) => eraseMind(db, events, input),
@@ -260,8 +263,9 @@ export function createMindStores(db: TessDatabase, personal: PersonalMemoryStore
     owner,
     mood: new MoodBaseline(db),
     persona: new Persona(db),
+    proactivity,
     retriever: new HybridRetriever(db, graph),
-    dream: new DreamApplier(db, { graph, skills, owner, personal, journal: reviews }),
+    dream: new DreamApplier(db, { graph, skills, owner, personal, journal: reviews, proactivity }),
     kv: {
       get: (key) => {
         const r = db.sql.prepare("SELECT value, revision FROM mind_kv WHERE key=?").get(key);

@@ -645,11 +645,18 @@ export const layer = Layer.effect(
             text: input.sessionSummary,
             subject: input.subject,
           });
-        if (input.dreamBriefing)
+        const proactivityShift =
+          input.mode !== "voice" && input.subject === "owner"
+            ? mind.proactivity.latestDreamBriefing(started)
+            : null;
+        const dreamBriefingText = [input.dreamBriefing, proactivityShift]
+          .filter((part): part is string => Boolean(part && part.trim().length > 0))
+          .join(" ");
+        if (dreamBriefingText)
           out.push({
             slot: "dream_briefing",
             id: "dream_briefing",
-            text: input.dreamBriefing,
+            text: dreamBriefingText,
             subject: input.subject,
           });
         const preferences = mind.owner.relevantPreferences({
@@ -852,6 +859,13 @@ export const layer = Layer.effect(
               scope: TESS_OWNER_MEMORY_SCOPE,
               actor: `dream:${completion.model}`,
             });
+            const proactivityOutcome = mind.dream.consolidateProactivity({
+              actor: `dream:${completion.model}`,
+            });
+            const entries = [
+              ...outcome.applied,
+              ...(proactivityOutcome?.entry ? [proactivityOutcome.entry] : []),
+            ];
             mind.events.append({
               kind: "dream.run",
               subject: "owner",
@@ -859,12 +873,15 @@ export const layer = Layer.effect(
               payload: {
                 model: completion.model,
                 sources: sources.length,
-                applied: outcome.applied.length,
+                applied: entries.length,
                 rejected: parsed.rejected.length,
                 skipped: outcome.skipped.length,
+                ...(proactivityOutcome?.processedCount
+                  ? { proactivityFeedback: proactivityOutcome.processedCount }
+                  : {}),
               },
             });
-            return outcome;
+            return { ...outcome, applied: entries };
           });
           for (const entry of applied.applied) yield* publish({ type: "review_changed", entry });
           const done = result("completed", {

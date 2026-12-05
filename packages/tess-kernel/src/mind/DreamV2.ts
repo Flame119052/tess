@@ -5,6 +5,11 @@ import type { TessDatabase } from "../storage/TessDatabase.ts";
 import { contentWords } from "./ContextPolicy.ts";
 import { ENTITY_KINDS, type EntityKind, type KnowledgeGraph } from "./KnowledgeGraph.ts";
 import { TRAIT_FACETS, type OwnerModel, type TraitFacet } from "./OwnerModel.ts";
+import type {
+  ProactivityDreamConsolidation,
+  ProactivityFeedbackEvent,
+  ProactivityMeter,
+} from "./ProactivityMeter.ts";
 import type { MindReviewEntry, MindReviewJournal } from "./ReviewJournal.ts";
 import type { SkillLibrary } from "./SkillLibrary.ts";
 import { ensureMindSchema } from "./schema.ts";
@@ -248,6 +253,7 @@ interface DreamStores {
   readonly owner: OwnerModel;
   readonly personal: PersonalMemoryStore;
   readonly journal: MindReviewJournal;
+  readonly proactivity?: ProactivityMeter;
 }
 
 export class DreamApplier {
@@ -271,6 +277,29 @@ export class DreamApplier {
           )
           .run(old ?? "", current ?? "");
       },
+    });
+    if (stores.proactivity) {
+      const meter = stores.proactivity;
+      stores.journal.register("proactivity", {
+        revert: (refId) => {
+          meter.restoreSnapshot(refId);
+        },
+      });
+    }
+  }
+
+  /** Consolidates the day's proactive-note feedback into the meter as a reversible journal entry. */
+  consolidateProactivity(input: {
+    readonly actor: string;
+    readonly feedback?: readonly ProactivityFeedbackEvent[];
+    readonly now?: number;
+  }): ProactivityDreamConsolidation | null {
+    if (!this.stores.proactivity) return null;
+    return this.stores.proactivity.consolidateDream({
+      journal: this.stores.journal,
+      actor: input.actor,
+      ...(input.feedback !== undefined ? { feedback: input.feedback } : {}),
+      ...(input.now !== undefined ? { now: input.now } : {}),
     });
   }
 

@@ -26,3 +26,23 @@ it("keeps heard emotion as context and forbids automatic speak-direction mapping
   expect(prompt).toContain("Do not mirror the speaker's mood");
   expect(prompt).toContain("do not turn it into a speak-direction");
 });
+
+it("teaches silent memory use, deep-recall judgment, voice acknowledgement, and learned proactivity", () => {
+  const prompt = buildTessSystemPrompt({
+    toolNames: [
+      "search_memory",
+      "lookup_timeline",
+      "lookup_knowledge_graph",
+      "lookup_project_memory",
+    ],
+  });
+  expect(prompt).toContain("Use memory silently");
+  expect(prompt).toContain("Fast path first");
+  expect(prompt).toContain("search_memory");
+  expect(prompt).toContain("lookup_timeline");
+  expect(prompt).toContain("lookup_knowledge_graph");
+  expect(prompt).toContain("lookup_project_memory");
+  expect(prompt).toContain("brief natural acknowledgement");
+  expect(prompt).toContain("learned proactivity meter");
+  expect(prompt).not.toContain("at most three per day");
+});
