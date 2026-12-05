@@ -28,7 +28,7 @@ T3 Code is an open-source control plane for coding agents. It gives the coding a
 1. **Install T3 Code** on the machine where your agents will run ([Install T3 Code](./install.md)).
 2. **Set up at least one agent** via the [Welcome page](./welcome-page.md) or **Settings → Providers** (for example, `claude auth login` or `codex login`).
 3. **Open or clone a project** and start a thread ([Working with threads](./thread-sidebar.md)).
-4. **Optional — connect your phone or another computer**: Run `t3 up --lan` on the host and pair it over LAN, Tailscale, or SSH ([Remote access](./remote-access.md)).
+4. **Optional — connect your phone or another computer**: Run `tess up --lan` on the host and pair it over LAN, Tailscale, or SSH ([Remote access](./remote-access.md)).
 
 ---
 
@@ -36,7 +36,7 @@ T3 Code is an open-source control plane for coding agents. It gives the coding a
 
 ### Getting started
 
-- [Install T3 Code](./install.md) — Desktop app, `t3` CLI, mobile app, WSL, and provider setup.
+- [Install T3 Code](./install.md) — Desktop app, `tess` CLI, mobile app, WSL, and provider setup.
 - [Welcome page](./welcome-page.md) — First-run setup and importing existing Claude, Codex, and Pi sessions.
 - [FAQ](./faq.md) — Common questions on pricing, subscriptions, privacy, limits, and troubleshooting.
 - [Threads from older T3 Code versions](./thread-migration.md) — V1 → V2 database migration and recovery backups.
@@ -94,18 +94,18 @@ T3 Code is an open-source control plane for coding agents. It gives the coding a
 
 - [Remote access](./remote-access.md) — LAN/Tailscale pairing, desktop SSH, multi-route failover, load balancing, and linked environments.
 - [Mobile notifications](./mobile-notifications.md) — Push alerts, iOS Live Activities/widgets, and Android Live Updates.
-- [Outside agents](./outside-agents.md) — Connecting Claude Code, Codex, ChatGPT, or bots to T3 Code over MCP, plus `t3 thread` host scripting.
+- [Outside agents](./outside-agents.md) — Connecting Claude Code, Codex, ChatGPT, or bots to T3 Code over MCP, plus `tess thread` host scripting.
 - [Secrets](./secrets.md) — 1Password CLI references and private in-thread agent secret cards.
 - [1Password service account](./secrets-1password-service-account.md) — Headless 1Password setup with a service account token.
 - [1Password Connect](./secrets-1password-connect.md) — Headless 1Password setup with a Connect server.
 
 ### Operations, monitoring & admin
 
-- [Running T3 Code in the background](./background-service.md) — Background user service, `service.env`, Linux OOM protection, and `t3 doctor`.
+- [Running T3 Code in the background](./background-service.md) — Background user service, `service.env`, Linux OOM protection, and `tess doctor`.
 - [Updating T3 Code](./updating.md) — Updating desktop, servers, providers, Stable/Nightly tracks, and restart continuation.
 - [Usage and limits](./usage.md) — Token/cost tracking, custom model pricing, pooled subscription quotas, CLIProxyAPI hubs, and HTTP quota sources.
-- [Maintenance, power, and diagnostics](./diagnostics.md) — Background activity profiles, keep awake, Diagnostics UI, and `t3 trace`.
-- [CLI reference (`t3`)](./cli.md) — Complete overview of `t3` subcommands.
+- [Maintenance, power, and diagnostics](./diagnostics.md) — Background activity profiles, keep awake, Diagnostics UI, and `tess trace`.
+- [CLI reference (`tess`)](./cli.md) — Complete overview of `tess` subcommands.
 - [Product usage data and diagnostics](./telemetry.md) — Telemetry opt-outs, mobile diagnostics, and OTLP export.
 - [Managed policy](./managed-policy.md) — Machine-wide enterprise configuration via JSON, macOS profiles, and Windows GPO/registry.
 - [Open source licenses](./open-source-licenses.md) — Viewing third-party license notices in the app.
