@@ -40,6 +40,7 @@ it("covers every required injection slot exactly once", () => {
     "core identity and profile card",
     "the Now block",
     "Tess's own state",
+    "the scene",
     "pending notifications",
     "stated preferences",
     "session summary",
