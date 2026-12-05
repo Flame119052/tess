@@ -9,6 +9,8 @@ STAGED="$STATE/staged"
 PENDING="$STATE/pending"
 FAILED_ATTEMPTS="$STATE/failed-attempts"
 APP="$tmp/$APP_NAME"
+USERDATA="$tmp/userdata"
+mkdir -p "$USERDATA"
 LOG="$STATE/tess-ship.log"
 mkdir -p "$STATE"
 APP_IS_RUNNING=0
@@ -160,6 +162,22 @@ api_releases() { releases_json "$foreign"; }
 [[ ! -e "$STAGED" ]] || die "a build with another repository's update feed was staged"
 [[ ! -e "$STAGED.new" ]] || die "a refused build left a partial staging directory"
 print "PASS a build carrying another repository's update feed is refused"
+
+rm -rf "$STAGED"
+transition=0.1.12-nightly.20261206.2
+make_bundle "$APP" "$installed"
+/usr/libexec/PlistBuddy -c "Add :CFBundleName string Before Rename" "$APP/Contents/Info.plist"
+make_zip "$transition" ""
+api_releases() { releases_json "$transition"; }
+(cmd_check >>"$tmp/check.log" 2>&1) && die "an identity change was staged without verified logins"
+[[ ! -e "$STAGED" && ! -e "$STAGED.new" ]] || die "the unverified update left a staged app"
+grep -Fq 'Open Tess once on this version so it can move your saved logins, then quit again.' "$LOG"
+print -r -- '{"version":1,"verifiedAt":"2026-12-05T00:00:00.000Z"}' >"$USERDATA/.safe-storage-verified"
+cmd_check >>"$tmp/check.log" 2>&1
+[[ "$(staged_version)" == "$transition" ]] || die "the login marker did not allow the identity change"
+make_bundle "$APP" "$installed"
+rm -f "$USERDATA/.safe-storage-verified"
+print 'PASS an identity change stages only after verifying the saved logins'
 
 # hold blocks staging.
 rm -rf "$STAGED"
