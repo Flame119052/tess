@@ -57,6 +57,7 @@ import {
   resolveQuery,
   selectMemories,
   selectionForMode,
+  compareCallEval,
   selectionForSlot,
   SpeculativeRetrieval,
   type ContextCandidate,
@@ -73,6 +74,7 @@ import {
   type GraphFact,
   type RetrievedMemory,
   type RetrievalSettings,
+  type SceneThresholds,
 } from "@t3tools/tess-kernel";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -90,6 +92,7 @@ import { ServerConfig } from "../../config.ts";
 import { TessKernelService } from "../TessKernelService.ts";
 import { TessLiveAwarenessService } from "../TessLiveAwarenessService.ts";
 import { TESS_OWNER_MEMORY_SCOPE } from "../TessMemoryService.ts";
+import { callEvalUrl, scoreVoiceCalls } from "./CallEval.ts";
 import { TessEmbedder } from "./TessEmbedder.ts";
 import { TessReranker } from "./TessReranker.ts";
 import { defaultRoles, judgeFamilyConflict, makeRoleCaller } from "./TessMindModels.ts";
@@ -221,7 +224,7 @@ export class TessMindService extends Context.Service<
       TessMindError
     >;
     /** The runtime's voice-coordinator warm-up, when a runtime is wired up. */
-    readonly setVoiceWarm: (warm: TessVoiceWarm | null) => void;
+    readonly setVoiceWarm?: (warm: TessVoiceWarm | null) => void;
     readonly contextPreview: (
       input: Omit<TessMindContextInput, "windowText">,
     ) => Effect.Effect<TessMindContextPreview>;
@@ -328,6 +331,12 @@ export const layer = Layer.effect(
     const liveOption = yield* Effect.serviceOption(TessLiveAwarenessService);
     const callRole = yield* makeRoleCaller;
     const httpClientOption = yield* Effect.serviceOption(HttpClient.HttpClient);
+    /** The sealed held-out calls, graded by the voice lab; null when no grader is reachable. */
+    const callEvalScoreFrom = (thresholds: SceneThresholds) => {
+      const url = callEvalUrl();
+      if (url === null || Option.isNone(httpClientOption)) return Effect.succeed(null);
+      return scoreVoiceCalls({ url, client: httpClientOption.value, thresholds });
+    };
     const events = yield* PubSub.unbounded<TessMindEvent>();
     const dreaming = yield* Ref.make(false);
     const fail = (code: TessMindErrorCode) => (error: unknown) =>
@@ -1333,21 +1342,58 @@ export const layer = Layer.effect(
         if (yield* Ref.getAndSet(dreaming, true))
           return result("skipped", { detail: "already dreaming" });
         return yield* Effect.gen(function* () {
-          const consolidateDeterministic = (actor: string) =>
-            run((mind) => {
-              const sceneDecisionOutcome = mind.dream.consolidateSceneDecisions({ actor });
-              const proactivityOutcome = mind.dream.consolidateProactivity({ actor });
-              return [
-                ...(sceneDecisionOutcome?.entry ? [sceneDecisionOutcome.entry] : []),
-                ...(proactivityOutcome?.entry ? [proactivityOutcome.entry] : []),
+          /**
+           * The night's deterministic calibration, gated. Each change is one review-journal entry,
+           * scored against the sealed held-out calls before and after: a change that costs a call
+           * he made, or invents one he did not, is rolled back through that same entry. The grader
+           * is the voice lab's; when it is away the change stands, unscored.
+           */
+          const consolidateDeterministic = Effect.fn("TessMindService.consolidateDeterministic")(
+            function* (actor: string) {
+              const before = yield* callEvalScoreFrom(
+                yield* run((mind) => mind.sceneDecisions.thresholds()),
+              );
+              const outcome = yield* run((mind) => ({
+                scene: mind.dream.consolidateSceneDecisions({ actor }),
+                proactivity: mind.dream.consolidateProactivity({ actor }),
+              }));
+              const entries = [
+                ...(outcome.scene?.entry ? [outcome.scene.entry] : []),
+                ...(outcome.proactivity?.entry ? [outcome.proactivity.entry] : []),
               ];
-            }).pipe(
-              Effect.tap((entries) =>
-                Effect.forEach(entries, (entry) => publish({ type: "review_changed", entry }), {
-                  discard: true,
-                }),
-              ),
-            );
+              if (outcome.scene?.entry) {
+                const after = yield* callEvalScoreFrom(outcome.scene.thresholds);
+                const verdict = compareCallEval(before, after);
+                if (!verdict.keep) {
+                  const rolled = yield* run((mind) =>
+                    mind.reviews.decide({
+                      id: outcome.scene!.entry!.id,
+                      decision: "rollback",
+                      expectedRevision: outcome.scene!.entry!.revision,
+                      reason: verdict.reason,
+                    }),
+                  ).pipe(Effect.orElseSucceed(() => null));
+                  if (rolled) entries[0] = rolled;
+                } else {
+                  const kept = yield* run((mind) =>
+                    mind.reviews.decide({
+                      id: outcome.scene!.entry!.id,
+                      decision: "accept",
+                      expectedRevision: outcome.scene!.entry!.revision,
+                      reason: verdict.reason,
+                    }),
+                  ).pipe(Effect.orElseSucceed(() => null));
+                  if (kept) entries[0] = kept;
+                }
+              }
+              yield* Effect.forEach(
+                entries,
+                (entry) => publish({ type: "review_changed", entry }),
+                { discard: true },
+              );
+              return entries;
+            },
+          );
           const ready = yield* kernel
             .run((stores) => {
               const control = stores.dreamControl.get();

@@ -155,6 +155,18 @@ export {
   type SpeakDecision,
 } from "./mind/SceneDecisionStats.ts";
 export {
+  DEFAULT_LEARNING_CLIP_ROWS,
+  LearningClips,
+  type LearningClip,
+  type LearningClipKind,
+} from "./mind/LearningClips.ts";
+export {
+  callEvalCandidate,
+  compareCallEval,
+  type CallEvalScore,
+  type CallEvalVerdict,
+} from "./mind/CallEval.ts";
+export {
   ProactivityMeter,
   timeOfDayBucket,
   type ContextProactivityBucket,

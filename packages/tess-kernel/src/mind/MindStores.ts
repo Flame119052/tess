@@ -5,6 +5,7 @@ import { InjectionJournal } from "./AdaptiveRetrieval.ts";
 import { DreamApplier } from "./DreamV2.ts";
 import { MindEventLog } from "./EventLog.ts";
 import { HybridRetriever } from "./HybridRetriever.ts";
+import { LearningClips } from "./LearningClips.ts";
 import { KnowledgeGraph } from "./KnowledgeGraph.ts";
 import { MoodBaseline } from "./MoodBaseline.ts";
 import { OwnerModel } from "./OwnerModel.ts";
@@ -26,6 +27,8 @@ export interface MindStores {
   readonly persona: Persona;
   readonly proactivity: ProactivityMeter;
   readonly sceneDecisions: SceneDecisionStats;
+  /** What a future name-head retrain should listen to; bounded, and no audio yet. */
+  readonly clips: LearningClips;
   /** Which injected memories replies used, and when an injection missed; ids only. */
   readonly injection: InjectionJournal;
   readonly retriever: HybridRetriever;
@@ -115,6 +118,7 @@ function eraseMind(
   rawInput: MindErasure,
   dryRun = false,
   sceneDecisions?: SceneDecisionStats,
+  clips?: LearningClips,
 ): MindErasureResult {
   const input: MindErasure = {
     ...rawInput,
@@ -128,6 +132,7 @@ function eraseMind(
   return db.transaction(() => {
     const eventBodies = events.erase(input);
     const sceneEvents = sceneDecisions?.eraseTimeRange(input) ?? 0;
+    clips?.eraseTimeRange(input);
     const gone = new Set(input.memoryIds ?? []);
     for (const token of tokensOf(input))
       for (const r of db.sql
@@ -243,7 +248,12 @@ function eraseMind(
   });
 }
 
-function remainingMind(db: TessDatabase, input: MindErasure, sceneDecisions?: SceneDecisionStats) {
+function remainingMind(
+  db: TessDatabase,
+  input: MindErasure,
+  sceneDecisions?: SceneDecisionStats,
+  clips?: LearningClips,
+) {
   const sessions = JSON.stringify(input.sessionIds ?? []);
   const from = input.from ?? input.since ?? 0;
   const to = input.to ?? input.until ?? Number.MAX_SAFE_INTEGER;
@@ -260,7 +270,9 @@ function remainingMind(db: TessDatabase, input: MindErasure, sceneDecisions?: Sc
       : 0;
   const scalar = (sql: string, ...args: (string | number)[]) =>
     Number(db.sql.prepare(sql).get(...args)?.n ?? 0);
+  const clipRows = ranged && clips ? clips.countInRange({ from, to }) : 0;
   return (
+    clipRows +
     sceneEvents +
     tokenMatches(db, input).length +
     scalar(
@@ -293,6 +305,7 @@ export function createMindStores(
   const events = new MindEventLog(db);
   const proactivity = new ProactivityMeter(db);
   const sceneDecisions = new SceneDecisionStats(db);
+  const clips = new LearningClips(db);
   return {
     events,
     erase: (input) => {
@@ -315,13 +328,13 @@ export function createMindStores(
     },
     previewErase: (input) => {
       try {
-        return eraseMind(db, events, input, true, sceneDecisions);
+        return eraseMind(db, events, input, true, sceneDecisions, clips);
       } catch (error) {
         if (error instanceof DryRun) return error.result;
         throw error;
       }
     },
-    remaining: (input) => remainingMind(db, input, sceneDecisions),
+    remaining: (input) => remainingMind(db, input, sceneDecisions, clips),
     policyProbes: () => policyProbeSet(db),
     reviews,
     graph,
@@ -331,6 +344,7 @@ export function createMindStores(
     persona: new Persona(db),
     proactivity,
     sceneDecisions,
+    clips,
     injection: new InjectionJournal(db),
     retriever: new HybridRetriever(db, graph),
     dream: new DreamApplier(db, {
@@ -341,6 +355,7 @@ export function createMindStores(
       journal: reviews,
       proactivity,
       sceneDecisions,
+      clips,
     }),
     kv: {
       get: (key) => {

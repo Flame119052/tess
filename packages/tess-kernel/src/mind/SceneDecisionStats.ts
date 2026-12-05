@@ -7,6 +7,7 @@ import type {
   ProactivityMeter,
   ProactivityMeterState,
 } from "./ProactivityMeter.ts";
+import type { LearningClips, LearningClipKind } from "./LearningClips.ts";
 import { timeOfDayBucket } from "./ProactivityMeter.ts";
 import type { MindReviewEntry, MindReviewJournal } from "./ReviewJournal.ts";
 import { ensureMindSchema } from "./schema.ts";
@@ -216,6 +217,30 @@ const proactivityOutcome = (reaction: SceneReaction): ProactivityFeedbackEvent["
   }
 };
 
+/** A miss or a false call is worth listening to again; a call she answered rightly, less so. */
+const clipKind = (event: SceneDecisionEvent): LearningClipKind | null => {
+  if (event.reaction === "repeated") return "miss";
+  if (event.reaction === "not_now" || event.reaction === "ignored")
+    return SPOKEN_DECISIONS.has(event.decision) ? "false_call" : null;
+  return event.reaction === "engaged" && event.sceneState !== "owner_alone" ? "call" : null;
+};
+
+function recordClips(clips: LearningClips, events: readonly SceneDecisionEvent[]) {
+  const since = Math.min(...events.map((event) => event.at));
+  const span = Math.max(1, Math.max(...events.map((event) => event.at)) - since);
+  for (const event of events) {
+    const kind = clipKind(event);
+    if (kind === null) continue;
+    clips.record({
+      momentId: event.momentId,
+      kind,
+      sceneState: event.sceneState,
+      at: event.at,
+      recent: 1 - (event.at - since) / span,
+    });
+  }
+}
+
 const copyThresholds = (state: SceneDecisionStatsState): SceneThresholds => ({
   name_fusion_threshold: Object.fromEntries(
     SCENE_STATES.map((scene) => [scene, state.scenes[scene].name_fusion_threshold]),
@@ -393,6 +418,8 @@ export class SceneDecisionStats {
     readonly proactivity: ProactivityMeter;
     readonly actor: string;
     readonly now?: number;
+    /** Where a name-head retrain's later clips are recorded; the retrain itself is still a stub. */
+    readonly clips?: LearningClips;
   }): SceneDecisionDreamConsolidation {
     const now = input.now ?? this.#db.now();
     const events = this.pending();
@@ -489,6 +516,7 @@ export class SceneDecisionStats {
       }
       nextStats = { ...nextStats, scenes, updated: now };
 
+      if (input.clips) recordClips(input.clips, events);
       this.#putKv(
         snapshotKey(sceneRef),
         JSON.stringify({ before: beforeStats, after: nextStats }),

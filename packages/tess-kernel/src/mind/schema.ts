@@ -83,6 +83,14 @@ const mindSchema = `
   CREATE TABLE IF NOT EXISTS mind_kv (
     key TEXT PRIMARY KEY, value TEXT NOT NULL, revision INTEGER NOT NULL, updated INTEGER NOT NULL
   ) STRICT;
+
+  -- What a future name-head retrain should listen to. Ids and labels only: audio is not kept here.
+  CREATE TABLE IF NOT EXISTS mind_clips (
+    id TEXT PRIMARY KEY, moment_id TEXT NOT NULL, kind TEXT NOT NULL,
+    scene_state TEXT NOT NULL, value REAL NOT NULL, at INTEGER NOT NULL
+  ) STRICT;
+  CREATE UNIQUE INDEX IF NOT EXISTS mind_clips_moment ON mind_clips(moment_id);
+  CREATE INDEX IF NOT EXISTS mind_clips_value ON mind_clips(value, at);
 `;
 
 const ready = new WeakSet<TessDatabase>();

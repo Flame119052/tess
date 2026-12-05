@@ -6,6 +6,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { PersonalMemoryStore } from "../memory/PersonalMemoryStore.ts";
 import { TessDatabase } from "../storage/TessDatabase.ts";
+import { compareCallEval } from "./CallEval.ts";
 import { createMindStores } from "./MindStores.ts";
 
 function makeMind(startMs = Date.UTC(2026, 11, 5, 9, 0, 0)) {
@@ -256,6 +257,121 @@ describe("SceneDecisionStats dreaming", () => {
       });
       expect(mind.sceneDecisions.thresholds()).toEqual(beforeThresholds);
       expect(mind.proactivity.state()).toEqual(beforeMeter);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("SceneDecisionStats keep or rollback", () => {
+  const day = Date.UTC(2026, 11, 5, 9, 0, 0);
+
+  const dayOfOutcomes = () => {
+    const made = makeMind(day);
+    for (let index = 0; index < 6; index++) {
+      record(
+        made.mind,
+        { sceneState: "others_present", decision: "answer", reaction: "ignored" },
+        index,
+        day,
+      );
+      record(
+        made.mind,
+        { sceneState: "owner_alone", decision: "silent", reaction: "repeated" },
+        index + 100,
+        day,
+      );
+      record(
+        made.mind,
+        { sceneState: "on_call", decision: "answer", reaction: "engaged" },
+        index + 200,
+        day,
+      );
+    }
+    return made;
+  };
+
+  it("keeps a calibration the held-out calls did not lose on", () => {
+    const { mind, cleanup } = dayOfOutcomes();
+    try {
+      const dream = mind.dream.consolidateSceneDecisions({
+        actor: "dream:test",
+        now: day + 86_400_000,
+      });
+      const entry = dream!.entry!;
+      const calibrated = mind.sceneDecisions.thresholds();
+      // The gate grades before and after; no worse on either count keeps the change.
+      const verdict = compareCallEval(
+        { takes: 26, caught: 18, falseCalls: 3 },
+        { takes: 26, caught: 18, falseCalls: 3 },
+      );
+      expect(verdict.keep).toBe(true);
+      const kept = mind.reviews.decide({
+        id: entry.id,
+        decision: "accept",
+        expectedRevision: entry.revision,
+        reason: verdict.reason,
+      });
+      expect(kept.status).toBe("accepted");
+      expect(mind.sceneDecisions.thresholds()).toEqual(calibrated);
+      expect(kept.reason).toContain("held-out");
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("rolls the whole night's change back when the held-out calls regress", () => {
+    const { mind, cleanup } = dayOfOutcomes();
+    try {
+      const beforeThresholds = mind.sceneDecisions.thresholds();
+      const beforeMeter = mind.proactivity.state();
+      const dream = mind.dream.consolidateSceneDecisions({
+        actor: "dream:test",
+        now: day + 86_400_000,
+      });
+      const entry = dream!.entry!;
+      const verdict = compareCallEval(
+        { takes: 26, caught: 18, falseCalls: 3 },
+        { takes: 26, caught: 15, falseCalls: 3 },
+      );
+      expect(verdict.keep).toBe(false);
+      const rolled = mind.reviews.decide({
+        id: entry.id,
+        decision: "rollback",
+        expectedRevision: entry.revision,
+        reason: verdict.reason,
+      });
+      expect(rolled.status).toBe("rolled_back");
+      // Thresholds and the interruption tolerance both go back, not just the thresholds.
+      expect(mind.sceneDecisions.thresholds()).toEqual(beforeThresholds);
+      expect(mind.proactivity.state()).toEqual(beforeMeter);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("records what a later name-head retrain should listen to, once per moment", () => {
+    const { mind, cleanup } = dayOfOutcomes();
+    try {
+      expect(mind.clips.size).toBe(0);
+      mind.dream.consolidateSceneDecisions({ actor: "dream:test", now: day + 86_400_000 });
+      // Misses and false calls are worth another listen; answered calls count for less.
+      const clips = mind.clips.pending(64);
+      expect(clips.length).toBeGreaterThan(0);
+      expect(clips.length).toBeLessThanOrEqual(mind.clips.maxRows);
+      expect(new Set(clips.map((clip) => clip.momentId)).size).toBe(clips.length);
+      expect(clips.some((clip) => clip.kind === "miss")).toBe(true);
+      expect(clips.some((clip) => clip.kind === "false_call")).toBe(true);
+      // The same moment never lands twice, however many dreams pass over it.
+      mind.sceneDecisions.record({
+        momentId: clips[0]!.momentId,
+        sceneState: "owner_alone",
+        decision: "silent",
+        reaction: "repeated",
+        now: day + 200_000_000,
+      });
+      mind.dream.consolidateSceneDecisions({ actor: "dream:test", now: day + 200_000_000 });
+      expect(mind.clips.size).toBe(clips.length);
     } finally {
       cleanup();
     }

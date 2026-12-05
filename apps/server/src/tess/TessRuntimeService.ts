@@ -631,7 +631,7 @@ const make = Effect.gen(function* () {
    * nothing and answers as before.
    */
   if (Option.isSome(mind))
-    mind.value.setVoiceWarm((_text: string) =>
+    mind.value.setVoiceWarm?.((_text: string) =>
       readConfig().pipe(
         Effect.flatMap((config) =>
           warmSubscriptionSession(DEFAULT_TESS_SESSION_ID, config).pipe(Effect.asVoid),

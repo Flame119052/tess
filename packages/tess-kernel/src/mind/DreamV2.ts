@@ -11,6 +11,7 @@ import type {
   ProactivityMeter,
 } from "./ProactivityMeter.ts";
 import type { MindReviewEntry, MindReviewJournal } from "./ReviewJournal.ts";
+import type { LearningClips } from "./LearningClips.ts";
 import type { SceneDecisionDreamConsolidation, SceneDecisionStats } from "./SceneDecisionStats.ts";
 import type { SkillLibrary } from "./SkillLibrary.ts";
 import { ensureMindSchema } from "./schema.ts";
@@ -256,6 +257,7 @@ interface DreamStores {
   readonly journal: MindReviewJournal;
   readonly proactivity?: ProactivityMeter;
   readonly sceneDecisions?: SceneDecisionStats;
+  readonly clips?: LearningClips;
 }
 
 export class DreamApplier {
@@ -317,6 +319,7 @@ export class DreamApplier {
       journal: this.stores.journal,
       proactivity: this.stores.proactivity,
       actor: input.actor,
+      ...(this.stores.clips ? { clips: this.stores.clips } : {}),
       ...(input.now !== undefined ? { now: input.now } : {}),
     });
   }
