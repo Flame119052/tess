@@ -265,6 +265,35 @@ it.layer(NodeServices.layer)("Devin usage limits", (it) => {
     }),
   );
 
+  it.effect("keeps a pooled account id stable when the same key is stored in another file", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const files = [
+        path.join(home, "machine-a", "ada.json"),
+        path.join(home, "machine-b", "work.json"),
+      ];
+      for (const file of files) {
+        yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+        yield* writeJson(file, { type: "devin", api_key: "fixture-same-key" });
+      }
+      const server = quotaServer(() => status({ dailyQuotaRemainingPercent: 50 }));
+      const readAccount = (file: string) =>
+        Effect.gen(function* () {
+          const reader = yield* makeDevinUsageLimitsReader({
+            HOME: home,
+            [DEVIN_POOL_ACCOUNTS_ENV]: JSON.stringify([file]),
+          }).pipe(Effect.provideService(HttpClient.HttpClient, server.client));
+          return yield* reader.read;
+        });
+
+      const [first, second] = yield* Effect.all([readAccount(files[0]!), readAccount(files[1]!)]);
+      expect(first.pooledAccounts?.[0]?.id).toBe(second.pooledAccounts?.[0]?.id);
+      expect(first.windows[0]?.id).toBe(second.windows[0]?.id);
+    }),
+  );
+
   it.effect("requires the native credential origin and prefers an API key variable", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

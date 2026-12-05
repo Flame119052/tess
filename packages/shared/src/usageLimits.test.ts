@@ -510,6 +510,115 @@ describe("pools", () => {
     expect(collectLimitAccounts(input)).toHaveLength(1);
   });
 
+  it("merges identical Antigravity windows read through different machine credentials", () => {
+    const antigravity = ProviderDriverKind.make("antigravity");
+    const windows = [
+      {
+        id: "3p-5h",
+        kind: "session" as const,
+        label: "Claude & GPT · 5-hour",
+        usedPercent: 100,
+        resetsAt: "2026-09-03T15:42:00.000Z",
+        windowDurationMins: 300,
+      },
+      {
+        id: "gemini-5h",
+        kind: "session" as const,
+        label: "Gemini · 5-hour",
+        usedPercent: 15,
+        resetsAt: "2026-09-03T14:16:00.000Z",
+        windowDurationMins: 300,
+      },
+      {
+        id: "3p-weekly",
+        kind: "weekly" as const,
+        label: "Claude & GPT · Weekly",
+        usedPercent: 91,
+        resetsAt: "2026-09-09T10:52:06.000Z",
+        windowDurationMins: 10_080,
+      },
+      {
+        id: "gemini-weekly",
+        kind: "weekly" as const,
+        label: "Gemini · Weekly",
+        usedPercent: 83,
+        resetsAt: "2026-09-09T09:10:18.000Z",
+        windowDurationMins: 10_080,
+      },
+    ];
+    const reading = (credentialFingerprint: string, checkedAt: string) =>
+      provider({
+        driver: antigravity,
+        instanceId: ProviderInstanceId.make("antigravity"),
+        auth: { status: "authenticated" },
+        usageLimits: { checkedAt, credentialFingerprint, windows },
+      });
+    const input = new Map([
+      [
+        EnvironmentId.make("env-a"),
+        { ...laptop, serverConfig: { providers: [reading("mac-token", checkedAt)] } },
+      ],
+      [
+        EnvironmentId.make("env-b"),
+        {
+          entry: { target: { label: "omarchy" } },
+          serverConfig: {
+            providers: [reading("omarchy-token", "2026-09-03T11:01:00.000Z")],
+          },
+        },
+      ],
+    ]);
+
+    const accounts = collectLimitAccounts(input);
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]?.environments).toEqual([
+      { environmentId: "env-a", label: "Laptop" },
+      { environmentId: "env-b", label: "omarchy" },
+    ]);
+    const [pool] = collectLimitPools(accounts, now);
+    expect(pool?.windows).toHaveLength(4);
+    expect(pool?.windows.every((window) => window.members.length === 1)).toBe(true);
+  });
+
+  it("labels same-named accounts by machine when their windows cannot prove one login", () => {
+    const antigravity = ProviderDriverKind.make("antigravity");
+    const reading = (credentialFingerprint: string) =>
+      provider({
+        driver: antigravity,
+        instanceId: ProviderInstanceId.make("antigravity"),
+        auth: { status: "authenticated" },
+        usageLimits: {
+          checkedAt,
+          credentialFingerprint,
+          windows: [
+            { ...window, id: "gemini-weekly", usedPercent: 20, resetsAt: undefined },
+            { ...window, id: "gemini-5h", usedPercent: 20, resetsAt: undefined },
+          ],
+        },
+      });
+    const accounts = collectLimitAccounts(
+      new Map([
+        [
+          EnvironmentId.make("env-a"),
+          { ...laptop, serverConfig: { providers: [reading("mac-token")] } },
+        ],
+        [
+          EnvironmentId.make("env-b"),
+          {
+            entry: { target: { label: "omarchy" } },
+            serverConfig: { providers: [reading("omarchy-token")] },
+          },
+        ],
+      ]),
+    );
+
+    expect(accounts).toHaveLength(2);
+    expect(accounts.map((account) => account.displayName)).toEqual([
+      "Antigravity · Laptop",
+      "Antigravity · omarchy",
+    ]);
+  });
+
   it("merges a local Antigravity login with its hub account by Google account fingerprint", () => {
     const antigravity = ProviderDriverKind.make("antigravity");
     const local = provider({
@@ -1079,6 +1188,55 @@ describe("pools", () => {
         (window) => window.id,
       ),
     ).toEqual(["weekly", "weekly:secondary"]);
+  });
+
+  it("merges the same pooled Devin account read on two machines by its stable account id", () => {
+    const input = new Map([
+      [
+        EnvironmentId.make("env-a"),
+        {
+          ...laptop,
+          serverConfig: {
+            providers: [
+              devinPoolProvider(
+                devinPooledUsageLimits({
+                  adaDaily: 20,
+                  adaWeekly: 30,
+                  bobDaily: 50,
+                  bobWeekly: 60,
+                }),
+              ),
+            ],
+          },
+        },
+      ],
+      [
+        EnvironmentId.make("env-b"),
+        {
+          entry: { target: { label: "omarchy" } },
+          serverConfig: {
+            providers: [
+              devinPoolProvider(
+                devinPooledUsageLimits({
+                  adaDaily: 25,
+                  adaWeekly: 31,
+                  bobDaily: 50,
+                  bobWeekly: 60,
+                }),
+              ),
+            ],
+          },
+        },
+      ],
+    ]);
+
+    const accounts = collectLimitAccounts(input);
+    expect(accounts).toHaveLength(2);
+    const ada = accounts.find((account) => account.displayName === "Ada");
+    expect(ada?.environments).toEqual([
+      { environmentId: "env-a", label: "Laptop" },
+      { environmentId: "env-b", label: "omarchy" },
+    ]);
   });
 
   it("keeps pooled Devin accounts visible at zero remaining and pools their Daily and Weekly bars", () => {

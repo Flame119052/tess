@@ -168,6 +168,22 @@ function bucketToWindow(
   };
 }
 
+function sameQuotaWindow(
+  left: ServerProviderUsageWindow,
+  right: ServerProviderUsageWindow,
+): boolean {
+  return (
+    left.kind === right.kind &&
+    left.usedPercent === right.usedPercent &&
+    left.resetsAt === right.resetsAt &&
+    left.windowDurationMins === right.windowDurationMins
+  );
+}
+
+function isClaudeOrGptModelBucket(id: string): boolean {
+  return id.startsWith("claude-") || id.startsWith("gpt-");
+}
+
 export function antigravityQuotaWindows(
   payload: unknown,
   requestedAt?: number,
@@ -193,7 +209,14 @@ export function antigravityQuotaWindows(
       }
     }
   }
-  return [...windows.values()];
+  const all = [...windows.values()];
+  return all.filter(
+    (window) =>
+      !isClaudeOrGptModelBucket(window.id) ||
+      !all.some(
+        (groupWindow) => groupWindow.id.startsWith("3p-") && sameQuotaWindow(groupWindow, window),
+      ),
+  );
 }
 
 export function parseAntigravityQuotaCommandOutput(

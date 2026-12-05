@@ -70,6 +70,8 @@ interface Credential {
 }
 
 const digest = (value: string) => bytesToHex(sha256(new TextEncoder().encode(value)));
+const stablePoolAccountId = (key: Redacted.Redacted<string>) =>
+  digest(`devin-usage-account:${digest(Redacted.value(key))}`).slice(0, 16);
 const credential = (
   id: string,
   key: Redacted.Redacted<string>,
@@ -187,7 +189,7 @@ export const makeDevinUsageLimitsReader = Effect.fn("makeDevinUsageLimitsReader"
           const named = account.firstName && !labels.has(account.firstName) && account.firstName;
           const label = named || `Devin ${index + 1}`;
           const entry = credential(
-            digest(account.file).slice(0, 16),
+            stablePoolAccountId(account.key),
             account.key,
             label,
             account.plan,
