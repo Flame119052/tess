@@ -189,10 +189,9 @@ describe("ElectronSafeStorage", () => {
     ),
   );
 
-  it.effect("migrates old catalog and saved-environment payloads once", () =>
+  it.effect("keeps the migrated catalog and saved environments across two fresh starts", () =>
     withSafeStorage((baseDir) =>
       Effect.gen(function* () {
-        const safeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const stateDir = path.join(baseDir, "userdata");
@@ -242,14 +241,25 @@ describe("ElectronSafeStorage", () => {
         const migratedCatalogDocument = yield* fileSystem.readFileString(catalogPath);
         const migratedEnvironmentsDocument = yield* fileSystem.readFileString(environmentsPath);
         electronSafeStorage.decryptString.mockClear();
-        yield* ElectronSafeStorage.migrateLegacyDocuments;
+        electronSafeStorage.decryptString.mockImplementation(() => {
+          throw new Error("the old Keychain item is unavailable");
+        });
+        const verifyFreshStart = withFreshSafeStorage(
+          baseDir,
+          Effect.gen(function* () {
+            yield* ElectronSafeStorage.migrateLegacyDocuments;
+            const safeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
+            assert.equal(yield* safeStorage.decryptString(migratedCatalogPayload), catalog);
+            assert.equal(yield* safeStorage.decryptString(migratedTokenPayload), "saved-token");
+          }),
+        );
+        yield* verifyFreshStart;
+        yield* verifyFreshStart;
         assert.equal(yield* fileSystem.readFileString(catalogPath), migratedCatalogDocument);
         assert.equal(
           yield* fileSystem.readFileString(environmentsPath),
           migratedEnvironmentsDocument,
         );
-        assert.equal(yield* safeStorage.decryptString(migratedCatalogPayload), catalog);
-        assert.equal(yield* safeStorage.decryptString(migratedTokenPayload), "saved-token");
         assert.equal(electronSafeStorage.decryptString.mock.calls.length, 0);
         assert.deepEqual(
           (yield* fileSystem.readDirectory(stateDir)).filter((entry) =>
