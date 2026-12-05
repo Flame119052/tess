@@ -48,7 +48,7 @@ export const AuthAccessWriteScope = "access:write" as const;
 /** Retained for decoding credentials issued while T3 Connect existed; grants no access. */
 const AuthRelayReadScope = "relay:read" as const;
 const AuthRelayWriteScope = "relay:write" as const;
-export const AuthRelayConfigureScope = "relay:configure" as const;
+const AuthRelayConfigureScope = "relay:configure" as const;
 export const AuthEnvironmentScope = Schema.Literals([
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
