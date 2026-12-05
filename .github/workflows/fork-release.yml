@@ -111,10 +111,6 @@ jobs:
       ref: ${{ inputs.commit }}
       release_channel: nightly
       relay_client_tracing: false
-      clerk_publishable_key: ""
-      clerk_jwt_template: ""
-      clerk_cli_oauth_client_id: ""
-      relay_url: ""
       label: Linux x64
       runner: ubuntu-24.04
       platform: linux
@@ -135,10 +131,6 @@ jobs:
       ref: ${{ inputs.commit }}
       release_channel: nightly
       relay_client_tracing: false
-      clerk_publishable_key: ""
-      clerk_jwt_template: ""
-      clerk_cli_oauth_client_id: ""
-      relay_url: ""
       label: macOS arm64
       runner: macos-26
       platform: mac
