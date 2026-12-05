@@ -1,7 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts";
 
-import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { canShareWithGuest } from "./guestShareAvailability";
 
@@ -16,7 +15,6 @@ export function useCanShareWithGuest(environmentId: EnvironmentId | null): boole
     canShareWithGuest(
       permitted,
       environmentId === null ? undefined : configs.get(environmentId),
-      hasCloudPublicConfig(),
     ),
   );
 }

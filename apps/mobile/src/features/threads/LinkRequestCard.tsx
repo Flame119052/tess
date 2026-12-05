@@ -505,9 +505,7 @@ function MachineRow(props: {
     ? gt("Linked")
     : machine.connected
       ? null
-      : machine.connectOnly
-        ? "T3 Connect"
-        : gt("Not connected");
+      : gt("Not connected");
   return (
     <Pressable
       accessibilityRole="radio"

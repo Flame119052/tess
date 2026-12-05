@@ -8,12 +8,10 @@ export function canShareWithGuest(
         readonly managedPolicy?: ServerConfig["managedPolicy"];
       }
     | undefined,
-  cloudConfigured = true,
 ) {
   return (
-    cloudConfigured &&
     permitted &&
     config?.settings.guestSharingEnabled === true &&
-    managedCapabilityDenial(config.managedPolicy, "connect") === undefined
+    true
   );
 }

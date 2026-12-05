@@ -29,6 +29,6 @@ describe("mobile guest sharing availability", () => {
 
   it("disables guest sharing when T3 Connect public config is absent", () => {
     const enabled = { settings: { guestSharingEnabled: true } };
-    expect(canShareWithGuest(true, enabled, false)).toBe(false);
+    expect(canShareWithGuest(true, enabled)).toBe(false);
   });
 });
