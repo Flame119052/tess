@@ -1,6 +1,6 @@
 #!/bin/zsh
-source "${0:A:h}/t3-ship"
-tmp=$(mktemp -d /private/tmp/t3-ship-test.XXXXXXXX)
+source "${0:A:h}/tess-ship"
+tmp=$(mktemp -d /private/tmp/tess-ship-test.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 STATE="$tmp/state"
 PENDING="$STATE/pending"

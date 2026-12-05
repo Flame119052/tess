@@ -47,7 +47,7 @@ export interface UpdatesHarnessOptions {
   /** Adds a WSL backend beside the primary, as on a Windows host with WSL enabled. */
   readonly wslBackend?: boolean;
   /**
-   * The t3-ship handoff a Mac build updates through. Absent means the app updates through
+   * The tess-ship handoff a Mac build updates through. Absent means the app updates through
    * electron-updater, as every other build does.
    */
   readonly shipHandoff?: {
@@ -187,8 +187,8 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     : Layer.succeed(DesktopShipHandoff.DesktopShipHandoff, {
         available: false,
         stagedVersion: Effect.succeedNone,
-        stage: () => Effect.die("unexpected t3-ship download"),
-        ensureInstallWaiter: Effect.die("unexpected t3-ship install"),
+        stage: () => Effect.die("unexpected tess-ship download"),
+        ensureInstallWaiter: Effect.die("unexpected tess-ship install"),
       } satisfies DesktopShipHandoff.DesktopShipHandoff["Service"]);
 
   let backendDesiredRunning = options.backendDesiredRunning ?? true;
@@ -368,7 +368,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     checkCount: () => checkCount,
     quitAndInstalls: () => quitAndInstallCount,
     installSteps,
-    /** Calls the app made into t3-ship, in order. */
+    /** Calls the app made into tess-ship, in order. */
     shipSteps,
     updateRestartMarkers,
     updateInProgressMarker: () =>

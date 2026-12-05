@@ -12,7 +12,7 @@ describe("isUserFacingReleaseNoteItem", () => {
     "docs(fork): shipping rules for agents",
     "chore(ci): pin the release runner",
     "fix(fork): release typecheck runs one package at a time",
-    "fix(desktop): t3-ship handoff tests typecheck again",
+    "fix(desktop): tess-ship handoff tests typecheck again",
     "fix(providers): keep periodic provider checks as before; fix sync, scan and peer-route review findings",
   ])("drops internal work: %s", (item) => {
     expect(isUserFacingReleaseNoteItem(item)).toBe(false);

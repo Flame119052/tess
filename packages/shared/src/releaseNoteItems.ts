@@ -12,7 +12,7 @@ const INTERNAL_COMMIT_TYPES = new Set([
 const INTERNAL_COMMIT_SCOPES = new Set(["ci", "fork", "release", "releases"]);
 const INTERNAL_CHANGE_TEXT = [
   /\breview findings?\b/i,
-  /\bt3-ship handoff\b/i,
+  /\bt(?:ess|3)-ship handoff\b/i,
   /\brelease workflow\b/i,
 ];
 

@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 
 import { compareSemverVersions } from "./semver.ts";
 
-// Krish's fork: servers update from the releases `t3-ship` publishes there (docs/fork/README.md).
+// Krish's fork: servers update from the releases `tess-ship` publishes there (docs/fork/README.md).
 export const CLI_RELEASE_REPOSITORY = "Flame119052/t3code";
 export const CLI_RELEASES_PAGE_URL = `https://github.com/${CLI_RELEASE_REPOSITORY}/releases`;
 export const CLI_RELEASE_CHECKSUMS_FILE = "SHA256SUMS";

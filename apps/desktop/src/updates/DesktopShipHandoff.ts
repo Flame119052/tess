@@ -1,5 +1,5 @@
 /**
- * DesktopShipHandoff - this Mac build downloads and installs updates through `scripts/fork/t3-ship`,
+ * DesktopShipHandoff - this Mac build downloads and installs updates through `scripts/fork/tess-ship`,
  * because Electron cannot install an ad-hoc-signed app. Checking stays with electron-updater, so the
  * feed still names the version and carries the notes.
  *
@@ -30,15 +30,15 @@ export class DesktopShipHandoffError extends Schema.TaggedError<DesktopShipHando
 ) {
   override get message(): string {
     return this.step === "download"
-      ? `t3-ship could not download the update: ${this.detail}`
-      : `t3-ship could not prepare the install: ${this.detail}`;
+      ? `tess-ship could not download the update: ${this.detail}`
+      : `tess-ship could not prepare the install: ${this.detail}`;
   }
 }
 
 export class DesktopShipHandoff extends Context.Service<
   DesktopShipHandoff,
   {
-    /** Darwin, with the t3-ship tool installed where the fork's setup puts it. */
+    /** Darwin, with the tess-ship tool installed where the fork's setup puts it. */
     readonly available: boolean;
     /** The version the tool has already downloaded and verified, if it has one. */
     readonly stagedVersion: Effect.Effect<Option.Option<string>>;
@@ -51,7 +51,7 @@ export class DesktopShipHandoff extends Context.Service<
 
 const { logInfo, logWarning } = DesktopObservability.makeComponentLogger("desktop-ship-handoff");
 
-/** t3-ship writes `staged/info` as `key=value` lines. */
+/** tess-ship writes `staged/info` as `key=value` lines. */
 function parseStagedVersion(raw: string): Option.Option<string> {
   const version = /^version=(.+)$/m.exec(raw)?.[1]?.trim();
   return Option.fromNullishOr(version || null);
@@ -72,7 +72,7 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
-/** t3-ship's `failed-attempts` record, written as `key=value` lines. */
+/** tess-ship's `failed-attempts` record, written as `key=value` lines. */
 interface FailedAttempt {
   readonly version: string;
   readonly attempts: number;
@@ -86,7 +86,7 @@ function parseFailedAttempt(raw: string): Option.Option<FailedAttempt> {
   return Option.some({ version, attempts, last: /^last=(.+)$/m.exec(raw)?.[1]?.trim() ?? "" });
 }
 
-/** t3-ship stops re-staging a version after this many failed launch checks (FAILED_ATTEMPT_LIMIT there). */
+/** tess-ship stops re-staging a version after this many failed launch checks (FAILED_ATTEMPT_LIMIT there). */
 const FAILED_ATTEMPT_LIMIT = 2;
 
 const make = Effect.gen(function* () {
@@ -94,43 +94,65 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
-  const tool = environment.path.join(environment.homeDirectory, ".local", "bin", "t3-ship");
-  const shipStateDir = environment.path.join(environment.homeDirectory, ".t3-ship");
-  const stagedInfoPath = environment.path.join(shipStateDir, "staged", "info");
-  const failedAttemptsPath = environment.path.join(shipStateDir, "failed-attempts");
-  const waiterPidPath = environment.path.join(shipStateDir, "waiter.pid");
-  const shipLockPath = environment.path.join(shipStateDir, "lock");
-
-  const available =
-    environment.platform === "darwin" &&
-    (yield* fileSystem.stat(tool).pipe(
+  const preferredTool = environment.path.join(
+    environment.homeDirectory,
+    ".local",
+    "bin",
+    "tess-ship",
+  );
+  const legacyTool = environment.path.join(environment.homeDirectory, ".local", "bin", "t3-ship");
+  const isExecutable = (path: string) =>
+    fileSystem.stat(path).pipe(
       Effect.map((info) => (info.mode & 0o111) !== 0),
       Effect.orElseSucceed(() => false),
-    ));
+    );
+  const preferredToolExecutable = yield* isExecutable(preferredTool);
+  const legacyToolExecutable = yield* isExecutable(legacyTool);
+  const tool = preferredToolExecutable ? preferredTool : legacyTool;
 
-  const stagedVersion = fileSystem.readFileString(stagedInfoPath).pipe(
+  const preferredStateDir = environment.path.join(environment.homeDirectory, ".tess-ship");
+  const legacyStateDir = environment.path.join(environment.homeDirectory, ".t3-ship");
+  const stateDirExists = (path: string) =>
+    fileSystem.exists(path).pipe(Effect.orElseSucceed(() => false));
+  const shipStateDir = Effect.gen(function* () {
+    if (yield* stateDirExists(preferredStateDir)) return preferredStateDir;
+    if (yield* stateDirExists(legacyStateDir)) return legacyStateDir;
+    return preferredStateDir;
+  });
+  const shipStatePath = (name: string) =>
+    Effect.map(shipStateDir, (dir) => environment.path.join(dir, name));
+  const readShipStateFile = (name: string) =>
+    Effect.flatMap(shipStatePath(name), (path) => fileSystem.readFileString(path));
+  const shipLockExists = Effect.flatMap(shipStatePath("lock"), (path) =>
+    fileSystem.exists(path).pipe(Effect.orElseSucceed(() => false)),
+  );
+
+  const available =
+    environment.platform === "darwin" && (preferredToolExecutable || legacyToolExecutable);
+
+  const stagedVersion = readShipStateFile(environment.path.join("staged", "info")).pipe(
     Effect.map(parseStagedVersion),
     Effect.orElseSucceed(() => Option.none<string>()),
   );
 
-  const failedAttempt = fileSystem.readFileString(failedAttemptsPath).pipe(
+  const failedAttempt = readShipStateFile("failed-attempts").pipe(
     Effect.map(parseFailedAttempt),
     Effect.orElseSucceed(() => Option.none<FailedAttempt>()),
   );
 
   // A refused version has failed its launch check twice already, so offering it again would only
-  // fail on the next quit; t3-ship waits for 'resume' or a newer release.
+  // fail on the next quit; tess-ship waits for 'resume' or a newer release.
   const refusalDetail = (attempt: FailedAttempt, version: string) =>
     `the last ${attempt.attempts} installs of ${version} did not pass their launch check` +
     (attempt.last ? ` (most recently ${attempt.last})` : "") +
-    `. Run 't3-ship resume' in Terminal to try again.`;
+    `. Run 'tess-ship resume' in Terminal to try again.`;
 
   const isRefused = (attempt: Option.Option<FailedAttempt>, version: string) =>
     Option.isSome(attempt) &&
     attempt.value.version === version &&
     attempt.value.attempts >= FAILED_ATTEMPT_LIMIT;
 
-  const waiterPid = fileSystem.readFileString(waiterPidPath).pipe(
+  const waiterPid = readShipStateFile("waiter.pid").pipe(
     Effect.map(parsePid),
     Effect.orElseSucceed(() => Option.none<number>()),
   );
@@ -161,10 +183,10 @@ const make = Effect.gen(function* () {
       while (true) {
         if (Option.contains(yield* stagedVersion, version)) return true;
         // A check that found the lock held (the 5-minute launchd one is downloading) exits at
-        // once, so keep waiting while any t3-ship run holds the lock.
+        // once, so keep waiting while any tess-ship run holds the lock.
         if (
           !(yield* handle.isRunning.pipe(Effect.orElseSucceed(() => true))) &&
-          !(yield* fileSystem.exists(shipLockPath).pipe(Effect.orElseSucceed(() => false)))
+          !(yield* shipLockExists)
         ) {
           // It may have staged between the two reads; one grace read settles that.
           yield* Effect.sleep(Duration.millis(500));
@@ -177,11 +199,11 @@ const make = Effect.gen(function* () {
   });
 
   const stage = Effect.fn("DesktopShipHandoff.stage")(function* (version: string) {
-    // Fail fast when t3-ship has given up on this version: staging it would hang for the
+    // Fail fast when tess-ship has given up on this version: staging it would hang for the
     // ten-minute timeout only to end in the same refused state.
     const failed = yield* failedAttempt;
     if (Option.isSome(failed) && isRefused(failed, version)) {
-      yield* logWarning("t3-ship refuses to stage the offered version again", {
+      yield* logWarning("tess-ship refuses to stage the offered version again", {
         version,
         attempts: failed.value.attempts,
       });
@@ -210,13 +232,13 @@ const make = Effect.gen(function* () {
     }
 
     const stillStaged = yield* stagedVersion;
-    yield* logWarning("t3-ship did not stage the offered update", {
+    yield* logWarning("tess-ship did not stage the offered update", {
       version,
       stagedVersion: Option.getOrNull(stillStaged),
     });
     return yield* new DesktopShipHandoffError({
       step: "download",
-      detail: `t3-ship did not stage ${version} within ${Duration.toMinutes(STAGE_TIMEOUT)} minutes. Run 't3-ship status' in Terminal for details.`,
+      detail: `tess-ship did not stage ${version} within ${Duration.toMinutes(STAGE_TIMEOUT)} minutes. Run 'tess-ship status' in Terminal for details.`,
     });
   });
 
@@ -225,7 +247,7 @@ const make = Effect.gen(function* () {
     const staged = yield* stagedVersion;
     const failed = yield* failedAttempt;
     if (Option.isSome(staged) && Option.isSome(failed) && isRefused(failed, staged.value)) {
-      yield* logWarning("t3-ship refuses to install the staged version again", {
+      yield* logWarning("tess-ship refuses to install the staged version again", {
         version: staged.value,
         attempts: failed.value.attempts,
       });
@@ -250,7 +272,7 @@ const make = Effect.gen(function* () {
             () =>
               new DesktopShipHandoffError({
                 step: "install",
-                detail: "could not read the t3-ship install exit status.",
+                detail: "could not read the tess-ship install exit status.",
               }),
           ),
         );
@@ -259,7 +281,7 @@ const make = Effect.gen(function* () {
     if (Number(exitCode) !== 0) {
       return yield* new DesktopShipHandoffError({
         step: "install",
-        detail: `t3-ship install exited ${exitCode}. Run 't3-ship status' in Terminal for details.`,
+        detail: `tess-ship install exited ${exitCode}. Run 'tess-ship status' in Terminal for details.`,
       });
     }
 
@@ -267,7 +289,7 @@ const make = Effect.gen(function* () {
     if (Option.isNone(started) || !isProcessAlive(started.value)) {
       return yield* new DesktopShipHandoffError({
         step: "install",
-        detail: "t3-ship left no waiter running, so nothing would install after quitting.",
+        detail: "tess-ship left no waiter running, so nothing would install after quitting.",
       });
     }
     yield* logInfo("install waiter running", { pid: started.value });

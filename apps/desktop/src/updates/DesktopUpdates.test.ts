@@ -1356,9 +1356,9 @@ describe("DesktopUpdates", () => {
   );
 });
 
-describe("DesktopUpdates with the t3-ship handoff", () => {
-  // The fork's Mac app is ad-hoc signed, so electron-updater checks the feed and t3-ship installs.
-  it.effect("stages the download through t3-ship without asking electron-updater to", () => {
+describe("DesktopUpdates with the tess-ship handoff", () => {
+  // The fork's Mac app is ad-hoc signed, so electron-updater checks the feed and tess-ship installs.
+  it.effect("stages the download through tess-ship without asking electron-updater to", () => {
     const staging = Deferred.makeUnsafe<void>();
     const releaseStaging = Deferred.makeUnsafe<void>();
     const harness = makeHarness({
@@ -1377,7 +1377,7 @@ describe("DesktopUpdates with the t3-ship handoff", () => {
 
         const downloadFiber = yield* updates.download.pipe(Effect.forkScoped);
         yield* Deferred.await(staging);
-        // t3-ship reports no percentage, so the download is indeterminate.
+        // tess-ship reports no percentage, so the download is indeterminate.
         const downloading = yield* updates.getState;
         assert.equal(downloading.status, "downloading");
         assert.isNull(downloading.downloadPercent);
@@ -1396,7 +1396,7 @@ describe("DesktopUpdates with the t3-ship handoff", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
-  it.effect("re-arms the install waiter on startup when t3-ship has a staged update", () => {
+  it.effect("re-arms the install waiter on startup when tess-ship has a staged update", () => {
     const harness = makeHarness({ shipHandoff: { stagedVersion: "1.2.4" } });
 
     return Effect.scoped(
@@ -1429,14 +1429,14 @@ describe("DesktopUpdates with the t3-ship handoff", () => {
     ).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("reports a failed download when t3-ship cannot stage the version", () => {
+  it.effect("reports a failed download when tess-ship cannot stage the version", () => {
     const harness = makeHarness({
       shipHandoff: {
         stage: () =>
           Effect.fail(
             new DesktopShipHandoff.DesktopShipHandoffError({
               step: "download",
-              detail: "t3-ship did not stage 1.2.4 within 10 minutes.",
+              detail: "tess-ship did not stage 1.2.4 within 10 minutes.",
             }),
           ),
       },
@@ -1456,7 +1456,7 @@ describe("DesktopUpdates with the t3-ship handoff", () => {
         const state = yield* updates.getState;
         assert.equal(state.status, "available");
         assert.equal(state.errorContext, "download");
-        assert.include(state.message ?? "", "t3-ship did not stage 1.2.4 within 10 minutes.");
+        assert.include(state.message ?? "", "tess-ship did not stage 1.2.4 within 10 minutes.");
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
@@ -1467,7 +1467,7 @@ describe("DesktopUpdates with the t3-ship handoff", () => {
         ensureInstallWaiter: Effect.fail(
           new DesktopShipHandoff.DesktopShipHandoffError({
             step: "install",
-            detail: "t3-ship install exited 1.",
+            detail: "tess-ship install exited 1.",
           }),
         ),
       },
@@ -1486,12 +1486,12 @@ describe("DesktopUpdates with the t3-ship handoff", () => {
         assert.equal(harness.quitAndInstalls(), 0);
         assert.notInclude(harness.installSteps, "appQuit");
         assert.equal(result.state.errorContext, "install");
-        assert.include(result.state.message ?? "", "t3-ship install exited 1.");
+        assert.include(result.state.message ?? "", "tess-ship install exited 1.");
       }),
     ).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("keeps electron-updater's download and quit-and-install without t3-ship", () => {
+  it.effect("keeps electron-updater's download and quit-and-install without tess-ship", () => {
     const harness = makeHarness();
 
     return Effect.scoped(

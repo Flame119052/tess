@@ -713,12 +713,12 @@ export const make = Effect.gen(function* () {
       if (state.status !== "available") {
         return { accepted: true, completed: false };
       }
-      // A build Electron cannot install - the ad-hoc-signed Mac app - is staged by t3-ship, which
+      // A build Electron cannot install - the ad-hoc-signed Mac app - is staged by tess-ship, which
       // reports no percentage, so this download is indeterminate in the UI.
       if (shipHandoff.available && state.availableVersion !== null) {
         const version = state.availableVersion;
         yield* setState(reduceDesktopUpdateStateOnDownloadStart(state, null));
-        yield* logUpdaterInfo("staging update with t3-ship", { version });
+        yield* logUpdaterInfo("staging update with tess-ship", { version });
         yield* shipHandoff.stage(version);
         yield* setState(
           reduceDesktopUpdateStateOnDownloadComplete(yield* Ref.get(updateStateRef), version),
@@ -967,11 +967,11 @@ export const make = Effect.gen(function* () {
           yield* writeUpdateInProgressMarker;
           const { downloadedVersion } = yield* Ref.get(updateStateRef);
           if (downloadedVersion !== null) yield* writeInstallRecord(downloadedVersion);
-          // t3-ship installs the staged build the moment this app quits, and reopens it. Quitting
+          // tess-ship installs the staged build the moment this app quits, and reopens it. Quitting
           // through the app's own path stops backends and tunnels before the swap.
           if (shipHandoff.available) {
             yield* shipHandoff.ensureInstallWaiter;
-            yield* logUpdaterInfo("quitting so t3-ship can install the staged update", {
+            yield* logUpdaterInfo("quitting so tess-ship can install the staged update", {
               version: downloadedVersion,
             });
             yield* electronApp.quit;
@@ -1426,7 +1426,7 @@ export const make = Effect.gen(function* () {
           yield* shipHandoff.ensureInstallWaiter.pipe(
             Effect.catchTags({
               DesktopShipHandoffError: (error) =>
-                logUpdaterWarning("could not re-arm the t3-ship install waiter", {
+                logUpdaterWarning("could not re-arm the tess-ship install waiter", {
                   errorTag: error._tag,
                   step: error.step,
                 }),
