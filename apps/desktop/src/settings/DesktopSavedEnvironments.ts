@@ -15,11 +15,12 @@ type PersistedSavedEnvironmentDesktopSsh = NonNullable<
   PersistedSavedEnvironmentRecord["desktopSsh"]
 >;
 
-interface PersistedSavedEnvironmentStorageRecord extends Omit<
+export interface PersistedSavedEnvironmentStorageRecord extends Omit<
   PersistedSavedEnvironmentRecord,
   "desktopSsh"
 > {
   readonly desktopSsh?: PersistedSavedEnvironmentDesktopSsh;
+  readonly relayManaged?: { readonly relayUrl: string };
   readonly encryptedBearerToken?: string;
 }
 
@@ -134,7 +135,7 @@ export class DesktopSavedEnvironments extends Context.Service<
   DesktopSavedEnvironments,
   {
     readonly getRegistry: Effect.Effect<
-      readonly PersistedSavedEnvironmentRecord[],
+      readonly PersistedSavedEnvironmentStorageRecord[],
       DesktopSavedEnvironmentsReadRegistryError
     >;
 
@@ -158,7 +159,6 @@ function toPersistedSavedEnvironmentRecord(
   return {
     ...nextRecord,
     ...(record.desktopSsh ? { desktopSsh: record.desktopSsh } : {}),
-    ...(record.relayManaged ? { relayManaged: record.relayManaged } : {}),
   };
 }
 
