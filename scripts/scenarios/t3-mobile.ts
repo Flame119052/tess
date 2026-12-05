@@ -23,7 +23,7 @@ const decodePrepared = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ fingerprint: Schema.String })),
 );
 
-/** The dev client built for this checkout's native code, from the shared cache. */
+/** The dev client built for this checkout's native code, from this machine's cache or a build here. */
 const devClientPath = Effect.gen(function* () {
   const path = yield* Path.Path;
   const prepared = yield* run(
