@@ -41,6 +41,7 @@ BUNDLE_ID=com.t3tools.t3code
 USERDATA="$HOME/.t3/userdata"
 LOG="$STATE/ship.log"
 PENDING="$STATE/pending"
+PREPARED="$STATE/prepared"
 FAILED_ATTEMPTS="$STATE/failed-attempts"
 # A failed launch check can be bad luck (a slow first start), so one retry is allowed; after that
 # the version is refused until 't3-ship resume' or a newer release.
@@ -93,6 +94,12 @@ take_lock() {
   print $$ >"$lock/pid"
   OWN_LOCK=1
   return 0
+}
+
+release_lock() {
+  (( OWN_LOCK )) || return 0
+  rm -rf "$STATE/lock"
+  OWN_LOCK=0
 }
 
 # zsh runs a trap set inside a function when that function returns, so the one EXIT trap lives at top level.
@@ -448,6 +455,9 @@ built=$(date '+%Y-%m-%d %H:%M')" >"$STAGED.new/info"
   rm -rf "$STAGED"
   mv "$STAGED.new" "$STAGED"
   say "staged $version."
+  if ! prepare_staged_copy "$version"; then
+    say "could not prepare $version yet; the install waiter will try again."
+  fi
 }
 
 # macOS ties granted permissions (microphone, screen recording, folders) to the code signature.
@@ -546,6 +556,36 @@ verify_bundle() {
     /usr/bin/codesign --verify --deep --strict "$1"
 }
 
+copy_bundle() {
+  /bin/cp -Rcp "$1" "$2"
+}
+
+# The quit itself has seconds, not minutes. Clone the verified staged build while Nightly is
+# still running and verify that copy too; APFS makes the clone cheap, and the later swap is a rename.
+prepare_staged_copy() { # $1=version
+  local version="$1" source="$STAGED/$APP_NAME" target="$PREPARED/$APP_NAME"
+  [[ -d "$source" ]] || return 1
+  if [[ -d "$target" ]]; then
+    if [[ "$(plist "$target" CFBundleShortVersionString)" == "$version" ]] &&
+      verify_bundle "$target" "$version"; then
+      return 0
+    fi
+    rm -rf "$PREPARED"
+  fi
+  rm -rf "$PREPARED.new"
+  mkdir -m 700 "$PREPARED.new" || return 1
+  if ! copy_bundle "$source" "$PREPARED.new/$APP_NAME"; then
+    rm -rf "$PREPARED.new"
+    return 1
+  fi
+  if ! verify_bundle "$PREPARED.new/$APP_NAME" "$version"; then
+    rm -rf "$PREPARED.new"
+    return 1
+  fi
+  mv "$PREPARED.new" "$PREPARED"
+  say "prepared $version for the next quit."
+}
+
 swap_bundles() {
   /usr/bin/python3 - "$1" "$2" <<'SWAP'
 import ctypes
@@ -610,6 +650,17 @@ recover_pending() {
 cmd_wait_and_install() {
   # A hold leaves the staged copy for Krish to install by hand once he resumes.
   [[ -f "$STATE/hold" ]] && { say "updates are on hold; left the staged copy alone."; return 0; }
+  local waiting_version; waiting_version=$(kv "$STAGED/info" version)
+  if [[ -n "$waiting_version" ]]; then
+    take_lock wait
+    recover_pending
+    if prepare_staged_copy "$waiting_version"; then
+      release_lock
+    else
+      release_lock
+      say "could not prepare $waiting_version yet; will retry when Nightly quits."
+    fi
+  fi
   while true; do
     if ! app_running; then
       sleep 3
@@ -617,6 +668,13 @@ cmd_wait_and_install() {
     fi
     sleep 5
   done
+  local quit_version quit_previous
+  quit_version=$(kv "$STAGED/info" version)
+  quit_previous=$(plist "$APP" CFBundleShortVersionString)
+  if [[ -n "$quit_version" && "$quit_previous" != "$quit_version" && -n "$quit_previous" &&
+        ! -f "$STATE/hold" && "$(refused_version)" != "$quit_version" ]]; then
+    notify "Updating T3 Code to $quit_version…"
+  fi
   WAITER=1
   take_lock wait
   recover_pending
@@ -634,11 +692,13 @@ cmd_wait_and_install() {
     return 0
   fi
   [[ -n "$previous" ]] || die "cannot identify the installed app at $APP."
-  say "$(date '+%F %T') preparing $version on the internal disk"
+  say "$(date '+%F %T') installing the prepared copy of $version"
 
-  mkdir -m 700 "$PENDING"
-  /usr/bin/ditto "$STAGED/$APP_NAME" "$PENDING/$APP_NAME"
-  verify_bundle "$PENDING/$APP_NAME" "$version" || die "the copied app failed verification; the previous app is still installed."
+  if [[ ! -d "$PREPARED/$APP_NAME" || "$(plist "$PREPARED/$APP_NAME" CFBundleShortVersionString)" != "$version" ]]; then
+    rm -rf "$PREPARED"
+    prepare_staged_copy "$version" || die "the staged app could not be prepared; the previous app is still installed."
+  fi
+  mv "$PREPARED" "$PENDING"
   if app_running; then die "Nightly was reopened during preparation; run 't3-ship install' to retry on the next quit."; fi
 
   mkdir "$PENDING/db-before"

@@ -40,7 +40,13 @@ const layerService = (home: string) =>
 // A home with an executable t3-ship that records being run, so a test can prove the handoff
 // failed fast instead of handing the version to the tool.
 const withTempHome = <A, E>(
-  run: (home: string) => Effect.Effect<A, E, DesktopShipHandoff.DesktopShipHandoff | FileSystem.FileSystem | Path.Path>,
+  run: (
+    home: string,
+  ) => Effect.Effect<
+    A,
+    E,
+    DesktopShipHandoff.DesktopShipHandoff | FileSystem.FileSystem | Path.Path
+  >,
 ) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -95,7 +101,8 @@ describe("DesktopShipHandoff", () => {
         assert.include(failure.message, "t3-ship resume");
         assert.isFalse(yield* toolRan(home));
       }),
-    ));
+    ),
+  );
 
   it.effect("still stages a version after a single failed launch check", () =>
     withTempHome((home) =>
@@ -110,7 +117,8 @@ describe("DesktopShipHandoff", () => {
 
         assert.isFalse(yield* toolRan(home));
       }),
-    ));
+    ),
+  );
 
   it.effect("ignores an unreadable failed-attempts record", () =>
     withTempHome((home) =>
@@ -125,7 +133,8 @@ describe("DesktopShipHandoff", () => {
 
         assert.isFalse(yield* toolRan(home));
       }),
-    ));
+    ),
+  );
 
   it.effect("refuses to install a staged version t3-ship stopped retrying", () =>
     withTempHome((home) =>
@@ -143,5 +152,6 @@ describe("DesktopShipHandoff", () => {
         assert.include(failure.message, "did not pass their launch check");
         assert.isFalse(yield* toolRan(home));
       }),
-    ));
+    ),
+  );
 });

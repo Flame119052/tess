@@ -105,9 +105,13 @@ export function useUpdateEverything(
       manualProviderMachines: providers.manualMachines.map((machine) => ({
         environmentId: machine.environmentId,
         label: machine.label,
-        providers: machine.candidates.map(
-          (candidate) => PROVIDER_DISPLAY_NAMES[candidate.driver] ?? candidate.driver,
-        ),
+        providers: machine.candidates.map((candidate) => {
+          const name = PROVIDER_DISPLAY_NAMES[candidate.driver] ?? candidate.driver;
+          const command = candidate.versionAdvisory.updateCommand ?? null;
+          return command === null
+            ? name
+            : `${name}: ${resolve(msg("run `{command}` there", { command }))}`;
+        }),
       })),
     },
     resolve,

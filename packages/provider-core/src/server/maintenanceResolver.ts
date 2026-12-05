@@ -1213,6 +1213,32 @@ const readWrapperScript = Effect.fn("readWrapperScript")(function* (commandPath:
   return yield* fileSystem.readFileString(commandPath).pipe(Effect.orElseSucceed(() => ""));
 });
 
+/**
+ * The absolute target of a wrapper whose only behavior at its end is `exec <target> "$@"`.
+ * Environment setup above that line does not change which install owns the target, while extra
+ * commands after it, variable targets, and multiple execs make the wrapper too ambiguous to follow.
+ */
+function posixExecWrapperTarget(script: string): string | null {
+  if (!script.startsWith("#!")) return null;
+  const lines = script.replace(/\r\n/g, "\n").split("\n");
+  let lastMeaningful = -1;
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index]?.trim() ?? "";
+    if (line.length === 0 || line.startsWith("#")) continue;
+    lastMeaningful = index;
+    break;
+  }
+  if (lastMeaningful < 0) return null;
+  const execLines = lines.filter((line) => /^\s*exec\s/.test(line));
+  if (execLines.length !== 1 || lines[lastMeaningful] !== execLines[0]) return null;
+  const match =
+    /^\s*exec\s+(?:"([^"\n]+)"|'([^'\n]+)'|(\/[^\s;&|<>()$`]+))\s+(?:"\$@"|"\$\{@\}")\s*$/.exec(
+      execLines[0] ?? "",
+    );
+  const target = match?.[1] ?? match?.[2] ?? match?.[3];
+  return target?.startsWith("/") ? target : null;
+}
+
 const isMiseWrapperScript = Effect.fn("isMiseWrapperScript")(function* (
   context: ProviderMaintenanceResolutionContext,
 ) {
@@ -1434,18 +1460,41 @@ export const resolveProviderMaintenanceCapabilitiesEffect = Effect.fn(
     }
 
     const fileSystem = yield* FileSystem.FileSystem;
-    const realCommandPath = yield* fileSystem
+    const platform = yield* HostProcess.Platform;
+    const firstRealCommandPath = yield* fileSystem
       .realPath(resolvedCommandPath)
       .pipe(Effect.orElseSucceed(() => null));
-    if (!realCommandPath) {
+    if (!firstRealCommandPath) {
       return yield* resolver.resolve(null);
+    }
+    let effectiveResolvedCommandPath = resolvedCommandPath;
+    let realCommandPath = firstRealCommandPath;
+    // Package-manager shims are often plain scripts rather than symlinks. Follow only a
+    // deterministic final `exec`, never arbitrary shell logic, so ownership proof still names the
+    // binary that the wrapper actually runs.
+    for (let depth = 0; depth < (platform === "win32" ? 0 : 4); depth += 1) {
+      const script = yield* readWrapperScript(realCommandPath);
+      const target = posixExecWrapperTarget(script);
+      if (
+        target === null ||
+        target === effectiveResolvedCommandPath ||
+        target === realCommandPath
+      ) {
+        break;
+      }
+      const targetRealPath = yield* fileSystem
+        .realPath(target)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (targetRealPath === null) break;
+      effectiveResolvedCommandPath = target;
+      realCommandPath = targetRealPath;
     }
     return yield* resolver.resolve({
       binaryPath,
-      resolvedCommandPath,
+      resolvedCommandPath: effectiveResolvedCommandPath,
       realCommandPath,
       env,
-      platform: yield* HostProcess.Platform,
+      platform,
     });
   },
   (effect, _resolver, options) =>

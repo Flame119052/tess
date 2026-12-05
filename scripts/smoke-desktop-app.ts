@@ -9,6 +9,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeUtil from "node:util";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { chromium, type Browser, type Page } from "playwright-core";
 
 // A snapshot from an older build on purpose: the packaged server must migrate it forward, as it
@@ -48,14 +49,22 @@ const captureEvidence = (label: string) => {
   NodeFS.mkdirSync(artifactsDir, { recursive: true });
   const run = (command: string, args: Array<string>, file: string) => {
     const result = NodeChildProcess.spawnSync(command, args, { encoding: "utf8", timeout: 20_000 });
-    NodeFS.writeFileSync(NodePath.join(artifactsDir, file), `${result.stdout ?? ""}${result.stderr ?? ""}`);
+    NodeFS.writeFileSync(
+      NodePath.join(artifactsDir, file),
+      `${result.stdout ?? ""}${result.stderr ?? ""}`,
+    );
   };
-  if (process.platform === "darwin") {
-    run("screencapture", ["-x", NodePath.join(artifactsDir, `screen-${label}.png`)], `screencapture-${label}.txt`);
+  if (HostProcess.Platform.defaultValue() === "darwin") {
+    run(
+      "screencapture",
+      ["-x", NodePath.join(artifactsDir, `screen-${label}.png`)],
+      `screencapture-${label}.txt`,
+    );
   }
   run("ps", ["-Ao", "pid,ppid,etime,pcpu,command"], `processes-${label}.txt`);
   const logs = NodePath.join(t3Home, "userdata/logs");
-  if (NodeFS.existsSync(logs)) NodeFS.cpSync(logs, NodePath.join(artifactsDir, `logs-${label}`), { recursive: true });
+  if (NodeFS.existsSync(logs))
+    NodeFS.cpSync(logs, NodePath.join(artifactsDir, `logs-${label}`), { recursive: true });
   console.error(`Saved launch evidence (${label}) while ${step}.`);
 };
 const evidenceTimer = setTimeout(() => captureEvidence("60s"), 60_000);
@@ -76,7 +85,9 @@ const freePort = () =>
     server.listen(0, "127.0.0.1", () => {
       const address = server.address();
       server.close(() =>
-        address && typeof address === "object" ? resolve(address.port) : reject(new Error("no port")),
+        address && typeof address === "object"
+          ? resolve(address.port)
+          : reject(new Error("no port")),
       );
     });
   });
@@ -119,7 +130,9 @@ try {
   const windowBy = deadline(STEP_TIMEOUT_MS);
   let page: Page | undefined;
   while (!page) {
-    page = browser.contexts().flatMap((context) => context.pages())
+    page = browser
+      .contexts()
+      .flatMap((context) => context.pages())
       .find((candidate) => !candidate.url().startsWith("devtools://"));
     if (!page) {
       if (Date.now() > windowBy) throw new Error("no app window appeared");
