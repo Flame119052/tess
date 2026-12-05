@@ -65,8 +65,9 @@ export {
 const BOOT_SERVICE_NAME = "t3code";
 export const BOOT_SERVICE_UNIT_FILE = `${BOOT_SERVICE_NAME}.service`;
 // `.service` suffix keeps the label distinct from the desktop app's bundle id
-// (com.t3tools.t3code), so launchd and TCC records never collide.
-export const BOOT_SERVICE_LAUNCHD_LABEL = "com.t3tools.t3code.service";
+// (codes.tess.app), so launchd and TCC records never collide.
+export const BOOT_SERVICE_LAUNCHD_LABEL = "codes.tess.app.service";
+const LEGACY_LAUNCHD_LABEL = "com.t3tools.t3code.service";
 export const BOOT_SERVICE_PLIST_FILE = `${BOOT_SERVICE_LAUNCHD_LABEL}.plist`;
 const BOOT_SERVICE_LOG_FILE = "boot-service.log";
 /** `schtasks /Query /HRESULT` exits with this when the task is not registered. */
@@ -159,7 +160,7 @@ function escapeXmlText(value: string): string {
 /** Launch agents cannot rely on the user's shell or PATH. */
 export function renderBootServicePlist(
   plan: BootServicePlan,
-  options: { readonly homeDir: string; readonly environmentPath: string },
+  options: { readonly homeDir: string; readonly environmentPath: string; readonly label?: string },
 ): string {
   // Allow 90s stops for update handoffs.
   // Interactive avoids background throttling.
@@ -170,7 +171,7 @@ export function renderBootServicePlist(
     `<plist version="1.0">`,
     `<dict>`,
     `  <key>Label</key>`,
-    `  <string>${BOOT_SERVICE_LAUNCHD_LABEL}</string>`,
+    `  <string>${options.label ?? BOOT_SERVICE_LAUNCHD_LABEL}</string>`,
     `  <key>ProgramArguments</key>`,
     `  <array>`,
     ...plan.program.map((argument) => `    <string>${escapeXmlText(argument)}</string>`),
@@ -319,8 +320,8 @@ const defaultSystemdUnitDir = (path: Path.Path, homeDir: string, xdgConfigHome: 
 const scheduledTaskPath = (path: Path.Path, localAppData: string) =>
   path.join(localAppData, "t3code", BOOT_SERVICE_TASK_FILE);
 
-const launchdPlistPath = (path: Path.Path, homeDir: string) =>
-  path.join(homeDir, "Library", "LaunchAgents", BOOT_SERVICE_PLIST_FILE);
+const launchdPlistPath = (path: Path.Path, homeDir: string, label = BOOT_SERVICE_LAUNCHD_LABEL) =>
+  path.join(homeDir, "Library", "LaunchAgents", `${label}.plist`);
 
 function systemdManager(input: {
   readonly path: Path.Path;
@@ -410,11 +411,12 @@ function launchdManager(input: {
   readonly path: Path.Path;
   readonly homeDir: string;
   readonly uid: number;
+  readonly label: string;
   readonly environmentPath: string;
 }): BootServiceManager {
-  const unitPath = launchdPlistPath(input.path, input.homeDir);
+  const unitPath = launchdPlistPath(input.path, input.homeDir, input.label);
   const domainTarget = `gui/${input.uid}`;
-  const serviceTarget = `${domainTarget}/${BOOT_SERVICE_LAUNCHD_LABEL}`;
+  const serviceTarget = `${domainTarget}/${input.label}`;
   // Unloaded jobs may reject bootout/enable. Bootstrap starts RunAtLoad/KeepAlive jobs; kickstart would restart them.
   return {
     kind: "launchd",
@@ -423,6 +425,7 @@ function launchdManager(input: {
       renderBootServicePlist(plan, {
         homeDir: input.homeDir,
         environmentPath: input.environmentPath,
+        label: input.label,
       }),
     // bootout --wait is undocumented but waits through ExitTimeOut, preventing bootstrap EIO races.
     stop: [
@@ -555,6 +558,7 @@ function selectBootServiceManager(input: {
   readonly homeDir: string;
   readonly xdgConfigHome: string;
   readonly systemdUnitDir: string | undefined;
+  readonly launchdLabel: string;
   readonly uid: number | undefined;
   readonly path: Path.Path;
   readonly environmentPath: string;
@@ -579,6 +583,7 @@ function selectBootServiceManager(input: {
       path: input.path,
       homeDir: input.homeDir,
       uid: input.uid,
+      label: input.launchdLabel,
       environmentPath: input.environmentPath,
     });
   }
@@ -1000,12 +1005,21 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     });
   });
   const logPath = path.join(input.logsDir, BOOT_SERVICE_LOG_FILE);
+  // Keep managing an installed legacy job in place so an upgrade cannot start a second writer.
+  const launchdLabel =
+    platform === "darwin" &&
+    (yield* fs
+      .exists(launchdPlistPath(path, homeDir, LEGACY_LAUNCHD_LABEL))
+      .pipe(Effect.orElseSucceed(() => false)))
+      ? LEGACY_LAUNCHD_LABEL
+      : BOOT_SERVICE_LAUNCHD_LABEL;
   const resolveTarget = (systemdUnitDir: string | undefined) => {
     const manager = selectBootServiceManager({
       platform,
       homeDir,
       xdgConfigHome,
       systemdUnitDir,
+      launchdLabel,
       uid,
       path,
       environmentPath,
@@ -1138,10 +1152,9 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     runner.run({ command, args, timeout: Duration.seconds(5) }).pipe(Effect.option);
   const succeeded = (result: Option.Option<ProcessRunner.ProcessRunOutput>) =>
     Option.isSome(result) && result.value.code === 0;
-  const launchdJobLoaded = probe("launchctl", [
-    "print",
-    `gui/${uid}/${BOOT_SERVICE_LAUNCHD_LABEL}`,
-  ]).pipe(Effect.map(succeeded));
+  const launchdJobLoaded = probe("launchctl", ["print", `gui/${uid}/${launchdLabel}`]).pipe(
+    Effect.map(succeeded),
+  );
   const readLaunchdProblems = Effect.fn("cloud.boot_service.read_launchd_problems")(function* () {
     const [loaded, disabled] = yield* Effect.all(
       [launchdJobLoaded, probe("launchctl", ["print-disabled", `gui/${uid}`])],
@@ -1152,8 +1165,8 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       Option.isSome(disabled) &&
       disabled.value.code === 0 &&
       // Older macOS versions print `true` instead of `disabled`.
-      (disabled.value.stdout.includes(`"${BOOT_SERVICE_LAUNCHD_LABEL}" => disabled`) ||
-        disabled.value.stdout.includes(`"${BOOT_SERVICE_LAUNCHD_LABEL}" => true`))
+      (disabled.value.stdout.includes(`"${launchdLabel}" => disabled`) ||
+        disabled.value.stdout.includes(`"${launchdLabel}" => true`))
     ) {
       problems.push("service-disabled");
     }

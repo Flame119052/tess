@@ -566,7 +566,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         undefined,
       );
 
-      assert.nestedPropertyVal(linux, "linux.desktop.entry.StartupWMClass", "com.t3tools.T3Code");
+      assert.nestedPropertyVal(linux, "linux.desktop.entry.StartupWMClass", "codes.tess.app");
     }),
   );
 
@@ -1567,7 +1567,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     });
 
     assert.deepStrictEqual(configuration.rpDomains, ["passkeys.example.com", "auth.example.com"]);
-    assert.include(entitlements, "<string>ABC1234567.com.t3tools.t3code</string>");
+    assert.include(entitlements, "<string>ABC1234567.codes.tess.app</string>");
     assert.include(entitlements, "<string>webcredentials:passkeys.example.com</string>");
     assert.include(entitlements, "<string>webcredentials:auth.example.com</string>");
     assert.include(entitlements, "<key>com.apple.security.cs.allow-jit</key>");
