@@ -17,7 +17,7 @@ const APP_DISPLAY_NAME = isDevelopment ? "Tess (Dev)" : "Tess (Beta)";
 const APP_BUNDLE_ID = isDevelopment
   ? `codes.tess.app.dev.${devBundleIdSuffix || "local"}`
   : "codes.tess.app";
-const APP_PROTOCOL_SCHEMES = isDevelopment ? ["t3code-dev"] : ["t3code"];
+const APP_PROTOCOL_SCHEMES = isDevelopment ? ["t3code-dev", "tess-dev"] : ["t3code", "tess"];
 const LAUNCHER_VERSION = 20;
 const developmentMacIconPngPath = NodePath.join(
   repoRoot,

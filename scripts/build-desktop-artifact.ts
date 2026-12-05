@@ -2819,7 +2819,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       protocols: [
         {
           name: "Tess",
-          schemes: ["t3code", "t3code-dev"],
+          schemes: ["t3code", "t3code-dev", "tess", "tess-dev"],
         },
         {
           name: "Web site URL",
@@ -2872,7 +2872,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       protocols: [
         {
           name: "Tess",
-          schemes: ["t3code", "t3code-dev"],
+          schemes: ["t3code", "t3code-dev", "tess", "tess-dev"],
         },
       ],
       desktop: {
