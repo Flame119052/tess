@@ -2428,7 +2428,7 @@ export const layer = Layer.effect(
             return {
               _tag: "rate_limited",
               outcome: admitted.outcome,
-            };
+            } as const;
           }
           if (admitted === "duplicate") {
             yield* release;

@@ -396,7 +396,7 @@ export const upCommand = Command.make("up", {
 const runStatus = (flags: {
   readonly baseDir: Option.Option<string>;
   readonly json: boolean;
-}): Effect.Effect<void, never, never> =>
+}) =>
   runUpCommand(
     flags,
     Effect.gen(function* () {
@@ -410,7 +410,7 @@ const runStatus = (flags: {
       );
     }),
     { quietLogs: flags.json },
-  ) as Effect.Effect<void, never, never>;
+  );
 
 /**
  * `Command` handlers must carry no requirements of their own: every layer a run
@@ -418,8 +418,8 @@ const runStatus = (flags: {
  */
 const runSetUp = (
   flags: { readonly baseDir: Option.Option<string>; readonly lan: Option.Option<boolean>; readonly yes: boolean },
-): Effect.Effect<void, never, never> =>
-  runUpCommand(flags, setUp(flags), { quietLogs: true }) as Effect.Effect<void, never, never>;
+) =>
+  runUpCommand(flags, setUp(flags), { quietLogs: true });
 
 /** `t3 status --json`, for scripts and agents. */
 const setupJson = (setup: Setup) =>
