@@ -9,8 +9,25 @@ set -euo pipefail
 DIR="$HOME/.local/share/t3code"
 REPO=Flame119052/t3code
 
-release=$(curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=10" |
-  jq -c '[.[] | select(.draft | not) | {tag: .tag_name, url: ([.assets[] | select(.name | endswith(".AppImage")) | .browser_download_url][0])} | select(.url)][0] // empty')
+restart=0
+requested_version=""
+if [[ "${1:-}" == "--install-and-restart" ]]; then
+  restart=1
+  requested_version="${2:?--install-and-restart needs the exact T3 Code version}"
+  [[ "$requested_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.-]+)?$ ]] || {
+    echo "not an exact T3 Code version: $requested_version" >&2
+    exit 2
+  }
+fi
+
+asset_jq='{tag: .tag_name, url: ([.assets[] | select(.name | endswith(".AppImage")) | .browser_download_url][0])} | select(.url)'
+if [[ -n "$requested_version" ]]; then
+  release=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/tags/v$requested_version" |
+    jq -c "$asset_jq")
+else
+  release=$(curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=10" |
+    jq -c "[.[] | select(.draft | not) | $asset_jq][0] // empty")
+fi
 [[ -n "$release" ]] || exit 0
 version=$(jq -r '.tag | ltrimstr("v")' <<<"$release")
 url=$(jq -r .url <<<"$release")
@@ -37,8 +54,25 @@ fi
 # The launcher names no version. An entry that pinned app-<version> broke as soon as cleanup removed
 # that version, and an entry that ran the AppImage died with its FUSE mount. Both are repaired here,
 # on every run, because the timer is the only thing on this machine that knows where the app lives.
-mkdir -p "$HOME/.local/bin"
+mkdir -p "$HOME/.local/bin" "$HOME/.config/systemd/user"
 run="$HOME/.local/bin/t3-omarchy-run"
+cat >"$HOME/.config/systemd/user/t3code.service" <<'SERVICE'
+[Unit]
+Description=T3 Code
+After=graphical-session.target
+
+[Service]
+Type=simple
+Environment="T3CODE_SELF_UPDATE_COMMAND=%h/.local/bin/t3-omarchy-update --install-and-restart"
+Environment="T3CODE_RELEASE_BASE_URL=https://github.com/Flame119052/t3code/releases/download"
+ExecStart=%h/.local/share/t3code/current/squashfs-root/t3code
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target
+SERVICE
 cat >"$run" <<'RUN'
 #!/bin/bash
 # Starts the release `current` names and keeps it alive after a crash, so this machine stays reachable.
@@ -57,7 +91,15 @@ running_app() {
   return 1
 }
 if systemctl --user is-active --quiet t3code.service 2>/dev/null || running_app; then exec "$app" "$@"; fi
+systemctl --user daemon-reload 2>/dev/null || true
+if systemctl --user cat t3code.service >/dev/null 2>&1; then
+  systemctl --user start t3code.service 2>/dev/null && exit 0
+fi
+# The persistent unit is the normal path. This transient one is only for a machine whose updater
+# script was copied before the unit existed; either supervised shape lets an update restart the app.
 systemd-run --user --unit=t3code --collect \
+  --setenv="T3CODE_SELF_UPDATE_COMMAND=$HOME/.local/bin/t3-omarchy-update --install-and-restart" \
+  --setenv="T3CODE_RELEASE_BASE_URL=https://github.com/Flame119052/t3code/releases/download" \
   --property=Restart=on-failure --property=RestartSec=5 --property=TimeoutStopSec=15 \
   -- "$app" "$@" 2>/dev/null || exec "$app" "$@"
 RUN
@@ -99,3 +141,11 @@ ls -1dt "$DIR"/app-* 2>/dev/null | tail -n +4 | while read -r old; do
   grep -qx "$name" <<<"$running" && continue
   rm -rf "$old"
 done
+
+if [[ "$restart" == 1 ]]; then
+  systemctl --user daemon-reload
+  # Last: the restart also stops this script. `--no-block` lets it exit before systemd stops the
+  # app whose server invoked it.
+  systemctl --user --no-block restart t3code.service
+  echo "T3 Code $version is restarting on omarchy."
+fi

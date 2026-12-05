@@ -175,7 +175,7 @@ describe("DesktopUpdates", () => {
         assert.equal(unchangedState.status, "downloaded");
         assert.equal(unchangedState.downloadedVersion, "1.2.4");
         assert.deepEqual(unchangedState.releaseNotes, [
-          { version: "1.2.4", items: ["fix: queued update"], totalItems: 1 },
+          { version: "1.2.4", items: ["Queued update"], totalItems: 1 },
         ]);
         assert.equal(unchangedState.omittedReleaseCount, 0);
 
@@ -263,7 +263,7 @@ describe("DesktopUpdates", () => {
         assert.equal(state.availableVersion, "1.2.4");
         assert.equal(state.downloadedVersion, "1.2.4");
         assert.deepEqual(state.releaseNotes, [
-          { version: "1.2.4", items: ["fix: queued update"], totalItems: 1 },
+          { version: "1.2.4", items: ["Queued update"], totalItems: 1 },
         ]);
         assert.equal(state.omittedReleaseCount, 0);
         assert.equal(state.downloadPercent, 100);
@@ -1394,6 +1394,19 @@ describe("DesktopUpdates with the t3-ship handoff", () => {
         assert.equal(state.downloadedVersion, "1.2.4");
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("re-arms the install waiter on startup when t3-ship has a staged update", () => {
+    const harness = makeHarness({ shipHandoff: { stagedVersion: "1.2.4" } });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+
+        assert.deepEqual(harness.shipSteps, ["ensureInstallWaiter"]);
+      }),
+    ).pipe(Effect.provide(harness.layer));
   });
 
   it.effect("starts a waiter and quits the app instead of quitting to install", () => {

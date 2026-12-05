@@ -269,16 +269,56 @@ const nativeReport = (provider: ServerProvider): AccountReport => ({
   usageLimits: provider.usageLimits,
 });
 
+function usageWindowsIdentity(limits: ServerProviderUsageLimits | undefined): string | null {
+  // One matching percentage is weak evidence; several independently reset quotas matching exactly
+  // is how we recognize one account read through separate machine credentials.
+  if (!limits || limits.unavailable || limits.windows.length < 2) return null;
+  if (limits.windows.filter((window) => window.resetsAt !== undefined).length < 2) return null;
+  const windows = limits.windows
+    .map((window) => ({
+      id: window.id,
+      kind: window.kind,
+      ...(window.modelIds ? { modelIds: [...window.modelIds].sort() } : {}),
+      ...(window.providerIds ? { providerIds: [...window.providerIds].sort() } : {}),
+      usedPercent: window.usedPercent,
+      ...(window.resetsAt ? { resetsAt: window.resetsAt } : {}),
+      ...(window.windowDurationMins !== undefined
+        ? { windowDurationMins: window.windowDurationMins }
+        : {}),
+    }))
+    .sort((left, right) => left.id.localeCompare(right.id) || left.kind.localeCompare(right.kind));
+  return JSON.stringify(windows);
+}
+
+function identicalWindowsKey(report: AccountReport): string | null {
+  const windows = usageWindowsIdentity(report.usageLimits);
+  if (windows === null) return null;
+  return JSON.stringify([
+    report.driver,
+    report.email?.trim().toLowerCase() ?? "",
+    report.workspaceId ?? "",
+    windows,
+  ]);
+}
+
 // Include every enabled login, even unreadable workspaces.
 function accountKeyResolver(reports: Iterable<AccountReport>) {
+  const reportList = [...reports];
   const workspaces = new Map<string, Set<string>>();
-  for (const report of reports) {
+  const identicalCounts = new Map<string, number>();
+  for (const report of reportList) {
     const key = accountKey(report.driver, report.email, report.usageLimits);
     if (key && report.workspaceId) {
       workspaces.set(key, (workspaces.get(key) ?? new Set()).add(report.workspaceId));
     }
+    const identicalKey = identicalWindowsKey(report);
+    if (identicalKey) {
+      identicalCounts.set(identicalKey, (identicalCounts.get(identicalKey) ?? 0) + 1);
+    }
   }
   return (report: AccountReport): string | null => {
+    const identicalKey = identicalWindowsKey(report);
+    if (identicalKey && (identicalCounts.get(identicalKey) ?? 0) > 1) return identicalKey;
     const key = accountKey(report.driver, report.email, report.usageLimits);
     if (!key) return null;
     if (report.workspaceId) return `${key}:${report.workspaceId}`;
@@ -347,6 +387,33 @@ export interface LimitAccount {
     readonly input: ProviderConsumeResetCreditInput;
   } | null;
   readonly limits: ServerProviderUsageLimits;
+}
+
+function qualifyRepeatedDefaultAccountNames(
+  accounts: readonly LimitAccount[],
+): readonly LimitAccount[] {
+  const defaultNamed = new Map<ServerProvider["driver"], LimitAccount[]>();
+  for (const account of accounts) {
+    const providerName = PROVIDER_DISPLAY_NAMES[account.driver];
+    const usesDefaultName =
+      account.displayName === null ||
+      account.displayName.toLowerCase() === providerName?.toLowerCase();
+    if (account.email !== undefined || !usesDefaultName) continue;
+    const list = defaultNamed.get(account.driver);
+    if (list) list.push(account);
+    else defaultNamed.set(account.driver, [account]);
+  }
+  return accounts.map((account) => {
+    const group = defaultNamed.get(account.driver);
+    if (!group?.includes(account) || group.length < 2) return account;
+    const place =
+      account.environments.length > 0
+        ? account.environments.map((environment) => environment.label).join(", ")
+        : account.sourceLabel;
+    if (!place) return account;
+    const providerName = PROVIDER_DISPLAY_NAMES[account.driver] ?? String(account.driver);
+    return { ...account, displayName: `${providerName} · ${place}` };
+  });
 }
 
 export function collectHttpQuotaSources(presentations: Parameters<typeof collectLimitAccounts>[0]) {
@@ -450,7 +517,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       if (pool.length > 0) {
         const readablePool = pool.filter((account) => limitsNotice(account.limits) === null);
         for (const account of readablePool) {
-          const key = `${environmentId}:${provider.instanceId}:${account.id}`;
+          const key = `${usageLimitDriver(provider)}:pool:${account.id}`;
           merge(key, {
             key,
             driver: usageLimitDriver(provider),
@@ -517,7 +584,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       }
     }
   }
-  return [...accounts.values()];
+  return qualifyRepeatedDefaultAccountNames([...accounts.values()]);
 }
 
 /** Hub accounts whose read failed and that no other report shows as a row, with their names. */

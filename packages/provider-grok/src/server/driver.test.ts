@@ -226,7 +226,7 @@ it.layer(layerTest)("GrokDriver", (it) => {
   }
 
   it.effect.skipIf(windowsHost)(
-    "checks the channel reported by grok update instead of npm latest",
+    "checks and updates the binary's channel instead of a mismatched configured channel",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -244,12 +244,14 @@ it.layer(layerTest)("GrokDriver", (it) => {
         const spawns: Array<readonly [string, ReadonlyArray<string>]> = [];
         const maintenanceSpawner = stdoutSpawner((command, args) => {
           spawns.push([command, args]);
+          if (args[0] === "--version") return "grok 1.0.100 (c886b8920efa) [stable]\n";
           if (args[0] === "update") {
             return JSON.stringify({
               currentVersion: "1.0.100",
               latestVersion: "1.0.101",
               updateAvailable: true,
               installer: "npm",
+              // The user's config can name another channel; the running stable binary must not cross to it.
               channel: "alpha",
               autoUpdate: true,
               error: null,
@@ -275,9 +277,11 @@ it.layer(layerTest)("GrokDriver", (it) => {
         const latest = yield* provideSpawner(resolveLatestProviderVersion(capabilities));
 
         expect(latest).toBe("1.0.101");
+        expect(capabilities.update?.args).toEqual(["update", "--stable"]);
         expect(
           spawns.some(
-            ([, args]) => JSON.stringify(args) === JSON.stringify(["update", "--check", "--json"]),
+            ([, args]) =>
+              JSON.stringify(args) === JSON.stringify(["update", "--check", "--json", "--stable"]),
           ),
         ).toBe(true);
       }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawner)),

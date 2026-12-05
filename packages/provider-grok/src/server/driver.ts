@@ -67,6 +67,12 @@ function parseGrokUpdateCheckLatestVersion(output: string | null): string | null
   const version = decoded.value.latestVersion?.trim();
   return version ? version : null;
 }
+
+/** `grok --version` ends with the channel the binary was built from, such as `[stable]`. */
+function parseGrokVersionChannel(output: string | null): "alpha" | "stable" | null {
+  const channel = /\[(alpha|stable)\]\s*$/.exec(output ?? "")?.[1];
+  return channel === "alpha" || channel === "stable" ? channel : null;
+}
 // npm 12 blocks the postinstall that moves the new binary in, yet exits 0, so allow it by env.
 // Mise and Homebrew casks upgrade through their manager; `grok update` would install a second
 // copy, so a cask its brew cannot vouch for stays manual, as does a Nix store install.
@@ -134,17 +140,24 @@ const UPDATE: ProviderMaintenanceCapabilitiesResolver = {
       npm_config_user_agent: undefined,
     };
     const services = yield* Effect.context<ProviderMaintenanceResolverServices>();
+    // Grok otherwise trusts `[cli] channel` in config.toml. That setting can disagree with the
+    // binary's own build channel, in which case bare `grok update` tries to cross channels and
+    // fails instead of updating the install the user actually runs.
+    const binaryChannel = parseGrokVersionChannel(
+      yield* runProviderMaintenanceProbe(context.resolvedCommandPath, ["--version"], updateEnv),
+    );
+    const channelArgs = binaryChannel === null ? [] : [`--${binaryChannel}`];
     return makeProviderMaintenanceCapabilities({
       provider: DRIVER_KIND,
       packageName: GROK_NPM_PACKAGE,
       updateExecutable: context.resolvedCommandPath,
-      updateArgs: ["update"],
+      updateArgs: ["update", ...channelArgs],
       updateLockKey: "grok",
       platform: context.platform,
       env: updateEnv,
       lookupLatestVersion: runProviderMaintenanceProbe(
         context.resolvedCommandPath,
-        ["update", "--check", "--json"],
+        ["update", "--check", "--json", ...channelArgs],
         updateEnv,
       ).pipe(Effect.map(parseGrokUpdateCheckLatestVersion), Effect.provideContext(services)),
     });

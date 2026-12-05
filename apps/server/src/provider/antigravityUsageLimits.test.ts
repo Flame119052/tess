@@ -71,6 +71,10 @@ const LIVE_QUOTA_PAYLOAD = {
   },
 };
 
+// `agy usage --json` on Krish's iMac, captured verbatim: buckets carry a remaining
+// fraction and the untouched 5-hour bucket reports the epoch as its reset.
+const REAL_AGY_USAGE_JSON = `{"conversation_id":"","status":"SUCCESS","response":"Gemini Models\\tWeekly Limit Remaining\\t4%\\t2026-12-09T09:10:18Z\\nGemini Models\\tFive Hour Limit Remaining\\t55%\\t2026-12-05T07:32:09Z\\nClaude and GPT models\\tWeekly Limit Remaining\\t9%\\t2026-12-09T10:52:06Z\\nClaude and GPT models\\tFive Hour Limit Remaining\\t100%\\t1970-01-01T00:00:00Z\\n","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"command":{"name":"usage","data":{"description":"Within each group, models share a weekly limit and a 5-hour limit. Quota is consumed proportionally to the cost of the tokens. Thus, limits will last longer with shorter tasks or using more cost-effective models. The 5-hour limit smooths out aggregate demand to fairly distribute global capacity across all users, while your weekly limit is tied directly to your individual tier.","groups":[{"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, Orchestrator (Neon), Orchestrator (Carbon), Orchestrator (Argon)","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","description":"You have used some of your weekly limit, it will fully refresh in 4 days, 3 hours.","window":"weekly","remaining_fraction":0.043874699622392654,"reset_time":"2026-12-09T09:10:18Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","description":"You have used some of your 5-hour limit, it will fully refresh in 1 hour, 23 minutes.","window":"5h","remaining_fraction":0.5473629236221313,"reset_time":"2026-12-05T07:32:09Z"}]},{"name":"Claude and GPT models","description":"Models within this group: Claude Opus 5.5, Claude Sonnet 5.5","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","description":"You have used some of your weekly limit, it will fully refresh in 4 days, 4 hours.","window":"weekly","remaining_fraction":0.0932215005159378,"reset_time":"2026-12-09T10:52:06Z"},{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}`;
+
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'"'"'`)}'`;
 }
@@ -94,6 +98,98 @@ describe("antigravityQuotaWindows", () => {
         usedPercent: 100,
         resetsAt: "2026-12-01T12:49:09.000Z",
         windowDurationMins: 7 * 24 * 60,
+      },
+    ]);
+  });
+
+  it("reads the real `agy usage --json` answer from this Mac", () => {
+    const windows = parseAntigravityQuotaCommandOutput(REAL_AGY_USAGE_JSON);
+    expect(windows).toEqual([
+      {
+        id: "gemini-weekly",
+        kind: "weekly",
+        label: "Gemini · Weekly",
+        usedPercent: 95.61,
+        resetsAt: "2026-12-09T09:10:18.000Z",
+        windowDurationMins: 7 * 24 * 60,
+      },
+      {
+        id: "gemini-5h",
+        kind: "session",
+        label: "Gemini · 5-hour",
+        usedPercent: 45.26,
+        resetsAt: "2026-12-05T07:32:09.000Z",
+        windowDurationMins: 5 * 60,
+      },
+      {
+        id: "3p-weekly",
+        kind: "weekly",
+        label: "Claude & GPT · Weekly",
+        usedPercent: 90.68,
+        resetsAt: "2026-12-09T10:52:06.000Z",
+        windowDurationMins: 7 * 24 * 60,
+      },
+      {
+        id: "3p-5h",
+        kind: "session",
+        label: "Claude & GPT · 5-hour",
+        usedPercent: 0,
+        windowDurationMins: 5 * 60,
+      },
+    ]);
+  });
+
+  it("drops a model bucket that exactly repeats its Claude & GPT window", () => {
+    const windows = antigravityQuotaWindows({
+      status: "SUCCESS",
+      command: {
+        name: "usage",
+        data: {
+          groups: [
+            {
+              name: "Claude and GPT models",
+              buckets: [
+                {
+                  id: "3p-5h",
+                  window: "5h",
+                  remaining_fraction: 0,
+                  reset_time: "2026-12-01T14:30:00Z",
+                },
+                {
+                  id: "claude-sonnet-5-5",
+                  window: "5h",
+                  remaining_fraction: 0,
+                  reset_time: "2026-12-01T14:30:00Z",
+                },
+                {
+                  id: "gpt-6",
+                  window: "5h",
+                  remaining_fraction: 0.5,
+                  reset_time: "2026-12-01T14:30:00Z",
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+
+    expect(windows).toEqual([
+      {
+        id: "3p-5h",
+        kind: "session",
+        label: "Claude & GPT · 5-hour",
+        usedPercent: 100,
+        resetsAt: "2026-12-01T14:30:00.000Z",
+        windowDurationMins: 5 * 60,
+      },
+      {
+        id: "gpt-6",
+        kind: "session",
+        label: "Claude and GPT models · 5-hour",
+        usedPercent: 50,
+        resetsAt: "2026-12-01T14:30:00.000Z",
+        windowDurationMins: 5 * 60,
       },
     ]);
   });
@@ -548,6 +644,47 @@ it.layer(layerTest)("makeAntigravityUsageProbe", (it) => {
           ["usage", "--json"],
           ["-p", "/quota", "--output-format", "json"],
         ]);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "reports no usage source instead of a failure when the profile-scoped CLI has no login",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-quota-signed-out-" });
+        const profileDirectory = path.join(root, "profile");
+        const acpDir = path.join(profileDirectory, "antigravity-acp");
+        yield* fs.makeDirectory(acpDir, { recursive: true });
+        // The profile does hold a token; the CLI still cannot use it without the keychain login.
+        yield* fs.writeFileString(
+          path.join(acpDir, "acp_token.json"),
+          JSON.stringify({ token: { access_token: "secret-profile-token" } }),
+        );
+
+        const scriptPath = path.join(root, "signed-out-agy.sh");
+        yield* fs.writeFileString(
+          scriptPath,
+          [
+            "#!/bin/sh",
+            "echo 'Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.' >&2",
+            "exit 1",
+            "",
+          ].join("\n"),
+        );
+        yield* fs.chmod(scriptPath, 0o755);
+
+        const usage = yield* makeAntigravityUsageProbe({
+          profileDirectory,
+          authMethod: "oauth-personal",
+          resolveExecutable: Effect.succeed({ executablePath: scriptPath }),
+          baseEnv: { PATH: hostPath },
+        });
+
+        const result = yield* usage.probe;
+        expect(result.windows).toEqual([]);
+        expect(result.unavailable).toEqual({ reason: "unsupported" });
       }).pipe(Effect.provide(layerTest)),
   );
 });

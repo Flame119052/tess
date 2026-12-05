@@ -9,6 +9,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeUtil from "node:util";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { chromium, type Browser, type Page } from "playwright-core";
 
 // A snapshot from an older build on purpose: the packaged server must migrate it forward, as it
@@ -53,8 +54,7 @@ const captureEvidence = (label: string) => {
       `${result.stdout ?? ""}${result.stderr ?? ""}`,
     );
   };
-  // eslint-disable-next-line t3code/no-global-process-runtime -- Standalone release script has no Effect runtime.
-  if (NodeOS.platform() === "darwin") {
+  if (HostProcess.Platform.defaultValue() === "darwin") {
     run(
       "screencapture",
       ["-x", NodePath.join(artifactsDir, `screen-${label}.png`)],

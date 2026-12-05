@@ -92,6 +92,7 @@ export function applyUsageLimitsUpdate(input: {
     ...(previous?.externalUsage !== undefined ? { externalUsage: previous.externalUsage } : {}),
     ...(previous?.resetCredits !== undefined ? { resetCredits: previous.resetCredits } : {}),
     ...(previous?.zeroSpendCap ? { zeroSpendCap: true } : {}),
+    ...(previous?.notes !== undefined ? { notes: previous.notes } : {}),
     ...(unavailable !== undefined ? { unavailable } : {}),
   };
 }

@@ -501,13 +501,15 @@ it.layer(NodeServices.layer)("server self update", (it) => {
       expect(
         capability({ desktopManaged: false, launcherManaged: false, selfUpdateCommand: "refresh" }),
       ).toBe("respawn");
-      // A launcher outranks a configured updater, and the desktop owns its own app.
+      // A launcher outranks a configured updater; an explicit machine updater outranks the
+      // desktop's generic ownership when the machine has a desktop-app updater of its own.
       expect(
         capability({ desktopManaged: false, launcherManaged: true, selfUpdateCommand: "refresh" }),
       ).toBe("boot-service");
       expect(
         capability({ desktopManaged: true, launcherManaged: false, selfUpdateCommand: "refresh" }),
-      ).toBe("desktop-managed");
+      ).toBe("respawn");
+      expect(capability({ desktopManaged: true, launcherManaged: false })).toBe("desktop-managed");
     }),
   );
 

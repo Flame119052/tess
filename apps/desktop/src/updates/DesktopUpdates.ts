@@ -1418,6 +1418,23 @@ export const make = Effect.gen(function* () {
         isArm64HostRunningIntelBuild(environment.runtimeInfo),
       );
 
+      // A quit-time install can lose its waiter when Nightly is reopened mid-install. Startup is
+      // the next trustworthy chance to re-arm it while the staged build is still waiting.
+      if (shipHandoff.available) {
+        const staged = yield* shipHandoff.stagedVersion;
+        if (Option.isSome(staged) && staged.value !== environment.appVersion) {
+          yield* shipHandoff.ensureInstallWaiter.pipe(
+            Effect.catchTags({
+              DesktopShipHandoffError: (error) =>
+                logUpdaterWarning("could not re-arm the t3-ship install waiter", {
+                  errorTag: error._tag,
+                  step: error.step,
+                }),
+            }),
+          );
+        }
+      }
+
       if (isArm64HostRunningIntelBuild(environment.runtimeInfo)) {
         yield* logUpdaterInfo(
           "Apple Silicon host detected while running Intel build; updates will switch to arm64 packages",

@@ -60,6 +60,7 @@ install_test_doubles() {
   }
   open_app() {
     print -r -- "$APP" >>"$CASE_ROOT/opens"
+    APP_OPENED=1
     if [[ "$INSTALL_MODE" == success || "$INSTALL_MODE" == running-unhealthy ]]; then
       /usr/bin/python3 -c 'import os,sys; os.execv("/bin/sleep", [sys.argv[1], sys.argv[2]])' \
         "$APP_EXEC" 120 </dev/null >/dev/null 2>&1 &
@@ -82,6 +83,17 @@ scenario_success() {
   setup_case "$root"
   prepare_staged_update
   install_test_doubles "$root" success
+  APP_OPENED=0
+  APP_POLLS=0
+  copy_bundle() {
+    print -r -- "$APP_POLLS" >"$CASE_ROOT/copy-polls"
+    /bin/cp -Rcp "$1" "$2"
+  }
+  app_running() {
+    (( APP_OPENED )) && return 0
+    APP_POLLS=$(( APP_POLLS + 1 ))
+    (( APP_POLLS == 1 ))
+  }
   cmd_wait_and_install >"$root/output" 2>&1
 }
 
@@ -208,8 +220,12 @@ validate_success_case() {
   open_count=$(line_count "$root/opens")
   [[ "$output_text" == *"installed 1.1.0"* ]] ||
     { case_failed "$root" "$name" "the install did not finish"; return 1; }
+  [[ "$(head -1 "$root/notifications" 2>/dev/null)" == "Updating T3 Code to 1.1.0…" ]] ||
+    { case_failed "$root" "$name" "the quit did not announce the update before installing"; return 1; }
   [[ "$notifications_text" == *"Updated to 1.1.0"* ]] ||
     { case_failed "$root" "$name" "the success notification was not shown"; return 1; }
+  [[ "$(cat "$root/copy-polls" 2>/dev/null)" == 0 ]] ||
+    { case_failed "$root" "$name" "the app bundle was copied after the quit instead of while Nightly was running"; return 1; }
   [[ "$open_count" == 1 ]] ||
     { case_failed "$root" "$name" "a successful install opened the app $open_count times instead of once"; return 1; }
   if ! case_app_running "$root"; then

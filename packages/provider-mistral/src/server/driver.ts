@@ -1,4 +1,8 @@
-import { TextGenerationError, type ServerProvider } from "@t3tools/contracts";
+import {
+  settingsSecretLiteral,
+  TextGenerationError,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import {
   defaultProviderContinuationIdentity,
   type ProviderDriver,
@@ -39,6 +43,7 @@ import {
   initialMistralSnapshot,
   type LiveCatalog,
 } from "./status.ts";
+import { readVibePlanText } from "./vibePlanUsage.ts";
 
 const unsupported = (operation: string) => () =>
   Effect.fail(
@@ -78,15 +83,34 @@ export const MistralDriver: ProviderDriver<MistralSettings, MistralDriverEnv> = 
       continuationGroupKey: continuationIdentity.continuationKey,
     });
     const clock = yield* Clock.Clock;
-    const limits = makeMistralUsageLimitsReader({ now: () => clock.currentTimeMillisUnsafe() });
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const platform = yield* HostProcess.Platform;
+    const arch = yield* HostProcess.Architecture;
+    const runPromise = Effect.runPromiseWith(
+      yield* Effect.context<ChildProcessSpawner.ChildProcessSpawner>(),
+    );
+    const limits = makeMistralUsageLimitsReader({
+      now: () => clock.currentTimeMillisUnsafe(),
+      // Vibe's plan is only readable through its own agent, which runs on the signed-in account.
+      readVibePlan: () =>
+        runPromise(
+          readVibePlanText({
+            binaryPath: config.binaryPath,
+            env,
+            platform,
+            arch,
+          }),
+        ),
+    });
     const host = yield* ProviderHost.ProviderHost;
     const learnedModelOptions = yield* makeMistralLearnedModelOptionsStore({
       cacheDir: host.paths.providerStatusCacheDir,
       instanceId,
       settings: config,
     });
-    const checkUsageLimits = Effect.promise(async () => limits.read(await readMistralAccount(env)));
+    const checkUsageLimits = Effect.promise(async () =>
+      limits.read(await readMistralAccount(env), settingsSecretLiteral(config.apiKey)),
+    );
     const managed = yield* makeManagedServerProvider({
       ...source,
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,

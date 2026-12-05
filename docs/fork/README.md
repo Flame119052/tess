@@ -184,12 +184,13 @@ The fork release also includes the Linux server archive and AppImage.
 "Update everything" on the Mac moves every machine here that is behind, and each machine's own row in the update
 dialog does the same for that machine. A machine updates in whichever of these ways applies:
 
-| How the server runs                                          | What updates it                                                      |
-| ------------------------------------------------------------ | -------------------------------------------------------------------- |
-| The desktop app's own backend (the iMac, omarchy)            | the desktop app's update, on its track                               |
-| `t3 service install` — the unit runs `t3 __service-launcher` | T3 Code's service launcher, which restarts the server itself         |
-| Any other install that sets `T3CODE_SELF_UPDATE_COMMAND`     | that command, after T3 Code stages the release and points `t3` at it |
-| Anything else                                                | nothing: the row says "needs a manual update" and why                |
+| How the server runs                                          | What updates it                                                                  |
+| ------------------------------------------------------------ | -------------------------------------------------------------------------------- |
+| The desktop app's own backend (the iMac)                     | the desktop app's update, on its track                                           |
+| omarchy's desktop app                                        | `t3-omarchy-update --install-and-restart`, named by `T3CODE_SELF_UPDATE_COMMAND` |
+| `t3 service install` — the unit runs `t3 __service-launcher` | T3 Code's service launcher, which restarts the server itself                     |
+| Any other install that sets `T3CODE_SELF_UPDATE_COMMAND`     | that command, after T3 Code stages the release and points `t3` at it             |
+| Anything else                                                | nothing: the row says "needs a manual update" and why                            |
 
 `T3CODE_SELF_UPDATE_COMMAND` is for an install T3 Code cannot restart by itself, such as a hand-written unit that
 runs `~/.local/bin/t3` directly. T3 Code downloads and verifies the release, moves the `t3` launcher to it, runs the
@@ -205,11 +206,14 @@ track or on a preview build still skip, with the reason on the row.
   FUSE mount can vanish and kill the app). The `t3-omarchy-update.timer` user timer runs `scripts/fork/omarchy-update`
   every 15 minutes: it unpacks a new release beside the old one and points `current` at it. The new version runs the
   next time T3 Code starts there.
-  The same run installs the only launcher, `~/.local/bin/t3-omarchy-run` plus the `t3code.desktop` entry that calls
-  it, so no menu entry pins a version the cleanup then deletes. The launcher starts the app under the
-  `t3code.service` user unit with `Restart=on-failure`, so an OOM kill or a crash brings it back within seconds and
-  the machine does not sit unreachable; quitting the app (exit 0) stays quit. `t3-omarchy-update` is not inside the
-  release, so it is installed by hand: copy it to `~/.local/bin/` after changing it here.
+  The same run installs the only launcher, `~/.local/bin/t3-omarchy-run`, the `t3code.service` user unit, and the
+  `t3code.desktop` entry that calls the launcher, so no menu entry pins a version the cleanup then deletes. The unit
+  exports `T3CODE_SELF_UPDATE_COMMAND` and `T3CODE_RELEASE_BASE_URL` (the fork's releases, as on paperclip-vps;
+  without it a remote update fetches upstream's server archive, which has no fork version) and runs the app with `Restart=on-failure`: an OOM kill or a crash brings it
+  back within seconds, quitting the app (exit 0) stays quit, and a remote update runs
+  `t3-omarchy-update --install-and-restart <version>` so the machine swaps `current` and restarts into that exact
+  release. `t3-omarchy-update` is not inside the release, so it is installed by hand: copy it to `~/.local/bin/`
+  after changing it here.
 
 ## Providers
 

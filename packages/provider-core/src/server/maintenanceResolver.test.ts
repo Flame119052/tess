@@ -889,6 +889,89 @@ it.layer(
       }),
   );
 
+  it.effect.skipIf(!symlinksSupported)(
+    "follows a deterministic exec wrapper to the npm-global install it runs",
+    () =>
+      Effect.gen(function* () {
+        const tempDir = yield* makeTempDir("t3-npm-exec-wrapper");
+        const link = linkIntoPackage(tempDir, "package-tool", [
+          "lib",
+          "node_modules",
+          "@example",
+          "package-tool",
+        ]);
+        const wrapper = NodePath.join(tempDir, "wrapper-bin", "package-tool");
+        NodeFS.mkdirSync(NodePath.dirname(wrapper), { recursive: true });
+        NodeFS.writeFileSync(
+          wrapper,
+          [
+            "#!/bin/sh",
+            'if [ -z "${PACKAGE_TOOL_TOKEN:-}" ]; then',
+            "  export PACKAGE_TOOL_TOKEN=configured",
+            "fi",
+            `exec ${link} "$@"`,
+            "",
+          ].join("\n"),
+        );
+        NodeFS.chmodSync(wrapper, 0o755);
+        const providerEnv = { PATH: NodePath.join(tempDir, "bin") };
+
+        const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
+          packageToolUpdate,
+          {
+            binaryPath: wrapper,
+            env: providerEnv,
+          },
+        ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn));
+
+        expect(capabilities.update).toEqual({
+          command: `npm install -g --prefix ${tempDir} --allow-scripts=@example/package-tool @example/package-tool@latest`,
+          executable: "npm",
+          args: [
+            "install",
+            "-g",
+            "--prefix",
+            tempDir,
+            "--allow-scripts=@example/package-tool",
+            "@example/package-tool@latest",
+          ],
+          lockKey: `npm-global:${normalizeCommandPath(tempDir)}`,
+          env: providerEnv,
+        });
+      }),
+  );
+
+  it.effect.skipIf(!symlinksSupported)(
+    "does not follow a wrapper with more than one exec target",
+    () =>
+      Effect.gen(function* () {
+        const tempDir = yield* makeTempDir("t3-ambiguous-exec-wrapper");
+        const link = linkIntoPackage(tempDir, "package-tool", [
+          "lib",
+          "node_modules",
+          "@example",
+          "package-tool",
+        ]);
+        const wrapper = NodePath.join(tempDir, "wrapper-bin", "package-tool");
+        NodeFS.mkdirSync(NodePath.dirname(wrapper), { recursive: true });
+        NodeFS.writeFileSync(
+          wrapper,
+          `#!/bin/sh\nif [ -n "\${USE_OTHER:-}" ]; then\n  exec /elsewhere/package-tool "$@"\nfi\nexec ${link} "$@"\n`,
+        );
+        NodeFS.chmodSync(wrapper, 0o755);
+
+        const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
+          packageToolUpdate,
+          {
+            binaryPath: wrapper,
+            env: { PATH: NodePath.join(tempDir, "bin") },
+          },
+        ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn));
+
+        expect(capabilities.update).toBeNull();
+      }),
+  );
+
   it("derives the npm prefix only from the global lib/node_modules layout", () => {
     expect(
       npmGlobalPrefixFromCommandPath(
