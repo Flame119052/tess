@@ -1,3 +1,5 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Electron reads desktop settings before an Effect runtime exists.
+import * as NodeFS from "node:fs";
 import * as Option from "effect/Option";
 
 export type JoinPath = (first: string, ...segments: string[]) => string;
@@ -15,9 +17,11 @@ export function resolveDesktopBaseDir(input: {
   readonly joinPath: JoinPath;
   readonly t3Home: Option.Option<string>;
 }): string {
-  return Option.getOrElse(normalizeConfiguredBaseDir(input.t3Home), () =>
-    input.joinPath(input.homeDirectory, ".t3"),
-  );
+  return Option.getOrElse(normalizeConfiguredBaseDir(input.t3Home), () => {
+    const legacy = input.joinPath(input.homeDirectory, ".t3");
+    const current = input.joinPath(input.homeDirectory, ".tess");
+    return !NodeFS.existsSync(current) && NodeFS.existsSync(legacy) ? legacy : current;
+  });
 }
 
 export function resolveDesktopStateDir(input: {

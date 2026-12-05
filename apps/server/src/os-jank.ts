@@ -276,7 +276,13 @@ export const expandHomePath = Effect.fn(function* (input: string) {
 export const resolveBaseDir = Effect.fn(function* (raw: string | undefined) {
   const { join, resolve } = yield* Path.Path;
   if (!raw || raw.trim().length === 0) {
-    return join(yield* HostProcess.HomeDirectory, ".t3");
+    const home = yield* HostProcess.HomeDirectory;
+    const fs = yield* FileSystem.FileSystem;
+    const current = join(home, ".tess");
+    const legacy = join(home, ".t3");
+    const exists = (directory: string) =>
+      fs.exists(directory).pipe(Effect.orElseSucceed(() => false));
+    return !(yield* exists(current)) && (yield* exists(legacy)) ? legacy : current;
   }
   return resolve(yield* expandHomePath(raw.trim()));
 });
