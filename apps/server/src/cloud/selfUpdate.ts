@@ -68,9 +68,11 @@ export function resolveServerSelfUpdateCapability(input: {
   /** `T3CODE_SELF_UPDATE_COMMAND`, when the machine sets it. */
   readonly selfUpdateCommand?: string | null | undefined;
 }): ServerSelfUpdateCapability | null {
-  if (input.desktopManaged) return "desktop-managed" as const;
-  if (input.launcherManaged) return "boot-service" as const;
   const command = input.selfUpdateCommand?.trim() ?? "";
+  if (input.desktopManaged) {
+    return command.length > 0 ? ("respawn" as const) : ("desktop-managed" as const);
+  }
+  if (input.launcherManaged) return "boot-service" as const;
   return command.length > 0 ? ("respawn" as const) : null;
 }
 
