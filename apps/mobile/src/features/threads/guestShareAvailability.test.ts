@@ -3,32 +3,10 @@ import { describe, expect, it } from "vite-plus/test";
 import { canShareWithGuest } from "./guestShareAvailability";
 
 describe("mobile guest sharing availability", () => {
-  it("requires permission and the beta, and respects the environment's Connect policy", () => {
-    const enabled = { settings: { guestSharingEnabled: true } };
-    expect(canShareWithGuest(true, enabled)).toBe(true);
-    expect(canShareWithGuest(false, enabled)).toBe(false);
+  it("stays unavailable because this fork has no hosted tunnel for guest links", () => {
+    expect(canShareWithGuest(true, { settings: { guestSharingEnabled: true } })).toBe(false);
+    expect(canShareWithGuest(false, { settings: { guestSharingEnabled: true } })).toBe(false);
     expect(canShareWithGuest(true, undefined)).toBe(false);
     expect(canShareWithGuest(true, { settings: { guestSharingEnabled: false } })).toBe(false);
-    expect(
-      canShareWithGuest(true, {
-        ...enabled,
-        managedPolicy: {
-          organization: "Example",
-          lockedSettings: [],
-          limits: { connect: false },
-        },
-      }),
-    ).toBe(false);
-    expect(
-      canShareWithGuest(true, {
-        ...enabled,
-        managedPolicy: { organization: "Example", lockedSettings: [] },
-      }),
-    ).toBe(true);
-  });
-
-  it("disables guest sharing when T3 Connect public config is absent", () => {
-    const enabled = { settings: { guestSharingEnabled: true } };
-    expect(canShareWithGuest(true, enabled)).toBe(false);
   });
 });
