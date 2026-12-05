@@ -145,3 +145,19 @@ export function callerOwnerProofOrder(
   if (biometric.length > 0) return biometric;
   return declared.has("device_passcode") ? ["device_passcode"] : [];
 }
+
+/**
+ * A desktop client runs beside its own machine's server, so it can name that machine and lend its
+ * desktop devices. Biometric flags stay the client's own: marking face here would make the host
+ * wait for the client to relay a proof instead of asking the machine over the signed bridge.
+ */
+export const withCallingMachine = (
+  client: TessCallingDeviceCapabilities,
+  machine: TessCallingDeviceCapabilities,
+): TessCallingDeviceCapabilities => ({
+  ...client,
+  ...(machine.environmentId !== undefined ? { environmentId: machine.environmentId } : {}),
+  screen: client.screen === true || machine.screen === true,
+  computerUse: client.computerUse === true || machine.computerUse === true,
+  pairedBrowser: client.pairedBrowser === true || machine.pairedBrowser === true,
+});

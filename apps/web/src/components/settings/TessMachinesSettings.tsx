@@ -12,6 +12,7 @@ import type {
 
 import { Button } from "../ui/button";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
+import { TessCallerDevicesSection } from "./TessCallerDevicesSection";
 
 const jsonHeaders = { "content-type": "application/json" };
 const post = async (path: string, body: unknown) => {
@@ -522,6 +523,8 @@ export function TessMachinesSettings() {
           })}
         </div>
       </SettingsSection>
+
+      <TessCallerDevicesSection hosts={hosts} />
 
       <SettingsSection title={gt("Pairing audit")}>
         <p className="mb-3 text-sm text-muted-foreground">

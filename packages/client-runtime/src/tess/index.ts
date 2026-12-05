@@ -1,4 +1,9 @@
 export {
+  getTessCallerDevices,
+  grantTessCallerDevices,
+  revokeTessCallerDevices,
+  stopTessCallerDeviceUse,
+  streamTessCallerDeviceEvents,
   getTessEntityLog,
   getTessEntityStatus,
   listTessEntityHosts,
@@ -48,6 +53,7 @@ import { requestPinsSessionOpen as pinsSessionOpen } from "@t3tools/shared/tessS
 export { interpretTessSessionReply } from "@t3tools/shared/tessSessionReply";
 export const requestPinsSessionOpen = pinsSessionOpen;
 export type {
+  TessCallerDeviceEventStream,
   TessEntityEventStream,
   TessRuntimeClientErrorCode,
   TessRuntimeMemoryEventStream,

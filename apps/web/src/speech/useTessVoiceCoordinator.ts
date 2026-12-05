@@ -8,6 +8,7 @@ import {
 import {
   abortTessRuntimeTurn,
   confirmTessRuntimeAction,
+  getTessCallerDevices,
   getTessRuntimeStatus,
   streamTessRuntimeTurn,
 } from "@t3tools/client-runtime/tess-runtime";
@@ -22,6 +23,7 @@ import {
   type ScopedThreadRef,
   type ServerProvider,
   type SpeechTranscriptionOptions,
+  type TessCallingDeviceCapabilities,
   type TessRuntimeStatus,
   type TessRuntimeStreamEvent,
   ThreadId,
@@ -32,6 +34,7 @@ import {
   matchWakeWord,
   TESS_COORDINATOR_THREAD_TITLE,
 } from "@t3tools/shared/wakeWord";
+import { withCallingMachine } from "@t3tools/shared/tessCallerDevice";
 import { confirmTessActionWithPasskey } from "./tessPasskeyFallback";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
@@ -398,6 +401,21 @@ const detectCallingDeviceCapabilities = async () => {
   } as const;
 };
 
+/**
+ * Only the desktop shell runs beside its own machine's server; a browser tab may be on any
+ * computer, so naming the server's machine there could lend the wrong screen.
+ */
+const detectCallingDevice = async (
+  localMachine: PreparedConnection | null,
+): Promise<TessCallingDeviceCapabilities> => {
+  const client = await detectCallingDeviceCapabilities();
+  if (localMachine === null || typeof window === "undefined" || !window.desktopBridge) {
+    return client;
+  }
+  const machine = await getTessCallerDevices(localMachine).catch(() => null);
+  return machine === null ? client : withCallingMachine(client, machine.localDevice);
+};
+
 export function useTessVoiceCoordinator() {
   const navigate = useNavigate();
   const settings = useClientSettings();
@@ -605,9 +623,9 @@ export function useTessVoiceCoordinator() {
       fastSpeechRef.current = speech;
 
       let stream;
-      let callingDevice: Awaited<ReturnType<typeof detectCallingDeviceCapabilities>> | undefined;
+      let callingDevice: TessCallingDeviceCapabilities | undefined;
       try {
-        callingDevice = await detectCallingDeviceCapabilities();
+        callingDevice = await detectCallingDevice(primaryConnection);
         stream = await streamTessRuntimeTurn({
           prepared: connection,
           request: {

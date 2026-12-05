@@ -6,6 +6,11 @@ import {
   TESS_ENTITY_LOG_PATH,
   TESS_ENTITY_MOVE_PATH,
   TESS_ENTITY_PIN_PATH,
+  TESS_CALLER_DEVICES_EVENTS_PATH,
+  TESS_CALLER_DEVICES_GRANT_PATH,
+  TESS_CALLER_DEVICES_PATH,
+  TESS_CALLER_DEVICES_REVOKE_PATH,
+  TESS_CALLER_DEVICES_STOP_PATH,
   TESS_ENTITY_STATUS_PATH,
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
@@ -39,6 +44,10 @@ import {
   TESS_RUNTIME_SESSION_ARCHIVE_EVENTS_PATH,
   TESS_RUNTIME_STATUS_PATH,
   TESS_RUNTIME_TURN_PATH,
+  TessCallerDeviceEvent,
+  type TessCallerDeviceGrantRequest,
+  type TessCallerDeviceRevokeRequest,
+  TessCallerDeviceState,
   TessEntityEvent,
   type TessEntityAuthChallenge,
   type TessEntityAuthChallengeRequest,
@@ -163,6 +172,15 @@ const decodeEntityPinResponse = decodeEntityPayload(
 );
 const decodeEntityLogResponse = decodeEntityPayload(
   Schema.decodeUnknownSync(TessEntityLogResponse),
+);
+const decodeCallerDeviceState = decodeEntityPayload(
+  Schema.decodeUnknownSync(TessCallerDeviceState),
+);
+const decodeCallerDeviceStop = decodeEntityPayload(
+  Schema.decodeUnknownSync(Schema.Struct({ stopped: Schema.Boolean })),
+);
+const decodeCallerDeviceEvent = Schema.decodeUnknownOption(
+  Schema.fromJsonString(TessCallerDeviceEvent),
 );
 
 type Fetch = typeof globalThis.fetch;
@@ -1038,3 +1056,54 @@ export const resolveTessEntityFollowUrl = (
   }
   return urls[0] ?? null;
 };
+
+/** This machine's lendable devices, the hosts its owner allowed, and what Tess is using now. */
+export const getTessCallerDevices = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessCallerDeviceState> =>
+  call(prepared, TESS_CALLER_DEVICES_PATH, { method: "GET" }, fetchFn).then(
+    decodeCallerDeviceState,
+  );
+
+export const grantTessCallerDevices = (
+  prepared: PreparedConnection,
+  request: TessCallerDeviceGrantRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessCallerDeviceState> =>
+  postJson(prepared, TESS_CALLER_DEVICES_GRANT_PATH, request, fetchFn).then(
+    decodeCallerDeviceState,
+  );
+
+/** The reverse of a grant; omitting `operations` revokes the host entirely. */
+export const revokeTessCallerDevices = (
+  prepared: PreparedConnection,
+  request: TessCallerDeviceRevokeRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessCallerDeviceState> =>
+  postJson(prepared, TESS_CALLER_DEVICES_REVOKE_PATH, request, fetchFn).then(
+    decodeCallerDeviceState,
+  );
+
+export const stopTessCallerDeviceUse = (
+  prepared: PreparedConnection,
+  useId: string,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<boolean> =>
+  postJson(prepared, TESS_CALLER_DEVICES_STOP_PATH, { useId }, fetchFn)
+    .then(decodeCallerDeviceStop)
+    .then((response) => response.stopped);
+
+export type TessCallerDeviceEventStream = TessRuntimeEventStream<TessCallerDeviceEvent>;
+
+export const streamTessCallerDeviceEvents = (input: {
+  readonly prepared: PreparedConnection;
+  readonly signal?: AbortSignal;
+  readonly fetch?: Fetch;
+}): Promise<TessCallerDeviceEventStream> =>
+  openTessEventStream({
+    ...input,
+    path: TESS_CALLER_DEVICES_EVENTS_PATH,
+    decode: decodeCallerDeviceEvent,
+    empty: emptyTypedEvents<TessCallerDeviceEvent>,
+  });

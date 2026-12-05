@@ -7,6 +7,7 @@ import {
   callerOwnerProofOrder,
   chooseTessCallerDeviceRoute,
   chooseTessToolDevice,
+  withCallingMachine,
 } from "./tessCallerDevice.ts";
 
 const imacCaller: TessCallingDeviceCapabilities = {
@@ -210,5 +211,48 @@ describe("caller owner proof order", () => {
       ["device_passcode"],
     );
     assert.deepEqual(callerOwnerProofOrder(imacCaller), ["face", "touchid", "platform_biometric"]);
+  });
+});
+
+describe("calling machine merge", () => {
+  it("names the client's machine and lends its desktop devices, not its biometrics", () => {
+    const client: TessCallingDeviceCapabilities = {
+      microphone: true,
+      speakers: true,
+      camera: false,
+      face: false,
+      touchId: false,
+      platformBiometric: false,
+      platformPasskey: true,
+      hardwarePasskey: false,
+    };
+    const machine: TessCallingDeviceCapabilities = {
+      microphone: false,
+      camera: true,
+      face: true,
+      touchId: true,
+      platformBiometric: true,
+      platformPasskey: true,
+      hardwarePasskey: false,
+      screen: true,
+      computerUse: true,
+      pairedBrowser: true,
+      environmentId: "env-imac",
+    };
+    const merged = withCallingMachine(client, machine);
+    assert.strictEqual(merged.environmentId, "env-imac");
+    assert.isTrue(merged.screen && merged.computerUse && merged.pairedBrowser);
+    assert.isTrue(merged.microphone);
+    assert.isFalse(merged.face || merged.camera || merged.touchId || merged.platformBiometric);
+    assert.strictEqual(
+      chooseTessToolDevice({
+        operation: "screen_observe",
+        userSurface: true,
+        hostEnvironmentId: "env-vps",
+        hostDevice: { ...client, microphone: false },
+        callingDevice: merged,
+      }).target,
+      "caller",
+    );
   });
 });
