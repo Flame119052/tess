@@ -45,23 +45,34 @@ export function parseResponse(raw: string): ParsedModelResponse {
   }
 
   const preamble = firstCallIndex >= 0 ? withoutDirection.slice(0, firstCallIndex).trim() : "";
-  const visibleText = withoutDirection.replace(TOOL_CALL_RE, "").replace(/\s+/g, " ").trim();
+  const visibleText = withoutDirection.replace(TOOL_CALL_RE, "").trim();
   return { raw, preamble, visibleText, toolCalls };
-}
-
-export function countSentences(text: string): number {
-  const clean = text.trim();
-  if (!clean) return 0;
-  return clean
-    .split(/(?<=[.!?])\s+/)
-    .map((s) => s.trim())
-    .filter(Boolean).length;
 }
 
 export function countWords(text: string): number {
   const clean = text.trim();
   if (!clean) return 0;
   return clean.split(/\s+/).filter(Boolean).length;
+}
+
+function countSpokenBlocks(text: string): number {
+  return text
+    .trim()
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter(Boolean).length;
+}
+
+function writtenVoiceFormatting(text: string): readonly string[] {
+  const found = new Set<string>();
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim();
+    if (/^[-*•]\s+/.test(trimmed) || /^\d+[.)]\s+/.test(trimmed)) found.add("list formatting");
+    if (trimmed.startsWith("|")) found.add("markdown table");
+    if (trimmed.startsWith("```")) found.add("code fence");
+    if (/^#{1,6}\s+/.test(trimmed)) found.add("heading");
+  }
+  return [...found];
 }
 
 export function gradeCase(evalCase: TessRuntimeEvalCase, rawResponse: string): GradeResult {
@@ -117,10 +128,27 @@ export function gradeCase(evalCase: TessRuntimeEvalCase, rawResponse: string): G
     }
   }
 
-  if (exp.maxSentences !== undefined && parsed.toolCalls.length === 0) {
-    const sentences = countSentences(parsed.visibleText);
-    if (sentences === 0 || sentences > exp.maxSentences) {
-      failures.push(`expected 1-${exp.maxSentences} sentences, got ${sentences}`);
+  if (exp.maxSpokenWords !== undefined && parsed.toolCalls.length === 0) {
+    const words = countWords(parsed.visibleText);
+    if (words === 0) {
+      failures.push("expected a spoken reply, got no visible text");
+    } else if (words > exp.maxSpokenWords) {
+      failures.push(
+        `expected at most ${exp.maxSpokenWords} spoken words (no monologue), got ${words}`,
+      );
+    }
+  }
+
+  if (exp.requireConversationalVoice && parsed.toolCalls.length === 0) {
+    const blocks = countSpokenBlocks(parsed.visibleText);
+    if (blocks > 1) {
+      failures.push(
+        `expected one conversational spoken turn without paragraphs, got ${blocks} written blocks`,
+      );
+    }
+    const formatting = writtenVoiceFormatting(parsed.visibleText);
+    if (formatting.length > 0) {
+      failures.push(`expected spoken wording without ${formatting.join(", ")}`);
     }
   }
 

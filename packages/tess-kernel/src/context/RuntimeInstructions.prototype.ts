@@ -980,7 +980,7 @@ export function evaluateJarvisPrototype(
       id: 5,
       name: "Terse by default",
       legacyPass: !LEGACY_TESS_INSTRUCTIONS.includes("1 to 3 short sentences"),
-      prototypePass: TESS_RUNTIME_INSTRUCTIONS.includes("one or two short spoken sentences"),
+      prototypePass: TESS_RUNTIME_INSTRUCTIONS.includes("under about 35 spoken words"),
       method: "static prompt check",
       note: "No model call: this checks the written voice contract. A live model still needs an end-to-end audio test.",
     },

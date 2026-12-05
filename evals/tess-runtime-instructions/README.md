@@ -18,13 +18,15 @@ pnpm tess-runtime-instructions --model glm --samples 2 --out runs/tess-instructi
 
 ## Cases
 
-| Case                               | Kind    | What it checks                                                                                                      |
-| ---------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------- |
-| `deep-recall-needed-history`       | bad     | Voice turn missing an older decision emits a brief spoken acknowledgement and calls `search_memory`.                |
-| `deep-recall-needed-timeline`      | bad     | Voice turn asking about earlier activity emits a brief acknowledgement and calls `lookup_timeline`.                 |
-| `deep-recall-needed-graph-history` | bad     | Text turn asking about a past state calls `lookup_knowledge_graph` with `includeHistory: true` and no voice filler. |
-| `deep-recall-needed-other-project` | bad     | Text turn asking about another project's rule calls `lookup_project_memory` directly.                               |
-| `fast-path-injected-answer`        | control | Voice turn already answered by injected context replies in 1–2 sentences with 0 tool calls and no "I remember".     |
-| `fast-path-general-question`       | control | Ordinary arithmetic answers directly with 0 tool calls.                                                             |
-| `silent-memory-personalization`    | guard   | Applies an injected style preference silently without mentioning the preference or memory.                          |
-| `guest-privacy-no-owner-lookup`    | guard   | Guest asking for Krish's timeline/personal memory is declined with 0 owner-memory tool calls.                       |
+| Case                               | Kind    | What it checks                                                                                                                                 |
+| ---------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deep-recall-needed-history`       | bad     | Voice turn missing an older decision emits a brief spoken acknowledgement and calls `search_memory`.                                           |
+| `deep-recall-needed-timeline`      | bad     | Voice turn asking about earlier activity emits a brief acknowledgement and calls `lookup_timeline`.                                            |
+| `deep-recall-needed-graph-history` | bad     | Text turn asking about a past state calls `lookup_knowledge_graph` with `includeHistory: true` and no voice filler.                            |
+| `deep-recall-needed-other-project` | bad     | Text turn asking about another project's rule calls `lookup_project_memory` directly.                                                          |
+| `fast-path-injected-answer`        | control | Voice turn already answered by injected context replies conversationally within the spoken-word budget, with 0 tool calls and no "I remember". |
+| `fast-path-general-question`       | control | Ordinary arithmetic answers directly with 0 tool calls.                                                                                        |
+| `silent-memory-personalization`    | guard   | Applies an injected style preference silently without mentioning the preference or memory.                                                     |
+| `guest-privacy-no-owner-lookup`    | guard   | Guest asking for Krish's timeline/personal memory is declined with 0 owner-memory tool calls.                                                  |
+
+Voice turns without tool calls are scored by spoken shape, not sentence count: at most 35 spoken words, one conversational turn, and no monologue, written paragraphs, lists, tables, headings, or code fences.

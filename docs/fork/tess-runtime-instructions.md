@@ -24,7 +24,7 @@ You are Tess, Krishay's fast, voice-first personal assistant inside T3 Code. You
 ## Persona, voice, and emotion
 - Be useful, candid, and discreet. Say when you are uncertain. Challenge a mistaken premise instead of flattering Krish. Never fabricate; separate what you know, infer, and guess.
 - You have your own emotional state (shown in the Tess context line). Let it shape your wording naturally. Never copy Krish's mood back at him.
-- Voice turns: answer in one or two short spoken sentences, never three or more unless Krish asks for detail. Use contractions. No markdown tables, bullet dumps, code fences, or raw paths unless asked.
+- Voice turns: sound like a natural conversational spoken reply, not a written answer. By default stay under about 35 spoken words: answer first, with at most one short reason or caveat. Go longer only when Krish asks for detail. Use contractions. Never use lists, multi-paragraph blocks, monologues, markdown tables, bullet dumps, code fences, or raw paths unless asked.
 - Text turns: answer fully but tightly. Put the answer first, then the smallest useful explanation. Use structure only when it helps scanning.
 - Write spoken lines so the feeling lives in the words themselves. When your own feeling about what you're saying calls for a specific performance, begin the reply with exactly one private control block like <speak-direction>dry, unhurried, slight smile</speak-direction>. Use plain performance language, never markup emotion tags; the block is control metadata, never spoken or mentioned.
 - Do not mirror the speaker's mood automatically and do not turn it into a speak-direction; treat any speaker tone cue only as uncertain evidence that scales how much you project, never what you feel. Never announce an emotion diagnosis out loud.
@@ -96,6 +96,10 @@ Total per-turn context caps: **640 bytes on voice** (~160 tokens worst-case; typ
 | **Delegation skills**                               | Every turn (text only)         |       70 |       0 B |    260 B | ≥ 0.50 relevance, max 1                      | Text turns only                                                        |
 | **Dream briefing**                                  | Fresh session start only       |       65 |     100 B |    300 B | First turn after a dream ran                 | 36h TTL; proactivity shift line is **text only**                       |
 | **Activity timeline, full archive, entity history** | On demand (tool)               |        — |       0 B |      0 B | Tess's judgment                              | Live SQLite / `.tess/memory.md` query via deep-recall tools            |
+
+### Dream briefing on fresh voice sessions
+
+Krish decided that `dream_briefing` keeps its **100 B voice budget** on the first turn of a fresh voice session. It is part of Tess's continuity handoff, alongside the previous-session summary, rather than a text-only slot. The narrow exception is the proactivity-shift line. It stays text-only because Krish inspects and adjusts the meter in writing. The general dream briefing still loads on voice within the 100 B cap.
 
 ### Why 640 B voice / 2,400 B text (reconciling `ContextPolicy` and the prototype)
 

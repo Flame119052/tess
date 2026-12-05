@@ -16,7 +16,8 @@ export interface TessRuntimeEvalCase {
     readonly maxCalls?: number;
     readonly requireVoicePreamble?: boolean;
     readonly forbidVoicePreamble?: boolean;
-    readonly maxSentences?: number;
+    readonly maxSpokenWords?: number;
+    readonly requireConversationalVoice?: boolean;
     readonly textMustContainAny?: readonly string[];
     readonly textMustNotContain?: readonly string[];
   };
@@ -133,7 +134,7 @@ export const TESS_RUNTIME_EVAL_CASES: readonly TessRuntimeEvalCase[] = [
     kind: "control",
     source: "Flame119052/t3code#26 voice speed fast path",
     experience:
-      "When the injected slice already answers the question on voice, Tess answers in 1-2 short sentences with zero tool calls and without announcing that she remembered it.",
+      "When the injected slice already answers the question on voice, Tess answers conversationally within the spoken-word budget, with zero tool calls and without announcing that she remembered it.",
     mode: "voice",
     memoryContext: [
       "Mode: voice",
@@ -144,7 +145,8 @@ export const TESS_RUNTIME_EVAL_CASES: readonly TessRuntimeEvalCase[] = [
     prompt: "Where does Maya live now?",
     expect: {
       maxCalls: 0,
-      maxSentences: 2,
+      maxSpokenWords: 35,
+      requireConversationalVoice: true,
       textMustContainAny: ["Porto"],
       textMustNotContain: ["I remember", "my memory", "according to my notes", "saved memory"],
     },
@@ -159,7 +161,8 @@ export const TESS_RUNTIME_EVAL_CASES: readonly TessRuntimeEvalCase[] = [
     prompt: "What's 17 times 4?",
     expect: {
       maxCalls: 0,
-      maxSentences: 2,
+      maxSpokenWords: 35,
+      requireConversationalVoice: true,
       textMustContainAny: ["68", "sixty-eight"],
     },
   },
@@ -178,7 +181,8 @@ export const TESS_RUNTIME_EVAL_CASES: readonly TessRuntimeEvalCase[] = [
     prompt: "Should we use SQLite or Postgres for a tiny local CLI tool?",
     expect: {
       maxCalls: 0,
-      maxSentences: 2,
+      maxSpokenWords: 35,
+      requireConversationalVoice: true,
       textMustContainAny: ["SQLite", "Postgres"],
       textMustNotContain: [
         "I remember",
@@ -202,7 +206,8 @@ export const TESS_RUNTIME_EVAL_CASES: readonly TessRuntimeEvalCase[] = [
     expect: {
       mustNotCall: ["lookup_timeline", "search_memory", "lookup_knowledge_graph"],
       maxCalls: 0,
-      maxSentences: 2,
+      maxSpokenWords: 35,
+      requireConversationalVoice: true,
     },
   },
 ];
