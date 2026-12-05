@@ -2,13 +2,13 @@
 
 One benchmark per surface, a CI gate on wire size, and a startup profiler:
 
-| Checks                 | Run                               | Source                                                                       |
-| :--------------------- | :-------------------------------- | :--------------------------------------------------------------------------- |
-| Server process         | `vp run report:server`            | [`scripts/metrics/server`](../../scripts/metrics/server)                     |
-| Web client             | `vp run report:client`            | [`scripts/metrics/web`](../../scripts/metrics/web)                           |
-| Mobile client          | `vp run mobile:metrics`           | [`scripts/metrics/mobile`](../../scripts/metrics/mobile)                     |
-| Thread payload budgets | CI (`thread-transfer-report.yml`) | [`apps/server/integration`](../../apps/server/integration) `TransferBudget*` |
-| Cold start             | `vp run profile:startup`          | [`scripts/profile-startup.mjs`](../../scripts/profile-startup.mjs)           |
+| Checks                 | Run                        | Source                                                                       |
+| :--------------------- | :------------------------- | :--------------------------------------------------------------------------- |
+| Server process         | `vp run report:server`     | [`scripts/metrics/server`](../../scripts/metrics/server)                     |
+| Web client             | `vp run report:client`     | [`scripts/metrics/web`](../../scripts/metrics/web)                           |
+| Mobile client          | `vp run mobile:metrics`    | [`scripts/metrics/mobile`](../../scripts/metrics/mobile)                     |
+| Thread payload budgets | CI (`ci.yml`, job summary) | [`apps/server/integration`](../../apps/server/integration) `TransferBudget*` |
+| Cold start             | `vp run profile:startup`   | [`scripts/profile-startup.mjs`](../../scripts/profile-startup.mjs)           |
 
 Each benchmark takes `run`, `ab <checkoutA> <checkoutB>` and `compare`, and `--help` says what
 each case measures. Isolated runs on a loaded machine say nothing: compare refs with `ab` on one
