@@ -14,21 +14,21 @@ make_bundle() {
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key>
-  <string>com.t3tools.t3code</string>
+  <string>${3:-$BUNDLE_ID}</string>
   <key>CFBundleShortVersionString</key>
   <string>$version</string>
 </dict>
 </plist>
 PLIST
-  print -r -- '#!/bin/zsh' >"$target/Contents/MacOS/T3 Code (Nightly)"
-  chmod 755 "$target/Contents/MacOS/T3 Code (Nightly)"
+  print -r -- '#!/bin/zsh' >"$target/Contents/MacOS/${APP_NAME:r}"
+  chmod 755 "$target/Contents/MacOS/${APP_NAME:r}"
 }
 
 setup_case() {
   local root="$1"
   mkdir -p "$root/home" "$root/state"
   APP="$root/apps/$APP_NAME"
-  APP_EXEC="$APP/Contents/MacOS/T3 Code (Nightly)"
+  APP_EXEC="$APP/Contents/MacOS/${APP_NAME:r}"
   USERDATA="$root/home/.t3/userdata"
   mkdir -p "$USERDATA"
   make_bundle "$APP" "1.0.0"
@@ -109,6 +109,28 @@ scenario_unverified_logins() {
   grep -Fq 'Open Tess once on this version so it can move your saved logins, then quit again.'     "$root/notifications"
 }
 
+# The same identity change installs once the marker says Tess has moved the saved logins.
+scenario_identity_change_with_verified_logins() {
+  local root="$1"
+  setup_case "$root"
+  prepare_staged_update
+  install_test_doubles "$root" success
+  /usr/libexec/PlistBuddy -c "Add :CFBundleName string Before Rename" "$APP/Contents/Info.plist"
+  print -r -- '{"version":1,"verifiedAt":"2026-12-05T00:00:00.000Z"}' >"$USERDATA/.safe-storage-verified"
+  APP_OPENED=0
+  APP_POLLS=0
+  copy_bundle() {
+    print -r -- "$APP_POLLS" >"$CASE_ROOT/copy-polls"
+    /bin/cp -Rcp "$1" "$2"
+  }
+  app_running() {
+    (( APP_OPENED )) && return 0
+    APP_POLLS=$(( APP_POLLS + 1 ))
+    (( APP_POLLS == 1 ))
+  }
+  cmd_wait_and_install >"$root/output" 2>&1
+}
+
 scenario_missing_staged() {
   local root="$1"
   setup_case "$root"
@@ -162,6 +184,7 @@ if [[ "${1:-}" == __scenario ]]; then
     manual-rollback) scenario_manual_rollback "$scenario_root" ;;
     unverified) scenario_unverified "$scenario_root" ;;
     unverified-logins) scenario_unverified_logins "$scenario_root" ;;
+    identity-change-with-verified-logins) scenario_identity_change_with_verified_logins "$scenario_root" ;;
     *) print -ru2 -- "unknown scenario: $scenario_name"; exit 1 ;;
   esac
   exit 0
@@ -179,7 +202,7 @@ line_count() {
 }
 
 case_app_running() {
-  local executable="$1/apps/T3 Code (Nightly).app/Contents/MacOS/T3 Code (Nightly)"
+  local executable="$1/apps/Tess (Nightly).app/Contents/MacOS/Tess (Nightly)"
   [[ -n "$(/bin/ps -Ao pid=,command= | /usr/bin/awk -v e="$executable" '{
     pid = $1; sub(/^ *[0-9]+ /, "")
     if (index($0, e) == 1 && (length($0) == length(e) || substr($0, length(e) + 1, 1) == " ")) print pid
@@ -239,6 +262,9 @@ validate_success_case() {
     { case_failed "$root" "$name" "the success notification was not shown"; return 1; }
   [[ "$(cat "$root/copy-polls" 2>/dev/null)" == 0 ]] ||
     { case_failed "$root" "$name" "the app bundle was copied after the quit instead of while Nightly was running"; return 1; }
+  # setup_case leaves no login marker: a same-identity update never asks for one.
+  [[ "$output_text$notifications_text" != *"move your saved logins"* ]] ||
+    { case_failed "$root" "$name" "an update that keeps the app's identity asked for its saved logins to be moved"; return 1; }
   [[ "$open_count" == 1 ]] ||
     { case_failed "$root" "$name" "a successful install opened the app $open_count times instead of once"; return 1; }
   if ! case_app_running "$root"; then
@@ -482,6 +508,7 @@ else
   failed=1
 fi
 rm -rf "$test_root"
+run_case "identity-change-installs-with-verified-logins" identity-change-with-verified-logins validate_success_case || failed=1
 run_state_move_case || failed=1
 run_both_state_dirs_case || failed=1
 run_shim_case || failed=1
