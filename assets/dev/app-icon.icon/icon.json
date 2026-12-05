@@ -6,30 +6,25 @@
     {
       "layers": [
         {
-          "glass": true,
           "image-name": "text.svg",
           "name": "Text",
           "position": {
             "scale": 8.5,
-            "translation-in-points": [0, 0]
+            "translation-in-points": [
+              0,
+              0
+            ]
           }
         },
         {
-          "glass": false,
-          "image-name": "annotations.svg",
-          "name": "Annotations",
-          "position": {
-            "scale": 8.5,
-            "translation-in-points": [0, 0]
-          }
-        },
-        {
-          "glass": true,
           "image-name": "background.svg",
           "name": "Background",
           "position": {
             "scale": 8.1,
-            "translation-in-points": [0, 0]
+            "translation-in-points": [
+              0,
+              -2.171875
+            ]
           }
         }
       ],
@@ -44,7 +39,9 @@
     }
   ],
   "supported-platforms": {
-    "circles": ["watchOS"],
+    "circles": [
+      "watchOS"
+    ],
     "squares": "shared"
   }
 }
