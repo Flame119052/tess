@@ -1756,7 +1756,6 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-
   if (workflowsReachable) {
     actionItems.push({
       kind: "action",

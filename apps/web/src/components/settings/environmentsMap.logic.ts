@@ -471,9 +471,7 @@ export function fleetStacks(graph: FleetGraph, expanded: ReadonlySet<string>): F
       ),
     );
   }
-  const hosts = graph.nodes.filter(
-    (node) => node.kind === "environment",
-  );
+  const hosts = graph.nodes.filter((node) => node.kind === "environment");
   if (hosts.length <= FLEET_FOLD_ENVIRONMENTS_OVER) return stacks;
   const linked = new Set(links.flatMap((link) => [link.from, link.to]));
   const routesOf = new Map<string, string[]>();
@@ -1062,9 +1060,7 @@ function layoutFleetGraphAt(
   const byId = new Map(graph.nodes.map((node) => [node.id, node]));
   const folds = stacks.filter((stack) => stack.kind === "environments");
   const folded = new Set(folds.flatMap((stack) => stack.memberIds));
-  const hosts = graph.nodes.filter(
-    (node) => (node.kind === "environment") && !folded.has(node.id),
-  );
+  const hosts = graph.nodes.filter((node) => node.kind === "environment" && !folded.has(node.id));
   const hostIndex = new Map(hosts.map((host, index) => [host.id, index]));
   const indexOf = (hostId: string) => hostIndex.get(hostId) ?? 0;
   const routesOf = new Map<string, FleetRouteEdge[]>();

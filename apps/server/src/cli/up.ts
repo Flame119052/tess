@@ -121,10 +121,7 @@ const formatSetup = (setup: Setup, _hints: Hints) => {
             ? "on · pairing code only"
             : "off",
     ],
-    [
-      "Tailscale / SSH",
-      "connect directly to this machine's address with a pairing code",
-    ],
+    ["Tailscale / SSH", "connect directly to this machine's address with a pairing code"],
   ];
   const notes = [
     ...(setup.host === undefined && setup.lan
@@ -140,19 +137,24 @@ const formatSetup = (setup: Setup, _hints: Hints) => {
   ].join("\n");
 };
 
-const formatNextSteps = (routes: { readonly lan: boolean }, serviceInstalled: boolean, hints: Hints) =>
+const formatNextSteps = (
+  routes: { readonly lan: boolean },
+  serviceInstalled: boolean,
+  hints: Hints,
+) =>
   (routes.lan
-      ? [`Run \`${hints.pair}\`. Use the code on your other device.`]
-      : [
-          serviceInstalled
-            ? "Remote access is off. T3 Code still runs here in the background."
-            : `Remote access is off. Run \`${hints.run}\` to use T3 Code here.`,
-        ]).join("\n");
+    ? [`Run \`${hints.pair}\`. Use the code on your other device.`]
+    : [
+        serviceInstalled
+          ? "Remote access is off. T3 Code still runs here in the background."
+          : `Remote access is off. Run \`${hints.run}\` to use T3 Code here.`,
+      ]
+  ).join("\n");
 
 const interactiveTerminal = () => Boolean(process.stdin.isTTY && process.stdout.isTTY);
 
 /** The layers a `t3 up` or `t3 status` run needs: no database, no network client. */
-export const runUpCommand = Effect.fn("cli.up.run_command")(function* <A, E>(
+const runUpCommand = Effect.fn("cli.up.run_command")(function* <A, E>(
   flags: { readonly baseDir: Option.Option<string> },
   run: Effect.Effect<
     A,
@@ -225,7 +227,8 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
   } else if (plan.ask.length > 0 && !flags.yes && !before.service.installed) {
     return yield* new CliError.UserError({
       cause: "routes",
-      userMessage: "No terminal. Choose access with --lan, or use --yes for the default. See `t3 up --help`.",
+      userMessage:
+        "No terminal. Choose access with --lan, or use --yes for the default. See `t3 up --help`.",
     });
   }
   if (routes.lan && !current.lan) {
@@ -388,10 +391,7 @@ export const upCommand = Command.make("up", {
 );
 
 /** `t3 status`: what `t3 up` reads, without a database or a network client. */
-const runStatus = (flags: {
-  readonly baseDir: Option.Option<string>;
-  readonly json: boolean;
-}) =>
+const runStatus = (flags: { readonly baseDir: Option.Option<string>; readonly json: boolean }) =>
   runUpCommand(
     flags,
     Effect.gen(function* () {
@@ -411,10 +411,11 @@ const runStatus = (flags: {
  * `Command` handlers must carry no requirements of their own: every layer a run
  * needs is provided by `runUpCommand` and the CLI runtime.
  */
-const runSetUp = (
-  flags: { readonly baseDir: Option.Option<string>; readonly lan: Option.Option<boolean>; readonly yes: boolean },
-) =>
-  runUpCommand(flags, setUp(flags), { quietLogs: true });
+const runSetUp = (flags: {
+  readonly baseDir: Option.Option<string>;
+  readonly lan: Option.Option<boolean>;
+  readonly yes: boolean;
+}) => runUpCommand(flags, setUp(flags), { quietLogs: true });
 
 /** `t3 status --json`, for scripts and agents. */
 const setupJson = (setup: Setup) =>

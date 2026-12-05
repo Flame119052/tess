@@ -221,8 +221,7 @@ export type BootstrapCredentialChange =
   | {
       readonly type: "pairingLinkRemoved";
       readonly id: string;
-    }
-;
+    };
 
 export class PairingGrantStore extends Context.Service<
   PairingGrantStore,

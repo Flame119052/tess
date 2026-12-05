@@ -540,7 +540,7 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-          .handle(
+      .handle(
         "revokeOtherClients",
         Effect.fn("environment.auth.revokeOtherClients")(
           function* (args) {

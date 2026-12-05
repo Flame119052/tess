@@ -3,11 +3,7 @@ import { msg } from "gt-i18n";
 import { dpopFailureText } from "../errors/dpopFailure.ts";
 import type { RemoteEnvironmentAuthError } from "../authorization/remote.ts";
 import { NETWORK_BLOCKING_HINT } from "../errors/network.ts";
-import {
-  detailFromError,
-  errorI18nMessage,
-  translatableDetail,
-} from "../errors/translatable.ts";
+import { detailFromError, errorI18nMessage, translatableDetail } from "../errors/translatable.ts";
 import {
   ConnectionBlockedError,
   type ConnectionAttemptError,
@@ -62,10 +58,7 @@ export function environmentMismatchError(input: {
 export function mapRemoteEnvironmentError(
   error: RemoteEnvironmentAuthError,
 ): ConnectionAttemptError {
-  const withNetworkHint = (cause: {
-    readonly message: string;
-    readonly i18nMessage?: unknown;
-  }) => {
+  const withNetworkHint = (cause: { readonly message: string; readonly i18nMessage?: unknown }) => {
     const text = errorI18nMessage(cause);
     return text === undefined
       ? { detail: `${cause.message} ${NETWORK_BLOCKING_HINT}` }

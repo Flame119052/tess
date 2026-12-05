@@ -182,9 +182,6 @@ describe("linkableMachines", () => {
     ]);
   });
 
-
-
-
   it("names the links as this client does, else as the link does", () => {
     const vps = EnvironmentId.make("environment-vps");
     const mini = EnvironmentId.make("environment-mini");
@@ -237,7 +234,7 @@ describe("rankMachinesByHint", () => {
           ...machine,
           machine: "server",
           connected: true,
-            linked: false,
+          linked: false,
           urls: [],
         }) as const,
     );

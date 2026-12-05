@@ -501,11 +501,7 @@ function MachineRow(props: {
 }) {
   const gt = useGT();
   const { machine } = props;
-  const status = machine.linked
-    ? gt("Linked")
-    : machine.connected
-      ? null
-      : gt("Not connected");
+  const status = machine.linked ? gt("Linked") : machine.connected ? null : gt("Not connected");
   return (
     <Pressable
       accessibilityRole="radio"

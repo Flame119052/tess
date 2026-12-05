@@ -28,7 +28,7 @@ describe("linkBatchCandidates", () => {
       machine("ready"),
       machine("linked", { linked: true, connected: false }),
       machine("offline", { connected: false }),
-      machine("connect", { connected: false,  }),
+      machine("connect", { connected: false }),
       machine("viewer"),
       machine("loopback", { urls: [] }),
     ];

@@ -16,13 +16,7 @@ import { BearerConnectionTarget, type ConnectionTarget } from "./model.ts";
 import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
 
-export type ConnectionRouteKind =
-  | "loopback"
-  | "lan"
-  | "tailnet"
-  | "vpn"
-  | "public"
-  | "ssh";
+export type ConnectionRouteKind = "loopback" | "lan" | "tailnet" | "vpn" | "public" | "ssh";
 
 export function connectionRouteId(target: ConnectionTarget): string {
   switch (target._tag) {
@@ -181,7 +175,7 @@ function routeAddressKey(route: ConnectionRoute): string | null {
 }
 
 /** The route's label in English. Display sites use `connectionRouteLabelText`. */
-export function connectionRouteLabel(route: ConnectionRoute): string {
+function connectionRouteLabel(route: ConnectionRoute): string {
   switch (connectionRouteKind(route)) {
     case "loopback":
       return msg("This device");

@@ -17,7 +17,9 @@ const router = startAppServices();
 
 const app = <AppRoot router={router} />;
 
-export const startup = router.load().then(whenLocaleReady)
+export const startup = router
+  .load()
+  .then(whenLocaleReady)
   .then(() => {
     // Route chunk failures resolve router.load() and surface later through the error boundary.
     if (chunkLoadState.reloadScheduled) return;

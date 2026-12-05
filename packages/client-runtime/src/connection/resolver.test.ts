@@ -338,6 +338,4 @@ describe("ConnectionResolver", () => {
         expect(yield* permissions.get(entry)).toBe(scenario === "changed" ? "off" : "read-write");
       }),
   );
-
-
 });

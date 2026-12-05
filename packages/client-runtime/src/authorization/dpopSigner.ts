@@ -50,10 +50,10 @@ const sha256Base64Url = (data: Uint8Array) =>
   );
 
 /** RFC 7638 thumbprint: SHA-256 over the required members in lexicographic order. */
-export const thumbprint = (jwk: DpopPublicJwk) =>
+const thumbprint = (jwk: DpopPublicJwk) =>
   sha256Base64Url(utf8(JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y })));
 
-export const createProof = Effect.fn("DpopProof.createProof")(function* (input: {
+const createProof = Effect.fn("DpopProof.createProof")(function* (input: {
   readonly method: HttpMethod.HttpMethod;
   readonly url: string;
   readonly accessToken?: string | undefined;
@@ -104,9 +104,7 @@ export const layerSigner = <E, R>(options: {
       return DpopSigner.of({
         thumbprint: loadKey.pipe(
           Effect.map((loaded) => loaded.thumbprint),
-          Effect.mapError(
-            (cause) => new DpopKeyLoadError({ keyStore: options.keyStore, cause }),
-          ),
+          Effect.mapError((cause) => new DpopKeyLoadError({ keyStore: options.keyStore, cause })),
           Effect.withSpan("dpopSigner.loadThumbprint"),
         ),
         createProof: Effect.fn("dpopSigner.createProof")(function* (input) {

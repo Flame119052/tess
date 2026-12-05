@@ -343,10 +343,9 @@ type CodeOnlyDrop = Extract<FleetLinkAction, { kind: "code-only" }>;
  * Selecting a machine shows the controls the list has for it.
  */
 export function EnvironmentsMap(
-  props: Pick<
-    FleetDetailsProps,
-    "renderSavedEnvironment" | "onAddEnvironment"
-  > & { readonly footerId?: string },
+  props: Pick<FleetDetailsProps, "renderSavedEnvironment" | "onAddEnvironment"> & {
+    readonly footerId?: string;
+  },
 ) {
   const { graph, environments } = useFleetGraph();
   const [expanded, setExpanded] = useState(NO_STACKS);

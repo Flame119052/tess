@@ -1,8 +1,4 @@
-import {
-  EnvironmentId,
-  type ServerConfig,
-  type ServerConfigStreamEvent,
-} from "@t3tools/contracts";
+import { EnvironmentId, type ServerConfig, type ServerConfigStreamEvent } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
@@ -315,8 +311,6 @@ describe("EnvironmentSupervisor", () => {
     }),
   );
 
-
-
   it.effect("connects to the primary environment while the device reports offline", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({ networkStatus: "offline" });
@@ -365,8 +359,6 @@ describe("EnvironmentSupervisor", () => {
       }).pipe(Effect.provide(TestClock.layer())),
   );
 
-
-
   it.effect("backs off a device nobody approved once its request has expired", () =>
     Effect.gen(function* () {
       const pending = new ConnectionTransientError({
@@ -394,7 +386,6 @@ describe("EnvironmentSupervisor", () => {
       expect(delays.at(-1)).toBeGreaterThanOrEqual(32_000);
     }).pipe(Effect.provide(TestClock.layer())),
   );
-
 
   it.effect(
     "does not reuse a live session's generation when its attempt defects after going live",
@@ -443,7 +434,6 @@ describe("EnvironmentSupervisor", () => {
         expect(replaced.generation).toBe(2);
       }).pipe(Effect.provide(TestClock.layer())),
   );
-
 
   it.effect("explicit retry interrupts the current backoff", () =>
     Effect.gen(function* () {
@@ -905,8 +895,6 @@ describe("EnvironmentSupervisor", () => {
       }).pipe(Effect.provide(TestClock.layer())),
   );
 
-
-
   it.effect("replaces a silent socket even while the network reports offline", () =>
     Effect.gen(function* () {
       const harness = yield* makeSilentSocketHarness();
@@ -946,9 +934,6 @@ describe("EnvironmentSupervisor", () => {
       );
     }).pipe(Effect.provide(TestClock.layer())),
   );
-
-
-
 
   it.effect("checks the host again when one check goes unanswered", () =>
     Effect.gen(function* () {
@@ -1037,8 +1022,6 @@ describe("EnvironmentSupervisor", () => {
         expect((yield* SubscriptionRef.get(supervisor.state)).generation).toBe(1);
       }).pipe(Effect.provide(TestClock.layer())),
   );
-
-
 
   it.effect("replaces an unanswered long resume probe even while the network reports offline", () =>
     Effect.gen(function* () {
@@ -1261,8 +1244,6 @@ describe("EnvironmentSupervisor", () => {
     }),
   );
 
-
-
   it.effect("does not lose an explicit disconnect among concurrent wakeup signals", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness();
@@ -1289,24 +1270,6 @@ describe("EnvironmentSupervisor", () => {
 });
 
 describe("EnvironmentSupervisor routes", () => {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
   it.effect("replaces a stalled session on return to the app after its wakeup stream died", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({ probe: () => Effect.never });
@@ -1349,6 +1312,4 @@ describe("EnvironmentSupervisor routes", () => {
       });
     }).pipe(Effect.provide(TestClock.layer())),
   );
-
-
 });

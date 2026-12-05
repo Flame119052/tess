@@ -119,7 +119,7 @@ const fetchDescriptor = Effect.fn("clientRuntime.connection.remote.fetchDescript
   }).pipe(Effect.mapError((error) => mapRemoteEnvironmentError(error)));
 });
 
-export const make = Effect.gen(function* () {
+const make = Effect.gen(function* () {
   const signer = yield* DpopSigner.DpopSigner;
   const presentation = yield* ClientCapabilities.ClientPresentation;
   const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
@@ -350,14 +350,15 @@ export const make = Effect.gen(function* () {
         yield* Effect.sleep(
           Math.max(floor, expiresAtEpochMs - DPOP_ACCESS_TOKEN_REFRESH_SKEW_MS - now),
         );
-        const renewed = yield* (direct === undefined
-          ? Effect.fail(
-              new ConnectionBlockedError({
-                reason: "configuration",
-                ...translatableDetail(msg("This connection has no saved credential to renew.")),
-              }),
-            )
-          : directDpopToken(direct)
+        const renewed = yield* (
+          direct === undefined
+            ? Effect.fail(
+                new ConnectionBlockedError({
+                  reason: "configuration",
+                  ...translatableDetail(msg("This connection has no saved credential to renew.")),
+                }),
+              )
+            : directDpopToken(direct)
         ).pipe(
           Effect.map((credential) => credential.expiresAtEpochMs),
           Effect.withSpan("environment.authorization.renewSocket"),

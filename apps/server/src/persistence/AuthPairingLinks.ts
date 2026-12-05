@@ -338,7 +338,6 @@ export const make = Effect.gen(function* () {
       `,
   });
 
-
   const decodeOptionalRow =
     (operation: string) => (rowOption: Option.Option<typeof AuthPairingLinkRawDbRow.Type>) =>
       Option.match(rowOption, {

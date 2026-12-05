@@ -70,118 +70,113 @@ export const removeConnectState = Effect.fn("connect.remove_state")(function* (s
 });
 
 /** Stops cloudflared processes recorded by a server that exited before stopping them. */
-export const stopOrphanedRelayClients = Effect.fn("connect.stop_orphaned_relay_clients")(
-  function* (stateDir: string) {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const platform = yield* HostProcess.Platform;
-    if (platform !== "linux" && platform !== "darwin") return;
-    const directory = path.join(stateDir, RELAY_CLIENT_DIRECTORY);
+export const stopOrphanedRelayClients = Effect.fn("connect.stop_orphaned_relay_clients")(function* (
+  stateDir: string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const platform = yield* HostProcess.Platform;
+  if (platform !== "linux" && platform !== "darwin") return;
+  const directory = path.join(stateDir, RELAY_CLIENT_DIRECTORY);
 
-    const observeLinux = Effect.fnUntraced(function* (pid: number) {
-      const stat = yield* fileSystem.readFileString(`/proc/${pid}/stat`);
-      const fields = stat
-        .slice(stat.lastIndexOf(")") + 2)
-        .trim()
-        .split(/\s+/);
-      const startTime = fields[19];
-      if (startTime === undefined) return undefined;
-      const cmdline = yield* fileSystem.readFileString(`/proc/${pid}/cmdline`);
-      return {
-        startTime,
-        command: cmdline.replace(/\0$/, "").replaceAll("\0", " "),
-        zombie: fields[0] === "Z",
-      } satisfies ObservedProcess;
-    });
+  const observeLinux = Effect.fnUntraced(function* (pid: number) {
+    const stat = yield* fileSystem.readFileString(`/proc/${pid}/stat`);
+    const fields = stat
+      .slice(stat.lastIndexOf(")") + 2)
+      .trim()
+      .split(/\s+/);
+    const startTime = fields[19];
+    if (startTime === undefined) return undefined;
+    const cmdline = yield* fileSystem.readFileString(`/proc/${pid}/cmdline`);
+    return {
+      startTime,
+      command: cmdline.replace(/\0$/, "").replaceAll("\0", " "),
+      zombie: fields[0] === "Z",
+    } satisfies ObservedProcess;
+  });
 
-    const observeDarwin = (pid: number) =>
-      spawner
-        .string(
-          ChildProcess.make(
-            "/bin/ps",
-            ["-ww", "-o", "pid=,stat=,lstart=,args=", "-p", String(pid)],
-            {
-              env: { LC_ALL: "C", TZ: "UTC" },
-              extendEnv: true,
-              stdin: "ignore",
-              stderr: "ignore",
-            },
-          ),
-        )
-        .pipe(
-          Effect.timeout("5 seconds"),
-          Effect.map((output) => {
-            for (const line of output.split("\n")) {
-              const match = DARWIN_PS_LINE.exec(line);
-              if (match === null || Number(match[1]) !== pid) continue;
-              return {
-                zombie: match[2]!.startsWith("Z"),
-                startTime: match[3]!,
-                command: match[4]!.trimEnd(),
-              } satisfies ObservedProcess;
-            }
-            return undefined;
-          }),
-        );
-
-    const observe = (pid: number): Effect.Effect<ObservedProcess | undefined> => {
-      if (platform === "linux")
-        return observeLinux(pid).pipe(Effect.orElseSucceed(() => undefined));
-      return observeDarwin(pid).pipe(Effect.orElseSucceed(() => undefined));
-    };
-
-    const compare = (identity: ProcessIdentity) =>
-      observe(identity.pid).pipe(
-        Effect.map((observed): "same" | "gone" | "unknown" => {
-          if (observed === undefined) return processExists(identity.pid) ? "unknown" : "gone";
-          return !observed.zombie &&
-            observed.startTime === identity.startTime &&
-            (identity.command === undefined || observed.command === identity.command)
-            ? "same"
-            : "gone";
+  const observeDarwin = (pid: number) =>
+    spawner
+      .string(
+        ChildProcess.make("/bin/ps", ["-ww", "-o", "pid=,stat=,lstart=,args=", "-p", String(pid)], {
+          env: { LC_ALL: "C", TZ: "UTC" },
+          extendEnv: true,
+          stdin: "ignore",
+          stderr: "ignore",
+        }),
+      )
+      .pipe(
+        Effect.timeout("5 seconds"),
+        Effect.map((output) => {
+          for (const line of output.split("\n")) {
+            const match = DARWIN_PS_LINE.exec(line);
+            if (match === null || Number(match[1]) !== pid) continue;
+            return {
+              zombie: match[2]!.startsWith("Z"),
+              startTime: match[3]!,
+              command: match[4]!.trimEnd(),
+            } satisfies ObservedProcess;
+          }
+          return undefined;
         }),
       );
 
-    const stopOrphan = Effect.fnUntraced(function* (client: ProcessIdentity) {
-      let state = yield* compare(client);
-      if (state !== "same") return state === "gone";
-      yield* Effect.logInfo("Stopping a relay client left by a previous T3 Code server", {
-        pid: client.pid,
-      });
-      for (const name of ["SIGTERM", "SIGKILL"] as const) {
-        signal(client.pid, name);
-        for (let attempt = 0; attempt < STOP_POLL_ATTEMPTS && state === "same"; attempt++) {
-          yield* Effect.sleep(STOP_POLL_INTERVAL);
-          state = yield* compare(client);
-        }
-        if (state !== "same") break;
-      }
-      return state === "gone";
-    });
+  const observe = (pid: number): Effect.Effect<ObservedProcess | undefined> => {
+    if (platform === "linux") return observeLinux(pid).pipe(Effect.orElseSucceed(() => undefined));
+    return observeDarwin(pid).pipe(Effect.orElseSucceed(() => undefined));
+  };
 
-    const reapEntry = Effect.fnUntraced(function* (entryPath: string) {
-      const entry = decodeEntry(yield* fileSystem.readFileString(entryPath));
-      if (Option.isSome(entry)) {
-        if ((yield* compare(entry.value.owner)) !== "gone") return;
-        if (!(yield* stopOrphan(entry.value.client))) return;
-      }
-      yield* fileSystem.remove(entryPath, { force: true });
-    });
-
-    const names = yield* fileSystem.readDirectory(directory).pipe(Effect.orElseSucceed(() => []));
-    yield* Effect.forEach(
-      names.filter((name) => RELAY_CLIENT_FILE.test(name)),
-      (name) =>
-        reapEntry(path.join(directory, name)).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Could not clean up a recorded relay client", {
-              entryPath: path.join(directory, name),
-              cause,
-            }),
-          ),
-        ),
-      { concurrency: "unbounded", discard: true },
+  const compare = (identity: ProcessIdentity) =>
+    observe(identity.pid).pipe(
+      Effect.map((observed): "same" | "gone" | "unknown" => {
+        if (observed === undefined) return processExists(identity.pid) ? "unknown" : "gone";
+        return !observed.zombie &&
+          observed.startTime === identity.startTime &&
+          (identity.command === undefined || observed.command === identity.command)
+          ? "same"
+          : "gone";
+      }),
     );
-  },
-);
+
+  const stopOrphan = Effect.fnUntraced(function* (client: ProcessIdentity) {
+    let state = yield* compare(client);
+    if (state !== "same") return state === "gone";
+    yield* Effect.logInfo("Stopping a relay client left by a previous T3 Code server", {
+      pid: client.pid,
+    });
+    for (const name of ["SIGTERM", "SIGKILL"] as const) {
+      signal(client.pid, name);
+      for (let attempt = 0; attempt < STOP_POLL_ATTEMPTS && state === "same"; attempt++) {
+        yield* Effect.sleep(STOP_POLL_INTERVAL);
+        state = yield* compare(client);
+      }
+      if (state !== "same") break;
+    }
+    return state === "gone";
+  });
+
+  const reapEntry = Effect.fnUntraced(function* (entryPath: string) {
+    const entry = decodeEntry(yield* fileSystem.readFileString(entryPath));
+    if (Option.isSome(entry)) {
+      if ((yield* compare(entry.value.owner)) !== "gone") return;
+      if (!(yield* stopOrphan(entry.value.client))) return;
+    }
+    yield* fileSystem.remove(entryPath, { force: true });
+  });
+
+  const names = yield* fileSystem.readDirectory(directory).pipe(Effect.orElseSucceed(() => []));
+  yield* Effect.forEach(
+    names.filter((name) => RELAY_CLIENT_FILE.test(name)),
+    (name) =>
+      reapEntry(path.join(directory, name)).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not clean up a recorded relay client", {
+            entryPath: path.join(directory, name),
+            cause,
+          }),
+        ),
+      ),
+    { concurrency: "unbounded", discard: true },
+  );
+});

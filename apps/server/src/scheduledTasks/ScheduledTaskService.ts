@@ -2132,9 +2132,7 @@ export const layer = Layer.effect(
         );
       }
       const taskId = decodeTaskId(request.hookId);
-      const notFound = observeDelivery("not_found").pipe(
-        Effect.as({ _tag: "not_found" as const }),
-      );
+      const notFound = observeDelivery("not_found").pipe(Effect.as({ _tag: "not_found" as const }));
       if (Option.isNone(taskId)) return yield* notFound;
       const rows = yield* getRows(taskId.value).pipe(
         Effect.mapError((cause) =>

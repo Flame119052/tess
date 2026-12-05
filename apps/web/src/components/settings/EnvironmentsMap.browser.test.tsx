@@ -44,10 +44,7 @@ const hub: FleetEnvironmentInput = {
 const renderSettingsMap = () =>
   render(
     <AppRouteModal label="Settings">
-      <EnvironmentsMap
-        onAddEnvironment={() => {}}
-        renderSavedEnvironment={() => null}
-      />
+      <EnvironmentsMap onAddEnvironment={() => {}} renderSavedEnvironment={() => null} />
     </AppRouteModal>,
     { router: "/settings/connections" },
   );
@@ -132,7 +129,7 @@ describe("EnvironmentsMap", () => {
           onLinkBack={() => {}}
           onToggleStack={() => {}}
           renderSavedEnvironment={() => null}
-            onAddEnvironment={() => {}}
+          onAddEnvironment={() => {}}
         />
       </AppRouteModal>,
       { router: "/settings/connections" },

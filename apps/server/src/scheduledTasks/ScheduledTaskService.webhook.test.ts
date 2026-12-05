@@ -33,58 +33,54 @@ import { renderWebhookPrompt } from "./webhookTemplate.ts";
 
 const decodeUpsertInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
 
-it.effect(
-  "preserves omitted dedupe settings and coalesces repeated deliveries",
-  () =>
-    withService(({ service, launches }) =>
-      Effect.gen(function* () {
-        const dedupe = {
-          replayKey: "{{headers.delivery-id}}",
-          coalesceKey: "{{body.group}}",
-          coalesceWindowSeconds: 10,
-        };
-        const { task } = yield* service.upsert(
-          yield* webhookTaskInput({ schedule: { type: "webhook", dedupe } }),
-        );
-        const updated = yield* service.upsert(yield* webhookTaskInput());
-        assert.deepEqual(
-          updated.task.schedule.type === "webhook" && updated.task.schedule.dedupe,
-          dedupe,
-        );
-        const request = (id: string, bodyText = "{}") =>
-          requestFor(task, {
-            headers: { "delivery-id": id },
-            bodyText,
-            body: new TextEncoder().encode(bodyText),
-          });
-        yield* service.triggerWebhook(request("A"));
-        yield* Queue.take(launches);
-        yield* service.triggerWebhook(request("B1", '{"group":"B"}'));
-        for (let i = 0; i < 5; i++) {
-          const duplicate = yield* service.triggerWebhook(request("A"));
-          assert.equal(duplicate._tag === "accepted" && duplicate.outcome, "duplicate");
-          const coalesced = yield* service.triggerWebhook(
-            request(`B${i + 2}`, '{"group":"B"}'),
-          );
-          assert.equal(coalesced._tag === "accepted" && coalesced.outcome, "coalesced");
-        }
-        assert.isTrue(
-          (yield* service.listWebhookDeliveries({ id: task.id })).deliveries.every(
-            (delivery) => delivery.outcome !== "duplicate" && delivery.outcome !== "coalesced",
-          ),
-        );
-        const fresh = yield* service.triggerWebhook(request("C"));
-        assert.equal(fresh._tag === "accepted" && fresh.outcome, "accepted");
-        yield* Queue.take(launches);
-        const cleared = yield* service.upsert(
-          yield* webhookTaskInput({ schedule: { type: "webhook", dedupe: {} } }),
-        );
-        assert.deepEqual(
-          cleared.task.schedule.type === "webhook" && cleared.task.schedule.dedupe,
-          {},
-        );
-      }),
-    ),
+it.effect("preserves omitted dedupe settings and coalesces repeated deliveries", () =>
+  withService(({ service, launches }) =>
+    Effect.gen(function* () {
+      const dedupe = {
+        replayKey: "{{headers.delivery-id}}",
+        coalesceKey: "{{body.group}}",
+        coalesceWindowSeconds: 10,
+      };
+      const { task } = yield* service.upsert(
+        yield* webhookTaskInput({ schedule: { type: "webhook", dedupe } }),
+      );
+      const updated = yield* service.upsert(yield* webhookTaskInput());
+      assert.deepEqual(
+        updated.task.schedule.type === "webhook" && updated.task.schedule.dedupe,
+        dedupe,
+      );
+      const request = (id: string, bodyText = "{}") =>
+        requestFor(task, {
+          headers: { "delivery-id": id },
+          bodyText,
+          body: new TextEncoder().encode(bodyText),
+        });
+      yield* service.triggerWebhook(request("A"));
+      yield* Queue.take(launches);
+      yield* service.triggerWebhook(request("B1", '{"group":"B"}'));
+      for (let i = 0; i < 5; i++) {
+        const duplicate = yield* service.triggerWebhook(request("A"));
+        assert.equal(duplicate._tag === "accepted" && duplicate.outcome, "duplicate");
+        const coalesced = yield* service.triggerWebhook(request(`B${i + 2}`, '{"group":"B"}'));
+        assert.equal(coalesced._tag === "accepted" && coalesced.outcome, "coalesced");
+      }
+      assert.isTrue(
+        (yield* service.listWebhookDeliveries({ id: task.id })).deliveries.every(
+          (delivery) => delivery.outcome !== "duplicate" && delivery.outcome !== "coalesced",
+        ),
+      );
+      const fresh = yield* service.triggerWebhook(request("C"));
+      assert.equal(fresh._tag === "accepted" && fresh.outcome, "accepted");
+      yield* Queue.take(launches);
+      const cleared = yield* service.upsert(
+        yield* webhookTaskInput({ schedule: { type: "webhook", dedupe: {} } }),
+      );
+      assert.deepEqual(
+        cleared.task.schedule.type === "webhook" && cleared.task.schedule.dedupe,
+        {},
+      );
+    }),
+  ),
 );
 
 const waitForSpan = <A, E, R>(work: Effect.Effect<A, E, R>, name: string) =>
@@ -1421,8 +1417,7 @@ it.effect(
               },
             }),
           );
-          const request = (id: string) =>
-            requestFor(task, { headers: { "delivery-id": id } });
+          const request = (id: string) => requestFor(task, { headers: { "delivery-id": id } });
           yield* service.triggerWebhook(request("A"));
           yield* service.triggerWebhook(request("B"));
           yield* sql`CREATE TRIGGER fail_replay_cleanup BEFORE DELETE ON scheduled_task_webhook_replay_keys
@@ -1553,7 +1548,7 @@ it.effect("removes a window with a render defect and dispatches the task's next 
         assert.equal(yield* Queue.size(launches), 0);
         assert.equal((yield* sql`SELECT 1 FROM scheduled_task_webhook_pending`).length, 0);
         assert.equal(
-          (yield* sql`SELECT 1 FROM scheduled_task_webhook_replay_keys WHERE delivery_id = ${accepted._tag === 'accepted' ? accepted.deliveryId : ''}`)
+          (yield* sql`SELECT 1 FROM scheduled_task_webhook_replay_keys WHERE delivery_id = ${accepted._tag === "accepted" ? accepted.deliveryId : ""}`)
             .length,
           0,
         );
@@ -1812,10 +1807,10 @@ it.effect("filters run before replay and coalescing without claiming ignored del
           _tag: "accepted",
           outcome: "accepted",
         });
-        assert.deepInclude(
-          yield* service.triggerWebhook(request("A", false, "ignored replay")),
-          { _tag: "accepted", outcome: "filtered" },
-        );
+        assert.deepInclude(yield* service.triggerWebhook(request("A", false, "ignored replay")), {
+          _tag: "accepted",
+          outcome: "filtered",
+        });
         assert.deepInclude(yield* service.triggerWebhook(request("B", false, "ignored update")), {
           _tag: "accepted",
           outcome: "filtered",

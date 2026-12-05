@@ -284,7 +284,6 @@ function PairingForm({
                     ))}
             </Text>
           </View>
-
         </View>
       </ScrollView>
     </SettingsScreen>

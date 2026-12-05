@@ -16,8 +16,7 @@ type RuntimeLayerSource =
   | typeof Dpop.cryptoLayer
   | typeof Dpop.layer
   | typeof Socket.layerWebSocketConstructorGlobal
-  | typeof ClientTracer.layer
-
+  | typeof ClientTracer.layer;
 
 const primaryHttpRuntime = ManagedRuntime.make(
   PrimaryEnvironmentHttpClient.layer.pipe(Layer.provide(PrimaryEnvironmentHttpLayer.layer)),
@@ -48,7 +47,7 @@ const layerRuntime = Layer.mergeAll(
   ClientTracer.layer,
 );
 
-export const runtime: ManagedRuntime.ManagedRuntime<
+const runtime: ManagedRuntime.ManagedRuntime<
   Layer.Success<RuntimeLayerSource>,
   Layer.Error<RuntimeLayerSource>
 > = ManagedRuntime.make(layerRuntime);

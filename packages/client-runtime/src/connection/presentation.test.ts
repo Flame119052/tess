@@ -1,8 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import {
-  ConnectionTransientError,
-  type SupervisorConnectionState,
-} from "./model.ts";
+import { ConnectionTransientError, type SupervisorConnectionState } from "./model.ts";
 import {
   connectionStatusText,
   connectionStatusTitle,
@@ -25,7 +22,6 @@ function supervisorState(overrides: Partial<SupervisorConnectionState>): Supervi
 }
 
 describe("connection presentation", () => {
-
   it("distinguishes initial connection, reconnect, and retry errors", () => {
     expect(presentConnectionState(supervisorState({ phase: "connecting", attempt: 1 }))).toEqual({
       phase: "connecting",

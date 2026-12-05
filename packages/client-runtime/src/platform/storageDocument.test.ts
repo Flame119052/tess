@@ -168,12 +168,6 @@ describe("ConnectionCatalogDocument", () => {
     }),
   );
 
-
-
-
-
-
-
   it("switches a saved environment off and back on without touching its records", () => {
     const registered = registerConnectionInCatalog(
       EMPTY_CONNECTION_CATALOG_DOCUMENT,
@@ -240,7 +234,4 @@ describe("ConnectionCatalogDocument", () => {
     // Removing the route forgets its token too.
     expect(removeConnectionFromCatalog(document, ENVIRONMENT_ID).credentials).toEqual([]);
   });
-
-
-
 });

@@ -8,12 +8,7 @@ import {
   type ConnectionRoute,
 } from "./catalog.ts";
 import { BearerConnectionTarget } from "./model.ts";
-import {
-  isNearbyAddress,
-  mergeLearnedRoutes,
-  routeKeepsItsHost,
-  upsertRoute
-} from "./routes.ts";
+import { isNearbyAddress, mergeLearnedRoutes, routeKeepsItsHost, upsertRoute } from "./routes.ts";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
 
@@ -41,7 +36,6 @@ const TAILNET = direct("tailnet", "https://desk.tail1234.ts.net/");
 const PUBLIC = direct("public", "https://desk.example.com/");
 
 describe("connection routes", () => {
-
   it("knows which addresses reach the same machine on every network", () => {
     const tailnetIp = direct("ts-ip", "http://100.101.102.103:3773/");
     const profile = Option.getOrThrow(tailnetIp.profile) as BearerConnectionProfile;
@@ -70,7 +64,6 @@ describe("connection routes", () => {
     expect(isNearbyAddress("not a url")).toBe(false);
   });
 
-
   it("keeps a user's order when a saved route is replaced", () => {
     const repaired = direct("lan", "http://192.168.1.11:3773/");
     expect(upsertRoute([TAILNET, LAN], repaired)).toEqual([TAILNET, repaired]);
@@ -86,11 +79,6 @@ describe("connection routes", () => {
     const pasted = direct("ts-2", "http://[fd7a:115c:a1e0::2]:3773/");
     expect(upsertRoute([vpn, TAILNET], pasted)).toEqual([vpn, pasted, TAILNET]);
   });
-
-
-
-
-
 
   it("leaves user routes alone and does not learn an address already saved", () => {
     const entry: ConnectionCatalogEntry = {
@@ -111,16 +99,4 @@ describe("connection routes", () => {
       mergeLearnedRoutes({ entry, activeRoute: TAILNET, reported: [], allowInsecure: true }),
     ).toBeNull();
   });
-
-
-
-
-
-
-
-
-
-
-
-
 });

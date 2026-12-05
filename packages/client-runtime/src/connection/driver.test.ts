@@ -10,11 +10,7 @@ import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import * as RpcSession from "../rpc/session.ts";
 import { type ConnectionCatalogEntry } from "./catalog.ts";
 import * as ConnectionDriver from "./driver.ts";
-import {
-  ConnectionTransientError,
-  SshConnectionTarget,
-  type PreparedConnection,
-} from "./model.ts";
+import { ConnectionTransientError, SshConnectionTarget, type PreparedConnection } from "./model.ts";
 import * as ConnectionResolver from "./resolver.ts";
 
 const sshTarget = (connectionId: string) =>
@@ -75,6 +71,4 @@ describe("ConnectionDriver", () => {
       ]);
     }),
   );
-
-
 });

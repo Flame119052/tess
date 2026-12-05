@@ -7,7 +7,7 @@ import {
   bootstrapRemoteBearerSession,
   issueRemoteDpopWebSocketTicket,
   issueRemoteWebSocketTicket,
-  resolveRemoteDpopWebSocketConnectionUrl
+  resolveRemoteDpopWebSocketConnectionUrl,
 } from "./remote.ts";
 import * as RpcHttp from "../rpc/http.ts";
 
@@ -71,7 +71,6 @@ const expectFetchCall = (
 };
 
 describe("remote environment authorization", () => {
-
   it.effect("allows a client to explicitly narrow a pairing grant", () =>
     Effect.gen(function* () {
       const fetch = recordedFetch(
@@ -127,8 +126,6 @@ describe("remote environment authorization", () => {
       }
     }),
   );
-
-
 
   it.effect("requests the audience route even without a fallback proof", () =>
     Effect.gen(function* () {
@@ -193,6 +190,4 @@ describe("remote environment authorization", () => {
       expect(new URL(url).searchParams.get("dpop")).toBe("proof-3");
     }),
   );
-
-
 });

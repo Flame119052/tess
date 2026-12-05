@@ -5,9 +5,7 @@ import { Atom, AtomRegistry } from "effect/reactivity";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { resolveShortcutCommand } from "../keybindings";
-import {
-  createShortcutKeybindingsAtom
-} from "./server";
+import { createShortcutKeybindingsAtom } from "./server";
 const PRIMARY = EnvironmentId.make("primary");
 const A = EnvironmentId.make("a");
 const B = EnvironmentId.make("b");
@@ -125,5 +123,3 @@ describe("createShortcutKeybindingsAtom", () => {
     expect(harness.cmdN()).toBe("chat.newLocal");
   });
 });
-
-

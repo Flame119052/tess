@@ -84,7 +84,11 @@ describe("resolveRemoteOpenState", () => {
     // desktop's home and still be reached remotely.
     expect(
       resolveRemoteOpenState({
-        target: new BearerConnectionTarget({ environmentId, label: "sol", connectionId: "remote-1" }),
+        target: new BearerConnectionTarget({
+          environmentId,
+          label: "sol",
+          connectionId: "remote-1",
+        }),
         routes: [],
         isDesktopRenderer: true,
         remoteOpenTargets: TAILSCALE_TARGETS,
@@ -96,7 +100,11 @@ describe("resolveRemoteOpenState", () => {
   it("uses deep links for other environments when the desktop home has its own", () => {
     expect(
       resolveRemoteOpenState({
-        target: new BearerConnectionTarget({ environmentId, label: "sol", connectionId: "remote-1" }),
+        target: new BearerConnectionTarget({
+          environmentId,
+          label: "sol",
+          connectionId: "remote-1",
+        }),
         routes: [],
         isDesktopRenderer: true,
         remoteOpenTargets: TAILSCALE_TARGETS,
@@ -164,7 +172,11 @@ describe("resolveRemoteOpenState", () => {
 
   it("uses the advertised login username in editor links over a remote route", () => {
     const state = resolveRemoteOpenState({
-      target: new BearerConnectionTarget({ environmentId, label: "server", connectionId: "remote-1" }),
+      target: new BearerConnectionTarget({
+        environmentId,
+        label: "server",
+        connectionId: "remote-1",
+      }),
       routes: [],
       isDesktopRenderer: false,
       remoteOpenTargets: [
@@ -185,7 +197,11 @@ describe("resolveRemoteOpenState", () => {
     for (const remoteOpenTargets of [[], undefined] as const) {
       expect(
         resolveRemoteOpenState({
-          target: new BearerConnectionTarget({ environmentId, label: "sol", connectionId: "remote-1" }),
+          target: new BearerConnectionTarget({
+            environmentId,
+            label: "sol",
+            connectionId: "remote-1",
+          }),
           routes: [],
           isDesktopRenderer: false,
           remoteOpenTargets,

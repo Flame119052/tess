@@ -253,16 +253,16 @@ export function ConnectionEnvironmentRow(props: {
 
           {Platform.OS === "android" ? (
             <View className="flex-row items-center justify-end gap-2">
-                <View className="flex-1">
-                  <Button
-                    label={gt("Save")}
-                    tone="primary"
-                    fullWidth
-                    onPress={() => {
-                      void handleSave();
-                    }}
-                  />
-                </View>
+              <View className="flex-1">
+                <Button
+                  label={gt("Save")}
+                  tone="primary"
+                  fullWidth
+                  onPress={() => {
+                    void handleSave();
+                  }}
+                />
+              </View>
               <IconButton
                 accessibilityLabel={gt("Reconnect environment")}
                 icon="arrow.clockwise"
@@ -279,20 +279,20 @@ export function ConnectionEnvironmentRow(props: {
             </View>
           ) : (
             <View className="flex-row justify-end gap-2">
-                <Pressable
-                  className="min-h-[42px] flex-1 flex-row items-center justify-center gap-1.5 rounded-[14px] bg-primary px-3.5 py-2.5 active:opacity-70"
-                  onPress={handleSave}
-                >
-                  <SymbolView
-                    name="checkmark"
-                    size={13}
-                    tintColorClassName="accent-primary-foreground"
-                    type="monochrome"
-                  />
-                  <Text className="text-xs font-t3-bold tracking-[0.8px] uppercase text-primary-foreground">
-                    <T>Save</T>
-                  </Text>
-                </Pressable>
+              <Pressable
+                className="min-h-[42px] flex-1 flex-row items-center justify-center gap-1.5 rounded-[14px] bg-primary px-3.5 py-2.5 active:opacity-70"
+                onPress={handleSave}
+              >
+                <SymbolView
+                  name="checkmark"
+                  size={13}
+                  tintColorClassName="accent-primary-foreground"
+                  type="monochrome"
+                />
+                <Text className="text-xs font-t3-bold tracking-[0.8px] uppercase text-primary-foreground">
+                  <T>Save</T>
+                </Text>
+              </Pressable>
 
               <Pressable
                 accessibilityRole="button"

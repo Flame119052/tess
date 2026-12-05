@@ -716,5 +716,3 @@ it("starts without importing when this connection cannot import projects", async
   await vi.waitFor(() => expect(state.onDone).toHaveBeenCalledOnce());
   expect(state.createProject).not.toHaveBeenCalled();
 });
-
-

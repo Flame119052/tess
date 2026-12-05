@@ -9,9 +9,5 @@ export function canShareWithGuest(
       }
     | undefined,
 ) {
-  return (
-    permitted &&
-    config?.settings.guestSharingEnabled === true &&
-    true
-  );
+  return permitted && config?.settings.guestSharingEnabled === true && true;
 }

@@ -84,7 +84,13 @@ export const ConnectionHop = Schema.Literals(["device", "server"]);
 export type ConnectionHop = typeof ConnectionHop.Type;
 
 /** What a failed connection attempt can be attributed to. */
-export const ConnectionFailureCause = Schema.Literals(["clock_skew", "timeout", "refused", "dns", "tls"]);
+export const ConnectionFailureCause = Schema.Literals([
+  "clock_skew",
+  "timeout",
+  "refused",
+  "dns",
+  "tls",
+]);
 export type ConnectionFailureCause = typeof ConnectionFailureCause.Type;
 
 /**

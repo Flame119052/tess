@@ -174,18 +174,16 @@ export function presentConnectionDiagnosis(
   const failure = input.state.lastFailure;
   const order: ReadonlyArray<ConnectionHop> = HOP_ORDER;
   const failedIndex = order.indexOf(located.hop);
-  const hops = order.map(
-    (hop, index): ConnectionDiagnosisHop => ({
-      hop,
-      label: hopLabel(hop, host, resolve),
-      result:
-        index === failedIndex
-          ? "failed"
-          : index < failedIndex && located.guessed !== true
-            ? "ok"
-            : "unchecked",
-    }),
-  );
+  const hops = order.map((hop, index): ConnectionDiagnosisHop => ({
+    hop,
+    label: hopLabel(hop, host, resolve),
+    result:
+      index === failedIndex
+        ? "failed"
+        : index < failedIndex && located.guessed !== true
+          ? "ok"
+          : "unchecked",
+  }));
 
   const httpStatus = failure !== null ? failure.httpStatus : undefined;
   const facts: Array<readonly [string, string]> = [];

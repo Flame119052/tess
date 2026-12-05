@@ -882,9 +882,7 @@ function readClientOwners(
     return [];
   }
   const params = url.value.searchParams;
-  return (
-    [["device", params.get("clientDevice")]] as const
-  ).flatMap(([source, ownerId]) =>
+  return ([["device", params.get("clientDevice")]] as const).flatMap(([source, ownerId]) =>
     ownerId !== null && isTelemetryIdHash(ownerId) ? [{ source, ownerId }] : [],
   );
 }
@@ -3708,9 +3706,8 @@ export const layerWsRpc = (
                 Stream.fromQueue(liveBuffer).pipe(
                   Stream.mapEffect((change) =>
                     Ref.updateAndGet(revisionRef, (revision) => revision + 1).pipe(
-                      Effect.map(
-                        (revision): AuthAccessStreamEvent =>
-                          toAuthAccessStreamEvent(change, revision, currentSessionId),
+                      Effect.map((revision): AuthAccessStreamEvent =>
+                        toAuthAccessStreamEvent(change, revision, currentSessionId),
                       ),
                     ),
                   ),

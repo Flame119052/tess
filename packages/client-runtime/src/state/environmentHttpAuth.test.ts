@@ -138,8 +138,7 @@ function makeHarness(reply: (requestNumber: number) => Response | Promise<Respon
   const proofs: Array<Parameters<DpopSigner.DpopSigner["Service"]["createProof"]>[0]> = [];
   const remoteAuthorization = RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization.of({
     authorizeBearer: () => Effect.die("Unexpected bearer connection preparation."),
-    authorizeDirectDpop: () =>
-      Effect.die("HTTP requests must not prepare a WebSocket connection."),
+    authorizeDirectDpop: () => Effect.die("HTTP requests must not prepare a WebSocket connection."),
     authorizeDirectDpopHttp: (_connection, rejectedAccessToken) =>
       Effect.sync(() => {
         authorizations.push(rejectedAccessToken);
