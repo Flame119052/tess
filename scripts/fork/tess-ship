@@ -38,10 +38,12 @@ LAUNCHD_LABEL=com.krish.tess-ship
 LEGACY_LAUNCHD_LABEL=com.krish.t3-ship
 PLIST="$HOME/Library/LaunchAgents/$LAUNCHD_LABEL.plist"
 LEGACY_PLIST="$HOME/Library/LaunchAgents/$LEGACY_LAUNCHD_LABEL.plist"
-APP_NAME="T3 Code (Nightly).app"
+APP_NAME="Tess (Nightly).app"
+LEGACY_APP_NAME="T3 Code (Nightly).app"
 APP="/Applications/$APP_NAME"
-APP_EXEC="$APP/Contents/MacOS/T3 Code (Nightly)"
-BUNDLE_ID=com.t3tools.t3code
+APP_EXEC="$APP/Contents/MacOS/${APP_NAME:r}"
+BUNDLE_ID=codes.tess.app
+LEGACY_BUNDLE_ID=com.t3tools.t3code
 USERDATA="$HOME/.t3/userdata"
 LOG="$STATE/tess-ship.log"
 PENDING="$STATE/pending"
@@ -52,13 +54,29 @@ FAILED_ATTEMPTS="$STATE/failed-attempts"
 FAILED_ATTEMPT_LIMIT=2
 SIGNING="$STATE/signing"
 SIGNING_KEYCHAIN="$SIGNING/t3-ship.keychain-db"
-SIGNING_NAME="T3 Code Fork Signing"
+SIGNING_NAME="Tess Fork Signing"
+LEGACY_SIGNING_NAME="T3 Code Fork Signing"
 
 say() { print -r -- "tess-ship: $*"; }
 die() { print -ru2 -- "tess-ship: $*"; exit 1; }
 notify() { /usr/bin/osascript -e "display notification \"$1\" with title \"Tess\"" >/dev/null 2>&1 || true; }
 # PlistBuddy creates the file it cannot find, so never ask it about a bundle that is not there.
 plist() { [[ -f "$1/Contents/Info.plist" ]] && /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null || true; }
+require_verified_logins() { # $1=installed bundle, $2=candidate bundle
+  [[ -d "$1" && -d "$2" ]] || return 0
+  if [[ "${1:t}" == "${2:t}" &&
+        "$(plist "$1" CFBundleIdentifier)" == "$(plist "$2" CFBundleIdentifier)" &&
+        "$(plist "$1" CFBundleName)" == "$(plist "$2" CFBundleName)" &&
+        "$(plist "$1" CFBundleExecutable)" == "$(plist "$2" CFBundleExecutable)" ]]; then
+    return 0
+  fi
+  [[ -f "$USERDATA/.safe-storage-verified" && ! -L "$USERDATA/.safe-storage-verified" ]] && return 0
+  local message="Open Tess once on this version so it can move your saved logins, then quit again."
+  say "$message"
+  say "$message" >>"$LOG"
+  notify "$message"
+  return 1
+}
 kv() { [[ -f "$1" ]] && /usr/bin/sed -n "s/^$2=//p" "$1" | head -1 || true; }
 # app-update.yml is `key: value` YAML; a value may be quoted.
 yaml_value() {
@@ -68,15 +86,34 @@ yaml_value() {
   print -r -- "${value//\'/}"
 }
 
-# The app's own processes start with its executable path; anything that merely mentions it does not.
+bundle_in_directory() {
+  local current="$1/$APP_NAME" legacy="$1/$LEGACY_APP_NAME"
+  [[ ! -e "$current" || ! -e "$legacy" ]] || return 1
+  if [[ -e "$legacy" ]]; then print -r -- "$legacy"; else print -r -- "$current"; fi
+}
+
+installed_app() { bundle_in_directory "${APP:h}"; }
+
+bundle_name_for_id() {
+  case "$(plist "$1" CFBundleIdentifier)" in
+    "$BUNDLE_ID") print -r -- "$APP_NAME" ;;
+    "$LEGACY_BUNDLE_ID") print -r -- "$LEGACY_APP_NAME" ;;
+    *) return 1 ;;
+  esac
+}
+
 app_pids() {
-  /bin/ps -Ao pid=,command= | /usr/bin/awk -v e="$APP_EXEC" '{
-    pid = $1; sub(/^ *[0-9]+ /, "")
-    if (index($0, e) == 1 && (length($0) == length(e) || substr($0, length(e) + 1, 1) == " ")) print pid
-  }'
+  local legacy="${APP:h}/$LEGACY_APP_NAME"
+  /bin/ps -Ao pid=,command= | /usr/bin/awk \
+    -v current="$APP_EXEC" -v legacy="$legacy/Contents/MacOS/${LEGACY_APP_NAME:r}" \
+    -v adopted="$APP/Contents/MacOS/${LEGACY_APP_NAME:r}" -v pending="$legacy/Contents/MacOS/${APP_NAME:r}" '
+    function matches(exec) {
+      return index($0, exec) == 1 && (length($0) == length(exec) || substr($0, length(exec) + 1, 1) == " ")
+    }
+    { pid = $1; sub(/^ *[0-9]+ /, ""); if (matches(current) || matches(legacy) || matches(adopted) || matches(pending)) print pid }'
 }
 app_running() { [[ -n "$(app_pids)" ]]; }
-open_app() { /usr/bin/open "$APP"; }
+open_app() { /usr/bin/open "$(installed_app)"; }
 
 # The state directory moves once, before anything takes its lock. The legacy path stays as a link
 # so an old waiter or an app build from before the rename still reads the same files.
@@ -387,13 +424,18 @@ offer_install() {
   app_running || return 0
   waiter_alive && return 0
   start_waiter
-  say "ready: quit T3 Code (Cmd+Q) and it reopens on the new version by itself."
+  say "ready: quit Tess (Cmd+Q) and it reopens on the new version by itself."
   notify "Update ready. Quit Tess (Cmd+Q) and it reopens updated."
 }
 
 check_for_update() {
-  local installed; installed=$(plist "$APP" CFBundleShortVersionString)
-  [[ -n "$installed" ]] || return 0
+  local installed_bundle installed
+  installed_bundle=$(installed_app) || die "both Tess and T3 Code are installed; resolve this before updating."
+  installed=$(plist "$installed_bundle" CFBundleShortVersionString)
+  if [[ -z "$installed" ]]; then
+    notify "Tess could not find the installed app. Run tess-ship status for details."
+    die "neither Tess nor T3 Code was found in ${APP:h}."
+  fi
   local candidate
   candidate=$(api_releases | newest_release) || return 0
   [[ -n "$candidate" ]] || return 0
@@ -459,10 +501,21 @@ stage_zip() {
   rm -rf "$STAGED.new"
   mkdir -p "$STAGED.new"
   /usr/bin/ditto -x -k "$zip" "$STAGED.new"
-  local app="$STAGED.new/$APP_NAME"
-  [[ -d "$app" ]] || { rm -rf "$STAGED.new"; say "the download is not named '$APP_NAME'."; return 1; }
-  [[ "$(plist "$app" CFBundleIdentifier)" == "$BUNDLE_ID" ]] ||
+  local app installed_bundle expected_name
+  app=$(bundle_in_directory "$STAGED.new") ||
+    { rm -rf "$STAGED.new"; say "the download contains both app names."; return 1; }
+  [[ -d "$app" && ! -L "$app" ]] ||
+    { rm -rf "$STAGED.new"; say "the download is missing a Tess or T3 Code bundle."; return 1; }
+  installed_bundle=$(installed_app) ||
+    { rm -rf "$STAGED.new"; say "both Tess and T3 Code are installed."; return 1; }
+  require_verified_logins "$installed_bundle" "$app" || { rm -rf "$STAGED.new"; return 1; }
+  expected_name=$(bundle_name_for_id "$app") || expected_name=""
+  [[ "${app:t}" == "$expected_name" ]] ||
     { rm -rf "$STAGED.new"; say "the download has the wrong bundle id."; return 1; }
+  if [[ "$(plist "$installed_bundle" CFBundleIdentifier)" == "$BUNDLE_ID" &&
+        "$expected_name" == "$LEGACY_APP_NAME" ]]; then
+    rm -rf "$STAGED.new"; say "a Tess update must carry the Tess bundle identity."; return 1
+  fi
   [[ "$(plist "$app" CFBundleShortVersionString)" == "$version" ]] ||
     { rm -rf "$STAGED.new"; say "the download is not version $version."; return 1; }
   # The app updates itself through the feed it carries, so that feed must be this fork's.
@@ -499,7 +552,10 @@ signing_identity() {
   [[ -f "$SIGNING_KEYCHAIN" && -f "$SIGNING/keychain-password" ]] || return 1
   /usr/bin/security unlock-keychain -p "$(<"$SIGNING/keychain-password")" "$SIGNING_KEYCHAIN" || return 1
   /usr/bin/security find-identity -p codesigning "$SIGNING_KEYCHAIN" |
-    /usr/bin/awk -v name="\"$SIGNING_NAME\"" 'index($0, name) { print $2; exit }'
+    /usr/bin/awk -v name="\"$SIGNING_NAME\"" -v legacy="\"$LEGACY_SIGNING_NAME\"" '
+      index($0, name) { print $2; found = 1; exit }
+      index($0, legacy) { fallback = $2 }
+      END { if (!found && fallback != "") print fallback }'
 }
 
 sign_locally() { # $1=app
@@ -581,10 +637,10 @@ server_healthy() {
 bundle_inode() { /usr/bin/stat -f %i "$1" 2>/dev/null || true; }
 
 verify_bundle() {
+  local name; name=$(bundle_name_for_id "$1") || return 1
   [[ -d "$1" && ! -L "$1" &&
-     "$(plist "$1" CFBundleIdentifier)" == "$BUNDLE_ID" &&
      "$(plist "$1" CFBundleShortVersionString)" == "$2" &&
-     -x "$1/Contents/MacOS/${APP_NAME:r}" ]] &&
+     -x "$1/Contents/MacOS/${name:r}" ]] &&
     /usr/bin/codesign --verify --deep --strict "$1"
 }
 
@@ -595,10 +651,12 @@ copy_bundle() {
 # The quit itself has seconds, not minutes. Clone the verified staged build while Nightly is
 # still running and verify that copy too; APFS makes the clone cheap, and the later swap is a rename.
 prepare_staged_copy() { # $1=version
-  local version="$1" source="$STAGED/$APP_NAME" target="$PREPARED/$APP_NAME"
+  local version="$1" source target
+  source=$(bundle_in_directory "$STAGED") || return 1
+  target="$PREPARED/${source:t}"
   [[ -d "$source" ]] || return 1
-  if [[ -d "$target" ]]; then
-    if [[ "$(plist "$target" CFBundleShortVersionString)" == "$version" ]] &&
+  if [[ -d "$PREPARED" ]]; then
+    if [[ -d "$target" && "$(plist "$target" CFBundleShortVersionString)" == "$version" ]] &&
       verify_bundle "$target" "$version"; then
       return 0
     fi
@@ -606,11 +664,11 @@ prepare_staged_copy() { # $1=version
   fi
   rm -rf "$PREPARED.new"
   mkdir -m 700 "$PREPARED.new" || return 1
-  if ! copy_bundle "$source" "$PREPARED.new/$APP_NAME"; then
+  if ! copy_bundle "$source" "$PREPARED.new/${source:t}"; then
     rm -rf "$PREPARED.new"
     return 1
   fi
-  if ! verify_bundle "$PREPARED.new/$APP_NAME" "$version"; then
+  if ! verify_bundle "$PREPARED.new/${source:t}" "$version"; then
     rm -rf "$PREPARED.new"
     return 1
   fi
@@ -631,6 +689,26 @@ if rename(os.fsencode(sys.argv[1]), os.fsencode(sys.argv[2]), 0x00000002):  # RE
     error = ctypes.get_errno()
     raise OSError(error, os.strerror(error))
 SWAP
+}
+
+# The installed path always contains a complete bundle, even if the process stops after the swap.
+normalize_installed_name() {
+  local bundle="$1" name destination
+  name=$(bundle_name_for_id "$bundle") || return 1
+  destination="${bundle:h}/$name"
+  [[ "$bundle" == "$destination" ]] && return 0
+  [[ ! -e "$destination" && ! -L "$destination" ]] || return 1
+  /bin/mv -h "$bundle" "$destination"
+}
+
+replace_bundle() {
+  local installed_bundle="$1" replacement="$2"
+  swap_bundles "$installed_bundle" "$replacement" || return 1
+  if ! normalize_installed_name "$installed_bundle"; then
+    swap_bundles "$installed_bundle" "$replacement" ||
+      die "could not reverse the bundle swap; kept the recovery data at $PENDING."
+    return 1
+  fi
 }
 
 record_install() {
@@ -661,16 +739,23 @@ finish_install() {
 
 recover_pending() {
   [[ -d "$PENDING" ]] || return 0
-  local candidate; candidate=$(kv "$PENDING/info" inode)
-  if [[ -z "$candidate" || "$(bundle_inode "$PENDING/$APP_NAME")" == "$candidate" ]]; then
+  local candidate pending_bundle installed_bundle
+  candidate=$(kv "$PENDING/info" inode)
+  pending_bundle=$(bundle_in_directory "$PENDING") || die "multiple recovery bundles at $PENDING."
+  installed_bundle=$(installed_app) || die "both Tess and T3 Code are installed."
+  if [[ -z "$candidate" || "$(bundle_inode "$pending_bundle")" == "$candidate" ]]; then
     if [[ -f "$PENDING/rolling-back" ]]; then
+      normalize_installed_name "$installed_bundle" || die "could not restore the old bundle name."
       archive_failed_install
     else
       rm -rf "$PENDING"
     fi
     return 0
   fi
-  [[ "$(bundle_inode "$APP")" == "$candidate" ]] || die "install state is ambiguous; kept both bundles at $APP and $PENDING."
+  [[ "$(bundle_inode "$installed_bundle")" == "$candidate" ]] || die "install state is ambiguous; kept both bundles at $installed_bundle and $PENDING."
+  if ! app_running; then
+    normalize_installed_name "$installed_bundle" || die "could not finish renaming the installed app."
+  fi
   local version since; version=$(kv "$PENDING/info" version); since=$(kv "$PENDING/info" since)
   if app_running && server_healthy "$version" "$since"; then
     finish_install "$version" "$(kv "$PENDING/info" commit)"
@@ -702,7 +787,7 @@ cmd_wait_and_install() {
   done
   local quit_version quit_previous
   quit_version=$(kv "$STAGED/info" version)
-  quit_previous=$(plist "$APP" CFBundleShortVersionString)
+  quit_previous=$(plist "$(installed_app)" CFBundleShortVersionString)
   if [[ -n "$quit_version" && "$quit_previous" != "$quit_version" && -n "$quit_previous" &&
         ! -f "$STATE/hold" && "$(refused_version)" != "$quit_version" ]]; then
     notify "Updating Tess to $quit_version…"
@@ -718,18 +803,24 @@ cmd_wait_and_install() {
     notify "Tess's update is paused: it failed its launch check twice. Run 'tess-ship status' in Terminal."
     return 0
   fi
-  previous=$(plist "$APP" CFBundleShortVersionString)
+  local installed_bundle staged_bundle prepared_bundle
+  installed_bundle=$(installed_app) || die "both Tess and T3 Code are installed."
+  staged_bundle=$(bundle_in_directory "$STAGED") || die "multiple staged app bundles."
+  previous=$(plist "$installed_bundle" CFBundleShortVersionString)
   if [[ "$previous" == "$version" ]]; then
     say "$version is already installed."
     return 0
   fi
   [[ -n "$previous" ]] || die "cannot identify the installed app at $APP."
+  require_verified_logins "$installed_bundle" "$staged_bundle" || return 1
   say "$(date '+%F %T') installing the prepared copy of $version"
 
-  if [[ ! -d "$PREPARED/$APP_NAME" || "$(plist "$PREPARED/$APP_NAME" CFBundleShortVersionString)" != "$version" ]]; then
+  prepared_bundle="$PREPARED/${staged_bundle:t}"
+  if [[ ! -d "$prepared_bundle" || "$(plist "$prepared_bundle" CFBundleShortVersionString)" != "$version" ]]; then
     rm -rf "$PREPARED"
     prepare_staged_copy "$version" || die "the staged app could not be prepared; the previous app is still installed."
   fi
+  require_verified_logins "$installed_bundle" "$prepared_bundle" || return 1
   mv "$PREPARED" "$PENDING"
   if app_running; then die "Nightly was reopened during preparation; run 'tess-ship install' to retry on the next quit."; fi
 
@@ -742,7 +833,7 @@ cmd_wait_and_install() {
     cp "$STATE/installed" "$PENDING/installed"
   fi
 
-  local since inode; since=$(date +%s); inode=$(bundle_inode "$PENDING/$APP_NAME")
+  local since inode; since=$(date +%s); inode=$(bundle_inode "$PENDING/${prepared_bundle:t}")
   [[ -n "$inode" ]] || die "cannot identify the replacement bundle."
   print -r -- "commit=$commit
 version=$version
@@ -750,7 +841,7 @@ since=$since
 inode=$inode" >"$PENDING/info.new"
   mv "$PENDING/info.new" "$PENDING/info"
   if app_running; then die "Nightly was reopened during preparation; run 'tess-ship install' to retry on the next quit."; fi
-  swap_bundles "$APP" "$PENDING/$APP_NAME"
+  replace_bundle "$installed_bundle" "$PENDING/${prepared_bundle:t}" || die "could not replace the installed app."
 
   open_app
   local i last_state="start" started_at; started_at=$(date +%s)
@@ -799,12 +890,14 @@ archive_failed_install() {
 }
 
 restore_previous() {
-  local source="$1" after="${2:-closed}" version
-  version=$(plist "$source/$APP_NAME" CFBundleShortVersionString)
-  [[ -n "$version" ]] && verify_bundle "$source/$APP_NAME" "$version" || die "no verified rollback app at $source."
-  app_running && die "quit T3 Code (Nightly) before rolling back."
+  local source="$1" after="${2:-closed}" version rollback_bundle installed_bundle
+  rollback_bundle=$(bundle_in_directory "$source") || die "multiple rollback bundles at $source."
+  installed_bundle=$(installed_app) || die "both Tess and T3 Code are installed."
+  version=$(plist "$rollback_bundle" CFBundleShortVersionString)
+  [[ -n "$version" ]] && verify_bundle "$rollback_bundle" "$version" || die "no verified rollback app at $source."
+  app_running && die "quit Tess or T3 Code (Nightly) before rolling back."
   if [[ "$source" == "$PENDING" ]]; then touch "$PENDING/rolling-back"; fi
-  swap_bundles "$APP" "$source/$APP_NAME"
+  replace_bundle "$installed_bundle" "$rollback_bundle" || die "could not restore the previous app."
   if [[ "$(kv "$source/installed" version)" == "$version" ]]; then
     record_install "$version" "$(kv "$source/installed" commit)"
   else
@@ -816,10 +909,10 @@ restore_previous() {
 }
 
 cmd_rollback() {
-  app_running && die "quit T3 Code (Nightly) (Cmd+Q) first, then run 'tess-ship rollback' from Terminal."
+  app_running && die "quit Tess or T3 Code (Nightly) (Cmd+Q) first, then run 'tess-ship rollback' from Terminal."
   take_lock
   local inode; inode=$(kv "$PENDING/info" inode)
-  if [[ -n "$inode" && "$(bundle_inode "$APP")" == "$inode" ]]; then
+  if [[ -n "$inode" && "$(bundle_inode "$(installed_app)")" == "$inode" ]]; then
     # The swapped-in build never proved itself healthy; if its launch check already recorded the
     # failure, this rollback of the same install must not count as a second one.
     record_pending_attempt "$(kv "$PENDING/info" version)"
@@ -832,7 +925,7 @@ cmd_rollback() {
 
 cmd_status() {
   local installed_v installed_c
-  installed_v=$(plist "$APP" CFBundleShortVersionString)
+  installed_v=$(plist "$(installed_app)" CFBundleShortVersionString)
   installed_c=$(kv "$STATE/installed" commit)
   if [[ "$installed_v" != "$(kv "$STATE/installed" version)" ]]; then installed_c=""; fi
   say "app:    ${installed_v:-not installed}${installed_c:+ (main at ${installed_c[1,9]})}"
