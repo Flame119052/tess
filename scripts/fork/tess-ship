@@ -169,6 +169,7 @@ install_self() {
     changed=1
   fi
   (( changed )) && say "installed $BIN and $LEGACY_BIN."
+  return 0
 }
 
 # Merges origin/main into main. Dies if the two conflict; leaves main alone otherwise.
