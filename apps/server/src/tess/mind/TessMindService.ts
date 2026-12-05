@@ -758,6 +758,7 @@ export const layer = Layer.effect(
           next.delete(input.subject);
           return next;
         });
+        const judged = (input.assistantText?.trim().length ?? 0) > 0;
         const reply = contentWords(input.assistantText ?? "");
         const used: string[] = [];
         const unused: string[] = [];
@@ -768,14 +769,16 @@ export const layer = Layer.effect(
           (shared >= 2 ? used : unused).push(id);
         });
         yield* run((mind) => {
-          if (used.length > 0)
+          // Without a reply there is nothing to judge: an unanswered turn must not mark its
+          // memories unused, or the prior would drift down on every silent turn.
+          if (judged && used.length > 0)
             mind.injection.record({
               subject: input.subject,
               memoryIds: used,
               signal: "used",
               at: turnAt,
             });
-          if (unused.length > 0)
+          if (judged && unused.length > 0)
             mind.injection.record({
               subject: input.subject,
               memoryIds: unused,

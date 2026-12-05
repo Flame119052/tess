@@ -446,11 +446,9 @@ try {
   }
 
   const after = adaptive(chosen);
-  out.after = {
-    settings: chosen,
-    voice: await score(index, probes, "voice", after, shared),
-    chat: await score(index, probes, "chat", after, shared),
-  };
+  const afterVoice = await score(index, probes, "voice", after, shared);
+  const afterChat = await score(index, probes, "chat", after, shared);
+  out.after = { settings: chosen, voice: afterVoice, chat: afterChat };
 
   // What a turn pays for retrieval, measured two ways. Cold is the whole scan on the final text,
   // which the deadline caps. Warm is the shipped path: a partial transcript already ran the scan,
@@ -476,8 +474,8 @@ try {
     };
   };
   out.latency = {
-    voice: latencyFor(warmVoice, out.after.voice as ReturnType<typeof summarize>, 30),
-    chat: latencyFor(warmChat, out.after.chat as ReturnType<typeof summarize>, 150),
+    voice: latencyFor(warmVoice, afterVoice, 30),
+    chat: latencyFor(warmChat, afterChat, 150),
     note: "addedToFirstToken is the whole warm turn as shipped; coldFallback is what a turn without a draft pays, which the deadline caps.",
   };
   out.privateRoot = PRIVATE_ROOT;
