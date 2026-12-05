@@ -353,6 +353,13 @@ export function makeMistralUsageLimitsReader(
       if (apiSpend?.zeroSpendCap === true) result = { ...result, zeroSpendCap: true };
       if (apiSpend?.note !== undefined) result = withUsageNote(result, apiSpend.note);
     }
+    // A window answers the question a notice would ask, so a plan, rate-limit or
+    // spending bar leaves no notice behind. Mistral says something only when it
+    // shows nothing at all, never because an optional API key is missing.
+    if (result.windows.length > 0 && result.unavailable !== undefined) {
+      const { unavailable: _unavailable, ...shown } = result;
+      result = shown;
+    }
     if (revision === probe) baseline = result;
     return current() ?? result;
   }
