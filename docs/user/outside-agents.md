@@ -26,7 +26,7 @@ Open the command palette (`Cmd/Ctrl+K`) and run **Use T3 Code in another app (MC
 
 ## Approve access and permissions
 
-The first time an outside agent connects, approve its sign-in page from an already-authorized browser or with a one-time pairing code from **Settings → Sharing & access** / `t3 auth pairing create`.
+The first time an outside agent connects, approve its sign-in page from an already-authorized browser or with a one-time pairing code from **Settings → Sharing & access** / `tess auth pairing create`.
 
 - **Read only**: Inspect projects, threads, providers, and models.
 - **Supervised → Full access**: Also launch, message, and stop threads up to the granted permission mode. Managing [workflow runs](./workflows.md) or using approval-skipping agent modes requires **Full access** (or your policy's maximum mode).
@@ -40,15 +40,15 @@ Tools that act as a running T3 thread (`delegate_task`, `create_threads`, `reque
 - Pass `projectId` or `threadId` explicitly (or `allProjects: true` on `t3_thread_list`).
 - **MCP Events (`io.modelcontextprotocol/events`)**: Bots can poll, stream, or subscribe via HTTPS webhooks (up to 1-hour leases; latest 1,000 milestones buffered in memory) for turn, approval, guest, PR watch, and workflow events. For local webhook testing, set `T3CODE_MCP_WEBHOOK_ALLOWED_HOSTS=localhost,127.0.0.1` on the server.
 
-## Host scripts (`t3 thread`)
+## Host scripts (`tess thread`)
 
 On the server machine itself, drive threads directly without OAuth:
 
 ```sh
-id=$(t3 thread start . "Find why the tests are slow")
-t3 thread send "$id" "Now fix it" --wait
-t3 thread show "$id"
-t3 thread list
+id=$(tess thread start . "Find why the tests are slow")
+tess thread send "$id" "Now fix it" --wait
+tess thread show "$id"
+tess thread list
 ```
 
 - Pass `--worktree <base-branch>`, `--title` / `--generate-title`, `--provider <id> --model <slug>`, `--option id=value` (e.g. `reasoningEffort=high` for Codex, `effort=high` for Claude), or `-` to read the prompt from stdin.

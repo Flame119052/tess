@@ -25,7 +25,7 @@ it.effect("uses the Tess release index and caches database compatibility metadat
       expect(yield* service.get({ spec: "nightly" })).toEqual({ version, databaseMigration: 42 });
     }
     expect(calls).toEqual([
-      "https://api.github.com/repos/Flame119052/tess/releases",
+      "https://api.github.com/repos/Flame119052/tess/releases?per_page=100&page=1",
       `https://github.com/Flame119052/tess/releases/download/v${version}/cli-metadata.json`,
     ]);
     yield* TestClock.adjust("1 minute");
@@ -60,6 +60,6 @@ it.effect("rejects metadata stamped with a different version", () =>
       Effect.provideService(HttpClient.HttpClient, http),
     );
     const failure = yield* Effect.flip(service.get({ spec: version }));
-    expect(failure.message).toBe("Could not read Tess release metadata.");
+    expect(failure.reason).toBe("Could not read Tess release metadata.");
   }),
 );

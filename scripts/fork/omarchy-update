@@ -150,7 +150,9 @@ systemd-run --user --unit=t3code --collect \
   -- "$app" "$@" 2>/dev/null || exec "$app" "$@"
 RUN
 chmod +x "$run"
-write_forwarding_shim "$HOME/.local/bin/t3-omarchy-run" "$run"
+legacy_run="$HOME/.local/bin/t3-omarchy-run"
+ln -sfn tess-omarchy-run "$legacy_run.new.$$"
+mv -Tf "$legacy_run.new.$$" "$legacy_run"
 
 icon="$HOME/.local/share/icons/com.t3tools.T3Code.desktop.png"
 [[ -f "$icon" ]] || icon=t3code
