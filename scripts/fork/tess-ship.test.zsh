@@ -422,6 +422,12 @@ run_install_self_case() {
     case_failed "$root" "$name" "install_self failed"
     return 1
   fi
+  # 'merge' runs install_self before 'release'; an up-to-date install must not stop it.
+  if ! HOME="$root/home" /bin/zsh -c 'source "$1"; REPO_DIR="$2"; install_self' \
+      zsh "$SCRIPT" "$repo" >>"$root/output" 2>&1; then
+    case_failed "$root" "$name" "install_self failed when the tools were already current"
+    return 1
+  fi
   [[ -x "$root/home/.local/bin/tess-ship" && -x "$root/home/.local/bin/t3-ship" ]] ||
     { case_failed "$root" "$name" "both tools were not installed executable"; return 1; }
   [[ "$(cat "$root/home/.local/bin/tess-ship")" == "new tool" &&
