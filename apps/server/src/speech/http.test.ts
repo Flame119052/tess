@@ -39,6 +39,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { speechHttpApiLayer } from "./http.ts";
+import { TessActiveHostProxy } from "../tess/activeHostProxy.ts";
 
 const decodeSessionId = Schema.decodeUnknownSync(AuthSessionId);
 
@@ -56,6 +57,9 @@ const principalWith = (scopes: ReadonlySet<AuthEnvironmentScope>) =>
 const principal = (...scopes: AuthEnvironmentScope[]) => principalWith(new Set(scopes));
 
 const dependencies = Layer.mergeAll(
+  Layer.mock(TessActiveHostProxy)({
+    postIfInactive: () => Effect.succeed(null),
+  }),
   Layer.mock(CloudSpeech.CloudSpeech)({}),
   Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
   Layer.mock(ServerSettings.ServerSettingsService)({
@@ -486,5 +490,158 @@ effectIt.effect("tells the client why transcript cleanup failed", () =>
     );
     expect(response.ok).toBe(false);
     expect(yield* Effect.promise(() => response.text())).toContain(detail);
+  }),
+);
+
+effectIt.effect("forwards Tess voice operations to her active host without local fallback", () =>
+  Effect.gen(function* () {
+    const posts: Array<{ operation: string; payload: unknown }> = [];
+    const localStatus = vi.fn();
+    const localUpdate = vi.fn(() => Effect.succeed({ supported: false as const, reason: "local" }));
+    const localSynthesize = vi.fn(() => Effect.succeed(new Uint8Array([9])));
+    const localUnload = vi.fn(() =>
+      Effect.succeed({
+        sttRssBytes: 0,
+        vadRssBytes: 0,
+        ttsRssBytes: 0,
+        totalRssBytes: 0,
+        budgetBytes: 1,
+        sttLoaded: false,
+        vadLoaded: false,
+        ttsLoaded: false,
+        underBudget: true,
+      }),
+    );
+    let remoteFails = false;
+    const forwardingDependencies = Layer.mergeAll(
+      dependencies,
+      Layer.mock(TessActiveHostProxy)({
+        postIfInactive: (operation, payload) =>
+          Effect.sync(() => {
+            posts.push({ operation, payload });
+            if (remoteFails) return { status: 503, body: { error: "tts_operation_failed" } };
+            if (operation === "ttsSynthesize") {
+              return {
+                status: 200,
+                body: { result: { audioBase64: Buffer.from([1, 2, 3]).toString("base64") } },
+              };
+            }
+            if (operation === "ttsUnload") {
+              return {
+                status: 200,
+                body: {
+                  result: {
+                    sttRssBytes: 0,
+                    vadRssBytes: 0,
+                    ttsRssBytes: 0,
+                    totalRssBytes: 0,
+                    budgetBytes: 1,
+                    sttLoaded: false,
+                    vadLoaded: false,
+                    ttsLoaded: false,
+                    underBudget: true,
+                  },
+                },
+              };
+            }
+            return { status: 200, body: { result: { supported: false, reason: "active-host" } } };
+          }),
+      }),
+      Layer.mock(VoiceMemoryCoordinator.VoiceMemoryCoordinator)({
+        reportSync: () => undefined,
+        setActiveSync: () => undefined,
+        unloadAll: Effect.suspend(() => localUnload()),
+      }),
+      Layer.mock(TtsService.TtsService)({
+        status: Effect.suspend(() => {
+          localStatus();
+          return Effect.succeed({ supported: false as const, reason: "local" });
+        }),
+        models: Effect.succeed({ models: [] }),
+        downloadModel: () => Effect.succeed({ models: [], cancelled: false }),
+        selectModel: () => Effect.succeed({ models: [] }),
+        cancelDownload: () => Effect.succeed({ models: [] }),
+        removeModel: () => Effect.succeed({ models: [] }),
+        updateSettings: localUpdate,
+        synthesize: localSynthesize,
+        unload: Effect.void,
+      }),
+    );
+    const { handler, dispose } = HttpRouter.toWebHandler(
+      HttpApiBuilder.layer(HttpApi.make("environment").add(EnvironmentVoiceHttpApi)).pipe(
+        Layer.provide(speechHttpApiLayer),
+        Layer.provide(principal(AuthOrchestrationOperateScope, AuthSettingsWriteScope)),
+        Layer.provide(Layer.mock(SpeechService.SpeechService)({})),
+        Layer.provide(forwardingDependencies),
+        Layer.provide(NodeServices.layer),
+        Layer.provide(HttpServer.layerServices),
+      ),
+      { disableLogger: true },
+    );
+    yield* Effect.addFinalizer(() => Effect.promise(dispose));
+    const context = yield* Layer.build(Layer.mergeAll(forwardingDependencies, NodeServices.layer));
+
+    const statusResponse = yield* Effect.promise(() =>
+      handler(new Request("http://localhost/api/voice/tts/status"), context),
+    );
+    expect(statusResponse.status).toBe(200);
+    expect(yield* Effect.promise(() => statusResponse.json())).toMatchObject({
+      supported: false,
+      reason: "active-host",
+    });
+
+    const updateResponse = yield* Effect.promise(() =>
+      handler(
+        new Request("http://localhost/api/voice/tts/settings", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ rate: 1.2 }),
+        }),
+        context,
+      ),
+    );
+    expect(updateResponse.status).toBe(200);
+
+    const audioResponse = yield* Effect.promise(() =>
+      handler(
+        new Request("http://localhost/api/voice/tts/synthesize", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ text: "hello" }),
+        }),
+        context,
+      ),
+    );
+    expect(audioResponse.status).toBe(200);
+    expect(new Uint8Array(yield* Effect.promise(() => audioResponse.arrayBuffer()))).toEqual(
+      new Uint8Array([1, 2, 3]),
+    );
+
+    const unloadResponse = yield* Effect.promise(() =>
+      handler(new Request("http://localhost/api/voice/tts/unload", { method: "POST" }), context),
+    );
+    expect(unloadResponse.status).toBe(200);
+    expect(yield* Effect.promise(() => unloadResponse.json())).toMatchObject({
+      ttsLoaded: false,
+      underBudget: true,
+    });
+
+    expect(posts).toEqual([
+      { operation: "ttsStatus", payload: undefined },
+      { operation: "ttsUpdateSettings", payload: { rate: 1.2 } },
+      { operation: "ttsSynthesize", payload: { text: "hello" } },
+      { operation: "ttsUnload", payload: undefined },
+    ]);
+    expect(localStatus).not.toHaveBeenCalled();
+    expect(localUpdate).not.toHaveBeenCalled();
+    expect(localSynthesize).not.toHaveBeenCalled();
+    expect(localUnload).not.toHaveBeenCalled();
+
+    remoteFails = true;
+    const failedResponse = yield* Effect.promise(() =>
+      handler(new Request("http://localhost/api/voice/tts/status"), context),
+    );
+    expect(failedResponse.status).toBe(500);
+    expect(localStatus).not.toHaveBeenCalled();
   }),
 );

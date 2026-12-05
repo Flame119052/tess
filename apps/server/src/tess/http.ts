@@ -41,6 +41,8 @@ import {
   TESS_ENTITY_MOVE_PATH,
   TESS_ENTITY_PIN_PATH,
   TESS_ENTITY_POLICY_PATH,
+  TESS_ENTITY_HOST_APPROVE_PATH,
+  TESS_ENTITY_HOST_UNAPPROVE_PATH,
   TESS_ENTITY_MEMBERSHIP_PATH,
   TESS_ENTITY_TAILSCALE_PATH,
   TESS_ENTITY_TAILSCALE_CONNECT_PATH,
@@ -58,6 +60,7 @@ import {
   TESS_ENTITY_PEER_LEASE_PATH,
   TESS_ENTITY_PEER_PIN_PATH,
   TESS_ENTITY_PEER_MEMBERSHIP_PATH,
+  TESS_ENTITY_PEER_MACHINE_SETUP_PATH,
   TESS_ENTITY_PEER_COMPLETE_PAIRING_PATH,
   TESS_ENTITY_AUDIT_PATH,
   TESS_ENTITY_PEER_DEVICE_IDENTITY_PATH,
@@ -65,6 +68,8 @@ import {
   TESS_ENTITY_PEER_DEVICE_EXECUTE_PATH,
   TESS_ENTITY_PEER_ACTIVATE_PATH,
   TESS_ENTITY_PEER_DEACTIVATE_PATH,
+  TESS_ENTITY_PEER_SECRET_HANDOFF_PATH,
+  TESS_ENTITY_PEER_SECRET_HANDOFF_PREPARE_PATH,
   TessRuntimeAbortRequest,
   TessIntentDecisionRequest,
   TessMemoryEditRequest,
@@ -98,6 +103,9 @@ import {
   TessEntityPinRequest,
   TessEntityPolicyRequest,
   TessEntityMembershipRequest,
+  TessEntityHostApprovalRequest,
+  TessEntityPeerMachineSetupRequest,
+  type TessEntityMachineSetup,
   TessEntityTailscalePairRequest,
   TessEntityAuthRegisterRequest,
   TessEntityAuthChallengeRequest,
@@ -117,11 +125,13 @@ import {
   TessEntityPeerCompletePairingResponse,
   TessEntityActivateRequest,
   TessEntityDeactivateRequest,
+  TessEntitySecretHandoffRequest,
 } from "@t3tools/contracts";
 import * as ByteSize from "effect/ByteSize";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -158,6 +168,9 @@ import * as TessRuntimeService from "./TessRuntimeService.ts";
 import * as TessSessionArchiveService from "./TessSessionArchiveService.ts";
 import * as TessEntityAuthServiceModule from "./entity/TessEntityAuthService.ts";
 import * as TessEntityServiceModule from "./entity/TessEntityService.ts";
+import * as TessEntityTransportModule from "./entity/TessEntityTransport.ts";
+import * as TessMachineSetupServiceModule from "./TessMachineSetupService.ts";
+import packageJson from "../../package.json" with { type: "json" };
 import {
   readTailscalePeers,
   readTailscaleStatus,
@@ -232,6 +245,8 @@ const decodeEntityMove = Schema.decodeUnknownEffect(TessEntityMoveRequest);
 const decodeEntityPin = Schema.decodeUnknownEffect(TessEntityPinRequest);
 const decodeEntityPolicy = Schema.decodeUnknownEffect(TessEntityPolicyRequest);
 const decodeEntityMembership = Schema.decodeUnknownEffect(TessEntityMembershipRequest);
+const decodeEntityHostApproval = Schema.decodeUnknownEffect(TessEntityHostApprovalRequest);
+const decodeEntityPeerMachineSetup = Schema.decodeUnknownEffect(TessEntityPeerMachineSetupRequest);
 const decodeEntityTailscalePair = Schema.decodeUnknownEffect(TessEntityTailscalePairRequest);
 const decodeEntityAuthRegister = Schema.decodeUnknownEffect(TessEntityAuthRegisterRequest);
 const decodeEntityAuthChallenge = Schema.decodeUnknownEffect(TessEntityAuthChallengeRequest);
@@ -256,6 +271,7 @@ const decodeEntityChanges = Schema.decodeUnknownEffect(TessEntityAppendChangesRe
 const decodeEntityChangesSince = Schema.decodeUnknownEffect(TessEntityChangesSinceRequest);
 const decodeEntityActivate = Schema.decodeUnknownEffect(TessEntityActivateRequest);
 const decodeEntityDeactivate = Schema.decodeUnknownEffect(TessEntityDeactivateRequest);
+const decodeEntitySecretHandoff = Schema.decodeUnknownEffect(TessEntitySecretHandoffRequest);
 const encodeEntityEvent = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(TessEntityEvent)),
 );
@@ -1256,6 +1272,82 @@ const entityMembershipRoute = (
     }).pipe(Effect.provide(hostServices)),
   );
 
+const isTessEntityError = Schema.is(TessEntityServiceModule.TessEntityError);
+const isTessEntityTransportError = Schema.is(TessEntityTransportModule.TessEntityTransportError);
+
+const entityHostApprovalRoute = (
+  entity: TessEntityServiceModule.TessEntityService["Service"],
+  hostServices: EntityRouteHostServices,
+  approved: boolean,
+  path: typeof TESS_ENTITY_HOST_APPROVE_PATH | typeof TESS_ENTITY_HOST_UNAPPROVE_PATH,
+) =>
+  HttpRouter.add(
+    "POST",
+    path,
+    Effect.gen(function* () {
+      const refused = yield* admit;
+      if (refused) return refused;
+      const body = yield* readEntityBody(decodeEntityHostApproval);
+      if (body === undefined) return invalidBody("invalid_request");
+      const forwarded = yield* forwardEntityMutationIfInactive(entity, path, body);
+      if (forwarded !== null) return forwarded;
+      const machineSetup = yield* TessMachineSetupServiceModule.TessMachineSetupService;
+      const transport = yield* TessEntityTransportModule.TessEntityTransport;
+      const status = yield* entity.getStatus;
+      const target = status.hosts.find((host) => host.hostId === body.hostId);
+      if (target === undefined) {
+        return refusal(404, `Unknown Tess host: ${body.hostId}`);
+      }
+      const setupEffect: Effect.Effect<
+        TessEntityMachineSetup,
+        | TessEntityServiceModule.TessEntityError
+        | TessEntityTransportModule.TessEntityTransportError
+        | TessMachineSetupServiceModule.TessMachineSetupError
+      > =
+        target.hostId === status.localHostId
+          ? approved
+            ? machineSetup.run({ targetVersion: packageJson.version, approved: true })
+            : machineSetup.unapprove
+          : transport
+              .machineSetup(target, { targetVersion: packageJson.version, approved })
+              .pipe(Effect.map((response) => response.setup));
+      return yield* setupEffect.pipe(
+        Effect.flatMap((setup) => {
+          const host = { ...target, machineSetup: setup };
+          return entity.registerHost(host).pipe(Effect.as({ host }));
+        }),
+        Effect.map((response) => HttpServerResponse.jsonUnsafe(response, { headers: NO_STORE })),
+        Effect.catch((error) => {
+          if (isTessEntityError(error)) {
+            return Effect.succeed(entityErrorResponse(error));
+          }
+          const transportError = isTessEntityTransportError(error);
+          return Effect.succeed(
+            HttpServerResponse.jsonUnsafe(
+              {
+                code: transportError ? "transport_failed" : "host_not_ready",
+                message: error instanceof Error ? error.message : String(error),
+              },
+              { status: transportError ? 503 : 409, headers: NO_STORE },
+            ),
+          );
+        }),
+      );
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logError(`Tess machine approval route defect: ${Cause.pretty(cause)}`).pipe(
+          Effect.as(
+            HttpServerResponse.jsonUnsafe(
+              { error: "machine_setup_failed" },
+              { status: 500, headers: NO_STORE },
+            ),
+          ),
+        ),
+      ),
+      Effect.provide(hostServices),
+    ),
+  );
+
 interface TailscaleTessProbe {
   readonly descriptor: ExecutionEnvironmentDescriptor;
   readonly baseUrl: string;
@@ -1384,6 +1476,8 @@ type EntityRouteHostServices = Context.Context<
   | ServerEnvironment.ServerEnvironment
   | PeerLinks.PeerLinks
   | TessEntityAuthServiceModule.TessEntityAuthService
+  | TessEntityTransportModule.TessEntityTransport
+  | TessMachineSetupServiceModule.TessMachineSetupService
 >;
 
 const entityTailscaleStatusRoute = (
@@ -1830,6 +1924,48 @@ const entityTailscalePairRoute = (
     }).pipe(Effect.provide(hostServices)),
   );
 
+const entityPeerMachineSetupRoute = (
+  entity: TessEntityServiceModule.TessEntityService["Service"],
+  hostServices: EntityRouteHostServices,
+) =>
+  HttpRouter.add(
+    "POST",
+    TESS_ENTITY_PEER_MACHINE_SETUP_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitPeer;
+      if (refused) return refused;
+      const body = yield* readEntityBody(decodeEntityPeerMachineSetup);
+      if (body === undefined) return invalidBody("invalid_request");
+      const machineSetup = yield* TessMachineSetupServiceModule.TessMachineSetupService;
+      return yield* (body.approved ? machineSetup.run(body) : machineSetup.unapprove).pipe(
+        Effect.tap((setup) =>
+          entity.getStatus.pipe(
+            Effect.flatMap((status) => {
+              const self = status.hosts.find((host) => host.hostId === status.localHostId);
+              return self === undefined
+                ? Effect.void
+                : entity.registerHost({ ...self, machineSetup: setup });
+            }),
+          ),
+        ),
+        Effect.map((setup) => HttpServerResponse.jsonUnsafe({ setup }, { headers: NO_STORE })),
+        Effect.catch((error) =>
+          Effect.succeed(
+            isTessEntityError(error)
+              ? entityErrorResponse(error)
+              : HttpServerResponse.jsonUnsafe(
+                  {
+                    code: "host_not_ready",
+                    message: error instanceof Error ? error.message : String(error),
+                  },
+                  { status: 409, headers: NO_STORE },
+                ),
+          ),
+        ),
+      );
+    }).pipe(Effect.provide(hostServices)),
+  );
+
 const entityAuthStatusRoute = (
   entity: TessEntityServiceModule.TessEntityService["Service"],
   hostServices: EntityRouteHostServices,
@@ -2132,6 +2268,46 @@ const entityPeerDeactivateRoute = (entity: TessEntityServiceModule.TessEntitySer
     }),
   );
 
+const entityPeerSecretHandoffPrepareRoute = (
+  entity: TessEntityServiceModule.TessEntityService["Service"],
+) =>
+  HttpRouter.add(
+    "POST",
+    TESS_ENTITY_PEER_SECRET_HANDOFF_PREPARE_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitPeer;
+      if (refused) return refused;
+      return yield* entity.peerPrepareSecretHandoff.pipe(
+        Effect.map((response) => HttpServerResponse.jsonUnsafe(response, { headers: NO_STORE })),
+        Effect.catchTags({
+          TessEntityError: (error) => Effect.succeed(entityErrorResponse(error)),
+        }),
+      );
+    }),
+  );
+
+const entityPeerSecretHandoffRoute = (
+  entity: TessEntityServiceModule.TessEntityService["Service"],
+) =>
+  HttpRouter.add(
+    "POST",
+    TESS_ENTITY_PEER_SECRET_HANDOFF_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitPeer;
+      if (refused) return refused;
+      const body = yield* readEntityBody(decodeEntitySecretHandoff);
+      if (body === undefined) return invalidBody("invalid_request");
+      return yield* entity.peerReceiveSecretHandoff(body).pipe(
+        Effect.map(() => HttpServerResponse.jsonUnsafe({ ok: true }, { headers: NO_STORE })),
+        Effect.catchTags({
+          TessEntityError: (error) => Effect.succeed(entityErrorResponse(error)),
+          TessEntityStateProviderError: (error) =>
+            Effect.succeed(entityProviderErrorResponse(error)),
+        }),
+      );
+    }),
+  );
+
 /** The device key this machine signs attestations with, plus what it can verify locally. */
 const entityPeerDeviceIdentityRoute = (hostServices: EntityRouteHostServices) =>
   HttpRouter.add(
@@ -2334,6 +2510,8 @@ const entityRoutes = Layer.unwrap(
       | DirectEndpoints.DirectEndpoints
       | PeerLinks.PeerLinks
       | TessEntityAuthServiceModule.TessEntityAuthService
+      | TessEntityTransportModule.TessEntityTransport
+      | TessMachineSetupServiceModule.TessMachineSetupService
     >();
     return Layer.mergeAll(
       entityStatusRoute(entity),
@@ -2342,6 +2520,8 @@ const entityRoutes = Layer.unwrap(
       entityPinRoute(entity, hostServices),
       entityPolicyRoute(entity, hostServices),
       entityMembershipRoute(entity, hostServices),
+      entityHostApprovalRoute(entity, hostServices, true, TESS_ENTITY_HOST_APPROVE_PATH),
+      entityHostApprovalRoute(entity, hostServices, false, TESS_ENTITY_HOST_UNAPPROVE_PATH),
       entityTailscaleStatusRoute(entity, hostServices),
       entityTailscaleConnectRoute(entity, hostServices),
       entityTailscalePairRoute(entity, hostServices),
@@ -2355,12 +2535,15 @@ const entityRoutes = Layer.unwrap(
       entityPeerLeaseRoute(entity),
       entityPeerPinRoute(entity),
       entityPeerMembershipRoute(entity),
+      entityPeerMachineSetupRoute(entity, hostServices),
       entityPeerCompletePairingRoute(entity, hostServices),
       entityPeerSnapshotRoute(entity),
       entityPeerChangesRoute(entity),
       entityPeerChangesSinceRoute(entity),
       entityPeerActivateRoute(entity),
       entityPeerDeactivateRoute(entity),
+      entityPeerSecretHandoffPrepareRoute(entity),
+      entityPeerSecretHandoffRoute(entity),
       entityPeerDeviceIdentityRoute(hostServices),
       entityPeerEnrollDeviceRoute(hostServices),
       entityPeerDeviceExecuteRoute(hostServices),

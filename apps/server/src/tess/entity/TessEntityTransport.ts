@@ -7,7 +7,10 @@ import {
   TESS_ENTITY_PEER_HEARTBEAT_PATH,
   TESS_ENTITY_PEER_LEASE_PATH,
   TESS_ENTITY_PEER_MEMBERSHIP_PATH,
+  TESS_ENTITY_PEER_MACHINE_SETUP_PATH,
   TESS_ENTITY_PEER_PIN_PATH,
+  TESS_ENTITY_PEER_SECRET_HANDOFF_PATH,
+  TESS_ENTITY_PEER_SECRET_HANDOFF_PREPARE_PATH,
   TESS_ENTITY_PEER_SNAPSHOT_PATH,
   TessEntityAck,
   type TessEntityActivateRequest,
@@ -21,7 +24,13 @@ import {
   type TessEntityInstallSnapshotRequest,
   type TessEntityLease,
   type TessEntityPin,
+  type TessEntitySecretHandoffPrepareResponse,
+  TessEntitySecretHandoffPrepareResponse as TessEntitySecretHandoffPrepareResponseSchema,
+  type TessEntitySecretHandoffRequest,
   type TessEntityMembership,
+  type TessEntityPeerMachineSetupRequest,
+  type TessEntityPeerMachineSetupResponse,
+  TessEntityPeerMachineSetupResponse as TessEntityPeerMachineSetupResponseSchema,
   type TessEntitySnapshot,
   type TessEntityWriteLeaseResponse,
   type TessEntityWriteMembershipResponse,
@@ -90,6 +99,17 @@ export interface TessEntityTransportShape {
     target: TessEntityHost,
     request: TessEntityDeactivateRequest,
   ) => Effect.Effect<void, TessEntityTransportError>;
+  readonly prepareSecretHandoff: (
+    target: TessEntityHost,
+  ) => Effect.Effect<TessEntitySecretHandoffPrepareResponse, TessEntityTransportError>;
+  readonly receiveSecretHandoff: (
+    target: TessEntityHost,
+    request: TessEntitySecretHandoffRequest,
+  ) => Effect.Effect<void, TessEntityTransportError>;
+  readonly machineSetup: (
+    target: TessEntityHost,
+    request: TessEntityPeerMachineSetupRequest,
+  ) => Effect.Effect<TessEntityPeerMachineSetupResponse, TessEntityTransportError>;
 }
 
 export class TessEntityTransport extends Context.Service<
@@ -215,6 +235,24 @@ export const layerHttp = Layer.effect(
         ack("activate", target, TESS_ENTITY_PEER_ACTIVATE_PATH, request),
       deactivate: (target, request) =>
         ack("deactivate", target, TESS_ENTITY_PEER_DEACTIVATE_PATH, request),
+      prepareSecretHandoff: (target) =>
+        post(
+          "prepareSecretHandoff",
+          target,
+          TESS_ENTITY_PEER_SECRET_HANDOFF_PREPARE_PATH,
+          {},
+          TessEntitySecretHandoffPrepareResponseSchema,
+        ),
+      receiveSecretHandoff: (target, request) =>
+        ack("receiveSecretHandoff", target, TESS_ENTITY_PEER_SECRET_HANDOFF_PATH, request),
+      machineSetup: (target, request) =>
+        post(
+          "machineSetup",
+          target,
+          TESS_ENTITY_PEER_MACHINE_SETUP_PATH,
+          request,
+          TessEntityPeerMachineSetupResponseSchema,
+        ),
     });
   }),
 );

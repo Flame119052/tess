@@ -213,6 +213,30 @@ const layerEntityTransportTest = Layer.succeed(
       }),
     activate: () => Effect.void,
     deactivate: () => Effect.void,
+    prepareSecretHandoff: () =>
+      Effect.fail(
+        new TessEntityTransport.TessEntityTransportError({
+          hostId: "test-host",
+          operation: "prepareSecretHandoff",
+          detail: "not implemented in the HTTP route test transport",
+        }),
+      ),
+    receiveSecretHandoff: () =>
+      Effect.fail(
+        new TessEntityTransport.TessEntityTransportError({
+          hostId: "test-host",
+          operation: "receiveSecretHandoff",
+          detail: "not implemented in the HTTP route test transport",
+        }),
+      ),
+    machineSetup: () =>
+      Effect.fail(
+        new TessEntityTransport.TessEntityTransportError({
+          hostId: "test-host",
+          operation: "machineSetup",
+          detail: "not implemented in the HTTP route test transport",
+        }),
+      ),
   }),
 );
 

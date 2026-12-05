@@ -1,16 +1,14 @@
-// @effect-diagnostics nodeBuiltinImport:off -- migration artifacts are byte-for-byte files, so their checksums use Node crypto.
+// @effect-diagnostics nodeBuiltinImport:off globalDateInEffect:off -- migration artifacts are byte-for-byte files, so their checksums use Node crypto.
 import {
   TESS_ENTITY_PERSONALITY_ARTIFACTS,
-  TessEntityKernelGenome,
   type TessEntityArtifact,
-  type TessEntityKernelMemory,
-  type TessEntityKernelState,
   type TessEntityPartialReply,
   type TessEntityPortableState,
-  TessOwnerProfile,
+  isSecretReference,
   type TessEntityWorkReference,
 } from "@t3tools/contracts";
 import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -22,25 +20,16 @@ import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import { SECRET_REDACTED, tessRuntimeSecretName } from "../../settingsSecrets.ts";
 import * as TessKernelService from "../TessKernelService.ts";
+import { tessHomeRootFor } from "../TessMachineSetupService.ts";
+import { captureTessDatabaseSnapshot, restoreTessDatabaseSnapshot } from "@t3tools/tess-kernel";
 import * as TessLiveAwarenessService from "../TessLiveAwarenessService.ts";
 import * as TessProactiveService from "../TessProactiveService.ts";
 import * as TessRuntimeService from "../TessRuntimeService.ts";
 import { TessEntityStateProvider, TessEntityStateProviderError } from "./TessEntityService.ts";
-
-type Row = Readonly<Record<string, unknown>>;
-
-const decodeGenome = Schema.decodeUnknownSync(TessEntityKernelGenome);
-const decodeOwnerProfile = Schema.decodeUnknownSync(TessOwnerProfile);
-const isStateProviderError = Schema.is(TessEntityStateProviderError);
-const text = (value: unknown) => String(value);
-const number = (value: unknown) => Number(value);
-const boolean = (value: unknown) => Number(value) === 1;
-const nullableText = (value: unknown) =>
-  value === null || value === undefined ? null : String(value);
-const embeddingBase64 = (value: unknown) =>
-  value instanceof Uint8Array ? Buffer.from(value).toString("base64") : null;
 
 const providerError = (
   operation: "capture" | "restore" | "quiesce" | "activate" | "deactivate",
@@ -50,152 +39,58 @@ const providerError = (
     operation,
     detail: cause instanceof Error ? cause.message : String(cause),
   });
-
-const sha256 = (value: string) => NodeCrypto.createHash("sha256").update(value).digest("hex");
+const isTessStateProviderError = Schema.is(TessEntityStateProviderError);
+const isStateProviderError = (cause: unknown): cause is TessEntityStateProviderError =>
+  isTessStateProviderError(cause);
 const isoNow = Effect.map(Clock.currentTimeMillis, (ms) =>
   DateTime.formatIso(DateTime.makeUnsafe(ms)),
 );
 
-const safeArtifactPath = (relativePath: string) =>
-  !relativePath.startsWith("/") &&
-  !relativePath.startsWith("\\") &&
-  !relativePath.split(/[\\/]/).includes("..");
+const safeArtifactPath = (value: string) =>
+  value.length > 0 &&
+  !value.startsWith("/") &&
+  !value.includes(String.fromCharCode(92)) &&
+  !value.includes("\0") &&
+  value.split("/").every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
 
-const captureKernelState = (rows: {
-  readonly memories: ReadonlyArray<Row>;
-  readonly ownerProfile: Row | undefined;
-  readonly genomes: ReadonlyArray<Row>;
-  readonly genomeHead: Row | undefined;
-  readonly observations: ReadonlyArray<Row>;
-  readonly proposals: ReadonlyArray<Row>;
-}): TessEntityKernelState => ({
-  memories: rows.memories.map((row): TessEntityKernelMemory => ({
-    id: text(row.id),
-    kind: row.kind === "semantic" ? "semantic" : "episodic",
-    text: text(row.text),
-    scope: text(row.scope),
-    provenance: text(row.provenance),
-    confidence: number(row.confidence),
-    pinned: boolean(row.pinned),
-    created: number(row.created),
-    revision: number(row.revision),
-    supersededBy: nullableText(row.supersededBy),
-    embeddingBase64: embeddingBase64(row.embedding),
-  })),
-  ownerProfile:
-    rows.ownerProfile === undefined
-      ? null
-      : {
-          profile: decodeOwnerProfile(JSON.parse(text(rows.ownerProfile.body))),
-          revision: number(rows.ownerProfile.revision),
-          updatedAt: number(rows.ownerProfile.updated),
-        },
-  genomeHead: nullableText(rows.genomeHead?.hash),
-  genomes: rows.genomes.map((row) => ({
-    hash: text(row.hash),
-    genome: decodeGenome(JSON.parse(text(row.body))),
-  })),
-  observations: rows.observations.map((row) => ({
-    id: text(row.id),
-    scope: text(row.scope),
-    preference: text(row.preference),
-    thread: text(row.thread),
-    created: number(row.created),
-    consumed: boolean(row.consumed),
-  })),
-  proposals: rows.proposals.map((row) => ({
-    id: text(row.id),
-    scope: text(row.scope),
-    preference: text(row.preference),
-    expires: number(row.expires),
-    status:
-      row.status === "expired" || row.status === "ratified" || row.status === "dismissed"
-        ? row.status
-        : "open",
-  })),
-});
+const HOME_ARTIFACT_PREFIX = "home/";
+const HOME_FILE_LIMIT_BYTES = 8 * 1024 * 1024;
+const HOME_TOTAL_LIMIT_BYTES = 24 * 1024 * 1024;
 
-const restoreKernelState = (
-  database: import("@t3tools/tess-kernel").TessDatabase,
-  state: TessEntityKernelState,
-) => {
-  database.transaction(() => {
-    database.sql.prepare("DELETE FROM memories").run();
-    database.sql.prepare("DELETE FROM observations").run();
-    database.sql.prepare("DELETE FROM proposals").run();
-    database.sql.prepare("DELETE FROM genome_head").run();
-    database.sql.prepare("DELETE FROM genomes").run();
+const secretLikeHomeFile = (relativePath: string) => {
+  const name = relativePath.split("/").pop() ?? relativePath;
+  return name === ".env" || name.startsWith(".env.") || name.endsWith(".secret");
+};
 
-    const insertMemory = database.sql.prepare(
-      "INSERT INTO memories(id,kind,text,scope,provenance,confidence,pinned,created,revision,supersededBy,embedding) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-    );
-    for (const memory of state.memories) {
-      insertMemory.run(
-        memory.id,
-        memory.kind,
-        memory.text,
-        memory.scope,
-        memory.provenance,
-        memory.confidence,
-        Number(memory.pinned),
-        memory.created,
-        memory.revision,
-        memory.supersededBy,
-        memory.embeddingBase64 === null ? null : Buffer.from(memory.embeddingBase64, "base64"),
-      );
-    }
-
-    if (state.ownerProfile !== null) {
-      database.sql
-        .prepare("UPDATE owner_profile SET body=?,revision=?,updated=? WHERE singleton=1")
-        .run(
-          JSON.stringify(state.ownerProfile.profile),
-          state.ownerProfile.revision,
-          state.ownerProfile.updatedAt,
-        );
-    }
-
-    const insertGenome = database.sql.prepare("INSERT INTO genomes(hash,body) VALUES(?,?)");
-    const writtenHashes = new Map<string, string>();
-    for (const version of state.genomes) {
-      const body = JSON.stringify(version.genome);
-      const hash = sha256(body);
-      insertGenome.run(hash, body);
-      writtenHashes.set(version.hash, hash);
-    }
-    if (state.genomeHead !== null) {
-      const head = writtenHashes.get(state.genomeHead) ?? null;
-      if (head !== null) {
-        database.sql.prepare("INSERT INTO genome_head VALUES(1,?)").run(head);
+const listTessHomeFiles = (root: string) => {
+  if (!NodeFS.existsSync(root)) return [];
+  const files: string[] = [];
+  let total = 0;
+  const visit = (directory: string, prefix: string) => {
+    for (const entry of NodeFS.readdirSync(directory, { withFileTypes: true })) {
+      if (entry.name === "node_modules" || entry.name === ".cache" || entry.name === ".DS_Store") {
+        continue;
+      }
+      const absolute = `${directory}/${entry.name}`;
+      const relative = prefix.length === 0 ? entry.name : `${prefix}/${entry.name}`;
+      if (entry.isDirectory()) {
+        visit(absolute, relative);
+      } else if (entry.isFile()) {
+        if (secretLikeHomeFile(relative)) continue;
+        const size = NodeFS.statSync(absolute).size;
+        if (size > HOME_FILE_LIMIT_BYTES) {
+          throw new Error(`Tess home file ${relative} is larger than 8 MiB.`);
+        }
+        total += size;
+        if (total > HOME_TOTAL_LIMIT_BYTES) {
+          throw new Error("Tess home is larger than the 24 MiB migration snapshot limit.");
+        }
+        files.push(relative);
       }
     }
-
-    const insertObservation = database.sql.prepare(
-      "INSERT INTO observations(id,scope,preference,thread,created,consumed) VALUES(?,?,?,?,?,?)",
-    );
-    for (const observation of state.observations) {
-      insertObservation.run(
-        observation.id,
-        observation.scope,
-        observation.preference,
-        observation.thread,
-        observation.created,
-        Number(observation.consumed),
-      );
-    }
-    const insertProposal = database.sql.prepare(
-      "INSERT INTO proposals(id,scope,preference,expires,status) VALUES(?,?,?,?,?)",
-    );
-    for (const proposal of state.proposals) {
-      insertProposal.run(
-        proposal.id,
-        proposal.scope,
-        proposal.preference,
-        proposal.expires,
-        proposal.status,
-      );
-    }
-  });
+  };
+  visit(root, "");
+  return files.sort();
 };
 
 const conversationsWithPartialReplies = (
@@ -226,7 +121,7 @@ const conversationsWithPartialReplies = (
   return next;
 };
 
-/** The production bridge: runtime memory-in-motion, logical kernel tables, and file-backed traces/archives. */
+/** The production bridge: runtime memory-in-motion, one consistent kernel database snapshot, and file-backed traces/archives. */
 export const layerRuntimeStateProvider = Layer.effect(
   TessEntityStateProvider,
   Effect.gen(function* () {
@@ -236,6 +131,7 @@ export const layerRuntimeStateProvider = Layer.effect(
     const proactive = yield* TessProactiveService.TessProactiveService;
     const live = yield* TessLiveAwarenessService.TessLiveAwarenessService;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const secretStore = yield* ServerSecretStore.ServerSecretStore;
     const config = yield* ServerConfig.ServerConfig;
     const environment = yield* ServerEnvironment.ServerEnvironment;
     const descriptor = yield* environment.getDescriptor;
@@ -250,31 +146,8 @@ export const layerRuntimeStateProvider = Layer.effect(
       }>
     >([]);
 
-    const captureKernel = kernel
-      .run((stores) =>
-        captureKernelState({
-          memories: stores.database.sql
-            .prepare(
-              "SELECT id,kind,text,scope,provenance,confidence,pinned,created,revision,supersededBy,embedding FROM memories ORDER BY id",
-            )
-            .all(),
-          ownerProfile: stores.database.sql
-            .prepare("SELECT body,revision,updated FROM owner_profile WHERE singleton=1")
-            .get(),
-          genomes: stores.database.sql.prepare("SELECT hash,body FROM genomes ORDER BY hash").all(),
-          genomeHead: stores.database.sql
-            .prepare("SELECT hash FROM genome_head WHERE singleton=1")
-            .get(),
-          observations: stores.database.sql
-            .prepare(
-              "SELECT id,scope,preference,thread,created,consumed FROM observations ORDER BY id",
-            )
-            .all(),
-          proposals: stores.database.sql
-            .prepare("SELECT id,scope,preference,expires,status FROM proposals ORDER BY id")
-            .all(),
-        }),
-      )
+    const captureKernelDatabase = kernel
+      .run((stores) => captureTessDatabaseSnapshot(stores.database))
       .pipe(Effect.mapError((cause) => providerError("capture", cause)));
 
     const captureArtifacts = Effect.gen(function* () {
@@ -332,6 +205,17 @@ export const layerRuntimeStateProvider = Layer.effect(
           files.push({ relativePath, absolutePath });
         }
       }
+      const homeRoot = tessHomeRootFor(config.baseDir);
+      const homeFiles = yield* Effect.try({
+        try: () => listTessHomeFiles(homeRoot),
+        catch: (cause) => providerError("capture", cause),
+      });
+      for (const relativePath of homeFiles) {
+        files.push({
+          relativePath: `${HOME_ARTIFACT_PREFIX}${relativePath}`,
+          absolutePath: path.join(homeRoot, relativePath),
+        });
+      }
       const artifacts: TessEntityArtifact[] = [];
       for (const file of files) {
         const bytes = yield* fs
@@ -381,7 +265,7 @@ export const layerRuntimeStateProvider = Layer.effect(
       const liveState = yield* live.exportState.pipe(
         Effect.mapError((cause) => providerError("capture", cause)),
       );
-      const kernelState = yield* captureKernel;
+      const kernelDatabase = yield* captureKernelDatabase;
       const artifacts = yield* captureArtifacts;
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.mapError((cause) => providerError("capture", cause)),
@@ -399,7 +283,14 @@ export const layerRuntimeStateProvider = Layer.effect(
       }));
       return {
         settings: {
-          tessRuntime: settings.tessRuntime,
+          tessRuntime: {
+            ...settings.tessRuntime,
+            apiKey:
+              typeof settings.tessRuntime.apiKey === "string" &&
+              settings.tessRuntime.apiKey.length > 0
+                ? SECRET_REDACTED
+                : settings.tessRuntime.apiKey,
+          },
           tessOwnerSettingsMigrationRevision: settings.tessOwnerSettingsMigrationRevision,
           tessVoiceHudEnabled: settings.tessVoiceHudEnabled,
           tessWakeWordEnabled: settings.tessWakeWordEnabled,
@@ -420,7 +311,7 @@ export const layerRuntimeStateProvider = Layer.effect(
         proactive: proactiveState,
         live: liveState,
         work: [...turnRefs, ...confirmationRefs],
-        kernel: kernelState,
+        kernelDatabase,
         artifacts,
         partialReplies,
         erasureTombstones: [],
@@ -440,6 +331,7 @@ export const layerRuntimeStateProvider = Layer.effect(
           (artifact) =>
             Effect.gen(function* () {
               const archiveFile = artifact.path.match(/^session-archives\/[^\\/]+\.json$/);
+              const homeArtifact = artifact.path.startsWith(HOME_ARTIFACT_PREFIX);
               const expectedPath =
                 artifact.path === "traces.jsonl" ||
                 artifact.path === "sessions.jsonl" ||
@@ -447,7 +339,8 @@ export const layerRuntimeStateProvider = Layer.effect(
                 artifact.path === "dream-journal.jsonl" ||
                 artifact.path === "rsi-ledger.jsonl" ||
                 artifact.path === "entity/fallback-auth.json" ||
-                archiveFile !== null;
+                archiveFile !== null ||
+                homeArtifact;
               if (!safeArtifactPath(artifact.path) || !expectedPath) {
                 return yield* providerError("restore", `Unsafe artifact path ${artifact.path}`);
               }
@@ -484,8 +377,23 @@ export const layerRuntimeStateProvider = Layer.effect(
           }
         }
 
+        const homeRoot = tessHomeRootFor(config.baseDir);
+        const hasHomeArtifacts = decoded.some(({ artifact }) =>
+          artifact.path.startsWith(HOME_ARTIFACT_PREFIX),
+        );
+        if (hasHomeArtifacts && NodeFS.existsSync(homeRoot)) {
+          yield* Effect.try({
+            try: () => {
+              const backup = `${homeRoot}.pre-migration-${Date.now()}`;
+              NodeFS.renameSync(homeRoot, backup);
+            },
+            catch: (cause) => providerError("restore", cause),
+          });
+        }
         for (const { artifact, bytes } of decoded) {
-          const destination = path.join(tessDir, artifact.path);
+          const destination = artifact.path.startsWith(HOME_ARTIFACT_PREFIX)
+            ? path.join(homeRoot, artifact.path.slice(HOME_ARTIFACT_PREFIX.length))
+            : path.join(tessDir, artifact.path);
           yield* fs.makeDirectory(path.dirname(destination), { recursive: true });
           yield* fs.writeFile(destination, bytes);
         }
@@ -511,9 +419,11 @@ export const layerRuntimeStateProvider = Layer.effect(
       yield* live
         .importState(state.live)
         .pipe(Effect.mapError((cause) => providerError("restore", cause)));
-      yield* kernel
-        .run((stores) => restoreKernelState(stores.database, state.kernel))
-        .pipe(Effect.mapError((cause) => providerError("restore", cause)));
+      if (state.kernelDatabase !== undefined) {
+        yield* kernel
+          .run((stores) => restoreTessDatabaseSnapshot(stores.database, state.kernelDatabase!))
+          .pipe(Effect.mapError((cause) => providerError("restore", cause)));
+      }
       yield* restoreArtifacts(state.artifacts);
       if (state.settings !== undefined) {
         yield* serverSettings
@@ -553,6 +463,40 @@ export const layerRuntimeStateProvider = Layer.effect(
       deactivate: runtime
         .setMigrationMode(true)
         .pipe(Effect.mapError((cause) => providerError("deactivate", cause))),
+      exportConnectorSecrets: serverSettings.getSettings.pipe(
+        Effect.map((settings) => {
+          const apiKey = settings.tessRuntime.apiKey;
+          if (typeof apiKey !== "string" || apiKey.length === 0 || isSecretReference(apiKey)) {
+            return [];
+          }
+          return [
+            {
+              secretName: tessRuntimeSecretName("apiKey"),
+              valueBase64: Buffer.from(apiKey, "utf8").toString("base64"),
+            },
+          ];
+        }),
+        Effect.mapError((cause) => providerError("capture", cause)),
+      ),
+      importConnectorSecrets: Effect.fn("TessEntityStateProvider.importConnectorSecrets")(
+        function* (secrets) {
+          yield* Effect.forEach(
+            secrets,
+            (secret) =>
+              secret.secretName.startsWith("tess-runtime-")
+                ? secretStore
+                    .set(secret.secretName, Buffer.from(secret.valueBase64, "base64"))
+                    .pipe(Effect.mapError((cause) => providerError("restore", cause)))
+                : providerError("restore", `Refused non-Tess secret slot ${secret.secretName}`),
+            { concurrency: 1 },
+          );
+          if (secrets.some((secret) => secret.secretName === tessRuntimeSecretName("apiKey"))) {
+            yield* serverSettings
+              .updateSettings({ tessRuntime: { apiKey: SECRET_REDACTED } })
+              .pipe(Effect.mapError((cause) => providerError("restore", cause)));
+          }
+        },
+      ),
     });
   }),
 );

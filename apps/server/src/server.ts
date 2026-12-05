@@ -66,6 +66,8 @@ import { speechStreamRouteLayer } from "./speech/stream.ts";
 import { wakeWordStreamRouteLayer } from "./speech/wakeStream.ts";
 // tess: Tess's fast server-side agent runtime
 import * as TessHttp from "./tess/http.ts";
+import * as TessActiveHostHttp from "./tess/activeHostHttp.ts";
+import * as TessActiveHostProxy from "./tess/activeHostProxy.ts";
 import * as TessCallerDeviceBridge from "./tess/TessCallerDeviceBridge.ts";
 import * as TessModelClient from "./tess/TessModelClient.ts";
 import * as TessContextService from "./tess/TessContextService.ts";
@@ -80,6 +82,7 @@ import * as TessSessionLifecycle from "./tess/TessSessionLifecycle.ts";
 import * as TessSubscriptionAdapter from "./tess/TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./tess/TessToolRegistry.ts";
 import * as TessTraceRecorder from "./tess/TessTraceRecorder.ts";
+import * as TessMachineSetupService from "./tess/TessMachineSetupService.ts";
 import * as TessEntityAuthService from "./tess/entity/TessEntityAuthService.ts";
 import * as TessEntityRuntime from "./tess/entity/TessEntityRuntime.ts";
 import * as TessEntityStateProvider from "./tess/entity/TessEntityStateProvider.ts";
@@ -979,11 +982,18 @@ const layerTessRuntime = Layer.mergeAll(
   Layer.provide(layerRuntimeDependencies),
 );
 
+// Machine approval setup owns local Tess installation artifacts. It uses the low-level model
+// stores directly so approval cannot start or depend on Tess's runtime ownership layer.
+const layerTessMachineSetup = TessMachineSetupService.layer.pipe(
+  Layer.provide(TtsModelStore.layer),
+  Layer.provide(ProcessRunner.layer),
+);
+
 // The entity layer is the ownership spine around the runtime. Its state provider borrows the
 // same memoized runtime services supplied to the routes below; it does not create a second Tess.
 const layerTessEntity = TessEntityRuntime.layerProduction.pipe(
   Layer.provide(TessEntityStateProvider.layerRuntimeStateProvider),
-  Layer.provide(TessEntityTransport.layerHttp),
+  Layer.provideMerge(TessEntityTransport.layerHttp),
   Layer.provide(layerTessRuntime),
   Layer.provide(PeerLinks.layer),
   Layer.provide(layerRuntimeDependencies),
@@ -1020,6 +1030,7 @@ const layerMakeRoutes = Layer.mergeAll(
     wakeWordStreamRouteLayer,
     // tess: Tess's fast agent runtime routes
     TessHttp.layer,
+    TessActiveHostHttp.layer,
   ),
   McpHttpServer.layer.pipe(
     Layer.provide(TessKernel.layer), // tess: database lifetime belongs to this server.
@@ -1051,6 +1062,8 @@ const layerMakeRoutes = Layer.mergeAll(
       ),
     ),
     Layer.provide(PreviewBrowser.layer),
+    // Tess ownership access used by settings and voice handlers; its peer/entity inputs are fed below.
+    Layer.provide(TessActiveHostProxy.layer),
     // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
     Layer.provide(
       Layer.mergeAll(PeerForwarding.layer, PeerThreadRelay.layer, PeerClientPairing.layer).pipe(
@@ -1078,6 +1091,7 @@ const layerMakeRoutes = Layer.mergeAll(
     // to sibling server services below.
     Layer.provideMerge(layerTessRuntime),
     Layer.provideMerge(layerTessEntity),
+    Layer.provideMerge(layerTessMachineSetup),
     Layer.provideMerge(TessEntityAuthService.layer),
   )
   .pipe(

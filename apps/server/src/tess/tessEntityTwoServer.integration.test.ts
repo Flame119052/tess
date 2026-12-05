@@ -12,16 +12,24 @@ import {
   TESS_ENTITY_AUTH_REGISTER_PATH,
   TESS_ENTITY_AUTH_VERIFY_PATH,
   TESS_ENTITY_HOSTS_PATH,
+  TESS_ENTITY_HOST_APPROVE_PATH,
+  TESS_ENTITY_HOST_UNAPPROVE_PATH,
   TESS_ENTITY_MOVE_PATH,
   TESS_ENTITY_STATUS_PATH,
   TESS_ENTITY_TAILSCALE_PAIR_PATH,
   TESS_ENTITY_TAILSCALE_PATH,
+  type TessEntityMachineSetup,
   type TessEntityStatus,
   type TessEntityTailscaleNode,
 } from "@t3tools/contracts";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it } from "vite-plus/test";
+
+import { tessRuntimeSecretName } from "../settingsSecrets.ts";
 
 const execFileAsync = NodeUtil.promisify(NodeChildProcess.execFile);
+
+const secretPath = (server: { readonly home: string }, secretName: string) =>
+  NodePath.join(server.home, "userdata", "secrets", `${secretName}.bin`);
 
 const cborHead = (major: number, value: number) => {
   if (value < 24) return Buffer.from([(major << 5) | value]);
@@ -316,6 +324,7 @@ dns.lookup = function lookup(hostname, options, callback) {
         NODE_OPTIONS: `--import=${NodeURL.pathToFileURL(dnsShimPath).href}`,
         SHELL: shellPath,
         T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "0",
+        T3_TESS_MACHINE_SETUP_SIMULATE: "1",
         T3CODE_ENVIRONMENT_LABEL: input.label,
         T3CODE_ENVIRONMENT_MACHINE_KIND: input.name === "vps" ? "server" : "laptop",
       },
@@ -550,6 +559,42 @@ describe("Tess entity two real servers", () => {
       expect(registered.passkeyRegistered).toBe(true);
       const standbyStatus = await entityStatus(standby);
       const targetHostId = standbyStatus.localHostId;
+      const approveHost = async (server: RunningServer, hostId: string) => {
+        const response = await api<{ host: { machineSetup?: TessEntityMachineSetup } }>(
+          server,
+          TESS_ENTITY_HOST_APPROVE_PATH,
+          { method: "POST", body: { hostId } },
+        );
+        expect(response.host.machineSetup?.state).toBe("ready");
+        return response.host.machineSetup;
+      };
+      await expect(
+        api(standby, TESS_ENTITY_MOVE_PATH, {
+          method: "POST",
+          body: { targetHostId, reason: "integration-unapproved-target" },
+        }),
+      ).rejects.toThrow(/host_not_ready|not approved and ready/);
+      const activeHostId = before.activeHostId;
+      const targetSetup = await approveHost(standby, targetHostId);
+      const sourceSetup = await approveHost(active, activeHostId);
+      expect(targetSetup?.installPlan.join("\n")).toContain("Kokoro");
+      expect(sourceSetup?.state).toBe("ready");
+      for (const machine of [active, standby]) {
+        await waitFor(`${machine.label} simulated machine setup artifacts`, async () => {
+          try {
+            const stat = await NodeFSP.stat(
+              NodePath.join(machine.home, "tess-home", ".git", "HEAD"),
+            );
+            return stat.isFile() ? true : null;
+          } catch {
+            return null;
+          }
+        });
+        expect(
+          (await NodeFSP.readdir(NodePath.join(machine.home, "userdata", "tess", "models"))).length,
+        ).toBeGreaterThan(0);
+      }
+
       const targetPreviewTunnel = JSON.parse(
         await NodeFSP.readFile(NodePath.join(standby.home, "userdata/settings.json"), "utf8"),
       ).enablePreviewTunnel as boolean;
@@ -561,8 +606,22 @@ describe("Tess entity two real servers", () => {
       activeSettings.ttsRate = 1.4;
       activeSettings.tessWakeWordEnabled = true;
       activeSettings.tessAutoSpeakResponses = false;
+      const connectorKey = "integration-move-openai-key-9f27c1";
+      const existingTessRuntime =
+        typeof activeSettings.tessRuntime === "object" && activeSettings.tessRuntime !== null
+          ? (activeSettings.tessRuntime as Record<string, unknown>)
+          : {};
+      activeSettings.tessRuntime = { ...existingTessRuntime, apiKey: connectorKey };
       await NodeFSP.writeFile(activeSettingsPath, `${JSON.stringify(activeSettings, null, 2)}\n`);
-      await sleep(500);
+      const connectorSecretName = tessRuntimeSecretName("apiKey");
+      await waitFor("the connector key to enter the active host secret store", async () => {
+        try {
+          const stored = await NodeFSP.readFile(secretPath(active, connectorSecretName), "utf8");
+          return stored === connectorKey ? true : null;
+        } catch {
+          return null;
+        }
+      });
 
       const moved = await api<{ status: TessEntityStatus }>(standby, TESS_ENTITY_MOVE_PATH, {
         method: "POST",
@@ -589,6 +648,23 @@ describe("Tess entity two real servers", () => {
         },
       );
       expect(targetSettings.enablePreviewTunnel).toBe(targetPreviewTunnel);
+      await waitFor("the moved connector key in the target secret store", async () => {
+        try {
+          const stored = await NodeFSP.readFile(secretPath(standby, connectorSecretName), "utf8");
+          return stored === connectorKey ? true : null;
+        } catch {
+          return null;
+        }
+      });
+      expect((targetSettings.tessRuntime as Record<string, unknown> | undefined)?.apiKey).toBe(
+        "••••••",
+      );
+      const targetEntityStore = await NodeFSP.readFile(
+        NodePath.join(standby.home, "userdata", "tess", "entity", "entity-store.json"),
+        "utf8",
+      );
+      expect(targetEntityStore).not.toContain(connectorKey);
+      expect(targetEntityStore).not.toContain(Buffer.from(connectorKey, "utf8").toString("base64"));
 
       const verificationChallenge = await api<{
         challengeId: string;
@@ -620,6 +696,14 @@ describe("Tess entity two real servers", () => {
       );
       expect(verificationChallenge.relyingPartyId).toBe(relyingPartyId);
       expect(verified).toMatchObject({ approved: true, refusal: null });
+
+      const unapproved = await api<{ host: { machineSetup?: TessEntityMachineSetup } }>(
+        standby,
+        TESS_ENTITY_HOST_UNAPPROVE_PATH,
+        { method: "POST", body: { hostId: targetHostId } },
+      );
+      expect(unapproved.host.machineSetup?.approved).toBe(false);
+      expect(unapproved.host.machineSetup?.state).toBe("unapproved");
     } finally {
       await Promise.all([stopServer(imac), stopServer(vps)]);
       if (process.env.KEEP_TESS_TWO_SERVER_TEMP === "1") {

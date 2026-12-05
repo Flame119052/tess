@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   emptyTessEntityPortableState,
   type TessEntityHost,
+  type TessEntityConnectorSecret,
   type TessEntityPortableState,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -20,6 +21,19 @@ import {
   TessEntityTransportError,
   type TessEntityTransportShape,
 } from "./TessEntityTransport.ts";
+
+const readyMachineSetup = {
+  state: "ready" as const,
+  approved: true,
+  installed: true,
+  versionCompatible: true,
+  homeCreated: true,
+  models: { kokoroTts: true, embedding: true, reranker: true, wake: true },
+  steps: [],
+  installPlan: [],
+  detail: null,
+  updatedAt: "1970-01-01T00:00:00.000Z",
+};
 
 const capabilities = {
   microphone: true,
@@ -44,6 +58,7 @@ const host = (hostId: string): TessEntityHost => ({
   lastSeenAt: "1970-01-01T00:00:00.000Z",
   stateVersion: 0,
   reachable: true,
+  machineSetup: readyMachineSetup,
 });
 
 const portable = (text: string): TessEntityPortableState => ({
@@ -68,13 +83,18 @@ interface MemoryProvider {
   readonly state: Ref.Ref<TessEntityPortableState>;
   readonly mode: Ref.Ref<"active" | "standby" | "quiesced">;
   readonly quiesceGate: Deferred.Deferred<void> | null;
+  readonly connectorSecrets: Ref.Ref<ReadonlyArray<TessEntityConnectorSecret>>;
 }
 
-const makeMemoryProvider = (options?: { readonly holdQuiesce?: boolean }) =>
+const makeMemoryProvider = (options?: {
+  readonly holdQuiesce?: boolean;
+  readonly failSecretImport?: boolean;
+}) =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyTessEntityPortableState);
     const mode = yield* Ref.make<"active" | "standby" | "quiesced">("standby");
     const quiesceGate = options?.holdQuiesce === true ? yield* Deferred.make<void>() : null;
+    const connectorSecrets = yield* Ref.make<ReadonlyArray<TessEntityConnectorSecret>>([]);
     const layer = Layer.succeed(
       TessEntityServiceModule.TessEntityStateProvider,
       TessEntityServiceModule.TessEntityStateProvider.of({
@@ -86,9 +106,19 @@ const makeMemoryProvider = (options?: { readonly holdQuiesce?: boolean }) =>
             : Deferred.await(quiesceGate).pipe(Effect.andThen(Ref.set(mode, "quiesced"))),
         activate: Ref.set(mode, "active"),
         deactivate: Ref.set(mode, "standby"),
+        exportConnectorSecrets: Ref.get(connectorSecrets),
+        importConnectorSecrets: (secrets) =>
+          options?.failSecretImport === true
+            ? Effect.fail(
+                new TessEntityServiceModule.TessEntityStateProviderError({
+                  operation: "restore",
+                  detail: "test secret store rejection",
+                }),
+              )
+            : Ref.set(connectorSecrets, secrets),
       }),
     );
-    return { layer, state, mode, quiesceGate } satisfies MemoryProvider;
+    return { layer, state, mode, quiesceGate, connectorSecrets } satisfies MemoryProvider;
   });
 
 interface Network {
@@ -153,6 +183,18 @@ const networkTransport = (network: Network): TessEntityTransportShape => {
       call(target, "activate", (service) => service.peerActivate(request)),
     deactivate: (target, request) =>
       call(target, "deactivate", (service) => service.peerDeactivate(request)),
+    prepareSecretHandoff: (target) =>
+      call(target, "prepareSecretHandoff", (service) => service.peerPrepareSecretHandoff),
+    receiveSecretHandoff: (target, request) =>
+      call(target, "receiveSecretHandoff", (service) => service.peerReceiveSecretHandoff(request)),
+    machineSetup: (target) =>
+      Effect.succeed({
+        setup: target.machineSetup ?? {
+          ...readyMachineSetup,
+          state: "unapproved" as const,
+          approved: false,
+        },
+      }),
   };
 };
 
@@ -186,6 +228,7 @@ const serviceConfig = (
     label: id,
     urls: [`memory://${id}`],
     capabilities,
+    machineSetup: readyMachineSetup,
   },
   leaseDurationMs: 1_000,
   heartbeatIntervalMs: 100,
@@ -197,6 +240,7 @@ const serviceConfig = (
 
 const makeCluster = (options?: {
   readonly holdQuiesceOn?: string;
+  readonly failSecretImportOn?: string;
   readonly resources?: Record<string, import("@t3tools/contracts").TessEntityResourceUsage>;
   readonly activeReply?: { value: boolean };
 }) =>
@@ -207,7 +251,10 @@ const makeCluster = (options?: {
     const fixtures: HostFixture[] = [];
     for (const id of ["imac", "vps", "dell"]) {
       const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: `tess-entity-${id}-` });
-      const provider = yield* makeMemoryProvider({ holdQuiesce: options?.holdQuiesceOn === id });
+      const provider = yield* makeMemoryProvider({
+        holdQuiesce: options?.holdQuiesceOn === id,
+        failSecretImport: options?.failSecretImportOn === id,
+      });
       const layer = TessEntityServiceModule.layerWithConfig(
         serviceConfig(id, stateDir, options),
       ).pipe(Layer.provide(transportLayer), Layer.provide(provider.layer));
@@ -237,6 +284,7 @@ const withCluster = <A, E, R>(
   body: (cluster: Cluster) => Effect.Effect<A, E, R>,
   options?: {
     readonly holdQuiesceOn?: string;
+    readonly failSecretImportOn?: string;
     readonly resources?: Record<string, import("@t3tools/contracts").TessEntityResourceUsage>;
     readonly activeReply?: { value: boolean };
   },
@@ -347,6 +395,64 @@ describe("TessEntityService", () => {
           "remember the migration",
         );
       }),
+    ),
+  );
+
+  it.effect("carries connector secrets only to the move target, ready for immediate use", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        const dell = cluster.byId("dell");
+        yield* activateImac(cluster);
+        const connectorSecret = {
+          secretName: "tess-runtime-YXBpS2V5",
+          valueBase64: Buffer.from("test-openai-key", "utf8").toString("base64"),
+        } satisfies TessEntityConnectorSecret;
+        yield* Ref.set(imac.provider.connectorSecrets, [connectorSecret]);
+
+        const moved = yield* imac.service.moveNow({ targetHostId: "vps", reason: "secret move" });
+
+        expect(moved.status.activeHostId).toBe("vps");
+        expect(yield* Ref.get(vps.provider.connectorSecrets)).toEqual([connectorSecret]);
+        expect(
+          Buffer.from(
+            (yield* Ref.get(vps.provider.connectorSecrets))[0]!.valueBase64,
+            "base64",
+          ).toString("utf8"),
+        ).toBe("test-openai-key");
+        expect(yield* Ref.get(dell.provider.connectorSecrets)).toEqual([]);
+      }),
+    ),
+  );
+
+  it.effect("keeps Tess on the source and surfaces a failed connector-secret handoff", () =>
+    withCluster(
+      (cluster) =>
+        Effect.gen(function* () {
+          const imac = cluster.byId("imac");
+          const vps = cluster.byId("vps");
+          yield* activateImac(cluster);
+          yield* Ref.set(imac.provider.connectorSecrets, [
+            {
+              secretName: "tess-runtime-YXBpS2V5",
+              valueBase64: Buffer.from("test-openai-key", "utf8").toString("base64"),
+            },
+          ]);
+
+          const error = yield* imac.service.moveNow({ targetHostId: "vps" }).pipe(Effect.flip);
+
+          expect(error).toMatchObject({ code: "host_unreachable" });
+          expect(error.message).toContain("Connector secret handoff to vps failed");
+          expect(yield* Ref.get(imac.provider.mode)).toBe("active");
+          expect(yield* Ref.get(vps.provider.mode)).toBe("standby");
+          expect(yield* Ref.get(vps.provider.connectorSecrets)).toEqual([]);
+          expect(yield* imac.service.getStatus).toMatchObject({
+            activeHostId: "imac",
+            migration: expect.objectContaining({ phase: "failed" }),
+          });
+        }),
+      { failSecretImportOn: "vps" },
     ),
   );
 

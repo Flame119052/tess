@@ -60,6 +60,8 @@ const easDeviceHostSecretFields = secretSettingsFields(EasDeviceHostConfig);
 const simlockDeviceHostSecretFields = secretSettingsFields(SimlockDeviceHostConfig);
 const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url");
 
+export const tessRuntimeSecretName = (field: string) => `tess-runtime-${encode(field)}`;
+
 export interface SettingsSecret {
   readonly secretName: string;
   readonly kind: "field" | "environment";
@@ -265,7 +267,7 @@ function mapSecretFieldGroups(
     tessRuntime: mapFields(
       settings.tessRuntime,
       tessRuntimeSecretFields,
-      (field) => `tess-runtime-${encode(field)}`,
+      tessRuntimeSecretName,
     ) as ServerSettings["tessRuntime"],
     providerInstances,
     sourceControlHosts,

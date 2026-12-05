@@ -171,3 +171,24 @@ export const TESS_SETTING_SCOPE_ENTRIES = [
     reason: "Microphone ordering is hardware attached to one client machine.",
   },
 ] as const satisfies ReadonlyArray<TessSettingScopeEntry>;
+
+/** Server settings whose live owner is Tess's active host. */
+const TESS_FOLLOWS_SERVER_SETTING_KEYS = [
+  "tessRuntime",
+  "tessOwnerSettingsMigrationRevision",
+  "tessVoiceHudEnabled",
+  "tessWakeWordEnabled",
+  "tessWakeWordSensitivity",
+  "tessAutoSpeakResponses",
+  "tessFastRuntimeEnabled",
+  "tessVoiceProfile",
+  "tessModelSelection",
+  "tessWakeModel",
+  "ttsModelId",
+  "ttsVoiceId",
+  "ttsRate",
+  "ttsModelUnloadTimeout",
+] as const;
+
+export const isTessFollowsServerSettingKey = (key: string): boolean =>
+  (TESS_FOLLOWS_SERVER_SETTING_KEYS as readonly string[]).includes(key);

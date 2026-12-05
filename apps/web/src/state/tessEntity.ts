@@ -18,8 +18,9 @@ import { useAtomCommand } from "./use-atom-command";
 const attemptedOwnerSettingsMigration = new Set<string>();
 
 /**
- * The one host picker for Tess surfaces. The primary connection only watches ownership; Tess
- * herself is read through the environment that currently owns her, without reconnecting the app.
+ * The one host picker for Tess surfaces. The primary connection watches ownership and remains the
+ * connection Tess UI uses; when that machine is a standby its server forwards Tess-owned work to
+ * the active host over the server-to-server peer link. Browsers never open a second connection.
  */
 export function useTessEntityHost() {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -49,7 +50,8 @@ export function useTessEntityHost() {
           return;
         }
         const events = stream.events[Symbol.asyncIterator]();
-        while (!cancelled) {
+        for (;;) {
+          if (cancelled) return;
           const next = await events.next();
           if (next.done) return;
           const event = next.value;
@@ -87,9 +89,9 @@ export function useTessEntityHost() {
         ) ?? null);
   const activeHost: TessEntityHost | null =
     status?.hosts.find((host) => host.hostId === status.activeHostId) ?? followHost;
-  const environmentId = activeHost?.environmentId ?? primaryEnvironmentId;
+  const environmentId = primaryEnvironmentId;
   const environment = useEnvironment(environmentId);
-  const prepared = Option.getOrNull(usePreparedConnection(environmentId));
+  const prepared = primaryPrepared;
   const clientSettings = useClientSettings();
   const clientSettingsHydrated = useClientSettingsHydrated();
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {

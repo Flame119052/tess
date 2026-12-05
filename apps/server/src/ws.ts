@@ -205,6 +205,13 @@ import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as ManagedProviders from "./policy/managedProviders.ts";
 import * as ServerSettings from "./serverSettings.ts";
+import {
+  overlayTessSettings,
+  partitionTessSettingsPatch,
+  readActiveTessSettingsIfInactive,
+  updateActiveTessSettingsIfInactive,
+} from "./tess/settingsAccess.ts";
+import { TessActiveHostProxy } from "./tess/activeHostProxy.ts";
 import { invalidateSettingsSecrets } from "./sourceControl/sourceControlHostSecrets.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
@@ -1591,6 +1598,19 @@ export const layerWsRpc = (
       const storageCleanup = yield* StorageCleanup.StorageCleanup;
       const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const tessActiveHost = yield* TessActiveHostProxy;
+      const tessSettingsAccessContext = yield* Effect.context<TessActiveHostProxy>();
+      const presentServerSettings = Effect.fn("ws.presentServerSettings")(function* (
+        settings: Parameters<typeof ServerSettings.redactServerSettingsForClient>[0],
+      ) {
+        const active = yield* readActiveTessSettingsIfInactive().pipe(
+          Effect.provide(tessSettingsAccessContext),
+        );
+        return ServerSettings.redactServerSettingsForClient(
+          active === null ? settings : overlayTessSettings(settings, active),
+          settingsClient,
+        );
+      });
       const identityVerification = yield* IdentityVerification.IdentityVerificationService;
       const hostEnvironment = yield* HostProcess.Environment;
       const secretResolver = yield* SecretResolver.SecretResolver;
@@ -1895,9 +1915,8 @@ export const layerWsRpc = (
               options.catalogDigests,
             )
           : commandProviders;
-        const settings = ServerSettings.redactServerSettingsForClient(
-          yield* serverSettings.getSettings,
-          settingsClient,
+        const settings = yield* serverSettings.getSettings.pipe(
+          Effect.flatMap((current) => presentServerSettings(current)),
         );
         const environment = yield* serverEnvironment.getDescriptor;
         const auth = yield* serverAuth.getDescriptor();
@@ -2858,8 +2877,8 @@ export const layerWsRpc = (
             Effect.andThen(peerLinkRequests.answer(input)),
           ),
         [WS_METHODS.serverGetSettings]: (_input) =>
-          Effect.map(serverSettings.getSettings, (settings) =>
-            ServerSettings.redactServerSettingsForClient(settings, settingsClient),
+          serverSettings.getSettings.pipe(
+            Effect.flatMap((settings) => presentServerSettings(settings)),
           ),
         [WS_METHODS.serverUpdateSettings]:
           /* Request instrumentation already owns the span; keep this helper in that context. */
@@ -2870,10 +2889,25 @@ export const layerWsRpc = (
                 )
               : undefined;
             const nextPatch = { ...patch, ...(deviceHosts ? { deviceHosts } : {}) };
+            const { tessPatch, localPatch, hasTessPatch } = partitionTessSettingsPatch(nextPatch);
+            const activeTessSettings = hasTessPatch
+              ? yield* updateActiveTessSettingsIfInactive(tessPatch).pipe(
+                  Effect.provide(tessSettingsAccessContext),
+                )
+              : null;
+            const patchForLocal =
+              activeTessSettings === null
+                ? nextPatch
+                : { ...localPatch, ...(deviceHosts ? { deviceHosts } : {}) };
             const settings = yield* providerInstanceMutation === undefined
-              ? serverSettings.updateSettings(nextPatch)
-              : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch);
-            return ServerSettings.redactServerSettingsForClient(settings, settingsClient);
+              ? serverSettings.updateSettings(patchForLocal)
+              : serverSettings.updateProviderInstance(providerInstanceMutation, patchForLocal);
+            if (activeTessSettings === null && hasTessPatch) {
+              yield* tessActiveHost
+                .publishLocalState({ waitForReplication: true })
+                .pipe(Effect.option);
+            }
+            return yield* presentServerSettings(settings);
           }),
         [WS_METHODS.identityStatus]: (_input) => identityVerification.status,
         [WS_METHODS.identityEnroll]: (input) => identityVerification.enroll(input),
@@ -3672,16 +3706,28 @@ export const layerWsRpc = (
                       })),
                     )
                   : Stream.empty;
-              const settingsUpdates = settingsChanges.pipe(
-                Stream.map((settings) =>
-                  ServerSettings.redactServerSettingsForClient(settings, settingsClient),
-                ),
-                Stream.map((settings) => ({
-                  version: 1 as const,
-                  type: "settingsUpdated" as const,
-                  payload: { settings },
-                })),
+              const settingsUpdatedPayload = (settings: ClientServerConfig["settings"]) => ({
+                version: 1 as const,
+                type: "settingsUpdated" as const,
+                payload: { settings },
+              });
+              const localSettingsUpdates = settingsChanges.pipe(
+                Stream.mapEffect((settings) => presentServerSettings(settings)),
+                Stream.map(settingsUpdatedPayload),
               );
+              // Tess-owned values can change without a local settings write: replication carries
+              // them here, and migration changes which host answers. Those events must refresh the
+              // same config stream the browser already owns; there is no second browser connection.
+              const tessSettingsUpdates = tessActiveHost.events.pipe(
+                Stream.filter(
+                  (event) => event.type === "replication" || event.type === "migration",
+                ),
+                Stream.debounce(Duration.millis(250)),
+                Stream.mapEffect(() => serverSettings.getSettings),
+                Stream.mapEffect((settings) => presentServerSettings(settings)),
+                Stream.map(settingsUpdatedPayload),
+              );
+              const settingsUpdates = Stream.merge(localSettingsUpdates, tessSettingsUpdates);
 
               const liveUpdates = Stream.merge(
                 keybindingsUpdates,
@@ -3831,6 +3877,7 @@ export const layer = Layer.unwrap(
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const peerLinks = yield* PeerLinks.PeerLinks;
+    const tessActiveHost = yield* TessActiveHostProxy;
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
@@ -3939,6 +3986,7 @@ export const layer = Layer.unwrap(
                 ),
               ),
               Layer.provide(Layer.succeed(PeerLinks.PeerLinks, peerLinks)),
+              Layer.provide(Layer.succeed(TessActiveHostProxy, tessActiveHost)),
               Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),
               Layer.provide(Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay)),
               Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),

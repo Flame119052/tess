@@ -1,9 +1,12 @@
-// @effect-diagnostics effectFnOpportunity:off -- the migration state machine closes over one scoped store/transport pair.
+// @effect-diagnostics nodeBuiltinImport:off effectFnOpportunity:off -- the migration state machine closes over one scoped store/transport pair.
 import {
   emptyTessEntityPortableState,
+  tessEntityMachineReady,
   type TessEntityActivateRequest,
   type TessEntityChange,
   type TessEntityClientFollow,
+  type TessEntityConnectorSecret,
+  TessEntityConnectorSecrets,
   type TessEntityDeactivateRequest,
   TessEntityErrorCode,
   type TessEntityEvent,
@@ -21,6 +24,9 @@ import {
   type TessEntityPinRequest,
   type TessEntityPinResponse,
   TessEntityPortableState,
+  type TessEntitySecretHandoffPrepareResponse,
+  type TessEntitySecretHandoffPublicKey,
+  type TessEntitySecretHandoffRequest,
   type TessEntitySnapshot,
   type TessEntityStatus,
   type TessEntityWriteLeaseResponse,
@@ -43,6 +49,7 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NodeCrypto from "node:crypto";
 
 import {
   appendChange,
@@ -55,7 +62,7 @@ import {
   upsertMigration,
   type TessEntityStoredState,
 } from "./TessEntityStore.ts";
-import { TessEntityTransport } from "./TessEntityTransport.ts";
+import { TessEntityTransport, TessEntityTransportError } from "./TessEntityTransport.ts";
 
 export class TessEntityError extends Schema.TaggedError<
   TessEntityError,
@@ -100,6 +107,14 @@ export class TessEntityStateProvider extends Context.Service<
     readonly quiesce: Effect.Effect<void, TessEntityStateProviderError>;
     readonly activate: Effect.Effect<void, TessEntityStateProviderError>;
     readonly deactivate: Effect.Effect<void, TessEntityStateProviderError>;
+    /** Literal connector secrets held by this host. Secret references stay references and are not exported. */
+    readonly exportConnectorSecrets: Effect.Effect<
+      ReadonlyArray<TessEntityConnectorSecret>,
+      TessEntityStateProviderError
+    >;
+    readonly importConnectorSecrets: (
+      secrets: ReadonlyArray<TessEntityConnectorSecret>,
+    ) => Effect.Effect<void, TessEntityStateProviderError>;
   }
 >()("t3/tess/entity/TessEntityService/TessEntityStateProvider") {}
 
@@ -111,6 +126,8 @@ export const layerEmptyStateProvider = Layer.succeed(
     quiesce: Effect.void,
     activate: Effect.void,
     deactivate: Effect.void,
+    exportConnectorSecrets: Effect.succeed([]),
+    importConnectorSecrets: () => Effect.void,
   }),
 );
 
@@ -158,6 +175,74 @@ const recordGenerationCut = (
 };
 const migrationTerminal = (migration: TessMigrationRecord) =>
   migration.phase === "completed" || migration.phase === "failed";
+
+const secretHandoffInfo = "tess-entity-connector-secret-handoff-v1";
+const decodeTessEntityConnectorSecrets = Schema.decodeUnknownSync(TessEntityConnectorSecrets);
+const secretHandoffAad = (handoffId: string) =>
+  Buffer.from(`tess-entity-connector-secret-handoff:${handoffId}`, "utf8");
+
+const secretHandoffKey = (
+  privateKey: NodeCrypto.KeyObject,
+  publicKeyJwk: TessEntitySecretHandoffPublicKey,
+  handoffId: string,
+) =>
+  Buffer.from(
+    NodeCrypto.hkdfSync(
+      "sha256",
+      NodeCrypto.diffieHellman({
+        privateKey,
+        publicKey: NodeCrypto.createPublicKey({ key: publicKeyJwk, format: "jwk" }),
+      }),
+      Buffer.from(handoffId, "utf8"),
+      Buffer.from(secretHandoffInfo, "utf8"),
+      32,
+    ),
+  );
+
+const encryptConnectorSecrets = (
+  secrets: ReadonlyArray<TessEntityConnectorSecret>,
+  targetPublicKey: TessEntitySecretHandoffPublicKey,
+  handoffId: string,
+): TessEntitySecretHandoffRequest => {
+  const ephemeral = NodeCrypto.generateKeyPairSync("x25519");
+  const key = secretHandoffKey(ephemeral.privateKey, targetPublicKey, handoffId);
+  const nonce = NodeCrypto.randomBytes(12);
+  const cipher = NodeCrypto.createCipheriv("aes-256-gcm", key, nonce);
+  cipher.setAAD(secretHandoffAad(handoffId));
+  const ciphertext = Buffer.concat([
+    cipher.update(JSON.stringify(secrets), "utf8"),
+    cipher.final(),
+  ]);
+  const publicKey = ephemeral.publicKey.export({
+    format: "jwk",
+  }) as TessEntitySecretHandoffPublicKey;
+  return {
+    handoffId,
+    ephemeralPublicKey: publicKey,
+    nonceBase64: nonce.toString("base64"),
+    ciphertextBase64: ciphertext.toString("base64"),
+    tagBase64: cipher.getAuthTag().toString("base64"),
+  };
+};
+
+const decryptConnectorSecrets = (
+  request: TessEntitySecretHandoffRequest,
+  receiverPrivateKey: NodeCrypto.KeyObject,
+): ReadonlyArray<TessEntityConnectorSecret> => {
+  const key = secretHandoffKey(receiverPrivateKey, request.ephemeralPublicKey, request.handoffId);
+  const decipher = NodeCrypto.createDecipheriv(
+    "aes-256-gcm",
+    key,
+    Buffer.from(request.nonceBase64, "base64"),
+  );
+  decipher.setAAD(secretHandoffAad(request.handoffId));
+  decipher.setAuthTag(Buffer.from(request.tagBase64, "base64"));
+  const plaintext = Buffer.concat([
+    decipher.update(Buffer.from(request.ciphertextBase64, "base64")),
+    decipher.final(),
+  ]).toString("utf8");
+  return decodeTessEntityConnectorSecrets(JSON.parse(plaintext));
+};
 
 const quorumSizeFor = (state: TessEntityStoredState) =>
   majorityOf(Math.max(1, state.membership.voters.length));
@@ -258,6 +343,13 @@ export class TessEntityService extends Context.Service<
     readonly peerDeactivate: (
       request: TessEntityDeactivateRequest,
     ) => Effect.Effect<void, TessEntityError | TessEntityStateProviderError>;
+    readonly peerPrepareSecretHandoff: Effect.Effect<
+      TessEntitySecretHandoffPrepareResponse,
+      TessEntityError
+    >;
+    readonly peerReceiveSecretHandoff: (
+      request: TessEntitySecretHandoffRequest,
+    ) => Effect.Effect<void, TessEntityError | TessEntityStateProviderError>;
     readonly events: Stream.Stream<TessEntityEvent>;
   }
 >()("t3/tess/entity/TessEntityService") {}
@@ -316,6 +408,10 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   );
   const fencedLocalGenerationsRef = yield* Ref.make(new Set<number>());
   const activationRepairNeededRef = yield* Ref.make(true);
+  const secretHandoffReceivers = new Map<
+    string,
+    { readonly privateKey: NodeCrypto.KeyObject; readonly expiresAtMs: number }
+  >();
 
   const read = Effect.sync(() => store.read(fallback));
   const write = (state: TessEntityStoredState) => Effect.sync(() => store.write(state));
@@ -324,12 +420,21 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   const localHost = (
     state: TessEntityStoredState,
     version = stateVersion(state),
-  ): TessEntityHost => ({
-    ...config.localHost,
-    lastSeenAt: null,
-    stateVersion: version,
-    reachable: true,
-  });
+  ): TessEntityHost => {
+    const configuredSetup = config.localHost.machineSetup;
+    const storedSetup = hostById(state.hosts, config.localHost.hostId)?.machineSetup;
+    return {
+      ...config.localHost,
+      lastSeenAt: null,
+      stateVersion: version,
+      reachable: true,
+      ...(configuredSetup !== undefined
+        ? { machineSetup: configuredSetup }
+        : storedSetup !== undefined
+          ? { machineSetup: storedSetup }
+          : {}),
+    };
+  };
 
   const followFor = (state: TessEntityStoredState): TessEntityClientFollow => {
     const activeHost = state.lease === null ? null : hostById(state.hosts, state.lease.hostId);
@@ -877,6 +982,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
                     host.reachable &&
                     hostIsVoter(host) &&
                     host.autoMoveOptOut !== true &&
+                    tessEntityMachineReady(host.machineSetup) &&
                     (initial.membership.voters.length === 0 ||
                       initial.membership.voters.includes(host.hostId)),
                 )
@@ -888,6 +994,13 @@ export const make = Effect.fn("TessEntityService.make")(function* (
                 ? "The target host is not registered."
                 : "No reachable voter can receive Tess.",
               { hostId: input.targetHostId ?? "automatic-target" },
+            );
+          }
+          if (!tessEntityMachineReady(target.machineSetup)) {
+            return yield* entityError(
+              "host_not_ready",
+              `Target host ${target.label} is not approved and ready for Tess.`,
+              { hostId: target.hostId },
             );
           }
           if (initial.pin.hostId !== null && initial.pin.hostId !== target.hostId) {
@@ -956,6 +1069,35 @@ export const make = Effect.fn("TessEntityService.make")(function* (
                 `Target reached version ${reached}, below required version ${finalChange.sequence}.`,
                 { hostId: target.hostId, migrationId: migration.migrationId },
               );
+            }
+            const connectorSecrets = yield* provider.exportConnectorSecrets.pipe(
+              Effect.mapError((error) =>
+                entityError("invalid_state", error.message, { migrationId: migration.migrationId }),
+              ),
+            );
+            if (connectorSecrets.length > 0) {
+              const handoffFailure = (error: TessEntityTransportError) =>
+                entityError(
+                  "host_unreachable",
+                  `Connector secret handoff to ${target.hostId} failed: ${error.message}`,
+                  { hostId: target.hostId, migrationId: migration.migrationId },
+                );
+              const prepared = yield* transport
+                .prepareSecretHandoff(target)
+                .pipe(Effect.mapError(handoffFailure));
+              const encrypted = yield* Effect.try({
+                try: () =>
+                  encryptConnectorSecrets(connectorSecrets, prepared.publicKey, prepared.handoffId),
+                catch: (cause) =>
+                  entityError(
+                    "invalid_state",
+                    `Connector secrets could not be encrypted for the target: ${String(cause)}`,
+                    { migrationId: migration.migrationId },
+                  ),
+              });
+              yield* transport
+                .receiveSecretHandoff(target, encrypted)
+                .pipe(Effect.mapError(handoffFailure));
             }
             migration = yield* updateMigration(migration, "fencing", {
               targetVersion: reached,
@@ -1753,6 +1895,43 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       yield* provider.deactivate;
       yield* publishStatus;
     }),
+    peerPrepareSecretHandoff: Effect.gen(function* () {
+      const nowMs = yield* Clock.currentTimeMillis;
+      for (const [handoffId, receiver] of secretHandoffReceivers) {
+        if (receiver.expiresAtMs <= nowMs) secretHandoffReceivers.delete(handoffId);
+      }
+      const pair = NodeCrypto.generateKeyPairSync("x25519");
+      const handoffId = NodeCrypto.randomUUID();
+      secretHandoffReceivers.set(handoffId, {
+        privateKey: pair.privateKey,
+        expiresAtMs: nowMs + 120_000,
+      });
+      return {
+        handoffId,
+        publicKey: pair.publicKey.export({ format: "jwk" }) as TessEntitySecretHandoffPublicKey,
+      };
+    }),
+    peerReceiveSecretHandoff: Effect.fn("TessEntityService.peerReceiveSecretHandoff")(
+      function* (request) {
+        const receiver = secretHandoffReceivers.get(request.handoffId);
+        secretHandoffReceivers.delete(request.handoffId);
+        if (receiver === undefined || receiver.expiresAtMs <= (yield* Clock.currentTimeMillis)) {
+          return yield* entityError(
+            "invalid_state",
+            "The connector-secret handoff receiver is unknown or expired.",
+          );
+        }
+        const secrets = yield* Effect.try({
+          try: () => decryptConnectorSecrets(request, receiver.privateKey),
+          catch: (cause) =>
+            entityError(
+              "invalid_state",
+              `The encrypted connector-secret handoff could not be opened: ${String(cause)}`,
+            ),
+        });
+        yield* provider.importConnectorSecrets(secrets);
+      },
+    ),
     events: Stream.fromPubSub(pubsub),
   });
 });

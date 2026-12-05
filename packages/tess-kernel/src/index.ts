@@ -1,4 +1,10 @@
 export { TessDatabase } from "./storage/TessDatabase.ts";
+export {
+  captureTessDatabaseSnapshot,
+  restoreTessDatabaseSnapshot,
+  tessDatabaseSchemaVersion,
+  type TessKernelDatabaseSnapshot,
+} from "./storage/TessDatabaseSnapshot.ts";
 export { HashChainLedger } from "./ledger/HashChainLedger.ts";
 export { MemoryStore, type RememberInput, type ForgetSelector } from "./memory/MemoryStore.ts";
 export { redact, containsSecretLike } from "./memory/redact.ts";

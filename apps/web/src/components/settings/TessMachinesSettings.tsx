@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { T, useGT } from "gt-react";
 import { RefreshCwIcon } from "lucide-react";
 
+import { tessEntityMachineReady } from "@t3tools/contracts";
 import type {
   TessEntityAuditEntry,
   TessEntityAuthStatus,
@@ -265,6 +266,11 @@ export function TessMachinesSettings() {
       }
     });
 
+  const setHostApproval = (host: TessEntityHost, approved: boolean) =>
+    act(() =>
+      post(`/api/tess/entity/host/${approved ? "approve" : "unapprove"}`, { hostId: host.hostId }),
+    );
+
   const knownNodeIds = new Set(hosts.map((host) => host.tailscaleNodeId).filter(Boolean));
   const capabilityNames = (host: TessEntityHost) =>
     Object.entries(host.capabilities)
@@ -395,7 +401,7 @@ export function TessMachinesSettings() {
                       <div className="mb-3 rounded-md border bg-background p-2">
                         <p>
                           {gt(
-                            "Install Tess on {hostName}: download T3 Code on that machine, install and start it there, then return here. Tess is never installed remotely.",
+                            "Install Tess on {hostName}: download T3 Code on that machine, install and start it there, then return here. Approving a machine installs or updates Tess there and downloads her local models.",
                             { hostName: node.hostName },
                           )}
                         </p>
@@ -413,7 +419,8 @@ export function TessMachinesSettings() {
                       <T>
                         Pairing is confirmed on both machines. On the other computer, open T3 Code's
                         Connections settings or run `t3 pair`, copy the pairing code, and enter it
-                        here. Tess is never installed remotely.
+                        here. Approving a machine installs or updates Tess there and downloads her
+                        local models.
                       </T>
                     </p>
                     {node.online ? (
@@ -495,13 +502,37 @@ export function TessMachinesSettings() {
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={busy || active || !host.reachable}
+                      disabled={
+                        busy ||
+                        active ||
+                        !host.reachable ||
+                        !tessEntityMachineReady(host.machineSetup)
+                      }
                       onClick={() =>
                         void act(() => post("/api/tess/entity/move", { targetHostId: host.hostId }))
                       }
                     >
                       <T>Move here</T>
                     </Button>
+                    {host.machineSetup?.approved === true ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => void setHostApproval(host, false)}
+                      >
+                        <T>Unapprove</T>
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy || (!host.reachable && status?.localHostId !== host.hostId)}
+                        onClick={() => void setHostApproval(host, true)}
+                      >
+                        <T>Approve and set up</T>
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       variant="ghost"
@@ -533,6 +564,67 @@ export function TessMachinesSettings() {
                   {host.installState ?? gt("paired")} · {gt("voter")}{" "}
                   {host.voter === false ? gt("no") : gt("yes")} ·{" "}
                   {capabilityNames(host) || gt("no interactive devices")}
+                </div>
+                <div className="mt-3 rounded-md bg-muted/40 p-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span className="font-medium">
+                      {tessEntityMachineReady(host.machineSetup) ? (
+                        <T>Ready for Tess</T>
+                      ) : host.machineSetup?.state === "setting_up" ? (
+                        <T>Setting up</T>
+                      ) : host.machineSetup?.state === "setup_failed" ? (
+                        <T>Setup failed</T>
+                      ) : (
+                        <T>Not approved</T>
+                      )}
+                    </span>
+                    <span>
+                      <T>Install</T>: {host.machineSetup?.installed ? gt("yes") : gt("no")}
+                    </span>
+                    <span>
+                      <T>Compatible</T>:{" "}
+                      {host.machineSetup?.versionCompatible ? gt("yes") : gt("no")}
+                    </span>
+                    <span>
+                      <T>Home</T>: {host.machineSetup?.homeCreated ? gt("yes") : gt("no")}
+                    </span>
+                    <span>
+                      <T>Models</T>:{" "}
+                      {host.machineSetup
+                        ? [
+                            host.machineSetup.models.kokoroTts ? "Kokoro" : null,
+                            host.machineSetup.models.embedding ? "embedding" : null,
+                            host.machineSetup.models.reranker ? "reranker" : null,
+                            host.machineSetup.models.wake ? "wake" : null,
+                          ]
+                            .filter(Boolean)
+                            .join(", ") || gt("none")
+                        : gt("unknown")}
+                    </span>
+                  </div>
+                  {host.machineSetup?.steps.some((step) => step.state !== "pending") ? (
+                    <div className="mt-2 grid gap-1 md:grid-cols-2">
+                      {host.machineSetup.steps.map((step) => (
+                        <div key={step.id} className="flex items-center gap-2">
+                          <span
+                            className={
+                              step.state === "completed"
+                                ? "text-success"
+                                : step.state === "failed"
+                                  ? "text-destructive"
+                                  : "text-muted-foreground"
+                            }
+                          >
+                            {step.state === "completed" ? "✓" : step.state === "failed" ? "×" : "•"}
+                          </span>
+                          <span>{step.label}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                  {host.machineSetup?.detail ? (
+                    <p className="mt-2 text-muted-foreground">{host.machineSetup.detail}</p>
+                  ) : null}
                 </div>
               </div>
             );

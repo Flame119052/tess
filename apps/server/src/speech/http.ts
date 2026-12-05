@@ -7,6 +7,10 @@ import {
   EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
   type EnvironmentSpeechModels,
+  EnvironmentTtsModelDownload,
+  EnvironmentTtsModels,
+  EnvironmentTtsStatus,
+  VoiceMemoryTelemetry,
   EnvironmentVoiceBodyLimit,
   requiredScopesForServerSettingsPatch,
   SPEECH_MAX_OPTIONS_BYTES,
@@ -18,6 +22,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as Base64 from "effect/encoding/Base64";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
@@ -34,6 +39,7 @@ import * as TtsService from "./TtsService.ts";
 import * as VoiceMemoryCoordinator from "./VoiceMemoryCoordinator.ts";
 import * as VoiceModulesService from "./VoiceModulesService.ts";
 import * as WakeWordService from "./WakeWordService.ts";
+import { TessActiveHostProxy } from "../tess/activeHostProxy.ts";
 
 const MAX_TRANSCRIBE_BODY_BYTES = SpeechService.MAX_SPEECH_BYTES + SPEECH_MAX_OPTIONS_BYTES + 4;
 const parseAudio = Option.liftThrowable(decodeSpeechPcmRequest);
@@ -62,6 +68,38 @@ const mapTtsError = <A, R>(effect: Effect.Effect<A, TtsService.TtsError, R>) =>
       TtsOperationError: (error) => failEnvironmentInternal("internal_error", error),
     }),
   );
+
+type ForwardedTtsOperation = Parameters<TessActiveHostProxy["Service"]["postIfInactive"]>[0];
+
+const forwardedProxyError = (body: unknown) => {
+  if (typeof body !== "object" || body === null) return undefined;
+  const error = Reflect.get(body, "error");
+  return typeof error === "string" ? error : undefined;
+};
+
+const failForwardedTts = (status: number, body: unknown) => {
+  const error = forwardedProxyError(body);
+  if (error === "speech_busy") return failEnvironmentInvalidRequest("speech_busy");
+  if (error === "invalid_command" || error === "invalid_request") {
+    return failEnvironmentInvalidRequest("invalid_command");
+  }
+  return failEnvironmentInternal(
+    "internal_error",
+    new Error(`Tess's active host voice operation failed with HTTP ${status}.`),
+  );
+};
+
+const decodeForwardedResult = <A>(
+  schema: Schema.ConstraintDecoder<A>,
+  body: unknown,
+): Effect.Effect<A, Schema.SchemaError> =>
+  // eslint-disable-next-line t3code/no-inline-schema-compile -- the result schema is a parameter to this generic helper.
+  Schema.decodeUnknownEffect(Schema.Struct({ result: schema }))(body).pipe(
+    Effect.map((decoded) => decoded.result),
+  );
+
+const mapForwardedDecodeError = (error: Schema.SchemaError) =>
+  failEnvironmentInternal("internal_error", error);
 
 const mapSpeechError = <A, R>(effect: Effect.Effect<A, SpeechService.SpeechError, R>) =>
   effect.pipe(
@@ -101,6 +139,42 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
     const memory = yield* VoiceMemoryCoordinator.VoiceMemoryCoordinator;
     const voiceModules = yield* VoiceModulesService.VoiceModulesService;
     const wake = yield* WakeWordService.WakeWordService;
+    const tessActiveHost = yield* TessActiveHostProxy;
+    const forwardTts = Effect.fnUntraced(function* <A, LR>(
+      operation: ForwardedTtsOperation,
+      payload: unknown,
+      schema: Schema.ConstraintDecoder<A>,
+      local: () => Effect.Effect<A, TtsService.TtsError, LR>,
+    ) {
+      const forwarded = yield* tessActiveHost
+        .postIfInactive(operation, payload)
+        .pipe(Effect.catch((error) => failEnvironmentInternal("internal_error", error)));
+      if (forwarded === null) return yield* local().pipe(mapTtsError);
+      if (forwarded.status !== 200) {
+        return yield* failForwardedTts(forwarded.status, forwarded.body);
+      }
+      return yield* decodeForwardedResult(schema, forwarded.body).pipe(
+        Effect.catch((error) => mapForwardedDecodeError(error)),
+      );
+    });
+    const forwardTtsSynthesize = Effect.fnUntraced(function* (
+      payload: Parameters<TtsService.TtsService["Service"]["synthesize"]>[0],
+    ) {
+      const forwarded = yield* tessActiveHost
+        .postIfInactive("ttsSynthesize", payload)
+        .pipe(Effect.catch((error) => failEnvironmentInternal("internal_error", error)));
+      if (forwarded === null) return yield* tts.synthesize(payload).pipe(mapTtsError);
+      if (forwarded.status !== 200) {
+        return yield* failForwardedTts(forwarded.status, forwarded.body);
+      }
+      const decoded = yield* decodeForwardedResult(
+        Schema.Struct({ audioBase64: Schema.String }),
+        forwarded.body,
+      ).pipe(Effect.catch((error) => mapForwardedDecodeError(error)));
+      return yield* Effect.fromResult(Base64.decode(decoded.audioBase64)).pipe(
+        Effect.catch((error) => failEnvironmentInternal("internal_error", error)),
+      );
+    });
     const guard = Effect.fnUntraced(function* (
       endpoint: string,
       scope: AuthEnvironmentScope = AuthOrchestrationOperateScope,
@@ -286,63 +360,84 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
         "ttsStatus",
         Effect.fn("environment.voice.ttsStatus")(function* (args) {
           yield* guard(args.endpoint.name);
-          return yield* tts.status.pipe(mapTtsError);
+          return yield* forwardTts("ttsStatus", undefined, EnvironmentTtsStatus, () => tts.status);
         }),
       )
       .handle(
         "ttsModels",
         Effect.fn("environment.voice.ttsModels")(function* (args) {
           yield* guard(args.endpoint.name);
-          return yield* tts.models.pipe(mapTtsError);
+          return yield* forwardTts("ttsModels", undefined, EnvironmentTtsModels, () => tts.models);
         }),
       )
       .handle(
         "downloadTtsModel",
         Effect.fn("environment.voice.downloadTtsModel")(function* (args) {
           yield* guard(args.endpoint.name, AuthSettingsWriteScope);
-          return yield* tts.downloadModel(args.payload.modelId).pipe(mapTtsError);
+          return yield* forwardTts(
+            "ttsDownloadModel",
+            args.payload,
+            EnvironmentTtsModelDownload,
+            () => tts.downloadModel(args.payload.modelId),
+          );
         }),
       )
       .handle(
         "selectTtsModel",
         Effect.fn("environment.voice.selectTtsModel")(function* (args) {
           yield* guard(args.endpoint.name, AuthSettingsWriteScope);
-          return yield* tts.selectModel(args.payload.modelId).pipe(mapTtsError);
+          return yield* forwardTts("ttsSelectModel", args.payload, EnvironmentTtsModels, () =>
+            tts.selectModel(args.payload.modelId),
+          );
         }),
       )
       .handle(
         "cancelTtsModelDownload",
         Effect.fn("environment.voice.cancelTtsModelDownload")(function* (args) {
           yield* guard(args.endpoint.name, AuthSettingsWriteScope);
-          return yield* tts.cancelDownload(args.payload.modelId).pipe(mapTtsError);
+          return yield* forwardTts(
+            "ttsCancelModelDownload",
+            args.payload,
+            EnvironmentTtsModels,
+            () => tts.cancelDownload(args.payload.modelId),
+          );
         }),
       )
       .handle(
         "removeTtsModel",
         Effect.fn("environment.voice.removeTtsModel")(function* (args) {
           yield* guard(args.endpoint.name, AuthSettingsWriteScope);
-          return yield* tts.removeModel(args.payload.modelId).pipe(mapTtsError);
+          return yield* forwardTts("ttsRemoveModel", args.payload, EnvironmentTtsModels, () =>
+            tts.removeModel(args.payload.modelId),
+          );
         }),
       )
       .handle(
         "updateTtsSettings",
         Effect.fn("environment.voice.updateTtsSettings")(function* (args) {
           yield* guard(args.endpoint.name, AuthSettingsWriteScope);
-          return yield* tts.updateSettings(args.payload).pipe(mapTtsError);
+          return yield* forwardTts("ttsUpdateSettings", args.payload, EnvironmentTtsStatus, () =>
+            tts.updateSettings(args.payload),
+          );
         }),
       )
       .handle(
         "unloadVoiceModels",
         Effect.fn("environment.voice.unloadVoiceModels")(function* (args) {
           yield* guard(args.endpoint.name);
-          return yield* memory.unloadAll;
+          return yield* forwardTts(
+            "ttsUnload",
+            undefined,
+            VoiceMemoryTelemetry,
+            () => memory.unloadAll,
+          );
         }),
       )
       .handle(
         "synthesizeTts",
         Effect.fn("environment.voice.synthesizeTts")(function* (args) {
           yield* guard(args.endpoint.name);
-          return yield* tts.synthesize(args.payload).pipe(mapTtsError);
+          return yield* forwardTtsSynthesize(args.payload);
         }),
       )
       .handle(
