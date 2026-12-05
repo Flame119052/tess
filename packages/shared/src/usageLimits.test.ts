@@ -2343,6 +2343,26 @@ describe("external usage settings", () => {
     expect(notices(unsupported())).toEqual([]);
   });
 
+  it("shows informational notes without hiding the windows they accompany", () => {
+    const limited = provider({
+      usageLimits: {
+        checkedAt: "2026-09-03T11:00:00.000Z",
+        windows: [window],
+        notes: ["API spending this month: 12.34 USD. No monthly limit is set."],
+      },
+    });
+    const presentations = new Map([
+      [
+        EnvironmentId.make("a"),
+        { entry: { target: { label: "Host" } }, serverConfig: { providers: [limited] } },
+      ],
+    ]);
+    expect(collectLimitAccounts(presentations)).toHaveLength(1);
+    expect(collectLimitNotices(presentations)).toEqual([
+      "codex: API spending this month: 12.34 USD. No monthly limit is set.",
+    ]);
+  });
+
   it("names a hub account whose read failed unless another environment read it", () => {
     const checkedAt = "2026-09-03T11:00:00.000Z";
     const account = {

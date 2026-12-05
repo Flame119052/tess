@@ -25,6 +25,14 @@ interface PlanReading {
   readonly text?: string;
 }
 
+interface ApiSpendReading {
+  readonly window?: ServerProviderUsageWindow;
+  /** A visible note for a complete answer that cannot become a percentage window. */
+  readonly note?: string;
+  /** A $0 monthly cap has no meaningful percentage, matching the shared usage model. */
+  readonly zeroSpendCap?: boolean;
+}
+
 const Budget = Schema.Struct({
   vibe_budget: Schema.NullOr(
     Schema.Struct({
@@ -35,12 +43,51 @@ const Budget = Schema.Struct({
   ),
 });
 
+const SpendLimit = Schema.Struct({
+  limits: Schema.Struct({
+    completion: Schema.Struct({
+      monthly_limit_reached: Schema.Boolean,
+      no_monthly_limit: Schema.optional(Schema.Boolean),
+      total_usage: Schema.optional(Schema.NullOr(Schema.Finite)),
+      usage_limit: Schema.optional(Schema.NullOr(Schema.Finite)),
+    }),
+    currency: Schema.String,
+  }),
+});
+
 const isoMillis = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 const decodeBudget = Schema.decodeUnknownSync(Budget);
+const decodeSpendLimit = Schema.decodeUnknownSync(SpendLimit);
 function isoTime(value: string | null | undefined) {
   if (!value) return undefined;
   const time = Date.parse(value);
   return Number.isFinite(time) ? isoMillis(time) : undefined;
+}
+
+function utcMonthBounds(at: number) {
+  const parts = DateTime.toPartsUtc(DateTime.makeUnsafe(at));
+  const next =
+    parts.month === 12
+      ? { year: parts.year + 1, month: 1 }
+      : { year: parts.year, month: parts.month + 1 };
+  return {
+    start: DateTime.toEpochMillis(
+      DateTime.makeUnsafe({ year: parts.year, month: parts.month, day: 1 }),
+    ),
+    end: DateTime.toEpochMillis(DateTime.makeUnsafe({ ...next, day: 1 })),
+  };
+}
+
+function amountText(amount: number, currency: string) {
+  const formatted = new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }).format(amount);
+  return `${formatted} ${currency}`;
+}
+
+function withUsageNote(
+  limits: ServerProviderUsageLimits,
+  message: string,
+): ServerProviderUsageLimits {
+  return { ...limits, notes: [...(limits.notes ?? []), message] };
 }
 
 function retryReset(detail: string, now: number) {
@@ -154,6 +201,59 @@ export function makeMistralUsageLimitsReader(
     }
   }
 
+  async function readApiSpend(
+    key: Redacted.Redacted<string>,
+    checkedAt: string,
+  ): Promise<ApiSpendReading> {
+    try {
+      // Admin credentials go only to Mistral's fixed admin endpoint, never through redirects.
+      const response = await (options.fetch ?? fetch)(
+        "https://api.mistral.ai/v1/admin/spend-limit",
+        {
+          method: "GET",
+          redirect: "error",
+          signal: AbortSignal.timeout(5000),
+          headers: {
+            "x-api-key": Redacted.value(key),
+            Accept: "application/json",
+          },
+        },
+      );
+      if (response.status === 401 || response.status === 403) {
+        return {
+          note: "This key can't read API spending. Use a Mistral Admin API key.",
+        };
+      }
+      if (!response.ok) throw new Error("Spend limit read failed");
+      const { completion, currency } = decodeSpendLimit(await response.json()).limits;
+      const spend = completion.total_usage;
+      if (completion.no_monthly_limit === true) {
+        return typeof spend === "number"
+          ? {
+              note: `API spending this month: ${amountText(spend, currency)}. No monthly limit is set.`,
+            }
+          : {};
+      }
+      const limit = completion.usage_limit;
+      if (limit === 0) return { zeroSpendCap: true };
+      if (typeof spend !== "number" || typeof limit !== "number" || limit <= 0) return {};
+      const { start, end } = utcMonthBounds(now());
+      return {
+        window: {
+          id: "api-spending-monthly",
+          kind: "monthly",
+          label: "API spending",
+          checkedAt,
+          usedPercent: clampPercent((spend / limit) * 100),
+          resetsAt: isoMillis(end),
+          windowDurationMins: Math.round((end - start) / 60_000),
+        },
+      };
+    } catch {
+      return {};
+    }
+  }
+
   async function readPlan(): Promise<PlanReading> {
     const read = options.readVibePlan;
     if (read === undefined) return {};
@@ -207,8 +307,18 @@ export function makeMistralUsageLimitsReader(
       message: string,
       reason: "unsupported" | "probeFailed" = "unsupported",
     ): ServerProviderUsageLimits => ({ ...base, windows: [], unavailable: { reason, message } });
-    const key = settingsKey?.trim() ? Redacted.make(settingsKey.trim()) : account.apiKey;
-    const budget = key === undefined ? undefined : await readBudget(key, checkedAt);
+    const adminKey = settingsKey?.trim() ? Redacted.make(settingsKey.trim()) : undefined;
+    const key = adminKey ?? account.apiKey;
+    // Vibe's own login key is never an Admin key, so only a key from settings reads spending.
+    const reads =
+      key === undefined
+        ? undefined
+        : await Promise.all([
+            readBudget(key, checkedAt),
+            adminKey === undefined ? undefined : readApiSpend(adminKey, checkedAt),
+          ]);
+    const budget = reads?.[0];
+    const apiSpend = reads?.[1];
     // A billing read that failed on the way keeps its last good window rather than paying for a
     // spawn, so the agent is asked only when Mistral answered that this account has no budget.
     const plan =
@@ -235,6 +345,13 @@ export function makeMistralUsageLimitsReader(
       result = unavailable(
         "No Mistral API credential is available for the billing read. Vibe still reports rate limits during turns.",
       );
+    }
+    if (!(budget?.failure.crashed && baseline?.windows.length)) {
+      if (apiSpend?.window !== undefined) {
+        result = { ...result, windows: [...result.windows, apiSpend.window] };
+      }
+      if (apiSpend?.zeroSpendCap === true) result = { ...result, zeroSpendCap: true };
+      if (apiSpend?.note !== undefined) result = withUsageNote(result, apiSpend.note);
     }
     if (revision === probe) baseline = result;
     return current() ?? result;

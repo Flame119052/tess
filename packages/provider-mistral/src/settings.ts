@@ -27,7 +27,7 @@ export const MistralSettings = makeProviderSettingsSchema(
       Schema.withDecodingDefault(Effect.succeed("")),
       Schema.annotateKey({
         title: "API key",
-        description: "Optional. Adds your Mistral API spending limit to Usage.",
+        description: "Optional. A Mistral Admin API key adds your API spending to Usage.",
         providerSettingsForm: {
           control: "password",
           placeholder: "Optional",

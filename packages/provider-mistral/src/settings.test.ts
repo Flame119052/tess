@@ -26,7 +26,7 @@ describe("Mistral settings", () => {
     expect(acceptsSecretReference(fields.fields.apiKey)).toBe(true);
     expect(Schema.resolveAnnotationsKey(fields.fields.apiKey)).toMatchObject({
       title: "API key",
-      description: "Optional. Adds your Mistral API spending limit to Usage.",
+      description: "Optional. A Mistral Admin API key adds your API spending to Usage.",
       providerSettingsForm: { control: "password" },
     });
   });
