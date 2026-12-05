@@ -65,6 +65,8 @@ export const ServerProviderUsageLimits = Schema.Struct({
   usageDriver: Schema.optional(ProviderDriverKind),
   /** A $0 monthly spend cap has no percentage, so it cannot be a window. */
   zeroSpendCap: Schema.optional(Schema.Boolean),
+  /** Informational messages that do not make the reported windows unavailable. */
+  notes: Schema.optional(ForwardCompatibleArray(TrimmedNonEmptyString)),
   credentialFingerprint: Schema.optional(TrimmedNonEmptyString),
   resetCredits: Schema.optional(ServerProviderResetCredits),
   externalUsage: Schema.optional(

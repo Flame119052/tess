@@ -19,6 +19,25 @@ const budget = (used: number, initial = 10) =>
       reset_at: "2026-12-01T00:00:00Z",
     },
   });
+const spendLimit = (
+  totalUsage: number,
+  usageLimit: number | null,
+  noMonthlyLimit = false,
+  currency = "USD",
+) =>
+  Response.json({
+    limits: {
+      completion: {
+        monthly_limit_reached: false,
+        no_monthly_limit: noMonthlyLimit,
+        total_usage: totalUsage,
+        usage_limit: usageLimit,
+      },
+      currency,
+      last_payment_failure: false,
+      last_payment_failure_protection: null,
+    },
+  });
 
 describe("Mistral Vibe budget", () => {
   it("reads only the fixed billing origin, preserves both ends of the percentage scale and the last good check time", async () => {
@@ -26,8 +45,12 @@ describe("Mistral Vibe budget", () => {
     const reader = makeMistralUsageLimitsReader({
       now: () => now + call * 1000,
       fetch: async (url, init) => {
-        expect(url).toBe("https://api.mistral.ai/v1/billing/budget");
         expect(init?.redirect).toBe("error");
+        if (String(url) === "https://api.mistral.ai/v1/admin/spend-limit") {
+          expect(new Headers(init?.headers).get("x-api-key")).toBe("fixture-key");
+          return new Response(null, { status: 503 });
+        }
+        expect(url).toBe("https://api.mistral.ai/v1/billing/budget");
         expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer fixture-key");
         return [budget(0), budget(100), new Response(null, { status: 503 })][call++]!;
       },
@@ -48,7 +71,12 @@ describe("Mistral Vibe budget", () => {
       budget(0, 0),
       new Response(null, { status: 403 }),
     ];
-    const r = makeMistralUsageLimitsReader({ fetch: async () => answers.shift()! });
+    const r = makeMistralUsageLimitsReader({
+      fetch: async (url) =>
+        String(url) === "https://api.mistral.ai/v1/admin/spend-limit"
+          ? new Response(null, { status: 503 })
+          : answers.shift()!,
+    });
     await r.read(api);
     const second = { ...api, principal: "account-b" };
     expect(await r.read(second)).toMatchObject({
@@ -91,5 +119,232 @@ describe("Mistral Vibe budget", () => {
     expect(r.current()?.unavailable?.reason).toBe("unsupported");
     r.onRateLimited("Quota exceeded");
     expect(r.current()?.windows[0]?.resetsAt).toBeUndefined();
+  });
+});
+
+const REAL_PLAN = "Vibe plan: 86% used, resets on 1 Jan 2027.";
+const checkedAt = "2026-11-01T00:00:00.000Z";
+
+describe("Mistral Vibe plan", () => {
+  it("shows Vibe's own plan when no API key can read the billing budget", async () => {
+    const reader = makeMistralUsageLimitsReader({
+      now: () => now,
+      fetch: () => {
+        throw new Error("unexpected billing request");
+      },
+      readVibePlan: async () => REAL_PLAN,
+    });
+    expect(await reader.read(account)).toEqual({
+      checkedAt,
+      plan: "EDU",
+      credentialFingerprint: "account-a",
+      windows: [
+        {
+          id: "vibe-plan",
+          kind: "monthly",
+          label: "Vibe plan",
+          checkedAt,
+          usedPercent: 86,
+          resetsAt: "2027-01-01T00:00:00.000Z",
+        },
+      ],
+    });
+  });
+
+  it("keeps the billing budget ahead of the plan read, so a key never spawns Vibe", async () => {
+    let probes = 0;
+    const reader = makeMistralUsageLimitsReader({
+      fetch: async (url) =>
+        String(url) === "https://api.mistral.ai/v1/admin/spend-limit"
+          ? new Response(null, { status: 503 })
+          : budget(29),
+      readVibePlan: async () => {
+        probes++;
+        return REAL_PLAN;
+      },
+    });
+    expect(await reader.read(api)).toMatchObject({
+      windows: [{ id: "vibe-monthly", label: "Vibe monthly budget", usedPercent: 29 }],
+    });
+    expect(probes).toBe(0);
+  });
+
+  it("asks Vibe when the key's budget reports no Vibe allowance", async () => {
+    const reader = makeMistralUsageLimitsReader({
+      fetch: async (url) =>
+        String(url) === "https://api.mistral.ai/v1/admin/spend-limit"
+          ? new Response(null, { status: 503 })
+          : Response.json({ vibe_budget: null }),
+      readVibePlan: async () => REAL_PLAN,
+    });
+    expect(await reader.read(api)).toMatchObject({
+      windows: [{ id: "vibe-plan", usedPercent: 86 }],
+    });
+  });
+
+  it("reads the budget with the key from Mistral's settings", async () => {
+    const seen: string[] = [];
+    const reader = makeMistralUsageLimitsReader({
+      fetch: async (url, init) => {
+        const headers = new Headers(init?.headers);
+        if (String(url) === "https://api.mistral.ai/v1/admin/spend-limit") {
+          seen.push(`admin:${headers.get("x-api-key") ?? ""}`);
+          return new Response(null, { status: 503 });
+        }
+        seen.push(`budget:${headers.get("Authorization") ?? ""}`);
+        return budget(12);
+      },
+      readVibePlan: async () => {
+        throw new Error("Vibe must not be spawned while the budget answers");
+      },
+    });
+    expect(await reader.read(account, "settings-key")).toMatchObject({
+      windows: [{ id: "vibe-monthly", usedPercent: 12 }],
+    });
+    expect(seen).toEqual(["budget:Bearer settings-key", "admin:settings-key"]);
+  });
+
+  it("keeps a failed billing read's last budget instead of spawning Vibe", async () => {
+    const answers = [budget(41), new Response(null, { status: 503 })];
+    let probes = 0;
+    const reader = makeMistralUsageLimitsReader({
+      fetch: async (url) =>
+        String(url) === "https://api.mistral.ai/v1/admin/spend-limit"
+          ? new Response(null, { status: 503 })
+          : answers.shift()!,
+      readVibePlan: async () => {
+        probes++;
+        return REAL_PLAN;
+      },
+    });
+    expect((await reader.read(api)).windows[0]?.usedPercent).toBe(41);
+    expect(await reader.read(api)).toMatchObject({
+      windows: [{ id: "vibe-monthly", usedPercent: 41 }],
+    });
+    expect(probes).toBe(0);
+  });
+
+  it("repeats Vibe's own words when its reply holds no percentage", async () => {
+    const reply =
+      "Vibe plan usage only counts Mistral models. Switch to a Mistral model to see it.";
+    const reader = makeMistralUsageLimitsReader({ readVibePlan: async () => reply });
+    expect(await reader.read(account)).toMatchObject({
+      windows: [],
+      unavailable: { reason: "probeFailed", message: reply },
+    });
+  });
+
+  it("reuses a reading for five minutes and reports a probe that then fails", async () => {
+    let time = now;
+    let probes = 0;
+    const reader = makeMistralUsageLimitsReader({
+      now: () => time,
+      readVibePlan: async () => {
+        probes++;
+        return probes === 1 ? REAL_PLAN : undefined;
+      },
+    });
+    const first = await reader.read(account);
+    expect(first.windows[0]?.usedPercent).toBe(86);
+    time += 60_000;
+    const repeated = await reader.read(account);
+    expect(repeated.windows).toEqual(first.windows);
+    expect(repeated.checkedAt).not.toBe(first.checkedAt);
+    expect(probes).toBe(1);
+    time += 5 * 60_000;
+    expect(await reader.read(account)).toMatchObject({
+      unavailable: { reason: "probeFailed", message: "Could not read your Vibe plan usage." },
+    });
+    expect(probes).toBe(2);
+  });
+});
+
+describe("Mistral API spending", () => {
+  const fetchBudgetAndSpend =
+    (spend: Response, budgetResponse: Response = budget(29), seen: string[] = []) =>
+    async (url: string | URL | Request, init?: RequestInit) => {
+      const text = String(url);
+      seen.push(text);
+      if (text === "https://api.mistral.ai/v1/billing/budget") return budgetResponse;
+      expect(text).toBe("https://api.mistral.ai/v1/admin/spend-limit");
+      expect(init?.redirect).toBe("error");
+      expect(new Headers(init?.headers).get("x-api-key")).toBe("fixture-key");
+      return spend;
+    };
+
+  it("adds a monthly API spending window with spend divided by the limit and a UTC month reset", async () => {
+    const seen: string[] = [];
+    const reader = makeMistralUsageLimitsReader({
+      now: () => now,
+      fetch: fetchBudgetAndSpend(spendLimit(20, 50), budget(29), seen),
+    });
+    const result = await reader.read(account, "fixture-key");
+    expect(result.windows).toEqual([
+      expect.objectContaining({ id: "vibe-monthly", usedPercent: 29 }),
+      expect.objectContaining({
+        id: "api-spending-monthly",
+        kind: "monthly",
+        label: "API spending",
+        usedPercent: 40,
+        resetsAt: "2026-12-01T00:00:00.000Z",
+      }),
+    ]);
+    expect(seen).toEqual([
+      "https://api.mistral.ai/v1/billing/budget",
+      "https://api.mistral.ai/v1/admin/spend-limit",
+    ]);
+  });
+
+  it("reports unlimited monthly spending as detail without inventing a percentage", async () => {
+    const reader = makeMistralUsageLimitsReader({
+      now: () => now,
+      fetch: fetchBudgetAndSpend(spendLimit(12.34, null, true)),
+    });
+    expect(await reader.read(account, "fixture-key")).toMatchObject({
+      windows: [{ id: "vibe-monthly" }],
+      notes: ["API spending this month: 12.34 USD. No monthly limit is set."],
+    });
+  });
+
+  it("keeps the Vibe plan window and adds the admin-key note when the key cannot read spending", async () => {
+    const reader = makeMistralUsageLimitsReader({
+      now: () => now,
+      fetch: fetchBudgetAndSpend(
+        new Response(null, { status: 403 }),
+        Response.json({ vibe_budget: null }),
+      ),
+      readVibePlan: async () => REAL_PLAN,
+    });
+    expect(await reader.read(account, "fixture-key")).toMatchObject({
+      windows: [{ id: "vibe-plan", usedPercent: 86 }],
+      notes: ["This key can't read API spending. Use a Mistral Admin API key."],
+    });
+  });
+
+  it("keeps the Vibe window without an API window or note when the spending read times out", async () => {
+    const reader = makeMistralUsageLimitsReader({
+      now: () => now,
+      fetch: async (url) => {
+        if (String(url) === "https://api.mistral.ai/v1/billing/budget") return budget(29);
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      },
+    });
+    expect(await reader.read(account, "fixture-key")).toMatchObject({
+      windows: [{ id: "vibe-monthly", usedPercent: 29 }],
+    });
+    expect(
+      (await reader.read(account, "fixture-key")).windows.map((window) => window.id),
+    ).not.toContain("api-spending-monthly");
+  });
+
+  it("never sends Vibe's own login key to the admin endpoint", async () => {
+    const seen: string[] = [];
+    const reader = makeMistralUsageLimitsReader({
+      now: () => now,
+      fetch: fetchBudgetAndSpend(new Response(null, { status: 401 }), budget(29), seen),
+    });
+    const result = await reader.read(api);
+    expect(seen).toEqual(["https://api.mistral.ai/v1/billing/budget"]);
+    expect(result.notes).toBeUndefined();
   });
 });

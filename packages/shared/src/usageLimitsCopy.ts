@@ -96,6 +96,9 @@ export function collectLimitNotices(
       const limits = provider.usageLimits;
       if (!limits) continue;
       const name = provider.displayName?.trim() || String(provider.driver);
+      for (const note of limits.notes ?? []) {
+        notices.add(`${label(environmentLabel, name)}: ${note}`);
+      }
       const pool = providerPoolAccounts(limits);
       if (pool.length > 0) {
         for (const account of pool) {
