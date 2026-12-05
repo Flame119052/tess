@@ -7,6 +7,7 @@ import {
   RouteIcon,
 } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
+import { useState } from "react";
 import {
   type EnvironmentId,
   resolveEnvironmentMachineKind,
