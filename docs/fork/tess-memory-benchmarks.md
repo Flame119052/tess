@@ -18,8 +18,65 @@ How Tess's memory compares with published memory frameworks on PrefEval, LoCoMo 
 - **Production path.** PrefEval ingests every turn through the production `TessMindService.ingestTurn` and plans with `contextPlan`, on a fresh mind per item ([lib/mind.ts](../../evals/tess-mind/lib/mind.ts)). LoCoMo and LongMemEval call the same kernel `MemoryStore`, `HybridRetriever` and `OwnerModel` that the service uses ([lib/memoryIndex.ts](../../evals/tess-mind/lib/memoryIndex.ts)), but with the eval's own retrieval settings, which production does not run:
   - LoCoMo: k = 30 from a reranker pool of 60, about 5.5k characters of context.
   - LongMemEval: k = 10 from a pool of 30.
-  - Production text turns: a pool of 30 reranked to 8, about 620 bytes of context. Voice turns: k = 8 with no reranker.
+  - Production text turns now use adaptive selection: a pool of 40 reranked by the cross-encoder, then as many items as clear relevance and earn their bytes within the slot, about 620 bytes of context. Voice turns use a pool of 16 with no reranker. See [Adaptive per-turn selection](#adaptive-per-turn-selection-retrieval-only).
   - The LoCoMo and LongMemEval scores therefore show what the memory components can do. They are not a measure of the shipped settings.
+
+## Adaptive per-turn selection (retrieval only)
+
+Tess no longer injects a fixed number of memories. Each turn retrieves a wide pool, reranks it, then
+keeps items while they still earn their bytes: a calibrated relevance floor gates entry, near
+duplicates are dropped, and the loop stops when the next item adds less than the marginal cutoff.
+A turn may get zero memories and a rich turn may get many. Voice keeps its 640 B budget and its own
+narrow pool; text may use the wide pool that scored .800 on LoCoMo.
+
+Measured with [`adaptive-retrieval.ts`](../../evals/tess-mind/adaptive-retrieval.ts), which runs
+retrieval, selection and the context plan with no answer model. "Before" is the production path at
+the start of this work: fixed k = 8, no reranker, no query expansion. Both arms read the sealed
+real-thread split `real-threads-v2`. The knobs were tuned on dev (37 probes) and the held-out split
+(36 probes) was scored once, with the dev-chosen settings, never tuned on.
+
+| Split    | Mode  | Recall          | Precision       | Items/turn  | Bytes/turn |
+| -------- | ----- | --------------- | --------------- | ----------- | ---------- |
+| Dev      | Voice | .486 → **.622** | .221 → **.337** | 3.05 → 2.65 | 192 → 175  |
+| Dev      | Text  | .568 → **.703** | .159 → **.191** | 5.78 → 5.95 | 632 → 645  |
+| Held-out | Voice | .583 → **.778** | .230 → **.388** | 3.39 → 2.72 | 204 → 167  |
+| Held-out | Text  | .639 → **.778** | .170 → **.250** | 6.19 → 5.89 | 656 → 627  |
+
+Recall is the share of turns where an injected memory comes from that turn's own thread; precision
+is the share of injected memories that do. Items and bytes are per turn. The gains hold on the
+held-out split, which was not used for any decision.
+
+### Latency
+
+Retrieval must add nothing perceptible to a turn, so it does not sit on the critical path. While
+Krish is still speaking, a partial transcript (`POST /api/tess/mind/prewarm`) runs the scan, and the
+final text re-ranks and selects from that warm pool. The final turn also runs under a hard deadline
+(30 ms voice, 150 ms text): when it expires, the turn keeps whatever is ready and never waits.
+
+|       | Warm turn, added before first token | Warm p95 | No draft, p50/p95 | Deadline |
+| ----- | ----------------------------------- | -------- | ----------------- | -------- |
+| Voice | **1 ms**                            | 3 ms     | 23 / 31 ms        | 30 ms    |
+| Text  | **8 ms**                            | 17 ms    | 26 / 37 ms        | 150 ms   |
+
+Every turn in that run had a draft at 60% of the utterance, so every final turn was warm. Without a
+draft the whole scan lands on the turn and the deadline is what bounds it. Plan p50 for the shipped
+voice path is 2 ms and for text 17 ms, both well inside the 30 ms and 250 ms targets.
+
+Capping selection at the slot that holds its output mattered for more than tidiness: handing the
+plan 30 candidates it would discard at the item cap made its supersession pass quadratic, and warm
+text planning fell from 50 ms to 10 ms once selection stopped doing it.
+
+### What the tuner may now vary
+
+The improvement loop tunes pool size, the relevance floor, the marginal cutoff, the rerank weights,
+and query expansion on/off, alongside the existing fusion and slot knobs. It never varies the total
+byte budgets. The gate is unchanged: variants score on the cheap half of the sealed probes, and only
+survivors are judged on the gate half where at least two probes must improve with neither mode worse.
+Feedback the mind records about its own injections (below) enters the objective as a prior.
+
+Feedback is stored as ids and signals only, never text: which injected memories a reply used, a
+deep-recall lookup within 90 s of an injection (the injection missed), and corrections on a turn
+that carried memories.
 
 ## Held-out results
 
@@ -107,14 +164,15 @@ Notes:
 
 ## Speed and size
 
-Tess has to stay voice-fast. Voice turns skip the reranker and keep the 150-byte preferences slot.
+Tess has to stay voice-fast. Voice turns skip the reranker and keep the 150-byte preferences slot. Adaptive selection changed the memory rows: see the latency table [above](#latency), which measures what retrieval adds to a warm turn rather than what the plan costs when nothing is prewarmed.
 
-|                                  | Tess voice              | Tess text                    | Mem0                 | Zep                  |
-| -------------------------------- | ----------------------- | ---------------------------- | -------------------- | -------------------- |
-| Context plan p50 / p95           | 18 / 33 ms              | 196 / 316 ms (with reranker) | search .148 / .200 s | search .513 / .778 s |
-| Context bytes per turn           | 397                     | 620                          | ~1,764 tokens        | ~3,911 tokens        |
-| Ingest per turn, with embedding  | 13 ms                   |                              |                      |                      |
-| Preferences slot (PrefEval plan) | 16–33 ms, 133–170 bytes |                              |                      |                      |
+|                                    | Tess voice              | Tess text                    | Mem0                 | Zep                  |
+| ---------------------------------- | ----------------------- | ---------------------------- | -------------------- | -------------------- |
+| Context plan p50 / p95             | 18 / 33 ms              | 196 / 316 ms (with reranker) | search .148 / .200 s | search .513 / .778 s |
+| Context bytes per turn             | 167–397                 | 627–645                      | ~1,764 tokens        | ~3,911 tokens        |
+| Retrieval added before first token | 1 ms (warm)             | 8 ms (warm)                  |                      |                      |
+| Ingest per turn, with embedding    | 13 ms                   |                              |                      |                      |
+| Preferences slot (PrefEval plan)   | 16–33 ms, 133–170 bytes |                              |                      |                      |
 
 - The plan and ingest rows are the production `TessMindService` on one LoCoMo conversation (205 turns, 40 questions). We measured them while other work held the Mac at a load average of about 30, so they are pessimistic.
 - The cross-encoder reranker takes about 90 ms for 30 pairs and 190 ms for 50, unloaded.
@@ -148,7 +206,8 @@ This is one run on the sealed test split of Krish's own threads. It is scored on
   - Preference flags on ordinary chat went from 30.5 to 32.7 per thousand LongMemEval user turns, and from 39.6 to 43.7 per thousand LoCoMo turns. Most new flags are real preferences ("my go-to", "on a limited budget").
 - **The cross-encoder reranker on text turns** (local MiniLM, int8). LoCoMo dev all-gold recall went from .60 to .74 at k = 20 with a pool of 50.
 - **Time windows and absolute dates.** A date a question names becomes a retrieval window, and relative dates are written as absolute ones at write time. LoCoMo dev recall went from .579 to .600, and temporal answers improved.
-- **Bigger k, eval only and not shipped** (30 with a pool of 60). LoCoMo dev all-gold recall rose to .77 at about 5.3k characters. Production text turns still use 8 from a pool of 30. Moving them to k = 30 is a proposal: it would cost about 5k more characters per text turn, and voice would stay as it is.
+- **Adaptive selection instead of a bigger k.** The pool that scored .800 on LoCoMo (60, k = 30) was the ceiling, not the answer: on the sealed real-thread dev split a pool of 40 with selection beat both the shipped 30 and 60. Held-out same-thread recall went .583 → .778 on voice and .639 → .778 on text, with fewer bytes on voice (204 → 167).
+- **Prewarming retrieval from a partial transcript**, which is what keeps the whole thing off the critical path: the final turn pays 1 ms on voice and 8 ms on text.
 - **Long Tess replies kept as continuation memories** ("what did you say about…"), plus a reader that checks false premises and never hedges on a suggestion. LongMemEval dev weak types went from .81 to .93, but the held-out gain was only on preferences.
 
 ## What did not work
@@ -162,5 +221,7 @@ This is one run on the sealed test split of Krish's own threads. It is scored on
 ## Not tried
 
 - Model-based or learned preference extraction, and summaries at write time. Everything here is deterministic or a local model. This is the clearest next step for PrefEval.
+- Learning the selection weights from feedback rather than nudging them. The injection journal now records ids and used/missed/corrected signals, but nothing fits a model to them yet; the only prior in play is a Laplace-smoothed per-memory usefulness.
+- Letting the tuner see real 30-day feedback. The sealed probes are synthetic single turns, so the feedback term is zero or near zero in every cycle so far.
 - Multi-hop question decomposition.
 - An answer model other than SWE-2.1.
