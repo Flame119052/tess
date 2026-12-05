@@ -80,22 +80,23 @@ Source of truth: [`DEFAULT_CONTEXT_POLICY`](../../packages/tess-kernel/src/mind/
 
 Total per-turn context caps: **640 bytes on voice** (~160 tokens worst-case; typical turn ~350–450 bytes), **2,400 bytes on text** (~600 tokens max).
 
-| Slot                                                | When it loads                  | Priority | Voice cap | Text cap | Gate / threshold                              | Deduplication & staleness                                             |
-| --------------------------------------------------- | ------------------------------ | -------: | --------: | -------: | --------------------------------------------- | --------------------------------------------------------------------- |
-| **Static runtime instructions**                     | Session start (cached prefix)  |        — |    cached |   cached | Always on                                     | Exact prefix hash for provider prompt caching                         |
-| **The `Now` block**                                 | Every turn (fresh activity)    |      100 |     100 B |    220 B | Freshness only                                | 15m half-life; two-line header only (never full timeline)             |
-| **Tess's own state**                                | Every turn                     |       97 |      90 B |    140 B | Always on                                     | 10m decay to dry baseline; re-appraised per outcome                   |
-| **Pending notifications**                           | Boundary or on request         |       96 |     100 B |    240 B | Notable, ≥ 0.70 importance, max 2             | Dedupe key; 24h expiry; requires reason + source                      |
-| **Stated preferences**                              | Every turn (relevant)          |       92 |     150 B |    480 B | ≥ 0.55 relevance, max 3 (140 B / 240 B each)  | Guaranteed voice floor; key supersession; 90d inferred decay          |
-| **Profile card**                                    | Every turn                     |       90 |     120 B |    420 B | Always on (owner only)                        | Exact revision; never duplicated into memories; 90d inferred decay    |
-| **Session summary**                                 | Fresh session start only       |       88 |     120 B |    320 B | First turn (`messages.length === 0`)          | Session ID + 0.60 trigram dedupe; 72h staleness                       |
-| **Krish's emotional state**                         | Every turn (notable voice cue) |       86 |      70 B |    120 B | Notable vs his own prosody baseline           | Latest utterance only; 10m staleness; cues only, never diagnosis      |
-| **Relevant memories**                               | Every turn (adaptive)          |       84 |     240 B |  1,500 B | ≥ 0.50 relevance, up to 8 (75 B / 150 B each) | ID + marginal value + 0.60 trigrams + 7d supersession; 180d half-life |
-| **Project memory**                                  | Every turn (relevant)          |       82 |     120 B |    600 B | ≥ 0.55 relevance, max 2                       | Project ID + text; project facts only, never personal                 |
-| **Knowledge graph facts**                           | Every turn (relevant)          |       75 |      80 B |    260 B | ≥ 0.50 relevance, max 4                       | Entity ID + 0.60 trigrams; invalidated facts excluded                 |
-| **Delegation skills**                               | Every turn (text only)         |       70 |       0 B |    260 B | ≥ 0.50 relevance, max 1                       | Text turns only                                                       |
-| **Dream briefing**                                  | Fresh session start only       |       65 |     100 B |    300 B | First turn after a dream ran                  | 36h TTL; proactivity shift line is **text only**                      |
-| **Activity timeline, full archive, entity history** | On demand (tool)               |        — |       0 B |      0 B | Tess's judgment                               | Live SQLite / `.tess/memory.md` query via deep-recall tools           |
+| Slot                                                | When it loads                     | Priority | Voice cap | Text cap | Gate / threshold                              | Deduplication & staleness                                             |
+| --------------------------------------------------- | --------------------------------- | -------: | --------: | -------: | --------------------------------------------- | --------------------------------------------------------------------- |
+| **Static runtime instructions**                     | Session start (cached prefix)     |        — |    cached |   cached | Always on                                     | Exact prefix hash for provider prompt caching                         |
+| **The `Now` block**                                 | Every turn (fresh activity)       |      100 |     100 B |    220 B | Freshness only                                | 15m half-life; two-line header only (never full timeline)             |
+| **Tess's own state**                                | Every turn                        |       97 |      90 B |    140 B | Always on                                     | 10m decay to dry baseline; re-appraised per outcome                   |
+| **The scene**                                       | Every turn (from the voice stack) |       95 |     100 B |      0 B | None; the voice stack decides                 | One scene per turn, replaced wholesale; **reserved** while empty      |
+| **Pending notifications**                           | Boundary or on request            |       96 |     100 B |    240 B | Notable, ≥ 0.70 importance, max 2             | Dedupe key; 24h expiry; requires reason + source                      |
+| **Stated preferences**                              | Every turn (relevant)             |       92 |     150 B |    480 B | ≥ 0.55 relevance, max 3 (140 B / 240 B each)  | Guaranteed voice floor; key supersession; 90d inferred decay          |
+| **Profile card**                                    | Every turn                        |       90 |     120 B |    420 B | Always on (owner only)                        | Exact revision; never duplicated into memories; 90d inferred decay    |
+| **Session summary**                                 | Fresh session start only          |       88 |     120 B |    320 B | First turn (`messages.length === 0`)          | Session ID + 0.60 trigram dedupe; 72h staleness                       |
+| **Krish's emotional state**                         | Every turn (notable voice cue)    |       86 |      70 B |    120 B | Notable vs his own prosody baseline           | Latest utterance only; 10m staleness; cues only, never diagnosis      |
+| **Relevant memories**                               | Every turn (adaptive)             |       84 |     240 B |  1,500 B | ≥ 0.50 relevance, up to 8 (75 B / 150 B each) | ID + marginal value + 0.60 trigrams + 7d supersession; 180d half-life |
+| **Project memory**                                  | Every turn (relevant)             |       82 |     120 B |    600 B | ≥ 0.55 relevance, max 2                       | Project ID + text; project facts only, never personal                 |
+| **Knowledge graph facts**                           | Every turn (relevant)             |       75 |      80 B |    260 B | ≥ 0.50 relevance, max 4                       | Entity ID + 0.60 trigrams; invalidated facts excluded                 |
+| **Delegation skills**                               | Every turn (text only)            |       70 |       0 B |    260 B | ≥ 0.50 relevance, max 1                       | Text turns only                                                       |
+| **Dream briefing**                                  | Fresh session start only          |       65 |     100 B |    300 B | First turn after a dream ran                  | 36h TTL; proactivity shift line is **text only**                      |
+| **Activity timeline, full archive, entity history** | On demand (tool)                  |        — |       0 B |      0 B | Tess's judgment                               | Live SQLite / `.tess/memory.md` query via deep-recall tools           |
 
 ### Adaptive retrieval: how many memories a turn gets
 
@@ -106,6 +107,11 @@ There is no fixed k. Each turn runs three stages, and only the first can run lon
 3. **Plan under a deadline.** `planContext` gets whatever stage 2 produced, inside `voice: 30 ms`, `text: 150 ms`. When the budget expires the turn keeps what is ready and never waits; a warm hit skips stage 1 and 2's scan entirely.
 
 Query understanding runs where it pays: a pronoun or a fragment borrows content words from the last few turns, a named entity pulls in the entities the knowledge graph links to it, and a period the turn names ("last week") becomes a retrieval window.
+
+Two voice-system constraints hold now that there is no wake word:
+
+- **Prewarming is read-only and logs nothing.** It runs on a partial transcript that may be overheard speech, so it reads the index and fills an in-memory cache. No event, memory, review or feedback row is written, and it takes no session start. The service-level suite asserts the event log, the review journal, the injection journal and the memory index are unchanged across a prewarm.
+- **Feedback is only for turns aimed at Tess.** `ingestTurn` takes `aimedAtTess`; a turn that was not aimed at her is never judged, and it clears any pending injection snapshot rather than leaving one behind. Overheard speech may be read to understand the scene, and is never scored as if a reply had used or missed a memory.
 
 Pool sizes: voice 16 (no reranker, 640 B, at most 4 items), text 40 reranked by the local cross-encoder out of a 60 ceiling (the pool that scored .800 on LoCoMo). Both were tuned on the sealed real-thread dev split; the held-out split was scored once. Numbers, including what retrieval adds to a first token (1 ms voice, 8 ms text), are in [`tess-memory-benchmarks.md`](tess-memory-benchmarks.md#adaptive-per-turn-selection-retrieval-only).
 
@@ -121,6 +127,7 @@ Previously, `ContextAssembler` capped voice at 350 B, `DEFAULT_CONTEXT_POLICY` c
 
 - **Why not 350 B or 520 B:** `Now` (100 B) + `Tess` (90 B) + `About Krish` (120 B) + `Krish's preferences` (150 B) already sum to 460 B. At 520 B, even a single 75 B memory snippet was starved whenever a preference matched; at 350 B, `ContextAssembler` silently truncated the tail after `planContext` had already budgeted it.
 - **Why 640 B voice:** Leaves 180 B of headroom for 2 short retrieved memories (75 B each) or a memory plus `Project memory` / `Krish's voice` on busy turns, while keeping the worst-case voice slice under ~160 tokens (and typical turns around 350–450 B). `TessContextService` now passes the policy's caps into `ContextAssembler` and drops the redundant 800 B legacy `privateBlock` when the mind is active.
+- **100 B of that 640 B is reserved for the `scene` slot.** The reservation is real, not a wish: `planContext` holds the scene slot's bytes back from every other slot even while nothing fills it, so the other slots may spend at most 540 B on voice. A scene summary from the voice stack therefore always has room and can never push the total past 640 B. Nothing fills the slot yet; text turns carry no scene at all.
 - **Why `memories.minRelevance = 0.50`:** Matches the threshold tuned on the real-thread dev split and PrefEval benchmarks ([`tess-memory-benchmarks.md`](tess-memory-benchmarks.md)).
 - **Speaker privacy:** Guests (`guest:*`) never receive owner memory, owner profile, `Now`, `Previous session`, or `Dream briefing`. Unknown speakers (`unknown`) receive only `Mode:` and `Tess:` (system state).
 

@@ -5,6 +5,7 @@ import type { MemorySubject } from "../memory/MemoryStore.ts";
 export const CONTEXT_SLOTS = [
   "now",
   "tess_state",
+  "scene",
   "owner_mood",
   "profile",
   "preferences",
@@ -71,6 +72,15 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyKnobs = {
       halfLifeHours: 0.25,
     }),
     tess_state: slot({ trigger: "every_turn", priority: 97, voiceBytes: 90, textBytes: 140 }),
+    // The voice stack's short scene summary inside the 640 B budget. Its bytes are held back from
+    // the other slots even while nothing fills it, so a scene can never arrive with nowhere to go.
+    scene: slot({
+      trigger: "every_turn",
+      priority: 95,
+      voiceBytes: 100,
+      textBytes: 0,
+      maxItems: 1,
+    }),
     pending_notifications: slot({
       trigger: "notable",
       priority: 96,
@@ -398,6 +408,10 @@ export function planContext(input: {
   const knobs = sanitizeContextPolicy(input.knobs ?? DEFAULT_CONTEXT_POLICY);
   const voice = input.mode === "voice";
   const total = voice ? knobs.voiceTotalBytes : knobs.textTotalBytes;
+  // The scene slot's bytes stay its own: another slot may not spend the room a scene summary will
+  // need, so the total is never quietly overcommitted while the scene is still empty.
+  const scene = knobs.slots.scene;
+  const reserved = scene.enabled ? (voice ? scene.voiceBytes : scene.textBytes) : 0;
   const windowGrams = trigrams(input.windowText);
   const selectedGrams = new Set<string>();
   const decisions: ContextDecision[] = [];
@@ -492,7 +506,8 @@ export function planContext(input: {
     }
     const lineBytes = bytes + (entry.lines.length ? 3 : 0);
     const label = entry.lines.length === 0 ? Buffer.byteLength(`${slotLabel(c.slot)}: `) + 1 : 0;
-    if (entry.bytes + lineBytes > slotBudget || used + lineBytes + label > total) {
+    const allowance = c.slot === "scene" ? total : total - reserved;
+    if (entry.bytes + lineBytes > slotBudget || used + lineBytes + label > allowance) {
       decide("over_budget");
       continue;
     }
@@ -525,6 +540,8 @@ export function slotLabel(slot: ContextSlot): string {
       return "Now";
     case "tess_state":
       return "Tess";
+    case "scene":
+      return "Scene";
     case "owner_mood":
       return "Krish's voice";
     case "profile":

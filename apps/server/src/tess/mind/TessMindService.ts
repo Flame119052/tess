@@ -153,6 +153,11 @@ export class TessMindService extends Context.Service<
       readonly recentUserTexts: ReadonlyArray<string>;
       readonly assistantText?: string;
       readonly outcome?: "success" | "failure" | "cancelled";
+      /**
+       * False for speech that was not aimed at her (overheard, or routed to triage). Such a turn is
+       * never judged, so no feedback is recorded about memories it happened to be shown.
+       */
+      readonly aimedAtTess?: boolean;
     }) => Effect.Effect<void>;
     readonly voiceAffect: (input: {
       readonly subject: MemorySubject;
@@ -605,6 +610,12 @@ export const layer = Layer.effect(
       "TessMindService.ingestTurn",
     )(function* (input) {
       const turnAt = yield* Clock.currentTimeMillis;
+      if (input.aimedAtTess === false)
+        yield* Ref.update(lastInjection, (current) => {
+          const next = new Map(current);
+          next.delete(input.subject);
+          return next;
+        });
       const signals = classifyTurn({
         text: input.userText,
         recentUserTexts: input.recentUserTexts,
@@ -751,7 +762,10 @@ export const layer = Layer.effect(
       }
       // Score the reply against what the turn actually injected. Only ids and signal names are
       // kept; the reply's words are used here and then dropped.
-      const snapshot = (yield* Ref.get(lastInjection)).get(input.subject);
+      const snapshot =
+        input.aimedAtTess === false
+          ? undefined
+          : (yield* Ref.get(lastInjection)).get(input.subject);
       if (snapshot) {
         yield* Ref.update(lastInjection, (current) => {
           const next = new Map(current);
@@ -1118,6 +1132,11 @@ export const layer = Layer.effect(
       };
     });
 
+    /**
+     * Read-only by design: it runs on a partial transcript, possibly overheard, so it reads the
+     * index and fills an in-memory cache and nothing else. No event, memory, review or feedback row
+     * is written, which is also why it takes no `sessionStart`.
+     */
     const prewarmContext: TessMindService["Service"]["prewarmContext"] = Effect.fn(
       "TessMindService.prewarmContext",
     )(function* (input) {

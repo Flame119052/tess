@@ -18,6 +18,12 @@ import {
   startDeadline,
   type SelectionCandidate,
 } from "./AdaptiveRetrieval.ts";
+import {
+  DEFAULT_CONTEXT_POLICY,
+  planContext,
+  type ContextCandidate,
+  type ContextPolicyKnobs,
+} from "./ContextPolicy.ts";
 import { KnowledgeGraph } from "./KnowledgeGraph.ts";
 import { TessDatabase } from "./../storage/TessDatabase.ts";
 
@@ -352,5 +358,79 @@ describe("InjectionJournal", () => {
     expect(journal.prune(5_000)).toBe(1);
     expect(journal.usefulness("old")).toBeGreaterThan(0.5);
     db.close();
+  });
+});
+
+describe("the scene slot", () => {
+  const memoryCandidate = (id: string, text: string): ContextCandidate => ({
+    slot: "memories",
+    id,
+    text,
+    subject: "owner",
+    relevance: 1,
+  });
+
+  it("holds its bytes back from the other slots while it is still empty", () => {
+    // Every slot filled to its cap comes to about 600 B: over the 540 B the other slots may spend
+    // once 100 B is kept for the scene, and inside the 640 B total without it.
+    const candidates: ContextCandidate[] = [
+      { slot: "now", id: "now", text: "x".repeat(98), subject: "owner" },
+      { slot: "profile", id: "card", text: "x".repeat(118), subject: "owner" },
+      { slot: "preferences", id: "pref", text: "x".repeat(148), subject: "owner", relevance: 1 },
+      memoryCandidate("m1", "x".repeat(198)),
+    ];
+    const plan = (knobs: ContextPolicyKnobs) =>
+      planContext({
+        mode: "voice",
+        turnSubject: "owner",
+        isSessionStart: false,
+        windowText: "",
+        candidates,
+        knobs,
+        now: Date.UTC(2026, 11, 3),
+      });
+
+    const withScene = plan(DEFAULT_CONTEXT_POLICY);
+    const withoutScene = plan({
+      ...DEFAULT_CONTEXT_POLICY,
+      slots: {
+        ...DEFAULT_CONTEXT_POLICY.slots,
+        scene: { ...DEFAULT_CONTEXT_POLICY.slots.scene, enabled: false },
+      },
+    });
+    // The memory is the last slot by priority, so it is the one the reservation displaces.
+    expect(withoutScene.includedIds).toContain("m1");
+    expect(withScene.includedIds).not.toContain("m1");
+    expect(withScene.bytes).toBeLessThanOrEqual(
+      DEFAULT_CONTEXT_POLICY.voiceTotalBytes - DEFAULT_CONTEXT_POLICY.slots.scene.voiceBytes,
+    );
+  });
+
+  it("lands in its own slot, inside its bytes, when the voice stack fills it", () => {
+    const plan = planContext({
+      mode: "voice",
+      turnSubject: "owner",
+      isSessionStart: false,
+      windowText: "",
+      candidates: [
+        {
+          slot: "scene",
+          id: "scene",
+          text: "In the kitchen, phone call in the background",
+          subject: "owner",
+        },
+      ],
+      knobs: DEFAULT_CONTEXT_POLICY,
+      now: Date.UTC(2026, 11, 3),
+    });
+    expect(plan.includedIds).toContain("scene");
+    expect(plan.bytes).toBeLessThanOrEqual(DEFAULT_CONTEXT_POLICY.slots.scene.voiceBytes);
+    expect(plan.sources.some((s) => s.name === "Scene")).toBe(true);
+  });
+
+  it("stays out of text turns, which have no scene summary", () => {
+    const knob = DEFAULT_CONTEXT_POLICY.slots.scene;
+    expect(knob.textBytes).toBe(0);
+    expect(knob.voiceBytes).toBe(100);
   });
 });

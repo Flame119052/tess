@@ -104,6 +104,17 @@ export const TESS_RUNTIME_INJECTION_TABLE: ReadonlyArray<RuntimeInjectionSlotSpe
     note: "Her own state, never mirrored from Krish. Drives natural wording and optional <speak-direction>.",
   },
   {
+    slot: "the scene",
+    trigger: "the voice stack sends a short scene summary",
+    loads: "every turn",
+    voiceBytes: 100,
+    textBytes: 0,
+    relevanceThreshold: "none; the voice stack decides what a scene is worth saying",
+    deduplicated: "one scene per turn, replaced wholesale",
+    stale: "the voice stack's own scene lifetime",
+    note: "A scene summary never names a person or reads out screen text. Its 100 bytes are held back from the voice total even while it is empty, so a scene always has room.",
+  },
+  {
     slot: "pending notifications",
     trigger: "a quiet boundary, or Krish asks for notifications",
     loads: "mixed",

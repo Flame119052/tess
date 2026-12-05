@@ -152,3 +152,64 @@ it.effect("applies an approved knob change and rolls it back through the journal
     expect(JSON.parse(rolledBack.selection)).toEqual(JSON.parse(before.selection));
   }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect("prewarms on a partial transcript without writing anything down", () =>
+  Effect.gen(function* () {
+    const mind = yield* TessMindService.TessMindService;
+    yield* ingest(mind, "the billing csv export drops the last row of every file");
+    const before = yield* mind.run((m) => ({
+      events: m.events.list().length,
+      reviews: m.reviews.list({ limit: 1000 }).length,
+      injection: m.injection.totals(0),
+      memories: Number(m.retriever.missingEmbeddings(10_000).length),
+    }));
+
+    // Overheard speech, a partial transcript, repeated: read-only by contract.
+    yield* mind.prewarmContext({
+      input: "the billing csv export drops",
+      mode: "voice",
+      subject: "owner",
+      sessionStart: false,
+    });
+    yield* mind.prewarmContext({
+      input: "the billing csv export drops the last",
+      mode: "voice",
+      subject: "owner",
+      sessionStart: false,
+    });
+
+    const after = yield* mind.run((m) => ({
+      events: m.events.list().length,
+      reviews: m.reviews.list({ limit: 1000 }).length,
+      injection: m.injection.totals(0),
+      memories: Number(m.retriever.missingEmbeddings(10_000).length),
+    }));
+    expect(after).toEqual(before);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("records no feedback for a turn that was not aimed at her", () =>
+  Effect.gen(function* () {
+    const mind = yield* TessMindService.TessMindService;
+    yield* ingest(mind, "the billing csv export drops the last row of every file");
+    const planned = yield* planOf(mind, "what does the billing csv export drop");
+    expect(planned.decisions.some((d) => d.included && d.slot === "memories")).toBe(true);
+
+    // Overheard, or routed to triage: she was shown memories but nothing may be judged.
+    yield* mind.ingestTurn({
+      sessionId: "session:overheard",
+      subject: "owner",
+      source: "voice",
+      userText: "what does the billing csv export drop",
+      recentUserTexts: [],
+      assistantText: "The billing csv export drops the last row of every file.",
+      aimedAtTess: false,
+    });
+    expect(yield* mind.run((m) => m.injection.totals(0))).toEqual({
+      used: 0,
+      unused: 0,
+      missed: 0,
+      corrected: 0,
+    });
+  }).pipe(Effect.provide(layerTest)),
+);
