@@ -103,6 +103,7 @@ export class VoiceModuleError extends Schema.TaggedError<VoiceModuleError>()(
       "prosody",
       "failover",
       "expressive",
+      "engine",
     ]),
     reason: Schema.String,
     detail: Schema.optionalKey(Schema.String),

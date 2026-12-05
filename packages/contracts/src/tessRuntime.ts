@@ -2,6 +2,10 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { SettingsSecretValue } from "./settingsSecretValue.ts";
+import {
+  DEFAULT_TESS_VOICE_ENGINE_ENABLED,
+  DEFAULT_TESS_VOICE_ENGINE_ENTRYPOINT_FIELD,
+} from "./tessVoiceEngine.ts";
 
 export const TESS_RUNTIME_STATUS_PATH = "/api/tess/runtime/status";
 export const TESS_RUNTIME_TURN_PATH = "/api/tess/runtime/turn";
@@ -264,6 +268,12 @@ export const TessRuntimeConfig = Schema.Struct({
   voiceStorageCapMb: Schema.Int.check(Schema.isBetween({ minimum: 256, maximum: 65_536 })).pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_VOICE_STORAGE_CAP_MB)),
   ),
+  /** Off by default: the engine opens the microphone, so the owner turns it on. */
+  voiceEngineEnabled: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_VOICE_ENGINE_ENABLED)),
+  ),
+  /** A dev override for the engine entrypoint; a packaged server always runs its bundle. */
+  voiceEngineEntrypoint: DEFAULT_TESS_VOICE_ENGINE_ENTRYPOINT_FIELD,
   /** Off by default: proactive mode may suggest, but never act. */
   proactiveEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   proactiveRateLimitMs: Schema.Int.check(
@@ -299,6 +309,8 @@ export const TessRuntimeConfigPatch = Schema.Struct({
   voiceStorageCapMb: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 256, maximum: 65_536 })),
   ),
+  voiceEngineEnabled: Schema.optionalKey(Schema.Boolean),
+  voiceEngineEntrypoint: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4_096))),
   proactiveEnabled: Schema.optionalKey(Schema.Boolean),
   proactiveRateLimitMs: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 86_400_000 })),
