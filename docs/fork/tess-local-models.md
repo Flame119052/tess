@@ -11,6 +11,7 @@ Weights, datasets, the eval cache and results all live on the external `DellSSD`
 | Answerer, dreamer | Qwen3-4B-Instruct-2507, MLX 4-bit       | `/Volumes/DellSSD/tess-models/Qwen3-4B-Instruct-2507-4bit` | 18431      |
 | Judge             | Llama-3.2-3B-Instruct, MLX 4-bit        | `/Volumes/DellSSD/tess-models/Llama-3.2-3B-Instruct-4bit`  | 18432      |
 | Embedder          | bge-small-en-v1.5 int8, 384 dims, 34 MB | `/Volumes/DellSSD/tess-models/bge-small-en-v1.5`           | in process |
+| Reranker          | ms-marco-MiniLM-L-6-v2 int8, 22 MB      | `/Volumes/DellSSD/tess-models/ms-marco-MiniLM-L-6-v2`      | in process |
 
 ```sh
 python3 -m mlx_lm.server --model /Volumes/DellSSD/tess-models/Qwen3-4B-Instruct-2507-4bit \
@@ -18,6 +19,8 @@ python3 -m mlx_lm.server --model /Volumes/DellSSD/tess-models/Qwen3-4B-Instruct-
 python3 -m mlx_lm.server --model /Volumes/DellSSD/tess-models/Llama-3.2-3B-Instruct-4bit \
   --host 127.0.0.1 --port 18432 --prompt-cache-size 2 --prompt-cache-bytes 300000000
 ```
+
+The reranker is optional in production. `TessMindService` loads it from `T3_TESS_RERANKER_DIR` or `<stateDir>/tess/models/ms-marco-MiniLM-L-6-v2`, and uses it only on text turns. Voice turns skip it to stay fast. Results are in [tess-memory-benchmarks.md](tess-memory-benchmarks.md).
 
 - Start each server from your own shell and keep its PID. Stop it by that PID only.
 - Running both servers alongside an eval got the Qwen server killed once (exit 137). With 16 GB, keep the prompt-cache byte caps and run only one heavy eval at a time.
