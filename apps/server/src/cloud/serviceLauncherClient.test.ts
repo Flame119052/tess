@@ -70,7 +70,7 @@ it.effect.each([3, SERVICE_LAUNCHER_PROTOCOL])(
       const installed = path.join(root, ".local/bin/t3");
       for (const file of [exe("1.0.0"), exe("1.1.0")]) {
         yield* fs.makeDirectory(path.dirname(file), { recursive: true });
-        yield* fs.writeFileString(file, "");
+        yield* fs.writeFileString(file, "", { mode: 0o755 });
       }
       yield* fs.makeDirectory(path.dirname(installed), { recursive: true });
       yield* fs.symlink(exe("1.0.0"), installed);
@@ -241,20 +241,22 @@ it.effect("ignores launcher context inherited without an IPC channel", () =>
 );
 
 it.layer(NodeServices.layer)("self-update launchers", (it) => {
-  it.effect(
-    "updates custom install and PATH launchers, including versions older than fromVersion",
-    () =>
+  it.effect.each(["tess", "t3"] as const)(
+    "updates custom and PATH launchers when the new runtime is %s",
+    (targetName) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-" });
         const baseDir = path.join(root, ".t3");
         const exe = (version: string) => path.join(baseDir, "runtime/versions", version, "t3");
-        const installed = path.join(root, "custom/bin/t3");
+        const installed = path.join(root, "custom/bin/tess");
+        const target = path.join(path.dirname(exe("2.0.0")), targetName);
         const onPath = path.join(root, "bin/t3");
-        for (const file of [exe("1.0.0"), exe("1.5.0"), exe("2.0.0")]) {
+        // A real runtime payload is executable, which is how `tess` is preferred over `t3`.
+        for (const file of [exe("1.0.0"), exe("1.5.0"), target]) {
           yield* fs.makeDirectory(path.dirname(file), { recursive: true });
-          yield* fs.writeFileString(file, "");
+          yield* fs.writeFileString(file, "", { mode: 0o755 });
         }
         yield* fs.makeDirectory(path.dirname(installed), { recursive: true });
         yield* fs.writeFileString(installed, posixLauncherScript(exe("1.5.0")), { mode: 0o755 });
@@ -270,8 +272,8 @@ it.layer(NodeServices.layer)("self-update launchers", (it) => {
         );
 
         // The script is rewritten and the legacy symlink becomes one.
-        assert.equal(yield* fs.readFileString(installed), posixLauncherScript(exe("2.0.0")));
-        assert.equal(yield* fs.readFileString(onPath), posixLauncherScript(exe("2.0.0")));
+        assert.equal(yield* fs.readFileString(installed), posixLauncherScript(target));
+        assert.equal(yield* fs.readFileString(onPath), posixLauncherScript(target));
       }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
   );
 
