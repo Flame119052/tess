@@ -53,7 +53,7 @@ const readSetup = Effect.fn("cli.up.read_setup")(function* () {
 });
 
 /**
- * The access `t3 up` applies. With no `--lan` flag it asks whether the choice
+ * The access `tess up` applies. With no `--lan` flag it asks whether the choice
  * can change; the flag means it asks nothing.
  */
 export const planRoutes = (
@@ -108,7 +108,7 @@ const formatSetup = (setup: Setup, _hints: Hints) => {
       !service.supported
         ? "unavailable"
         : service.installed
-          ? `installed · t3@${service.installedVersion ?? packageJson.version}`
+          ? `installed · tess@${service.installedVersion ?? packageJson.version}`
           : "not installed",
     ],
     [
@@ -146,14 +146,14 @@ const formatNextSteps = (
     ? [`Run \`${hints.pair}\`. Use the code on your other device.`]
     : [
         serviceInstalled
-          ? "Remote access is off. T3 Code still runs here in the background."
-          : `Remote access is off. Run \`${hints.run}\` to use T3 Code here.`,
+          ? "Remote access is off. Tess still runs here in the background."
+          : `Remote access is off. Run \`${hints.run}\` to use Tess here.`,
       ]
   ).join("\n");
 
 const interactiveTerminal = () => Boolean(process.stdin.isTTY && process.stdout.isTTY);
 
-/** The layers a `t3 up` or `t3 status` run needs: no database, no network client. */
+/** The layers a `tess up` or `tess status` run needs: no database, no network client. */
 const runUpCommand = Effect.fn("cli.up.run_command")(function* <A, E>(
   flags: { readonly baseDir: Option.Option<string> },
   run: Effect.Effect<
@@ -228,7 +228,7 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
     return yield* new CliError.UserError({
       cause: "routes",
       userMessage:
-        "No terminal. Choose access with --lan, or use --yes for the default. See `t3 up --help`.",
+        "No terminal. Choose access with --lan, or use --yes for the default. See `tess up --help`.",
     });
   }
   if (routes.lan && !current.lan) {
@@ -261,7 +261,7 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
     const confirmed = yield* Prompt.run(
       Prompt.Confirm({
         message: update
-          ? "Update and restart T3 Code? Running agent turns will stop."
+          ? "Update and restart Tess? Running agent turns will stop."
           : "Apply changes and restart? Running agent turns will stop.",
         initial: true,
       }),
@@ -270,7 +270,7 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
   }
 
   const previousLan = (yield* CliService.readServiceEnv(baseDir)).entries.T3CODE_LAN;
-  // Also with no service manager: the file records the choice that `t3 status` shows.
+  // Also with no service manager: the file records the choice that `tess status` shows.
   yield* CliService.writeServiceEnv(baseDir, { T3CODE_LAN: String(routes.lan) });
   // When the service step fails, an installed service still runs with the old
   // value, so the file goes back to match it.
@@ -310,10 +310,10 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
     yield* printServeCommand("Background service unavailable.");
   } else {
     if (newer) {
-      yield* Console.log(`Keeping installed service version t3@${installedVersion}.`);
+      yield* Console.log(`Keeping installed service version tess@${installedVersion}.`);
     }
     if (update && !interactive) {
-      yield* Console.log("Updating T3 Code. Running agent turns will stop.");
+      yield* Console.log("Updating Tess. Running agent turns will stop.");
     }
     const result = newer
       ? ({ changed: false } as const)
@@ -336,7 +336,7 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
       yield* Console.log(CliService.formatServiceChange(result));
     } else if (restart) {
       if (!interactive && !stopped) {
-        yield* Console.log("Restarting T3 Code. Running agent turns will stop.");
+        yield* Console.log("Restarting Tess. Running agent turns will stop.");
       }
       const outcome = yield* service.restart.pipe(Effect.tapError(() => rollBack()));
       if (outcome === "queued") {
@@ -344,7 +344,7 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
       }
       if (outcome === "skipped") {
         yield* Console.log(
-          "The installed service was not restarted. Run `t3 service status` to see why.",
+          "The installed service was not restarted. Run `tess service status` to see why.",
         );
       }
     }
@@ -376,21 +376,21 @@ export const upCommand = Command.make("up", {
     Flag.withDefault(false),
   ),
 }).pipe(
-  Command.withShortDescription("Set up remote access and the T3 Code background service."),
+  Command.withShortDescription("Set up remote access and the Tess background service."),
   Command.withDescription(
-    "Set up remote access and the T3 Code background service. Machines connect directly: over the local network, over Tailscale, or over SSH. Access flags skip the question, and routes not named keep their settings. Without a terminal, a needed restart runs without asking and stops running agent turns.",
+    "Set up remote access and the Tess background service. Machines connect directly: over the local network, over Tailscale, or over SSH. Access flags skip the question, and routes not named keep their settings. Without a terminal, a needed restart runs without asking and stops running agent turns.",
   ),
   Command.withExamples([
-    { command: "t3 up", description: "Choose remote access." },
-    { command: "t3 up --lan", description: "Allow LAN access with pairing codes." },
-    { command: "t3 up --no-lan", description: "Stop LAN access." },
-    { command: "t3 up --yes", description: "Take the defaults with no questions." },
-    { command: "t3 status --json", description: "Read the settings from a script." },
+    { command: "tess up", description: "Choose remote access." },
+    { command: "tess up --lan", description: "Allow LAN access with pairing codes." },
+    { command: "tess up --no-lan", description: "Stop LAN access." },
+    { command: "tess up --yes", description: "Take the defaults with no questions." },
+    { command: "tess status --json", description: "Read the settings from a script." },
   ]),
   Command.withHandler((flags) => runSetUp(flags)),
 );
 
-/** `t3 status`: what `t3 up` reads, without a database or a network client. */
+/** `tess status`: what `tess up` reads, without a database or a network client. */
 const runStatus = (flags: { readonly baseDir: Option.Option<string>; readonly json: boolean }) =>
   runUpCommand(
     flags,
@@ -417,7 +417,7 @@ const runSetUp = (flags: {
   readonly yes: boolean;
 }) => runUpCommand(flags, setUp(flags), { quietLogs: true });
 
-/** `t3 status --json`, for scripts and agents. */
+/** `tess status --json`, for scripts and agents. */
 const setupJson = (setup: Setup) =>
   JSON.stringify(
     {
@@ -446,8 +446,8 @@ export const statusCommand = Command.make("status", {
 }).pipe(
   Command.withDescription("Show service setup and remote access settings."),
   Command.withExamples([
-    { command: "t3 status", description: "Show the settings." },
-    { command: "t3 status --json", description: "Print them for scripts and agents." },
+    { command: "tess status", description: "Show the settings." },
+    { command: "tess status --json", description: "Print them for scripts and agents." },
   ]),
   Command.withHandler((flags) => runStatus(flags)),
 );

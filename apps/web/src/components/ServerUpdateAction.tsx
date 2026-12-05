@@ -328,7 +328,7 @@ export function ServerUpdateAction({
               serverLabel,
             })
           : gt(
-              "Stop t3 on {serverLabel}, then relaunch with `{command}` using the same subcommand and options. This does not update an installed t3 command.",
+              "Stop Tess on {serverLabel}, then relaunch with `{command}` using the same subcommand and options. This does not update an installed tess command.",
               { command, serverLabel },
             ),
       });
