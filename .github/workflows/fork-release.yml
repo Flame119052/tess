@@ -110,7 +110,6 @@ jobs:
       version: ${{ inputs.version }}
       ref: ${{ inputs.commit }}
       release_channel: nightly
-      relay_client_tracing: false
       label: Linux x64
       runner: ubuntu-24.04
       platform: linux
@@ -130,7 +129,6 @@ jobs:
       version: ${{ inputs.version }}
       ref: ${{ inputs.commit }}
       release_channel: nightly
-      relay_client_tracing: false
       label: macOS arm64
       runner: macos-26
       platform: mac
