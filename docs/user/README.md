@@ -106,6 +106,6 @@ T3 Code is an open-source control plane for coding agents. It gives the coding a
 - [Usage and limits](./usage.md) — Token/cost tracking, custom model pricing, pooled subscription quotas, CLIProxyAPI hubs, and HTTP quota sources.
 - [Maintenance, power, and diagnostics](./diagnostics.md) — Background activity profiles, keep awake, Diagnostics UI, and `tess trace`.
 - [CLI reference (`tess`)](./cli.md) — Complete overview of `tess` subcommands.
-- [Product usage data and diagnostics](./telemetry.md) — Telemetry opt-outs, mobile diagnostics, and OTLP export.
+- [Data and privacy](./telemetry.md) — What never leaves this machine, and OTLP export to your own receiver.
 - [Managed policy](./managed-policy.md) — Machine-wide enterprise configuration via JSON, macOS profiles, and Windows GPO/registry.
 - [Open source licenses](./open-source-licenses.md) — Viewing third-party license notices in the app.
