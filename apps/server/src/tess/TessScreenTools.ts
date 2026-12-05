@@ -56,13 +56,12 @@ const run = <A, E>(effect: Effect.Effect<A, E>, say: string) =>
   );
 
 const activeSession = (service: ScreenControlService["Service"]) =>
-  service
-    .status({})
-    .pipe(
-      Effect.flatMap((snapshot) =>
-        snapshot === null ? service.start({}) : Effect.succeed(snapshot),
-      ),
-    );
+  service.status({}).pipe(
+    Effect.filterOrElse(
+      (snapshot): snapshot is Exclude<typeof snapshot, null> => snapshot !== null,
+      () => service.start({}),
+    ),
+  );
 
 const act = (
   service: ScreenControlService["Service"],

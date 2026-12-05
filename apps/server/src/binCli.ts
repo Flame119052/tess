@@ -56,8 +56,9 @@ type EraseCommandRequirements<C> =
     ? Command.Command<Name, Input, ContextInput, Error, never>
     : never;
 
+// Subcommand implementations remain typed; only their heterogeneous composed
+// requirements are erased at this CLI boundary.
 const eraseCommandRequirements = <C>(command: C): EraseCommandRequirements<C> =>
-  // @effect-diagnostics-next-line unsafeEffectTypeAssertion:off -- subcommand implementations remain typed; only their heterogeneous composed requirements are erased at this CLI boundary.
   command as EraseCommandRequirements<C>;
 
 const connectPublicConfigMissingMessage =

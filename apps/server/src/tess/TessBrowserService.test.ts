@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off -- the integration fixture checks the chromium executable exists synchronously before building the test layer.
 import * as NodeFS from "node:fs";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";

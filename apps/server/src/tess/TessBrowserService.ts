@@ -1,4 +1,4 @@
-/** @effect-diagnostics globalDate:skip-file effectFnOpportunity:skip-file */
+/** @effect-diagnostics globalDate:skip-file effectFnOpportunity:skip-file nodeBuiltinImport:skip-file -- playwright bridges are promise-based; artifact writes and browser process glue stay in plain async helpers. */
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -11,9 +11,11 @@ import {
   type TessExcalidrawExportPaths,
   type TessExcalidrawState,
 } from "@t3tools/contracts";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -445,10 +447,19 @@ const makeWithManager = Effect.fn("TessBrowserService.makeWithManager")(function
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const root = `${config.stateDir}/tess`;
+  const browserVisible = yield* Config.String("TESS_BROWSER_VISIBLE").pipe(
+    Config.map((value) => value === "1"),
+    Config.option,
+    Config.map(Option.getOrElse(() => false)),
+  );
+  const chromiumExecutable = yield* Config.String("TESS_CHROMIUM").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  );
   const browser = new TessBrowserManager({
-    mode: process.env.TESS_BROWSER_VISIBLE === "1" ? "visible" : "headless",
+    mode: browserVisible ? "visible" : "headless",
     stateRoot: `${root}/browser`,
-    ...(process.env.TESS_CHROMIUM ? { executable: process.env.TESS_CHROMIUM } : {}),
+    ...(chromiumExecutable === undefined ? {} : { executable: chromiumExecutable }),
   });
   const drawing = new ExcalidrawSkill(browser, `${root}/excalidraw-exports`);
   return yield* makeWithManager(browser, drawing, `${root}/browser-artifacts`);

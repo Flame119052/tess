@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off -- real-browser integration fixtures probe the chromium executable and artifact folders synchronously before any Effect runtime exists.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

@@ -1,13 +1,14 @@
+// @effect-diagnostics globalDate:skip-file -- pure synchronous scene-layout engine; element version stamps are not Effect time.
 export type Kind = "concept" | "system" | "decision" | "action" | "note";
 export type Board = { title: string; theme?: "light" | "dark" };
 export type DiagramNode = {
   id: string;
   label: string;
   kind: Kind;
-  group?: string;
+  group?: string | undefined;
 };
-export type Connection = { from: string; to: string; label?: string };
-export type Group = { id: string; label: string; nodeIds: string[] };
+export type Connection = { from: string; to: string; label?: string | undefined };
+export type Group = { id: string; label: string; nodeIds: readonly string[] };
 export type Box = { x: number; y: number; width: number; height: number };
 type Point = [number, number];
 type Binding = {
@@ -163,7 +164,7 @@ function pack<T extends Box>(cols: string[][], items: Map<string, T>, gapX: numb
   let x = 0;
   cols.forEach((col, i) => {
     const width = Math.max(...col.map((k) => items.get(k)!.width));
-    let y = (height - heights[i]) / 2;
+    let y = (height - (heights[i] ?? 0)) / 2;
     for (const k of col) {
       const b = items.get(k)!;
       b.x = x + (width - b.width) / 2;
@@ -199,9 +200,9 @@ function route(a: Box, b: Box, obstacles: Box[], i: number): Point[] {
     );
   for (const y of ys) candidates.push([s, [out, s[1]], [out, y], [into, y], [into, t[1]], t]);
   const path =
-    candidates.find((ps) => ps.every((p, j) => !j || segmentClear(ps[j - 1], p))) ??
+    candidates.find((ps) => ps.every((p, j) => !j || segmentClear(ps[j - 1]!, p))) ??
     candidates.at(-1)!;
-  return path.filter((p, j) => !j || p[0] !== path[j - 1][0] || p[1] !== path[j - 1][1]);
+  return path.filter((p, j) => !j || p[0] !== path[j - 1]![0] || p[1] !== path[j - 1]![1]);
 }
 
 export class ExcalidrawSceneEngine {
@@ -425,7 +426,7 @@ export class ExcalidrawSceneEngine {
       const a = boxes.get(e.from)!,
         b = boxes.get(e.to)!,
         path = route(a, b, obstacles, i),
-        [x, y] = path[0];
+        [x, y] = path[0]!;
       const id = `edge:${e.from}:${e.to}`;
       const binding = (n: string, side: number, gap: number): Binding => ({
         elementId: `n:${n}`,
@@ -461,7 +462,7 @@ export class ExcalidrawSceneEngine {
           height = lines.length * 16.25;
         const segments = path
           .slice(1)
-          .map((p, j) => [p, path[j]])
+          .map((p, j): [Point, Point] => [p, path[j]!])
           .sort(
             ([p, q], [r, s]) =>
               Math.hypot(r[0] - s[0], r[1] - s[1]) - Math.hypot(p[0] - q[0], p[1] - q[1]),
@@ -471,11 +472,11 @@ export class ExcalidrawSceneEngine {
             const x = p[0] + (q[0] - p[0]) * t,
               y = p[1] + (q[1] - p[1]) * t;
             return [
-              [x - width / 2, y - height - 4],
-              [x - width / 2, y + 4],
-              [x + 5, y - height / 2],
-              [x - width - 5, y - height / 2],
-            ].map(([x, y]) => ({ x, y, width, height }));
+              { x: x - width / 2, y: y - height - 4, width, height },
+              { x: x - width / 2, y: y + 4, width, height },
+              { x: x + 5, y: y - height / 2, width, height },
+              { x: x - width - 5, y: y - height / 2, width, height },
+            ];
           }),
         );
         const place = candidates.find((c) => !obstacles.some((o) => intersects(c, o))) ?? {

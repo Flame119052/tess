@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:skip-file -- promise-based CDP host process glue; no Effect runtime is available in this plain async class.
 import * as NodeCrypto from "node:crypto";
 import * as NodeEvents from "node:events";
 import * as NodeFSP from "node:fs/promises";
@@ -39,13 +40,13 @@ function state(scene: Scene, revision: number) {
 }
 export class ExcalidrawCanvasHost {
   #browser: TessBrowserManager;
-  #server?: NodeHttp.Server;
-  #local?: string;
-  #remote?: string;
-  #url?: string;
-  #state?: ReturnType<typeof state>;
+  #server: NodeHttp.Server | undefined;
+  #local: string | undefined;
+  #remote: string | undefined;
+  #url: string | undefined;
+  #state: ReturnType<typeof state> | undefined;
   #mode: TargetMode = "local";
-  fallbackReason?: string;
+  fallbackReason?: string | undefined;
   constructor(browser: TessBrowserManager) {
     this.#browser = browser;
   }
@@ -88,7 +89,7 @@ export class ExcalidrawCanvasHost {
     this.#server = server;
     try {
       server.listen(0, "127.0.0.1");
-      await NodeEvents.once(server, "listening");
+      await NodeEvents.EventEmitter.once(server, "listening");
       this.#url = `http://127.0.0.1:${(server.address() as NodeNet.AddressInfo).port}${base}`;
       this.#local = await this.#browser.newTab(this.#url);
       await this.#localEval(`window.tessRender(${JSON.stringify(this.#state)})`);

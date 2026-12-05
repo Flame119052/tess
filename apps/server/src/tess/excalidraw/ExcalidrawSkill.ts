@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:skip-file -- promise-based drawing skill shell; file and path access happen inside plain async export helpers.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { ExcalidrawCanvasHost, type TargetMode } from "./ExcalidrawCanvasHost.ts";

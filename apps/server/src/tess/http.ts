@@ -123,6 +123,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -1382,16 +1383,16 @@ const entityTailscalePairRoute = (
               { status: 409, headers: NO_STORE },
             );
           }
-          const linked = yield* links
-            .link({
+          const linked = yield* Effect.result(
+            links.link({
               url: probe.baseUrl,
               pairingCode: body.pairingCode,
               access: "full-access",
               expectedEnvironmentId: probe.descriptor.environmentId,
-            })
-            .pipe(Effect.either);
-          if (linked._tag === "Left") {
-            const cause = linked.left;
+            }),
+          );
+          if (Result.isFailure(linked)) {
+            const cause = linked.failure;
             yield* appendEntityAudit({
               event: "pairing_rejected",
               hostId: probe.descriptor.environmentId,
@@ -1403,7 +1404,7 @@ const entityTailscalePairRoute = (
               { status: cause.reason === "disabled" ? 409 : 502, headers: NO_STORE },
             );
           }
-          link = linked.right;
+          link = linked.success;
           yield* appendEntityAudit({
             event: "peer_link_created",
             hostId: link.environmentId,

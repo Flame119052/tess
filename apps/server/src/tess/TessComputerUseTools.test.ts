@@ -27,6 +27,7 @@ describe("TessComputerUseTools", () => {
           errors: [{ mode: "pairedBrowser" as const, targetId: "ext-session", message: "offline" }],
           stoppedAt: "2026-01-01T00:00:00.000Z",
         }),
+      answerDelegation: () => Effect.die(new Error("unused")),
       events: Stream.empty,
     } satisfies ComputerUseService["Service"];
     return Effect.gen(function* () {

@@ -48,7 +48,7 @@ const admit = Effect.gen(function* () {
 const readJson = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   if (Number(request.headers["content-length"] ?? "0") > MAX_BODY_BYTES)
-    return yield* refusal(413, "payload_too_large");
+    return refusal(413, "payload_too_large");
   return yield* request.json.pipe(
     Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(MAX_BODY_BYTES)),
   );
