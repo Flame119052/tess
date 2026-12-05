@@ -49,7 +49,7 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
   it("filters internal fork noise from the real 20261202.1834 notes", () => {
     const result = normalizeDesktopUpdateReleaseNotes(
       `<ul>
-<li>fix(fork): fork releases carry T3 Connect&#39;s public sign-in config</li>
+<li>fix(fork): fork releases carry public build config</li>
 <li>fix(fork): t3-ship remembers launch checks that failed</li>
 <li>fix(fork): a failed release typecheck names its failing tasks</li>
 <li>fix(desktop): t3-ship handoff tests typecheck again</li>

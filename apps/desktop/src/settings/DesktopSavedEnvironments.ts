@@ -145,23 +145,6 @@ export class DesktopSavedEnvironments extends Context.Service<
   }
 >()("@t3tools/desktop/settings/DesktopSavedEnvironments") {}
 
-function toPersistedSavedEnvironmentRecord(
-  record: PersistedSavedEnvironmentStorageRecord,
-): PersistedSavedEnvironmentRecord {
-  const nextRecord = {
-    environmentId: record.environmentId,
-    label: record.label,
-    httpBaseUrl: record.httpBaseUrl,
-    wsBaseUrl: record.wsBaseUrl,
-    createdAt: record.createdAt,
-    lastConnectedAt: record.lastConnectedAt,
-  };
-  return {
-    ...nextRecord,
-    ...(record.desktopSsh ? { desktopSsh: record.desktopSsh } : {}),
-  };
-}
-
 function normalizeSavedEnvironmentRegistryDocument(
   document: SavedEnvironmentRegistryStorageDocument,
 ): SavedEnvironmentRegistryDocument {
@@ -230,9 +213,7 @@ export const make = Effect.gen(function* () {
 
   return DesktopSavedEnvironments.of({
     getRegistry: readRegistryDocument(fileSystem, environment.savedEnvironmentRegistryPath).pipe(
-      Effect.map((document) =>
-        document.records.map((record) => toPersistedSavedEnvironmentRecord(record)),
-      ),
+      Effect.map((document) => document.records),
       Effect.withSpan("desktop.savedEnvironments.getRegistry"),
     ),
 
