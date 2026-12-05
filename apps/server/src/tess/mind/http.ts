@@ -3,6 +3,7 @@ import {
   TESS_MIND_APPRAISE_PATH,
   TESS_MIND_CONTEXT_PREVIEW_PATH,
   TESS_MIND_PREWARM_PATH,
+  TESS_MIND_VOICE_BUDGET_PATH,
   TESS_MIND_DREAM_PATH,
   TESS_MIND_EVENTS_PATH,
   TESS_MIND_EXPRESSIVENESS_PATH,
@@ -291,6 +292,7 @@ export const layer = Layer.mergeAll(
   route("POST", TESS_MIND_PREWARM_PATH, TessMindPrewarmRequest, (body, mind) =>
     mind.prewarmContext({ text: body.text }),
   ),
+  route("GET", TESS_MIND_VOICE_BUDGET_PATH, null, (_, mind) => mind.voiceBudget),
   route("GET", TESS_MIND_SCENE_THRESHOLDS_PATH, null, (_, mind) => mind.sceneThresholds),
   route("GET", TESS_MIND_SCENE_TOLERANCE_PATH, null, (_, mind, url) => {
     const sceneState = url.searchParams.get("scene_state") ?? "owner_alone";

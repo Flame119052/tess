@@ -322,6 +322,60 @@ export const TessSceneDecisionRecordResponse = Schema.Struct({
 });
 export type TessSceneDecisionRecordResponse = typeof TessSceneDecisionRecordResponse.Type;
 
+/**
+ * The voice side's disk tiers from the scene-and-name design (§4): every tier has a hard cap, and
+ * eviction is by value rather than age. `storageCapMb` bounds the total; the tier caps are the
+ * split that keeps one tier from eating it.
+ */
+export const TessVoiceStorageTier = Schema.Literals([
+  "live",
+  "learning_clips",
+  "call_templates",
+  "voice_profiles",
+  "scene_graph",
+  "models",
+  "logs",
+]);
+export type TessVoiceStorageTier = typeof TessVoiceStorageTier.Type;
+export const TessVoiceStorageTierCap = Schema.Struct({
+  capMb: Schema.Int,
+  /** How the tier stays inside its cap, in the owner's words. */
+  policy: Schema.String,
+});
+export type TessVoiceStorageTierCap = typeof TessVoiceStorageTierCap.Type;
+export const TessVoiceStorageBudget = Schema.Struct({
+  /** Everything the voice side may keep on disk, across every tier. */
+  storageCapMb: Schema.Int,
+  /** RAM the local voice models may hold at once. */
+  ramCapMb: Schema.Int,
+  tiers: Schema.Record(TessVoiceStorageTier, TessVoiceStorageTierCap),
+});
+export type TessVoiceStorageBudget = typeof TessVoiceStorageBudget.Type;
+
+/** The tier split measured for him: about 1.5 GB in total, flat over time. */
+export const voiceStorageBudget = (input: {
+  readonly storageCapMb: number;
+  readonly ramCapMb: number;
+}): TessVoiceStorageBudget => ({
+  storageCapMb: input.storageCapMb,
+  ramCapMb: input.ramCapMb,
+  tiers: {
+    live: { capMb: 15, policy: "RAM only; promoted to a clip when it teaches something" },
+    learning_clips: {
+      capMb: 300,
+      policy: "value = hardness x diversity x recency; near-duplicates dropped",
+    },
+    call_templates: { capMb: 4, policy: "256 per person, farthest-point selection" },
+    voice_profiles: { capMb: 8, policy: "64 exemplars per person; unnamed guests drop after 24 h" },
+    scene_graph: {
+      capMb: 200,
+      policy: "raw moments 30 days, then daily, weekly and monthly summaries; pinned rows kept",
+    },
+    models: { capMb: 900, policy: "current plus one rollback; candidates go after the gate" },
+    logs: { capMb: 50, policy: "rotated" },
+  },
+});
+
 export const TessSceneToleranceResponse = Schema.Struct({
   scene_state: TessSceneState,
   tolerance: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
@@ -397,6 +451,7 @@ export const TESS_MIND_VOICE_AFFECT_PATH = "/api/tess/mind/voice-affect";
 export const TESS_MIND_SEARCH_PATH = "/api/tess/mind/search";
 export const TESS_MIND_CONTEXT_PREVIEW_PATH = "/api/tess/mind/context-preview";
 export const TESS_MIND_PREWARM_PATH = "/api/tess/mind/prewarm";
+export const TESS_MIND_VOICE_BUDGET_PATH = "/api/tess/mind/voice-budget";
 export const TESS_MIND_SETTINGS_PATH = "/api/tess/mind/settings";
 export const TESS_MIND_DREAM_PATH = "/api/tess/mind/dream";
 export const TESS_MIND_WEEKLY_PATH = "/api/tess/mind/weekly";

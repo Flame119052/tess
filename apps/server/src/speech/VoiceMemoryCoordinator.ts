@@ -6,6 +6,13 @@ import {
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+
+import * as ServerSettings from "../serverSettings.ts";
+
+const MB = 1_024 * 1_024;
+/** The soft ceiling keeps the hard cap reachable: eviction starts a little below it. */
+const SOFT_LIMIT_RATIO = VOICE_MEMORY_SOFT_LIMIT_BYTES / VOICE_MEMORY_BUDGET_BYTES;
 
 export type VoiceMemorySlot = "stt" | "vad" | "tts";
 
@@ -52,7 +59,19 @@ export class VoiceMemoryCoordinator extends Context.Service<
   }
 >()("t3/speech/VoiceMemoryCoordinator") {}
 
-const make = Effect.sync(() => {
+const make = Effect.gen(function* () {
+  const settingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  /** The owner's RAM cap, or the measured default when no settings service is wired. */
+  const readBudgetBytes = Effect.gen(function* () {
+    if (Option.isNone(settingsOption)) return VOICE_MEMORY_BUDGET_BYTES;
+    return yield* settingsOption.value.getSettings.pipe(
+      Effect.map((current) => Math.max(256, current.tessRuntime.voiceRamCapMb) * MB),
+      Effect.orElseSucceed(() => VOICE_MEMORY_BUDGET_BYTES),
+    );
+  });
+  let budgetBytes = VOICE_MEMORY_BUDGET_BYTES;
+  const softLimitBytes = () => Math.round(budgetBytes * SOFT_LIMIT_RATIO);
+
   const slots: Record<VoiceMemorySlot, SlotState> = {
     stt: { loaded: false, active: false, rssBytes: 0, unload: undefined },
     vad: { loaded: false, active: false, rssBytes: 0, unload: undefined },
@@ -69,11 +88,11 @@ const make = Effect.sync(() => {
       vadRssBytes,
       ttsRssBytes,
       totalRssBytes,
-      budgetBytes: VOICE_MEMORY_BUDGET_BYTES,
+      budgetBytes,
       sttLoaded: slots.stt.loaded,
       vadLoaded: slots.vad.loaded,
       ttsLoaded: slots.tts.loaded,
-      underBudget: totalRssBytes <= VOICE_MEMORY_BUDGET_BYTES,
+      underBudget: totalRssBytes <= budgetBytes,
     };
   };
 
@@ -99,6 +118,7 @@ const make = Effect.sync(() => {
   const reserveBudget: VoiceMemoryCoordinator["Service"]["reserveBudget"] = Effect.fn(
     "VoiceMemoryCoordinator.reserveBudget",
   )(function* (requester, projectedBytes) {
+    budgetBytes = yield* readBudgetBytes;
     // Evict largest idle peer slots first until projected combined RSS stays under the soft ceiling.
     const peers = (["stt", "tts", "vad"] as const)
       .filter((slot) => slot !== requester)
@@ -108,7 +128,7 @@ const make = Effect.sync(() => {
       const otherBytes = (["stt", "tts", "vad"] as const)
         .filter((slot) => slot !== requester)
         .reduce((sum, slot) => sum + (slots[slot].loaded ? slots[slot].rssBytes : 0), 0);
-      if (otherBytes + projectedBytes <= VOICE_MEMORY_SOFT_LIMIT_BYTES) break;
+      if (otherBytes + projectedBytes <= softLimitBytes()) break;
       const target = slots[peer];
       if (!target.loaded || target.active || !target.unload) continue;
       yield* target.unload().pipe(Effect.ignore);
@@ -118,6 +138,7 @@ const make = Effect.sync(() => {
   });
 
   const unloadAll: VoiceMemoryCoordinator["Service"]["unloadAll"] = Effect.gen(function* () {
+    budgetBytes = yield* readBudgetBytes;
     for (const slot of ["stt", "tts", "vad"] as const) {
       const target = slots[slot];
       if (!target.loaded || target.active || !target.unload) continue;
@@ -133,7 +154,12 @@ const make = Effect.sync(() => {
     setActiveSync,
     reserveBudget,
     unloadAll,
-    snapshot: Effect.sync(buildSnapshot),
+    snapshot: readBudgetBytes.pipe(
+      Effect.map((next) => {
+        budgetBytes = next;
+        return buildSnapshot();
+      }),
+    ),
   });
 });
 

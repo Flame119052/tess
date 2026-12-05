@@ -3,7 +3,10 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import {
+  DEFAULT_TESS_VOICE_RAM_CAP_MB,
+  DEFAULT_TESS_VOICE_STORAGE_CAP_MB,
   TessMindErrorCode,
+  voiceStorageBudget,
   type TessMindContextPreview,
   type TessMindDreamResult,
   type TessMindEvent,
@@ -20,6 +23,7 @@ import {
   type TessSpeakDecision,
   type TessMindLocalModelsResponse,
   type TessMindWeeklyPage,
+  type TessVoiceStorageBudget,
 } from "@t3tools/contracts";
 import {
   classifyTurn,
@@ -89,6 +93,7 @@ import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 import { ServerConfig } from "../../config.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import { TessKernelService } from "../TessKernelService.ts";
 import { TessLiveAwarenessService } from "../TessLiveAwarenessService.ts";
 import { TESS_OWNER_MEMORY_SCOPE } from "../TessMemoryService.ts";
@@ -196,6 +201,8 @@ export class TessMindService extends Context.Service<
       readonly time?: string | null;
     }) => Effect.Effect<TessSceneDecisionRecordResponse, TessMindError>;
     readonly sceneThresholds: Effect.Effect<TessSceneThresholds, TessMindError>;
+    /** The disk and RAM caps the voice side works inside, as the owner set them. */
+    readonly voiceBudget: Effect.Effect<TessVoiceStorageBudget>;
     readonly sceneTolerance: (input: {
       readonly sceneState: TessSceneState;
     }) => Effect.Effect<TessSceneToleranceResponse, TessMindError>;
@@ -902,6 +909,33 @@ export const layer = Layer.effect(
     const sceneThresholds: TessMindService["Service"]["sceneThresholds"] = run((mind) =>
       mind.sceneDecisions.thresholds(),
     );
+
+    /**
+     * The caps the voice side works inside. They live in server settings so the owner sets them
+     * once and every voice tier reads the same number; without settings the measured defaults hold.
+     */
+    const voiceBudget: TessMindService["Service"]["voiceBudget"] = Effect.gen(function* () {
+      const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+      const caps = yield* Option.match(settings, {
+        onNone: () =>
+          Effect.succeed({
+            storageCapMb: DEFAULT_TESS_VOICE_STORAGE_CAP_MB,
+            ramCapMb: DEFAULT_TESS_VOICE_RAM_CAP_MB,
+          }),
+        onSome: (service) =>
+          service.getSettings.pipe(
+            Effect.map((current) => ({
+              storageCapMb: current.tessRuntime.voiceStorageCapMb,
+              ramCapMb: current.tessRuntime.voiceRamCapMb,
+            })),
+            Effect.orElseSucceed(() => ({
+              storageCapMb: DEFAULT_TESS_VOICE_STORAGE_CAP_MB,
+              ramCapMb: DEFAULT_TESS_VOICE_RAM_CAP_MB,
+            })),
+          ),
+      });
+      return voiceStorageBudget(caps);
+    });
 
     const sceneTolerance: TessMindService["Service"]["sceneTolerance"] = (input) =>
       run((mind) => ({
@@ -1816,6 +1850,7 @@ export const layer = Layer.effect(
       ingestTurn,
       recordSceneDecision,
       sceneThresholds,
+      voiceBudget,
       sceneTolerance,
       localModelOptions,
       voiceAffect,

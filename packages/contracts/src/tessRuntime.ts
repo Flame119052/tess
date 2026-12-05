@@ -82,6 +82,10 @@ const DEFAULT_TESS_PROACTIVE_RATE_LIMIT_MS = 300_000;
 /** Raw voice/session archives are exact for one day, then only their written summary remains. */
 const DEFAULT_TESS_SESSION_ARCHIVE_RETENTION_MS = 86_400_000;
 const DEFAULT_TESS_TURN_QUEUE_PRIORITY = "typed_first" as const;
+/** §3's whole local voice stack; VoiceMemoryCoordinator unloads idle peers past it. */
+export const DEFAULT_TESS_VOICE_RAM_CAP_MB = 1_024;
+/** §4's steady state on disk: ~0.6 GB of data plus two model versions. */
+export const DEFAULT_TESS_VOICE_STORAGE_CAP_MB = 1_536;
 
 /**
  * `subscription-cli` runs turns through T3's own connected provider CLIs, so a plan subscription
@@ -252,6 +256,14 @@ export const TessRuntimeConfig = Schema.Struct({
   turnQueuePriority: Schema.Literals(["typed_first", "voice_first"]).pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_TURN_QUEUE_PRIORITY)),
   ),
+  /** RAM the local voice models may hold at once, in MB. */
+  voiceRamCapMb: Schema.Int.check(Schema.isBetween({ minimum: 256, maximum: 8_192 })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_VOICE_RAM_CAP_MB)),
+  ),
+  /** Everything the voice side keeps on disk, in MB: clips, scene rows, models and logs. */
+  voiceStorageCapMb: Schema.Int.check(Schema.isBetween({ minimum: 256, maximum: 65_536 })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_VOICE_STORAGE_CAP_MB)),
+  ),
   /** Off by default: proactive mode may suggest, but never act. */
   proactiveEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   proactiveRateLimitMs: Schema.Int.check(
@@ -281,6 +293,12 @@ export const TessRuntimeConfigPatch = Schema.Struct({
     Schema.Int.check(Schema.isBetween({ minimum: 60_000, maximum: 604_800_000 })),
   ),
   turnQueuePriority: Schema.optionalKey(Schema.Literals(["typed_first", "voice_first"])),
+  voiceRamCapMb: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 256, maximum: 8_192 })),
+  ),
+  voiceStorageCapMb: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 256, maximum: 65_536 })),
+  ),
   proactiveEnabled: Schema.optionalKey(Schema.Boolean),
   proactiveRateLimitMs: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 86_400_000 })),

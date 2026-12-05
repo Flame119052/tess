@@ -52,6 +52,10 @@ export function TessPrivacySettingsSection({
   const updateSettings = useUpdateScopedSettings();
   const settings = useScopedSettings();
   const priority = settings.tessRuntime.turnQueuePriority;
+  const ramCapMb = settings.tessRuntime.voiceRamCapMb;
+  const storageCapMb = settings.tessRuntime.voiceStorageCapMb;
+  const [ramCapDraft, setRamCapDraft] = useState(String(ramCapMb));
+  const [storageCapDraft, setStorageCapDraft] = useState(String(storageCapMb));
   const [notifications, setNotifications] = useState<TessNotificationQueueState | null>(null);
   const [queue, setQueue] = useState<TessTurnQueueState | null>(null);
   const [sessions, setSessions] = useState<readonly TessSessionArchiveSummary[]>([]);
@@ -190,8 +194,65 @@ export function TessPrivacySettingsSection({
     });
   };
 
+  /**
+   * Caps are MB, and the server rejects anything outside its own bounds, so a bad draft is dropped
+   * rather than sent: the field falls back to the number that is in force.
+   */
+  const commitCap = (
+    draft: string,
+    bounds: { readonly min: number; readonly max: number },
+    key: "voiceRamCapMb" | "voiceStorageCapMb",
+  ) => {
+    const next = Math.round(Number(draft));
+    const current = key === "voiceRamCapMb" ? ramCapMb : storageCapMb;
+    if (!Number.isFinite(next) || next < bounds.min || next > bounds.max) {
+      if (key === "voiceRamCapMb") setRamCapDraft(String(current));
+      else setStorageCapDraft(String(current));
+      return;
+    }
+    updateSettings({ tessRuntime: { ...settings.tessRuntime, [key]: next } });
+  };
+
   return (
     <SettingsSection title={gt("Tess privacy and queues")}>
+      <SettingsRow
+        title={gt("Voice memory and disk caps")}
+        description={gt(
+          "How much RAM the local voice models may hold at once, and how much disk the voice tiers may keep between them. Tess unloads idle models past the RAM cap rather than going over it.",
+        )}
+        control={
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              className="w-24"
+              type="number"
+              inputMode="numeric"
+              min={256}
+              max={8_192}
+              step={64}
+              aria-label={gt("Voice RAM cap in megabytes")}
+              value={ramCapDraft}
+              onChange={(event) => setRamCapDraft(event.target.value)}
+              onBlur={() => commitCap(ramCapDraft, { min: 256, max: 8_192 }, "voiceRamCapMb")}
+            />
+            <span className="text-xs text-muted-foreground">{gt("MB of RAM")}</span>
+            <Input
+              className="w-24"
+              type="number"
+              inputMode="numeric"
+              min={256}
+              max={65_536}
+              step={64}
+              aria-label={gt("Voice disk cap in megabytes")}
+              value={storageCapDraft}
+              onChange={(event) => setStorageCapDraft(event.target.value)}
+              onBlur={() =>
+                commitCap(storageCapDraft, { min: 256, max: 65_536 }, "voiceStorageCapMb")
+              }
+            />
+            <span className="text-xs text-muted-foreground">{gt("MB of disk")}</span>
+          </div>
+        }
+      />
       <SettingsRow
         title={gt("Typed or voice first")}
         description={gt(

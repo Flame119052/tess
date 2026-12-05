@@ -4,6 +4,8 @@ import {
   AuthOrchestrationReadScope,
   AuthSessionId,
   TESS_MIND_PREWARM_PATH,
+  TESS_MIND_VOICE_BUDGET_PATH,
+  voiceStorageBudget,
   type AuthEnvironmentScope,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -46,6 +48,7 @@ const withRoutes = <A, E>(
           input.onPrewarm?.(request.text);
           return { ms: 1, stored: true, brain: false };
         }),
+      voiceBudget: Effect.succeed(voiceStorageBudget({ storageCapMb: 1_536, ramCapMb: 1_024 })),
     });
     const layerRoutes = MindHttp.layer.pipe(
       Layer.provideMerge(layerMind),
@@ -106,6 +109,19 @@ describe("Tess mind prewarm route", () => {
           const response = yield* Effect.promise(() => postPrewarm(body, call));
           expect(response.status).toBe(400);
         }
+      }),
+    ),
+  );
+
+  it.effect("answers the voice side's caps to a client that may read them", () =>
+    withRoutes({ scopes: [AuthOrchestrationOperateScope] }, (call) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() => call(TESS_MIND_VOICE_BUDGET_PATH));
+        expect(response.status).toBe(200);
+        const budget = (yield* Effect.promise(() => response.json())) as Record<string, unknown>;
+        expect(budget["storageCapMb"]).toBe(1_536);
+        expect(budget["ramCapMb"]).toBe(1_024);
+        expect(Object.keys(budget["tiers"] as object)).toContain("learning_clips");
       }),
     ),
   );
