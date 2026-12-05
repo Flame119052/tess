@@ -40,15 +40,6 @@ const LAN = direct("lan", "http://192.168.1.10:3773/");
 const TAILNET = direct("tailnet", "https://desk.tail1234.ts.net/");
 const PUBLIC = direct("public", "https://desk.example.com/");
 
-function learned(id: string, httpBaseUrl: string): ConnectionRoute {
-  const route = direct(id, httpBaseUrl);
-  const profile = Option.getOrThrow(route.profile) as BearerConnectionProfile;
-  return {
-    target: route.target,
-    profile: Option.some(new BearerConnectionProfile({ ...profile, learned: true })),
-  };
-}
-
 describe("connection routes", () => {
 
   it("knows which addresses reach the same machine on every network", () => {

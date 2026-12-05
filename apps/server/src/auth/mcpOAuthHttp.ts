@@ -16,13 +16,11 @@ import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 
-import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import * as McpOAuth from "./McpOAuth.ts";
 import { renderErrorPage } from "./mcpOAuthHtml.ts";
 
 const APPROVAL_PAGE_PATH = "/connect-agent";
-const HOSTED_APPROVAL_PATH = "/approve-agent";
 
 const PAGE_HEADERS = {
   "content-security-policy":
@@ -74,7 +72,6 @@ export const layer = HttpApiBuilder.group(
   Effect.fnUntraced(function* (handlers) {
     const oauth = yield* McpOAuth.McpOAuth;
     const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
-    const serverEnvironment = yield* ServerEnvironment.ServerEnvironmentIdentity;
     const protectedResource = () =>
       requestUrls.pipe(Effect.map(McpOAuth.protectedResourceMetadata));
 

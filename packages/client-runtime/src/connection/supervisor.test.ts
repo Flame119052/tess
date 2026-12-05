@@ -15,7 +15,6 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Random from "effect/Random";
 import * as Ref from "effect/Ref";
-import * as References from "effect/References";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Clock from "effect/Clock";
@@ -121,14 +120,6 @@ function blocked(message = "Authentication required.") {
   });
 }
 
-function hostRefusal() {
-  return new ConnectionBlockedError({
-    reason: "authentication",
-    detail: "The environment credential is invalid.",
-    hop: "server",
-  });
-}
-
 function awaitState(
   state: SubscriptionRef.SubscriptionRef<SupervisorConnectionState>,
   predicate: (value: SupervisorConnectionState) => boolean,
@@ -137,18 +128,6 @@ function awaitState(
     Stream.filter(predicate),
     Stream.runHead,
     Effect.map(Option.getOrThrow),
-  );
-}
-
-function recordLogs(logs: Array<unknown>, annotations?: Array<unknown>) {
-  return Logger.layer(
-    [
-      Logger.make(({ message, fiber }) => {
-        logs.push(message);
-        annotations?.push(fiber.getRef(References.CurrentLogAnnotations));
-      }),
-    ],
-    { mergeWithExisting: false },
   );
 }
 

@@ -770,7 +770,6 @@ const PILL_OVERHANG = 9;
 const CARD = { height: 56, twoLines: 68, nameLine: 13 };
 /** Routes enter a card as one bundle: this far apart, and never wider than `spread`. */
 const ROUTE_ENTRY = { pitch: 4, spread: 10 };
-const OFFER = { height: 44 };
 const TARGET = { height: 44 };
 /** `partial` is the room a closed stack adds to say how many of its machines answer. */
 const STACK = { height: 50, partial: 20, lift: 8 };

@@ -1,13 +1,5 @@
-import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
-import * as Option from "effect/Option";
-
 import {
-  BearerConnectionProfile,
-  type ConnectionCatalogEntry
-} from "./catalog.ts";
-import {
-  BearerConnectionTarget,
   ConnectionTransientError,
   type SupervisorConnectionState,
 } from "./model.ts";
@@ -16,26 +8,6 @@ import {
   connectionStatusTitle,
   presentConnectionState,
 } from "./presentation.ts";
-
-const TARGET = new BearerConnectionTarget({
-  environmentId: EnvironmentId.make("environment-1"),
-  label: "Remote environment",
-  connectionId: "connection-1",
-});
-
-const ENTRY: ConnectionCatalogEntry = {
-  target: TARGET,
-  profile: Option.some(
-    new BearerConnectionProfile({
-      connectionId: TARGET.connectionId,
-      environmentId: TARGET.environmentId,
-      label: TARGET.label,
-      httpBaseUrl: "https://environment.example.test",
-      wsBaseUrl: "wss://environment.example.test",
-    }),
-  ),
-  enabled: true,
-};
 
 function supervisorState(overrides: Partial<SupervisorConnectionState>): SupervisorConnectionState {
   return {

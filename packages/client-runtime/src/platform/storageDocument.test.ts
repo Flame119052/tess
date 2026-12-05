@@ -32,8 +32,6 @@ import {
 const decodeConnectionCatalogDocument = Schema.decodeUnknownEffect(ConnectionCatalogDocument);
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
-const decodeCatalogDocument = Schema.decodeUnknownSync(ConnectionCatalogDocument);
-
 const BEARER_TARGET = new BearerConnectionTarget({
   environmentId: ENVIRONMENT_ID,
   label: "Remote",

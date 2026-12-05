@@ -126,9 +126,6 @@ const makeHarness = Effect.fn("TestRemoteAuthorization.makeHarness")(function* (
   };
 });
 
-const requestsTo = (harness: Effect.Success<ReturnType<typeof makeHarness>>, path: string) =>
-  harness.fetch.calls.filter(([url]) => String(url).endsWith(path)).length;
-
 const prepareDirectBearer = Effect.fn("TestRemoteAuthorization.prepareDirectBearer")(function* (
   harness: Effect.Success<ReturnType<typeof makeHarness>>,
   times: number,

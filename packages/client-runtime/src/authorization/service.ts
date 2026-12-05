@@ -9,7 +9,6 @@ import {
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import {
   exchangeRemoteDpopAccessToken,
-  type RemoteEnvironmentAuthError,
   resolveRemoteDpopWebSocketConnectionUrl,
   resolveRemoteWebSocketConnectionUrl,
 } from "./remote.ts";
@@ -108,12 +107,6 @@ export class RemoteEnvironmentAuthorization extends Context.Service<
 const CHECKED_DESCRIPTOR_TTL_NANOS = 5_000_000_000n;
 // A loopback or LAN host answers well inside this, so a dead one frees its attempt sooner.
 const NEARBY_DESCRIPTOR_TIMEOUT_MS = 3_000;
-
-function mapDpopSocketError(error: RemoteEnvironmentAuthError | ConnectionAttemptError) {
-  return error._tag === "ConnectionTransientError" || error._tag === "ConnectionBlockedError"
-    ? error
-    : mapRemoteDpopEnvironmentError(error);
-}
 
 const fetchDescriptor = Effect.fn("clientRuntime.connection.remote.fetchDescriptor")(function* (
   httpBaseUrl: string,
@@ -350,7 +343,8 @@ export const make = Effect.gen(function* () {
       let now = yield* Clock.currentTimeMillis;
       // A direct socket stays open for its session's whole renewal window, so it
       // keeps retrying until a blocked credential.
-      while (direct !== undefined || now < expiresAtEpochMs) {
+      for (;;) {
+        if (direct === undefined && now >= expiresAtEpochMs) break;
         // The floor spaces out retries and keeps a wall-clock jump from spinning.
         const floor = now < expiresAtEpochMs ? 5_000 : DPOP_ACCESS_TOKEN_REFRESH_SKEW_MS;
         yield* Effect.sleep(
