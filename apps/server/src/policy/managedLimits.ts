@@ -1,5 +1,5 @@
 /**
- * managedLimits - what `limits.clients` and `limits.connect` in the managed policy allow, and the
+ * managedLimits - what `limits.clients` in the managed policy allows, and the
  * one error every refusal uses so each transport can show the administrator's organization.
  *
  * @module managedLimits

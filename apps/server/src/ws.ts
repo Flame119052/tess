@@ -872,8 +872,8 @@ function readClientAnalyticsProps(request: HttpServerRequest.HttpServerRequest) 
 }
 
 /**
- * Owners a connecting client reports: its hashed T3 Connect account and its
- * hashed device id. Only hashes are accepted, so a raw id never reaches analytics.
+ * The owner a connecting client reports: its hashed device id. Only hashes are
+ * accepted, so a raw id never reaches analytics.
  */
 function readClientOwners(
   request: HttpServerRequest.HttpServerRequest,
@@ -884,10 +884,7 @@ function readClientOwners(
   }
   const params = url.value.searchParams;
   return (
-    [
-      ["connect", params.get("clientOwner")],
-      ["device", params.get("clientDevice")],
-    ] as const
+    [["device", params.get("clientDevice")]] as const
   ).flatMap(([source, ownerId]) =>
     ownerId !== null && isTelemetryIdHash(ownerId) ? [{ source, ownerId }] : [],
   );

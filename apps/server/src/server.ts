@@ -35,7 +35,7 @@ import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "./background/HostPowerMonitor.ts";
 import * as KeepAwake from "./background/KeepAwake.ts";
 import * as ServerConfig from "./config.ts";
-import { removeConnectState } from "./connectCleanup.ts";
+import { removeConnectState, stopOrphanedRelayClients } from "./connectCleanup.ts";
 import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
 import * as ServerHttp from "./http.ts";
 import {
@@ -883,6 +883,7 @@ const layerMakeServer = Layer.unwrap(
     yield* fixPath({ shellEnvironmentPrepared: config.shellEnvironmentPrepared });
     // This fork has no T3 Connect, so the account cache its desktop sign-in left is removed.
     yield* removeConnectState(config.stateDir);
+    yield* stopOrphanedRelayClients(config.stateDir);
 
     const layerHttpListening = Layer.effectDiscard(
       Effect.gen(function* () {
