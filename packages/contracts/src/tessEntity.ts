@@ -554,6 +554,11 @@ export const TESS_ENTITY_PERSONALITY_ARTIFACTS = [
   "rsi-ledger.jsonl",
 ] as const;
 
+/** Reserved portable snapshot prefix for voice profiles, call templates, and learned voice
+ * preferences. Scene moments, zones, sources, and learning clips are room/machine state and are
+ * deliberately not captured under this prefix. */
+export const TESS_ENTITY_VOICE_STORE_ARTIFACT_PREFIX = "voice-stores/";
+
 /** Server-owned settings that are part of Tess herself rather than the machine she is using. */
 export const TessEntityPortableSettings = Schema.Struct({
   tessRuntime: TessRuntimeConfig,

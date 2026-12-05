@@ -126,6 +126,7 @@ export type EnvironmentTtsStatus = typeof EnvironmentTtsStatus.Type;
 export const EnvironmentTtsSynthesizeRequest = Schema.Struct({
   text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_000)),
   tierId: Schema.optionalKey(TtsOutputTierId),
+  direction: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(240))),
   voiceId: Schema.optionalKey(TtsVoiceId),
   rate: Schema.optionalKey(TtsRate),
   modelId: Schema.optionalKey(TtsModelId),

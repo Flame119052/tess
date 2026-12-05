@@ -8,7 +8,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
-import { beforeEach, expect, vi } from "vite-plus/test";
+import { afterEach, beforeEach, expect, vi } from "vite-plus/test";
 
 import * as ServerSettings from "../serverSettings.ts";
 import { SYSTEM_TTS_MODEL_ID } from "./ttsModel.ts";
@@ -69,7 +69,10 @@ const storeLayer = Layer.succeed(
   }),
 );
 
-const makeLayer = (platform: NodeJS.Platform = "darwin") => {
+const makeLayer = (
+  platform: NodeJS.Platform = "darwin",
+  settingsOverrides: Parameters<typeof ServerSettings.layerTest>[0] = {},
+) => {
   const base = Layer.mergeAll(
     NodeServices.layer,
     VoiceMemoryCoordinator.layer,
@@ -79,11 +82,16 @@ const makeLayer = (platform: NodeJS.Platform = "darwin") => {
       ttsVoiceId: "af_heart",
       ttsRate: 1.0,
       ttsModelUnloadTimeout: "min_2",
+      ...settingsOverrides,
     }),
     Layer.succeed(HostProcess.Platform, platform),
   );
   return TtsService.layer.pipe(Layer.provideMerge(base));
 };
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -199,6 +207,39 @@ it.effect("routes the single tts_output contract through the low-tier registry c
       rate: 1.0,
     });
   }).pipe(Effect.provide(makeLayer("darwin"))),
+);
+
+it.effect(
+  "routes expressive cloud speech through provider adapters without exposing provider choice",
+  () =>
+    Effect.gen(function* () {
+      const cloudAudio = new Uint8Array([0x49, 0x44, 0x33, 4, 5]);
+      const fetchMock = vi.fn(async () => new Response(cloudAudio, { status: 200 }));
+      vi.stubGlobal("fetch", fetchMock);
+      const tts = yield* TtsService.TtsService;
+
+      const audio = yield* tts.synthesize({
+        text: "A warmer hello.",
+        tierId: "cloud-expressive",
+        direction: "warm",
+      });
+
+      expect(audio).toEqual(cloudAudio);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0]! as unknown as [string, { body: string }];
+      expect(url).toContain("/v1/text-to-speech/");
+      expect(JSON.parse(init.body)).toMatchObject({
+        text: "A warmer hello.",
+        model_id: "eleven_v4_turbo",
+      });
+      expect(mocks.loadNativeTtsWorker).not.toHaveBeenCalled();
+    }).pipe(
+      Effect.provide(
+        makeLayer("darwin", {
+          cloudSpeechCredentials: { eleven: "eleven-key" },
+        }),
+      ),
+    ),
 );
 
 it.effect("refuses a registered tier that has no installed runtime adapter yet", () =>

@@ -354,6 +354,10 @@ describe("TessEntityService", () => {
         yield* vps.service.recoverNow;
         expect(yield* imac.service.getStatus).toMatchObject({ activeHostId: "imac" });
         expect(yield* vps.service.getStatus).toMatchObject({ activeHostId: "vps" });
+        yield* Ref.set(imac.provider.state, portable("imac owner state"));
+        yield* imac.service.publishLocalState();
+        yield* Ref.set(vps.provider.state, portable("vps owner state"));
+        yield* vps.service.publishLocalState();
 
         yield* imac.service.setMembership({
           voters: ["imac", "vps"],
@@ -368,6 +372,11 @@ describe("TessEntityService", () => {
         expect(vpsStatus.activeHostId).toBe("imac");
         expect(vpsStatus.lease?.generation).toBe(2);
         expect(yield* Ref.get(vps.provider.mode)).toBe("standby");
+        yield* imac.service.heartbeatNow;
+        expect(conversationText(yield* Ref.get(vps.provider.state))).toContain("imac owner state");
+        expect(conversationText(yield* Ref.get(vps.provider.state))).not.toContain(
+          "vps owner state",
+        );
       }),
     ),
   );

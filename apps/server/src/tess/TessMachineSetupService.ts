@@ -25,6 +25,7 @@ import * as ServerSelfUpdate from "../cloud/selfUpdate.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TtsModelStore from "../speech/TtsModelStore.ts";
+import { cloudCredentialConfiguredForModel } from "../speech/ttsRuntimeAdapters.ts";
 import { getTtsModel } from "../speech/ttsModel.ts";
 
 export class TessMachineSetupError extends Schema.TaggedError<TessMachineSetupError>()(
@@ -196,16 +197,23 @@ export const layer: Layer.Layer<
         const configured = model.environmentVariable
           ? process.env[model.environmentVariable]
           : undefined;
+        const command = model.commandEnvironmentVariable
+          ? process.env[model.commandEnvironmentVariable]
+          : undefined;
         installed =
-          configured !== undefined && configured.trim().length > 0 && nonEmptyFile(configured);
+          configured !== undefined &&
+          configured.trim().length > 0 &&
+          nonEmptyFile(configured) &&
+          command !== undefined &&
+          command.trim().length > 0;
         detail = installed
           ? null
-          : `${model.environmentVariable ?? "The model path"} does not point at an installed file.`;
+          : `${model.environmentVariable ?? "The model path"} or ${model.commandEnvironmentVariable ?? "runtime command"} is not configured.`;
       } else if (model.installAdapter === "external-service") {
-        installed = model.secretEnvironmentVariables.every(
-          (name) => (process.env[name] ?? "").trim().length > 0,
-        );
-        detail = installed ? null : `Missing ${model.secretEnvironmentVariables.join(", ")}.`;
+        installed = cloudCredentialConfiguredForModel(model, settings);
+        detail = installed
+          ? null
+          : `Missing ${model.settingsCredentialKey ? `${model.settingsCredentialKey} credential or ` : ""}${model.secretEnvironmentVariables.join(", ")}.`;
       } else {
         detail = `${model.label} is registered for a future Voice Lab runtime.`;
       }
@@ -220,13 +228,12 @@ export const layer: Layer.Layer<
     });
 
     const inspectAllModels = (settings: unknown) =>
-      Effect.all(
-        MODEL_REGISTRY.map((model) => inspectModel(model, settings)),
-        { concurrency: 1 },
-      );
+      Effect.forEach(MODEL_REGISTRY, (model) => inspectModel(model, settings), {
+        concurrency: 1,
+      });
 
     const tierReadiness = (models: readonly TessEntityModelReadiness[]) => {
-      const freeMb = NodeOS.freemem() / (1024 * 1024);
+      const freeMb = simulation ? 4096 : NodeOS.freemem() / (1024 * 1024);
       const byId = new Map(models.map((model) => [model.modelId, model]));
       return TTS_OUTPUT_TIER_REGISTRY.map((tier) => {
         const candidates = tier.candidateModelIds.flatMap((id) => {

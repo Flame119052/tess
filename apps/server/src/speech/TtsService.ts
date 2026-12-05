@@ -33,6 +33,7 @@ import {
   type TtsModelDefinition,
 } from "./ttsModel.ts";
 import * as TtsModelStore from "./TtsModelStore.ts";
+import { synthesizeRegisteredTierTts } from "./ttsRuntimeAdapters.ts";
 import { loadNativeTtsWorker, synthesizeWithMacOsSay, type LoadedTtsWorker } from "./ttsWorker.ts";
 import * as VoiceMemoryCoordinator from "./VoiceMemoryCoordinator.ts";
 
@@ -472,11 +473,6 @@ const make = Effect.gen(function* () {
           : tier.candidateModelIds
               .map((modelId) => modelRegistryEntry(modelId)?.runtimeModelId)
               .find((modelId) => modelId !== undefined);
-      if (tier !== undefined && tierRuntimeModelId === undefined && request.modelId === undefined) {
-        return yield* new TtsModelNotFoundError({
-          modelId: `tts-output-tier:${tier.id}`,
-        });
-      }
       const definition = selectedModel(
         request.modelId ?? tierRuntimeModelId ?? settings.ttsModelId,
       );
@@ -489,6 +485,22 @@ const make = Effect.gen(function* () {
       yield* memory.setActive("tts", true);
 
       return yield* Effect.gen(function* () {
+        if (tier !== undefined && request.modelId === undefined) {
+          const adaptedAudio = yield* Effect.tryPromise({
+            try: (signal) =>
+              synthesizeRegisteredTierTts({
+                tier,
+                settings,
+                text,
+                rate,
+                direction: request.direction,
+                signal: AbortSignal.any([signal, lifetime.signal]),
+                hasLocalRuntimeFallback: tierRuntimeModelId !== undefined,
+              }),
+            catch: (cause) => ttsError("registry synthesis", cause),
+          });
+          if (adaptedAudio !== undefined) return adaptedAudio;
+        }
         const installedModelPath =
           definition.engine === "system" || !definition.modelFile
             ? undefined

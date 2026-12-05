@@ -643,6 +643,26 @@ describe("Tess entity two real servers", () => {
         }
       });
 
+      const activeVoiceStore = NodePath.join(
+        active.home,
+        "userdata",
+        "tess",
+        "voice-stores",
+        "call-templates",
+        "owner.json",
+      );
+      await NodeFSP.mkdir(NodePath.dirname(activeVoiceStore), { recursive: true });
+      await NodeFSP.writeFile(activeVoiceStore, JSON.stringify({ exemplars: ["desk-call"] }));
+      const targetSceneStore = NodePath.join(
+        standby.home,
+        "userdata",
+        "tess",
+        "scene",
+        "zones.json",
+      );
+      await NodeFSP.mkdir(NodePath.dirname(targetSceneStore), { recursive: true });
+      await NodeFSP.writeFile(targetSceneStore, JSON.stringify({ zones: ["desk"] }));
+
       const moved = await api<{ status: TessEntityStatus }>(standby, TESS_ENTITY_MOVE_PATH, {
         method: "POST",
         body: { targetHostId, reason: "integration-move-from-standby" },
@@ -679,6 +699,27 @@ describe("Tess entity two real servers", () => {
       expect((targetSettings.tessRuntime as Record<string, unknown> | undefined)?.apiKey).toBe(
         "••••••",
       );
+      await waitFor("the portable voice store to arrive on the move target", async () => {
+        try {
+          const movedVoiceStore = await NodeFSP.readFile(
+            NodePath.join(
+              standby.home,
+              "userdata",
+              "tess",
+              "voice-stores",
+              "call-templates",
+              "owner.json",
+            ),
+            "utf8",
+          );
+          return movedVoiceStore.includes("desk-call") ? true : null;
+        } catch {
+          return null;
+        }
+      });
+      expect(JSON.parse(await NodeFSP.readFile(targetSceneStore, "utf8"))).toEqual({
+        zones: ["desk"],
+      });
       const targetEntityStore = await NodeFSP.readFile(
         NodePath.join(standby.home, "userdata", "tess", "entity", "entity-store.json"),
         "utf8",

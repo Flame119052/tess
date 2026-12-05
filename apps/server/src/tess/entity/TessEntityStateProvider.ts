@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDateInEffect:off -- migration artifacts are byte-for-byte files, so their checksums use Node crypto.
 import {
   TESS_ENTITY_PERSONALITY_ARTIFACTS,
+  TESS_ENTITY_VOICE_STORE_ARTIFACT_PREFIX,
   type TessEntityArtifact,
   type TessEntityPartialReply,
   type TessEntityPortableState,
@@ -205,6 +206,17 @@ export const layerRuntimeStateProvider = Layer.effect(
           files.push({ relativePath, absolutePath });
         }
       }
+      const voiceStoreRoot = path.join(tessDir, "voice-stores");
+      const voiceStoreFiles = yield* Effect.try({
+        try: () => listTessHomeFiles(voiceStoreRoot),
+        catch: (cause) => providerError("capture", cause),
+      });
+      for (const relativePath of voiceStoreFiles) {
+        files.push({
+          relativePath: `${TESS_ENTITY_VOICE_STORE_ARTIFACT_PREFIX}${relativePath}`,
+          absolutePath: path.join(voiceStoreRoot, relativePath),
+        });
+      }
       const homeRoot = tessHomeRootFor(config.baseDir);
       const homeFiles = yield* Effect.try({
         try: () => listTessHomeFiles(homeRoot),
@@ -333,6 +345,9 @@ export const layerRuntimeStateProvider = Layer.effect(
             Effect.gen(function* () {
               const archiveFile = artifact.path.match(/^session-archives\/[^\\/]+\.json$/);
               const homeArtifact = artifact.path.startsWith(HOME_ARTIFACT_PREFIX);
+              const voiceStoreArtifact = artifact.path.startsWith(
+                TESS_ENTITY_VOICE_STORE_ARTIFACT_PREFIX,
+              );
               const expectedPath =
                 artifact.path === "traces.jsonl" ||
                 artifact.path === "sessions.jsonl" ||
@@ -341,7 +356,8 @@ export const layerRuntimeStateProvider = Layer.effect(
                 artifact.path === "rsi-ledger.jsonl" ||
                 artifact.path === "entity/fallback-auth.json" ||
                 archiveFile !== null ||
-                homeArtifact;
+                homeArtifact ||
+                voiceStoreArtifact;
               if (!safeArtifactPath(artifact.path) || !expectedPath) {
                 return yield* providerError("restore", `Unsafe artifact path ${artifact.path}`);
               }
@@ -376,6 +392,14 @@ export const layerRuntimeStateProvider = Layer.effect(
               yield* fs.remove(path.join(archiveDir, entry), { force: true });
             }
           }
+        }
+
+        const voiceStoreRoot = path.join(tessDir, "voice-stores");
+        if (NodeFS.existsSync(voiceStoreRoot)) {
+          yield* Effect.try({
+            try: () => NodeFS.rmSync(voiceStoreRoot, { recursive: true, force: true }),
+            catch: (cause) => providerError("restore", cause),
+          });
         }
 
         const homeRoot = tessHomeRootFor(config.baseDir);

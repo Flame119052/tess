@@ -546,10 +546,15 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         `Change ${change.sequence} carries generation ${change.generation}, but this host already has generation ${existing.generation} at that sequence.`,
       );
     }
+    const replacesDivergentHistory =
+      existing !== undefined &&
+      change.generation < current.highestGeneration &&
+      fencedHistory(current, change.sequence, change.generation);
     if (
       existing !== undefined &&
       existing.generation === change.generation &&
-      encodePortableState(existing.state) !== encodePortableState(change.state)
+      encodePortableState(existing.state) !== encodePortableState(change.state) &&
+      !replacesDivergentHistory
     ) {
       return yield* entityError(
         "invalid_state",
@@ -574,7 +579,8 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       changes: appendChange(
         state.changes.filter(
           (candidate) =>
-            candidate.sequence < change.sequence || candidate.generation >= change.generation,
+            candidate.sequence !== change.sequence &&
+            (candidate.sequence < change.sequence || candidate.generation >= change.generation),
         ),
         change,
       ),

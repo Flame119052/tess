@@ -1447,6 +1447,9 @@ export const CloudSpeechCredentials = Schema.Struct({
   openai: CloudSpeechCredential,
   xai: CloudSpeechCredential,
   openrouter: CloudSpeechCredential,
+  eleven: CloudSpeechCredential,
+  cartesia: CloudSpeechCredential,
+  inworld: CloudSpeechCredential,
 });
 
 export const ServerSettings = Schema.Struct({
@@ -2009,6 +2012,9 @@ export const ServerSettingsPatch = Schema.Struct({
       openai: Schema.optionalKey(SettingsSecretValue),
       xai: Schema.optionalKey(SettingsSecretValue),
       openrouter: Schema.optionalKey(SettingsSecretValue),
+      eleven: Schema.optionalKey(SettingsSecretValue),
+      cartesia: Schema.optionalKey(SettingsSecretValue),
+      inworld: Schema.optionalKey(SettingsSecretValue),
     }),
   ),
   speechModelId: Schema.optionalKey(Schema.String),

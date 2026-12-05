@@ -64,6 +64,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TessEntityAuthService from "./entity/TessEntityAuthService.ts";
 import * as TessEntityService from "./entity/TessEntityService.ts";
 import * as TessEntityTransport from "./entity/TessEntityTransport.ts";
+import * as TessMachineSetupServiceModule from "./TessMachineSetupService.ts";
 import * as TessHttp from "./http.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
@@ -416,8 +417,10 @@ const withServer = <A, E, R>(
           Layer.mock(ServerEnvironment.ServerEnvironment)({}),
           Layer.mock(DirectEndpoints.DirectEndpoints)({}),
           Layer.mock(PeerLinks.PeerLinks)({}),
+          Layer.mock(TessMachineSetupServiceModule.TessMachineSetupService)({}),
         ),
       ),
+      Layer.provideMerge(layerEntityTransportTest),
       // Needs the FileSystem from NodeServices above, so it cannot sit in the same mergeAll.
       Layer.provideMerge(ServerConfig.layerTest(directory, { prefix: "tess-http-entity-" })),
       // `toWebHandler` builds its layer up front, so the handler carries its own host services.
