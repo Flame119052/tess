@@ -1398,6 +1398,9 @@ const make = Effect.gen(function* () {
                           .slice(-5)
                           .map((m) => (typeof m.content === "string" ? m.content : "")),
                         assistantText: finalText,
+                        // This path only runs for a turn Tess was asked to answer, so it is aimed
+                        // at her; the voice stack's triage path prewarms and never ingests.
+                        aimedAtTess: true,
                         ...(outcome === "aborted"
                           ? { outcome: "cancelled" as const }
                           : outcome === "error" || outcome === "denied"

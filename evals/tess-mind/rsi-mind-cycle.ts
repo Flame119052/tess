@@ -32,7 +32,6 @@ const { values } = NodeUtil.parseArgs({
   },
 });
 const MAX_VARIANTS = Math.min(6, Number(values.variants));
-const VOICE_BUDGET = 520;
 
 interface Variant {
   readonly rationale: string;
@@ -77,7 +76,8 @@ function parseVariants(text: string, base: Variant): Variant[] {
     const m = (item.memories ?? {}) as Record<string, number>;
     const knobs = sanitizeContextPolicy({
       ...base.knobs,
-      voiceTotalBytes: Number(item.voiceTotalBytes ?? base.knobs.voiceTotalBytes),
+      // The byte budget is never the loop's to move, whatever the researcher proposes.
+      voiceTotalBytes: base.knobs.voiceTotalBytes,
       slots: {
         ...base.knobs.slots,
         memories: {
@@ -89,7 +89,7 @@ function parseVariants(text: string, base: Variant): Variant[] {
       },
     });
     // The voice budget is a product constraint, not a knob the loop may trade away.
-    if (knobs.voiceTotalBytes > VOICE_BUDGET) return [];
+    if (knobs.voiceTotalBytes !== base.knobs.voiceTotalBytes) return [];
     return [
       {
         rationale: String(item.rationale ?? "").slice(0, 200),
@@ -118,7 +118,7 @@ try {
   const brief = {
     task: "Tune Tess's voice-turn memory policy so more turns get a memory from the same conversation, without padding turns with unrelated ones.",
     hardLimits: {
-      voiceTotalBytes: `<= ${VOICE_BUDGET}`,
+      voiceTotalBytes: `${base.knobs.voiceTotalBytes} (fixed; never propose a change)`,
       "memories.maxItems": "0-8",
       "memories.voiceBytes": "0-400",
       "memories.minRelevance": "0-1",
@@ -149,7 +149,7 @@ try {
       },
       {
         role: "user",
-        content: `${JSON.stringify(brief, null, 1)}\n\nReturn a JSON array of up to ${MAX_VARIANTS} variants, each {"rationale": string, "voiceTotalBytes": number, "memories": {"minRelevance": number, "maxItems": number, "voiceBytes": number}, "retrieval": {"minRelevance": number, "rrfK": number, "vectorWeight": number, "ftsWeight": number}}.`,
+        content: `${JSON.stringify(brief, null, 1)}\n\nReturn a JSON array of up to ${MAX_VARIANTS} variants, each {"rationale": string, "memories": {"minRelevance": number, "maxItems": number, "voiceBytes": number}, "retrieval": {"minRelevance": number, "rrfK": number, "vectorWeight": number, "ftsWeight": number}}. Never propose voiceTotalBytes: the byte budget is fixed.`,
       },
     ],
     { maxTokens: 900, temperature: 0.7, usage, privateData: true, cacheTag: "rsi-mind-v1" },
@@ -167,7 +167,8 @@ try {
     if (objective(c) > objective(baseCheap)) {
       const g = await score(index, gate, v);
       entry.gate = g;
-      entry.kept = objective(g) > objective(baseGate) && g.meanBytes <= VOICE_BUDGET;
+      // Acceptance uses the shipped voice total, which the loop may not change.
+      entry.kept = objective(g) > objective(baseGate) && g.meanBytes <= base.knobs.voiceTotalBytes;
       if (entry.kept)
         accepted.push({
           rationale: v.rationale,

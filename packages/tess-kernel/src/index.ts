@@ -202,6 +202,27 @@ export {
 } from "./mind/MindStores.ts";
 export { classifyTurn, type TurnSignals } from "./mind/Signals.ts";
 export {
+  resolveQuery,
+  selectMemories,
+  selectionForMode,
+  selectionForSlot,
+  sanitizeSelectionSettings,
+  startDeadline,
+  deadlineFor,
+  InjectionJournal,
+  SpeculativeRetrieval,
+  DEFAULT_SELECTION_SETTINGS,
+  type DropReason,
+  type InjectionSignal,
+  type ResolvedQuery,
+  type RetrievalDeadline,
+  type SelectedMemory,
+  type SelectionCandidate,
+  type SelectionResult,
+  type SelectionSettings,
+  type SpeculativeMatch,
+} from "./mind/AdaptiveRetrieval.ts";
+export {
   policyProbeSet,
   splitProbeIds,
   policyNeighbors,

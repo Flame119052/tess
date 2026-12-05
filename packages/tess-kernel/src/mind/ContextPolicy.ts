@@ -5,6 +5,7 @@ import type { MemorySubject } from "../memory/MemoryStore.ts";
 export const CONTEXT_SLOTS = [
   "now",
   "tess_state",
+  "scene",
   "owner_mood",
   "profile",
   "preferences",
@@ -71,6 +72,15 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyKnobs = {
       halfLifeHours: 0.25,
     }),
     tess_state: slot({ trigger: "every_turn", priority: 97, voiceBytes: 90, textBytes: 140 }),
+    // The voice stack's short scene summary inside the 640 B budget. Its bytes are held back from
+    // the other slots even while nothing fills it, so a scene can never arrive with nowhere to go.
+    scene: slot({
+      trigger: "every_turn",
+      priority: 95,
+      voiceBytes: 100,
+      textBytes: 0,
+      maxItems: 1,
+    }),
     pending_notifications: slot({
       trigger: "notable",
       priority: 96,
@@ -107,17 +117,19 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyKnobs = {
       textBytes: 120,
       halfLifeHours: 0.17,
     }),
-    // Several short snippets beat one long one: tuned on the real-thread dev split.
+    // Several short snippets beat one long one: tuned on the real-thread dev split. Text gets room
+    // for eight of them out of the 2,400 B total now that selection decides how many earn a place;
+    // voice keeps its 240 B, because its first word is the tightest budget of all.
     memories: slot({
       trigger: "relevant",
       priority: 84,
       voiceBytes: 240,
-      textBytes: 600,
+      textBytes: 1500,
       voiceItemBytes: 75,
       textItemBytes: 150,
       minRelevance: 0.5,
       halfLifeHours: 24 * 180,
-      maxItems: 4,
+      maxItems: 8,
     }),
     project_memory: slot({
       trigger: "relevant",
@@ -226,7 +238,7 @@ export function contentWords(text: string): Set<string> {
   );
 }
 
-const trigrams = (text: string) => {
+export const trigrams = (text: string) => {
   const w = words(text);
   const out = new Set<string>();
   if (w.length < 3) {
@@ -396,6 +408,10 @@ export function planContext(input: {
   const knobs = sanitizeContextPolicy(input.knobs ?? DEFAULT_CONTEXT_POLICY);
   const voice = input.mode === "voice";
   const total = voice ? knobs.voiceTotalBytes : knobs.textTotalBytes;
+  // The scene slot's bytes stay its own: another slot may not spend the room a scene summary will
+  // need, so the total is never quietly overcommitted while the scene is still empty.
+  const scene = knobs.slots.scene;
+  const reserved = scene.enabled ? (voice ? scene.voiceBytes : scene.textBytes) : 0;
   const windowGrams = trigrams(input.windowText);
   const selectedGrams = new Set<string>();
   const decisions: ContextDecision[] = [];
@@ -490,7 +506,8 @@ export function planContext(input: {
     }
     const lineBytes = bytes + (entry.lines.length ? 3 : 0);
     const label = entry.lines.length === 0 ? Buffer.byteLength(`${slotLabel(c.slot)}: `) + 1 : 0;
-    if (entry.bytes + lineBytes > slotBudget || used + lineBytes + label > total) {
+    const allowance = c.slot === "scene" ? total : total - reserved;
+    if (entry.bytes + lineBytes > slotBudget || used + lineBytes + label > allowance) {
       decide("over_budget");
       continue;
     }
@@ -523,6 +540,8 @@ export function slotLabel(slot: ContextSlot): string {
       return "Now";
     case "tess_state":
       return "Tess";
+    case "scene":
+      return "Scene";
     case "owner_mood":
       return "Krish's voice";
     case "profile":

@@ -27,7 +27,8 @@
     "tess-mind:prefeval": "node tess-mind/prefeval.ts",
     "tess-mind:locomo": "node tess-mind/locomo.ts",
     "tess-mind:judge-agreement": "node tess-mind/judge-agreement.ts",
-    "tess-mind:mind-policy-cycle": "node tess-mind/mind-policy-cycle.ts"
+    "tess-mind:mind-policy-cycle": "node tess-mind/mind-policy-cycle.ts",
+    "tess-mind:adaptive-retrieval": "node tess-mind/adaptive-retrieval.ts"
   },
   "dependencies": {
     "@effect/platform-node": "catalog:",

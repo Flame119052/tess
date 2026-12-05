@@ -106,6 +106,16 @@ export class MindReviewJournal {
     return this.get(id)!;
   }
 
+  /** The latest entry a subsystem filed for one of its own changes, by that subsystem's id. */
+  find(system: MindReviewSystem, refId: string): MindReviewEntry | null {
+    const r = this.#db.sql
+      .prepare(
+        "SELECT * FROM mind_reviews WHERE system=? AND ref_id=? ORDER BY created DESC, revision DESC LIMIT 1",
+      )
+      .get(system, refId);
+    return r ? row(r) : null;
+  }
+
   get(id: string): MindReviewEntry | null {
     const r = this.#db.sql.prepare("SELECT * FROM mind_reviews WHERE id=?").get(id);
     return r ? row(r) : null;

@@ -23,6 +23,7 @@ import {
 } from "@t3tools/contracts";
 import {
   classifyTurn,
+  contentWords,
   DEFAULT_CONTEXT_POLICY,
   DEFAULT_RETRIEVAL_SETTINGS,
   sanitizeRetrievalSettings,
@@ -41,6 +42,7 @@ import {
   planContext,
   memoryCandidates,
   preferenceCandidates,
+  snippet,
   extractPreferences,
   annotateRelativeDates,
   PREFERENCE_FACETS,
@@ -49,7 +51,18 @@ import {
   scopesFor,
   TRAIT_FACETS,
   sanitizeContextPolicy,
+  sanitizeSelectionSettings,
+  DEFAULT_SELECTION_SETTINGS,
+  deadlineFor,
+  resolveQuery,
+  selectMemories,
+  selectionForMode,
+  selectionForSlot,
+  SpeculativeRetrieval,
   type ContextCandidate,
+  type ResolvedQuery,
+  type SelectionSettings,
+  type SelectedMemory,
   type ContextPlan,
   type ContextPolicyKnobs,
   type MemorySubject,
@@ -57,7 +70,9 @@ import {
   type MindErasureResult,
   type MindStores,
   type MoodReading,
+  type GraphFact,
   type RetrievedMemory,
+  type RetrievalSettings,
 } from "@t3tools/tess-kernel";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -91,11 +106,16 @@ export class TessMindError extends Schema.TaggedError<TessMindError>()("TessMind
 const KV_ROLES = "mind.roles";
 const KV_POLICY = "mind.contextPolicy";
 const KV_RETRIEVAL = "mind.retrieval";
+const KV_SELECTION = "mind.selection";
 const KV_DREAM_PROMPT = "mind.dreamPrompt";
 const KV_MOOD = "mind.mood.latest";
 const usageKey = (day: string) => `mind.usage.${day}`;
 const MOOD_FRESH_MS = 10 * 60_000;
 const DREAM_BATCH = 60;
+/** A draft request may spend longer than a live turn; it never delays one. */
+const PREWARM_BUDGET_MS = 400;
+/** A lookup this soon after an injection is treated as the injection having missed. */
+const MISS_WINDOW_MS = 90_000;
 
 export interface TessMindContextInput {
   readonly input: string;
@@ -136,6 +156,11 @@ export class TessMindService extends Context.Service<
       readonly recentUserTexts: ReadonlyArray<string>;
       readonly assistantText?: string;
       readonly outcome?: "success" | "failure" | "cancelled";
+      /**
+       * False for speech that was not aimed at her (overheard, or routed to triage). Such a turn is
+       * never judged, so no feedback is recorded about memories it happened to be shown.
+       */
+      readonly aimedAtTess?: boolean;
     }) => Effect.Effect<void>;
     readonly voiceAffect: (input: {
       readonly subject: MemorySubject;
@@ -157,9 +182,24 @@ export class TessMindService extends Context.Service<
       readonly sceneState: TessSceneState;
     }) => Effect.Effect<TessSceneToleranceResponse, TessMindError>;
     readonly localModelOptions: Effect.Effect<TessMindLocalModelsResponse, TessMindError>;
-    readonly contextPlan: (
-      input: TessMindContextInput,
-    ) => Effect.Effect<ContextPlan & { readonly ms: number }>;
+    readonly contextPlan: (input: TessMindContextInput) => Effect.Effect<
+      ContextPlan & {
+        readonly ms: number;
+        /** What retrieval cost the turn, and whether it came from cache or ran out of budget. */
+        readonly retrieval: {
+          readonly ms: number;
+          readonly cacheHit: boolean;
+          readonly deadlineHit: boolean;
+        };
+      }
+    >;
+    /**
+     * Runs retrieval for text that is still being spoken or typed, so the final turn starts warm.
+     * Fire and forget: nothing the turn does waits on it.
+     */
+    readonly prewarmContext: (
+      input: Pick<TessMindContextInput, "input" | "mode" | "subject" | "sessionStart">,
+    ) => Effect.Effect<{ readonly ms: number; readonly stored: boolean }, TessMindError>;
     readonly contextPreview: (
       input: Omit<TessMindContextInput, "windowText">,
     ) => Effect.Effect<TessMindContextPreview>;
@@ -199,6 +239,7 @@ export class TessMindService extends Context.Service<
     readonly updateSettings: (input: {
       readonly contextPolicy?: string;
       readonly retrieval?: string;
+      readonly selection?: string;
       readonly dreamPrompt?: string;
       readonly reset?: boolean;
       readonly expectedRevision: number;
@@ -237,13 +278,24 @@ const parseJson = <T>(text: string | undefined, fallback: T): T => {
 
 const sanitizeRetrieval = sanitizeRetrievalSettings;
 
+/** Cross-encoder logits become 0..1 so they can share one scale with calibrated relevance. */
+const sigmoid = (logit: number) => 1 / (1 + Math.exp(-logit));
+
+/** A retrieval done ahead of the turn, keyed by mode, subject and settings so it cannot go stale. */
+interface WarmRetrieval {
+  readonly pool: readonly RetrievedMemory[];
+  readonly scores: ReadonlyMap<string, number> | null;
+  readonly facts: readonly GraphFact[];
+  readonly resolved: ResolvedQuery;
+}
+
 const embedderDir = (stateDir: string) =>
   process.env.T3_TESS_EMBEDDER_DIR ??
   NodePath.join(stateDir, "tess", "models", "bge-small-en-v1.5");
 const rerankerDir = (stateDir: string) =>
   process.env.T3_TESS_RERANKER_DIR ??
   NodePath.join(stateDir, "tess", "models", "ms-marco-MiniLM-L-6-v2");
-// Cross-encoder candidates per text turn; voice skips reranking to keep its first word fast.
+// Voice skips the cross-encoder to keep its first word fast; text pays for it, off the deadline.
 const RERANK_POOL = 30;
 
 export const layer = Layer.effect(
@@ -336,12 +388,11 @@ export const layer = Layer.effect(
         catch: () => null,
       }).pipe(Effect.orElseSucceed(() => null)),
     );
-    /** Reorders retrieved memories by the cross-encoder, keeping `limit`; unchanged without it. */
-    const rerank = <M extends { readonly text: string }>(
+    /** Cross-encoder scores in 0..1 per memory, or none when the model is not installed. */
+    const rerankScores = (
       query: string,
-      memories: ReadonlyArray<M>,
-      limit: number,
-    ) =>
+      memories: ReadonlyArray<{ readonly id: string; readonly text: string }>,
+    ): Effect.Effect<ReadonlyMap<string, number> | null> =>
       reranker.pipe(
         Effect.flatMap((r) =>
           r && memories.length > 1
@@ -353,32 +404,177 @@ export const layer = Layer.effect(
                   ),
                 catch: () => null,
               }).pipe(
-                Effect.map((scores) =>
-                  memories
-                    .map((m, i) => ({ m, s: scores[i]! }))
-                    .toSorted((a, b) => b.s - a.s)
-                    .map((x) => x.m),
-                ),
-                Effect.orElseSucceed(() => memories),
+                Effect.map((scores) => {
+                  const out = new Map<string, number>();
+                  memories.forEach((m, i) => out.set(m.id, sigmoid(scores[i] ?? 0)));
+                  return out;
+                }),
+                Effect.orElseSucceed(() => null),
               )
-            : Effect.succeed(memories),
+            : Effect.succeed(null),
         ),
-        Effect.map((ranked) => ranked.slice(0, limit)),
       );
+    /** Reorders memories by the cross-encoder, keeping `limit`; unchanged without it. */
+    const rerank = <M extends { readonly id: string; readonly text: string }>(
+      query: string,
+      memories: ReadonlyArray<M>,
+      limit: number,
+    ) =>
+      rerankScores(query, memories).pipe(
+        Effect.map((scores) =>
+          scores === null
+            ? memories.slice(0, limit)
+            : memories
+                .map((m) => ({ m, s: scores.get(m.id) ?? 0 }))
+                .toSorted((a, b) => b.s - a.s)
+                .slice(0, limit)
+                .map((x) => x.m),
+        ),
+      );
+
+    /**
+     * Warm results from partial transcripts and repeated turns. The key carries the whole policy, so
+     * a tuned knob or a different mode can never reuse a result computed under other settings.
+     */
+    const speculation = new SpeculativeRetrieval<WarmRetrieval>({
+      maxEntries: 12,
+      ttlMs: 120_000,
+      minChars: 8,
+    });
+    const warmKey = (mode: string, subject: string, settings: PolicySettings) =>
+      `${mode}|${subject}|${policySettingsJson(settings)}`;
+
+    /** What the last turn put in front of the model, per subject, so the reply can be scored against it. */
+    const lastInjection = yield* Ref.make<
+      ReadonlyMap<
+        string,
+        {
+          readonly ids: readonly string[];
+          readonly words: readonly ReadonlySet<string>[];
+          readonly at: number;
+        }
+      >
+    >(new Map());
+
+    /**
+     * A rolled-back knob change restores exactly the settings it replaced. The same handler serves
+     * every settings system, so an accepted automatic change and an owner edit both reverse.
+     */
+    yield* run((mind) => {
+      const revert = (before: string | null) => {
+        if (!before) return;
+        const previous = parseJson<Partial<PolicySettings>>(before, {});
+        if (previous.contextPolicy)
+          mind.kv.set(KV_POLICY, JSON.stringify(sanitizeContextPolicy(previous.contextPolicy)));
+        if (previous.retrieval)
+          mind.kv.set(KV_RETRIEVAL, JSON.stringify(sanitizeRetrieval(previous.retrieval)));
+        if (previous.selection)
+          mind.kv.set(KV_SELECTION, JSON.stringify(sanitizeSelectionSettings(previous.selection)));
+      };
+      for (const system of ["rsi", "context-policy", "retrieval"] as const)
+        mind.reviews.register(system, {
+          revert: (refId) => revert(mind.reviews.find(system, refId)?.before ?? null),
+        });
+    }).pipe(Effect.orElseSucceed(() => undefined));
+
+    /** Query understanding, then one wide scan. The caller bounds it; nothing here waits. */
+    const retrieveFor = Effect.fn("TessMindService.retrieveFor")(function* (input: {
+      text: string;
+      queryEmbedding: Float32Array | undefined;
+      subject: MemorySubject;
+      mode: "voice" | "chat" | "briefing";
+      retrieval: RetrievalSettings;
+      selection: SelectionSettings;
+      recent: readonly string[];
+      now: number;
+    }) {
+      const modeSelection = selectionForMode(input.mode, input.selection);
+      const resolved = yield* run((mind) =>
+        resolveQuery({
+          query: input.text,
+          recentTurns: input.recent,
+          graph: mind.graph,
+          subject: input.subject,
+          now: input.now,
+          settings: modeSelection,
+        }),
+      );
+      const result = yield* run((mind) =>
+        mind.retriever.retrieve({
+          query: resolved.text,
+          queryEmbedding: input.queryEmbedding,
+          subject: input.subject,
+          limit: modeSelection.poolSize,
+          settings: input.retrieval,
+          now: input.now,
+        }),
+      );
+      const scores =
+        input.mode === "voice" ? null : yield* rerankScores(resolved.text, result.memories);
+      return {
+        pool: result.memories,
+        scores,
+        facts: result.facts,
+        resolved,
+      } satisfies WarmRetrieval;
+    });
+
+    /** Keeps what earns its bytes, trimmed to the slot's per-item budget, and nothing more. */
+    const pickMemories = (input: {
+      readonly retrieval: WarmRetrieval;
+      readonly query: string;
+      readonly mode: "voice" | "chat" | "briefing";
+      readonly knobs: ContextPolicyKnobs;
+      readonly selection: SelectionSettings;
+      readonly priors: ReadonlyMap<string, number>;
+    }): ReadonlyArray<SelectedMemory> => {
+      const slot = input.knobs.slots.memories;
+      const itemBytes = input.mode === "voice" ? slot.voiceItemBytes : slot.textItemBytes;
+      const budget = input.mode === "voice" ? slot.voiceBytes : slot.textBytes;
+      const trimBytes = Math.max(
+        60,
+        itemBytes > 0 ? Math.min(itemBytes, budget - 10) : budget - 10,
+      );
+      return selectMemories({
+        candidates: input.retrieval.pool.map((m) => ({
+          id: m.id,
+          text: m.text,
+          relevance: m.relevance,
+          score: m.score,
+          rerank: input.retrieval.scores?.get(m.id) ?? null,
+          pinned: m.pinned,
+          created: m.created,
+          eventAt: m.eventAt,
+        })),
+        query: input.query,
+        settings: selectionForSlot(input.mode, input.selection, slot.maxItems),
+        usefulness: (id) => input.priors.get(id) ?? 0.5,
+        bytesOf: (c) => Buffer.byteLength(snippet(c.text, input.query, trimBytes)),
+        budgetBytes: budget,
+      }).selected;
+    };
 
     const publish = (event: TessMindEvent) => PubSub.publish(events, event).pipe(Effect.ignore);
 
     const readSettings = run((mind) => {
       const policy = mind.kv.get(KV_POLICY);
       const retrieval = mind.kv.get(KV_RETRIEVAL);
+      const selection = mind.kv.get(KV_SELECTION);
       const prompt = mind.kv.get(KV_DREAM_PROMPT);
       return {
         policy: sanitizeContextPolicy(
           parseJson<ContextPolicyKnobs>(policy?.value, DEFAULT_CONTEXT_POLICY),
         ),
         retrieval: sanitizeRetrieval(parseJson(retrieval?.value, DEFAULT_RETRIEVAL_SETTINGS)),
+        selection: sanitizeSelectionSettings(
+          parseJson<SelectionSettings>(selection?.value, DEFAULT_SELECTION_SETTINGS),
+        ),
         dreamPrompt: prompt?.value || DREAM_V2_SYSTEM_PROMPT,
-        revision: (policy?.revision ?? 0) + (retrieval?.revision ?? 0) + (prompt?.revision ?? 0),
+        revision:
+          (policy?.revision ?? 0) +
+          (retrieval?.revision ?? 0) +
+          (selection?.revision ?? 0) +
+          (prompt?.revision ?? 0),
       };
     });
 
@@ -418,6 +614,12 @@ export const layer = Layer.effect(
       "TessMindService.ingestTurn",
     )(function* (input) {
       const turnAt = yield* Clock.currentTimeMillis;
+      if (input.aimedAtTess === false)
+        yield* Ref.update(lastInjection, (current) => {
+          const next = new Map(current);
+          next.delete(input.subject);
+          return next;
+        });
       const signals = classifyTurn({
         text: input.userText,
         recentUserTexts: input.recentUserTexts,
@@ -562,6 +764,55 @@ export const layer = Layer.effect(
           if (Option.isSome(p)) yield* publish({ type: "persona_changed", persona: p.value });
         }
       }
+      // Score the reply against what the turn actually injected. Only ids and signal names are
+      // kept; the reply's words are used here and then dropped.
+      const snapshot =
+        input.aimedAtTess === false
+          ? undefined
+          : (yield* Ref.get(lastInjection)).get(input.subject);
+      if (snapshot) {
+        yield* Ref.update(lastInjection, (current) => {
+          const next = new Map(current);
+          next.delete(input.subject);
+          return next;
+        });
+        const judged = (input.assistantText?.trim().length ?? 0) > 0;
+        const reply = contentWords(input.assistantText ?? "");
+        const used: string[] = [];
+        const unused: string[] = [];
+        snapshot.words.forEach((words, i) => {
+          const id = snapshot.ids[i];
+          if (!id) return;
+          const shared = [...words].filter((w) => reply.has(w)).length;
+          (shared >= 2 ? used : unused).push(id);
+        });
+        yield* run((mind) => {
+          // Without a reply there is nothing to judge: an unanswered turn must not mark its
+          // memories unused, or the prior would drift down on every silent turn.
+          if (judged && used.length > 0)
+            mind.injection.record({
+              subject: input.subject,
+              memoryIds: used,
+              signal: "used",
+              at: turnAt,
+            });
+          if (judged && unused.length > 0)
+            mind.injection.record({
+              subject: input.subject,
+              memoryIds: unused,
+              signal: "unused",
+              at: turnAt,
+            });
+          // A correction on a turn that carried memories is evidence about those memories.
+          if (signals.correction && snapshot.ids.length > 0)
+            mind.injection.record({
+              subject: input.subject,
+              memoryIds: snapshot.ids,
+              signal: "corrected",
+              at: turnAt,
+            });
+        }).pipe(Effect.ignore);
+      }
     });
 
     const latestMood = Effect.flatMap(Clock.currentTimeMillis, (now) =>
@@ -689,6 +940,9 @@ export const layer = Layer.effect(
       const retrieval = Option.isSome(settings)
         ? settings.value.retrieval
         : DEFAULT_RETRIEVAL_SETTINGS;
+      const selection = Option.isSome(settings)
+        ? settings.value.selection
+        : DEFAULT_SELECTION_SETTINGS;
       const personal = input.subject !== "unknown";
       const [queryEmbedding, now, mood, prototypes] = yield* Effect.all(
         [
@@ -703,7 +957,6 @@ export const layer = Layer.effect(
         ],
         { concurrency: "unbounded" },
       );
-      let memories: ReadonlyArray<RetrievedMemory> = [];
       const candidates = yield* run((mind) => {
         const out: ContextCandidate[] = [];
         const reading = mind.persona.read({ ownerMood: input.subject === "owner" ? mood : null });
@@ -780,23 +1033,6 @@ export const layer = Layer.effect(
             subject: input.subject,
           }),
         );
-        const result = mind.retriever.retrieve({
-          query: input.input,
-          queryEmbedding,
-          subject: input.subject,
-          limit: input.mode === "voice" ? 8 : RERANK_POOL,
-          settings: retrieval,
-        });
-        memories = result.memories;
-        for (const f of result.facts)
-          out.push({
-            slot: "graph",
-            id: f.id,
-            text: f.fact,
-            subject: input.subject,
-            relevance: 0.8,
-            observedAt: f.validFrom ?? f.recorded,
-          });
         for (const s of mind.skills.match(input.input, input.subject, 1))
           out.push({
             slot: "skills",
@@ -807,16 +1043,77 @@ export const layer = Layer.effect(
           });
         return out;
       }).pipe(Effect.orElseSucceed((): ContextCandidate[] => []));
-      const ranked = input.mode === "voice" ? memories : yield* rerank(input.input, memories, 8);
-      candidates.push(
-        ...memoryCandidates({
-          memories: ranked,
-          query: input.input,
-          mode: input.mode,
-          knobs,
+
+      // Retrieval is the only part of the plan that can run long, so it is the only part with a
+      // deadline. A warm result from a partial transcript skips it entirely; when the budget runs
+      // out the turn keeps what is ready and never waits.
+      const recent = input.windowText
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0)
+        .slice(-4);
+      const key = warmKey(input.mode, input.subject, {
+        contextPolicy: knobs,
+        retrieval,
+        selection,
+      });
+      const retrievalStarted = yield* Clock.currentTimeMillis;
+      const warm = speculation.get(key, input.input, retrievalStarted);
+      let found = warm?.value ?? null;
+      let cacheHit = found !== null;
+      let deadlineHit = false;
+      if (!found) {
+        const budget = deadlineFor(input.mode);
+        const got = yield* retrieveFor({
+          text: input.input,
+          queryEmbedding,
           subject: input.subject,
-        }),
-      );
+          mode: input.mode,
+          retrieval,
+          selection,
+          recent,
+          now: started,
+        }).pipe(
+          Effect.timeoutOption(`${budget} millis`),
+          Effect.orElseSucceed(() => Option.none<WarmRetrieval>()),
+        );
+        if (Option.isSome(got)) {
+          found = got.value;
+          speculation.put(key, input.input, got.value, retrievalStarted);
+        } else deadlineHit = true;
+      }
+      if (found) {
+        const priors = yield* run((mind) =>
+          mind.injection.usefulnessOf(found!.pool.map((m) => m.id)),
+        ).pipe(Effect.orElseSucceed((): ReadonlyMap<string, number> => new Map()));
+        candidates.push(
+          ...memoryCandidates({
+            // Re-refined against the final words even on a warm hit: the draft is only a prefix.
+            memories: pickMemories({
+              retrieval: found,
+              query: input.input,
+              mode: input.mode,
+              knobs,
+              selection,
+              priors,
+            }),
+            query: input.input,
+            mode: input.mode,
+            knobs,
+            subject: input.subject,
+          }),
+        );
+        for (const f of found.facts)
+          candidates.push({
+            slot: "graph",
+            id: f.id,
+            text: f.fact,
+            subject: input.subject,
+            relevance: 0.8,
+            observedAt: f.validFrom ?? f.recorded,
+          });
+      }
+      const retrievalMs = (yield* Clock.currentTimeMillis) - retrievalStarted;
       const plan = planContext({
         mode: input.mode,
         turnSubject: input.subject,
@@ -826,7 +1123,65 @@ export const layer = Layer.effect(
         knobs,
         now: started,
       });
-      return { ...plan, ms: (yield* Clock.currentTimeMillis) - started };
+      const injected = plan.decisions.filter((d) => d.included && d.slot === "memories");
+      if (injected.length > 0) {
+        const texts = new Map(
+          candidates.filter((c) => c.slot === "memories").map((c) => [c.id, c.text] as const),
+        );
+        yield* Ref.update(lastInjection, (current) =>
+          new Map(current).set(input.subject, {
+            ids: injected.map((d) => d.id),
+            words: injected.map((d) => contentWords(texts.get(d.id) ?? "")),
+            at: started,
+          }),
+        );
+      }
+      return {
+        ...plan,
+        ms: (yield* Clock.currentTimeMillis) - started,
+        retrieval: { ms: retrievalMs, cacheHit, deadlineHit },
+      };
+    });
+
+    /**
+     * Read-only by design: it runs on a partial transcript, possibly overheard, so it reads the
+     * index and fills an in-memory cache and nothing else. No event, memory, review or feedback row
+     * is written, which is also why it takes no `sessionStart`.
+     */
+    const prewarmContext: TessMindService["Service"]["prewarmContext"] = Effect.fn(
+      "TessMindService.prewarmContext",
+    )(function* (input) {
+      // A draft is worth less than a turn: give it room, but never the turn's own deadline.
+      const started = yield* Clock.currentTimeMillis;
+      const settings = yield* readSettings;
+      if (input.subject === "unknown") return { ms: 0 as const, stored: false as const };
+      const warm = yield* retrieveFor({
+        text: input.input,
+        queryEmbedding:
+          settings.retrieval.mode !== "fts" ? yield* embedQuery(input.input) : undefined,
+        subject: input.subject,
+        mode: input.mode,
+        retrieval: settings.retrieval,
+        selection: settings.selection,
+        recent: [],
+        now: started,
+      }).pipe(
+        Effect.timeoutOption(`${PREWARM_BUDGET_MS} millis`),
+        Effect.orElseSucceed(() => Option.none<WarmRetrieval>()),
+      );
+      if (Option.isNone(warm))
+        return { ms: (yield* Clock.currentTimeMillis) - started, stored: false as const };
+      speculation.put(
+        warmKey(input.mode, input.subject, {
+          contextPolicy: settings.policy,
+          retrieval: settings.retrieval,
+          selection: settings.selection,
+        }),
+        input.input,
+        warm.value,
+        started,
+      );
+      return { ms: (yield* Clock.currentTimeMillis) - started, stored: true as const };
     });
 
     const contextPreview: TessMindService["Service"]["contextPreview"] = (input) =>
@@ -858,6 +1213,21 @@ export const layer = Layer.effect(
           }),
         );
         const memories = yield* rerank(input.query, result.memories, limit);
+        // A deep-recall lookup right after an injection means the injection did not answer him.
+        yield* Effect.flatMap(Clock.currentTimeMillis, (now) =>
+          Effect.flatMap(Ref.get(lastInjection), (current) => {
+            const snapshot = current.get(input.subject);
+            if (!snapshot || now - snapshot.at > MISS_WINDOW_MS) return Effect.void;
+            return run((mind) =>
+              mind.injection.record({
+                subject: input.subject,
+                memoryIds: snapshot.ids,
+                signal: "missed",
+                at: now,
+              }),
+            ).pipe(Effect.ignore);
+          }),
+        );
         return {
           hits: memories.map((m) => ({
             id: m.id,
@@ -1080,6 +1450,7 @@ export const layer = Layer.effect(
       Effect.map((s) => ({
         contextPolicy: JSON.stringify(s.policy),
         retrieval: JSON.stringify(s.retrieval),
+        selection: JSON.stringify(s.selection),
         dreamPrompt: s.dreamPrompt,
         revision: s.revision,
       })),
@@ -1096,12 +1467,24 @@ export const layer = Layer.effect(
           detail: "Settings changed since they were read.",
         });
       yield* run((mind) => {
-        const before = JSON.stringify({ policy: current.policy, retrieval: current.retrieval });
+        const before = policySettingsJson({
+          contextPolicy: current.policy,
+          retrieval: current.retrieval,
+          selection: current.selection,
+        });
         if (input.reset) {
           mind.kv.set(KV_POLICY, JSON.stringify(DEFAULT_CONTEXT_POLICY));
           mind.kv.set(KV_RETRIEVAL, JSON.stringify(DEFAULT_RETRIEVAL_SETTINGS));
+          mind.kv.set(KV_SELECTION, JSON.stringify(DEFAULT_SELECTION_SETTINGS));
           mind.kv.set(KV_DREAM_PROMPT, "");
         }
+        if (input.selection !== undefined)
+          mind.kv.set(
+            KV_SELECTION,
+            JSON.stringify(
+              sanitizeSelectionSettings(parseJson(input.selection, DEFAULT_SELECTION_SETTINGS)),
+            ),
+          );
         if (input.contextPolicy !== undefined)
           mind.kv.set(
             KV_POLICY,
@@ -1134,7 +1517,13 @@ export const layer = Layer.effect(
     });
 
     const currentPolicy = readSettings.pipe(
-      Effect.map((s) => policySettingsJson({ contextPolicy: s.policy, retrieval: s.retrieval })),
+      Effect.map((s) =>
+        policySettingsJson({
+          contextPolicy: s.policy,
+          retrieval: s.retrieval,
+          selection: s.selection,
+        }),
+      ),
     );
 
     const policyProbeIds = run((mind) => mind.policyProbes().probes.map((p) => p.id));
@@ -1144,7 +1533,15 @@ export const layer = Layer.effect(
     )(function* (input) {
       const started = yield* Clock.currentTimeMillis;
       const current = yield* readSettings;
-      const base: PolicySettings = { contextPolicy: current.policy, retrieval: current.retrieval };
+      const base: PolicySettings = {
+        contextPolicy: current.policy,
+        retrieval: current.retrieval,
+        selection: current.selection,
+      };
+      // Feedback the mind collected about its own injections: a prior, never a gate.
+      const usefulness = yield* run((mind) => (id: string) => mind.injection.usefulness(id)).pipe(
+        Effect.orElseSucceed(() => (_id: string) => 0.5),
+      );
       const { probes, sessionOf } = yield* run((mind) => mind.policyProbes());
       const byId = new Map(probes.map((p) => [p.id, p]));
       const pick = (ids: ReadonlyArray<string>) => ids.flatMap((id) => byId.get(id) ?? []);
@@ -1160,6 +1557,7 @@ export const layer = Layer.effect(
       ) {
         const results = [];
         for (const probe of set) {
+          const rerankScores = probeRerank.get(probe.id);
           results.push(
             yield* run((mind) =>
               scorePolicyProbe({
@@ -1169,6 +1567,8 @@ export const layer = Layer.effect(
                 settings,
                 sessionOf,
                 cache,
+                usefulness,
+                ...(rerankScores !== undefined ? { rerankScores } : {}),
               }),
             ),
           );
@@ -1177,6 +1577,30 @@ export const layer = Layer.effect(
         }
         return summarizePolicy(results);
       });
+      // The cross-encoder is the same for every variant, so it runs once per probe, capped, and
+      // only when its model is installed; variants then differ in how they weight it.
+      const probeRerank = new Map<string, ReadonlyMap<string, number>>();
+      const selectorPool = selectionForMode("chat", base.selection).poolSize;
+      let rerankBudget = 24;
+      for (const probe of [...cheap, ...gate]) {
+        if (rerankBudget <= 0) break;
+        const pool = yield* run(
+          (mind) =>
+            mind.retriever.retrieve({
+              query: probe.text,
+              queryEmbedding: vectors.get(probe.id),
+              subject: "owner",
+              limit: selectorPool,
+              settings: base.retrieval,
+              now: probe.at,
+              excludeIds: new Set([probe.id]),
+            }).memories,
+        );
+        const scores = yield* rerankScores(probe.text, pool);
+        if (scores) probeRerank.set(probe.id, scores);
+        rerankBudget--;
+        yield* Effect.yieldNow;
+      }
       const baseline = { cheap: yield* score(cheap, base), gate: yield* score(gate, base) };
       const all = policyNeighbors(base);
       const chosen = Array.from(
@@ -1230,7 +1654,7 @@ export const layer = Layer.effect(
           detail: "Mind settings changed since this proposal was made.",
         });
       const next = parseJson<Partial<PolicySettings>>(input.next, {});
-      if (!next.contextPolicy || !next.retrieval)
+      if (!next.contextPolicy || !next.retrieval || !next.selection)
         return yield* new TessMindError({
           code: "invalid",
           detail: "Proposal settings are incomplete.",
@@ -1238,6 +1662,7 @@ export const layer = Layer.effect(
       yield* run((mind) => {
         mind.kv.set(KV_POLICY, JSON.stringify(sanitizeContextPolicy(next.contextPolicy!)));
         mind.kv.set(KV_RETRIEVAL, JSON.stringify(sanitizeRetrieval(next.retrieval!)));
+        mind.kv.set(KV_SELECTION, JSON.stringify(sanitizeSelectionSettings(next.selection!)));
         mind.reviews.record({
           system: "rsi",
           refId: input.refId,
@@ -1303,6 +1728,7 @@ export const layer = Layer.effect(
       localModelOptions,
       voiceAffect,
       contextPlan,
+      prewarmContext,
       contextPreview,
       search,
       dream,

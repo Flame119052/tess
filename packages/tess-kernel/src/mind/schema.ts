@@ -72,6 +72,14 @@ const mindSchema = `
     m2 REAL NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(subject, feature)
   ) STRICT;
 
+  -- How the mind's own injections went. Ids and signal names only: no memory text lives here.
+  CREATE TABLE IF NOT EXISTS mind_injection (
+    id TEXT PRIMARY KEY, at INTEGER NOT NULL, subject TEXT NOT NULL, memory_id TEXT NOT NULL,
+    signal TEXT NOT NULL CHECK(signal IN ('used','unused','missed','corrected'))
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS mind_injection_memory ON mind_injection(memory_id, signal);
+  CREATE INDEX IF NOT EXISTS mind_injection_at ON mind_injection(at);
+
   CREATE TABLE IF NOT EXISTS mind_kv (
     key TEXT PRIMARY KEY, value TEXT NOT NULL, revision INTEGER NOT NULL, updated INTEGER NOT NULL
   ) STRICT;
