@@ -18,18 +18,14 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
-import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { HttpClient } from "effect/http";
 
 import {
   CLI_RELEASE_BASE_URL_ENV,
   CLI_RELEASE_REPOSITORY,
   cliReleaseChannelOf,
-  cliReleaseIndexPageUrl,
   crossesReleaseTrack,
-  newestCliReleaseVersion,
-  type CliReleaseChannel,
 } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 
@@ -51,6 +47,7 @@ import {
   type PinnedRuntimePaths,
   type PinnedRuntimePreflightBlockedError,
 } from "./pinnedRuntime.ts";
+import { resolveLatestPublishedChannelRelease } from "./releaseIndex.ts";
 import { bootServiceProgramOf, bootServiceUnitPath } from "./bootService.ts";
 import { runStagedServicePreflight } from "./servicePreflight.ts";
 import * as ServiceLauncherClient from "./serviceLauncherClient.ts";
@@ -191,52 +188,8 @@ export function trackSwitchBlockReason(input: {
     : null;
 }
 
-const ReleaseIndex = Schema.Array(
-  Schema.Struct({
-    tag_name: Schema.String,
-    draft: Schema.optional(Schema.Boolean),
-  }),
-);
-const decodeReleaseIndex = Schema.decodeUnknownEffect(Schema.fromJsonString(ReleaseIndex));
-
-const FALLBACK_RELEASE_INDEX_TIMEOUT = Duration.seconds(15);
 const STAGED_VERSION_TIMEOUT = Duration.seconds(60);
 const SELF_UPDATE_COMMAND_TIMEOUT = Duration.minutes(10);
-const FALLBACK_RELEASE_INDEX_MAX_PAGES = 3;
-
-const resolveLatestPublishedChannelRelease = Effect.fn(
-  "cloud.server_self_update.resolve_latest_published_channel_release",
-)(function* (
-  httpClient: HttpClient.HttpClient,
-  channel: CliReleaseChannel,
-  maximumVersion: string,
-) {
-  const environment = yield* Effect.serviceOption(HostProcess.Environment);
-  const githubToken = Option.isSome(environment)
-    ? environment.value.GH_TOKEN?.trim() || environment.value.GITHUB_TOKEN?.trim() || undefined
-    : undefined;
-  for (let page = 1; page <= FALLBACK_RELEASE_INDEX_MAX_PAGES; page += 1) {
-    const request = HttpClientRequest.get(cliReleaseIndexPageUrl(page)).pipe(
-      HttpClientRequest.setHeader("Accept", "application/vnd.github+json"),
-    );
-    const authenticatedRequest =
-      githubToken === undefined
-        ? request
-        : HttpClientRequest.setHeader(request, "Authorization", `Bearer ${githubToken}`);
-    const releases = yield* httpClient.execute(authenticatedRequest).pipe(
-      Effect.flatMap(HttpClientResponse.filterStatusOk),
-      Effect.flatMap((response) => response.text),
-      Effect.flatMap((body) => decodeReleaseIndex(body)),
-      Effect.timeout(FALLBACK_RELEASE_INDEX_TIMEOUT),
-      Effect.option,
-    );
-    if (Option.isNone(releases)) return undefined;
-    const version = newestCliReleaseVersion(releases.value, channel, maximumVersion);
-    if (version !== undefined) return version;
-    if (releases.value.length === 0) break;
-  }
-  return undefined;
-});
 
 export const make = Effect.fn("cloud.server_self_update.make")(function* () {
   const serverConfig = yield* ServerConfig.ServerConfig;

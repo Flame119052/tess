@@ -50,8 +50,7 @@ On Windows, in PowerShell:
 irm https://raw.githubusercontent.com/Flame119052/tess/main/scripts/install.ps1 | iex
 ```
 
-Both follow the nightly train by default, because that is what this fork publishes. To try it once
-without an install, run `npx t3@latest`.
+Both follow the nightly train by default, because that is what this fork publishes.
 
 ### Phone
 

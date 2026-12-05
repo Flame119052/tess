@@ -215,6 +215,11 @@ jobs:
         with:
           node-version-file: package.json
 
+      - name: Write CLI database compatibility metadata
+        env:
+          VERSION: ${{ inputs.version }}
+        run: node scripts/write-cli-metadata.mjs
+
       # The app's update hover shows these bullets, so the release carries the commits it adds.
       - name: Write release notes
         env:
@@ -234,7 +239,7 @@ jobs:
           SOURCE_COMMIT: ${{ inputs.commit }}
         run: |
           shopt -s nullglob extglob
-          files=(release-assets/*.AppImage release-assets/*.dmg release-assets/*.zip release-assets/*.zip.sha256 release-assets/*.tar.gz release-assets/SHA256SUMS release-assets/*.blockmap release-assets/!(builder-debug).yml)
+          files=(release-assets/*.AppImage release-assets/*.dmg release-assets/*.zip release-assets/*.zip.sha256 release-assets/*.tar.gz release-assets/SHA256SUMS release-assets/cli-metadata.json release-assets/*.blockmap release-assets/!(builder-debug).yml)
           tag="v$VERSION"
           # gh prints the 404 body on stdout, so test its exit status, not its output.
           if target=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha' 2>/dev/null); then

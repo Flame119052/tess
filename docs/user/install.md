@@ -20,7 +20,7 @@ curl -fsSL https://raw.githubusercontent.com/Flame119052/tess/main/scripts/insta
 irm https://raw.githubusercontent.com/Flame119052/tess/main/scripts/install.ps1 | iex
 ```
 
-The installer follows the nightly train, because that is what this fork publishes. Set `T3CODE_VERSION=<ver>` to pin a version. To try once without installing, run `npx t3@latest` (requires Node.js; always runs the latest release).
+The installer follows the nightly train, because that is what this fork publishes. Set `T3CODE_VERSION=<ver>` to pin a version.
 
 | Task                          | Command                                                                 |
 | ----------------------------- | ----------------------------------------------------------------------- |

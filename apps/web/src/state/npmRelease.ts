@@ -20,11 +20,13 @@ function unsupportedLookup(config: ServerConfig | null): ServerNpmReleaseError |
       reason: m(msg("Connect to this server to check releases.")),
     });
   }
-  return config.environment.capabilities.npmReleaseLookup === true
+  return config.environment.capabilities.cliReleaseMetadata === true
     ? null
     : new ServerNpmReleaseError({
         reason: m(
-          msg("This server does not support registry lookups. Update it before switching tracks."),
+          msg(
+            "This server does not support Tess release metadata. Update it before switching tracks.",
+          ),
         ),
       });
 }
@@ -36,11 +38,7 @@ export function npmReleaseFailureMessage(
   const error = Option.getOrUndefined(Cause.findErrorOption(cause));
   return isServerNpmReleaseError(error)
     ? error.message
-    : resolve(
-        msg(
-          "Could not check this environment's npm registry. Check the connection and registry settings.",
-        ),
-      );
+    : resolve(msg("Could not check Tess releases. Check the connection to the release host."));
 }
 
 export const npmReleaseAtom = Atom.family((spec: string) =>
