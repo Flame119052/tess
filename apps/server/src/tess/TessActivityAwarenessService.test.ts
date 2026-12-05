@@ -71,11 +71,15 @@ const withAwareness = <A, E, R>(
           return { id: `memory-${savedMemoryTexts.length}` };
         }),
       list: () => Effect.succeed([]),
+      exportMemories: () => Effect.succeed([]),
       edit: () => Effect.succeed({ updated: true as const }),
+      correct: () => Effect.succeed({ id: "memory-corrected" }),
       pin: () => Effect.succeed({ updated: true as const }),
       forget: () =>
         Effect.succeed({ phase: "preview" as const, token: "token", count: 0, matches: [] }),
       captureTurn: () => Effect.succeed([]),
+      neverSay: Effect.succeed([]),
+      notifyDreamChanged: Effect.void,
       events: Stream.empty,
     });
     const context = yield* Layer.build(

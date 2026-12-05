@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off - synchronous local eval code runs outside Effect.
 // LoCoMo (locomo10) through Tess's kernel retrieval, categories 1-4 (Mem0 and others skip 5). Split
 // by conversation: dev = the first 5 sample ids, held-out = the last 5. Scores: evidence recall@k,
 // LLM-judge J, token F1. Usage: locomo.ts --split dev|heldout [--per-category 15] [--retrieval-only]

@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - synchronous local eval code runs outside Effect.
 // Frontier models on the owner's own subscriptions, for public benchmark data only: GPT-6.1 Terra
 // through `codex exec`, Gemini Neon through Antigravity's `agy`, Claude Haiku through `claude -p`,
 // and SWE-2.1 through Devin's ACP server. Each runs in an empty directory with no tools.

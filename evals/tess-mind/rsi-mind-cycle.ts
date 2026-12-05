@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off - synchronous local eval runner script.
 // One self-improvement cycle for the mind's context knobs, model in the loop, all local.
 // The researcher sees only aggregate numbers, never message text. Variants are scored on half the
 // sealed real-thread probes and gated on the other half; survivors are proposals, never applied.

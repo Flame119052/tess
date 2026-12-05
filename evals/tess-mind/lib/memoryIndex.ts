@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off - synchronous local eval code runs outside Effect.
 // Builds a throwaway Tess memory index (the real kernel MemoryStore + HybridRetriever) from a
 // benchmark haystack, and runs Tess's reader prompt over what retrieval returns.
 import * as NodeFS from "node:fs";

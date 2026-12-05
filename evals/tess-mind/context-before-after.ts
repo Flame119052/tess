@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off processEnvInEffect:off globalConsoleInEffect:off globalConsole:off globalDate:off - synchronous local eval code runs outside Effect.
 // Before/after for Tess's per-turn context on one seeded store. "Before" is TessContextService
 // without the mind (keyword memories, the 580a781de path); "after" adds the mind's policy, FTS-only
 // and hybrid. Synthetic data only. Usage: context-before-after.ts [--embedder <dir>]

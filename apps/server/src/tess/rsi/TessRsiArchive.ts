@@ -23,14 +23,9 @@ export class TessRsiArchiveError extends Schema.TaggedError<TessRsiArchiveError>
 export class TessRsiArchive extends Context.Service<
   TessRsiArchive,
   {
-    readonly appendRevision: (
-      variant: typeof TessRsiVariant.Type,
-    ) => Effect.Effect<void, TessRsiArchiveError>;
-    readonly list: () => Effect.Effect<
-      ReadonlyArray<typeof TessRsiVariant.Type>,
-      TessRsiArchiveError
-    >;
-    readonly get: (id: string) => Effect.Effect<typeof TessRsiVariant.Type, TessRsiArchiveError>;
+    readonly appendRevision: (variant: TessRsiVariant) => Effect.Effect<void, TessRsiArchiveError>;
+    readonly list: () => Effect.Effect<ReadonlyArray<TessRsiVariant>, TessRsiArchiveError>;
+    readonly get: (id: string) => Effect.Effect<TessRsiVariant, TessRsiArchiveError>;
   }
 >()("t3/tess/rsi/TessRsiArchive") {}
 
@@ -64,7 +59,7 @@ const make = Effect.fn("TessRsiArchive.make")(function* (archivePath: string) {
           }),
       ),
     );
-    const latest = new Map<string, typeof TessRsiVariant.Type>();
+    const latest = new Map<string, TessRsiVariant>();
     for (const line of raw.split("\n")) {
       if (line.trim().length === 0) continue;
       const variant = yield* decodeVariant(line).pipe(

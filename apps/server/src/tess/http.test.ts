@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as Context from "effect/Context";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
 import {
@@ -59,6 +60,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
+import * as Stream from "effect/Stream";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as HttpRouter from "effect/http/HttpRouter";
 
@@ -66,6 +68,8 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TessHttp from "./http.ts";
 import * as TessModelClient from "./TessModelClient.ts";
+import * as TessNotificationService from "./TessNotificationService.ts";
+import * as TessPrivacyService from "./TessPrivacyService.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
 import * as TessActivityAwarenessService from "./TessActivityAwarenessService.ts";
 import { makeTessRuntimeTestSupport } from "./testSupport.ts";
@@ -207,6 +211,16 @@ const withServer = <A, E>(
     const fs = yield* FileSystem.FileSystem;
     const directory = yield* fs.makeTempDirectoryScoped({ prefix: "tess-http-" });
     const tracesPath = `${directory}/traces.jsonl`;
+    const layerNotifications = Layer.succeed(TessNotificationService.TessNotificationService, {
+      state: Effect.succeed({ muted: false, items: [], rateLimitedUntil: null }),
+      enqueue: () => Effect.succeed({ muted: false, items: [], rateLimitedUntil: null }),
+      markRead: Effect.succeed({ muted: false, items: [], rateLimitedUntil: null }),
+      deliverDue: Effect.succeed([]),
+      clear: Effect.succeed({ muted: false, items: [], rateLimitedUntil: null }),
+      setMuted: (muted) => Effect.succeed({ muted, items: [], rateLimitedUntil: null }),
+      events: Stream.empty,
+    });
+    const layerPrivacy = Layer.mock(TessPrivacyService.TessPrivacyService)({});
     const layerRuntime = TessRuntimeService.layer.pipe(
       Layer.provide(TessModelClient.layer),
       Layer.provide(
@@ -251,6 +265,8 @@ const withServer = <A, E>(
           },
         }),
       ),
+      Layer.provide(layerNotifications),
+      Layer.provide(layerPrivacy),
       Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
     );
     const layerRoutes = TessHttp.layer.pipe(
@@ -261,6 +277,8 @@ const withServer = <A, E>(
         ),
       ),
       Layer.provideMerge(TessRsiService.layer(`${directory}/rsi`)),
+      Layer.provideMerge(layerNotifications),
+      Layer.provideMerge(layerPrivacy),
       Layer.provideMerge(
         input.unauthenticated === true
           ? layerUnauthenticated
@@ -275,7 +293,8 @@ const withServer = <A, E>(
       (current) => Effect.promise(() => current.dispose()),
     );
     return yield* body({
-      call: (path, init) => served.handler(new Request(`http://localhost${path}`, init)),
+      call: (path, init) =>
+        served.handler(new Request(`http://localhost${path}`, init), Context.empty()),
       tracesPath,
     }).pipe(Effect.provide(NodeFileSystem.layer));
   }).pipe(
@@ -977,7 +996,7 @@ describe("Tess runtime routes", () => {
         };
         expect(cycleBody.variants).toHaveLength(6);
         expect(cycleBody.proposals).toHaveLength(3);
-        const proposal = cycleBody.proposals[0];
+        const proposal = cycleBody.proposals[0]!;
 
         const page = yield* Effect.promise(() => call(TESS_RSI_APPROVAL_PAGE_PATH));
         expect(page.status).toBe(200);

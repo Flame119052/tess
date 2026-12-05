@@ -1043,6 +1043,10 @@ const layerTessMindIdle = TessMindIdleScheduler.layer.pipe(
   Layer.provide(layerHostPowerMonitor),
   Layer.provide(layerBackground),
 );
+const layerTessSpeakerIdentity = TessSpeakerIdentityPolicy.layerFromVoiceProfiles.pipe(
+  Layer.provideMerge(VoiceProfileService.layer.pipe(Layer.provide(layerServerSettings))),
+);
+
 const layerTessRuntime = Layer.mergeAll(
   layerTessRuntimeCore,
   layerTessMind,
@@ -1064,6 +1068,17 @@ const layerTessRuntime = Layer.mergeAll(
   layerTessHome,
   layerTessHomePrivacy,
 );
+
+const layerSpeechServices = Layer.mergeAll(
+  SpeechService.layer.pipe(
+    Layer.provide(layerServerSettings),
+    Layer.provide(SpeechModelStore.layer),
+  ),
+  TtsService.layer.pipe(Layer.provide(layerServerSettings), Layer.provide(TtsModelStore.layer)),
+  VoiceModulesService.layer,
+  layerTessSpeakerIdentity,
+  WakeWordService.layer.pipe(Layer.provide(layerServerSettings)),
+).pipe(Layer.provideMerge(VoiceMemoryCoordinator.layer));
 
 const layerMakeRoutes = Layer.mergeAll(
   Layer.mergeAll(
@@ -1137,21 +1152,9 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provideMerge(PeerLinks.layer),
     ),
   ),
-  Layer.provide(
-    Layer.mergeAll(
-      SpeechService.layer.pipe(
-        Layer.provide(layerServerSettings),
-        Layer.provide(SpeechModelStore.layer),
-      ),
-      TtsService.layer.pipe(Layer.provide(layerServerSettings), Layer.provide(TtsModelStore.layer)),
-      VoiceModulesService.layer,
-      TessSpeakerIdentityPolicy.layerFromVoiceProfiles.pipe(
-        Layer.provideMerge(VoiceProfileService.layer.pipe(Layer.provide(layerServerSettings))),
-      ),
-      WakeWordService.layer.pipe(Layer.provide(layerServerSettings)),
-    ).pipe(Layer.provideMerge(VoiceMemoryCoordinator.layer)),
-  ),
+  Layer.provideMerge(layerSpeechServices),
   Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
+  Layer.provideMerge(layerTessRuntime),
   Layer.provide(layerServerSettings),
   Layer.provide(PreviewAutomationBroker.layer),
   Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
@@ -1609,10 +1612,11 @@ const layerMakeServer = Layer.unwrap(
 
     return layerServerApplication.pipe(
       Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
+      Layer.provideMerge(layerSpeechServices),
       // Tess is an application capability rather than a private route dependency: HTTP routes and
       // MCP tools share these service instances, while the ordinary runtime services below satisfy
       // the Tess layer's project, thread, provider, and orchestration inputs.
-      Layer.provide(layerTessRuntime),
+      Layer.provideMerge(layerTessRuntime),
       Layer.provideMerge(layerRuntimeServices),
       Layer.provideMerge(
         McpSessionRegistry.layer.pipe(

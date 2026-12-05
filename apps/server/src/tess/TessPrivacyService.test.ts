@@ -22,7 +22,7 @@ const layerTest = TessPrivacyService.layer.pipe(
   Layer.provideMerge(TessKernel.layer),
   Layer.provideMerge(ServerSecretStore.layer),
   Layer.provide(ServerConfig.layerTest(".", { prefix: "t3-tess-privacy-proof-" })),
-  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
 const trace = (token: string): TessTurnTrace => ({
@@ -118,7 +118,7 @@ it.effect("erases one incident from archives, traces, and SQLite memory with ver
     const tombstones = yield* privacy.listTombstones;
     expect(tombstones.some((tombstone) => tombstone.incidentId === preview.incidentId)).toBe(true);
     expect(JSON.stringify(tombstones)).not.toContain(token);
-  }).pipe(Effect.provide(layerTest), Effect.provide(NodeServices.layer), Effect.scoped),
+  }).pipe(Effect.provide(layerTest), Effect.scoped),
 );
 
 const layerConfig = ServerConfig.layerTest(".", { prefix: "t3-tess-privacy-mind-" });
@@ -134,7 +134,7 @@ const layerWithMind = Layer.mergeAll(
   Layer.provideMerge(TessKernel.layer),
   Layer.provideMerge(ServerSecretStore.layer),
   Layer.provideMerge(layerConfig),
-  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
 it.effect(
@@ -255,7 +255,7 @@ it.effect(
         })
         .pipe(Effect.flip);
       expect(refused.detail).toContain("erased incident");
-    }).pipe(Effect.provide(layerWithMind), Effect.provide(NodeServices.layer), Effect.scoped),
+    }).pipe(Effect.provide(layerWithMind), Effect.scoped),
 );
 
 it.effect(
@@ -279,7 +279,7 @@ it.effect(
         s.reviews.decide({ id: entry.id, decision: "rollback", expectedRevision: entry.revision }),
       );
       expect(yield* fs.exists(`${home.root}/scratch/flights-tokyo-march/b.csv`)).toBe(true);
-    }).pipe(Effect.provide(layerWithMind), Effect.provide(NodeServices.layer), Effect.scoped),
+    }).pipe(Effect.provide(layerWithMind), Effect.scoped),
 );
 
 it.effect(
@@ -342,5 +342,5 @@ it.effect(
         windowText: "",
       });
       expect(after.sources.map((s) => s.text).join("\n")).not.toContain("vegan");
-    }).pipe(Effect.provide(layerWithMind), Effect.provide(NodeServices.layer), Effect.scoped),
+    }).pipe(Effect.provide(layerWithMind), Effect.scoped),
 );

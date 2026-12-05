@@ -27,7 +27,7 @@ import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
-import { TessHomeService } from "../home/TessHomeService.ts";
+import { TessHomeError, TessHomeService } from "../home/TessHomeService.ts";
 import { TessMindService } from "../mind/TessMindService.ts";
 
 import * as TessRsiArchive from "./TessRsiArchive.ts";
@@ -226,7 +226,7 @@ const make = Effect.fn("TessRsiService.make")(function* (rsiDir: string) {
     artifact: proposal.artifact,
   });
   const homeBestEffort = Effect.fn("TessRsiService.homeBestEffort")(function* <A>(
-    work: (home: TessHomeService["Service"]) => Effect.Effect<A, unknown>,
+    work: (home: TessHomeService["Service"]) => Effect.Effect<A, TessHomeError>,
   ) {
     if (Option.isNone(homeOption)) return;
     yield* work(homeOption.value).pipe(
@@ -646,7 +646,9 @@ const make = Effect.fn("TessRsiService.make")(function* (rsiDir: string) {
     decideApproval,
     setKillSwitch,
     rollback,
-    capabilities: () => Effect.succeed(tessRsiCapabilityTable()),
+    capabilities: Effect.fn("TessRsiService.capabilities")(() =>
+      Effect.succeed(tessRsiCapabilityTable()),
+    ),
     events: Stream.fromPubSub(pubsub),
   });
 });

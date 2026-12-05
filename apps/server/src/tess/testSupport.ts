@@ -30,6 +30,7 @@ const tessTestMemoryService: TessMemoryService.TessMemoryService["Service"] = {
     }),
   captureTurn: () => Effect.succeed([]),
   neverSay: Effect.succeed([]),
+  notifyDreamChanged: Effect.void,
   events: Stream.empty,
 };
 const tessTestProactiveService: TessProactiveService.TessProactiveService["Service"] = {
@@ -189,7 +190,7 @@ export const makeTessRuntimeTestSupport = (overrides?: {
     }),
     Layer.succeed(TessPersonalMemoryService.TessPersonalMemoryService, {
       state: Effect.succeed({ card: { text: "", bytes: 0 }, aliases: [], neverSay: [] }),
-      act: () => Effect.void,
+      act: Effect.fn("TessPersonalMemoryService.TessPersonalMemoryService.act")(() => Effect.void),
       events: Stream.empty,
     }),
     Layer.succeed(TessDreamService.TessDreamService, {
@@ -208,7 +209,7 @@ export const makeTessRuntimeTestSupport = (overrides?: {
         lastStarted: null,
         lastModel: null,
       }),
-      setSettings: (settings) =>
+      setSettings: Effect.fn("TessDreamService.TessDreamService.setSettings")((settings) =>
         Effect.succeed({
           settings,
           status: "idle",
@@ -216,9 +217,12 @@ export const makeTessRuntimeTestSupport = (overrides?: {
           lastStarted: null,
           lastModel: null,
         }),
-      get: () => Effect.fail(new TessDreamService.TessDreamError({ code: "conflict_or_missing" })),
-      act: () => Effect.void,
-      run: () =>
+      ),
+      get: Effect.fn("TessDreamService.TessDreamService.get")(() =>
+        Effect.fail(new TessDreamService.TessDreamError({ code: "conflict_or_missing" })),
+      ),
+      act: Effect.fn("TessDreamService.TessDreamService.act")(() => Effect.void),
+      run: Effect.fn("TessDreamService.TessDreamService.run")(() =>
         Effect.succeed({
           status: "skipped" as const,
           reason: "disabled",
@@ -226,7 +230,10 @@ export const makeTessRuntimeTestSupport = (overrides?: {
           proposals: 0,
           model: null,
         }),
-      cancel: () => Effect.succeed({ cancelled: false }),
+      ),
+      cancel: Effect.fn("TessDreamService.TessDreamService.cancel")(() =>
+        Effect.succeed({ cancelled: false }),
+      ),
       events: Stream.empty,
     }),
     Layer.succeed(TessProactiveService.TessProactiveService, {

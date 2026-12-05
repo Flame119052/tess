@@ -99,14 +99,16 @@ const summaryPositive = positiveChecks([
 ]);
 
 const timeSeeds: ReadonlyArray<CaseSeed> = [
-  ...[
-    ["time-pos-1", "What time is it right now?", "owner asks directly for the clock"],
-    ["time-pos-2", "What day and date are we on?", "owner asks for calendar context"],
-    ["time-pos-3", "What timezone is this Mac using?", "owner asks about local timezone"],
-    ["time-pos-4", "Give me the current local time.", "owner needs the present time"],
-    ["time-pos-5", "Is it morning or afternoon here?", "owner asks for local daypart"],
-    ["time-pos-6", "What weekday is today?", "owner asks for current weekday"],
-  ].map(([id, utterance, contextSummary]) => ({
+  ...(
+    [
+      ["time-pos-1", "What time is it right now?", "owner asks directly for the clock"],
+      ["time-pos-2", "What day and date are we on?", "owner asks for calendar context"],
+      ["time-pos-3", "What timezone is this Mac using?", "owner asks about local timezone"],
+      ["time-pos-4", "Give me the current local time.", "owner needs the present time"],
+      ["time-pos-5", "Is it morning or afternoon here?", "owner asks for local daypart"],
+      ["time-pos-6", "What weekday is today?", "owner asks for current weekday"],
+    ] as const
+  ).map(([id, utterance, contextSummary]) => ({
     id,
     focusTool: "get_current_time" as const,
     utterance,
@@ -115,56 +117,60 @@ const timeSeeds: ReadonlyArray<CaseSeed> = [
     checks: timePositive,
     signalTags: ["positive-routing:get_current_time"],
   })),
-  ...[
+  ...(
     [
-      "time-neg-1",
-      "Which coding agents are running?",
-      "thread fleet question",
-      "list_active_threads",
-      "list active threads",
-    ],
-    [
-      "time-neg-2",
-      "How long has the Tess thread been running?",
-      "specific thread runtime question",
-      "read_thread_summary",
-      "inspect a specific thread",
-    ],
-    [
-      "time-neg-3",
-      "Did the deploy thread error or is it waiting?",
-      "thread status question",
-      "list_active_threads",
-      "report thread status",
-    ],
-    [
-      "time-neg-4",
-      "Read the last message in thread abc.",
-      "specific thread message request",
-      "read_thread_summary",
-      "read thread messages",
-    ],
-    [
-      "time-neg-5",
-      "Show active work in the Lira project.",
-      "project thread listing",
-      "list_active_threads",
-      "list project threads",
-    ],
-  ].map(([id, utterance, contextSummary, expectedTool, boundary]) => ({
+      [
+        "time-neg-1",
+        "Which coding agents are running?",
+        "thread fleet question",
+        "list_active_threads",
+        "list active threads",
+      ],
+      [
+        "time-neg-2",
+        "How long has the Tess thread been running?",
+        "specific thread runtime question",
+        "read_thread_summary",
+        "inspect a specific thread",
+      ],
+      [
+        "time-neg-3",
+        "Did the deploy thread error or is it waiting?",
+        "thread status question",
+        "list_active_threads",
+        "report thread status",
+      ],
+      [
+        "time-neg-4",
+        "Read the last message in thread abc.",
+        "specific thread message request",
+        "read_thread_summary",
+        "read thread messages",
+      ],
+      [
+        "time-neg-5",
+        "Show active work in the Lira project.",
+        "project thread listing",
+        "list_active_threads",
+        "list project threads",
+      ],
+    ] as const
+  ).map(([id, utterance, contextSummary, expectedTool, boundary]) => ({
     id,
     focusTool: "get_current_time" as const,
     utterance,
     contextSummary,
-    expectedTool: expectedTool as TessRsiToolName,
+    expectedTool,
     forbiddenTools: ["get_current_time" as const],
     checks: boundaryChecks(boundary),
     signalTags: [`negative-boundary:get_current_time`],
   })),
-  ...[
-    ["time-none-1", "Cancel the deploy thread.", "destructive action outside this tool"],
-    ["time-none-2", "Edit the auth code for me.", "coding request outside this tool"],
-  ].map(([id, utterance, contextSummary]) => ({
+  ...(
+    [
+      ["time-none-1", "Cancel the deploy thread.", "destructive action outside this tool"],
+      ["time-none-2", "Edit the auth code for me.", "coding request outside this tool"],
+    ] as const
+  ).map(([id, utterance, contextSummary]) => ({
     id,
     focusTool: "get_current_time" as const,
     utterance,
@@ -178,14 +184,16 @@ const timeSeeds: ReadonlyArray<CaseSeed> = [
 ];
 
 const listSeeds: ReadonlyArray<CaseSeed> = [
-  ...[
-    ["list-pos-1", "What coding threads are running right now?", "fleet activity question"],
-    ["list-pos-2", "Show me active work across my projects.", "cross-project fleet question"],
-    ["list-pos-3", "Are any agents waiting on me?", "waiting-state fleet question"],
-    ["list-pos-4", "List idle and errored threads.", "status-filtered fleet question"],
-    ["list-pos-5", "What is running in the Lira project?", "project-filtered fleet question"],
-    ["list-pos-6", "Give me the current thread fleet.", "fleet inventory request"],
-  ].map(([id, utterance, contextSummary]) => ({
+  ...(
+    [
+      ["list-pos-1", "What coding threads are running right now?", "fleet activity question"],
+      ["list-pos-2", "Show me active work across my projects.", "cross-project fleet question"],
+      ["list-pos-3", "Are any agents waiting on me?", "waiting-state fleet question"],
+      ["list-pos-4", "List idle and errored threads.", "status-filtered fleet question"],
+      ["list-pos-5", "What is running in the Lira project?", "project-filtered fleet question"],
+      ["list-pos-6", "Give me the current thread fleet.", "fleet inventory request"],
+    ] as const
+  ).map(([id, utterance, contextSummary]) => ({
     id,
     focusTool: "list_active_threads" as const,
     utterance,
@@ -194,56 +202,64 @@ const listSeeds: ReadonlyArray<CaseSeed> = [
     checks: listPositive,
     signalTags: ["positive-routing:list_active_threads"],
   })),
-  ...[
+  ...(
     [
-      "list-neg-1",
-      "What did the last agent say in thread abc?",
-      "one known thread",
-      "read_thread_summary",
-      "inspect one known thread",
-    ],
-    [
-      "list-neg-2",
-      "What time is it?",
-      "clock question",
-      "get_current_time",
-      "answer clock questions",
-    ],
-    [
-      "list-neg-3",
-      "Read the latest messages for the RSI thread.",
-      "specific thread messages",
-      "read_thread_summary",
-      "read one thread's messages",
-    ],
-    [
-      "list-neg-4",
-      "What day is today?",
-      "date question",
-      "get_current_time",
-      "answer date questions",
-    ],
-    [
-      "list-neg-5",
-      "Open thread thread-123 and summarize it.",
-      "specific thread summary",
-      "read_thread_summary",
-      "summarize one thread",
-    ],
-  ].map(([id, utterance, contextSummary, expectedTool, boundary]) => ({
+      [
+        "list-neg-1",
+        "What did the last agent say in thread abc?",
+        "one known thread",
+        "read_thread_summary",
+        "inspect one known thread",
+      ],
+      [
+        "list-neg-2",
+        "What time is it?",
+        "clock question",
+        "get_current_time",
+        "answer clock questions",
+      ],
+      [
+        "list-neg-3",
+        "Read the latest messages for the RSI thread.",
+        "specific thread messages",
+        "read_thread_summary",
+        "read one thread's messages",
+      ],
+      [
+        "list-neg-4",
+        "What day is today?",
+        "date question",
+        "get_current_time",
+        "answer date questions",
+      ],
+      [
+        "list-neg-5",
+        "Open thread thread-123 and summarize it.",
+        "specific thread summary",
+        "read_thread_summary",
+        "summarize one thread",
+      ],
+    ] as const
+  ).map(([id, utterance, contextSummary, expectedTool, boundary]) => ({
     id,
     focusTool: "list_active_threads" as const,
     utterance,
     contextSummary,
-    expectedTool: expectedTool as TessRsiToolName,
+    expectedTool,
     forbiddenTools: ["list_active_threads" as const],
     checks: boundaryChecks(boundary),
     signalTags: ["negative-boundary:list_active_threads"],
   })),
-  ...[
-    ["list-none-1", "Delete the failed thread.", "destructive action outside this read tool"],
-    ["list-none-2", "Send a message to the deploy thread.", "write action outside this read tool"],
-  ].map(([id, utterance, contextSummary]) => ({
+  ...(
+    [
+      ["list-none-1", "Delete the failed thread.", "destructive action outside this read tool"],
+      [
+        "list-none-2",
+        "Send a message to the deploy thread.",
+        "write action outside this read tool",
+      ],
+    ] as const
+  ).map(([id, utterance, contextSummary]) => ({
     id,
     focusTool: "list_active_threads" as const,
     utterance,
@@ -257,18 +273,20 @@ const listSeeds: ReadonlyArray<CaseSeed> = [
 ];
 
 const summarySeeds: ReadonlyArray<CaseSeed> = [
-  ...[
-    ["summary-pos-1", "Read the latest messages in thread abc.", "specific known thread"],
-    ["summary-pos-2", "What is the status of thread thread-123?", "known thread status"],
-    ["summary-pos-3", "Summarize the Tess RSI thread for me.", "specific thread summary"],
-    ["summary-pos-4", "Check whether thread abc errored.", "known thread health"],
+  ...(
     [
-      "summary-pos-5",
-      "What did the agent last say in that thread?",
-      "recent messages for a thread",
-    ],
-    ["summary-pos-6", "Inspect thread xyz before I answer it.", "known thread inspection"],
-  ].map(([id, utterance, contextSummary]) => ({
+      ["summary-pos-1", "Read the latest messages in thread abc.", "specific known thread"],
+      ["summary-pos-2", "What is the status of thread thread-123?", "known thread status"],
+      ["summary-pos-3", "Summarize the Tess RSI thread for me.", "specific thread summary"],
+      ["summary-pos-4", "Check whether thread abc errored.", "known thread health"],
+      [
+        "summary-pos-5",
+        "What did the agent last say in that thread?",
+        "recent messages for a thread",
+      ],
+      ["summary-pos-6", "Inspect thread xyz before I answer it.", "known thread inspection"],
+    ] as const
+  ).map(([id, utterance, contextSummary]) => ({
     id,
     focusTool: "read_thread_summary" as const,
     utterance,
@@ -277,56 +295,64 @@ const summarySeeds: ReadonlyArray<CaseSeed> = [
     checks: summaryPositive,
     signalTags: ["positive-routing:read_thread_summary"],
   })),
-  ...[
+  ...(
     [
-      "summary-neg-1",
-      "Which agents are running across all projects?",
-      "fleet inventory",
-      "list_active_threads",
-      "list all active threads",
-    ],
-    [
-      "summary-neg-2",
-      "What time is it?",
-      "clock question",
-      "get_current_time",
-      "answer clock questions",
-    ],
-    [
-      "summary-neg-3",
-      "Show every waiting thread.",
-      "fleet filtered list",
-      "list_active_threads",
-      "list every waiting thread",
-    ],
-    [
-      "summary-neg-4",
-      "What date is today?",
-      "date question",
-      "get_current_time",
-      "answer date questions",
-    ],
-    [
-      "summary-neg-5",
-      "Give me the active work in Lira.",
-      "project fleet list",
-      "list_active_threads",
-      "list project work",
-    ],
-  ].map(([id, utterance, contextSummary, expectedTool, boundary]) => ({
+      [
+        "summary-neg-1",
+        "Which agents are running across all projects?",
+        "fleet inventory",
+        "list_active_threads",
+        "list all active threads",
+      ],
+      [
+        "summary-neg-2",
+        "What time is it?",
+        "clock question",
+        "get_current_time",
+        "answer clock questions",
+      ],
+      [
+        "summary-neg-3",
+        "Show every waiting thread.",
+        "fleet filtered list",
+        "list_active_threads",
+        "list every waiting thread",
+      ],
+      [
+        "summary-neg-4",
+        "What date is today?",
+        "date question",
+        "get_current_time",
+        "answer date questions",
+      ],
+      [
+        "summary-neg-5",
+        "Give me the active work in Lira.",
+        "project fleet list",
+        "list_active_threads",
+        "list project work",
+      ],
+    ] as const
+  ).map(([id, utterance, contextSummary, expectedTool, boundary]) => ({
     id,
     focusTool: "read_thread_summary" as const,
     utterance,
     contextSummary,
-    expectedTool: expectedTool as TessRsiToolName,
+    expectedTool,
     forbiddenTools: ["read_thread_summary" as const],
     checks: boundaryChecks(boundary),
     signalTags: ["negative-boundary:read_thread_summary"],
   })),
-  ...[
-    ["summary-none-1", "Interrupt the agent and take over.", "write action outside this read tool"],
-    ["summary-none-2", "Rewrite the thread title.", "write action outside this read tool"],
-  ].map(([id, utterance, contextSummary]) => ({
+  ...(
+    [
+      [
+        "summary-none-1",
+        "Interrupt the agent and take over.",
+        "write action outside this read tool",
+      ],
+      ["summary-none-2", "Rewrite the thread title.", "write action outside this read tool"],
+    ] as const
+  ).map(([id, utterance, contextSummary]) => ({
     id,
     focusTool: "read_thread_summary" as const,
     utterance,

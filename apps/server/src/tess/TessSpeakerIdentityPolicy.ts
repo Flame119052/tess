@@ -35,7 +35,7 @@ export const layerFromVoiceProfiles = Layer.effect(
     const profiles = yield* VoiceProfileService.VoiceProfileService;
     const clock = yield* Clock.Clock;
     return TessSpeakerIdentityPolicy.of({
-      evaluate: (input) =>
+      evaluate: Effect.fn("TessSpeakerIdentityPolicy.evaluate")((input) =>
         profiles.latestSpeakerMatch.pipe(
           Effect.map((latest) => {
             const observedAtMs = latest.observedAt === null ? null : Date.parse(latest.observedAt);
@@ -55,10 +55,8 @@ export const layerFromVoiceProfiles = Layer.effect(
                 : {}),
             };
           }),
-          Effect.catch(() =>
-            Effect.succeed({ heard: input.heard, speakerMatch: "unavailable" as const }),
-          ),
         ),
+      ),
     });
   }),
 );

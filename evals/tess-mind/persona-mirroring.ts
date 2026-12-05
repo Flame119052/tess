@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off - synchronous local eval code runs outside Effect.
 // Does Tess speak as herself or parrot his mood? The eval answerer opens each voice reply with
 // <speak-direction>; a lexicon scores whether it names his mood (mirrored) or her state (fits).
 // Arms: today's tone-cue prompt, plus the persona slot, and the slot with his tone only as data.

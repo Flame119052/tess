@@ -105,6 +105,8 @@ const asError = (reason: string, cause: unknown) =>
         detail: cause instanceof Error ? cause.message : String(cause),
       });
 
+const decodeUnknownJson = Schema.decodeOption(Schema.fromJsonString(Schema.Unknown));
+
 const asSidecarError = (cause: unknown) => {
   const error = asError("embedding", cause);
   return error.detail?.includes("ENOENT")
@@ -199,9 +201,7 @@ const make = Effect.fn("VoiceProfileService.make")(function* (options?: {
     .pipe(Effect.mapError((cause) => asError("storage_directory", cause)));
   const persisted = yield* fs.readFileString(libraryPath).pipe(Effect.option);
   if (persisted._tag === "Some") {
-    const decoded = yield* Effect.try(() => JSON.parse(persisted.value) as unknown).pipe(
-      Effect.option,
-    );
+    const decoded = decodeUnknownJson(persisted.value);
     if (decoded._tag === "Some" && validDocument(decoded.value)) {
       yield* Ref.set(libraryRef, decoded.value);
     } else {
@@ -292,20 +292,25 @@ const make = Effect.fn("VoiceProfileService.make")(function* (options?: {
     clipId?: string,
   ) {
     const state = yield* stateEffect;
-    yield* PubSub.publish(pubsub, {
+    const event: VoiceProfileEvent = {
       type: "state",
       reason,
       ...(profileId !== undefined ? { profileId } : {}),
       ...(clipId !== undefined ? { clipId } : {}),
       state,
-    });
+    };
+    yield* PubSub.publish(pubsub, event);
   });
 
   const writeLibrary = (library: VoiceProfileLibraryDocument) =>
     writeFileStringAtomically({
       filePath: libraryPath,
       contents: `${JSON.stringify(library)}\n`,
-    }).pipe(Effect.mapError((cause) => asError("library_write", cause)));
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
+      Effect.mapError((cause) => asError("library_write", cause)),
+    );
 
   const removeClipFiles = (fileNames: readonly string[]) =>
     Effect.forEach(
@@ -400,15 +405,27 @@ const make = Effect.fn("VoiceProfileService.make")(function* (options?: {
 
   const extractEmbedding = options?.extractEmbedding ?? defaultExtractEmbedding;
 
-  const modelReadyOrUnavailable = Effect.fn("VoiceProfileService.modelReady")(function* () {
-    const settings = yield* settingsEffect;
-    const model = yield* modelStateFor(settings);
-    if (!settings.enabled) return { settings, unavailableReason: "disabled" as const };
-    if (model.state !== "ready" || model.modelPath === undefined) {
-      return { settings, unavailableReason: model.state };
-    }
-    return { settings, modelPath: model.modelPath };
-  });
+  type VoiceModelAvailability =
+    | {
+        readonly settings: TessVoiceProfileSettings;
+        readonly unavailableReason: string;
+      }
+    | {
+        readonly settings: TessVoiceProfileSettings;
+        readonly modelPath: string;
+      };
+
+  const modelReadyOrUnavailable = Effect.fn("VoiceProfileService.modelReady")(
+    function* (): Effect.fn.Return<VoiceModelAvailability, VoiceModuleError> {
+      const settings = yield* settingsEffect;
+      const model = yield* modelStateFor(settings);
+      if (!settings.enabled) return { settings, unavailableReason: "disabled" as const };
+      if (model.state !== "ready" || model.modelPath === undefined) {
+        return { settings, unavailableReason: model.state };
+      }
+      return { settings, modelPath: model.modelPath };
+    },
+  );
 
   const decodeAndClamp = (pcmBytes: Uint8Array, clipMaxMs: number) =>
     Effect.try({
@@ -419,9 +436,21 @@ const make = Effect.fn("VoiceProfileService.make")(function* (options?: {
       catch: (cause) => asError("invalid_audio", cause),
     });
 
+  type EmbeddingPreparation =
+    | {
+        readonly settings: TessVoiceProfileSettings;
+        readonly unavailableReason: string;
+      }
+    | {
+        readonly settings: TessVoiceProfileSettings;
+        readonly modelPath: string;
+        readonly pcm: Float32Array;
+        readonly embedding: ReadonlyArray<number>;
+      };
+
   const embeddingFor = Effect.fn("VoiceProfileService.embeddingFor")(function* (
     pcmBytes: Uint8Array,
-  ) {
+  ): Effect.fn.Return<EmbeddingPreparation, VoiceModuleError> {
     const model = yield* modelReadyOrUnavailable();
     if ("unavailableReason" in model) return model;
     const pcm = yield* decodeAndClamp(pcmBytes, model.settings.clipMaxMs);
@@ -461,7 +490,7 @@ const make = Effect.fn("VoiceProfileService.make")(function* (options?: {
   ) {
     const prepared = yield* embeddingFor(pcmBytes);
     const observedAtMs = clock.currentTimeMillisUnsafe();
-    const observedAt = new Date(observedAtMs).toISOString();
+    const observedAt = DateTime.formatIso(DateTime.makeUnsafe(observedAtMs));
     if ("unavailableReason" in prepared) {
       const result = observationUnavailable(prepared.unavailableReason, observedAt);
       yield* Ref.set(latestMatchRef, {
@@ -501,7 +530,7 @@ const make = Effect.fn("VoiceProfileService.make")(function* (options?: {
         const persisted = yield* Effect.result(writeLibrary(pruned.library));
         if (persisted._tag === "Failure") {
           yield* fs.remove(clipPath, { force: true }).pipe(Effect.ignore);
-          return yield* Effect.fail(persisted.failure);
+          return yield* persisted.failure;
         }
         yield* Ref.set(libraryRef, pruned.library);
         const staleFileNames = clipFileNames(observed.library, pruned.prunedClipIds);
@@ -536,7 +565,9 @@ const make = Effect.fn("VoiceProfileService.make")(function* (options?: {
     return result;
   });
 
-  const matchSpeaker = Effect.fn("VoiceProfileService.matchSpeaker")(function* (pcmBytes) {
+  const matchSpeaker = Effect.fn("VoiceProfileService.matchSpeaker")(function* (
+    pcmBytes: Uint8Array,
+  ) {
     const prepared = yield* embeddingFor(pcmBytes);
     const observedAt = DateTime.formatIso(yield* DateTime.now);
     if ("unavailableReason" in prepared) {
@@ -562,7 +593,9 @@ const make = Effect.fn("VoiceProfileService.make")(function* (options?: {
     return result;
   });
 
-  const updateSettings = Effect.fn("VoiceProfileService.updateSettings")(function* (patch) {
+  const updateSettings = Effect.fn("VoiceProfileService.updateSettings")(function* (
+    patch: TessVoiceProfileSettingsPatch,
+  ) {
     const current = yield* settingsEffect;
     const next = mergeSettings(current, patch);
     yield* serverSettings
@@ -584,7 +617,7 @@ const make = Effect.fn("VoiceProfileService.make")(function* (options?: {
     return yield* stateEffect;
   });
 
-  const nowIso = () => new Date(clock.currentTimeMillisUnsafe()).toISOString();
+  const nowIso = () => DateTime.formatIso(DateTime.makeUnsafe(clock.currentTimeMillisUnsafe()));
 
   const stateMutation = (
     operation: string,
@@ -598,7 +631,21 @@ const make = Effect.fn("VoiceProfileService.make")(function* (options?: {
     persistMutation(operation, reason, (library) => {
       const mutated = mutate(library);
       return { ...mutated, result: undefined };
-    }).pipe(Effect.flatMap(() => stateEffect));
+    }).pipe(Effect.andThen(stateEffect));
+
+  const snapshotEvents = Stream.fromEffect(
+    stateEffect.pipe(
+      Effect.map((state) => ({ type: "state" as const, reason: "snapshot" as const, state })),
+    ),
+  ).pipe(
+    Stream.catch((error) =>
+      Stream.unwrap(
+        Effect.logWarning("Voice profile snapshot unavailable.", { error }).pipe(
+          Effect.as(Stream.empty),
+        ),
+      ),
+    ),
+  );
 
   return VoiceProfileService.of({
     state: stateEffect,
@@ -687,27 +734,9 @@ const make = Effect.fn("VoiceProfileService.make")(function* (options?: {
         return yield* stateEffect;
       }),
     ),
-    events: Stream.concat(
-      Stream.fromEffect(
-        stateEffect.pipe(
-          Effect.map((state) => ({ type: "state" as const, reason: "snapshot" as const, state })),
-        ),
-      ),
-      Stream.fromPubSub(pubsub),
-    ),
-    subscribeEvents: Effect.map(PubSub.subscribe(pubsub), (queue) =>
-      Stream.concat(
-        Stream.fromEffect(
-          stateEffect.pipe(
-            Effect.map((state) => ({
-              type: "state" as const,
-              reason: "snapshot" as const,
-              state,
-            })),
-          ),
-        ),
-        Stream.fromQueue(queue),
-      ),
+    events: Stream.concat(snapshotEvents, Stream.fromPubSub(pubsub)),
+    subscribeEvents: Effect.map(PubSub.subscribe(pubsub), (subscription) =>
+      Stream.concat(snapshotEvents, Stream.fromSubscription(subscription)),
     ),
   });
 });
@@ -717,7 +746,10 @@ export const layerTest = (input?: {
   readonly settings?: Partial<TessVoiceProfileSettings>;
   readonly extractEmbedding?: ExtractEmbedding;
 }) =>
-  Layer.effect(VoiceProfileService, make({ extractEmbedding: input?.extractEmbedding })).pipe(
+  Layer.effect(
+    VoiceProfileService,
+    make(input?.extractEmbedding !== undefined ? { extractEmbedding: input.extractEmbedding } : {}),
+  ).pipe(
     Layer.provideMerge(
       ServerSettings.layerTest({
         tessVoiceProfiles: { ...DEFAULT_TESS_VOICE_PROFILE_SETTINGS, ...input?.settings },

@@ -356,7 +356,8 @@ const make = Effect.gen(function* () {
     reason: EnvironmentTtsEvent["reason"],
   ) {
     const status = yield* currentStatus();
-    yield* PubSub.publish(pubsub, { type: "state", reason, status });
+    const event: EnvironmentTtsEvent = { type: "state", reason, status };
+    yield* PubSub.publish(pubsub, event);
   });
 
   const exclusive = <A, E, R>(operation: string, effect: Effect.Effect<A, E, R>) =>
@@ -467,11 +468,9 @@ const make = Effect.gen(function* () {
           catch: (cause) => ttsError("expressive synthesis", cause),
         });
         if (typeof response.wav_b64 !== "string") {
-          return yield* Effect.fail(
-            ttsError(
-              "expressive synthesis",
-              new Error("Expressive TTS sidecar returned no WAV payload."),
-            ),
+          return yield* ttsError(
+            "expressive synthesis",
+            new Error("Expressive TTS sidecar returned no WAV payload."),
           );
         }
         const metrics =
@@ -665,7 +664,11 @@ const make = Effect.gen(function* () {
         const voicePath = yield* ensureVoiceFile(definition, voiceId);
         let renderPlan =
           definition.engine === "kokoro-onnx" && settings.ttsDirectionEnabled
-            ? buildKokoroDirectionPlan({ text, direction: request.direction, voiceId })
+            ? buildKokoroDirectionPlan({
+                text,
+                ...(request.direction !== undefined ? { direction: request.direction } : {}),
+                voiceId,
+              })
             : undefined;
         if (renderPlan) {
           const blendVoiceId = renderPlan.segments.find((segment) => segment.voiceBlend)?.voiceBlend

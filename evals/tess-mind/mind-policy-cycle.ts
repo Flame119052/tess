@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - synchronous local eval code runs outside Effect.
 // The server's mind-knob cycle (kernel PolicyTuner) on the sealed real-thread dev split: every
 // message becomes a raw owner turn, probes are self-probes split by a salted hash, and the gate
 // verdict is the one the server applies. Prints aggregates only, never text.
