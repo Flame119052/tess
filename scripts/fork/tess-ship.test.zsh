@@ -97,6 +97,18 @@ scenario_success() {
   cmd_wait_and_install >"$root/output" 2>&1
 }
 
+scenario_unverified_logins() {
+  local root="$1"
+  setup_case "$root"
+  prepare_staged_update
+  install_test_doubles "$root" success
+  /usr/libexec/PlistBuddy -c "Add :CFBundleName string Before Rename" "$APP/Contents/Info.plist"
+  cmd_wait_and_install >"$root/output" 2>&1 && return 1
+  [[ "$(plist "$APP" CFBundleShortVersionString)" == 1.0.0 && ! -e "$PENDING" ]]
+  [[ ! -e "$root/opens" ]]
+  grep -Fq 'Open Tess once on this version so it can move your saved logins, then quit again.'     "$root/notifications"
+}
+
 scenario_missing_staged() {
   local root="$1"
   setup_case "$root"
@@ -149,6 +161,7 @@ if [[ "${1:-}" == __scenario ]]; then
     refused) scenario_refused "$scenario_root" ;;
     manual-rollback) scenario_manual_rollback "$scenario_root" ;;
     unverified) scenario_unverified "$scenario_root" ;;
+    unverified-logins) scenario_unverified_logins "$scenario_root" ;;
     *) print -ru2 -- "unknown scenario: $scenario_name"; exit 1 ;;
   esac
   exit 0
@@ -461,6 +474,14 @@ run_case "aborted-install-stays-closed" missing-staged validate_missing_staged_c
 run_case "refused-install-stays-closed" refused validate_refused_case || failed=1
 run_case "failed-install-says-so" unverified validate_unverified_case || failed=1
 run_case "manual-rollback-still-reopens" manual-rollback validate_manual_rollback_case || failed=1
+test_root=$(mktemp -d)
+if /bin/zsh "$SELF_TEST" __scenario unverified-logins "$test_root"; then
+  print 'PASS a prepared identity change is refused without verified logins'
+else
+  print -ru2 'FAIL a prepared identity change was not refused'
+  failed=1
+fi
+rm -rf "$test_root"
 run_state_move_case || failed=1
 run_both_state_dirs_case || failed=1
 run_shim_case || failed=1

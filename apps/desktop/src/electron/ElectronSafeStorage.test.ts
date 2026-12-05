@@ -222,6 +222,13 @@ describe("ElectronSafeStorage", () => {
 
         yield* ElectronSafeStorage.migrateLegacyDocuments;
 
+        const marker = JSON.parse(
+          yield* fileSystem.readFileString(path.join(stateDir, ".safe-storage-verified")),
+        );
+        assert.deepEqual(Object.keys(marker).sort(), ["verifiedAt", "version"]);
+        assert.equal(marker.version, 1);
+        assert.isFinite(Date.parse(marker.verifiedAt));
+
         const migratedCatalog = JSON.parse(yield* fileSystem.readFileString(catalogPath)) as {
           encryptedCatalog: string;
         };
@@ -307,6 +314,7 @@ describe("ElectronSafeStorage", () => {
 
         yield* ElectronSafeStorage.migrateLegacyDocuments;
 
+        assert.isFalse(yield* fileSystem.exists(path.join(stateDir, ".safe-storage-verified")));
         const migratedCatalog = JSON.parse(yield* fileSystem.readFileString(catalogPath)) as {
           encryptedCatalog: string;
         };
@@ -357,6 +365,7 @@ describe("ElectronSafeStorage", () => {
 
         assert.equal(yield* fileSystem.readFileString(catalogPath), catalogDocument);
         assert.equal(yield* fileSystem.readFileString(environmentsPath), environmentsDocument);
+        assert.equal(electronSafeStorage.decryptString.mock.calls.length, 1);
       }),
     ),
   );
@@ -380,6 +389,12 @@ describe("ElectronSafeStorage", () => {
         yield* ElectronSafeStorage.migrateLegacyDocuments;
         const error = yield* Effect.flip(safeStorage.encryptString("new secret"));
 
+        assert.isFalse(yield* fileSystem.exists(path.join(stateDir, ".safe-storage-verified")));
+        assert.equal(
+          yield* fileSystem.readFileString(path.join(stateDir, ".safe-storage-key")),
+          "corrupt",
+        );
+        assert.equal(electronSafeStorage.decryptString.mock.calls.length, 0);
         assert.isTrue(yield* safeStorage.isEncryptionAvailable);
         assert.equal(yield* fileSystem.readFileString(catalogPath), catalogDocument);
         assert.equal(error._tag, "ElectronSafeStorageEncryptError");

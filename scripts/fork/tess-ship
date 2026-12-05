@@ -59,6 +59,21 @@ die() { print -ru2 -- "tess-ship: $*"; exit 1; }
 notify() { /usr/bin/osascript -e "display notification \"$1\" with title \"Tess\"" >/dev/null 2>&1 || true; }
 # PlistBuddy creates the file it cannot find, so never ask it about a bundle that is not there.
 plist() { [[ -f "$1/Contents/Info.plist" ]] && /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null || true; }
+require_verified_logins() { # $1=installed bundle, $2=candidate bundle
+  [[ -d "$1" && -d "$2" ]] || return 0
+  if [[ "${1:t}" == "${2:t}" &&
+        "$(plist "$1" CFBundleIdentifier)" == "$(plist "$2" CFBundleIdentifier)" &&
+        "$(plist "$1" CFBundleName)" == "$(plist "$2" CFBundleName)" &&
+        "$(plist "$1" CFBundleExecutable)" == "$(plist "$2" CFBundleExecutable)" ]]; then
+    return 0
+  fi
+  [[ -f "$USERDATA/.safe-storage-verified" && ! -L "$USERDATA/.safe-storage-verified" ]] && return 0
+  local message="Open Tess once on this version so it can move your saved logins, then quit again."
+  say "$message"
+  say "$message" >>"$LOG"
+  notify "$message"
+  return 1
+}
 kv() { [[ -f "$1" ]] && /usr/bin/sed -n "s/^$2=//p" "$1" | head -1 || true; }
 # app-update.yml is `key: value` YAML; a value may be quoted.
 yaml_value() {
@@ -460,6 +475,10 @@ stage_zip() {
   mkdir -p "$STAGED.new"
   /usr/bin/ditto -x -k "$zip" "$STAGED.new"
   local app="$STAGED.new/$APP_NAME"
+  local -a bundles=("$STAGED.new"/*.app(N/))
+  if (( ${#bundles} == 1 )); then
+    require_verified_logins "$APP" "$bundles[1]" || { rm -rf "$STAGED.new"; return 1; }
+  fi
   [[ -d "$app" ]] || { rm -rf "$STAGED.new"; say "the download is not named '$APP_NAME'."; return 1; }
   [[ "$(plist "$app" CFBundleIdentifier)" == "$BUNDLE_ID" ]] ||
     { rm -rf "$STAGED.new"; say "the download has the wrong bundle id."; return 1; }
@@ -724,12 +743,14 @@ cmd_wait_and_install() {
     return 0
   fi
   [[ -n "$previous" ]] || die "cannot identify the installed app at $APP."
+  require_verified_logins "$APP" "$STAGED/$APP_NAME" || return 1
   say "$(date '+%F %T') installing the prepared copy of $version"
 
   if [[ ! -d "$PREPARED/$APP_NAME" || "$(plist "$PREPARED/$APP_NAME" CFBundleShortVersionString)" != "$version" ]]; then
     rm -rf "$PREPARED"
     prepare_staged_copy "$version" || die "the staged app could not be prepared; the previous app is still installed."
   fi
+  require_verified_logins "$APP" "$PREPARED/$APP_NAME" || return 1
   mv "$PREPARED" "$PENDING"
   if app_running; then die "Nightly was reopened during preparation; run 'tess-ship install' to retry on the next quit."; fi
 
