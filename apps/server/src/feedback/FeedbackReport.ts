@@ -193,7 +193,6 @@ export const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 policy check",
   "t3 policy templates",
   "t3 policy settings",
-  "t3 triage",
 ];
 
 export type FeedbackInput = typeof FeedbackInput.Type;

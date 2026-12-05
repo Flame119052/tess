@@ -346,7 +346,6 @@ export const isCiEnvironment = (env: Readonly<Record<string, string | undefined>
 export const isDoNotTrackSet = (env: Readonly<Record<string, string | undefined>>) =>
   T3CODE_TRUE.includes(env.DO_NOT_TRACK?.trim().toLowerCase() ?? "");
 
-
 export type SignalName = "traces" | "metrics" | "logs";
 
 export interface SignalEndpoint {

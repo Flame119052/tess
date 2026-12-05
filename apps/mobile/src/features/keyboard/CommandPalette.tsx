@@ -52,7 +52,7 @@ import {
 } from "../../state/entities";
 import { useThreadSearch } from "../../state/queries";
 import { requestThreadMessageJump } from "../threads/threadMessageJump";
-import { useCanShareWithGuest } from "../threads/useCanShareWithGuest";
+import { canShareWithGuest } from "../threads/canShareWithGuest";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useWorkspaceEnvironments } from "../../state/workspace";
@@ -268,7 +268,7 @@ export function CommandPalette(props: {
     query.startsWith(">") ? "" : query,
     environmentLabels === undefined ? {} : { environmentLabels },
   );
-  const canShareWithGuest = useCanShareWithGuest(activeThreadRef?.environmentId ?? null);
+  const guestShareAvailable = canShareWithGuest(activeThreadRef?.environmentId ?? null);
   const contentMatchByKey = new Map(
     search.matches
       .filter((match) => match.source === "user" || match.source === "assistant")
@@ -375,7 +375,7 @@ export function CommandPalette(props: {
           run: () => runCommand(command),
         })),
       );
-      if (canShareWithGuest) {
+      if (guestShareAvailable) {
         actions.push({
           key: "shareWithGuest",
           kind: "action",
@@ -460,7 +460,7 @@ export function CommandPalette(props: {
     activeThread,
     activeThreadRef,
     environments.length,
-    canShareWithGuest,
+    guestShareAvailable,
     navigation,
     projects,
     runCommand,

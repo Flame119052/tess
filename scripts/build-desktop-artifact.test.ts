@@ -1559,18 +1559,14 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     const configuration = resolveMacPasskeySigningConfiguration({
       T3CODE_APPLE_TEAM_ID: "ABC1234567",
       T3CODE_MACOS_PROVISIONING_PROFILE: "/tmp/t3code.provisionprofile",
-      T3CODE_PASSKEY_RP_DOMAINS:
-        " Passkeys.Example.com,auth.example.com,passkeys.example.com ",
+      T3CODE_PASSKEY_RP_DOMAINS: " Passkeys.Example.com,auth.example.com,passkeys.example.com ",
     });
     const entitlements = renderMacPasskeyEntitlements(configuration, {
       touchIdKeychainAccessGroup: undefined,
       browserPasskeys: false,
     });
 
-    assert.deepStrictEqual(configuration.rpDomains, [
-      "passkeys.example.com",
-      "auth.example.com",
-    ]);
+    assert.deepStrictEqual(configuration.rpDomains, ["passkeys.example.com", "auth.example.com"]);
     assert.include(entitlements, "<string>ABC1234567.com.t3tools.t3code</string>");
     assert.include(entitlements, "<string>webcredentials:passkeys.example.com</string>");
     assert.include(entitlements, "<string>webcredentials:auth.example.com</string>");

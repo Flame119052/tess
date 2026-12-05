@@ -46,9 +46,10 @@ vi.mock("../../connection/runtime", async () => {
   class RemoteEnvironmentAuthorization extends Context.Service<
     RemoteEnvironmentAuthorization,
     {
-      readonly authorizeDpopHttp: (input: {
-        readonly expectedEnvironmentId: AuthorizedHttp["environmentId"];
-      }) => Effect.Effect<AuthorizedHttp>;
+      readonly authorizeDirectDpopHttp: (input: {
+        readonly connectionId: string;
+        readonly httpBaseUrl: string;
+      }) => Effect.Effect<AuthorizedHttp["httpAuthorization"]>;
     }
     // @effect-diagnostics-next-line deterministicKeys:off
   >()("@t3tools/client-runtime/authorization/service/RemoteEnvironmentAuthorization") {}
@@ -61,16 +62,12 @@ vi.mock("../../connection/runtime", async () => {
           createProof: () => Effect.succeed("proof"),
         }),
         Layer.succeed(RemoteEnvironmentAuthorization, {
-          authorizeDpopHttp: ({ expectedEnvironmentId }) =>
+          authorizeDirectDpopHttp: (connection) =>
             Effect.succeed({
-              environmentId: expectedEnvironmentId,
-              label: "MacBook Pro",
-              httpBaseUrl: window.location.origin,
-              httpAuthorization: {
-                _tag: "Dpop",
-                accessToken: "direct-access-token",
-                expiresAtEpochMs: 4_102_444_800_000,
-              },
+              _tag: "Dpop" as const,
+              accessToken: "direct-access-token",
+              expiresAtEpochMs: 4_102_444_800_000,
+              directConnection: connection,
             }),
         }),
       ),
@@ -413,6 +410,10 @@ it.each([
         _tag: "Dpop" as const,
         accessToken: "stale-access-token",
         expiresAtEpochMs: 4_102_444_800_000,
+        directConnection: {
+          connectionId: target.connectionId,
+          httpBaseUrl: window.location.origin,
+        },
       },
       target,
     };
