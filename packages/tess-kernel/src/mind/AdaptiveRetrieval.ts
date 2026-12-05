@@ -453,7 +453,8 @@ export class SpeculativeRetrieval<T> {
     }
     const shared = commonPrefix(entry.draft, wanted);
     const shorter = Math.min(entry.draft.length, wanted.length);
-    if (shorter < this.#minChars || shared < shorter * 0.75) {
+    const prefixHit = shorter >= this.#minChars && shared >= shorter * 0.75;
+    if (!prefixHit && !sameUtteranceAfterRepair(entry.draft, wanted)) {
       this.#misses++;
       return null;
     }
@@ -481,6 +482,25 @@ const normalize = (text: string) =>
     .replace(/[^\p{L}\p{N}\s]+/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
+
+/**
+ * A repaired draft: the words it was about to say are still in the final text, even if a name in
+ * the middle changed. Deliberately narrow, so two different turns never match just because they
+ * open with the same words.
+ */
+function sameUtteranceAfterRepair(draft: string, wanted: string) {
+  const wasAbout = contentWords(draft);
+  const nowAbout = contentWords(wanted);
+  if (wasAbout.size < 2 || nowAbout.size < 2) return false;
+  const tokens = normalize(draft)
+    .split(" ")
+    .filter((token) => token.length > 2);
+  if (tokens.length < 2) return false;
+  // Both trailing words still adjacent in the final text, and half the draft surviving with them.
+  if (!normalize(wanted).includes(tokens.slice(-2).join(" "))) return false;
+  const words = [...wasAbout];
+  return words.filter((w) => nowAbout.has(w)).length / words.length >= 0.5;
+}
 
 function commonPrefix(a: string, b: string) {
   let i = 0;
