@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -12,7 +13,7 @@ import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
 import * as Electron from "electron";
-import { fromLenientJson } from "@t3tools/shared/schemaJson";
+import { fromJsonStringPretty, fromLenientJson } from "@t3tools/shared/schemaJson";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 
 const electronSafeStorageErrorFields = {
@@ -558,6 +559,14 @@ const verifyFileKeyDocuments = Effect.fnUntraced(function* (
   }
 });
 
+/** What `.safe-storage-verified` holds: which migration ran and when, never a secret. */
+const markerDocumentJson = fromJsonStringPretty(
+  Schema.Struct({
+    version: Schema.Number,
+    verifiedAt: Schema.String,
+  }),
+);
+
 export const migrateLegacyDocuments = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   if (environment.platform !== "darwin") {
@@ -615,8 +624,9 @@ export const migrateLegacyDocuments = Effect.gen(function* () {
     yield* fileSystem.makeDirectory(stateDir, { recursive: true });
     const tempPath = `${markerPath}.${migrationTempSuffix()}.tmp`;
     yield* Effect.gen(function* () {
-      const marker = JSON.stringify({ version: 1, verifiedAt: new Date().toISOString() });
-      yield* writeFileStringSynced(fileSystem, tempPath, `${marker}\n`, {
+      const verifiedAt = DateTime.formatIso(yield* DateTime.now);
+      const marker = yield* Schema.encodeEffect(markerDocumentJson)({ version: 1, verifiedAt });
+      yield* writeFileStringSynced(fileSystem, tempPath, marker, {
         flag: "wx",
         mode: 0o600,
       });
