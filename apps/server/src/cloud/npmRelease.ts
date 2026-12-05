@@ -68,11 +68,10 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
     ),
   });
   return NpmRelease.of({
-    get: (input) =>
-      decodeInput(input).pipe(
-        Effect.mapError(() => unavailable),
-        Effect.flatMap(({ spec }) => Cache.get(cache, spec)),
-      ),
+    get: Effect.fn("NpmRelease.get")(function* (input: ServerNpmReleaseInput) {
+      const { spec } = yield* decodeInput(input).pipe(Effect.mapError(() => unavailable));
+      return yield* Cache.get(cache, spec);
+    }),
   });
 });
 
