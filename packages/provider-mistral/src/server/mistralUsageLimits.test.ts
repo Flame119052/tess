@@ -337,6 +337,16 @@ describe("Mistral API spending", () => {
     ).not.toContain("api-spending-monthly");
   });
 
+  it("shows the spending bar without a notice when the key cannot read the Vibe budget", async () => {
+    const reader = makeMistralUsageLimitsReader({
+      now: () => now,
+      fetch: fetchBudgetAndSpend(spendLimit(20, 50), new Response(null, { status: 403 })),
+    });
+    const result = await reader.read(account, "fixture-key");
+    expect(result.windows.map((window) => window.id)).toEqual(["api-spending-monthly"]);
+    expect(result.unavailable).toBeUndefined();
+  });
+
   it("never sends Vibe's own login key to the admin endpoint", async () => {
     const seen: string[] = [];
     const reader = makeMistralUsageLimitsReader({

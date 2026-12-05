@@ -28,6 +28,8 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 const QUOTA_COMMAND_TIMEOUT = "20 seconds";
 const MAX_STDOUT_BYTES = 1_048_576;
 const MAX_STDERR_BYTES = 65_536;
+// `agy` says this when the profile it was pointed at has no login it can read.
+const SIGNED_OUT_HINT = /please sign in|not logged in/i;
 const SUMMARY_WINDOW_MINS = new Map([
   ["5h", 5 * 60],
   ["weekly", 7 * 24 * 60],
@@ -402,7 +404,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
               shell: false,
             }),
           );
-          const [stdout, _stderr, exitCode] = yield* Effect.all(
+          const [stdout, stderr, exitCode] = yield* Effect.all(
             [
               collectUint8StreamText({ stream: child.stdout, maxBytes: MAX_STDOUT_BYTES }),
               collectUint8StreamText({ stream: child.stderr, maxBytes: MAX_STDERR_BYTES }),
@@ -410,17 +412,27 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
             ],
             { concurrency: "unbounded" },
           );
-          if (Number(exitCode) !== 0 || stdout.truncated) return undefined;
-          return parseAntigravityQuotaCommandOutput(stdout.text, requestedAt);
+          if (Number(exitCode) !== 0 || stdout.truncated) {
+            return { signedOut: SIGNED_OUT_HINT.test(stderr.text) };
+          }
+          return { windows: parseAntigravityQuotaCommandOutput(stdout.text, requestedAt) };
         });
         // The subcommand reads the quota directly; a prompt turn would spend it.
-        const windows =
-          Option.getOrUndefined(yield* Effect.option(runQuota(["usage", "--json"]))) ??
-          // A CLI too old to know the subcommand answers only the slash command.
-          Option.getOrUndefined(
-            yield* Effect.option(runQuota(["-p", "/quota", "--output-format", "json"])),
-          );
+        const usage = Option.getOrUndefined(yield* Effect.option(runQuota(["usage", "--json"])));
+        const quota =
+          usage?.windows !== undefined
+            ? undefined
+            : // A CLI too old to know the subcommand answers only the slash command.
+              Option.getOrUndefined(
+                yield* Effect.option(runQuota(["-p", "/quota", "--output-format", "json"])),
+              );
+        const windows = usage?.windows ?? quota?.windows;
         if (windows === undefined || windows.length === 0) {
+          // The CLI keeps its login in the OS keychain, which the scoped profile
+          // cannot read, so there is no quota source here to report a failure about.
+          if (usage?.signedOut === true || quota?.signedOut === true) {
+            return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
+          }
           return makeUnavailableUsageLimits({
             checkedAt,
             reason: "probeFailed",
