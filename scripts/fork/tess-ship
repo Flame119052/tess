@@ -276,7 +276,7 @@ dispatch_release() {
     gh workflow enable fork-release.yml -R "$GH_REPO" >>"$LOG" 2>&1 || true
     say "turned the fork release workflow back on."
   fi
-  if gh workflow run fork-release.yml -R "$GH_REPO" --ref main -f version="$1" -f commit="$2" >>"$LOG" 2>&1; then
+  if gh workflow run fork-release.yml -R "$GH_REPO" --ref main -f version="$1" -f commit="$2" -f rename_guard="$1" >>"$LOG" 2>&1; then
     say "building $1 on GitHub. The Mac stages it by itself once it is published."
   else
     die "could not start the fork release. Details: $LOG"

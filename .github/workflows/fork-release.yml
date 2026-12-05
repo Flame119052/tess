@@ -14,6 +14,10 @@ on:
         description: "Exact source commit on the fork's main branch"
         required: true
         type: string
+      rename_guard:
+        description: "Rename safety interlock; must exactly match the version"
+        required: true
+        type: string
 
 permissions:
   actions: read
@@ -56,9 +60,11 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           SOURCE_COMMIT: ${{ inputs.commit }}
+          RENAME_GUARD: ${{ inputs.rename_guard }}
           GH_TOKEN: ${{ github.token }}
         run: |
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+$ ]] || { echo "Not a nightly version: $VERSION" >&2; exit 1; }
+          [[ "$RENAME_GUARD" == "$VERSION" ]] || { echo "Rename guard does not match the version; this release must be dispatched by tess-ship." >&2; exit 1; }
 
           [[ "$SOURCE_COMMIT" =~ ^[a-f0-9]{40}$ ]] || { echo "Expected a full source commit SHA." >&2; exit 1; }
           ancestry=$(gh api "repos/$GITHUB_REPOSITORY/compare/$SOURCE_COMMIT...$GITHUB_SHA" --jq .status)
@@ -250,6 +256,6 @@ jobs:
           gh release create "$tag" "${files[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
-            --title "T3 Code $VERSION" \
+            --title "Tess $VERSION" \
             --prerelease \
             --notes-file notes.md
