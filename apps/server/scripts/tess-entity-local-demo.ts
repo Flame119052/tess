@@ -61,7 +61,30 @@ const readyMachineSetup = {
   installed: true,
   versionCompatible: true,
   homeCreated: true,
-  models: { kokoroTts: true, embedding: true, reranker: true, wake: true },
+  models: (
+    [
+      ["kokoro-onnx-compat", "tts", "Kokoro ONNX compatibility runtime"],
+      ["bge-small-en-v1-5", "embedding", "BGE small English v1.5"],
+      ["ms-marco-minilm-l-6-v2", "reranker", "MS MARCO MiniLM L6 v2"],
+      ["tess-wake-word", "wake", "Tess wake word"],
+    ] as const
+  ).map(([modelId, role, label]) => ({
+    modelId,
+    role,
+    label,
+    installed: true,
+    required: true,
+    detail: null,
+  })),
+  ttsTiers: [
+    {
+      tierId: "local-low",
+      label: "Low-RAM local",
+      ready: true,
+      activeModelId: "kokoro-onnx-compat",
+      reasons: [],
+    },
+  ],
   steps: [],
   installPlan: [],
   detail: null,

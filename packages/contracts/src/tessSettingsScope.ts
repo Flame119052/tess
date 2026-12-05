@@ -91,6 +91,13 @@ export const TESS_SETTING_SCOPE_ENTRIES = [
   },
   {
     surface: "server",
+    key: "ttsOutputTier",
+    scope: "follows_tess",
+    reason:
+      "Her chosen speech quality lane is part of Tess; each machine only reports which lanes it can run.",
+  },
+  {
+    surface: "server",
     key: "ttsVoiceId",
     scope: "follows_tess",
     reason: "Her voice is part of Tess.",

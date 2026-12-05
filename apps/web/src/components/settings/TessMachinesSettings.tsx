@@ -591,14 +591,21 @@ export function TessMachinesSettings() {
                     <span>
                       <T>Models</T>:{" "}
                       {host.machineSetup
-                        ? [
-                            host.machineSetup.models.kokoroTts ? "Kokoro" : null,
-                            host.machineSetup.models.embedding ? "embedding" : null,
-                            host.machineSetup.models.reranker ? "reranker" : null,
-                            host.machineSetup.models.wake ? "wake" : null,
-                          ]
-                            .filter(Boolean)
+                        ? host.machineSetup.models
+                            .filter((model) => model.installed)
+                            .map((model) => model.label)
                             .join(", ") || gt("none")
+                        : gt("unknown")}
+                    </span>
+                    <span>
+                      <T>TTS tiers</T>:{" "}
+                      {host.machineSetup
+                        ? host.machineSetup.ttsTiers
+                            .map(
+                              (tier) =>
+                                `${tier.label}: ${tier.ready ? gt("ready") : gt("not ready")}`,
+                            )
+                            .join(", ") || gt("unknown")
                         : gt("unknown")}
                     </span>
                   </div>

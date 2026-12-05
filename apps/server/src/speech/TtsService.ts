@@ -1,5 +1,7 @@
 import {
   DEFAULT_TTS_MODEL_ID,
+  modelRegistryEntry,
+  ttsOutputTierRegistryEntry,
   type EnvironmentTtsModel,
   type EnvironmentTtsModelDownload,
   type EnvironmentTtsSettingsUpdateRequest,
@@ -462,7 +464,22 @@ const make = Effect.gen(function* () {
   const synthesize: TtsService["Service"]["synthesize"] = Effect.fn("TtsService.synthesize")(
     function* (request) {
       const settings = yield* readSettings("synthesis");
-      const definition = selectedModel(request.modelId ?? settings.ttsModelId);
+      const tierId = request.tierId ?? settings.ttsOutputTier;
+      const tier = ttsOutputTierRegistryEntry(tierId);
+      const tierRuntimeModelId =
+        tier === undefined || request.modelId !== undefined
+          ? undefined
+          : tier.candidateModelIds
+              .map((modelId) => modelRegistryEntry(modelId)?.runtimeModelId)
+              .find((modelId) => modelId !== undefined);
+      if (tier !== undefined && tierRuntimeModelId === undefined && request.modelId === undefined) {
+        return yield* new TtsModelNotFoundError({
+          modelId: `tts-output-tier:${tier.id}`,
+        });
+      }
+      const definition = selectedModel(
+        request.modelId ?? tierRuntimeModelId ?? settings.ttsModelId,
+      );
       const rate = request.rate ?? settings.ttsRate;
       const voiceId = resolveTtsVoiceId(definition, request.voiceId ?? settings.ttsVoiceId);
       const text = request.text.trim();

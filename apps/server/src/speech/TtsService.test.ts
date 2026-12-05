@@ -185,6 +185,31 @@ it.effect("cancels in-flight TTS synthesis immediately on barge-in interruption"
   }).pipe(Effect.provide(makeLayer("darwin"))),
 );
 
+it.effect("routes the single tts_output contract through the low-tier registry candidate", () =>
+  Effect.gen(function* () {
+    mocks.installedFiles.add("kokoro-82m-v1.0-q8f16.onnx");
+    mocks.installedFiles.add("kokoro-af_heart.bin");
+    const tts = yield* TtsService.TtsService;
+    const audio = yield* tts.synthesize({ text: "Tiered hello.", tierId: "local-low" });
+    expect(audio).toEqual(mocks.wav);
+    expect(mocks.workerSynthesize).toHaveBeenCalledWith({
+      text: "Tiered hello.",
+      voiceId: "af_heart",
+      voicePath: "/mock/tts/kokoro-af_heart.bin",
+      rate: 1.0,
+    });
+  }).pipe(Effect.provide(makeLayer("darwin"))),
+);
+
+it.effect("refuses a registered tier that has no installed runtime adapter yet", () =>
+  Effect.gen(function* () {
+    const tts = yield* TtsService.TtsService;
+    const exit = yield* Effect.exit(tts.synthesize({ text: "Hello.", tierId: "local-high" }));
+    expect(Exit.isFailure(exit)).toBe(true);
+    expect(mocks.loadNativeTtsWorker).not.toHaveBeenCalled();
+  }).pipe(Effect.provide(makeLayer("darwin"))),
+);
+
 it.effect("allows selecting the zero-RAM system voice model explicitly", () =>
   Effect.gen(function* () {
     const tts = yield* TtsService.TtsService;

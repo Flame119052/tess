@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { EnvironmentId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { IdentityDeviceIdentity, IdentityDeviceOperation } from "./identity.ts";
@@ -6,6 +7,11 @@ import { PeerLink, PeerLinkCreateInput } from "./peerLink.ts";
 import { SpeechModelUnloadTimeout } from "./speech.ts";
 import { TessVoiceProfile, TtsModelId, TtsRate, TtsVoiceId, WakeWordSensitivity } from "./tts.ts";
 import { TessWakeModelSettings } from "./voiceModules.ts";
+import {
+  DEFAULT_TTS_OUTPUT_TIER_ID,
+  ModelRegistryEntryId,
+  TtsOutputTierId,
+} from "./modelRegistry.ts";
 import {
   TessCallerDeviceExecutionRequest,
   TessCallerDeviceExecutionResult,
@@ -215,6 +221,25 @@ export const TessEntityMachineSetupState = Schema.Literals([
 ]);
 export type TessEntityMachineSetupState = typeof TessEntityMachineSetupState.Type;
 
+export const TessEntityModelReadiness = Schema.Struct({
+  modelId: ModelRegistryEntryId,
+  role: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+  label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160)),
+  installed: Schema.Boolean,
+  required: Schema.Boolean,
+  detail: Schema.NullOr(Schema.String.check(Schema.isMaxLength(500))),
+});
+export type TessEntityModelReadiness = typeof TessEntityModelReadiness.Type;
+
+export const TessEntityTtsTierReadiness = Schema.Struct({
+  tierId: TtsOutputTierId,
+  label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160)),
+  ready: Schema.Boolean,
+  activeModelId: Schema.NullOr(ModelRegistryEntryId),
+  reasons: Schema.Array(Schema.String.check(Schema.isMaxLength(500))),
+});
+export type TessEntityTtsTierReadiness = typeof TessEntityTtsTierReadiness.Type;
+
 /** Machine-local readiness reported after the one-time pairing approval. `installPlan` is
  * descriptive evidence for the owner; production execution remains local to the approved machine. */
 export const TessEntityMachineSetup = Schema.Struct({
@@ -223,12 +248,8 @@ export const TessEntityMachineSetup = Schema.Struct({
   installed: Schema.Boolean,
   versionCompatible: Schema.Boolean,
   homeCreated: Schema.Boolean,
-  models: Schema.Struct({
-    kokoroTts: Schema.Boolean,
-    embedding: Schema.Boolean,
-    reranker: Schema.Boolean,
-    wake: Schema.Boolean,
-  }),
+  models: Schema.Array(TessEntityModelReadiness),
+  ttsTiers: Schema.Array(TessEntityTtsTierReadiness),
   steps: Schema.Array(TessEntityMachineSetupStep),
   installPlan: Schema.Array(Schema.String.check(Schema.isMaxLength(500))),
   detail: Schema.NullOr(Schema.String.check(Schema.isMaxLength(500))),
@@ -241,10 +262,7 @@ export const tessEntityMachineReady = (setup: TessEntityMachineSetup | undefined
   setup.installed &&
   setup.versionCompatible &&
   setup.homeCreated &&
-  setup.models.kokoroTts &&
-  setup.models.embedding &&
-  setup.models.reranker &&
-  setup.models.wake;
+  setup.models.every((model) => !model.required || model.installed);
 
 export const TessEntityHost = Schema.Struct({
   hostId: TessEntityHostId,
@@ -549,6 +567,9 @@ export const TessEntityPortableSettings = Schema.Struct({
   tessModelSelection: Schema.NullOr(ModelSelection),
   tessWakeModel: TessWakeModelSettings,
   ttsModelId: TtsModelId,
+  ttsOutputTier: TtsOutputTierId.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_OUTPUT_TIER_ID)),
+  ),
   ttsVoiceId: TtsVoiceId,
   ttsRate: TtsRate,
   ttsModelUnloadTimeout: SpeechModelUnloadTimeout,

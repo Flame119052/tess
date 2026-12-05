@@ -82,6 +82,7 @@ import {
   TtsVoiceId,
   WakeWordSensitivity,
 } from "./tts.ts";
+import { DEFAULT_TTS_OUTPUT_TIER_ID, TtsOutputTierId } from "./modelRegistry.ts";
 // tess: fast agent runtime settings
 import {
   DEFAULT_TESS_RUNTIME_CONFIG,
@@ -1510,6 +1511,9 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("min_15")),
   ),
   ttsModelId: TtsModelId.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_MODEL_ID))),
+  ttsOutputTier: TtsOutputTierId.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_OUTPUT_TIER_ID)),
+  ),
   ttsVoiceId: TtsVoiceId.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_VOICE_ID))),
   ttsRate: TtsRate.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_RATE))),
   ttsModelUnloadTimeout: SpeechModelUnloadTimeout.pipe(
@@ -2013,6 +2017,7 @@ export const ServerSettingsPatch = Schema.Struct({
   speechAcceleration: Schema.optionalKey(SpeechAcceleration),
   speechModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
   ttsModelId: Schema.optionalKey(TtsModelId),
+  ttsOutputTier: Schema.optionalKey(TtsOutputTierId),
   ttsVoiceId: Schema.optionalKey(TtsVoiceId),
   ttsRate: Schema.optionalKey(TtsRate),
   ttsModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),

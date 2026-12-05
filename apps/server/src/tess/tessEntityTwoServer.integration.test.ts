@@ -578,6 +578,14 @@ describe("Tess entity two real servers", () => {
       const targetSetup = await approveHost(standby, targetHostId);
       const sourceSetup = await approveHost(active, activeHostId);
       expect(targetSetup?.installPlan.join("\n")).toContain("Kokoro");
+      expect(targetSetup?.models.some((model) => model.required && model.installed)).toBe(true);
+      expect(targetSetup?.ttsTiers).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ tierId: "local-low", ready: true }),
+          expect.objectContaining({ tierId: "local-high", ready: false }),
+          expect.objectContaining({ tierId: "cloud-expressive", ready: false }),
+        ]),
+      );
       expect(sourceSetup?.state).toBe("ready");
       await waitFor("approval readiness to replicate to both servers", async () => {
         const a = await entityStatus(imac);

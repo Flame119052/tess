@@ -4,9 +4,13 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
-  DEFAULT_TTS_MODEL_ID,
+  MODEL_REGISTRY,
+  modelRegistryEntry,
+  TTS_OUTPUT_TIER_REGISTRY,
+  type ModelRegistryEntry,
   type TessEntityMachineSetup,
   type TessEntityMachineSetupStep,
+  type TessEntityModelReadiness,
   type TessEntityPeerMachineSetupRequest,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -31,25 +35,17 @@ export class TessMachineSetupError extends Schema.TaggedError<TessMachineSetupEr
   },
 ) {}
 
-const EMBEDDER_BASE = "https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/main";
-const RERANKER_BASE = "https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2/resolve/main";
-const KOKORO_BASE =
-  "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/1939ad2a8e416c0acfeecc08a694d14ef25f2231";
-
-const stepIds = ["install", "home", "kokoro", "embedding", "reranker", "wake"] as const;
-type StepId = (typeof stepIds)[number];
-
-const stepLabels: Record<StepId, string> = {
-  install: "Install or update Tess",
-  home: "Create Tess home",
-  kokoro: "Download Kokoro TTS",
-  embedding: "Download embedding model",
-  reranker: "Download reranker model",
-  wake: "Optionally install wake-word model",
-};
-
+const baseSteps = [
+  { id: "install", label: "Install or update Tess" },
+  { id: "home", label: "Create Tess home" },
+] as const;
+const requiredModels = () => MODEL_REGISTRY.filter((model) => model.requiredForEntitySetup);
+const modelStepId = (model: ModelRegistryEntry) => `model:${model.id}`;
 const pendingSteps = (): TessEntityMachineSetupStep[] =>
-  stepIds.map((id) => ({ id, label: stepLabels[id], state: "pending", detail: null }));
+  [
+    ...baseSteps,
+    ...requiredModels().map((model) => ({ id: modelStepId(model), label: model.label })),
+  ].map((step) => ({ ...step, state: "pending" as const, detail: null }));
 
 export const tessHomeRootFor = (baseDir: string): string => {
   const override = process.env.T3_TESS_HOME;
@@ -63,6 +59,7 @@ const isTessMachineSetupError = Schema.is(TessMachineSetupError);
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 const exists = (path: string) => NodeFS.existsSync(path);
 const nonEmptyFile = (path: string) => exists(path) && NodeFS.statSync(path).size > 0;
+const modelDirName = (id: string) => id.replaceAll("_", "-");
 
 const writeJson = (path: string, value: unknown) => {
   NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true, mode: 0o700 });
@@ -109,86 +106,183 @@ export const layer: Layer.Layer<
     const runner = yield* ProcessRunner.ProcessRunner;
     const setupPath = NodePath.join(serverConfig.stateDir, "tess", "entity", "machine-setup.json");
     const simulation = process.env.T3_TESS_MACHINE_SETUP_SIMULATE === "1";
-
     const homeRoot = Effect.sync(() => tessHomeRootFor(serverConfig.baseDir));
-
     const modelRoot = NodePath.join(serverConfig.stateDir, "tess", "models");
-    const embedderRoot =
-      process.env.T3_TESS_EMBEDDER_DIR ?? NodePath.join(modelRoot, "bge-small-en-v1.5");
-    const rerankerRoot =
-      process.env.T3_TESS_RERANKER_DIR ?? NodePath.join(modelRoot, "ms-marco-MiniLM-L-6-v2");
-    const wakeRoot = NodePath.join(modelRoot, "wake");
-    const wakeModelPath = NodePath.join(wakeRoot, "tess.onnx");
+    const modelDirectory = (model: ModelRegistryEntry) =>
+      process.env[`T3_TESS_MODEL_DIR_${model.id.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`] ??
+      NodePath.join(modelRoot, modelDirName(model.id));
+    const artifactPath = (model: ModelRegistryEntry, relativePath: string) =>
+      NodePath.join(modelDirectory(model), relativePath);
 
     const installPlan = (root: string) => [
       "Install/update Tess with the target machine's existing T3 self-update service; on a machine without the background service the one-time bootstrap command is `t3 service install`, then the service installs the exact pinned runtime and restarts it.",
-      `TTS artifacts come through TtsModelStore: curl -fL ${KOKORO_BASE}/onnx/model_q8f16.onnx and curl -fL ${KOKORO_BASE}/voices/af_heart.bin (with sha256 verification).`,
-      `curl -fL ${EMBEDDER_BASE}/tokenizer.json -o ${NodePath.join(embedderRoot, "tokenizer.json")} && curl -fL ${EMBEDDER_BASE}/onnx/model_quantized.onnx -o ${NodePath.join(embedderRoot, "onnx", "model_quantized.onnx")}`,
-      `curl -fL ${RERANKER_BASE}/tokenizer.json -o ${NodePath.join(rerankerRoot, "tokenizer.json")} && curl -fL ${RERANKER_BASE}/onnx/model_quantized.onnx -o ${NodePath.join(rerankerRoot, "onnx", "model_quantized.onnx")}`,
-      `Wake word: install the trained tess.onnx artifact configured by T3_TESS_WAKE_MODEL_URL into ${wakeModelPath}; the openwakeword sidecar itself runs through uv with openwakeword==0.6.0.`,
+      ...MODEL_REGISTRY.flatMap((model) =>
+        model.installSteps.map(
+          (step) =>
+            `${model.label}: ${step.detail}${model.environmentVariable ? ` (${model.environmentVariable})` : ""}`,
+        ),
+      ),
       `mkdir -p ${NodePath.join(root, "scratch")} && git -C ${root} init`,
     ];
+
+    const inspectTtsStoreModel = Effect.fn("TessMachineSetupService.inspectTtsStoreModel")(
+      function* (model: ModelRegistryEntry) {
+        const definition = model.runtimeModelId ? getTtsModel(model.runtimeModelId) : undefined;
+        const modelFile = definition?.modelFile;
+        const voiceFile = definition?.voiceFiles?.af_heart;
+        if (modelFile === undefined || voiceFile === undefined) {
+          return {
+            modelId: model.id,
+            role: model.role,
+            label: model.label,
+            installed: false,
+            required: model.requiredForEntitySetup,
+            detail: `No registered speech runtime model ${model.runtimeModelId ?? "<missing>"}.`,
+          } satisfies TessEntityModelReadiness;
+        }
+        const ready = simulation
+          ? nonEmptyFile(
+              NodePath.join(serverConfig.stateDir, "speech", "tts", modelFile.localFilename),
+            ) &&
+            nonEmptyFile(
+              NodePath.join(serverConfig.stateDir, "speech", "tts", voiceFile.localFilename),
+            )
+          : yield* Effect.zip(ttsStore.isReady(modelFile), ttsStore.isReady(voiceFile)).pipe(
+              Effect.map(([modelReady, voiceReady]) => modelReady && voiceReady),
+              Effect.orElseSucceed(() => false),
+            );
+        return {
+          modelId: model.id,
+          role: model.role,
+          label: model.label,
+          installed: ready,
+          required: model.requiredForEntitySetup,
+          detail: ready ? null : `${model.label} artifacts are missing or unverified.`,
+        } satisfies TessEntityModelReadiness;
+      },
+    );
+
+    const configuredModelPath = (model: ModelRegistryEntry, settings: unknown) => {
+      if (!model.serverSettingsKey || settings === null || typeof settings !== "object")
+        return undefined;
+      const value = (settings as Record<string, unknown>)[model.serverSettingsKey];
+      if (value === null || typeof value !== "object") return undefined;
+      const modelPath = (value as { modelPath?: unknown }).modelPath;
+      return typeof modelPath === "string" && modelPath.trim().length > 0 ? modelPath : undefined;
+    };
+
+    const inspectModel = Effect.fn("TessMachineSetupService.inspectModel")(function* (
+      model: ModelRegistryEntry,
+      settings: unknown,
+    ) {
+      if (model.installAdapter === "tts-model-store") {
+        return yield* inspectTtsStoreModel(model);
+      }
+      let installed = false;
+      let detail: string | null = null;
+      if (model.installAdapter === "http-artifacts") {
+        installed = model.artifacts.every((artifact) =>
+          nonEmptyFile(artifactPath(model, artifact.relativePath)),
+        );
+        detail = installed ? null : `${model.label} artifacts are missing.`;
+      } else if (model.installAdapter === "configured-or-downloaded-file") {
+        const artifact = model.artifacts[0];
+        const configured = configuredModelPath(model, settings);
+        installed =
+          (configured !== undefined && nonEmptyFile(configured)) ||
+          (artifact !== undefined && nonEmptyFile(artifactPath(model, artifact.relativePath)));
+        detail = installed ? null : `${model.label} is not installed or configured.`;
+      } else if (model.installAdapter === "external-runtime") {
+        const configured = model.environmentVariable
+          ? process.env[model.environmentVariable]
+          : undefined;
+        installed =
+          configured !== undefined && configured.trim().length > 0 && nonEmptyFile(configured);
+        detail = installed
+          ? null
+          : `${model.environmentVariable ?? "The model path"} does not point at an installed file.`;
+      } else if (model.installAdapter === "external-service") {
+        installed = model.secretEnvironmentVariables.every(
+          (name) => (process.env[name] ?? "").trim().length > 0,
+        );
+        detail = installed ? null : `Missing ${model.secretEnvironmentVariables.join(", ")}.`;
+      } else {
+        detail = `${model.label} is registered for a future Voice Lab runtime.`;
+      }
+      return {
+        modelId: model.id,
+        role: model.role,
+        label: model.label,
+        installed,
+        required: model.requiredForEntitySetup,
+        detail,
+      } satisfies TessEntityModelReadiness;
+    });
+
+    const inspectAllModels = (settings: unknown) =>
+      Effect.all(
+        MODEL_REGISTRY.map((model) => inspectModel(model, settings)),
+        { concurrency: 1 },
+      );
+
+    const tierReadiness = (models: readonly TessEntityModelReadiness[]) => {
+      const freeMb = NodeOS.freemem() / (1024 * 1024);
+      const byId = new Map(models.map((model) => [model.modelId, model]));
+      return TTS_OUTPUT_TIER_REGISTRY.map((tier) => {
+        const candidates = tier.candidateModelIds.flatMap((id) => {
+          const readiness = byId.get(id);
+          const registry = modelRegistryEntry(id);
+          return readiness && registry ? [{ readiness, registry }] : [];
+        });
+        const installed = candidates.filter(({ readiness }) => readiness.installed);
+        const fitting = installed.find(({ registry }) => registry.estimatedRssMb <= freeMb);
+        const reasons: string[] = [];
+        if (installed.length === 0) reasons.push("No candidate model is installed or configured.");
+        if (installed.length > 0 && fitting === undefined) {
+          reasons.push(
+            `Installed candidates need more free memory than the ${Math.floor(freeMb)} MB currently available.`,
+          );
+        }
+        if (freeMb < tier.minimumFreeMemoryMb) {
+          reasons.push(`Machine has under ${tier.minimumFreeMemoryMb} MB free memory.`);
+        }
+        return {
+          tierId: tier.id,
+          label: tier.label,
+          ready: fitting !== undefined && freeMb >= tier.minimumFreeMemoryMb,
+          activeModelId: fitting?.registry.id ?? null,
+          reasons,
+        };
+      });
+    };
 
     const computeStatus = Effect.fn("TessMachineSetupService.computeStatus")(function* (
       persisted: TessEntityMachineSetup | null,
     ) {
       const root = yield* homeRoot;
       const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
-      const kokoroDefinition = getTtsModel(DEFAULT_TTS_MODEL_ID);
-      const kokoroModelFile = kokoroDefinition?.modelFile;
-      const kokoroVoiceFile = kokoroDefinition?.voiceFiles?.af_heart;
-      const kokoroModelPath =
-        kokoroModelFile === undefined
-          ? undefined
-          : NodePath.join(serverConfig.stateDir, "speech", "tts", kokoroModelFile.localFilename);
-      const kokoroVoicePath =
-        kokoroVoiceFile === undefined
-          ? undefined
-          : NodePath.join(serverConfig.stateDir, "speech", "tts", kokoroVoiceFile.localFilename);
-      const kokoro = yield* kokoroModelFile !== undefined &&
-      kokoroVoiceFile !== undefined &&
-      kokoroModelPath !== undefined &&
-      kokoroVoicePath !== undefined
-        ? simulation
-          ? Effect.succeed(nonEmptyFile(kokoroModelPath) && nonEmptyFile(kokoroVoicePath))
-          : Effect.zip(ttsStore.isReady(kokoroModelFile), ttsStore.isReady(kokoroVoiceFile)).pipe(
-              Effect.map(([modelReady, voiceReady]) => modelReady && voiceReady),
-              Effect.orElseSucceed(() => false),
-            )
-        : Effect.succeed(false);
-      const configuredWake = settings?.tessWakeModel?.modelPath.trim();
-      const wakeReady =
-        nonEmptyFile(wakeModelPath) ||
-        (configuredWake !== undefined && configuredWake.length > 0 && nonEmptyFile(configuredWake));
-      const models = {
-        kokoroTts: kokoro === true,
-        embedding:
-          nonEmptyFile(NodePath.join(embedderRoot, "tokenizer.json")) &&
-          nonEmptyFile(NodePath.join(embedderRoot, "onnx", "model_quantized.onnx")),
-        reranker:
-          nonEmptyFile(NodePath.join(rerankerRoot, "tokenizer.json")) &&
-          nonEmptyFile(NodePath.join(rerankerRoot, "onnx", "model_quantized.onnx")),
-        wake: wakeReady,
-      };
+      const models = yield* inspectAllModels(settings);
+      const homeCreated =
+        exists(root) &&
+        exists(NodePath.join(root, ".git")) &&
+        exists(NodePath.join(root, "scratch"));
       const base: TessEntityMachineSetup = persisted ?? {
         state: "unapproved",
         approved: false,
         installed: false,
         versionCompatible: false,
-        homeCreated: false,
+        homeCreated,
         models,
+        ttsTiers: tierReadiness(models),
         steps: pendingSteps(),
         installPlan: installPlan(root),
         detail: null,
         updatedAt: iso(Date.now()),
       };
-      const homeCreated =
-        exists(root) &&
-        exists(NodePath.join(root, ".git")) &&
-        exists(NodePath.join(root, "scratch"));
       const next = {
         ...base,
         models,
+        ttsTiers: tierReadiness(models),
         homeCreated,
         installPlan: installPlan(root),
       } satisfies TessEntityMachineSetup;
@@ -196,9 +290,7 @@ export const layer: Layer.Layer<
         next.installed &&
         next.versionCompatible &&
         next.homeCreated &&
-        models.kokoroTts &&
-        models.embedding &&
-        models.reranker
+        models.every((model) => !model.required || model.installed)
         ? { ...next, state: "ready" as const, detail: null }
         : next;
     });
@@ -228,6 +320,121 @@ export const layer: Layer.Layer<
         catch: (cause) => new TessMachineSetupError({ step: "download", detail: String(cause) }),
       });
 
+    const installModel = (
+      model: ModelRegistryEntry,
+    ): Effect.Effect<string, TessMachineSetupError> => {
+      if (model.installAdapter === "tts-model-store") {
+        return Effect.gen(function* () {
+          const definition = model.runtimeModelId ? getTtsModel(model.runtimeModelId) : undefined;
+          if (
+            definition?.modelFile === undefined ||
+            definition.voiceFiles?.af_heart === undefined
+          ) {
+            return yield* new TessMachineSetupError({
+              step: modelStepId(model),
+              detail: `The registered speech runtime model ${model.runtimeModelId ?? "<missing>"} is unavailable.`,
+            });
+          }
+          if (simulation) {
+            const directory = NodePath.join(serverConfig.stateDir, "speech", "tts");
+            NodeFS.mkdirSync(directory, { recursive: true, mode: 0o700 });
+            NodeFS.writeFileSync(
+              NodePath.join(directory, definition.modelFile.localFilename),
+              "simulated tts model\n",
+              { mode: 0o600 },
+            );
+            NodeFS.writeFileSync(
+              NodePath.join(directory, definition.voiceFiles.af_heart.localFilename),
+              "simulated tts voice\n",
+              { mode: 0o600 },
+            );
+          } else {
+            yield* Effect.all(
+              [
+                ttsStore.download(definition.modelFile),
+                ttsStore.download(definition.voiceFiles.af_heart),
+              ],
+              { concurrency: 1 },
+            ).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new TessMachineSetupError({
+                    step: modelStepId(model),
+                    detail: cause instanceof Error ? cause.message : String(cause),
+                  }),
+              ),
+            );
+          }
+          return `${model.label} is downloaded.`;
+        });
+      }
+      if (model.installAdapter === "http-artifacts") {
+        return Effect.all(
+          model.artifacts.flatMap((artifact) =>
+            artifact.url
+              ? [
+                  downloadFile(
+                    artifact.url,
+                    artifactPath(model, artifact.relativePath),
+                    `${model.label} ${artifact.label}`,
+                  ),
+                ]
+              : [],
+          ),
+          { concurrency: 1 },
+        ).pipe(Effect.as(`${model.label} is present.`));
+      }
+      if (model.installAdapter === "configured-or-downloaded-file") {
+        return Effect.gen(function* () {
+          const artifact = model.artifacts[0];
+          if (artifact === undefined) return `${model.label} has no artifact to install.`;
+          const destination = artifactPath(model, artifact.relativePath);
+          if (simulation) {
+            NodeFS.mkdirSync(NodePath.dirname(destination), { recursive: true, mode: 0o700 });
+            NodeFS.writeFileSync(destination, `simulated ${model.label}\n`, { mode: 0o600 });
+          } else if (!nonEmptyFile(destination)) {
+            const settings = yield* serverSettings.getSettings.pipe(
+              Effect.orElseSucceed(() => null),
+            );
+            const configured = configuredModelPath(model, settings);
+            if (configured !== undefined && nonEmptyFile(configured)) {
+              return `${model.label} is already configured.`;
+            }
+            const source = model.environmentVariable
+              ? process.env[model.environmentVariable]
+              : undefined;
+            if (source === undefined || source.trim().length === 0) {
+              return yield* new TessMachineSetupError({
+                step: modelStepId(model),
+                detail: `No artifact is configured. Set ${model.environmentVariable ?? "the model path"} or choose an existing model in settings.`,
+              });
+            }
+            yield* downloadFile(source, destination, model.label);
+          }
+          if (!simulation && model.serverSettingsKey === "tessWakeModel") {
+            yield* serverSettings
+              .updateSettings({ tessWakeModel: { modelPath: destination } })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new TessMachineSetupError({
+                      step: modelStepId(model),
+                      detail: cause instanceof Error ? cause.message : String(cause),
+                    }),
+                ),
+              );
+          }
+          return `${model.label} is present and configured.`;
+        });
+      }
+      return Effect.fail(
+        new TessMachineSetupError({
+          step: modelStepId(model),
+          detail: `${model.label} uses ${model.installAdapter}, which machine setup does not install automatically.`,
+        }),
+      );
+    };
+
     const run = Effect.fn("TessMachineSetupService.run")(function* (
       input: TessEntityPeerMachineSetupRequest,
     ) {
@@ -245,7 +452,7 @@ export const layer: Layer.Layer<
       yield* save(setup);
 
       const mark = (
-        id: StepId,
+        id: string,
         state: TessEntityMachineSetupStep["state"],
         detail: string | null,
       ) => {
@@ -256,10 +463,7 @@ export const layer: Layer.Layer<
         };
         return save(setup);
       };
-      const runStep = (
-        id: StepId,
-        effect: Effect.Effect<string, TessMachineSetupError>,
-      ): Effect.Effect<void, TessMachineSetupError> =>
+      const runStep = (id: string, effect: Effect.Effect<string, TessMachineSetupError>) =>
         mark(id, "running", null).pipe(
           Effect.andThen(effect),
           Effect.flatMap((detail) => mark(id, "completed", detail)),
@@ -330,128 +534,9 @@ export const layer: Layer.Layer<
         ),
       );
 
-      yield* runStep(
-        "kokoro",
-        Effect.gen(function* () {
-          const definition = getTtsModel(DEFAULT_TTS_MODEL_ID);
-          if (
-            definition?.modelFile === undefined ||
-            definition.voiceFiles?.af_heart === undefined
-          ) {
-            return yield* new TessMachineSetupError({
-              step: "kokoro",
-              detail: "The default Kokoro model definition is unavailable.",
-            });
-          }
-          if (simulation) {
-            const directory = NodePath.join(serverConfig.stateDir, "speech", "tts");
-            NodeFS.mkdirSync(directory, { recursive: true, mode: 0o700 });
-            NodeFS.writeFileSync(
-              NodePath.join(directory, definition.modelFile.localFilename),
-              "simulated kokoro model\n",
-              { mode: 0o600 },
-            );
-            NodeFS.writeFileSync(
-              NodePath.join(directory, definition.voiceFiles.af_heart.localFilename),
-              "simulated kokoro voice\n",
-              { mode: 0o600 },
-            );
-          } else {
-            yield* Effect.all(
-              [
-                ttsStore.download(definition.modelFile),
-                ttsStore.download(definition.voiceFiles.af_heart),
-              ],
-              { concurrency: 1 },
-            ).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new TessMachineSetupError({
-                    step: "kokoro",
-                    detail: cause instanceof Error ? cause.message : String(cause),
-                  }),
-              ),
-            );
-          }
-          return "Kokoro TTS is downloaded.";
-        }),
-      );
-      yield* runStep(
-        "embedding",
-        Effect.all(
-          [
-            downloadFile(
-              `${EMBEDDER_BASE}/tokenizer.json`,
-              NodePath.join(embedderRoot, "tokenizer.json"),
-              "embedding tokenizer",
-            ),
-            downloadFile(
-              `${EMBEDDER_BASE}/onnx/model_quantized.onnx`,
-              NodePath.join(embedderRoot, "onnx", "model_quantized.onnx"),
-              "embedding model",
-            ),
-          ],
-          { concurrency: 1 },
-        ).pipe(Effect.as("bge-small-en-v1.5 is present.")),
-      );
-      yield* runStep(
-        "reranker",
-        Effect.all(
-          [
-            downloadFile(
-              `${RERANKER_BASE}/tokenizer.json`,
-              NodePath.join(rerankerRoot, "tokenizer.json"),
-              "reranker tokenizer",
-            ),
-            downloadFile(
-              `${RERANKER_BASE}/onnx/model_quantized.onnx`,
-              NodePath.join(rerankerRoot, "onnx", "model_quantized.onnx"),
-              "reranker model",
-            ),
-          ],
-          { concurrency: 1 },
-        ).pipe(Effect.as("ms-marco-MiniLM-L-6-v2 is present.")),
-      );
-      yield* runStep(
-        "wake",
-        Effect.gen(function* () {
-          if (simulation) {
-            NodeFS.mkdirSync(wakeRoot, { recursive: true, mode: 0o700 });
-            NodeFS.writeFileSync(wakeModelPath, "simulated wake model\n", { mode: 0o600 });
-          } else if (!nonEmptyFile(wakeModelPath)) {
-            const source = process.env.T3_TESS_WAKE_MODEL_URL;
-            if (source === undefined || source.trim().length === 0) {
-              const settings = yield* serverSettings.getSettings.pipe(
-                Effect.orElseSucceed(() => null),
-              );
-              const configured = settings?.tessWakeModel?.modelPath.trim();
-              if (configured !== undefined && configured.length > 0 && nonEmptyFile(configured)) {
-                return "The configured wake-word model is already present.";
-              }
-              return yield* new TessMachineSetupError({
-                step: "wake",
-                detail:
-                  "No trained tess.onnx artifact is configured. Set T3_TESS_WAKE_MODEL_URL on this machine or choose an existing wake model in voice settings.",
-              });
-            }
-            yield* downloadFile(source, wakeModelPath, "wake model");
-          }
-          if (!simulation) {
-            yield* serverSettings
-              .updateSettings({ tessWakeModel: { modelPath: wakeModelPath } })
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new TessMachineSetupError({
-                      step: "wake",
-                      detail: cause instanceof Error ? cause.message : String(cause),
-                    }),
-                ),
-              );
-          }
-          return "Wake-word model is present and configured.";
-        }),
-      );
+      for (const model of requiredModels()) {
+        yield* runStep(modelStepId(model), installModel(model));
+      }
 
       const finished = yield* status;
       setup = {
