@@ -435,10 +435,6 @@ export const layer = HttpApiBuilder.group(
               proof ? { proofKeyThumbprint: proof.thumbprint } : undefined,
             );
           },
-          // Connect issued the devices this waited on; without it no credential needs approval.
-          Effect.catchTag("ServerAuthConnectApprovalPendingError", () =>
-            failEnvironmentAuthInvalid("invalid_credential"),
-          ),
           Effect.catchIf(EnvironmentAuth.isServerAuthCredentialError, (error) =>
             failEnvironmentAuthInvalid(
               EnvironmentAuth.serverAuthCredentialReason(error),
