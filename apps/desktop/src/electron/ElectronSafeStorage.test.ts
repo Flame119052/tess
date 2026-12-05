@@ -1,0 +1,301 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import { beforeEach, vi } from "vite-plus/test";
+
+const { electronSafeStorage } = vi.hoisted(() => ({
+  electronSafeStorage: {
+    isEncryptionAvailable: vi.fn(),
+    encryptString: vi.fn(),
+    decryptString: vi.fn(),
+    getSelectedStorageBackend: vi.fn(),
+  },
+}));
+
+vi.mock("electron", () => ({
+  safeStorage: electronSafeStorage,
+}));
+
+const legacyElectronPayload = (value: string) =>
+  Buffer.concat([Buffer.from("v10", "utf8"), Buffer.alloc(16), Buffer.from(value, "utf8")]);
+
+import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import * as ElectronSafeStorage from "./ElectronSafeStorage.ts";
+
+function layerFor(baseDir: string) {
+  const dependencies = Layer.mergeAll(
+    NodeServices.layer,
+    Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+      platform: "darwin",
+      stateDir: `${baseDir}/userdata`,
+    } as DesktopEnvironment.DesktopEnvironment["Service"]),
+  );
+  return Layer.effect(ElectronSafeStorage.ElectronSafeStorage, ElectronSafeStorage.make).pipe(
+    Layer.provideMerge(dependencies),
+  );
+}
+
+const withFreshSafeStorage = <A, E, R>(
+  baseDir: string,
+  effect: Effect.Effect<A, E, R | ElectronSafeStorage.ElectronSafeStorage>,
+) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const context = yield* Layer.build(layerFor(baseDir));
+      return yield* effect.pipe(Effect.provide(context));
+    }),
+  );
+
+const withSafeStorage = <A, E, R>(
+  effect: (baseDir: string) => Effect.Effect<A, E, R | ElectronSafeStorage.ElectronSafeStorage>,
+) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+      prefix: "t3-electron-safe-storage-test-",
+    });
+    return yield* effect(baseDir).pipe(Effect.provide(layerFor(baseDir)));
+  }).pipe(Effect.provide(NodeServices.layer));
+
+describe("ElectronSafeStorage", () => {
+  beforeEach(() => {
+    electronSafeStorage.isEncryptionAvailable.mockReset().mockReturnValue(true);
+    electronSafeStorage.encryptString.mockReset().mockImplementation(legacyElectronPayload);
+    electronSafeStorage.decryptString.mockReset().mockImplementation((value: Buffer) => {
+      if (
+        value.length < 19 ||
+        value.subarray(0, 3).toString("utf8") !== "v10" ||
+        !value.subarray(3, 19).equals(Buffer.alloc(16))
+      ) {
+        throw new Error("denied");
+      }
+      return value.subarray(19).toString("utf8");
+    });
+    electronSafeStorage.getSelectedStorageBackend.mockReset().mockReturnValue("basic");
+  });
+
+  it.effect("encrypts and decrypts with the file-backed key format", () =>
+    withSafeStorage(() =>
+      Effect.gen(function* () {
+        const safeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
+        const encrypted = yield* safeStorage.encryptString("connection secrets");
+
+        assert.equal(Buffer.from(encrypted).subarray(0, 4).toString("utf8"), "t3k1");
+        assert.equal(electronSafeStorage.encryptString.mock.calls.length, 0);
+        assert.equal(yield* safeStorage.decryptString(encrypted), "connection secrets");
+        const tampered = Uint8Array.from(encrypted);
+        tampered[tampered.length - 1] = (tampered[tampered.length - 1] ?? 0) ^ 1;
+        const tamperedError = yield* Effect.flip(safeStorage.decryptString(tampered));
+        assert.equal(tamperedError._tag, "ElectronSafeStorageDecryptError");
+        const corruptedMagic = Uint8Array.from(encrypted);
+        corruptedMagic[1] = (corruptedMagic[1] ?? 0) ^ 1;
+        const corruptedMagicError = yield* Effect.flip(safeStorage.decryptString(corruptedMagic));
+        assert.equal(corruptedMagicError._tag, "ElectronSafeStorageDecryptError");
+        assert.equal(electronSafeStorage.decryptString.mock.calls.length, 0);
+      }),
+    ),
+  );
+
+  it.effect("creates the key file privately and reuses it", () =>
+    withSafeStorage((baseDir) =>
+      Effect.gen(function* () {
+        const safeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const keyPath = path.join(baseDir, "userdata", ".safe-storage-key");
+
+        yield* safeStorage.encryptString("first");
+        const firstKey = yield* fileSystem.readFile(keyPath);
+        const stat = yield* fileSystem.stat(keyPath);
+        yield* safeStorage.encryptString("second");
+        const secondKey = yield* fileSystem.readFile(keyPath);
+        const firstEncrypted = yield* safeStorage.encryptString("across service instances");
+        const decryptedByNextInstance = yield* withFreshSafeStorage(
+          baseDir,
+          Effect.gen(function* () {
+            const nextSafeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
+            return yield* nextSafeStorage.decryptString(firstEncrypted);
+          }),
+        );
+
+        assert.equal(firstKey.length, 32);
+        assert.equal(stat.mode & 0o777, 0o600);
+        assert.deepEqual(secondKey, firstKey);
+        assert.equal(decryptedByNextInstance, "across service instances");
+
+        yield* fileSystem.chmod(keyPath, 0o644);
+        yield* withFreshSafeStorage(
+          baseDir,
+          Effect.gen(function* () {
+            const nextSafeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
+            return yield* nextSafeStorage.encryptString("repairs key permissions");
+          }),
+        );
+        assert.equal((yield* fileSystem.stat(keyPath)).mode & 0o777, 0o600);
+      }),
+    ),
+  );
+
+  it.effect("does not create a replacement key when reading migrated data", () =>
+    withSafeStorage((baseDir) =>
+      Effect.gen(function* () {
+        const safeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const keyPath = path.join(baseDir, "userdata", ".safe-storage-key");
+        const encrypted = yield* safeStorage.encryptString("already migrated");
+        yield* fileSystem.remove(keyPath);
+
+        const error = yield* Effect.flip(
+          withFreshSafeStorage(
+            baseDir,
+            Effect.gen(function* () {
+              const nextSafeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
+              return yield* nextSafeStorage.decryptString(encrypted);
+            }),
+          ),
+        );
+
+        assert.equal(error._tag, "ElectronSafeStorageDecryptError");
+        assert.isFalse(yield* fileSystem.exists(keyPath));
+      }),
+    ),
+  );
+
+  it.effect("migrates old catalog and saved-environment payloads once", () =>
+    withSafeStorage((baseDir) =>
+      Effect.gen(function* () {
+        const safeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const stateDir = path.join(baseDir, "userdata");
+        const catalogPath = path.join(stateDir, "connection-catalog.json");
+        const environmentsPath = path.join(stateDir, "saved-environments.json");
+        const catalog = '{"schemaVersion":1,"targets":[],"profiles":[],"credentials":[]}';
+        yield* fileSystem.makeDirectory(stateDir, { recursive: true });
+        yield* fileSystem.writeFileString(
+          catalogPath,
+          `{
+            // Lenient JSON is valid for the stored document.
+            "version": 1,
+            "encryptedCatalog": "${legacyElectronPayload(catalog).toString("base64")}",
+          }\n`,
+        );
+        yield* fileSystem.writeFileString(
+          environmentsPath,
+          `${JSON.stringify({
+            version: 1,
+            records: [
+              {
+                environmentId: "environment-1",
+                encryptedBearerToken: legacyElectronPayload("saved-token").toString("base64"),
+              },
+            ],
+          })}\n`,
+        );
+
+        yield* ElectronSafeStorage.migrateLegacyDocuments;
+
+        const migratedCatalog = JSON.parse(yield* fileSystem.readFileString(catalogPath)) as {
+          encryptedCatalog: string;
+        };
+        const migratedEnvironments = JSON.parse(
+          yield* fileSystem.readFileString(environmentsPath),
+        ) as { records: Array<{ encryptedBearerToken: string }> };
+        const migratedCatalogPayload = Buffer.from(migratedCatalog.encryptedCatalog, "base64");
+        const migratedTokenPayload = Buffer.from(
+          migratedEnvironments.records[0]?.encryptedBearerToken ?? "",
+          "base64",
+        );
+
+        assert.equal(migratedCatalogPayload.subarray(0, 4).toString("utf8"), "t3k1");
+        assert.equal(migratedTokenPayload.subarray(0, 4).toString("utf8"), "t3k1");
+        assert.equal(electronSafeStorage.decryptString.mock.calls.length, 2);
+
+        const migratedCatalogDocument = yield* fileSystem.readFileString(catalogPath);
+        const migratedEnvironmentsDocument = yield* fileSystem.readFileString(environmentsPath);
+        electronSafeStorage.decryptString.mockClear();
+        yield* ElectronSafeStorage.migrateLegacyDocuments;
+        assert.equal(yield* fileSystem.readFileString(catalogPath), migratedCatalogDocument);
+        assert.equal(
+          yield* fileSystem.readFileString(environmentsPath),
+          migratedEnvironmentsDocument,
+        );
+        assert.equal(yield* safeStorage.decryptString(migratedCatalogPayload), catalog);
+        assert.equal(yield* safeStorage.decryptString(migratedTokenPayload), "saved-token");
+        assert.equal(electronSafeStorage.decryptString.mock.calls.length, 0);
+        assert.deepEqual(
+          (yield* fileSystem.readDirectory(stateDir)).filter((entry) =>
+            entry.includes("before-file-key"),
+          ),
+          [],
+        );
+      }),
+    ),
+  );
+
+  it.effect("leaves old documents untouched when the last keychain read is denied", () =>
+    withSafeStorage((baseDir) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const stateDir = path.join(baseDir, "userdata");
+        const catalogPath = path.join(stateDir, "connection-catalog.json");
+        const environmentsPath = path.join(stateDir, "saved-environments.json");
+        const catalogDocument = `${JSON.stringify({
+          version: 1,
+          encryptedCatalog: legacyElectronPayload("catalog").toString("base64"),
+        })}\n`;
+        const environmentsDocument = `${JSON.stringify({
+          version: 1,
+          records: [
+            {
+              environmentId: "environment-1",
+              encryptedBearerToken: legacyElectronPayload("token").toString("base64"),
+            },
+          ],
+        })}\n`;
+        yield* fileSystem.makeDirectory(stateDir, { recursive: true });
+        yield* fileSystem.writeFileString(catalogPath, catalogDocument);
+        yield* fileSystem.writeFileString(environmentsPath, environmentsDocument);
+        electronSafeStorage.decryptString.mockImplementation(() => {
+          throw new Error("denied");
+        });
+
+        yield* ElectronSafeStorage.migrateLegacyDocuments;
+
+        assert.equal(yield* fileSystem.readFileString(catalogPath), catalogDocument);
+        assert.equal(yield* fileSystem.readFileString(environmentsPath), environmentsDocument);
+      }),
+    ),
+  );
+
+  it.effect("does not rewrite encrypted documents when the key file is corrupt", () =>
+    withSafeStorage((baseDir) =>
+      Effect.gen(function* () {
+        const safeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const stateDir = path.join(baseDir, "userdata");
+        const catalogPath = path.join(stateDir, "connection-catalog.json");
+        const catalogDocument = `${JSON.stringify({
+          version: 1,
+          encryptedCatalog: legacyElectronPayload("catalog").toString("base64"),
+        })}\n`;
+        yield* fileSystem.makeDirectory(stateDir, { recursive: true });
+        yield* fileSystem.writeFileString(path.join(stateDir, ".safe-storage-key"), "corrupt");
+        yield* fileSystem.writeFileString(catalogPath, catalogDocument);
+
+        yield* ElectronSafeStorage.migrateLegacyDocuments;
+        const error = yield* Effect.flip(safeStorage.encryptString("new secret"));
+
+        assert.isTrue(yield* safeStorage.isEncryptionAvailable);
+        assert.equal(yield* fileSystem.readFileString(catalogPath), catalogDocument);
+        assert.equal(error._tag, "ElectronSafeStorageEncryptError");
+      }),
+    ),
+  );
+});
