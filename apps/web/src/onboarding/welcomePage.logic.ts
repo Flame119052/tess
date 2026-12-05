@@ -138,26 +138,6 @@ export function codexNeedsSetup(
 }
 
 /**
- * The phone joins by signing in to T3 Connect, which shares the primary computer. Another
- * computer, a build without T3 Connect, or a policy that turns it off gets no Phone section.
- */
-export function welcomeOffersPhone(input: {
-  readonly isPrimary: boolean;
-  readonly cloud: boolean;
-  // Relay read and write access, which sharing this computer through T3 Connect needs.
-  readonly canShare: boolean;
-  readonly policy: ManagedPolicySummary | undefined;
-}) {
-  return (
-    input.isPrimary &&
-    input.cloud &&
-    input.canShare &&
-    managedCapabilityDenial(input.policy, "remoteClients") === undefined &&
-    managedCapabilityDenial(input.policy, "connect") === undefined
-  );
-}
-
-/**
  * The Codex instance the setup card shows, or null when the card is closed. A rebuild briefly
  * drops an instance from the list, so the card keeps its last status meanwhile instead of
  * unmounting and losing a sign-in in progress.
