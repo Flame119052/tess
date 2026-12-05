@@ -212,6 +212,8 @@ const layerEntityTransportTest = Layer.succeed(
         },
         changes: [],
       }),
+    mergeOfflineChanges: () =>
+      Effect.succeed({ accepted: true, mergedSequence: null, reason: null }),
     activate: () => Effect.void,
     deactivate: () => Effect.void,
     prepareSecretHandoff: () =>

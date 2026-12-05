@@ -20,6 +20,8 @@ import {
   type TessEntityLease,
   type TessEntityMoveRequest,
   type TessEntityMoveResponse,
+  type TessEntityOfflineMergeBatch,
+  type TessEntityMergeOfflineResponse,
   type TessEntityPin,
   type TessEntityPinRequest,
   type TessEntityPinResponse,
@@ -49,6 +51,7 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { mergeTessEntityPortableStates } from "@t3tools/shared/tessEntityMerge";
 import * as NodeCrypto from "node:crypto";
 
 import {
@@ -160,6 +163,8 @@ const millis = (value: string) =>
   );
 const stateVersion = (state: TessEntityStoredState) =>
   state.changes.reduce((latest, change) => Math.max(latest, change.sequence), 0);
+const stateGeneration = (state: TessEntityStoredState) =>
+  state.changes.reduce((latest, change) => Math.max(latest, change.generation), 0);
 const fencedHistory = (state: TessEntityStoredState, sequence: number, generation: number) =>
   state.generationCuts.some((cut) => cut.generation > generation && sequence <= cut.stateVersion);
 const acceptsGeneration = (state: TessEntityStoredState, sequence: number, generation: number) =>
@@ -328,6 +333,12 @@ export class TessEntityService extends Context.Service<
       { readonly snapshot: TessEntitySnapshot; readonly changes: ReadonlyArray<TessEntityChange> },
       TessEntityError
     >;
+    readonly peerMergeOfflineChanges: (
+      batch: TessEntityOfflineMergeBatch,
+    ) => Effect.Effect<
+      TessEntityMergeOfflineResponse,
+      TessEntityError | TessEntityStateProviderError
+    >;
     readonly peerWriteLease: (
       lease: TessEntityLease,
     ) => Effect.Effect<TessEntityWriteLeaseResponse, TessEntityError>;
@@ -427,6 +438,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       ...config.localHost,
       lastSeenAt: null,
       stateVersion: version,
+      stateGeneration: stateGeneration(state),
       reachable: true,
       ...(configuredSetup !== undefined
         ? { machineSetup: configuredSetup }
@@ -571,6 +583,13 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       (latest, candidate) => Math.max(latest, candidate.sequence),
       0,
     );
+    if (
+      existing !== undefined &&
+      encodePortableState(existing.state) !== encodePortableState(change.state) &&
+      (existing.generation < change.generation || replacesDivergentHistory)
+    ) {
+      yield* quarantineOfflineChanges([existing]);
+    }
     if (change.sequence >= headSequence) {
       yield* restoreLatestState(change.state);
     }
@@ -597,6 +616,13 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     snapshot: TessEntitySnapshot,
   ) {
     if (snapshot.sequence === 0) return;
+    const beforeSnapshot = yield* read;
+    yield* quarantineOfflineChanges(
+      beforeSnapshot.changes.filter(
+        (change) =>
+          change.generation < snapshot.generation && change.hostId !== snapshot.sourceHostId,
+      ),
+    );
     yield* acceptChange({
       sequence: snapshot.sequence,
       generation: snapshot.generation,
@@ -640,6 +666,57 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     return { snapshot: snapshotFromChange(first, config.localHost.hostId), changes };
   });
 
+  const sendContinuousReplicationTo = Effect.fn("TessEntityService.sendContinuousReplicationTo")(
+    function* (target: TessEntityHost, throughSequence?: number) {
+      const state = yield* read;
+      const first = state.changes[0];
+      if (first === undefined) return 0;
+      const wanted = state.changes.filter(
+        (change) =>
+          change.sequence > target.stateVersion &&
+          (throughSequence === undefined || change.sequence <= throughSequence),
+      );
+      if (wanted.length === 0) return target.stateVersion;
+      if (target.stateVersion < first.sequence) {
+        yield* transport
+          .installSnapshot(target, snapshotFromChange(first, config.localHost.hostId))
+          .pipe(
+            Effect.mapError((error) =>
+              entityError("host_unreachable", error.message, { hostId: target.hostId }),
+            ),
+          );
+      }
+      const streamAfter = Math.max(target.stateVersion, first.sequence);
+      const stream = wanted.filter((change) => change.sequence > streamAfter);
+      if (stream.length > 0) {
+        yield* transport
+          .appendChanges(target, stream)
+          .pipe(
+            Effect.mapError((error) =>
+              entityError("host_unreachable", error.message, { hostId: target.hostId }),
+            ),
+          );
+      }
+      const last = wanted[wanted.length - 1];
+      if (last === undefined) return target.stateVersion;
+      const reached = last.sequence;
+      const syncedAt = yield* nowIso;
+      yield* write(
+        store.update(fallback, (current) => ({
+          ...current,
+          hosts: upsertHost(current.hosts, {
+            ...target,
+            stateVersion: reached,
+            stateGeneration: last.generation,
+            lastStateSyncAt: syncedAt,
+            reachable: true,
+          }),
+        })),
+      );
+      return reached;
+    },
+  );
+
   const sendReplicationTo = Effect.fn("TessEntityService.sendReplicationTo")(function* (
     target: TessEntityHost,
     throughSequence?: number,
@@ -647,42 +724,44 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     const state = yield* read;
     const first = state.changes[0];
     if (first === undefined) return 0;
-    const wanted = state.changes.filter(
-      (change) =>
-        change.sequence > target.stateVersion &&
-        (throughSequence === undefined || change.sequence <= throughSequence),
-    );
-    if (wanted.length === 0) return target.stateVersion;
-    if (target.stateVersion < first.sequence) {
-      yield* transport
-        .installSnapshot(target, snapshotFromChange(first, config.localHost.hostId))
-        .pipe(
-          Effect.mapError((error) =>
-            entityError("host_unreachable", error.message, { hostId: target.hostId }),
-          ),
-        );
+    const currentGeneration = stateGeneration(state);
+    const targetGeneration = target.stateGeneration ?? 0;
+    const latest = state.changes[state.changes.length - 1];
+    if (latest !== undefined && targetGeneration < currentGeneration) {
+      // First preserve ordered continuity. If scalar versions collide because the target ran an
+      // independent owner history, the continuous install conflicts; then the newest complete
+      // snapshot is the authoritative convergence point and the target's offline suffix merges.
+      return yield* sendContinuousReplicationTo(target, throughSequence).pipe(
+        Effect.catchIf(
+          (error) => error.detail.includes("conflicts with existing history"),
+          () =>
+            Effect.gen(function* () {
+              const syncedAt = yield* nowIso;
+              yield* transport
+                .installSnapshot(target, snapshotFromChange(latest, config.localHost.hostId))
+                .pipe(
+                  Effect.mapError((error) =>
+                    entityError("host_unreachable", error.message, { hostId: target.hostId }),
+                  ),
+                );
+              yield* write(
+                store.update(fallback, (current) => ({
+                  ...current,
+                  hosts: upsertHost(current.hosts, {
+                    ...target,
+                    stateVersion: latest.sequence,
+                    stateGeneration: latest.generation,
+                    lastStateSyncAt: syncedAt,
+                    reachable: true,
+                  }),
+                })),
+              );
+              return latest.sequence;
+            }),
+        ),
+      );
     }
-    const streamAfter = Math.max(target.stateVersion, first.sequence);
-    const stream = wanted.filter((change) => change.sequence > streamAfter);
-    if (stream.length > 0) {
-      yield* transport
-        .appendChanges(target, stream)
-        .pipe(
-          Effect.mapError((error) =>
-            entityError("host_unreachable", error.message, { hostId: target.hostId }),
-          ),
-        );
-    }
-    const last = wanted[wanted.length - 1];
-    if (last === undefined) return target.stateVersion;
-    const reached = last.sequence;
-    yield* write(
-      store.update(fallback, (current) => ({
-        ...current,
-        hosts: upsertHost(current.hosts, { ...target, stateVersion: reached, reachable: true }),
-      })),
-    );
-    return reached;
+    return yield* sendContinuousReplicationTo(target, throughSequence);
   });
 
   const appendLocalState = Effect.fn("TessEntityService.appendLocalState")(function* (
@@ -710,6 +789,122 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     return change;
   });
 
+  /** Keeps a fenced branch durable until the current owner proves it merged the branch exactly once. */
+  const quarantineOfflineChanges = Effect.fn("TessEntityService.quarantineOfflineChanges")(
+    function* (changes: ReadonlyArray<TessEntityChange>) {
+      if (changes.length === 0) return;
+      const createdAt = yield* nowIso;
+      yield* write(
+        store.update(fallback, (state) => {
+          let pending = [...state.pendingOfflineMerges];
+          for (const change of changes) {
+            const batchId = `offline-${change.hostId}-${change.generation}-${change.sequence}`;
+            const batch: TessEntityOfflineMergeBatch = {
+              batchId,
+              sourceHostId: config.localHost.hostId,
+              createdAt,
+              changes: [change],
+            };
+            const index = pending.findIndex((candidate) => candidate.batchId === batchId);
+            pending =
+              index === -1
+                ? [...pending, batch]
+                : pending.map((candidate, position) => (position === index ? batch : candidate));
+          }
+          return { ...state, pendingOfflineMerges: pending };
+        }),
+      );
+    },
+  );
+
+  const applyOfflineMergeBatch = Effect.fn("TessEntityService.applyOfflineMergeBatch")(function* (
+    batch: TessEntityOfflineMergeBatch,
+  ) {
+    const lease = yield* assertActive;
+    const replyActive =
+      config.hasActiveReply === undefined
+        ? false
+        : yield* config.hasActiveReply.pipe(Effect.orElseSucceed(() => false));
+    if (replyActive) {
+      return {
+        accepted: false,
+        mergedSequence: null,
+        reason: "Tess is replying; the offline branch will merge at the next quiet boundary.",
+      } satisfies TessEntityMergeOfflineResponse;
+    }
+    let merged = yield* provider.capture.pipe(
+      Effect.mapError((error) =>
+        entityError("invalid_state", error.message, { hostId: config.localHost.hostId }),
+      ),
+    );
+    const before = encodePortableState(merged);
+    const ordered = [...batch.changes]
+      .filter((change) => change.generation < lease.generation)
+      .sort(
+        (left, right) =>
+          left.sequence - right.sequence ||
+          left.generation - right.generation ||
+          left.hostId.localeCompare(right.hostId),
+      );
+    if (ordered.length === 0) {
+      return {
+        accepted: false,
+        mergedSequence: null,
+        reason: "The fencing generation is not visible here yet; retry the offline merge.",
+      } satisfies TessEntityMergeOfflineResponse;
+    }
+    for (const change of ordered) {
+      merged = mergeTessEntityPortableStates(merged, change.state);
+    }
+    if (encodePortableState(merged) === before) {
+      return {
+        accepted: true,
+        mergedSequence: null,
+        reason: "The offline branch is already represented.",
+      } satisfies TessEntityMergeOfflineResponse;
+    }
+    yield* restoreLatestState(merged);
+    const change = yield* appendLocalState(merged);
+    return {
+      accepted: true,
+      mergedSequence: change.sequence,
+      reason: null,
+    } satisfies TessEntityMergeOfflineResponse;
+  });
+
+  const flushOfflineMerges = Effect.fn("TessEntityService.flushOfflineMerges")(function* () {
+    const [state, nowMs] = yield* Effect.all([read, Clock.currentTimeMillis]);
+    if (state.pendingOfflineMerges.length === 0 || state.lease === null) return;
+    if (millis(state.lease.expiresAt) <= nowMs) return;
+    const target =
+      state.lease.hostId === config.localHost.hostId
+        ? localHost(state)
+        : hostById(state.hosts, state.lease.hostId);
+    if (target === null) return;
+    yield* Effect.forEach(
+      state.pendingOfflineMerges,
+      (batch) =>
+        Effect.gen(function* () {
+          const response =
+            state.lease?.hostId === config.localHost.hostId
+              ? yield* applyOfflineMergeBatch(batch).pipe(Effect.orElseSucceed(() => null))
+              : yield* transport
+                  .mergeOfflineChanges(target, batch)
+                  .pipe(Effect.orElseSucceed(() => null));
+          if (response?.accepted !== true) return;
+          yield* write(
+            store.update(fallback, (current) => ({
+              ...current,
+              pendingOfflineMerges: current.pendingOfflineMerges.filter(
+                (candidate) => candidate.batchId !== batch.batchId,
+              ),
+            })),
+          );
+        }),
+      { concurrency: 1, discard: true },
+    );
+  });
+
   const writeLeaseEverywhere = Effect.fn("TessEntityService.writeLeaseEverywhere")(function* (
     lease: TessEntityLease,
     voters: ReadonlyArray<TessEntityHost>,
@@ -723,16 +918,28 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       (host) =>
         host.hostId === config.localHost.hostId
           ? Effect.gen(function* () {
-              const accepted = yield* writeLeaseLocally(lease);
-              return accepted.accepted;
+              const response = yield* writeLeaseLocally(lease);
+              return {
+                hostId: host.hostId,
+                accepted: response.accepted,
+                reason: response.reason,
+              };
             })
           : transport.writeLease(host, lease).pipe(
-              Effect.map((response) => response.accepted),
-              Effect.orElseSucceed(() => false),
+              Effect.map((response) => ({
+                hostId: host.hostId,
+                accepted: response.accepted,
+                reason: response.reason,
+              })),
+              Effect.orElseSucceed(() => ({
+                hostId: host.hostId,
+                accepted: false,
+                reason: "unreachable" as string | null,
+              })),
             ),
       { concurrency: 1 },
     );
-    return results.filter(Boolean).length;
+    return results;
   });
 
   const rollbackDivergentChanges = Effect.fn("TessEntityService.rollbackDivergentChanges")(
@@ -742,6 +949,9 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         (change) => change.generation >= lease.generation || change.sequence <= lease.stateVersion,
       );
       if (retained.length === current.changes.length) return;
+      yield* quarantineOfflineChanges(
+        current.changes.filter((change) => !retained.includes(change)),
+      );
       const base = [...retained]
         .filter(
           (change) => change.generation < lease.generation && change.sequence <= lease.stateVersion,
@@ -926,13 +1136,18 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       voters: voterIds,
       membershipEpoch: current.membership.epoch,
     };
-    const accepted = yield* writeLeaseEverywhere(lease, input.voters);
+    const results = yield* writeLeaseEverywhere(lease, input.voters);
+    const accepted = results.filter((result) => result.accepted).length;
     const quorum = quorumSizeFor(current);
     if (accepted < quorum) {
       yield* rollbackUnquorumedLease(lease, current.lease);
+      const rejected = results
+        .filter((result) => !result.accepted)
+        .map((result) => `${result.hostId}: ${result.reason ?? "no reason"}`)
+        .join("; ");
       return yield* entityError(
         "quorum_unavailable",
-        `Only ${accepted} of ${quorum} required lease voters accepted generation ${generation}.`,
+        `Only ${accepted} of ${quorum} required lease voters accepted generation ${generation}${rejected === "" ? "" : ` (${rejected})`}.`,
       );
     }
     return lease;
@@ -1267,10 +1482,14 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     state: TessEntityStoredState,
     preferred: ReadonlyArray<TessEntityHost>,
   ): ReadonlyArray<TessEntityHost> => {
-    const quorum = quorumSizeFor(state);
-    return uniqueHosts([...preferred, ...eligibleVoters(state)])
-      .filter((host) => host.reachable || host.hostId === config.localHost.hostId)
-      .slice(0, Math.max(quorum, 1));
+    // Attempt every member and count the accepts. Slicing to the quorum first wastes a slot on
+    // a peer whose reachability is stale, which is exactly what happens after a crash.
+    const members = state.membership.voters.length > 0 ? new Set(state.membership.voters) : null;
+    return uniqueHosts([...preferred, ...eligibleVoters(state)]).filter(
+      (host) =>
+        (members === null || members.has(host.hostId)) &&
+        (host.reachable || host.hostId === config.localHost.hostId),
+    );
   };
 
   const renewLocalLeaseIfNeeded = Effect.gen(function* () {
@@ -1294,7 +1513,8 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       voters: voters.map((host) => host.hostId),
       membershipEpoch: initial.membership.epoch,
     };
-    const accepted = yield* writeLeaseEverywhere(renewed, voters);
+    const results = yield* writeLeaseEverywhere(renewed, voters);
+    const accepted = results.filter((result) => result.accepted).length;
     if (accepted < quorumSizeFor(initial)) {
       yield* rollbackUnquorumedLease(renewed, initial.lease);
       yield* fenceLocalRuntime(renewed.generation);
@@ -1312,12 +1532,20 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       ),
     );
     const fingerprint = encodePortableState(portable);
-    const changed = (yield* Ref.get(replicationFingerprintRef)) !== fingerprint;
+    const generationNeedsAnchor =
+      current.lease !== null && current.lease.generation > stateGeneration(current);
+    const changed =
+      (yield* Ref.get(replicationFingerprintRef)) !== fingerprint || generationNeedsAnchor;
     const change = changed ? yield* appendLocalState(portable) : null;
     const refreshed = yield* read;
-    const targets = refreshed.hosts.filter(
-      (host) => host.hostId !== config.localHost.hostId && host.reachable,
-    );
+    const targets = refreshed.hosts
+      .filter((host) => host.hostId !== config.localHost.hostId && host.reachable)
+      .sort((left, right) => {
+        const preferred = refreshed.policy.failoverHostId;
+        const leftPreferred = left.hostId === preferred ? 0 : 1;
+        const rightPreferred = right.hostId === preferred ? 0 : 1;
+        return leftPreferred - rightPreferred || left.hostId.localeCompare(right.hostId);
+      });
     yield* Effect.forEach(
       targets,
       (host) =>
@@ -1437,6 +1665,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     ) {
       yield* fenceLocalRuntime(beforeHeartbeat.lease.generation);
     }
+    yield* flushOfflineMerges();
     yield* replicateActiveState.pipe(
       Effect.catch((error) =>
         Effect.logWarning("Tess entity replication capture failed", { error: error.message }),
@@ -1466,7 +1695,11 @@ export const make = Effect.fn("TessEntityService.make")(function* (
             write(
               store.update(fallback, (state) => ({
                 ...state,
-                hosts: upsertHost(state.hosts, { ...host, reachable: true }),
+                hosts: upsertHost(state.hosts, {
+                  ...host,
+                  lastSeenAt: self.lastSeenAt,
+                  reachable: true,
+                }),
               })),
             ),
           ),
@@ -1546,6 +1779,25 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   const setPolicy: TessEntityService["Service"]["setPolicy"] = Effect.fn(
     "TessEntityService.setPolicy",
   )(function* (input) {
+    const current = yield* read;
+    if (input.failoverHostId !== undefined && input.failoverHostId !== null) {
+      const failoverHost =
+        input.failoverHostId === config.localHost.hostId
+          ? localHost(current)
+          : hostById(current.hosts, input.failoverHostId);
+      if (failoverHost === null) {
+        return yield* entityError("host_unknown", `Host ${input.failoverHostId} is unknown.`, {
+          hostId: input.failoverHostId,
+        });
+      }
+      if (!hostIsVoter(failoverHost) || !tessEntityMachineReady(failoverHost.machineSetup)) {
+        return yield* entityError(
+          "host_not_ready",
+          `Host ${input.failoverHostId} is not ready to hold Tess's failover copy.`,
+          { hostId: input.failoverHostId },
+        );
+      }
+    }
     yield* assertActive;
     const updatedAt = yield* nowIso;
     yield* write(
@@ -1553,6 +1805,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         ...state,
         policy: {
           ...state.policy,
+          ...(input.failoverHostId !== undefined ? { failoverHostId: input.failoverHostId } : {}),
           ...(input.autoMoveEnabled !== undefined
             ? { autoMoveEnabled: input.autoMoveEnabled }
             : {}),
@@ -1695,6 +1948,20 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       });
     }
     const freshCutoff = initialNowMs - config.leaseDurationMs;
+    const preferredFailoverId = initial.policy.failoverHostId;
+    if (preferredFailoverId !== null && preferredFailoverId !== config.localHost.hostId) {
+      const preferred = hostById(initial.hosts, preferredFailoverId);
+      const preferredFresh =
+        preferred !== null &&
+        preferred.reachable &&
+        preferred.lastSeenAt !== null &&
+        millis(preferred.lastSeenAt) >= freshCutoff;
+      if (preferredFresh) {
+        // A named always-on box is the failover writer of first resort. Other standbys stay quiet
+        // while it is fresh so simultaneous recovery loops cannot race ownership needlessly.
+        return yield* publishStatus;
+      }
+    }
     const self = {
       ...localHost(initial),
       lastSeenAt: iso(initialNowMs),
@@ -1864,13 +2131,21 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       }
       yield* publishStatus;
     }),
-    peerInstallSnapshot: (snapshot) => acceptSnapshot(snapshot),
-    peerAppendChanges: acceptChanges,
+    peerInstallSnapshot: Effect.fn("TessEntityService.peerInstallSnapshot")(function* (snapshot) {
+      yield* acceptSnapshot(snapshot);
+      yield* flushOfflineMerges();
+    }),
+    peerAppendChanges: Effect.fn("TessEntityService.peerAppendChanges")(function* (changes) {
+      yield* acceptChanges(changes);
+      yield* flushOfflineMerges();
+    }),
     peerChangesSince: replicationPack,
+    peerMergeOfflineChanges: applyOfflineMergeBatch,
     peerWriteLease: Effect.fn("TessEntityService.peerWriteLease")(function* (lease) {
       const accepted = yield* writeLeaseLocally(lease);
       if (accepted.accepted && lease.hostId !== config.localHost.hostId) {
         yield* fenceLocalRuntime(lease.generation);
+        yield* flushOfflineMerges().pipe(Effect.ignore);
       }
       return accepted;
     }),

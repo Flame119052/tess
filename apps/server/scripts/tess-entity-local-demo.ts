@@ -9,6 +9,7 @@ import {
   TESS_ENTITY_PEER_LEASE_PATH,
   TESS_ENTITY_PEER_PIN_PATH,
   TESS_ENTITY_PEER_MEMBERSHIP_PATH,
+  TESS_ENTITY_PEER_MERGE_OFFLINE_PATH,
   TESS_ENTITY_PEER_MACHINE_SETUP_PATH,
   TESS_ENTITY_PEER_SECRET_HANDOFF_PATH,
   TESS_ENTITY_PEER_SECRET_HANDOFF_PREPARE_PATH,
@@ -25,6 +26,7 @@ import {
   TessEntityWritePinRequest,
   type TessEntityChangesSinceResponse,
   type TessEntityHost,
+  type TessEntityMergeOfflineResponse,
   type TessEntityPortableState,
   type TessEntitySecretHandoffPrepareResponse,
   type TessEntityWriteLeaseResponse,
@@ -237,6 +239,13 @@ const makeDemoTransport = (): TessEntityTransport["Service"] => {
         "changesSince",
         TESS_ENTITY_PEER_CHANGES_SINCE_PATH,
         { sequence },
+      ),
+    mergeOfflineChanges: (target, batch) =>
+      post<TessEntityMergeOfflineResponse>(
+        target,
+        "mergeOfflineChanges",
+        TESS_ENTITY_PEER_MERGE_OFFLINE_PATH,
+        { batch },
       ),
     activate: (target, request) =>
       post(target, "activate", TESS_ENTITY_PEER_ACTIVATE_PATH, request).pipe(Effect.asVoid),

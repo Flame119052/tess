@@ -272,6 +272,12 @@ export function TessMachinesSettings() {
     );
 
   const knownNodeIds = new Set(hosts.map((host) => host.tailscaleNodeId).filter(Boolean));
+  const failoverCandidates = hosts.filter(
+    (host) => host.voter !== false && tessEntityMachineReady(host.machineSetup),
+  );
+  const failoverHostId = status?.policy?.failoverHostId ?? null;
+  const failoverHost =
+    failoverHostId === null ? undefined : hosts.find((host) => host.hostId === failoverHostId);
   const capabilityNames = (host: TessEntityHost) =>
     Object.entries(host.capabilities)
       .filter(([, enabled]) => enabled)
@@ -327,6 +333,47 @@ export function TessMachinesSettings() {
             />
             <T>Delay shutdown while Tess is active</T>
           </label>
+        </div>
+        <div className="mt-4 max-w-xl">
+          <label className="text-sm font-medium" htmlFor="tess-failover-box">
+            <T>Always-on failover box</T>
+          </label>
+          <select
+            id="tess-failover-box"
+            className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
+            value={status?.policy?.failoverHostId ?? ""}
+            disabled={busy || status === null}
+            onChange={(event) =>
+              void act(() =>
+                post("/api/tess/entity/policy", {
+                  failoverHostId: event.target.value === "" ? null : event.target.value,
+                }),
+              )
+            }
+          >
+            <option value="">{gt("No dedicated failover box")}</option>
+            {failoverCandidates.map((host) => (
+              <option key={host.hostId} value={host.hostId}>
+                {host.label}
+              </option>
+            ))}
+          </select>
+          <p className="mt-1 text-xs text-muted-foreground">
+            <T>
+              The active machine continuously syncs Tess to this box first. If the active machine
+              drops, the box resumes her latest copy; when the machine returns, it can bring Tess
+              back without losing offline turns.
+            </T>
+          </p>
+          {failoverHost === undefined ? null : (
+            <p className="mt-1 text-xs text-muted-foreground">
+              {failoverHost.lastStateSyncAt
+                ? gt("Last synced {time}", {
+                    time: new Date(failoverHost.lastStateSyncAt).toLocaleString(),
+                  })
+                : gt("Not synced yet")}
+            </p>
+          )}
         </div>
         <p className="mt-2 text-xs text-muted-foreground">
           <T>Automatic moves never start while Tess is actively replying. Pins always win.</T>
@@ -512,7 +559,11 @@ export function TessMachinesSettings() {
                         void act(() => post("/api/tess/entity/move", { targetHostId: host.hostId }))
                       }
                     >
-                      <T>Move here</T>
+                      {status?.localHostId === host.hostId ? (
+                        <T>Bring Tess back here</T>
+                      ) : (
+                        <T>Move here</T>
+                      )}
                     </Button>
                     {host.machineSetup?.approved === true ? (
                       <Button

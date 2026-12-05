@@ -55,6 +55,7 @@ export const TESS_ENTITY_PEER_HEARTBEAT_PATH = "/api/tess/entity/peer/heartbeat"
 export const TESS_ENTITY_PEER_SNAPSHOT_PATH = "/api/tess/entity/peer/snapshot";
 export const TESS_ENTITY_PEER_CHANGES_PATH = "/api/tess/entity/peer/changes";
 export const TESS_ENTITY_PEER_CHANGES_SINCE_PATH = "/api/tess/entity/peer/changes-since";
+export const TESS_ENTITY_PEER_MERGE_OFFLINE_PATH = "/api/tess/entity/peer/merge-offline";
 export const TESS_ENTITY_PEER_LEASE_PATH = "/api/tess/entity/peer/lease";
 export const TESS_ENTITY_PEER_PIN_PATH = "/api/tess/entity/peer/pin";
 export const TESS_ENTITY_AUDIT_PATH = "/api/tess/entity/audit";
@@ -326,6 +327,10 @@ export const TessEntityHost = Schema.Struct({
   capabilities: TessEntityCapabilities,
   lastSeenAt: Schema.NullOr(Schema.String),
   stateVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  /** Generation of the newest replicated state change the host has reported. */
+  stateGeneration: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** When the active host last pushed replicated state to this host. */
+  lastStateSyncAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
   reachable: Schema.Boolean,
   tailscaleNodeId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   platform: Schema.optionalKey(TessEntityHostPlatform),
@@ -546,6 +551,10 @@ export const TessEntityLiveState = Schema.Struct({
 export type TessEntityLiveState = typeof TessEntityLiveState.Type;
 
 export const TessEntityMigrationPolicy = Schema.Struct({
+  /** Preferred always-on standby. Null keeps failover open to every approved voter. */
+  failoverHostId: Schema.NullOr(TessEntityHostId).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   autoMoveEnabled: Schema.Boolean,
   shutdownGuardEnabled: Schema.Boolean,
   highCpuPercent: Schema.Finite,
@@ -563,6 +572,7 @@ export const TessEntityMigrationPolicy = Schema.Struct({
 export type TessEntityMigrationPolicy = typeof TessEntityMigrationPolicy.Type;
 
 export const defaultTessEntityMigrationPolicy: TessEntityMigrationPolicy = {
+  failoverHostId: null,
   autoMoveEnabled: true,
   shutdownGuardEnabled: true,
   highCpuPercent: 85,
@@ -908,6 +918,7 @@ export const TessEntityPeerDeviceExecuteResult = TessCallerDeviceExecutionResult
 export type TessEntityPeerDeviceExecuteResult = TessCallerDeviceExecutionResult;
 
 export const TessEntityPolicyRequest = Schema.Struct({
+  failoverHostId: Schema.optionalKey(Schema.NullOr(TessEntityHostId)),
   autoMoveEnabled: Schema.optionalKey(Schema.Boolean),
   shutdownGuardEnabled: Schema.optionalKey(Schema.Boolean),
 });
@@ -1073,6 +1084,27 @@ export const TessEntityChangesSinceResponse = Schema.Struct({
   changes: Schema.Array(TessEntityChange),
 });
 export type TessEntityChangesSinceResponse = typeof TessEntityChangesSinceResponse.Type;
+
+/** Divergent state quarantined when a newer lease wins. It is retried until the active host merges it. */
+export const TessEntityOfflineMergeBatch = Schema.Struct({
+  batchId: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
+  sourceHostId: TessEntityHostId,
+  createdAt: Schema.String,
+  changes: Schema.Array(TessEntityChange).check(Schema.isMinLength(1)),
+});
+export type TessEntityOfflineMergeBatch = typeof TessEntityOfflineMergeBatch.Type;
+
+export const TessEntityMergeOfflineRequest = Schema.Struct({
+  batch: TessEntityOfflineMergeBatch,
+});
+export type TessEntityMergeOfflineRequest = typeof TessEntityMergeOfflineRequest.Type;
+
+export const TessEntityMergeOfflineResponse = Schema.Struct({
+  accepted: Schema.Boolean,
+  mergedSequence: Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  reason: Schema.NullOr(Schema.String.check(Schema.isMaxLength(500))),
+});
+export type TessEntityMergeOfflineResponse = typeof TessEntityMergeOfflineResponse.Type;
 
 export const TessEntityActivateRequest = Schema.Struct({
   lease: TessEntityLease,

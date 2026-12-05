@@ -60,6 +60,7 @@ import {
   TESS_ENTITY_PEER_LEASE_PATH,
   TESS_ENTITY_PEER_PIN_PATH,
   TESS_ENTITY_PEER_MEMBERSHIP_PATH,
+  TESS_ENTITY_PEER_MERGE_OFFLINE_PATH,
   TESS_ENTITY_PEER_MACHINE_SETUP_PATH,
   TESS_ENTITY_PEER_MODEL_STREAM_PATH,
   TESS_ENTITY_PEER_TTS_SYNTHESIZE_PATH,
@@ -99,6 +100,7 @@ import {
   TessRuntimeTurnRequest,
   TessEntityAppendChangesRequest,
   TessEntityChangesSinceRequest,
+  TessEntityMergeOfflineRequest,
   TessEntityHeartbeat,
   TessEntityInstallSnapshotRequest,
   TessEntityMoveRequest,
@@ -285,6 +287,7 @@ const decodeEntityPeerCompletePairingResponse = Schema.decodeUnknownOption(
 const decodeEntitySnapshot = Schema.decodeUnknownEffect(TessEntityInstallSnapshotRequest);
 const decodeEntityChanges = Schema.decodeUnknownEffect(TessEntityAppendChangesRequest);
 const decodeEntityChangesSince = Schema.decodeUnknownEffect(TessEntityChangesSinceRequest);
+const decodeEntityMergeOffline = Schema.decodeUnknownEffect(TessEntityMergeOfflineRequest);
 const decodeEntityActivate = Schema.decodeUnknownEffect(TessEntityActivateRequest);
 const decodeEntityDeactivate = Schema.decodeUnknownEffect(TessEntityDeactivateRequest);
 const decodeEntitySecretHandoff = Schema.decodeUnknownEffect(TessEntitySecretHandoffRequest);
@@ -2354,6 +2357,28 @@ const entityPeerChangesRoute = (entity: TessEntityServiceModule.TessEntityServic
     }),
   );
 
+const entityPeerMergeOfflineRoute = (
+  entity: TessEntityServiceModule.TessEntityService["Service"],
+) =>
+  HttpRouter.add(
+    "POST",
+    TESS_ENTITY_PEER_MERGE_OFFLINE_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitPeer;
+      if (refused) return refused;
+      const body = yield* readEntityBody(decodeEntityMergeOffline);
+      if (body === undefined) return invalidBody("invalid_request");
+      return yield* entity.peerMergeOfflineChanges(body.batch).pipe(
+        Effect.map((response) => HttpServerResponse.jsonUnsafe(response, { headers: NO_STORE })),
+        Effect.catchTags({
+          TessEntityError: (error) => Effect.succeed(entityErrorResponse(error)),
+          TessEntityStateProviderError: (error) =>
+            Effect.succeed(entityProviderErrorResponse(error)),
+        }),
+      );
+    }),
+  );
+
 const entityPeerChangesSinceRoute = (
   entity: TessEntityServiceModule.TessEntityService["Service"],
 ) =>
@@ -2706,6 +2731,7 @@ const entityRoutes = Layer.unwrap(
       entityPeerCompletePairingRoute(entity, hostServices),
       entityPeerSnapshotRoute(entity),
       entityPeerChangesRoute(entity),
+      entityPeerMergeOfflineRoute(entity),
       entityPeerChangesSinceRoute(entity),
       entityPeerActivateRoute(entity),
       entityPeerDeactivateRoute(entity),

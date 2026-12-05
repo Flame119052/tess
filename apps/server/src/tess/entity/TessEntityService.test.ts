@@ -101,6 +101,11 @@ const portable = (text: string): TessEntityPortableState => ({
 const conversationText = (state: TessEntityPortableState) =>
   state.conversations[0]?.messages.map((message) => message.content).join("|") ?? "";
 
+const conversationOccurrences = (state: TessEntityPortableState, text: string) =>
+  state.conversations
+    .flatMap((conversation) => conversation.messages)
+    .filter((message) => message.content === text).length;
+
 interface MemoryProvider {
   readonly layer: Layer.Layer<TessEntityServiceModule.TessEntityStateProvider>;
   readonly state: Ref.Ref<TessEntityPortableState>;
@@ -202,6 +207,8 @@ const networkTransport = (network: Network): TessEntityTransportShape => {
       call(target, "appendChanges", (service) => service.peerAppendChanges(changes)),
     changesSince: (target, sequence) =>
       call(target, "changesSince", (service) => service.peerChangesSince(sequence)),
+    mergeOfflineChanges: (target, batch) =>
+      call(target, "mergeOfflineChanges", (service) => service.peerMergeOfflineChanges(batch)),
     activate: (target, request) =>
       call(target, "activate", (service) => service.peerActivate(request)),
     deactivate: (target, request) =>
@@ -373,10 +380,11 @@ describe("TessEntityService", () => {
         expect(vpsStatus.lease?.generation).toBe(2);
         expect(yield* Ref.get(vps.provider.mode)).toBe("standby");
         yield* imac.service.heartbeatNow;
-        expect(conversationText(yield* Ref.get(vps.provider.state))).toContain("imac owner state");
-        expect(conversationText(yield* Ref.get(vps.provider.state))).not.toContain(
-          "vps owner state",
-        );
+        yield* imac.service.heartbeatNow;
+        const mergedState = yield* Ref.get(vps.provider.state);
+        expect(conversationText(mergedState)).toContain("imac owner state");
+        expect(conversationText(mergedState)).toContain("vps owner state");
+        expect(conversationOccurrences(mergedState, "vps owner state")).toBe(1);
       }),
     ),
   );
@@ -555,6 +563,13 @@ describe("TessEntityService", () => {
           updatedAt: "1970-01-01T00:00:01.000Z",
         });
         expect(wedge.accepted).toBe(true);
+        const dellWedge = yield* cluster.byId("dell").service.peerWritePin({
+          hostId: "dell",
+          reason: "test wedge",
+          revision: 1,
+          updatedAt: "1970-01-01T00:00:01.000Z",
+        });
+        expect(dellWedge.accepted).toBe(true);
 
         const error = yield* imac.service.moveNow({ targetHostId: "vps" }).pipe(Effect.flip);
         expect(error).toMatchObject({ code: "quorum_unavailable" });
@@ -639,6 +654,41 @@ describe("TessEntityService", () => {
     ),
   );
 
+  it.effect("uses the named always-on box as the first failover writer", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        const dell = cluster.byId("dell");
+        yield* activateImac(cluster);
+        expect((yield* imac.service.getStatus).policy?.failoverHostId).toBeNull();
+        const policy = yield* imac.service.setPolicy({ failoverHostId: "vps" });
+        expect(policy.policy.failoverHostId).toBe("vps");
+        yield* replicate(imac, "state copied to the box");
+        yield* imac.service.heartbeatNow;
+        const syncedBox = (yield* imac.service.listHosts).find((host) => host.hostId === "vps");
+        expect(syncedBox?.lastStateSyncAt).not.toBeNull();
+        yield* vps.service.heartbeatNow;
+        yield* dell.service.heartbeatNow;
+        yield* TestClock.adjust("900 millis");
+        cluster.network.services.delete("imac");
+        yield* vps.service.heartbeatNow;
+        yield* TestClock.adjust("200 millis");
+
+        const quietStandby = yield* dell.service.recoverNow;
+        expect(quietStandby.activeHostId).not.toBe("dell");
+
+        const recovered = yield* vps.service.recoverNow;
+        expect(recovered).toMatchObject({ activeHostId: "vps", localRole: "active" });
+        expect(conversationText(yield* Ref.get(vps.provider.state))).toContain(
+          "state copied to the box",
+        );
+        const turnedOff = yield* vps.service.setPolicy({ failoverHostId: null });
+        expect(turnedOff.policy.failoverHostId).toBeNull();
+      }),
+    ),
+  );
+
   it.effect("a minority partition cannot activate or keep writing", () =>
     withCluster((cluster) =>
       Effect.gen(function* () {
@@ -676,47 +726,65 @@ describe("TessEntityService", () => {
     ),
   );
 
-  it.effect("rolls back unreplicated divergent state when a newer generation fences it", () =>
-    withCluster((cluster) =>
-      Effect.gen(function* () {
-        const imac = cluster.byId("imac");
-        const vps = cluster.byId("vps");
-        yield* activateImac(cluster);
-        yield* replicate(imac, "committed before the crash");
-        yield* Ref.set(imac.provider.state, portable("uncommitted local write"));
-        yield* imac.service.publishLocalState();
-        expect((yield* imac.service.getLog).changes.map((change) => change.sequence)).toEqual([
-          1, 2,
-        ]);
-        yield* TestClock.adjust("500 millis");
-        yield* vps.service.heartbeatNow;
-        yield* cluster.byId("dell").service.heartbeatNow;
-        yield* TestClock.adjust("600 millis");
+  it.effect(
+    "merges unreplicated divergent state back exactly once when a newer generation fences it",
+    () =>
+      withCluster((cluster) =>
+        Effect.gen(function* () {
+          const imac = cluster.byId("imac");
+          const vps = cluster.byId("vps");
+          yield* activateImac(cluster);
+          yield* replicate(imac, "committed before the crash");
+          yield* Ref.set(imac.provider.state, portable("uncommitted local write"));
+          yield* imac.service.publishLocalState();
+          expect((yield* imac.service.getLog).changes.map((change) => change.sequence)).toEqual([
+            1, 2,
+          ]);
+          yield* TestClock.adjust("500 millis");
+          yield* vps.service.heartbeatNow;
+          yield* cluster.byId("dell").service.heartbeatNow;
+          yield* TestClock.adjust("600 millis");
 
-        const recovered = yield* vps.service.recoverNow;
-        expect(recovered.lease?.generation).toBe(3);
-        yield* Ref.set(vps.provider.state, portable("recovered committed write"));
-        const recoveredChange = yield* vps.service.publishLocalState();
-        expect(recoveredChange).toMatchObject({ sequence: 2, generation: 3 });
-        yield* imac.service.peerAppendChanges([recoveredChange]);
-        expect((yield* imac.service.getLog).changes.map((change) => change.generation)).toEqual([
-          2, 3,
-        ]);
-        expect(conversationText(yield* Ref.get(imac.provider.state))).toContain(
-          "recovered committed write",
-        );
+          const recovered = yield* vps.service.recoverNow;
+          expect(recovered.lease?.generation).toBe(3);
+          yield* Ref.set(vps.provider.state, portable("recovered committed write"));
+          const recoveredChange = yield* vps.service.publishLocalState();
+          expect(recoveredChange).toMatchObject({ sequence: 2, generation: 3 });
+          yield* imac.service.peerAppendChanges([recoveredChange]);
+          expect((yield* imac.service.getLog).changes.map((change) => change.generation)).toEqual([
+            2, 3,
+          ]);
+          expect(conversationText(yield* Ref.get(imac.provider.state))).toContain(
+            "recovered committed write",
+          );
 
-        if (recovered.lease === null) throw new Error("missing recovery lease");
-        const accepted = yield* imac.service.peerWriteLease(recovered.lease);
-        expect(accepted.accepted).toBe(true);
-        expect((yield* imac.service.getLog).changes.map((change) => change.sequence)).toEqual([
-          1, 2,
-        ]);
-        expect(conversationText(yield* Ref.get(imac.provider.state))).not.toContain(
-          "uncommitted local write",
-        );
-      }),
-    ),
+          if (recovered.lease === null) throw new Error("missing recovery lease");
+          cluster.network.blocked.add("vps");
+          const accepted = yield* imac.service.peerWriteLease(recovered.lease);
+          expect(accepted.accepted).toBe(true);
+          expect((yield* imac.service.getLog).changes.map((change) => change.sequence)).toEqual([
+            1, 2,
+          ]);
+          expect(conversationText(yield* Ref.get(imac.provider.state))).not.toContain(
+            "uncommitted local write",
+          );
+
+          // The first bring-back attempt cannot reach the box, so the divergent branch stays
+          // quarantined locally. Once the route returns, the active host merges and republishes it.
+          cluster.network.blocked.delete("vps");
+          yield* imac.service.heartbeatNow;
+          const mergedOnBox = yield* Ref.get(vps.provider.state);
+          expect(conversationText(mergedOnBox)).toContain("recovered committed write");
+          expect(conversationText(mergedOnBox)).toContain("uncommitted local write");
+          expect(conversationOccurrences(mergedOnBox, "uncommitted local write")).toBe(1);
+
+          yield* vps.service.heartbeatNow;
+          const mergedBackHome = yield* Ref.get(imac.provider.state);
+          expect(conversationText(mergedBackHome)).toContain("recovered committed write");
+          expect(conversationText(mergedBackHome)).toContain("uncommitted local write");
+          expect(conversationOccurrences(mergedBackHome, "uncommitted local write")).toBe(1);
+        }),
+      ),
   );
 
   it.effect("ships active state changes during heartbeat replication", () =>

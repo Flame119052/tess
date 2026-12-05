@@ -7,6 +7,7 @@ import {
   TESS_ENTITY_PEER_HEARTBEAT_PATH,
   TESS_ENTITY_PEER_LEASE_PATH,
   TESS_ENTITY_PEER_MEMBERSHIP_PATH,
+  TESS_ENTITY_PEER_MERGE_OFFLINE_PATH,
   TESS_ENTITY_PEER_MACHINE_SETUP_PATH,
   TESS_ENTITY_PEER_PIN_PATH,
   TESS_ENTITY_PEER_SECRET_HANDOFF_PATH,
@@ -28,6 +29,9 @@ import {
   TessEntitySecretHandoffPrepareResponse as TessEntitySecretHandoffPrepareResponseSchema,
   type TessEntitySecretHandoffRequest,
   type TessEntityMembership,
+  type TessEntityOfflineMergeBatch,
+  type TessEntityMergeOfflineResponse,
+  TessEntityMergeOfflineResponse as TessEntityMergeOfflineResponseSchema,
   type TessEntityPeerMachineSetupRequest,
   type TessEntityPeerMachineSetupResponse,
   TessEntityPeerMachineSetupResponse as TessEntityPeerMachineSetupResponseSchema,
@@ -91,6 +95,10 @@ export interface TessEntityTransportShape {
     target: TessEntityHost,
     sequence: number,
   ) => Effect.Effect<TessEntityChangesSinceResponse, TessEntityTransportError>;
+  readonly mergeOfflineChanges: (
+    target: TessEntityHost,
+    batch: TessEntityOfflineMergeBatch,
+  ) => Effect.Effect<TessEntityMergeOfflineResponse, TessEntityTransportError>;
   readonly activate: (
     target: TessEntityHost,
     request: TessEntityActivateRequest,
@@ -230,6 +238,14 @@ export const layerHttp = Layer.effect(
           TESS_ENTITY_PEER_CHANGES_SINCE_PATH,
           { sequence },
           TessEntityChangesSinceResponseSchema,
+        ),
+      mergeOfflineChanges: (target, batch) =>
+        post(
+          "mergeOfflineChanges",
+          target,
+          TESS_ENTITY_PEER_MERGE_OFFLINE_PATH,
+          { batch },
+          TessEntityMergeOfflineResponseSchema,
         ),
       activate: (target, request) =>
         ack("activate", target, TESS_ENTITY_PEER_ACTIVATE_PATH, request),
