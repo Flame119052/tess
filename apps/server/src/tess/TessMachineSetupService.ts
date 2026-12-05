@@ -45,7 +45,7 @@ const stepLabels: Record<StepId, string> = {
   kokoro: "Download Kokoro TTS",
   embedding: "Download embedding model",
   reranker: "Download reranker model",
-  wake: "Install wake-word model",
+  wake: "Optionally install wake-word model",
 };
 
 const pendingSteps = (): TessEntityMachineSetupStep[] =>
@@ -198,8 +198,7 @@ export const layer: Layer.Layer<
         next.homeCreated &&
         models.kokoroTts &&
         models.embedding &&
-        models.reranker &&
-        models.wake
+        models.reranker
         ? { ...next, state: "ready" as const, detail: null }
         : next;
     });

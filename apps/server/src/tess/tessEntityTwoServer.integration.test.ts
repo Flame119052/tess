@@ -579,6 +579,18 @@ describe("Tess entity two real servers", () => {
       const sourceSetup = await approveHost(active, activeHostId);
       expect(targetSetup?.installPlan.join("\n")).toContain("Kokoro");
       expect(sourceSetup?.state).toBe("ready");
+      await waitFor("approval readiness to replicate to both servers", async () => {
+        const a = await entityStatus(imac);
+        const b = await entityStatus(vps);
+        return [a, b].every((status) =>
+          [activeHostId, targetHostId].every(
+            (hostId) =>
+              status.hosts.find((host) => host.hostId === hostId)?.machineSetup?.state === "ready",
+          ),
+        )
+          ? true
+          : null;
+      });
       for (const machine of [active, standby]) {
         await waitFor(`${machine.label} simulated machine setup artifacts`, async () => {
           try {
