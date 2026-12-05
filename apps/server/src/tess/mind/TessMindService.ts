@@ -523,7 +523,7 @@ export const layer = Layer.effect(
       readonly knobs: ContextPolicyKnobs;
       readonly selection: SelectionSettings;
       readonly priors: ReadonlyMap<string, number>;
-    }): SelectedMemory[] => {
+    }): ReadonlyArray<SelectedMemory> => {
       const slot = input.knobs.slots.memories;
       const itemBytes = input.mode === "voice" ? slot.voiceItemBytes : slot.textItemBytes;
       const budget = input.mode === "voice" ? slot.voiceBytes : slot.textBytes;
@@ -1546,6 +1546,7 @@ export const layer = Layer.effect(
       ) {
         const results = [];
         for (const probe of set) {
+          const rerankScores = probeRerank.get(probe.id);
           results.push(
             yield* run((mind) =>
               scorePolicyProbe({
@@ -1556,7 +1557,7 @@ export const layer = Layer.effect(
                 sessionOf,
                 cache,
                 usefulness,
-                ...(probeRerank.has(probe.id) ? { rerankScores: probeRerank.get(probe.id) } : {}),
+                ...(rerankScores !== undefined ? { rerankScores } : {}),
               }),
             ),
           );
