@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - synchronous local eval code runs outside Effect.
 // Retrieval-only before/after for adaptive per-turn selection. No answer model runs: every number
 // here is retrieval, selection, the context plan, and the latency they add. The dev split is for
 // tuning; the held-out split is evaluated once with the settings dev chose, and never tuned on.
