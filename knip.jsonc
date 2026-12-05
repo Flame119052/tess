@@ -36,6 +36,8 @@
         "linux-after-pack.ts",
         "mobile-behavior/run.ts",
         "mobile-native-client.ts",
+        // release-smoke.ts spawns this by path to check the nightly release metadata it writes.
+        "resolve-nightly-release.ts",
         // e2e loads its config and the scenarios by path, and starts the app script.
         "e2e.config.ts",
         "prove-scenario.ts",
@@ -140,19 +142,6 @@
     "apps/mobile/modules/t3-source-text": {
       // React Native codegen discovers component specifications by filename.
       "entry": ["src/*NativeComponent.ts!"],
-    },
-    "infra/task-cache": {
-      "ignore": ["vendor/**"],
-      // The bootstrap and Vite+ hook are loaded by shell/package configuration.
-      "entry": [
-        "alchemy.run.ts!",
-        "scripts/install.ts",
-        "scripts/install-ci.ts",
-        "src/runHook.ts",
-        "src/flush.ts",
-        "src/nativeRunHook.js",
-        "src/preload.mjs",
-      ],
     },
     "packages/*": {
       // These workspace packages are private to this monorepo.
