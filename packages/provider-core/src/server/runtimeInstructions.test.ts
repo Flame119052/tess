@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
+import { T3_CODE_PRECEDENCE_NOTE } from "./orchestrationInstructions.ts";
 import {
   AGENT_FEEDBACK_INSTRUCTIONS,
   buildRuntimeInstructions,
@@ -7,6 +8,13 @@ import {
 } from "./runtimeInstructions.ts";
 
 describe("buildRuntimeInstructions", () => {
+  it("starts with the user's precedence over T3 defaults", () => {
+    const instructions = buildRuntimeInstructions({ harness: "Codex" });
+
+    assert.isTrue(instructions.startsWith(T3_CODE_PRECEDENCE_NOTE));
+    assert.include(instructions, "use gh, cafe, glab or src when the user asks");
+  });
+
   it("leaves PR linking to a session that already carries it, and keeps runtime identity", () => {
     const instructions = buildRuntimeInstructions({
       harness: "Antigravity",
@@ -46,15 +54,12 @@ describe("buildRuntimeInstructions", () => {
     assert.notInclude(instructions, "merge it now");
     assert.include(instructions, "Otherwise act now or hand back.");
     assert.include(instructions, "then watch and end your turn");
-    assert.include(instructions, "never watch, even if the brief says babysit");
+    assert.include(instructions, "Delegated children watch only when their brief says to");
     assert.include(
       instructions,
       "After PR work, a child's last line is: PR <full URL>, head <SHA>, checks and reviews <state>.",
     );
-    assert.include(
-      instructions,
-      "For PR waits, no sleep, loops, gh --watch, Monitor or ScheduleWakeup.",
-    );
+    assert.include(instructions, "For PR waits, use watch_pull_request unless asked to poll.");
     assert.include(instructions, "call unwatch_pull_request");
   });
 
@@ -72,6 +77,8 @@ describe("buildRuntimeInstructions", () => {
         );
       }
     }
+    assert.include(AGENT_FEEDBACK_INSTRUCTIONS.auto, "explicit ask");
+    assert.notInclude(AGENT_FEEDBACK_INSTRUCTIONS.auto, "on their own");
   });
 
   it("lists a multi-folder thread's folders and leaves single-folder text unchanged", () => {

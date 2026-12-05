@@ -4,10 +4,34 @@ import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+  T3_CODE_ORCHESTRATION_SECTIONS,
+  T3_CODE_PRECEDENCE_NOTE,
   t3AcpPromptWithInstructions,
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
 } from "./orchestrationInstructions.ts";
+
+describe("T3 precedence instructions", () => {
+  it("start the orchestration rules with the user's precedence over T3 defaults", () => {
+    assert.equal(T3_CODE_ORCHESTRATION_SECTIONS[0], T3_CODE_PRECEDENCE_NOTE);
+    assert.include(T3_CODE_PRECEDENCE_NOTE, "outrank it");
+    assert.include(T3_CODE_PRECEDENCE_NOTE, "never expose secrets");
+    assert.notInclude(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "These rules override memory notes");
+    assert.notInclude(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "fall back to native tools");
+  });
+
+  it("marks the ACP user request as highest priority outside the instruction block", () => {
+    const prompt = t3AcpPromptWithInstructions({
+      prompt: "Use gh for this PR.",
+      state: { interactionMode: "default", hasT3Mcp: true, hasDeviceTools: false },
+    });
+    const instructionsEnd = prompt.indexOf("</t3_code_instructions>");
+    const requestStart = prompt.indexOf('<user_request priority="highest">');
+    assert.isAbove(instructionsEnd, -1);
+    assert.isAbove(requestStart, instructionsEnd);
+    assert.include(prompt, "\nUse gh for this PR.\n</user_request>");
+  });
+});
 
 describe("T3 device instructions", () => {
   it("route device work through device_open and give Claude the line that loads the tools", () => {
