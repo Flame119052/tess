@@ -240,36 +240,29 @@ newest version beside the old one and points the instance at it.
 - `origin/main`: the fork on GitHub. `t3-ship` pushes `main` there, and `.github/workflows/upstream-sync.yml` merges
   Theo's `main` into it daily; `t3-ship sync` brings that back.
 
-## T3 Connect is being deleted, not switched off
+## T3 Connect is deleted, not switched off
 
 Krish deleted his T3 Connect account. Machines reach each other directly, over Tailscale, or over SSH, so the fork
 deletes Connect instead of leaving it dormant behind blank build config.
 
 Removed:
 
-- `infra/relay/`: the relay worker this repo deployed for Connect, its three workflows
-  (`deploy-relay.yml`, `relay-preview.yml`, `relay-preview-cleanup.yml`), the Alchemy dependencies only it used, and
-  the two Alchemy patches. Nothing in the fork can deploy or run a relay now.
-- The desktop Clerk bridge, its preload bridge, its CSP and request-header exceptions, and Clerk's passkey native
-  packages. `apps/desktop/src/app/DesktopAppLinks.ts` keeps what pairing needs: the single-instance lock, macOS
-  `open-url`, and the `second-instance` argv that carries a `t3code://pair` link on Linux and Windows.
-- Saved routes that are relays or `t3-connect`-authorized are deleted from storage on load
-  (`packages/client-runtime/src/connection/registry.ts`), not only hidden.
-- `<T3 home>/clerk/`, the account cache the desktop sign-in wrote, is deleted at server startup
-  (`apps/server/src/connectCleanup.ts`). Leftover relay clients are not deleted there: the ledger stops those
-  processes first and then forgets their entries.
-- A Linux build registers the `t3code://` handler even when it is not packaged
-  (`apps/desktop/src/app/DesktopLinuxUrlHandler.ts`). An unpacked build launched from a `.desktop` entry used to skip
-  `xdg-mime default`, so a pair link had no handler and never reached the running app.
+- `infra/relay/`, the relay deployment workflows, and the Alchemy dependencies and patches only the relay used.
+- The desktop Clerk bridge, its preload bridge, CSP and request-header exceptions, passkey native packages, and the
+  `t3 auth connect-device` CLI.
+- Relay deployment and tunnel clients, Connect sign-in/account surfaces on web/desktop/mobile, Connect settings, and
+  cloud-account composer draft archival.
+- Connect environment variables and public configuration from this fork's release path.
 
-`T3CODE_CLERK_*` and `T3CODE_RELAY_*` stay blank in `.github/workflows/fork-release.yml`: with no public config the
-app, the CLI and the clients never offer Connect, never sign in, and never start a tunnel.
+Kept deliberately:
 
-Still in the tree, dead without that config, and being deleted: `apps/server/src/cloud/`, `apps/server/src/relay/`,
-`packages/client-runtime/src/relay/` and the relay route in its
-connection model, the web `cloud/` + `components/clerk/` + `components/cloud/` views, mobile `features/cloud/`, the
-`t3 auth connect-device` CLI, and the Connect surfaces in Settings. The partial deletion lives on the local branch
-`wip/remove-connect-purge` until it typechecks.
+- Local pairing (`t3 pair` and `t3code://pair` links), LAN routes, Tailscale HTTPS routes, desktop-managed SSH, peer
+  links, MCP OAuth, provider usage and quotas, scheduled tasks, and server self-update.
+- Legacy relay/t3-connect catalog decoding in `packages/client-runtime` only so old saved routes can be deleted on
+  load instead of breaking startup.
+- `<T3 home>/clerk/` cleanup in `apps/server/src/connectCleanup.ts`, because old installs may still have that cache.
+- Legacy relay auth scope strings in `packages/contracts/src/auth.ts`, because old credentials and the upstream App
+  Store mobile app may still carry them in wire data. They grant no Connect or relay authority in this fork.
 
 Upstream syncs will conflict in the files this deletion touches. Resolve by keeping the deletion: if Theo adds a
 feature to a Connect file, port the part that does not need Connect, and drop the rest.

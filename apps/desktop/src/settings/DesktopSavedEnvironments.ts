@@ -15,11 +15,12 @@ type PersistedSavedEnvironmentDesktopSsh = NonNullable<
   PersistedSavedEnvironmentRecord["desktopSsh"]
 >;
 
-interface PersistedSavedEnvironmentStorageRecord extends Omit<
+export interface PersistedSavedEnvironmentStorageRecord extends Omit<
   PersistedSavedEnvironmentRecord,
   "desktopSsh"
 > {
   readonly desktopSsh?: PersistedSavedEnvironmentDesktopSsh;
+  readonly relayManaged?: { readonly relayUrl: string };
   readonly encryptedBearerToken?: string;
 }
 
@@ -134,7 +135,7 @@ export class DesktopSavedEnvironments extends Context.Service<
   DesktopSavedEnvironments,
   {
     readonly getRegistry: Effect.Effect<
-      readonly PersistedSavedEnvironmentRecord[],
+      readonly PersistedSavedEnvironmentStorageRecord[],
       DesktopSavedEnvironmentsReadRegistryError
     >;
 
@@ -143,24 +144,6 @@ export class DesktopSavedEnvironments extends Context.Service<
     ) => Effect.Effect<Option.Option<string>, DesktopSavedEnvironmentsGetSecretError>;
   }
 >()("@t3tools/desktop/settings/DesktopSavedEnvironments") {}
-
-function toPersistedSavedEnvironmentRecord(
-  record: PersistedSavedEnvironmentStorageRecord,
-): PersistedSavedEnvironmentRecord {
-  const nextRecord = {
-    environmentId: record.environmentId,
-    label: record.label,
-    httpBaseUrl: record.httpBaseUrl,
-    wsBaseUrl: record.wsBaseUrl,
-    createdAt: record.createdAt,
-    lastConnectedAt: record.lastConnectedAt,
-  };
-  return {
-    ...nextRecord,
-    ...(record.desktopSsh ? { desktopSsh: record.desktopSsh } : {}),
-    ...(record.relayManaged ? { relayManaged: record.relayManaged } : {}),
-  };
-}
 
 function normalizeSavedEnvironmentRegistryDocument(
   document: SavedEnvironmentRegistryStorageDocument,
@@ -230,9 +213,7 @@ export const make = Effect.gen(function* () {
 
   return DesktopSavedEnvironments.of({
     getRegistry: readRegistryDocument(fileSystem, environment.savedEnvironmentRegistryPath).pipe(
-      Effect.map((document) =>
-        document.records.map((record) => toPersistedSavedEnvironmentRecord(record)),
-      ),
+      Effect.map((document) => document.records),
       Effect.withSpan("desktop.savedEnvironments.getRegistry"),
     ),
 

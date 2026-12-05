@@ -1418,7 +1418,7 @@ process.disconnect();
         } = yield* makeHarness();
         const plan = yield* service.install();
         const state = yield* fs.readFileString(statePath);
-        const relayMarker = `${plan.baseDir}/runtime/${DESKTOP_UPDATE_RESTART_MARKER_FILE}`;
+        const restartMarker = `${plan.baseDir}/runtime/${DESKTOP_UPDATE_RESTART_MARKER_FILE}`;
         const marker = `${plan.baseDir}/runtime/${SERVICE_RESTART_PENDING_FILE}`;
         yield* fs.writeFileString(marker, "1.2.3\n");
         const inside = yield* makeService(undefined, "1.2.3", undefined, true);
@@ -1429,7 +1429,7 @@ process.disconnect();
         expect(error).toMatchObject({ _tag: "BootServiceCommandError", exitCode: 1 });
         expect(commands).toEqual(["systemctl --user daemon-reload"]);
         expect(control.active).toBe(true);
-        expect(yield* fs.exists(relayMarker)).toBe(false);
+        expect(yield* fs.exists(restartMarker)).toBe(false);
         expect(markersAtPreparation.at(-1)).toBe(false);
         expect(markersAtStop).toEqual([]);
 
@@ -1437,14 +1437,14 @@ process.disconnect();
         control.failCommand = queueCommand;
         expect((yield* inside.restart.pipe(Effect.flip))._tag).toBe("BootServiceCommandError");
         expect(markersAtStop).toEqual([true]);
-        expect(yield* fs.exists(relayMarker)).toBe(false);
+        expect(yield* fs.exists(restartMarker)).toBe(false);
 
         control.failCommand = undefined;
         control.interruptCommand = queueCommand;
         const interrupted = yield* inside.restart.pipe(Effect.forkScoped);
         expect((yield* Fiber.await(interrupted))._tag).toBe("Failure");
         expect(markersAtStop).toEqual([true, true]);
-        expect(yield* fs.exists(relayMarker)).toBe(false);
+        expect(yield* fs.exists(restartMarker)).toBe(false);
         delete control.interruptCommand;
 
         control.failCommand = undefined;
@@ -1460,7 +1460,7 @@ process.disconnect();
         expect(outcome).toBe("queued");
         expect(markersAtStop).toEqual([true, true, true]);
         expect(markersAtPreparation).not.toContain(true);
-        expect(yield* fs.exists(relayMarker)).toBe(true);
+        expect(yield* fs.exists(restartMarker)).toBe(true);
         expect(yield* fs.readFileString(statePath)).toBe(state);
         expect(yield* fs.readFileString(marker)).toBe("1.2.3\n");
       }),
@@ -1575,13 +1575,13 @@ process.disconnect();
         current: false,
         problems: ["service-disabled", "service-stopped"],
       });
-      const relayMarker = path.join(plan.baseDir, "runtime", DESKTOP_UPDATE_RESTART_MARKER_FILE);
+      const restartMarker = path.join(plan.baseDir, "runtime", DESKTOP_UPDATE_RESTART_MARKER_FILE);
       expect(yield* service.restart).toBe("restarted");
       expect(markersAtStop).toEqual([true]);
-      expect(yield* fs.exists(relayMarker)).toBe(false);
+      expect(yield* fs.exists(restartMarker)).toBe(false);
       expect(yield* service.uninstall).toBe(true);
       expect(markersAtStop).toEqual([true, false]);
-      expect(yield* fs.exists(relayMarker)).toBe(false);
+      expect(yield* fs.exists(restartMarker)).toBe(false);
       expect((yield* service.status).installed).toBe(false);
       expect(commands.some((command) => command.startsWith("systemctl "))).toBe(false);
       // launchd can take 90s to bootout; the runner's 60s default could let bootstrap race it.
@@ -1696,7 +1696,7 @@ process.disconnect();
       } = yield* makeHarness("win32");
       const plan = yield* service.install();
       const inside = yield* makeService(undefined, "1.2.4", undefined, true);
-      const relayMarker = `${plan.baseDir}/runtime/${DESKTOP_UPDATE_RESTART_MARKER_FILE}`;
+      const restartMarker = `${plan.baseDir}/runtime/${DESKTOP_UPDATE_RESTART_MARKER_FILE}`;
       const handoff = [
         `${SCHTASKS} /Create /XML ${plan.unitPath} /TN t3code-PC-theo /F`,
         `${SCHTASKS} /End /TN t3code-PC-theo`,
@@ -1712,20 +1712,20 @@ process.disconnect();
       ).toBe("1.2.4\n");
 
       expect(markersAtStop).toEqual([true]);
-      expect(yield* fs.exists(relayMarker)).toBe(true);
-      yield* fs.remove(relayMarker);
+      expect(yield* fs.exists(restartMarker)).toBe(true);
+      yield* fs.remove(restartMarker);
 
       commands.length = 0;
       expect(yield* inside.restart).toBe("queued");
       expect(commands).toEqual(handoff);
       expect(markersAtStop).toEqual([true, true]);
-      expect(yield* fs.exists(relayMarker)).toBe(true);
-      yield* fs.remove(relayMarker);
+      expect(yield* fs.exists(restartMarker)).toBe(true);
+      yield* fs.remove(restartMarker);
 
       expect(markersAtPreparation).not.toContain(true);
       control.failCommand = handoff[0];
       expect((yield* inside.restart.pipe(Effect.flip))._tag).toBe("BootServiceCommandError");
-      expect(yield* fs.exists(relayMarker)).toBe(false);
+      expect(yield* fs.exists(restartMarker)).toBe(false);
       expect(markersAtPreparation.at(-1)).toBe(false);
       expect(markersAtStop).toEqual([true, true]);
     }),

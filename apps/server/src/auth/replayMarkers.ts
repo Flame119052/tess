@@ -7,12 +7,19 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 
-import { CLOUD_REPLAY_MARKER_PREFIXES } from "../cloud/CloudLink.ts";
 import * as ServerConfig from "../config.ts";
 import { forkParked } from "../serverActivation.ts";
 import { DPOP_REPLAY_MARKER_PREFIX } from "./dpop.ts";
 
-const REPLAY_MARKER_PREFIXES = [DPOP_REPLAY_MARKER_PREFIX, ...CLOUD_REPLAY_MARKER_PREFIXES];
+// Literal prefixes, not imports from the deleted cloud link: old installs can still carry these
+// markers, and pruning them is part of removing that state.
+const LEGACY_CLOUD_REPLAY_MARKER_PREFIXES = [
+  "cloud-mint-nonce-",
+  "cloud-mint-jti-",
+  "cloud-health-nonce-",
+  "cloud-health-jti-",
+] as const;
+const REPLAY_MARKER_PREFIXES = [DPOP_REPLAY_MARKER_PREFIX, ...LEGACY_CLOUD_REPLAY_MARKER_PREFIXES];
 
 /**
  * A marker only matters while its proof can pass the time check (about 10 minutes

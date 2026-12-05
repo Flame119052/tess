@@ -81,15 +81,9 @@ jobs:
       - name: Align package versions to release version
         run: node scripts/update-release-package-versions.ts "${{ inputs.version }}"
 
-      # Fork releases leave T3 Connect's public config blank so Connect stays off across server,
-      # desktop, and web; all machines connect over direct/Tailscale URLs instead.
       - name: Build JS bundle
         env:
           T3CODE_TELEMETRY_CHANNEL: dev
-          T3CODE_CLERK_PUBLISHABLE_KEY: ""
-          T3CODE_CLERK_JWT_TEMPLATE: ""
-          T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: ""
-          T3CODE_RELAY_URL: ""
         run: vp run build:desktop:bundle
 
       - name: Stage web asset manifest
@@ -116,11 +110,6 @@ jobs:
       version: ${{ inputs.version }}
       ref: ${{ inputs.commit }}
       release_channel: nightly
-      relay_client_tracing: false
-      clerk_publishable_key: ""
-      clerk_jwt_template: ""
-      clerk_cli_oauth_client_id: ""
-      relay_url: ""
       label: Linux x64
       runner: ubuntu-24.04
       platform: linux
@@ -140,11 +129,6 @@ jobs:
       version: ${{ inputs.version }}
       ref: ${{ inputs.commit }}
       release_channel: nightly
-      relay_client_tracing: false
-      clerk_publishable_key: ""
-      clerk_jwt_template: ""
-      clerk_cli_oauth_client_id: ""
-      relay_url: ""
       label: macOS arm64
       runner: macos-26
       platform: mac

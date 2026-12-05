@@ -1,7 +1,6 @@
 import {
   BearerConnectionTarget,
   PrimaryConnectionTarget,
-  RelayConnectionTarget,
   type PreparedConnection,
 } from "@t3tools/client-runtime/connection";
 import type * as Effect from "effect/Effect";
@@ -31,10 +30,10 @@ import { VoiceSettingsPanel } from "./VoiceSettingsPanel";
 vi.mock(import("../../speech/useEnvironmentSpeechInput"), { spy: true });
 vi.mock(import("../../state/session"), { spy: true });
 
-// The real connection runtime authorizes relay requests with a signed-in cloud session.
+// The real connection runtime authorizes direct DPoP requests with its device key.
 vi.mock("../../connection/runtime", async () => {
-  const [{ ManagedRelay }, rpc, { Atom }, Context, Effect, Layer] = await Promise.all([
-    import("@t3tools/client-runtime/relay"),
+  const [{ DpopSigner }, rpc, { Atom }, Context, Effect, Layer] = await Promise.all([
+    import("@t3tools/client-runtime/authorization"),
     import("@t3tools/client-runtime/rpc"),
     import("effect/reactivity"),
     import("effect/Context"),
@@ -47,9 +46,10 @@ vi.mock("../../connection/runtime", async () => {
   class RemoteEnvironmentAuthorization extends Context.Service<
     RemoteEnvironmentAuthorization,
     {
-      readonly authorizeDpopHttp: (input: {
-        readonly expectedEnvironmentId: AuthorizedHttp["environmentId"];
-      }) => Effect.Effect<AuthorizedHttp>;
+      readonly authorizeDirectDpopHttp: (input: {
+        readonly connectionId: string;
+        readonly httpBaseUrl: string;
+      }) => Effect.Effect<AuthorizedHttp["httpAuthorization"]>;
     }
     // @effect-diagnostics-next-line deterministicKeys:off
   >()("@t3tools/client-runtime/authorization/service/RemoteEnvironmentAuthorization") {}
@@ -57,21 +57,17 @@ vi.mock("../../connection/runtime", async () => {
     connectionAtomRuntime: Atom.runtime(
       Layer.mergeAll(
         rpc.layerRemoteHttpClient((input, init) => globalThis.fetch(input, init)),
-        Layer.succeed(ManagedRelay.ManagedRelayDpopSigner, {
+        Layer.succeed(DpopSigner.DpopSigner, {
           thumbprint: Effect.succeed("thumbprint"),
           createProof: () => Effect.succeed("proof"),
         }),
         Layer.succeed(RemoteEnvironmentAuthorization, {
-          authorizeDpopHttp: ({ expectedEnvironmentId }) =>
+          authorizeDirectDpopHttp: (connection) =>
             Effect.succeed({
-              environmentId: expectedEnvironmentId,
-              label: "MacBook Pro",
-              httpBaseUrl: window.location.origin,
-              httpAuthorization: {
-                _tag: "Dpop",
-                accessToken: "relay-access-token",
-                expiresAtEpochMs: 4_102_444_800_000,
-              },
+              _tag: "Dpop" as const,
+              accessToken: "direct-access-token",
+              expiresAtEpochMs: 4_102_444_800_000,
+              directConnection: connection,
             }),
         }),
       ),
@@ -398,11 +394,12 @@ it.each([
   { tier: "accelerated", legacy: false },
   { tier: "cpu", legacy: true },
 ] as const)(
-  "loads relay models using the server tier $tier (legacy: $legacy)",
+  "loads direct DPoP models using the server tier $tier (legacy: $legacy)",
   async ({ tier, legacy }) => {
-    const target = new RelayConnectionTarget({
-      environmentId: EnvironmentId.make("voice-relay"),
+    const target = new BearerConnectionTarget({
+      environmentId: EnvironmentId.make("voice-remote"),
       label: "MacBook Pro",
+      connectionId: "voice-remote-1",
     });
     const prepared = {
       environmentId: target.environmentId,
@@ -413,6 +410,10 @@ it.each([
         _tag: "Dpop" as const,
         accessToken: "stale-access-token",
         expiresAtEpochMs: 4_102_444_800_000,
+        directConnection: {
+          connectionId: target.connectionId,
+          httpBaseUrl: window.location.origin,
+        },
       },
       target,
     };
@@ -500,7 +501,7 @@ it.each([
     );
     await vi.waitFor(() => expect(authorizations.length + notify.mock.calls.length).not.toBe(0));
     expect(notify).not.toHaveBeenCalled();
-    expect(authorizations).toEqual(["DPoP relay-access-token"]);
+    expect(authorizations).toEqual(["DPoP direct-access-token"]);
     const region = screen.getByRole("region", { name: "Transcription models" });
     await vi.waitFor(() => expect(region.element().textContent).toContain("CPU pick"));
     if (legacy) {

@@ -16,7 +16,6 @@ const machine = (name: string, overrides: Partial<LinkableMachine> = {}): Linkab
   label: name,
   machine: "server",
   connected: true,
-  connectOnly: false,
   linked: false,
   urls: [`https://${name}.example.ts.net`, `http://100.64.0.1:3773`],
   ...overrides,
@@ -29,7 +28,7 @@ describe("linkBatchCandidates", () => {
       machine("ready"),
       machine("linked", { linked: true, connected: false }),
       machine("offline", { connected: false }),
-      machine("connect", { connected: false, connectOnly: true }),
+      machine("connect", { connected: false }),
       machine("viewer"),
       machine("loopback", { urls: [] }),
     ];
