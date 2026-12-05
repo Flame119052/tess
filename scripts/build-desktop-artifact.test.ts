@@ -40,6 +40,7 @@ import {
   resolveMacFileExclusions,
   resolveMacWebAuthnEntitlements,
   resolveMacPasskeySigningConfiguration,
+  resolveDesktopProductName,
   resolveMergedStageDependencies,
   resolveBuildOptions,
   stageWslRuntimeArchive,
@@ -554,6 +555,35 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
+  it.effect("uses Tess product names and the Tess bundle id", () =>
+    Effect.gen(function* () {
+      const beta = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "0.0.33",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      const nightly = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "0.0.34-nightly.20261205.1",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+
+      assert.equal(resolveDesktopProductName("0.0.33"), "Tess (Beta)");
+      assert.equal(beta.productName, "Tess (Beta)");
+      assert.equal(nightly.productName, "Tess (Nightly)");
+      assert.equal(beta.appId, "codes.tess.app");
+      assert.equal(beta.artifactName, "Tess-${version}-${arch}.${ext}");
+    }),
+  );
+
   it.effect("names the Electron window class in the Linux desktop entry", () =>
     Effect.gen(function* () {
       const linux = yield* createBuildConfig(
@@ -610,7 +640,8 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
 
       assert.notInclude(stable, "${version}");
       assert.notInclude(nightly, "${version}");
-      assert.notEqual(stable, nightly);
+      assert.equal(stable, "Tess-${arch}.${ext}");
+      assert.equal(nightly, "Tess-Nightly-${arch}.${ext}");
     }).pipe(
       Effect.provide(
         ConfigProvider.layer(

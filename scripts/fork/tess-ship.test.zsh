@@ -647,6 +647,103 @@ run_state_env_case() {
 }
 
 
+run_newest_release_assets_case() {
+  local name="newest-release-accepts-tess-or-legacy-assets-only"
+  local root="$TEST_ROOT/$name"
+  local version="0.1.12-nightly.20261205.1"
+  mkdir -p "$root"
+  /usr/bin/python3 - "$root" "$version" <<'PYASSETS'
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+version = sys.argv[2]
+tess = f"Tess-{version}-arm64.zip"
+legacy = f"T3-Code-{version}-arm64.zip"
+
+def release(names):
+    return [{
+        "draft": False,
+        "tag_name": f"v{version}",
+        "assets": [{"name": name} for name in names],
+    }]
+
+cases = {
+    "both": [tess, f"{tess}.sha256", legacy, f"{legacy}.sha256"],
+    "tess-only": [tess, f"{tess}.sha256"],
+    "legacy-only": [legacy, f"{legacy}.sha256"],
+    "neither": ["unrelated.zip", "unrelated.zip.sha256"],
+}
+for name, assets in cases.items():
+    (root / f"{name}.json").write_text(json.dumps(release(assets)))
+PYASSETS
+
+  local case output
+  for case in both tess-only legacy-only neither; do
+    output=$(/bin/zsh -c 'source "$1"; cat "$2" | newest_release' zsh "$SCRIPT" "$root/$case.json" 2>/dev/null)
+    case "$case" in
+      both|tess-only|legacy-only)
+        [[ "$output" == "$version" ]] ||
+          { case_failed "$root" "$name" "$case assets did not select $version"; return 1; }
+        ;;
+      neither)
+        [[ -z "$output" ]] ||
+          { case_failed "$root" "$name" "a release with neither asset name was selected"; return 1; }
+        ;;
+    esac
+  done
+  print -r -- "ok - $name"
+  return 0
+}
+
+run_download_release_asset_case() {
+  local name="download-release-prefers-tess-and-falls-back-to-t3-code"
+  local root="$TEST_ROOT/$name"
+  mkdir -p "$root/preferred" "$root/fallback"
+
+  if ! CALLS="$root/preferred-calls" DOWNLOAD_DIR="$root/preferred" /bin/zsh -c '
+    source "$1"
+    download_asset_pair() {
+      print -r -- "$1" >>"$CALLS"
+      [[ "$1" == Tess-* ]] || return 1
+      : >"$3/$1"
+      : >"$3/$1.sha256"
+    }
+    download_release "1.2.3" "$DOWNLOAD_DIR"
+  ' zsh "$SCRIPT" >"$root/preferred-output" 2>&1; then
+    case_failed "$root" "$name" "the Tess download failed"
+    return 1
+  fi
+  [[ "$(cat "$root/preferred-calls")" == "Tess-1.2.3-arm64.zip" &&
+     -f "$root/preferred/Tess-1.2.3-arm64.zip" &&
+     ! -e "$root/preferred/T3-Code-1.2.3-arm64.zip" ]] ||
+    { case_failed "$root" "$name" "the Tess asset was not preferred"; return 1; }
+
+  if ! CALLS="$root/fallback-calls" DOWNLOAD_DIR="$root/fallback" /bin/zsh -c '
+    source "$1"
+    download_asset_pair() {
+      print -r -- "$1" >>"$CALLS"
+      if [[ "$1" == Tess-* ]]; then
+        : >"$3/$1"
+        return 1
+      fi
+      : >"$3/$1"
+      : >"$3/$1.sha256"
+    }
+    download_release "1.2.3" "$DOWNLOAD_DIR"
+  ' zsh "$SCRIPT" >"$root/fallback-output" 2>&1; then
+    case_failed "$root" "$name" "the legacy fallback download failed"
+    return 1
+  fi
+  [[ "$(cat "$root/fallback-calls")" == $'Tess-1.2.3-arm64.zip\nT3-Code-1.2.3-arm64.zip' &&
+     ! -e "$root/fallback/Tess-1.2.3-arm64.zip" &&
+     -f "$root/fallback/T3-Code-1.2.3-arm64.zip" ]] ||
+    { case_failed "$root" "$name" "the legacy asset was not used after the Tess asset failed"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
 failed=0
 run_case "rolled-back-install-stays-closed" failure validate_failure_case || failed=1
 run_case "successful-install-reopens" success validate_success_case || failed=1
@@ -673,5 +770,7 @@ run_both_state_dirs_case || failed=1
 run_shim_case || failed=1
 run_install_self_case || failed=1
 run_state_env_case || failed=1
+run_newest_release_assets_case || failed=1
+run_download_release_asset_case || failed=1
 
 exit "$failed"
