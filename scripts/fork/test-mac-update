@@ -49,12 +49,16 @@ make_zip() { # $1=version, $2=extra resource file name ("" for none), $3=its con
   rm -rf "$source"
   mkdir -p "$source"
   make_bundle "$source/$APP_NAME" "$1" "${2:-}" "${3:-}"
-  (cd "$source" && /usr/bin/ditto -c -k --keepParent "$APP_NAME" "$fixtures/T3-Code-$1-arm64.zip")
-  (cd "$fixtures" && /usr/bin/shasum -a 256 "T3-Code-$1-arm64.zip" >"T3-Code-$1-arm64.zip.sha256")
+  (cd "$source" && /usr/bin/ditto -c -k --keepParent "$APP_NAME" "$fixtures/Tess-$1-arm64.zip")
+  cp "$fixtures/Tess-$1-arm64.zip" "$fixtures/T3-Code-$1-arm64.zip"
+  (cd "$fixtures" &&
+    /usr/bin/shasum -a 256 "Tess-$1-arm64.zip" >"Tess-$1-arm64.zip.sha256" &&
+    /usr/bin/shasum -a 256 "T3-Code-$1-arm64.zip" >"T3-Code-$1-arm64.zip.sha256")
   rm -rf "$source"
 }
 
-download_release() { cp "$fixtures/T3-Code-$1-arm64.zip" "$fixtures/T3-Code-$1-arm64.zip.sha256" "$2/"; }
+# The real downloader chooses Tess first and falls back to T3 Code; this stub only serves the bytes.
+download_asset_pair() { cp "$fixtures/$1" "$fixtures/$1.sha256" "$3/"; }
 staged_version() { kv "$STAGED/info" version; }
 downloads() { print -rl -- "$STATE"/download.*(N); }
 
@@ -64,7 +68,7 @@ releases_json() { # $@=version,version,...
   for entry in "$@"; do
     (( first )) || print -r -- ','
     first=0
-    print -r -- "{\"draft\":false,\"prerelease\":true,\"tag_name\":\"v$entry\",\"assets\":[{\"name\":\"T3-Code-$entry-arm64.zip\"},{\"name\":\"T3-Code-$entry-arm64.zip.sha256\"}]}"
+    print -r -- "{\"draft\":false,\"prerelease\":true,\"tag_name\":\"v$entry\",\"assets\":[{\"name\":\"Tess-$entry-arm64.zip\"},{\"name\":\"Tess-$entry-arm64.zip.sha256\"},{\"name\":\"T3-Code-$entry-arm64.zip\"},{\"name\":\"T3-Code-$entry-arm64.zip.sha256\"}]}"
   done
   print -r -- ']'
 }
@@ -102,9 +106,9 @@ print 'PASS release numbers are compared as numbers'
 # Drafts, releases without both assets, and versions the app already runs are ignored.
 rm -rf "$STAGED"
 api_releases() {
-  print -r -- '[{"draft":true,"tag_name":"v0.1.12-nightly.20261201.1","assets":[{"name":"T3-Code-0.1.12-nightly.20261201.1-arm64.zip"},{"name":"T3-Code-0.1.12-nightly.20261201.1-arm64.zip.sha256"}]},
-{"draft":false,"tag_name":"v0.1.12-nightly.20261202.1","assets":[{"name":"T3-Code-0.1.12-nightly.20261202.1-arm64.zip"}]},
-{"draft":false,"tag_name":"v0.1.12-nightly.20261126.1","assets":[{"name":"T3-Code-0.1.12-nightly.20261126.1-arm64.zip"},{"name":"T3-Code-0.1.12-nightly.20261126.1-arm64.zip.sha256"}]}]'
+  print -r -- '[{"draft":true,"tag_name":"v0.1.12-nightly.20261201.1","assets":[{"name":"Tess-0.1.12-nightly.20261201.1-arm64.zip"},{"name":"Tess-0.1.12-nightly.20261201.1-arm64.zip.sha256"}]},
+{"draft":false,"tag_name":"v0.1.12-nightly.20261202.1","assets":[{"name":"Tess-0.1.12-nightly.20261202.1-arm64.zip"}]},
+{"draft":false,"tag_name":"v0.1.12-nightly.20261126.1","assets":[{"name":"Tess-0.1.12-nightly.20261126.1-arm64.zip"},{"name":"Tess-0.1.12-nightly.20261126.1-arm64.zip.sha256"}]}]'
 }
 cmd_check >>"$tmp/check.log" 2>&1
 [[ "$(staged_version)" == 0.1.12-nightly.20261126.1 ]] ||
@@ -132,7 +136,7 @@ print 'PASS a verified zip stages and leaves no download directory'
 # A checksum that does not match the zip stages nothing.
 rm -rf "$STAGED"
 bad=0.1.12-nightly.20261204.1
-print -r -- 'tampered' >>"$fixtures/T3-Code-$bad-arm64.zip"
+print -r -- 'tampered' >>"$fixtures/Tess-$bad-arm64.zip"
 api_releases() { releases_json "$bad"; }
 (cmd_check >>"$tmp/check.log" 2>&1) && die "a bad checksum was accepted"
 [[ ! -e "$STAGED" ]] || die "a bad checksum staged a build"
