@@ -1,6 +1,7 @@
 // @effect-diagnostics extendsNativeError:off - this standalone kernel package has no Effect runtime.
 import type { PersonalMemoryStore } from "../memory/PersonalMemoryStore.ts";
 import type { TessDatabase } from "../storage/TessDatabase.ts";
+import { InjectionJournal } from "./AdaptiveRetrieval.ts";
 import { DreamApplier } from "./DreamV2.ts";
 import { MindEventLog } from "./EventLog.ts";
 import { HybridRetriever } from "./HybridRetriever.ts";
@@ -24,6 +25,8 @@ export interface MindStores {
   readonly persona: Persona;
   readonly proactivity: ProactivityMeter;
   readonly softCheck: SoftCheckStats;
+  /** Which injected memories replies used, and when an injection missed; ids only. */
+  readonly injection: InjectionJournal;
   readonly retriever: HybridRetriever;
   readonly dream: DreamApplier;
   /** Erases everything the mind derived from these sessions, memories, times or tokens. */
@@ -234,6 +237,10 @@ function remainingMind(db: TessDatabase, input: MindErasure) {
       `SELECT COUNT(*) AS n FROM mind_log_bodies WHERE event_id IN
        (SELECT id FROM mind_log WHERE session_id IN (SELECT value FROM json_each(?)))`,
       sessions,
+    ) +
+    scalar(
+      "SELECT COUNT(*) AS n FROM mind_injection WHERE memory_id IN (SELECT value FROM json_each(?))",
+      JSON.stringify(input.memoryIds ?? []),
     )
   );
 }
@@ -268,6 +275,7 @@ export function createMindStores(db: TessDatabase, personal: PersonalMemoryStore
     persona: new Persona(db),
     proactivity,
     softCheck,
+    injection: new InjectionJournal(db),
     retriever: new HybridRetriever(db, graph),
     dream: new DreamApplier(db, {
       graph,

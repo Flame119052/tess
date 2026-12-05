@@ -226,7 +226,7 @@ export function contentWords(text: string): Set<string> {
   );
 }
 
-const trigrams = (text: string) => {
+export const trigrams = (text: string) => {
   const w = words(text);
   const out = new Set<string>();
   if (w.length < 3) {

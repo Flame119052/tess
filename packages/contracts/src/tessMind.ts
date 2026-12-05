@@ -219,6 +219,17 @@ export const TessMindContextPreviewRequest = Schema.Struct({
   subject: Schema.optionalKey(TessMindSubject),
   sessionStart: Schema.optionalKey(Schema.Boolean),
 });
+/** A partial transcript or draft: retrieval starts on it so the final turn begins warm. */
+export const TessMindPrewarmRequest = Schema.Struct({
+  input: Schema.String.check(Schema.isMaxLength(4000)),
+  mode: Schema.Literals(["voice", "chat", "briefing"]),
+  subject: Schema.optionalKey(TessMindSubject),
+});
+export const TessMindPrewarmResponse = Schema.Struct({
+  ms: Schema.Number,
+  stored: Schema.Boolean,
+});
+export type TessMindPrewarmResponse = typeof TessMindPrewarmResponse.Type;
 export const TessMindContextDecision = Schema.Struct({
   slot: Schema.String,
   id: Schema.String,
@@ -238,6 +249,7 @@ export type TessMindContextPreview = typeof TessMindContextPreview.Type;
 export const TessMindSettings = Schema.Struct({
   contextPolicy: Schema.String,
   retrieval: Schema.String,
+  selection: Schema.String,
   dreamPrompt: Schema.String,
   revision: Schema.Int,
 });
@@ -245,6 +257,7 @@ export type TessMindSettings = typeof TessMindSettings.Type;
 export const TessMindSettingsUpdateRequest = Schema.Struct({
   contextPolicy: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(20_000))),
   retrieval: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4_000))),
+  selection: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4_000))),
   dreamPrompt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(8_000))),
   reset: Schema.optionalKey(Schema.Boolean),
   expectedRevision: Schema.Int,
@@ -361,6 +374,7 @@ export const TESS_MIND_EXPRESSIVENESS_PATH = "/api/tess/mind/persona/expressiven
 export const TESS_MIND_VOICE_AFFECT_PATH = "/api/tess/mind/voice-affect";
 export const TESS_MIND_SEARCH_PATH = "/api/tess/mind/search";
 export const TESS_MIND_CONTEXT_PREVIEW_PATH = "/api/tess/mind/context-preview";
+export const TESS_MIND_PREWARM_PATH = "/api/tess/mind/prewarm";
 export const TESS_MIND_SETTINGS_PATH = "/api/tess/mind/settings";
 export const TESS_MIND_DREAM_PATH = "/api/tess/mind/dream";
 export const TESS_MIND_WEEKLY_PATH = "/api/tess/mind/weekly";

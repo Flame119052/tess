@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { MemoryStore } from "../memory/MemoryStore.ts";
 import { TessDatabase } from "../storage/TessDatabase.ts";
+import { DEFAULT_SELECTION_SETTINGS } from "./AdaptiveRetrieval.ts";
 import { DEFAULT_CONTEXT_POLICY } from "./ContextPolicy.ts";
 import { DEFAULT_RETRIEVAL_SETTINGS, HybridRetriever } from "./HybridRetriever.ts";
 import {
@@ -66,6 +67,7 @@ describe("PolicyTuner", () => {
     const settings = {
       contextPolicy: DEFAULT_CONTEXT_POLICY,
       retrieval: { ...DEFAULT_RETRIEVAL_SETTINGS, mode: "fts" as const },
+      selection: DEFAULT_SELECTION_SETTINGS,
     };
     const scored = scorePolicyProbe({
       retriever,
@@ -92,7 +94,11 @@ describe("PolicyTuner", () => {
     expect(one.cheap.some((id) => one.gate.includes(id))).toBe(false);
     expect(splitProbeIds(ids, "salt-b", 100).gate).not.toEqual(one.gate);
 
-    const base = { contextPolicy: DEFAULT_CONTEXT_POLICY, retrieval: DEFAULT_RETRIEVAL_SETTINGS };
+    const base = {
+      contextPolicy: DEFAULT_CONTEXT_POLICY,
+      retrieval: DEFAULT_RETRIEVAL_SETTINGS,
+      selection: DEFAULT_SELECTION_SETTINGS,
+    };
     const variants = policyNeighbors(base);
     const keys = new Set(variants.map(policySettingsJson));
     expect(keys.size).toBe(variants.length);
@@ -106,8 +112,8 @@ describe("PolicyTuner", () => {
 
   it("gates on a two-probe margin, no mode regression, and the voice byte budget", () => {
     const score = (vh: number, ch: number, vb = 100 * 30): PolicyScore => ({
-      voice: { n: 30, hits: vh, offThread: 0, bytes: vb },
-      chat: { n: 30, hits: ch, offThread: 0, bytes: 9000 },
+      voice: { n: 30, hits: vh, offThread: 0, bytes: vb, useful: 0 },
+      chat: { n: 30, hits: ch, offThread: 0, bytes: 9000, useful: 0 },
     });
     const base = score(10, 12);
     expect(policyVerdict(base, score(11, 12), "gate").accepted).toBe(false);
