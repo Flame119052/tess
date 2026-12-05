@@ -5,7 +5,7 @@ import {
   DEFAULT_SELECTION_SETTINGS,
   sanitizeSelectionSettings,
   selectMemories,
-  selectionForMode,
+  selectionForSlot,
   resolveQuery,
   type SelectionSettings,
 } from "./AdaptiveRetrieval.ts";
@@ -237,7 +237,11 @@ export function scorePolicyProbe(input: {
   const { probe, settings } = input;
   const selection = settings.selection ?? DEFAULT_SELECTION_SETTINGS;
   const select = (mode: "voice" | "chat") => {
-    const modeSelection = selectionForMode(mode, selection);
+    const modeSelection = selectionForSlot(
+      mode,
+      selection,
+      settings.contextPolicy.slots.memories.maxItems,
+    );
     const key = `${probe.id}|${JSON.stringify(settings.retrieval)}|${modeSelection.poolSize}`;
     let pool = input.cache.get(key);
     if (!pool) {

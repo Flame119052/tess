@@ -54,6 +54,7 @@ import {
   resolveQuery,
   selectMemories,
   selectionForMode,
+  selectionForSlot,
   SpeculativeRetrieval,
   type ContextCandidate,
   type ResolvedQuery,
@@ -68,6 +69,7 @@ import {
   type MoodReading,
   type GraphFact,
   type RetrievedMemory,
+  type RetrievalSettings,
 } from "@t3tools/tess-kernel";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -536,7 +538,7 @@ export const layer = Layer.effect(
           eventAt: m.eventAt,
         })),
         query: input.query,
-        settings: selectionForMode(input.mode, input.selection),
+        settings: selectionForSlot(input.mode, input.selection, slot.maxItems),
         usefulness: (id) => input.priors.get(id) ?? 0.5,
         bytesOf: (c) => Buffer.byteLength(snippet(c.text, input.query, trimBytes)),
         budgetBytes: budget,

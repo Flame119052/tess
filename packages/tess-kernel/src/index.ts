@@ -197,6 +197,7 @@ export {
   resolveQuery,
   selectMemories,
   selectionForMode,
+  selectionForSlot,
   sanitizeSelectionSettings,
   startDeadline,
   deadlineFor,

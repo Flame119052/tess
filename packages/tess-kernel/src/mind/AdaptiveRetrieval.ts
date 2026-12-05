@@ -64,6 +64,19 @@ export const selectionForMode = (
       }
     : settings;
 
+/**
+ * Selection is capped by the slot that will hold its output, so it never gathers items the plan
+ * would only discard: planning cost stays linear in what actually enters the turn.
+ */
+export const selectionForSlot = (
+  mode: ContextMode,
+  settings: SelectionSettings,
+  slotMaxItems: number,
+): SelectionSettings => {
+  const modeSelection = selectionForMode(mode, settings);
+  return { ...modeSelection, ceiling: Math.max(0, Math.min(modeSelection.ceiling, slotMaxItems)) };
+};
+
 const clamp = (n: number, lo: number, hi: number) =>
   Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : lo;
 

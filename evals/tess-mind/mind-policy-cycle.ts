@@ -7,6 +7,7 @@ import * as NodeUtil from "node:util";
 import {
   DEFAULT_CONTEXT_POLICY,
   DEFAULT_RETRIEVAL_SETTINGS,
+  DEFAULT_SELECTION_SETTINGS,
   policyNeighbors,
   policyProbeSet,
   policyVerdict,
@@ -56,7 +57,11 @@ try {
       ),
     );
   const started = performance.now();
-  const base = { contextPolicy: DEFAULT_CONTEXT_POLICY, retrieval: DEFAULT_RETRIEVAL_SETTINGS };
+  const base = {
+    contextPolicy: DEFAULT_CONTEXT_POLICY,
+    retrieval: DEFAULT_RETRIEVAL_SETTINGS,
+    selection: DEFAULT_SELECTION_SETTINGS,
+  };
   const baseline = { cheap: score(cheap, base), gate: score(gate, base) };
   const fmt = (s: ReturnType<typeof score>) =>
     `voice ${s.voice.hits}/${s.voice.n} off ${s.voice.offThread} ${Math.round(s.voice.bytes / Math.max(1, s.voice.n))}B | ` +

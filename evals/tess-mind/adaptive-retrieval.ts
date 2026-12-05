@@ -16,6 +16,7 @@ import {
   snippet,
   selectMemories,
   selectionForMode,
+  selectionForSlot,
   SpeculativeRetrieval,
   type RetrievedMemory,
   type SelectionSettings,
@@ -99,8 +100,8 @@ function planTurn(input: {
   readonly queryText: string;
 }): Omit<Sample, "retrievalMs"> {
   const started = performance.now();
-  const modeSelection = selectionForMode(input.mode, input.arm.selection);
   const slot = DEFAULT_CONTEXT_POLICY.slots.memories;
+  const modeSelection = selectionForSlot(input.mode, input.arm.selection, slot.maxItems);
   // The same trimming the plan will apply, so selection sees the bytes it is really spending.
   const whole = (input.mode === "voice" ? slot.voiceBytes : slot.textBytes) - 10;
   const item = input.mode === "voice" ? slot.voiceItemBytes : slot.textItemBytes;
@@ -460,19 +461,24 @@ try {
     warm: Awaited<ReturnType<typeof run>>,
     cold: ReturnType<typeof summarize>,
     deadlineMs: number,
-  ) => ({
-    deadlineMs,
-    coldRetrievalP50: cold.retrievalP50,
-    coldRetrievalP95: cold.retrievalP95,
-    warmPlanP50: summarize("warm", warm.samples).planP50,
-    warmPlanP95: summarize("warm", warm.samples).planP95,
-    cacheHitRate: +(warm.hits / Math.max(1, warm.hits + warm.misses)).toFixed(2),
-    addedToFirstTokenP50: Math.min(cold.retrievalP50, deadlineMs),
-  });
+  ) => {
+    const paid = summarize("warm", warm.samples);
+    return {
+      deadlineMs,
+      // What the turn pays when the partial transcript already ran the scan.
+      addedToFirstTokenP50: paid.retrievalP50,
+      addedToFirstTokenP95: paid.retrievalP95,
+      // What it pays with no draft at all, and what the deadline then caps it at.
+      coldFallbackP50: cold.retrievalP50,
+      coldFallbackP95: cold.retrievalP95,
+      planOnlyP50: paid.planP50,
+      cacheHitRate: +(warm.hits / Math.max(1, warm.hits + warm.misses)).toFixed(2),
+    };
+  };
   out.latency = {
     voice: latencyFor(warmVoice, out.after.voice as ReturnType<typeof summarize>, 30),
     chat: latencyFor(warmChat, out.after.chat as ReturnType<typeof summarize>, 150),
-    note: "addedToFirstToken is the deadline-capped worst case on the critical path; a cache hit pays only the plan.",
+    note: "addedToFirstToken is the whole warm turn as shipped; coldFallback is what a turn without a draft pays, which the deadline caps.",
   };
   out.privateRoot = PRIVATE_ROOT;
   console.log(JSON.stringify(out, null, 1));

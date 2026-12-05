@@ -14,6 +14,7 @@ import {
   sanitizeSelectionSettings,
   selectMemories,
   selectionForMode,
+  selectionForSlot,
   startDeadline,
   type SelectionCandidate,
 } from "./AdaptiveRetrieval.ts";
@@ -168,8 +169,16 @@ describe("selectMemories", () => {
   it("keeps voice narrow and lets text use the wide pool", () => {
     expect(selectionForMode("voice", settings).poolSize).toBeLessThanOrEqual(16);
     expect(selectionForMode("voice", settings).ceiling).toBeLessThanOrEqual(4);
-    expect(selectionForMode("chat", settings).poolSize).toBe(60);
-    expect(selectionForMode("chat", settings).ceiling).toBe(30);
+    expect(selectionForMode("chat", settings).poolSize).toBe(DEFAULT_SELECTION_SETTINGS.poolSize);
+    expect(selectionForMode("chat", settings).poolSize).toBeGreaterThan(30);
+  });
+
+  it("caps selection at the slot that will hold its output", () => {
+    // Text: the memories slot holds 8, so selection never gathers more than it can place.
+    expect(selectionForSlot("chat", settings, 8).ceiling).toBe(8);
+    expect(selectionForSlot("chat", settings, 0).ceiling).toBe(0);
+    // Voice is already tighter than the slot.
+    expect(selectionForSlot("voice", settings, 8).ceiling).toBeLessThanOrEqual(4);
   });
 
   it("normalises rerank weights and refuses to go outside safe ranges", () => {
