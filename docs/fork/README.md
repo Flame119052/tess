@@ -266,7 +266,7 @@ Removed:
 app, the CLI and the clients never offer Connect, never sign in, and never start a tunnel.
 
 Still in the tree, dead without that config, and being deleted: `apps/server/src/cloud/`, `apps/server/src/relay/`,
-`infra/`'s Connect remnants in `release.yml`, `packages/client-runtime/src/relay/` and the relay route in its
+`packages/client-runtime/src/relay/` and the relay route in its
 connection model, the web `cloud/` + `components/clerk/` + `components/cloud/` views, mobile `features/cloud/`, the
 `t3 auth connect-device` CLI, and the Connect surfaces in Settings. The partial deletion lives on the local branch
 `wip/remove-connect-purge` until it typechecks.
