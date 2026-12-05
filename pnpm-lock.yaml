@@ -791,9 +791,6 @@ importers:
       '@types/react-dom':
         specifier: 'catalog:'
         version: 19.3.0(@types/react@19.3.0)
-      aws4fetch:
-        specifier: 1.0.20
-        version: 1.0.20
       babel-preset-expo:
         specifier: ~58.0.26
         version: 58.0.26(@babel/core@7.29.7(supports-color@8.1.1))(@babel/runtime@7.29.7)(expo-widgets@58.0.29)(expo@58.0.26)(react-refresh@0.14.2)(supports-color@8.1.1)
@@ -17618,7 +17615,8 @@ snapshots:
 
   aws4@1.13.2: {}
 
-  aws4fetch@1.0.20: {}
+  aws4fetch@1.0.20:
+    optional: true
 
   axobject-query@4.1.0: {}
 

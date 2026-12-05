@@ -53,7 +53,7 @@ const captureEvidence = (label: string) => {
       `${result.stdout ?? ""}${result.stderr ?? ""}`,
     );
   };
-  if (process.platform === "darwin") {
+  if (NodeOS.platform() === "darwin") {
     run(
       "screencapture",
       ["-x", NodePath.join(artifactsDir, `screen-${label}.png`)],
