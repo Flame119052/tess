@@ -5,7 +5,7 @@ or endorsed by T3 Tools, Inc., and this policy covers this build only.
 
 Report a vulnerability through GitHub's private vulnerability reporting on this repository: open the
 **Security** tab and choose **Report a vulnerability**
-([direct link](https://github.com/Flame119052/t3code/security/advisories/new)).
+([direct link](https://github.com/Flame119052/tess/security/advisories/new)).
 
 There is no security email address. Please give a report a reasonable chance to be investigated and
 fixed before disclosing it publicly. Research on machines you own or administer is welcome; do not test

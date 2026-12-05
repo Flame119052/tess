@@ -142,7 +142,7 @@ rm -rf "$STAGED"
 own=0.1.12-nightly.20261205.1
 make_zip "$own" app-update.yml "provider: github
 owner: Flame119052
-repo: t3code
+repo: tess
 releaseType: prerelease
 channel: nightly"
 api_releases() { releases_json "$own"; }

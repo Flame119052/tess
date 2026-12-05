@@ -48,7 +48,7 @@ jobs:
 
   build_bundle:
     name: Build JS bundle
-    if: github.repository == 'Flame119052/t3code' && github.ref == 'refs/heads/main'
+    if: github.repository == 'Flame119052/tess' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
