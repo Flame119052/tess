@@ -132,7 +132,8 @@ it.effect("asks the coordinator brain to start from the same partial, off the vo
     yield* ingest(mind, "the billing csv export drops the last row of every file");
     const seen = yield* Queue.unbounded<string>();
     // A brain warm starts a CLI session, so it is slow: the reply must not wait for it.
-    mind.setVoiceWarm((text) =>
+    expect(mind.setVoiceWarm).toBeDefined();
+    mind.setVoiceWarm?.((text) =>
       Queue.offer(seen, text).pipe(Effect.andThen(Effect.sleep("60 seconds"))),
     );
 
