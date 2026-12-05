@@ -15,7 +15,11 @@ How Tess's memory compares with published memory frameworks on PrefEval, LoCoMo 
   - LongMemEval: dev is the first N per type by sha1(id); held-out is the next N, in seeded order.
   - `--offset` takes a later slice of the seeded held-out order. It never overlaps a slice already reported, so a second round of tuning gets fresh dev data and a fresh held-out (see PrefEval).
 - **Data and scorers.** We never edit benchmark data, gold answers or scorers. PrefEval uses the paper's four error-type prompts. LoCoMo uses Mem0's judge prompt. LongMemEval uses the per-type prompts from `evaluate_qa.py`.
-- **Production path.** PrefEval ingests every turn through the production `TessMindService.ingestTurn` and plans with `contextPlan`, on a fresh mind per item ([lib/mind.ts](../../evals/tess-mind/lib/mind.ts)). LoCoMo and LongMemEval call the same kernel `MemoryStore`, `HybridRetriever` and `OwnerModel` that the service uses ([lib/memoryIndex.ts](../../evals/tess-mind/lib/memoryIndex.ts)).
+- **Production path.** PrefEval ingests every turn through the production `TessMindService.ingestTurn` and plans with `contextPlan`, on a fresh mind per item ([lib/mind.ts](../../evals/tess-mind/lib/mind.ts)). LoCoMo and LongMemEval call the same kernel `MemoryStore`, `HybridRetriever` and `OwnerModel` that the service uses ([lib/memoryIndex.ts](../../evals/tess-mind/lib/memoryIndex.ts)), but with the eval's own retrieval settings, which production does not run:
+  - LoCoMo: k = 30 from a reranker pool of 60, about 5.5k characters of context.
+  - LongMemEval: k = 10 from a pool of 30.
+  - Production text turns: a pool of 30 reranked to 8, about 620 bytes of context. Voice turns: k = 8 with no reranker.
+  - The LoCoMo and LongMemEval scores therefore show what the memory components can do. They are not a measure of the shipped settings.
 
 ## Held-out results
 
@@ -80,7 +84,7 @@ Held-out retrieval:
 
 - Recall of any gold turn: .57 → .87.
 - Recall of all gold turns: .28 → .60.
-- Memory context: about 5.5k characters (~1.4k tokens). Mem0 reports 1,764 tokens and Zep 3,911.
+- Memory context in this eval: about 5.5k characters (~1.4k tokens). Mem0 reports 1,764 tokens and Zep 3,911. Production text turns inject far less (about 620 bytes, k = 8), and this LoCoMo score was not measured at that size.
 
 Open-domain is still the weakest category. It needs world knowledge layered on top of memory.
 
@@ -118,7 +122,7 @@ Tess has to stay voice-fast. Voice turns skip the reranker and keep the 150-byte
 
 ## Sealed real-thread check (local only)
 
-This is one run on the sealed test split of Krish's own threads. It is scored on this machine, and no text left it. Every mind arm matches the previous sealed run exactly:
+This is one run on the sealed test split of Krish's own threads. It is scored on this machine, and no text left it. The probe builds the index directly and calls `HybridRetriever` and `planContext`. It covers retrieval and the context policy only, not `ingestTurn`, so continuation episodes, preference capture and the reranker are outside it. Every mind arm matches the previous sealed run exactly:
 
 | Arm                            | Same-thread hit rate | Empty rate | Bytes |
 | ------------------------------ | -------------------- | ---------- | ----- |
@@ -144,7 +148,7 @@ This is one run on the sealed test split of Krish's own threads. It is scored on
   - Preference flags on ordinary chat went from 30.5 to 32.7 per thousand LongMemEval user turns, and from 39.6 to 43.7 per thousand LoCoMo turns. Most new flags are real preferences ("my go-to", "on a limited budget").
 - **The cross-encoder reranker on text turns** (local MiniLM, int8). LoCoMo dev all-gold recall went from .60 to .74 at k = 20 with a pool of 50.
 - **Time windows and absolute dates.** A date a question names becomes a retrieval window, and relative dates are written as absolute ones at write time. LoCoMo dev recall went from .579 to .600, and temporal answers improved.
-- **Bigger k on text turns** (30 with a pool of 60). LoCoMo dev all-gold recall rose to .77 at about 5.3k characters.
+- **Bigger k, eval only and not shipped** (30 with a pool of 60). LoCoMo dev all-gold recall rose to .77 at about 5.3k characters. Production text turns still use 8 from a pool of 30. Moving them to k = 30 is a proposal: it would cost about 5k more characters per text turn, and voice would stay as it is.
 - **Long Tess replies kept as continuation memories** ("what did you say about…"), plus a reader that checks false premises and never hedges on a suggestion. LongMemEval dev weak types went from .81 to .93, but the held-out gain was only on preferences.
 
 ## What did not work
