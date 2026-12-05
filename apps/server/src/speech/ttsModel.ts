@@ -205,10 +205,11 @@ export const TTS_MODELS: readonly TtsModelDefinition[] = [
     id: DEFAULT_TTS_MODEL_ID,
     name: "Kokoro 82M (Q8F16)",
     description:
-      "Best-in-class natural local neural TTS (~86 MB weights, ~180 MB RSS on Apple Silicon).",
+      "Best-in-class natural local neural TTS (~86 MB weights, ~377 MB peak RSS on Apple Silicon).",
     engine: "kokoro-onnx",
     size: 86_033_585 + 522_240,
-    estimatedRssMb: 185,
+    // Measured peak, not steady state: the coordinator reserves against what the process peaks at.
+    estimatedRssMb: 377,
     recommended: true,
     modelFile: {
       repo: KOKORO_REPO,
