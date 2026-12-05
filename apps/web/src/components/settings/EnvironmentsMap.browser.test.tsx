@@ -47,7 +47,6 @@ const renderSettingsMap = () =>
       <EnvironmentsMap
         onAddEnvironment={() => {}}
         renderSavedEnvironment={() => null}
-        renderConnectMachine={() => null}
       />
     </AppRouteModal>,
     { router: "/settings/connections" },
@@ -116,7 +115,6 @@ describe("EnvironmentsMap", () => {
     const graph = buildFleetGraph({
       clientLabel: "This browser",
       environments: [hub],
-      connectMachines: [],
       now: linkedAt,
     });
     const [stack] = fleetStacks(graph, new Set());
@@ -127,7 +125,6 @@ describe("EnvironmentsMap", () => {
           graph={graph}
           stacks={[stack!]}
           environments={[]}
-          connectProblem={null}
           selection={{ kind: "stack", id: stack!.id }}
           found={null}
           onSelect={onSelect}
@@ -135,8 +132,7 @@ describe("EnvironmentsMap", () => {
           onLinkBack={() => {}}
           onToggleStack={() => {}}
           renderSavedEnvironment={() => null}
-          renderConnectMachine={() => null}
-          onAddEnvironment={() => {}}
+            onAddEnvironment={() => {}}
         />
       </AppRouteModal>,
       { router: "/settings/connections" },
