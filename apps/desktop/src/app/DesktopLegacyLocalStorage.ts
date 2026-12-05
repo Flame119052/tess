@@ -21,7 +21,8 @@ export class DesktopLegacyLocalStorage extends Context.Service<
 >()("@t3tools/desktop/app/DesktopLegacyLocalStorage") {}
 
 const MARKER_FILE_NAME = "v1-local-storage-imported";
-const V1_PROFILE_NAMES = ["T3 Code (Alpha)", "t3code"];
+const PRODUCTION_LEGACY_PROFILE_NAMES = ["T3 Code (Alpha)", "t3code", "t3code-v2"];
+const DEVELOPMENT_LEGACY_PROFILE_NAMES = ["T3 Code (Dev)", "t3code-dev"];
 
 const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
@@ -50,7 +51,10 @@ const make = Effect.gen(function* () {
 
   const findV1LocalStorage = Effect.gen(function* () {
     let newest: { readonly directory: string; readonly mtime: number } | null = null;
-    for (const name of V1_PROFILE_NAMES) {
+    const profileNames = environment.isDevelopment
+      ? DEVELOPMENT_LEGACY_PROFILE_NAMES
+      : PRODUCTION_LEGACY_PROFILE_NAMES;
+    for (const name of profileNames) {
       const directory = path.join(environment.appDataDirectory, name, "Local Storage", "leveldb");
       const mtime = yield* newestFileMtime(directory);
       if (Option.isNone(mtime)) continue;
@@ -72,7 +76,6 @@ const make = Effect.gen(function* () {
   });
 
   const load = Effect.fn("desktop.legacyLocalStorage.load")(function* (userDataPath: string) {
-    if (environment.isDevelopment) return;
     const marker = path.join(userDataPath, MARKER_FILE_NAME);
     if (yield* fs.exists(marker).pipe(Effect.orElseSucceed(() => true))) return;
     yield* Ref.set(markerPath, Option.some(marker));
