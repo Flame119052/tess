@@ -388,6 +388,10 @@ function patchedIdleCompaction(
   return globalIdleCompaction(current) === "off" ? "off" : "onReturn";
 }
 
+export function resolveTessEnvironmentSettings(settings: ServerSettings): ServerSettings {
+  return { ...settings, ...settings.tessEnvironmentOverrides };
+}
+
 export function applyServerSettingsPatch(
   current: ServerSettings,
   rawPatch: ServerSettingsPatch,
@@ -405,6 +409,7 @@ export function applyServerSettingsPatch(
     backgroundActivityProfile,
     backgroundActivity,
     worktreeCleanup: worktreeCleanupPatch,
+    tessEnvironmentOverrides: tessEnvironmentOverridesPatch,
     // Merged per entry below; its `null` removals must not reach deepMerge.
     usageLimitSources: usageLimitSourcesPatch,
     textGenerators: textGeneratorsPatch,
@@ -604,6 +609,9 @@ export function applyServerSettingsPatch(
             ).filter(([, entry]) => Object.keys(entry).length > 0),
           ),
         }
+      : {}),
+    ...(tessEnvironmentOverridesPatch !== undefined
+      ? { tessEnvironmentOverrides: tessEnvironmentOverridesPatch }
       : {}),
     ...(patch.defaultModelSelection !== undefined
       ? { defaultModelSelection: patch.defaultModelSelection }

@@ -3216,7 +3216,11 @@ it.effect("standby settings RPCs read and write Tess settings on her active host
       publishLocalState: () => Effect.die("publish is owned by the active-host endpoint"),
     };
     const localSettingsContext = yield* Layer.build(
-      ServerSettings.layerTest({ ttsRate: 0.95, enablePreviewTunnel: false }),
+      ServerSettings.layerTest({
+        ttsRate: 0.95,
+        enablePreviewTunnel: false,
+        tessEnvironmentOverrides: { ttsRate: 0.85 },
+      }),
     );
     const localSettings = Context.get(localSettingsContext, ServerSettings.ServerSettingsService);
     const client = yield* makeSettingsRpcClient(activeHost, localSettings);
@@ -3224,6 +3228,7 @@ it.effect("standby settings RPCs read and write Tess settings on her active host
     const initial = yield* client[WS_METHODS.serverGetSettings]({});
     assert.equal(initial.ttsRate, 1.4);
     assert.equal(initial.enablePreviewTunnel, false);
+    assert.deepEqual(initial.tessEnvironmentOverrides, { ttsRate: 0.85 });
 
     const updated = yield* client[WS_METHODS.serverUpdateSettings]({
       patch: { ttsRate: 1.1, enablePreviewTunnel: true },
@@ -3236,6 +3241,16 @@ it.effect("standby settings RPCs read and write Tess settings on her active host
     assert.equal(local.ttsRate, 0.95);
     assert.equal(local.enablePreviewTunnel, true);
     assert.equal((yield* Ref.get(activeSettingsRef)).ttsRate, 1.1);
+
+    const beforeOverridePatches = forwardedPatches.length;
+    const overrideUpdated = yield* client[WS_METHODS.serverUpdateSettings]({
+      patch: { tessEnvironmentOverrides: { tessWakeWordSensitivity: "high" } },
+    });
+    assert.deepEqual(overrideUpdated.tessEnvironmentOverrides, {
+      tessWakeWordSensitivity: "high",
+    });
+    assert.equal(forwardedPatches.length, beforeOverridePatches);
+    assert.equal((yield* Ref.get(activeSettingsRef)).tessWakeWordSensitivity, "balanced");
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );
 

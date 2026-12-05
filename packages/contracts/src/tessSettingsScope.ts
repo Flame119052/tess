@@ -28,6 +28,13 @@ export const TESS_SETTING_SCOPE_ENTRIES = [
   },
   {
     surface: "server",
+    key: "tessEnvironmentOverrides",
+    scope: "per_environment",
+    reason:
+      "Machine-specific replacements for Tess behavior belong to the machine they tune and stay behind when she moves.",
+  },
+  {
+    surface: "server",
     key: "tessOwnerSettingsMigrationRevision",
     scope: "follows_tess",
     reason:
@@ -192,6 +199,7 @@ const TESS_FOLLOWS_SERVER_SETTING_KEYS = [
   "tessModelSelection",
   "tessWakeModel",
   "ttsModelId",
+  "ttsOutputTier",
   "ttsVoiceId",
   "ttsRate",
   "ttsModelUnloadTimeout",

@@ -28,6 +28,7 @@ import {
   resolveReviewGuideModelSelection,
   resolveSourceControlWriterModelSelection,
   resolveSpeechPostProcessingModelSelection,
+  resolveTessEnvironmentSettings,
 } from "./serverSettings.ts";
 
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
@@ -89,6 +90,34 @@ describe("fallbackTextGenerationModelSelection", () => {
       (instanceId) => instanceId === configured,
     );
     expect(fallback?.instanceId).toBe(configured);
+  });
+});
+
+describe("Tess environment overrides", () => {
+  it("resolves machine overrides over Tess-wide values and defaults", () => {
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      ttsRate: 1.4,
+      tessWakeWordEnabled: true,
+      tessEnvironmentOverrides: { ttsRate: 0.85, tessWakeWordSensitivity: "high" as const },
+    };
+    const resolved = resolveTessEnvironmentSettings(settings);
+    expect(resolved.ttsRate).toBe(0.85);
+    expect(resolved.tessWakeWordSensitivity).toBe("high");
+    expect(resolved.tessWakeWordEnabled).toBe(true);
+    expect(resolved.tessAutoSpeakResponses).toBe(DEFAULT_SERVER_SETTINGS.tessAutoSpeakResponses);
+    expect(settings.ttsRate).toBe(1.4);
+  });
+
+  it("replaces the override map so reset keys stay removed", () => {
+    const overridden = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      tessEnvironmentOverrides: { ttsRate: 0.85, tessWakeWordEnabled: false },
+    });
+    const reset = applyServerSettingsPatch(overridden, {
+      tessEnvironmentOverrides: { tessWakeWordEnabled: false },
+    });
+    expect(reset.tessEnvironmentOverrides).toEqual({ tessWakeWordEnabled: false });
+    expect(overridden.ttsRate).toBe(DEFAULT_SERVER_SETTINGS.ttsRate);
   });
 });
 

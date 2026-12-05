@@ -1797,6 +1797,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         const withUsage = yield* serverSettings.updateSettings({
           cloudSpeechCredentials: { openai: usageReference, xai: "literal-fixture" },
           tessRuntime: { apiKey: usageReference },
+          tessEnvironmentOverrides: {
+            tessRuntime: { ...DEFAULT_SERVER_SETTINGS.tessRuntime, apiKey: usageReference },
+          },
           textGenerators: {
             [router]: {
               kind: "openaiCompatible",
@@ -1881,6 +1884,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         );
         assert.equal(legacy.textGenerators[router]?.apiKey, SECRET_REDACTED);
         assert.equal(legacy.tessRuntime.apiKey, SECRET_REDACTED);
+        assert.equal(legacy.tessEnvironmentOverrides.tessRuntime?.apiKey, SECRET_REDACTED);
         assert.equal(legacy.easDeviceHosts[0]?.accessToken, SECRET_REDACTED);
         assert.equal(legacy.simlockDeviceHosts[0]?.agentToken, SECRET_REDACTED);
         const configOf = (settings: ServerSettings, id: ProviderInstanceId) =>
@@ -1893,6 +1897,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           usageLimitSources: legacy.usageLimitSources,
           textGenerators: legacy.textGenerators,
           tessRuntime: legacy.tessRuntime,
+          tessEnvironmentOverrides: legacy.tessEnvironmentOverrides,
           easDeviceHosts: legacy.easDeviceHosts,
           simlockDeviceHosts: legacy.simlockDeviceHosts,
           providerInstances: legacy.providerInstances,
@@ -1906,6 +1911,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         assert.equal(echoed.usageLimitSources[quota]?.kind, "http");
         assert.deepEqual(echoed.textGenerators[router]?.apiKey, usageReference);
         assert.deepEqual(echoed.tessRuntime.apiKey, usageReference);
+        assert.deepEqual(echoed.tessEnvironmentOverrides.tessRuntime?.apiKey, usageReference);
         assert.deepEqual(echoed.cloudSpeechCredentials, {
           openai: usageReference,
           xai: "literal-fixture",
@@ -2174,6 +2180,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         "cloudSpeechCredentials.cartesia",
         "cloudSpeechCredentials.inworld",
         "tessRuntime.apiKey",
+        "tessEnvironmentOverrides.tessRuntime.apiKey",
         "easDeviceHosts.[].accessToken",
         "simlockDeviceHosts.[].agentToken",
         "usageLimitSources.*.managementKey",

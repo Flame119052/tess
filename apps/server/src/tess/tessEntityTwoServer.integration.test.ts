@@ -615,9 +615,19 @@ describe("Tess entity two real servers", () => {
         ).toBeGreaterThan(0);
       }
 
-      const targetPreviewTunnel = JSON.parse(
-        await NodeFSP.readFile(NodePath.join(standby.home, "userdata/settings.json"), "utf8"),
-      ).enablePreviewTunnel as boolean;
+      const targetSettingsPath = NodePath.join(standby.home, "userdata/settings.json");
+      const targetInitialSettings = JSON.parse(
+        await NodeFSP.readFile(targetSettingsPath, "utf8"),
+      ) as Record<string, unknown>;
+      const targetPreviewTunnel = targetInitialSettings.enablePreviewTunnel as boolean;
+      targetInitialSettings.tessEnvironmentOverrides = {
+        ttsRate: 0.85,
+        tessWakeWordSensitivity: "high",
+      };
+      await NodeFSP.writeFile(
+        targetSettingsPath,
+        `${JSON.stringify(targetInitialSettings, null, 2)}\n`,
+      );
 
       const activeSettingsPath = NodePath.join(active.home, "userdata/settings.json");
       const activeSettings = JSON.parse(
@@ -688,6 +698,10 @@ describe("Tess entity two real servers", () => {
         },
       );
       expect(targetSettings.enablePreviewTunnel).toBe(targetPreviewTunnel);
+      expect(targetSettings.tessEnvironmentOverrides).toEqual({
+        ttsRate: 0.85,
+        tessWakeWordSensitivity: "high",
+      });
       await waitFor("the moved connector key in the target secret store", async () => {
         try {
           const stored = await NodeFSP.readFile(secretPath(standby, connectorSecretName), "utf8");

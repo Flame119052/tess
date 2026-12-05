@@ -1452,6 +1452,24 @@ export const CloudSpeechCredentials = Schema.Struct({
   inworld: CloudSpeechCredential,
 });
 
+export const TessEnvironmentOverrides = Schema.Struct({
+  tessRuntime: Schema.optionalKey(TessRuntimeConfig),
+  tessVoiceHudEnabled: Schema.optionalKey(Schema.Boolean),
+  tessWakeWordEnabled: Schema.optionalKey(Schema.Boolean),
+  tessWakeWordSensitivity: Schema.optionalKey(WakeWordSensitivity),
+  tessAutoSpeakResponses: Schema.optionalKey(Schema.Boolean),
+  tessFastRuntimeEnabled: Schema.optionalKey(Schema.Boolean),
+  tessVoiceProfile: Schema.optionalKey(Schema.NullOr(TessVoiceProfile)),
+  tessModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  tessWakeModel: Schema.optionalKey(TessWakeModelSettings),
+  ttsModelId: Schema.optionalKey(TtsModelId),
+  ttsOutputTier: Schema.optionalKey(TtsOutputTierId),
+  ttsVoiceId: Schema.optionalKey(TtsVoiceId),
+  ttsRate: Schema.optionalKey(TtsRate),
+  ttsModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
+});
+export type TessEnvironmentOverrides = typeof TessEnvironmentOverrides.Type;
+
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -1529,6 +1547,9 @@ export const ServerSettings = Schema.Struct({
   /** One-time convergence marker for owner-facing Tess settings formerly kept in browser storage. */
   tessOwnerSettingsMigrationRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).pipe(
     Schema.withDecodingDefault(Effect.succeed(0)),
+  ),
+  tessEnvironmentOverrides: TessEnvironmentOverrides.pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
   ),
   tessVoiceHudEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   tessWakeWordEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -2032,6 +2053,7 @@ export const ServerSettingsPatch = Schema.Struct({
   tessOwnerSettingsMigrationRevision: Schema.optionalKey(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   ),
+  tessEnvironmentOverrides: Schema.optionalKey(TessEnvironmentOverrides),
   tessVoiceHudEnabled: Schema.optionalKey(Schema.Boolean),
   tessWakeWordEnabled: Schema.optionalKey(Schema.Boolean),
   tessWakeWordSensitivity: Schema.optionalKey(WakeWordSensitivity),

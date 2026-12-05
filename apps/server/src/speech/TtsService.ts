@@ -10,6 +10,7 @@ import {
   type SpeechModelUnloadTimeout,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveTessEnvironmentSettings } from "@t3tools/shared/serverSettings";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -216,6 +217,7 @@ const make = Effect.gen(function* () {
 
   const readSettings = (operation: string) =>
     serverSettings.getSettings.pipe(
+      Effect.map(resolveTessEnvironmentSettings),
       Effect.tap((settings) =>
         Effect.sync(() => {
           if (unloadTimeout !== settings.ttsModelUnloadTimeout) {

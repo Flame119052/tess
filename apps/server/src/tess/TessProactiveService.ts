@@ -9,6 +9,7 @@ import {
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
+import { resolveTessEnvironmentSettings } from "@t3tools/shared/serverSettings";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
@@ -82,7 +83,7 @@ export const layer = Layer.effect(
     const pubsub = yield* PubSub.unbounded<TessProactiveEvent>();
 
     const config = settingsService.getSettings.pipe(
-      Effect.map((settings) => settings.tessRuntime),
+      Effect.map((settings) => resolveTessEnvironmentSettings(settings).tessRuntime),
       Effect.mapError(
         () =>
           new TessProactiveError({
