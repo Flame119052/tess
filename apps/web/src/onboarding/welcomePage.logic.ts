@@ -1,7 +1,5 @@
 import {
   isProviderAvailable,
-  managedCapabilityDenial,
-  type ManagedPolicySummary,
   type ProviderInstanceConfig,
   ProviderDriverKind,
   type ProviderInstanceId,

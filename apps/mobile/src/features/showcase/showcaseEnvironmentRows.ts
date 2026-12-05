@@ -1,5 +1,3 @@
-import { EnvironmentId } from "@t3tools/contracts";
-
 import type { ConnectedEnvironmentSummary } from "../../state/remote-runtime-types";
 
 const SHOWCASE_LOCAL_ENVIRONMENT_DISPLAY_URLS: Readonly<Record<string, string>> = {

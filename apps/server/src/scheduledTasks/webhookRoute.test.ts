@@ -12,7 +12,6 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import {
   EnvironmentHttpApi,
-  EnvironmentId,
   ScheduledTaskWebhookDeliveryId,
   ScheduledTaskError,
 } from "@t3tools/contracts";

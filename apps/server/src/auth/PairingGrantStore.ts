@@ -1,7 +1,6 @@
 import {
   AuthAdministrativeClientScopes,
   AuthStandardClientScopes,
-  type AuthClientMetadata,
   type AuthEnvironmentScope,
   type AuthMcpClientAccess,
   type AuthPairingLink,

@@ -1,6 +1,5 @@
 import { msg } from "gt-react";
 import { Link } from "@tanstack/react-router";
-import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import {
   AgentFeedbackMode,
   DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
@@ -26,7 +25,7 @@ import {
   useUpdateScopedSettings,
 } from "./useScopedSettings";
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
-import { firstManagedDenial, usePrimaryManagedPolicy } from "~/state/managedPolicy";
+import { usePrimaryManagedPolicy } from "~/state/managedPolicy";
 
 /** Features still settling in. */
 export function LabsSettingsPanel() {

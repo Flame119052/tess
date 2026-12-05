@@ -7,23 +7,12 @@ import {
   type ConnectionCatalogEntry,
   type ConnectionRoute,
 } from "./catalog.ts";
-import { pullRequestRoutingConnectionKey } from "./pullRequestRoutingPermissions.ts";
-import { BearerConnectionTarget, RelayConnectionTarget } from "./model.ts";
+import { BearerConnectionTarget } from "./model.ts";
 import {
-  connectionRouteId,
-  connectionRouteKind,
-  connectionRouteLabel,
-  credentialConnectionId,
-  insertRoute,
-  entryWithRoutes,
   isNearbyAddress,
   mergeLearnedRoutes,
-  pendingRouteOrder,
   routeKeepsItsHost,
-  routesAfterRemoving,
-  sendsTokenInClear,
-  upsertRoute,
-  usableRoutes,
+  upsertRoute
 } from "./routes.ts";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");

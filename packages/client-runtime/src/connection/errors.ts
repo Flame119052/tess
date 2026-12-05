@@ -6,7 +6,6 @@ import { NETWORK_BLOCKING_HINT } from "../errors/network.ts";
 import {
   detailFromError,
   errorI18nMessage,
-  markedTextEnglish,
   translatableDetail,
 } from "../errors/translatable.ts";
 import {

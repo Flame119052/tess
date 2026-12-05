@@ -4,19 +4,16 @@ import * as Option from "effect/Option";
 
 import {
   BearerConnectionProfile,
-  type ConnectionCatalogEntry,
-  type ConnectionRoute,
+  type ConnectionCatalogEntry
 } from "./catalog.ts";
 import {
   BearerConnectionTarget,
   ConnectionTransientError,
-  RelayConnectionTarget,
   type SupervisorConnectionState,
 } from "./model.ts";
 import {
   connectionStatusText,
   connectionStatusTitle,
-  environmentMcpUrl,
   presentConnectionState,
 } from "./presentation.ts";
 

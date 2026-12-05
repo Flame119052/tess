@@ -1,17 +1,13 @@
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { EnvironmentId, type KeybindingRule, type ServerConfig } from "@t3tools/contracts";
 import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { Atom, AtomRegistry } from "effect/reactivity";
+import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { resolveShortcutCommand } from "../keybindings";
-import { primaryEnvironmentIdAtom } from "./primaryEnvironment";
 import {
-  createShortcutKeybindingsAtom,
-  serverEnvironment,
+  createShortcutKeybindingsAtom
 } from "./server";
-import { environmentSession } from "./session";
-
 const PRIMARY = EnvironmentId.make("primary");
 const A = EnvironmentId.make("a");
 const B = EnvironmentId.make("b");

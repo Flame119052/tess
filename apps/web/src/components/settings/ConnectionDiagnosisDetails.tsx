@@ -3,7 +3,6 @@ import {
   AVAILABLE_CONNECTION_STATE,
   type ConnectionDiagnosis,
   connectionDiagnosisText,
-  connectionRoutes,
   presentConnectionDiagnosis,
 } from "@t3tools/client-runtime/connection";
 import { AsyncResult } from "effect/reactivity";

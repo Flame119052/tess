@@ -1,4 +1,4 @@
-import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { RegistryContext } from "@effect/atom-react";
 import {
   linkableMachines,
   linkedEnvironmentNames,
@@ -11,8 +11,6 @@ import { useContext, useEffect, useEffectEvent, useMemo } from "react";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { useEnvironments } from "./environments";
 import { useEnvironmentQuery } from "./query";
-import { useAtomCommand } from "./use-atom-command";
-
 export const peerLinkEnvironment = createPeerLinkEnvironmentAtoms(connectionAtomRuntime);
 
 /**
