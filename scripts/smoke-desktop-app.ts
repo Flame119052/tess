@@ -53,6 +53,7 @@ const captureEvidence = (label: string) => {
       `${result.stdout ?? ""}${result.stderr ?? ""}`,
     );
   };
+  // eslint-disable-next-line t3code/no-global-process-runtime -- Standalone release script has no Effect runtime.
   if (NodeOS.platform() === "darwin") {
     run(
       "screencapture",
