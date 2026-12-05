@@ -114,6 +114,15 @@ const MOOD_FRESH_MS = 10 * 60_000;
 const DREAM_BATCH = 60;
 /** A draft request may spend longer than a live turn; it never delays one. */
 const PREWARM_BUDGET_MS = 400;
+/**
+ * How long a warm kept from a partial waits for the turn that was being spoken. Speech becomes a
+ * turn within a couple of seconds; anything older is a stale draft and must not be reused.
+ */
+const PREWARM_TTL_MS = 20_000;
+/** A speech fraction shorter than this is noise, not the opening of a turn. */
+const PREWARM_MIN_CHARS = 3;
+/** Starting a CLI session for the brain is slow; it runs off the voice path behind this cap. */
+const VOICE_WARM_DEADLINE_MS = 15_000;
 /** A lookup this soon after an injection is treated as the injection having missed. */
 const MISS_WINDOW_MS = 90_000;
 
@@ -126,6 +135,12 @@ export interface TessMindContextInput {
   readonly sessionSummary?: string | null;
   readonly dreamBriefing?: string | null;
 }
+
+/**
+ * Starts the voice coordinator's brain on the speech that is still arriving: its turn context and,
+ * where the provider has one, its prefix cache. Runs off the voice path and is never awaited.
+ */
+export type TessVoiceWarm = (text: string) => Effect.Effect<void>;
 
 export interface TessMindPolicyTune {
   /** The settings scored as the baseline, in the form proposals carry as `before`. */
@@ -194,12 +209,19 @@ export class TessMindService extends Context.Service<
       }
     >;
     /**
-     * Runs retrieval for text that is still being spoken or typed, so the final turn starts warm.
-     * Fire and forget: nothing the turn does waits on it.
+     * Runs retrieval for speech that is still arriving, so the final voice turn starts warm. The
+     * warm is held keyed to the voice session with a short TTL, superseded by the next partial,
+     * and can start the coordinator brain's own context and provider cache. Fire and forget:
+     * nothing a real turn does waits on it.
      */
-    readonly prewarmContext: (
-      input: Pick<TessMindContextInput, "input" | "mode" | "subject" | "sessionStart">,
-    ) => Effect.Effect<{ readonly ms: number; readonly stored: boolean }, TessMindError>;
+    readonly prewarmContext: (input: {
+      readonly text: string;
+    }) => Effect.Effect<
+      { readonly ms: number; readonly stored: boolean; readonly brain: boolean },
+      TessMindError
+    >;
+    /** The runtime's voice-coordinator warm-up, when a runtime is wired up. */
+    readonly setVoiceWarm: (warm: TessVoiceWarm | null) => void;
     readonly contextPreview: (
       input: Omit<TessMindContextInput, "windowText">,
     ) => Effect.Effect<TessMindContextPreview>;
@@ -443,6 +465,14 @@ export const layer = Layer.effect(
     });
     const warmKey = (mode: string, subject: string, settings: PolicySettings) =>
       `${mode}|${subject}|${policySettingsJson(settings)}`;
+
+    /** The runtime registers here, so a partial can start the coordinator brain as well. */
+    let voiceWarm: TessVoiceWarm | null = null;
+    const setVoiceWarm: TessMindService["Service"]["setVoiceWarm"] = (warm) => {
+      voiceWarm = warm;
+    };
+    // A background warm outlives the request that asked for it, and dies with the service.
+    const warmScope = yield* Effect.scope;
 
     /** What the last turn put in front of the model, per subject, so the reply can be scored against it. */
     const lastInjection = yield* Ref.make<
@@ -1144,23 +1174,23 @@ export const layer = Layer.effect(
     });
 
     /**
-     * Read-only by design: it runs on a partial transcript, possibly overheard, so it reads the
-     * index and fills an in-memory cache and nothing else. No event, memory, review or feedback row
-     * is written, which is also why it takes no `sessionStart`.
+     * Read-only and one session slot: the voice side sends partials debounced, so the newest
+     * replaces the one before and a warm no turn claims inside `PREWARM_TTL_MS` is discarded.
+     * Nothing is written — it runs on speech that may have been overheard.
      */
     const prewarmContext: TessMindService["Service"]["prewarmContext"] = Effect.fn(
       "TessMindService.prewarmContext",
     )(function* (input) {
-      // A draft is worth less than a turn: give it room, but never the turn's own deadline.
       const started = yield* Clock.currentTimeMillis;
+      // A draft is worth less than a turn: give it room, but never the turn's own deadline.
+      const text = input.text.trim();
+      if (text.length < PREWARM_MIN_CHARS) return { ms: 0, stored: false, brain: false };
       const settings = yield* readSettings;
-      if (input.subject === "unknown") return { ms: 0 as const, stored: false as const };
       const warm = yield* retrieveFor({
-        text: input.input,
-        queryEmbedding:
-          settings.retrieval.mode !== "fts" ? yield* embedQuery(input.input) : undefined,
-        subject: input.subject,
-        mode: input.mode,
+        text,
+        queryEmbedding: settings.retrieval.mode !== "fts" ? yield* embedQuery(text) : undefined,
+        subject: "owner",
+        mode: "voice",
         retrieval: settings.retrieval,
         selection: settings.selection,
         recent: [],
@@ -1169,19 +1199,35 @@ export const layer = Layer.effect(
         Effect.timeoutOption(`${PREWARM_BUDGET_MS} millis`),
         Effect.orElseSucceed(() => Option.none<WarmRetrieval>()),
       );
-      if (Option.isNone(warm))
-        return { ms: (yield* Clock.currentTimeMillis) - started, stored: false as const };
-      speculation.put(
-        warmKey(input.mode, input.subject, {
-          contextPolicy: settings.policy,
-          retrieval: settings.retrieval,
-          selection: settings.selection,
-        }),
-        input.input,
-        warm.value,
-        started,
-      );
-      return { ms: (yield* Clock.currentTimeMillis) - started, stored: true as const };
+      const stored = Option.isSome(warm);
+      if (Option.isSome(warm))
+        speculation.put(
+          warmKey("voice", "owner", {
+            contextPolicy: settings.policy,
+            retrieval: settings.retrieval,
+            selection: settings.selection,
+          }),
+          text,
+          warm.value,
+          started,
+          PREWARM_TTL_MS,
+        );
+      // The brain is the slow half, and a spoken turn must not inherit that cost: ask it in the
+      // background under a hard deadline, and answer this request now either way.
+      const brainWarm = voiceWarm;
+      if (brainWarm !== null)
+        yield* Effect.forkIn(
+          brainWarm(text).pipe(
+            Effect.timeoutOption(`${VOICE_WARM_DEADLINE_MS} millis`),
+            Effect.ignore({ log: true }),
+          ),
+          warmScope,
+        );
+      return {
+        ms: (yield* Clock.currentTimeMillis) - started,
+        stored,
+        brain: brainWarm !== null,
+      };
     });
 
     const contextPreview: TessMindService["Service"]["contextPreview"] = (input) =>
@@ -1729,6 +1775,7 @@ export const layer = Layer.effect(
       voiceAffect,
       contextPlan,
       prewarmContext,
+      setVoiceWarm,
       contextPreview,
       search,
       dream,

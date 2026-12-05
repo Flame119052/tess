@@ -3,6 +3,8 @@ import { expect, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as TestClock from "effect/testing/TestClock";
 import { policySettingsJson } from "@t3tools/tess-kernel";
 import * as ServerConfig from "../../config.ts";
 import * as TessKernel from "../TessKernelService.ts";
@@ -49,6 +51,16 @@ const planOf = (mind: TessMindService.TessMindService["Service"], input: string)
     sessionStart: false,
   });
 
+/** The turn the voice lab sends a partial for: spoken, owner, no window text. */
+const voicePlanOf = (mind: TessMindService.TessMindService["Service"], input: string) =>
+  mind.contextPlan({
+    input,
+    windowText: "",
+    mode: "voice",
+    subject: "owner",
+    sessionStart: false,
+  });
+
 it.effect("plans a turn with a deadline envelope even when no memory earns a place", () =>
   Effect.gen(function* () {
     const mind = yield* TessMindService.TessMindService;
@@ -70,20 +82,64 @@ it.effect(
       yield* ingest(mind, "the porto conference venue needs a hotel booking");
 
       const warm = yield* mind.prewarmContext({
-        input: "where is the billing csv export drop",
-        mode: "chat",
-        subject: "owner",
-        sessionStart: false,
+        text: "where is the billing csv export drop",
       });
       expect(warm.stored).toBe(true);
 
-      const planned = yield* planOf(mind, "where is the billing csv export drop happening");
+      const planned = yield* voicePlanOf(mind, "where is the billing csv export drop happening");
       expect(planned.retrieval.cacheHit).toBe(true);
 
       // A different turn is not served from another turn's draft.
-      const other = yield* planOf(mind, "which hotel should I book for the porto conference");
+      const other = yield* voicePlanOf(mind, "which hotel should I book for the porto conference");
       expect(other.retrieval.cacheHit).toBe(false);
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a newer partial supersedes the warm kept for the one before it", () =>
+  Effect.gen(function* () {
+    const mind = yield* TessMindService.TessMindService;
+    yield* ingest(mind, "the billing csv export drops the last row of every file");
+    yield* ingest(mind, "the porto conference venue needs a hotel booking");
+
+    yield* mind.prewarmContext({ text: "where is the billing csv export drop" });
+    yield* mind.prewarmContext({ text: "which hotel should i book for the porto" });
+
+    // One session, one draft: the newer partial answers for the turn being spoken now.
+    const current = yield* voicePlanOf(mind, "which hotel should i book for the porto conference");
+    expect(current.retrieval.cacheHit).toBe(true);
+    // And the superseded draft is gone, so it cannot answer for a turn it was not about.
+    const stale = yield* voicePlanOf(mind, "where is the billing csv export drop happening");
+    expect(stale.retrieval.cacheHit).toBe(false);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a warm no turn came for is discarded when its short TTL passes", () =>
+  Effect.gen(function* () {
+    const mind = yield* TessMindService.TessMindService;
+    yield* ingest(mind, "the billing csv export drops the last row of every file");
+
+    yield* mind.prewarmContext({ text: "where is the billing csv export drop" });
+    // Speech becomes a turn in a couple of seconds; a draft this old is a different utterance.
+    yield* TestClock.adjust("21 seconds");
+    const late = yield* voicePlanOf(mind, "where is the billing csv export drop happening");
+    expect(late.retrieval.cacheHit).toBe(false);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("asks the coordinator brain to start from the same partial, off the voice path", () =>
+  Effect.gen(function* () {
+    const mind = yield* TessMindService.TessMindService;
+    yield* ingest(mind, "the billing csv export drops the last row of every file");
+    const seen = yield* Queue.unbounded<string>();
+    // A brain warm starts a CLI session, so it is slow: the reply must not wait for it.
+    mind.setVoiceWarm((text) =>
+      Queue.offer(seen, text).pipe(Effect.andThen(Effect.sleep("60 seconds"))),
+    );
+
+    const warm = yield* mind.prewarmContext({ text: "the billing csv export drops" });
+    expect(warm.brain).toBe(true);
+    expect(yield* Queue.take(seen)).toBe("the billing csv export drops");
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("records which injected memories the reply used, as ids and signals only", () =>
@@ -165,18 +221,8 @@ it.effect("prewarms on a partial transcript without writing anything down", () =
     }));
 
     // Overheard speech, a partial transcript, repeated: read-only by contract.
-    yield* mind.prewarmContext({
-      input: "the billing csv export drops",
-      mode: "voice",
-      subject: "owner",
-      sessionStart: false,
-    });
-    yield* mind.prewarmContext({
-      input: "the billing csv export drops the last",
-      mode: "voice",
-      subject: "owner",
-      sessionStart: false,
-    });
+    yield* mind.prewarmContext({ text: "the billing csv export drops" });
+    yield* mind.prewarmContext({ text: "the billing csv export drops the last" });
 
     const after = yield* mind.run((m) => ({
       events: m.events.list().length,

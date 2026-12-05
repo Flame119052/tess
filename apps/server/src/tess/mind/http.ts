@@ -289,12 +289,7 @@ export const layer = Layer.mergeAll(
     }),
   ),
   route("POST", TESS_MIND_PREWARM_PATH, TessMindPrewarmRequest, (body, mind) =>
-    mind.prewarmContext({
-      input: body.input,
-      mode: body.mode,
-      subject: (body.subject ?? "owner") as MemorySubject,
-      sessionStart: false,
-    }),
+    mind.prewarmContext({ text: body.text }),
   ),
   route("GET", TESS_MIND_SCENE_THRESHOLDS_PATH, null, (_, mind) => mind.sceneThresholds),
   route("GET", TESS_MIND_SCENE_TOLERANCE_PATH, null, (_, mind, url) => {

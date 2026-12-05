@@ -624,6 +624,22 @@ const make = Effect.gen(function* () {
     }).pipe(Effect.ignore({ log: true })),
   );
 
+  /**
+   * A partial transcript starts the same session the spoken turn will use, so the CLI's context
+   * and its prompt cache are already built when the turn arrives. The mind asks for this in the
+   * background; a runtime that is off, or an API-mode brain with no warmable session, costs
+   * nothing and answers as before.
+   */
+  if (Option.isSome(mind))
+    mind.value.setVoiceWarm((_text: string) =>
+      readConfig().pipe(
+        Effect.flatMap((config) =>
+          warmSubscriptionSession(DEFAULT_TESS_SESSION_ID, config).pipe(Effect.asVoid),
+        ),
+        Effect.catchTags({ TessRuntimeError: () => Effect.void }),
+      ),
+    );
+
   const status: TessRuntimeService["Service"]["status"] = Effect.gen(function* () {
     const config = yield* readConfig();
     const [sessions, activeTurns, pending, tools] = yield* Effect.all([

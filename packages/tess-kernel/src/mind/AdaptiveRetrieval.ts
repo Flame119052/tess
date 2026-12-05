@@ -427,7 +427,10 @@ export interface SpeculativeMatch<T> {
 }
 
 export class SpeculativeRetrieval<T> {
-  readonly #entries = new Map<string, { draft: string; value: T; at: number }>();
+  readonly #entries = new Map<
+    string,
+    { draft: string; value: T; at: number; ttlMs: number | null }
+  >();
   readonly #max: number;
   readonly #ttlMs: number;
   readonly #minChars: number;
@@ -445,9 +448,19 @@ export class SpeculativeRetrieval<T> {
     this.#minChars = Math.max(1, input.minChars ?? 8);
   }
 
-  put(key: string, draft: string, value: T, at: number) {
+  /**
+   * Holds one warm result. A draft that only ever had a few seconds of relevance — speech that is
+   * still arriving, say — passes its own `ttlMs`, and it dies at that point even while the cache
+   * itself lives longer. Replacing a key supersedes the draft it held.
+   */
+  put(key: string, draft: string, value: T, at: number, ttlMs?: number) {
     this.#entries.delete(key);
-    this.#entries.set(key, { draft: normalize(draft), value, at });
+    this.#entries.set(key, {
+      draft: normalize(draft),
+      value,
+      at,
+      ttlMs: ttlMs === undefined ? null : Math.max(0, ttlMs),
+    });
     while (this.#entries.size > this.#max) {
       const oldest = this.#entries.keys().next().value;
       if (oldest === undefined) break;
@@ -462,7 +475,8 @@ export class SpeculativeRetrieval<T> {
   get(key: string, text: string, now: number): SpeculativeMatch<T> | null {
     const entry = this.#entries.get(key);
     const wanted = normalize(text);
-    if (!entry || now - entry.at > this.#ttlMs || wanted.length < this.#minChars) {
+    const ttl = entry?.ttlMs ?? this.#ttlMs;
+    if (!entry || now - entry.at > ttl || wanted.length < this.#minChars) {
       this.#misses++;
       return null;
     }

@@ -219,15 +219,16 @@ export const TessMindContextPreviewRequest = Schema.Struct({
   subject: Schema.optionalKey(TessMindSubject),
   sessionStart: Schema.optionalKey(Schema.Boolean),
 });
-/** A partial transcript or draft: retrieval starts on it so the final turn begins warm. */
+/** A partial transcript the voice side sends while he is still talking; it debounces these. */
 export const TessMindPrewarmRequest = Schema.Struct({
-  input: Schema.String.check(Schema.isMaxLength(4000)),
-  mode: Schema.Literals(["voice", "chat", "briefing"]),
-  subject: Schema.optionalKey(TessMindSubject),
+  text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(400)),
 });
 export const TessMindPrewarmResponse = Schema.Struct({
   ms: Schema.Number,
+  /** The memory warm was held for the next voice turn of this session. */
   stored: Schema.Boolean,
+  /** The voice coordinator's brain was asked to warm its turn context and provider cache. */
+  brain: Schema.Boolean,
 });
 export type TessMindPrewarmResponse = typeof TessMindPrewarmResponse.Type;
 export const TessMindContextDecision = Schema.Struct({
