@@ -141,13 +141,19 @@ export const readOpenCodeGoUsageLimits = Effect.fn("readOpenCodeGoUsageLimits")(
         ),
       );
     let response = yield* readUsage(apiKey);
+    // A 403 is not an auth rejection: the key works and the account has no Go
+    // subscription. Keep looking in case another stored key still has one, but
+    // remember it, or an expired key after it would report a read failure.
+    let goSubscriptionsMissing = false;
     for (const key of keys.slice(1)) {
+      if (response.status === 403) goSubscriptionsMissing = true;
       if (response.status !== 401 && response.status !== 403) break;
       apiKey = key;
       response = yield* readUsage(apiKey);
     }
+    if (response.status === 403) goSubscriptionsMissing = true;
     // A valid Zen key can exist without a Go subscription.
-    if (response.status === 403) return unsupported;
+    if (goSubscriptionsMissing) return unsupported;
     const body = yield* HttpClientResponse.filterStatusOk(response).pipe(
       Effect.flatMap(HttpClientResponse.schemaBodyJson(UsageResponse)),
     );
