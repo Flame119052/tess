@@ -1,3 +1,4 @@
+import { posixLauncherScript, posixLauncherTarget } from "./posixCliLauncher.ts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
@@ -65,6 +66,21 @@ export function pinnedRuntimePaths(
     sentinelPath: path.join(versionDir, ".install-complete"),
   };
 }
+
+export const preferTessRuntime = Effect.fn("cloud.pinned_runtime.prefer_tess")(function* (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  paths: PinnedRuntimePaths,
+  platform: NodeJS.Platform,
+) {
+  const entryPath = path.join(paths.versionDir, platform === "win32" ? "tess.exe" : "tess");
+  const info = yield* fs.stat(entryPath).pipe(Effect.option);
+  return Option.isSome(info) &&
+    info.value.type === "File" &&
+    (platform === "win32" || (info.value.mode & 0o111) !== 0)
+    ? { ...paths, entryPath }
+    : paths;
+});
 
 export class PinnedRuntimeInstallError extends Schema.TaggedError<PinnedRuntimeInstallError>()(
   "PinnedRuntimeInstallError",
@@ -372,7 +388,12 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
   input: PinnedRuntimeInstallInput,
 ) {
   const { fs } = input;
-  const paths = pinnedRuntimePaths(input.path, input.baseDir, input.version, input.platform);
+  const paths = yield* preferTessRuntime(
+    fs,
+    input.path,
+    pinnedRuntimePaths(input.path, input.baseDir, input.version, input.platform),
+    input.platform,
+  );
   const [versionDirExists, entryExists, sentinel] = yield* Effect.all([
     fs.exists(paths.versionDir),
     fs.exists(paths.entryPath),
@@ -437,7 +458,7 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
           }),
       ),
     );
-  const stagingPaths: PinnedRuntimePaths = {
+  const legacyStagingPaths: PinnedRuntimePaths = {
     versionDir: stagingDir,
     entryPath: input.path.join(stagingDir, input.path.relative(paths.versionDir, paths.entryPath)),
     sentinelPath: input.path.join(stagingDir, ".install-complete"),
@@ -445,6 +466,12 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
 
   return yield* Effect.gen(function* () {
     yield* installFromArchive(input, stagingDir, archive);
+    const stagingPaths = yield* preferTessRuntime(
+      fs,
+      input.path,
+      legacyStagingPaths,
+      input.platform,
+    );
 
     input.onProgress?.({ stage: "validate" });
     yield* input.validate(stagingPaths);
@@ -460,7 +487,9 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
       Effect.as(true),
       Effect.catch((cause) =>
         Effect.all([
-          fs.exists(paths.entryPath),
+          preferTessRuntime(fs, input.path, paths, input.platform).pipe(
+            Effect.flatMap((runtime) => fs.exists(runtime.entryPath)),
+          ),
           fs.readFileString(paths.sentinelPath).pipe(Effect.option),
         ]).pipe(
           Effect.mapError(
@@ -485,8 +514,9 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
         ),
       ),
     );
-    if (!published) yield* input.validate(paths);
-    return paths;
+    const resolved = yield* preferTessRuntime(fs, input.path, paths, input.platform);
+    if (!published) yield* input.validate(resolved);
+    return resolved;
   }).pipe(
     Effect.ensuring(fs.remove(stagingDir, { recursive: true, force: true }).pipe(Effect.ignore)),
   );
@@ -585,7 +615,9 @@ export function isVersionExecutable(
 ): boolean {
   const relative = path.relative(versionsDir, path.resolve(candidate));
   // On another Windows drive, relative() returns the absolute path, like `D:\t3.exe`.
-  return !path.isAbsolute(relative) && /^(?!\.\.)[^\\/]+[\\/]t3(?:\.exe)?$/i.test(relative);
+  return (
+    !path.isAbsolute(relative) && /^(?!\.\.)[^\\/]+[\\/](?:tess|t3)(?:\.exe)?$/i.test(relative)
+  );
 }
 
 /** The executable a `t3.cmd` shim written by the install script or `t3 update` runs. */
@@ -599,8 +631,7 @@ export const generatedWindowsShimTarget = (contents: string) =>
  * The `t3` script the install scripts and `t3 update` write on macOS and Linux. Exec by absolute
  * path: through a symlink, argv0 is the link, and the Cursor SDK looks for its helpers beside it.
  */
-export const posixLauncherScript = (executable: string) =>
-  `#!/bin/sh\nexec '${executable.replaceAll("'", "'\\''")}' "$@"\n`;
+export { posixLauncherScript } from "./posixCliLauncher.ts";
 
 /** The executable a script exactly as {@link posixLauncherScript} writes it runs; never a user's wrapper. */
 export const readPosixLauncherTarget = Effect.fn("cloud.pinned_runtime.read_posix_launcher")(
@@ -613,8 +644,7 @@ export const readPosixLauncherTarget = Effect.fn("cloud.pinned_runtime.read_posi
     }
     const contents = yield* fs.readFileString(launcher).pipe(Effect.option);
     if (Option.isNone(contents)) return undefined;
-    const quoted = /^#!\/bin\/sh\nexec '((?:[^']|'\\'')*)' "\$@"\n$/.exec(contents.value)?.[1];
-    return quoted?.replaceAll("'\\''", "'");
+    return posixLauncherTarget(contents.value);
   },
 );
 
@@ -649,17 +679,16 @@ export const findPosixLauncher = Effect.fn("cloud.pinned_runtime.find_posix_laun
       .pipe(Effect.orElseSucceed(() => ""));
     const cwd = yield* HostProcess.WorkingDirectory;
     const searchPath = environment["PATH"] ?? "";
+    const binDir =
+      environment["T3CODE_INSTALL_BIN_DIR"] ||
+      path.join(yield* HostProcess.HomeDirectory, ".local", "bin");
     const candidates = [
       // PATH first, resolved like the shell does: it decides which t3 the user runs. An empty
       // entry of a nonempty PATH is the working directory; an empty PATH searches nothing.
-      ...(searchPath.length === 0 ? [] : searchPath.split(":")).map((directory) =>
-        path.resolve(cwd, directory || ".", "t3"),
+      ...(searchPath.length === 0 ? [] : searchPath.split(":")).flatMap((directory) =>
+        ["tess", "t3"].map((name) => path.resolve(cwd, directory || ".", name)),
       ),
-      path.join(
-        environment["T3CODE_INSTALL_BIN_DIR"] ||
-          path.join(yield* HostProcess.HomeDirectory, ".local", "bin"),
-        "t3",
-      ),
+      ...["tess", "t3"].map((name) => path.join(binDir, name)),
       ...recorded.split(/\r?\n/),
     ].filter((candidate) => path.isAbsolute(candidate));
     for (const candidate of candidates) {
@@ -697,6 +726,20 @@ export const writePosixLauncher = Effect.fn("cloud.pinned_runtime.write_posix_la
   Effect.scoped,
 );
 
+export const replacePosixCliAlias = Effect.fn("cloud.pinned_runtime.replace_cli_alias")(function* (
+  legacy: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const staging = yield* fs.makeTempDirectoryScoped({
+    directory: path.dirname(legacy),
+    prefix: ".tess-alias-",
+  });
+  const link = path.join(staging, "t3");
+  yield* fs.symlink("tess", link);
+  yield* fs.rename(link, legacy);
+}, Effect.scoped);
+
 /** Where the `t3` launchers written by the install scripts and `t3 update` point. */
 const shellLauncherTargets = Effect.fn("cloud.pinned_runtime.shell_launcher_targets")(function* (
   baseDir: string,
@@ -706,17 +749,18 @@ const shellLauncherTargets = Effect.fn("cloud.pinned_runtime.shell_launcher_targ
   const platform = yield* HostProcess.Platform;
   const environment = yield* HostProcess.Environment;
   const home = yield* HostProcess.HomeDirectory;
-  const launcherName = platform === "win32" ? "t3.cmd" : "t3";
+  const launcherNames = platform === "win32" ? ["tess.cmd", "t3.cmd"] : ["tess", "t3"];
   const launchersFile = path.join(baseDir, PINNED_RUNTIME_DIR, PINNED_RUNTIME_LAUNCHERS_FILE);
   const recorded = (yield* fs.readFileString(launchersFile).pipe(Effect.orElseSucceed(() => "")))
     .split(/\r?\n/)
     .filter((launcher) => launcher.trim().length > 0);
   const found = [
     environment["T3CODE_INSTALL_BIN_DIR"] || path.join(home, ".local", "bin"),
+    path.join(baseDir, "bin"),
     ...(environment["PATH"] ?? environment["Path"] ?? "").split(platform === "win32" ? ";" : ":"),
   ]
     .filter((directory) => path.isAbsolute(directory))
-    .map((directory) => path.join(directory, launcherName));
+    .flatMap((directory) => launcherNames.map((name) => path.join(directory, name)));
   const versionsDir = pinnedRuntimeVersionsDir(path, baseDir);
   const realVersionsDir = yield* fs
     .realPath(versionsDir)
@@ -749,7 +793,9 @@ const shellLauncherTargets = Effect.fn("cloud.pinned_runtime.shell_launcher_targ
     if (
       platform !== "win32" &&
       scriptTarget === undefined &&
-      (parent === versionsDir || parent === realVersionsDir) &&
+      (parent === versionsDir ||
+        parent === realVersionsDir ||
+        (yield* fs.realPath(parent).pipe(Effect.option)).pipe(Option.contains(realVersionsDir))) &&
       target === path.join(realVersionsDir, path.basename(entryDir), path.basename(launcher))
     ) {
       continue;

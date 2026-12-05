@@ -14,6 +14,8 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import packageJson from "../../package.json" with { type: "json" };
 import {
   pinnedRuntimePaths,
+  preferTessRuntime,
+  isVersionExecutable,
   pinnedRuntimeVersionsDir,
   readPosixLauncherTarget,
   writePosixLauncher,
@@ -47,7 +49,7 @@ export class ServiceLauncherClientError extends Schema.TaggedError<ServiceLaunch
       case "decode-context":
         return "The service launcher supplied invalid startup context.";
       case "version-mismatch":
-        return "The service launcher started a different t3 version.";
+        return "The service launcher started a different Tess version.";
       case "unmanaged":
         return "This server is not managed by the launcher.";
       case "send":
@@ -165,38 +167,33 @@ export const repointLaunchers = Effect.fn("cloud.service_launcher_client.repoint
       environment["T3CODE_INSTALL_BIN_DIR"] ||
       (environment["HOME"] ? path.join(environment["HOME"], ".local", "bin") : undefined);
     const candidates = new Set<string>();
-    if (installBinDir !== undefined) candidates.add(path.join(installBinDir, "t3"));
     const searchPath = environment["PATH"] ?? "";
     const cwd = yield* HostProcess.WorkingDirectory;
-    for (const directory of searchPath.split(":")) {
-      // Like the shell, an empty entry of a nonempty PATH is the working directory.
-      if (directory.length === 0 && searchPath.length === 0) continue;
-      const candidate = path.join(directory || cwd, "t3");
-      if (directory.length === 0) {
-        // The shell passes over a working-directory entry it cannot run and keeps searching.
+    for (const name of ["tess", "t3"]) {
+      if (installBinDir !== undefined) candidates.add(path.join(installBinDir, name));
+      for (const directory of searchPath === "" ? [] : searchPath.split(":")) {
+        const candidate = path.resolve(cwd, directory || ".", name);
         const info = yield* fs.stat(candidate).pipe(Effect.option);
-        if (Option.isNone(info) || info.value.type !== "File" || (info.value.mode & 0o111) === 0) {
-          continue;
+        if (
+          Option.isSome(info) &&
+          info.value.type === "File" &&
+          (directory !== "" || (info.value.mode & 0o111) !== 0)
+        ) {
+          candidates.add(candidate);
+          break;
         }
-        candidates.add(candidate);
-        break;
-      }
-      if (
-        yield* fs.exists(candidate).pipe(
-          Effect.catch((cause) =>
-            Effect.logWarning("Could not check the t3 command on PATH", {
-              launchedAs: candidate,
-              cause,
-            }).pipe(Effect.as(false)),
-          ),
-        )
-      ) {
-        candidates.add(candidate);
-        break;
       }
     }
     const versionsDir = pinnedRuntimeVersionsDir(path, input.baseDir);
-    const target = pinnedRuntimePaths(path, input.baseDir, input.targetVersion, platform);
+    const realVersionsDir = yield* fs
+      .realPath(versionsDir)
+      .pipe(Effect.orElseSucceed(() => versionsDir));
+    const target = yield* preferTessRuntime(
+      fs,
+      path,
+      pinnedRuntimePaths(path, input.baseDir, input.targetVersion, platform),
+      platform,
+    );
     for (const launchedAs of candidates) {
       yield* Effect.scoped(
         Effect.gen(function* () {
@@ -214,12 +211,9 @@ export const repointLaunchers = Effect.fn("cloud.service_launcher_client.repoint
             ? path.resolve(path.dirname(launchedAs), linkTarget.value)
             : yield* readPosixLauncherTarget(launchedAs);
           if (current === undefined) return;
-          const relative = path.relative(versionsDir, current);
           if (
-            relative.length === 0 ||
-            relative === ".." ||
-            relative.startsWith(`..${path.sep}`) ||
-            path.isAbsolute(relative)
+            !isVersionExecutable(path, versionsDir, current) &&
+            !isVersionExecutable(path, realVersionsDir, current)
           )
             return;
           yield* writePosixLauncher({
@@ -232,7 +226,7 @@ export const repointLaunchers = Effect.fn("cloud.service_launcher_client.repoint
         Effect.catchCause((cause) =>
           Cause.hasInterrupts(cause)
             ? Effect.interrupt
-            : Effect.logWarning("Could not move the t3 command to the updated version", {
+            : Effect.logWarning("Could not move the Tess command to the updated version", {
                 launchedAs,
                 cause,
               }),

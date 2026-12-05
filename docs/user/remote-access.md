@@ -7,7 +7,7 @@ This fork has no hosted account or tunnel service. Use direct pairing on a LAN o
 ## Pair over a LAN or private network
 
 - **Desktop host**: Enable **Settings → Sharing & access → Network access** (this restarts the desktop app) and create a one-time pairing link.
-- **CLI host**: Run `t3 up --lan` for a background service or `t3 serve --lan` in the foreground, then run `t3 pair` to generate a QR code or pairing URL. A `t3code://pair` link opens directly in the desktop app.
+- **CLI host**: Run `tess up --lan` for a background service or `tess serve --lan` in the foreground, then run `tess pair` to generate a QR code or pairing URL. A `t3code://pair` link opens directly in the desktop app.
 - **Hosted web app**: A browser on the public hosted web app needs an HTTPS endpoint such as Tailscale HTTPS. For plain HTTP on a LAN, open the direct pairing URL in a local browser or pair from the desktop/mobile app. For custom CAs on Android, install the CA certificate in Android security settings.
 - **Session lifetime**: Paired devices stay signed in while active; sessions unused for 30 days must pair again.
 
@@ -20,7 +20,7 @@ A host can have multiple routes (LAN, Tailscale, VPN, public URL, or SSH). T3 Co
 Join both devices to a tailnet with [MagicDNS and HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates) enabled. On Linux, grant [operator permission](https://tailscale.com/docs/reference/troubleshooting/linux/linux-operator-permission).
 
 - **Desktop**: Enable **Settings → Sharing & access → Tailscale HTTPS**.
-- **CLI**: Run `t3 serve --tailscale-serve` or `t3 pair --tailscale` (use `--tailscale-serve-port` if 443 is taken; remove the Tailscale Serve route with `tailscale serve --https=443 --set-path=/ off`).
+- **CLI**: Run `tess serve --tailscale-serve` or `tess pair --tailscale` (use `--tailscale-serve-port` if 443 is taken; remove the Tailscale Serve route with `tailscale serve --https=443 --set-path=/ off`).
 
 ### Balance new threads across machines
 
@@ -32,7 +32,7 @@ In the desktop app, open **Settings → Environments → Add environment → SSH
 
 - Provider CLIs must be on a non-interactive login shell's `PATH`; check with `ssh user@example.com 'sh -lc "command -v claude codex"'`.
 - For 2FA/Duo hosts on macOS/Linux, enable SSH `ControlMaster` in `~/.ssh/config` and open a terminal SSH session first.
-- Revoke unused SSH sessions in **Settings → Sharing & access** or with `t3 auth session revoke <id>`.
+- Revoke unused SSH sessions in **Settings → Sharing & access** or with `tess auth session revoke <id>`.
 
 ## Browser on a remote environment
 
@@ -49,16 +49,16 @@ Browser tabs belong to the host environment so you and your agents share them fr
 Link two T3 Code machines so agents on one can launch, message, delegate to, and manage threads on the other.
 
 1. Enable **Settings → Labs → Linked environments** on both machines.
-2. On the source machine, open **Settings → Environments → Linked environments → Link**, drag between machines on the Environments map, or run `t3 environment link <address> --pairing-code <code> --access <mode>`.
+2. On the source machine, open **Settings → Environments → Linked environments → Link**, drag between machines on the Environments map, or run `tess environment link <address> --pairing-code <code> --access <mode>`.
 3. Links are one-way unless you also link back. They expire after 30 days of inactivity and can be revoked in **Settings → Sharing & access** or forgotten from the linked-environments list.
 
 Agents never receive more permission on the target than the link's access level or their own thread mode. Open a delegated task or thread link on a linked machine to follow it live and read-only; pair directly when you need to act there.
 
 ## Manage or revoke access
 
-Manage pairing links and active client sessions in **Settings → Sharing & access** or with `t3 auth --help`.
+Manage pairing links and active client sessions in **Settings → Sharing & access** or with `tess auth --help`.
 
-- Pass `--scope <scope>` (repeatable) to `t3 pair`, `t3 auth pairing create`, or `t3 auth session issue` to restrict permissions. Pair again with a fresh link to change an existing client's scopes.
+- Pass `--scope <scope>` (repeatable) to `tess pair`, `tess auth pairing create`, or `tess auth session issue` to restrict permissions. Pair again with a fresh link to change an existing client's scopes.
 - Treat pairing URLs and codes as passwords. Never paste them into logs or screenshots.
 
 ## Desktop app as a remote only

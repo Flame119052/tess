@@ -42,6 +42,7 @@ import {
   isUnpublishedRelease,
   pinnedRuntimeCommand,
   pinnedRuntimePaths,
+  preferTessRuntime,
   prunePinnedRuntimes,
   PinnedRuntimeInstallError,
   type PinnedRuntimePaths,
@@ -55,7 +56,7 @@ import { decodeServiceUnit, isExactServiceVersion } from "./serviceProtocol.ts";
 
 /**
  * A machine's own updater, named by the machine. It installs the release this server staged and
- * restarts the service, which is what an install without T3 Code's service launcher needs.
+ * restarts the service, which is what an install without Tess's service launcher needs.
  */
 export const SELF_UPDATE_COMMAND_ENV = "T3CODE_SELF_UPDATE_COMMAND";
 
@@ -128,7 +129,7 @@ export class ServerSelfUpdate extends Context.Service<
 /**
  * A server starting from the runtime its launcher settled on means runtimes left by earlier
  * updates can go. The boot service says so through its IPC context. The SSH launcher and the
- * install script's `t3` start this home's pinned runtime directly, without one.
+ * install script's `tess` start this home's pinned runtime directly, without one.
  */
 export const pruneRuntimesOnStart = Effect.fn("cloud.server_self_update.prune_on_start")(
   function* (input: { readonly baseDir: string; readonly managed: boolean }) {
@@ -136,7 +137,12 @@ export const pruneRuntimesOnStart = Effect.fn("cloud.server_self_update.prune_on
     const path = yield* Path.Path;
     const platform = yield* HostProcess.Platform;
     const executablePath = yield* HostProcess.ExecutablePath;
-    const { entryPath } = pinnedRuntimePaths(path, input.baseDir, packageJson.version, platform);
+    const { entryPath } = yield* preferTessRuntime(
+      fs,
+      path,
+      pinnedRuntimePaths(path, input.baseDir, packageJson.version, platform),
+      platform,
+    );
     // The executable path is resolved, so it names the real path of a symlinked T3 home.
     const realEntryPath = yield* fs.realPath(entryPath).pipe(Effect.orElseSucceed(() => entryPath));
     if (!input.managed && executablePath !== entryPath && executablePath !== realEntryPath) {
@@ -181,10 +187,10 @@ export function trackSwitchBlockReason(input: {
   if (!crossesReleaseTrack(input.serverVersion, input.targetVersion)) return null;
   const databaseMigration = input.databaseMigration();
   if (input.targetDatabaseMigration === undefined || databaseMigration === undefined) {
-    return `Cannot confirm this database works with t3@${input.targetVersion}. Switch tracks from Settings → About → Update track, which checks it first.`;
+    return `Cannot confirm this database works with tess@${input.targetVersion}. Switch tracks from Settings → About → Update track, which checks it first.`;
   }
   return input.targetDatabaseMigration < databaseMigration
-    ? `This database has changes t3@${input.targetVersion} does not support yet; it stays on this release.`
+    ? `This database has changes tess@${input.targetVersion} does not support yet; it stays on this release.`
     : null;
 }
 
@@ -260,7 +266,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
         );
       }
       return yield* failWith(
-        "This server is managed by the T3 Code desktop app on its machine; update the desktop app to update it.",
+        "This server is managed by the Tess desktop app on its machine; update the desktop app to update it.",
       );
     }
     if (capability === "respawn") {
@@ -268,7 +274,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
       if (unsafeCrossing !== null) return yield* failWith(unsafeCrossing);
       const targetVersion = input.targetVersion.trim();
       if (!isExactServiceVersion(targetVersion)) {
-        return yield* failWith(`'${targetVersion}' is not an exact t3 version.`);
+        return yield* failWith(`'${targetVersion}' is not an exact Tess version.`);
       }
       if (selfUpdateCommand === undefined) {
         return yield* failWith("This machine has no updater configured.");
@@ -296,13 +302,13 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
             failWith(
               error._tag === "PinnedRuntimePreflightBlockedError"
                 ? error.reason
-                : `Could not prepare t3@${targetVersion} while ${error.step}.`,
+                : `Could not prepare tess@${targetVersion} while ${error.step}.`,
               error,
             ),
           ),
         );
         yield* reportProgress("installing");
-        // An install without the launcher starts `t3` itself, so point it at the new runtime first.
+        // An install without the launcher starts `tess` itself, so point it at the new runtime first.
         yield* ServiceLauncherClient.repointLaunchers({
           baseDir: serverConfig.baseDir,
           targetVersion,
@@ -335,7 +341,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     const launcherProtocol = launcher.protocol;
     if (capability === null || launcherProtocol === undefined) {
       return yield* failWith(
-        "Remote updates require the T3 Code background service. Run `t3 service install` on the server machine.",
+        "Remote updates require the Tess background service. Run `tess service install` on the server machine.",
       );
     }
 
@@ -343,7 +349,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     if (unsafeCrossing !== null) return yield* failWith(unsafeCrossing);
     const targetVersion = input.targetVersion.trim();
     if (!isExactServiceVersion(targetVersion)) {
-      return yield* failWith(`'${targetVersion}' is not an exact t3 version.`);
+      return yield* failWith(`'${targetVersion}' is not an exact Tess version.`);
     }
     if (yield* Ref.getAndSet(inFlight, true)) {
       return yield* failWith("A server update is already in progress.");
@@ -382,7 +388,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
         }
         if (mirror !== undefined && isUnpublishedRelease(error)) {
           return failWith(
-            `${mirror.organization}'s update mirror has no t3@${version} for this machine.`,
+            `${mirror.organization}'s update mirror has no tess@${version} for this machine.`,
             error,
           );
         }
@@ -393,7 +399,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
           .filter((part) => part !== undefined)
           .join(" ");
         return failWith(
-          `Could not prepare t3@${version} while ${error.step}${downloadFailure ? ` (${downloadFailure})` : ""}.`,
+          `Could not prepare tess@${version} while ${error.step}${downloadFailure ? ` (${downloadFailure})` : ""}.`,
           error,
         );
       };
@@ -421,13 +427,13 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
               );
               if (latestPublished === undefined) {
                 return yield* failWith(
-                  `No ${channel} release is published on ${CLI_RELEASE_REPOSITORY} yet (requested t3@${targetVersion}).`,
+                  `No ${channel} release is published on ${CLI_RELEASE_REPOSITORY} yet (requested tess@${targetVersion}).`,
                   error,
                 );
               }
               if (compareSemverVersions(latestPublished, packageJson.version) <= 0) {
                 return yield* failWith(
-                  `t3@${targetVersion} is not published on ${CLI_RELEASE_REPOSITORY}, and this server is already on the latest ${channel} release (${packageJson.version}).`,
+                  `tess@${targetVersion} is not published on ${CLI_RELEASE_REPOSITORY}, and this server is already on the latest ${channel} release (${packageJson.version}).`,
                   error,
                 );
               }

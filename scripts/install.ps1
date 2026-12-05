@@ -233,15 +233,16 @@ if ((Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq $version)) {
   }
 }
 
-Step "Setting up the t3 command..."
+Step "Setting up the tess command..."
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
-$shim = Join-Path $binDir "t3.cmd"
+$shim = Join-Path $binDir "tess.cmd"
 # Replace only a shim that runs a version in this home; never the desktop app's or another t3.
-if (Test-Path -LiteralPath $shim) {
+function Owns-CliShim([string] $candidate) {
+  if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { return $false }
   $existingTarget = ""
   # The shim is UTF-8 without a BOM; Windows PowerShell 5.1 reads files as ANSI by default.
   # Only a shim exactly as written here counts; a user's wrapper that also runs t3.exe does not.
-  $existing = [System.IO.File]::ReadAllText($shim, [System.Text.Encoding]::UTF8)
+  $existing = [System.IO.File]::ReadAllText($candidate, [System.Text.Encoding]::UTF8)
   if ($existing -match '^@echo off\r?\n"([^"]+)" %\*\s*$') { $existingTarget = $Matches[1] }
   # Full paths, so a target like versions\..\other cannot pass as ours.
   $ownedPrefix = [System.IO.Path]::GetFullPath($versionsDir).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
@@ -249,13 +250,18 @@ if (Test-Path -LiteralPath $shim) {
   # Exactly <version>\t3.exe, never another program inside a version.
   $owned = $existingTarget.StartsWith($ownedPrefix, [System.StringComparison]::OrdinalIgnoreCase) -and
     ($existingTarget.Substring($ownedPrefix.Length) -match '^[^\\/]+\\t3\.exe$')
-  if (-not $owned) {
-    Fail "another t3 is already at $shim. Remove it and run this again, or run $(Join-Path $targetDir 't3.exe') directly."
-  }
+  return $owned
+}
+if ((Test-Path -LiteralPath $shim) -and -not (Owns-CliShim $shim)) {
+  Fail "another tess is already at $shim. Remove it and run this again, or run $(Join-Path $targetDir 't3.exe') directly."
 }
 # UTF-8 without a BOM: cmd.exe reads the shim as-is, and ASCII would corrupt
 # non-ASCII characters in the user's home path.
 [System.IO.File]::WriteAllText($shim, "@echo off`r`n`"$(Join-Path $targetDir 't3.exe')`" %*", (New-Object System.Text.UTF8Encoding $false))
+$legacyShim = Join-Path $binDir "t3.cmd"
+if (Owns-CliShim $legacyShim) {
+  [System.IO.File]::WriteAllText($legacyShim, "@echo off`r`n`"%~dp0tess.cmd`" %*", (New-Object System.Text.UTF8Encoding $false))
+}
 # Pruning keeps what this shim points at; a background service cannot see $binDir otherwise.
 $launchers = Join-Path $t3Home "runtime\launchers"
 $shimPath = (Resolve-Path -LiteralPath $shim).Path
@@ -278,8 +284,8 @@ if ($binDir.Contains(";")) {
   if ($first -and [System.IO.Path]::GetFullPath($first.Source) -ne [System.IO.Path]::GetFullPath($shimPath)) {
     Write-Host "  Another t3 at $($first.Source) runs first, so run ${bold}& '$($shim.Replace("'", "''"))'$reset to use this one.`n"
   } elseif ($added) {
-    Write-Host "  Run ${bold}t3$reset to get started. For new windows, add $binDir to your PATH.`n"
+    Write-Host "  Run ${bold}tess$reset to get started. For new windows, add $binDir to your PATH.`n"
   } else {
-    Write-Host "  Run ${bold}t3$reset to use Tess here, or ${bold}t3 up$reset to use it from your other devices.`n"
+    Write-Host "  Run ${bold}tess$reset to use Tess here, or ${bold}t3 up$reset to use it from your other devices.`n"
   }
 }

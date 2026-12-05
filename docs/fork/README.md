@@ -135,7 +135,7 @@ deleted: the run uses `~/.tess-ship` and logs a warning.
 runners, so the iMac builds nothing and needs no Apple Developer ID.
 
 - `typecheck` runs `vp run typecheck` on that commit.
-- `desktop_linux_x64` builds the AppImage and the `t3` server archive for omarchy and paperclip-vps.
+- `desktop_linux_x64` builds the AppImage and the `tess` server archive for omarchy and paperclip-vps.
 - `desktop_mac_arm64` builds the Mac app on `macos-26` with no Apple credentials. It is ad-hoc signed, so Electron's
   own installer rejects it by design: the release carries `app-update.yml` naming this repository so the app's
   **Update** button works, but `tess-ship` installs what the feed offers instead of Electron.
@@ -190,21 +190,21 @@ The fork release also includes the Linux server archive and AppImage.
 "Update everything" on the Mac moves every machine here that is behind, and each machine's own row in the update
 dialog does the same for that machine. A machine updates in whichever of these ways applies:
 
-| How the server runs                                          | What updates it                                                                    |
-| ------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
-| The desktop app's own backend (the iMac)                     | the desktop app's update, on its track                                             |
-| omarchy's desktop app                                        | `tess-omarchy-update --install-and-restart`, named by `T3CODE_SELF_UPDATE_COMMAND` |
-| `t3 service install` — the unit runs `t3 __service-launcher` | T3 Code's service launcher, which restarts the server itself                       |
-| Any other install that sets `T3CODE_SELF_UPDATE_COMMAND`     | that command, after T3 Code stages the release and points `t3` at it               |
-| Anything else                                                | nothing: the row says "needs a manual update" and why                              |
+| How the server runs                                            | What updates it                                                                    |
+| -------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| The desktop app's own backend (the iMac)                       | the desktop app's update, on its track                                             |
+| omarchy's desktop app                                          | `tess-omarchy-update --install-and-restart`, named by `T3CODE_SELF_UPDATE_COMMAND` |
+| `tess service install` — the unit runs `t3 __service-launcher` | T3 Code's service launcher, which restarts the server itself                       |
+| Any other install that sets `T3CODE_SELF_UPDATE_COMMAND`       | that command, after T3 Code stages the release and points `tess` at it             |
+| Anything else                                                  | nothing: the row says "needs a manual update" and why                              |
 
 `T3CODE_SELF_UPDATE_COMMAND` is for an install T3 Code cannot restart by itself, such as a hand-written unit that
-runs `~/.local/bin/t3` directly. T3 Code downloads and verifies the release, moves the `t3` launcher to it, runs the
+runs `~/.local/bin/t3` directly. T3 Code downloads and verifies the release, moves the `tess` launcher to it, runs the
 command with the version as its last argument, and the app that reconnects is what proves the new version came up.
 The command must restart the service, e.g. `systemctl --user --no-block restart t3code.service`. Machines on another
 track or on a preview build still skip, with the reason on the row.
 
-- **paperclip-vps** runs the `t3` server (`systemctl --user` unit `t3code.service`, as root). Its drop-in
+- **paperclip-vps** runs the `tess` server (`systemctl --user` unit `t3code.service`, as root). Its drop-in
   `t3code.service.d/fork-releases.conf` sets `T3CODE_RELEASE_BASE_URL` to the fork's releases, so "Update everything"
   on the Mac updates it to the Mac's version. The unit starts the launcher, so T3 Code restarts it itself and it
   needs no updater command.
@@ -257,14 +257,14 @@ Removed:
 
 - `infra/relay/`, the relay deployment workflows, and the Alchemy dependencies and patches only the relay used.
 - The desktop Clerk bridge, its preload bridge, CSP and request-header exceptions, passkey native packages, and the
-  `t3 auth connect-device` CLI.
+  `tess auth connect-device` CLI.
 - Relay deployment and tunnel clients, Connect sign-in/account surfaces on web/desktop/mobile, Connect settings, and
   cloud-account composer draft archival.
 - Connect environment variables and public configuration from this fork's release path.
 
 Kept deliberately:
 
-- Local pairing (`t3 pair` and `t3code://pair` links), LAN routes, Tailscale HTTPS routes, desktop-managed SSH, peer
+- Local pairing (`tess pair` and `t3code://pair` links), LAN routes, Tailscale HTTPS routes, desktop-managed SSH, peer
   links, MCP OAuth, provider usage and quotas, scheduled tasks, and server self-update.
 - Legacy relay/t3-connect catalog decoding in `packages/client-runtime` only so old saved routes can be deleted on
   load instead of breaking startup.

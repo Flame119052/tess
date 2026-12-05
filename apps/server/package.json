@@ -8,6 +8,9 @@
     "url": "https://github.com/Flame119052/tess",
     "directory": "apps/server"
   },
+  "bin": {
+    "tess": "./dist/bin.mjs"
+  },
   "files": [
     "dist"
   ],

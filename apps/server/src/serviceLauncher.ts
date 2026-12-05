@@ -7,6 +7,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
+import { posixLauncherScript, posixLauncherTarget } from "./cloud/posixCliLauncher.ts";
 import { acquireServiceSelectionLock } from "./cloud/serviceSelectionLock.ts";
 import { RESTORE_OOMD_WATCH_SCRIPT } from "./cloud/userManagerOom.ts";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
@@ -32,6 +33,7 @@ import {
   serviceTaskIsDisabled,
   serviceUnitBaseDirOf,
   serviceUnitLogPathOf,
+  serviceUnitProgramOf,
   SERVICE_ENV_FILE,
   SERVICE_LAUNCHER_LOCK_FILE,
   SERVICE_SERVING_LOCK_FILE,
@@ -74,18 +76,23 @@ interface ManagedChild {
   readonly process: NodeChildProcess.ChildProcess;
 }
 
-const runtimePaths = (baseDir: string, version: string) => {
+const runtimePaths = async (baseDir: string, version: string) => {
   const versionDir = NodePath.join(baseDir, "runtime", "versions", version);
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone launcher has no Effect runtime.
   const executableName = process.platform === "win32" ? "t3.exe" : "t3";
+  const tess = NodePath.join(versionDir, executableName.replace("t3", "tess"));
+  const canRunTess = await NodeFSP.access(tess, NodeFS.constants.X_OK).then(
+    () => true,
+    () => false,
+  );
   return {
     versionDir,
-    entryPath: NodePath.join(versionDir, executableName),
+    entryPath: canRunTess ? tess : NodePath.join(versionDir, executableName),
     sentinelPath: NodePath.join(versionDir, ".install-complete"),
   };
 };
 
-const runtimeSpawnArguments = (paths: ReturnType<typeof runtimePaths>) => ({
+const runtimeSpawnArguments = (paths: Awaited<ReturnType<typeof runtimePaths>>) => ({
   command: paths.entryPath,
   args: ["serve"],
 });
@@ -257,9 +264,9 @@ async function serviceUnitFromEnvironment(
 // Only the version segment changes, so quoted or escaped paths stay as rendered.
 // The launch agent's PATH names a versions directory without the executable; leave it.
 const SERVICE_UNIT_PROGRAMS = [
-  /^(ExecStart=.*?[\\/]runtime[\\/]versions[\\/])([^\\/\s"]+)([\\/]t3)(?=["\s])/m,
-  /(<string>[^<]*?[\\/]runtime[\\/]versions[\\/])([^\\/<]+)([\\/]t3<\/string>\s*<string>__service-launcher<\/string>)/,
-  /(<Arguments>--headless "[^"<]*?[\\/]runtime[\\/]versions[\\/])([^\\/"<]+)([\\/]t3\.exe" "__service-launcher")/,
+  /^(ExecStart=.*?[\\/]runtime[\\/]versions[\\/])([^\\/\s"]+)([\\/](?:tess|t3))(?=["\s])/m,
+  /(<string>[^<]*?[\\/]runtime[\\/]versions[\\/])([^\\/<]+)([\\/](?:tess|t3)<\/string>\s*<string>__service-launcher<\/string>)/,
+  /(<Arguments>--headless "[^"<]*?[\\/]runtime[\\/]versions[\\/])([^\\/"<]+)([\\/](?:tess|t3)\.exe" "__service-launcher")/,
 ] as const;
 
 /**
@@ -267,7 +274,7 @@ const SERVICE_UNIT_PROGRAMS = [
  * already at that version or a newer one is returned unchanged: `t3 update`
  * may have repointed it to a later version while this commit was in flight.
  */
-function repointServiceUnit(contents: string, version: string): string {
+function repointServiceUnit(contents: string, version: string, executable: string): string {
   for (const program of SERVICE_UNIT_PROGRAMS) {
     const match = program.exec(contents);
     if (match === null) continue;
@@ -275,7 +282,10 @@ function repointServiceUnit(contents: string, version: string): string {
     if (isExactServiceVersion(current) && compareExactServiceVersions(current, version) >= 0) {
       return contents;
     }
-    return contents.replace(program, () => `${prefix}${version}${suffix}`);
+    return contents.replace(
+      program,
+      () => `${prefix}${version}${suffix.replace(/(?:tess|t3)(?:\.exe)?/, executable)}`,
+    );
   }
   return contents;
 }
@@ -718,7 +728,11 @@ export async function writeServiceState(filePath: string, state: ServiceState): 
   await replaceFileDurably(filePath, `${JSON.stringify(state, null, 2)}\n`);
 }
 
-async function replaceFileDurably(filePath: string, contents: string | Uint8Array): Promise<void> {
+async function replaceFileDurably(
+  filePath: string,
+  contents: string | Uint8Array,
+  mode = 0o600,
+): Promise<void> {
   const directory = NodePath.dirname(filePath);
   const tempPath = NodePath.join(
     directory,
@@ -726,7 +740,7 @@ async function replaceFileDurably(filePath: string, contents: string | Uint8Arra
   );
   let handle: NodeFSP.FileHandle | undefined;
   try {
-    handle = await NodeFSP.open(tempPath, "wx", 0o600);
+    handle = await NodeFSP.open(tempPath, "wx", mode);
     await handle.writeFile(contents);
     await handle.sync();
     await handle.close();
@@ -740,7 +754,7 @@ async function replaceFileDurably(filePath: string, contents: string | Uint8Arra
 }
 
 async function runtimeExists(baseDir: string, version: string): Promise<boolean> {
-  const paths = runtimePaths(baseDir, version);
+  const paths = await runtimePaths(baseDir, version);
   try {
     const [entry, sentinel] = await Promise.all([
       NodeFSP.stat(paths.entryPath),
@@ -1221,7 +1235,7 @@ export class Launcher {
       throw new Error(`Selected t3@${version} runtime is missing or incomplete.`);
     }
     if (this.#stopping) return;
-    const paths = runtimePaths(this.#baseDir, version);
+    const paths = await runtimePaths(this.#baseDir, version);
     const context: ServiceLauncherContext = {
       protocol: SERVICE_LAUNCHER_PROTOCOL,
       childVersion: version,
@@ -1428,7 +1442,27 @@ export class Launcher {
         ) {
           return;
         }
-        const repointed = repointServiceUnit(contents, version);
+        const target = await runtimePaths(this.#baseDir, version);
+        const shim = NodePath.join(this.#baseDir, "bin", "tess");
+        if (serviceUnitProgramOf(contents) === shim) {
+          const info = await NodeFSP.lstat(shim);
+          if (info.isFile() && info.size <= 4096) {
+            const existing = await NodeFSP.readFile(shim, "utf8");
+            const current = posixLauncherTarget(existing);
+            if (
+              current !== undefined &&
+              NodePath.dirname(NodePath.dirname(current)) === NodePath.dirname(target.versionDir) &&
+              /^(?:tess|t3)$/.test(NodePath.basename(current))
+            ) {
+              await replaceFileDurably(shim, posixLauncherScript(target.entryPath), 0o755);
+            }
+          }
+        }
+        const repointed = repointServiceUnit(
+          contents,
+          version,
+          NodePath.basename(target.entryPath),
+        );
         if (repointed !== contents) {
           await replaceFileDurably(
             unit.path,
@@ -1442,7 +1476,7 @@ export class Launcher {
       }
     } catch (error) {
       process.stderr.write(
-        `[service-launcher] Could not point ${unit.path} at t3@${version}: ${error instanceof Error ? error.message : String(error)}\n`,
+        `[service-launcher] Could not point ${unit.path} at Tess ${version}: ${error instanceof Error ? error.message : String(error)}\n`,
       );
     }
   }
