@@ -46,6 +46,7 @@ import {
   TESS_RUNTIME_NOTIFICATIONS_PATH,
   TESS_RUNTIME_NOTIFICATIONS_CLEAR_PATH,
   TESS_RUNTIME_NOTIFICATIONS_MUTE_PATH,
+  TESS_RUNTIME_NOTIFICATIONS_PARK_PATH,
   TESS_RUNTIME_NOTIFICATIONS_EVENTS_PATH,
   TESS_RUNTIME_TURN_QUEUE_PATH,
   TESS_RUNTIME_TURN_QUEUE_ACTION_PATH,
@@ -121,6 +122,7 @@ import {
   TessRsiStartCycleRequest,
   TessSessionArchivePinRequest,
   TessNotificationMuteRequest,
+  TessVoiceParkRequest,
   TessNotificationEvent,
   TessTurnQueueActionRequest,
   TessTurnQueueEvent,
@@ -194,6 +196,7 @@ const decodeActivityDelete = Schema.decodeUnknownEffect(TessActivityDeleteReques
 const decodeActivityDeepLook = Schema.decodeUnknownEffect(TessActivityDeepLookRequest);
 const decodeArchivePin = Schema.decodeUnknownEffect(TessSessionArchivePinRequest);
 const decodeNotificationMute = Schema.decodeUnknownEffect(TessNotificationMuteRequest);
+const decodeVoicePark = Schema.decodeUnknownEffect(TessVoiceParkRequest);
 const decodeTurnQueueAction = Schema.decodeUnknownEffect(TessTurnQueueActionRequest);
 const decodeOverheardQuarantine = Schema.decodeUnknownEffect(TessOverheardQuarantineRequest);
 const decodeOverheardAction = Schema.decodeUnknownEffect(TessOverheardActionRequest);
@@ -1163,6 +1166,33 @@ const notificationsMuteRoute = HttpRouter.add(
     );
   }),
 );
+const notificationsParkRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_NOTIFICATIONS_PARK_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const body = yield* readBody(decodeVoicePark);
+    if (body === undefined) return invalidBody("invalid_request");
+    const notifications = yield* TessNotificationService.TessNotificationService;
+    return yield* notifications
+      .enqueue({
+        kind: "parked",
+        summary: body.text,
+        momentId: body.moment_id ?? null,
+        reason: "Parked from the voice scene; delivered at a natural break.",
+        dedupeKey: `parked:${body.moment_id ?? body.text}`,
+      })
+      .pipe(
+        Effect.map((state) =>
+          HttpServerResponse.jsonUnsafe({ parked: true, state }, { headers: NO_STORE }),
+        ),
+        Effect.catchTags({
+          TessNotificationError: (error) => Effect.succeed(notificationError(error)),
+        }),
+      );
+  }),
+);
 const notificationsEventsRoute = HttpRouter.add(
   "GET",
   TESS_RUNTIME_NOTIFICATIONS_EVENTS_PATH,
@@ -1665,6 +1695,7 @@ export const layer = Layer.mergeAll(
   notificationsReadRoute,
   notificationsClearRoute,
   notificationsMuteRoute,
+  notificationsParkRoute,
   notificationsEventsRoute,
   turnQueueStateRoute,
   turnQueueActionRoute,

@@ -43,6 +43,8 @@ export class TessNotificationService extends Context.Service<
       readonly summary: string;
       readonly threadId?: string | null;
       readonly taskId?: string | null;
+      readonly momentId?: string | null;
+      readonly reason?: string | null;
       readonly dedupeKey?: string;
     }) => Effect.Effect<TessNotificationQueueState, TessNotificationError>;
     readonly markRead: Effect.Effect<TessNotificationQueueState, TessNotificationError>;
@@ -114,6 +116,8 @@ const make = Effect.gen(function* () {
         dedupeKey: key,
         threadId: input.threadId ?? null,
         taskId: input.taskId ?? null,
+        ...(input.momentId !== undefined ? { momentId: input.momentId } : {}),
+        ...(input.reason !== undefined ? { reason: input.reason } : {}),
         summary: input.summary.replace(/\s+/g, " ").trim().slice(0, 240),
         createdAt: iso(created),
         deliveredAt: null,

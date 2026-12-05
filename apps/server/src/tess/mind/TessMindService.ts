@@ -12,9 +12,12 @@ import {
   type TessMindRoleConfig,
   type TessMindRoles,
   type TessMindSettings,
-  type TessMindSoftCheckOutcome,
-  type TessMindSoftCheckRecordResponse,
-  type TessMindSoftCheckThresholds,
+  type TessSceneDecisionRecordResponse,
+  type TessSceneReaction,
+  type TessSceneState,
+  type TessSceneThresholds,
+  type TessSceneToleranceResponse,
+  type TessSpeakDecision,
   type TessMindLocalModelsResponse,
   type TessMindWeeklyPage,
 } from "@t3tools/contracts";
@@ -140,18 +143,19 @@ export class TessMindService extends Context.Service<
       readonly senseVoiceEmotion?: string | null;
       readonly quarantined?: boolean;
     }) => Effect.Effect<TessMindMoodReading | null, TessMindError>;
-    readonly recordSoftCheck: (input: {
-      readonly outcome: TessMindSoftCheckOutcome;
-      readonly confidence: number;
-      readonly topic: string;
-      readonly app?: string | null;
-      readonly activity?: string | null;
-    }) => Effect.Effect<TessMindSoftCheckRecordResponse, TessMindError>;
-    readonly softCheckThresholds: (input: {
+    readonly recordSceneDecision: (input: {
+      readonly momentId: string;
+      readonly sceneState: TessSceneState;
+      readonly decision: TessSpeakDecision;
+      readonly reaction: TessSceneReaction;
       readonly topic?: string | null;
       readonly app?: string | null;
-      readonly activity?: string | null;
-    }) => Effect.Effect<TessMindSoftCheckThresholds, TessMindError>;
+      readonly time?: string | null;
+    }) => Effect.Effect<TessSceneDecisionRecordResponse, TessMindError>;
+    readonly sceneThresholds: Effect.Effect<TessSceneThresholds, TessMindError>;
+    readonly sceneTolerance: (input: {
+      readonly sceneState: TessSceneState;
+    }) => Effect.Effect<TessSceneToleranceResponse, TessMindError>;
     readonly localModelOptions: Effect.Effect<TessMindLocalModelsResponse, TessMindError>;
     readonly contextPlan: (
       input: TessMindContextInput,
@@ -599,14 +603,21 @@ export const layer = Layer.effect(
             }),
           );
 
-    const recordSoftCheck: TessMindService["Service"]["recordSoftCheck"] = (input) =>
+    const recordSceneDecision: TessMindService["Service"]["recordSceneDecision"] = (input) =>
       run((mind) => {
-        const event = mind.softCheck.record(input);
-        return { id: event.id, recorded: true as const };
+        const event = mind.sceneDecisions.record(input);
+        return { id: event.id, moment_id: event.momentId, recorded: true as const };
       });
 
-    const softCheckThresholds: TessMindService["Service"]["softCheckThresholds"] = (input) =>
-      run((mind) => mind.softCheck.thresholds(input));
+    const sceneThresholds: TessMindService["Service"]["sceneThresholds"] = run((mind) =>
+      mind.sceneDecisions.thresholds(),
+    );
+
+    const sceneTolerance: TessMindService["Service"]["sceneTolerance"] = (input) =>
+      run((mind) => ({
+        scene_state: input.sceneState,
+        tolerance: mind.proactivity.tolerance(input.sceneState),
+      }));
 
     const localModelOptions: TessMindService["Service"]["localModelOptions"] = Effect.gen(
       function* () {
@@ -908,10 +919,10 @@ export const layer = Layer.effect(
         return yield* Effect.gen(function* () {
           const consolidateDeterministic = (actor: string) =>
             run((mind) => {
-              const softCheckOutcome = mind.dream.consolidateSoftChecks({ actor });
+              const sceneDecisionOutcome = mind.dream.consolidateSceneDecisions({ actor });
               const proactivityOutcome = mind.dream.consolidateProactivity({ actor });
               return [
-                ...(softCheckOutcome?.entry ? [softCheckOutcome.entry] : []),
+                ...(sceneDecisionOutcome?.entry ? [sceneDecisionOutcome.entry] : []),
                 ...(proactivityOutcome?.entry ? [proactivityOutcome.entry] : []),
               ];
             }).pipe(
@@ -968,7 +979,7 @@ export const layer = Layer.effect(
               scope: TESS_OWNER_MEMORY_SCOPE,
               actor: `dream:${completion.model}`,
             });
-            const softCheckOutcome = mind.dream.consolidateSoftChecks({
+            const sceneDecisionOutcome = mind.dream.consolidateSceneDecisions({
               actor: `dream:${completion.model}`,
             });
             const proactivityOutcome = mind.dream.consolidateProactivity({
@@ -976,7 +987,7 @@ export const layer = Layer.effect(
             });
             const entries = [
               ...outcome.applied,
-              ...(softCheckOutcome?.entry ? [softCheckOutcome.entry] : []),
+              ...(sceneDecisionOutcome?.entry ? [sceneDecisionOutcome.entry] : []),
               ...(proactivityOutcome?.entry ? [proactivityOutcome.entry] : []),
             ];
             mind.events.append({
@@ -989,8 +1000,8 @@ export const layer = Layer.effect(
                 applied: entries.length,
                 rejected: parsed.rejected.length,
                 skipped: outcome.skipped.length,
-                ...(softCheckOutcome?.processedCount
-                  ? { softCheckOutcomes: softCheckOutcome.processedCount }
+                ...(sceneDecisionOutcome?.processedCount
+                  ? { sceneDecisionOutcomes: sceneDecisionOutcome.processedCount }
                   : {}),
                 ...(proactivityOutcome?.processedCount
                   ? { proactivityFeedback: proactivityOutcome.processedCount }
@@ -1286,8 +1297,9 @@ export const layer = Layer.effect(
 
     return TessMindService.of({
       ingestTurn,
-      recordSoftCheck,
-      softCheckThresholds,
+      recordSceneDecision,
+      sceneThresholds,
+      sceneTolerance,
       localModelOptions,
       voiceAffect,
       contextPlan,

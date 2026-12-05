@@ -1,5 +1,6 @@
 import {
   createMindStores,
+  HttpVoiceEraseTransport,
   createOwnerCapability,
   DreamJournal,
   DreamControl,
@@ -40,6 +41,16 @@ export class TessKernelService extends Context.Service<
   }
 >()("t3/tess/TessKernelService") {}
 
+const voiceEraseOptions = () => {
+  const url = process.env.T3_TESS_VOICE_ERASE_URL;
+  if (!url) return {};
+  try {
+    return { voiceErase: new HttpVoiceEraseTransport(url) };
+  } catch {
+    return {};
+  }
+};
+
 export const layer = Layer.effect(
   TessKernelService,
   Effect.gen(function* () {
@@ -68,7 +79,7 @@ export const layer = Layer.effect(
             personal,
             genome: new GenomeStore(db, createOwnerCapability()),
             profile: new ProfileStore(db),
-            mind: createMindStores(db, personal),
+            mind: createMindStores(db, personal, voiceEraseOptions()),
           };
         }),
         Effect.provideService(Scope.Scope, scope),

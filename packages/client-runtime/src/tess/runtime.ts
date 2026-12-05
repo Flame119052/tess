@@ -10,8 +10,9 @@ import {
   TESS_MIND_REVIEWS_PATH,
   TESS_MIND_ROLES_PATH,
   TESS_MIND_LOCAL_MODELS_PATH,
-  TESS_MIND_SOFT_CHECKS_PATH,
-  TESS_MIND_SOFT_CHECK_THRESHOLDS_PATH,
+  TESS_MIND_SCENE_DECISIONS_PATH,
+  TESS_MIND_SCENE_THRESHOLDS_PATH,
+  TESS_MIND_SCENE_TOLERANCE_PATH,
   TESS_MIND_SEARCH_PATH,
   TESS_MIND_SETTINGS_PATH,
   TESS_MIND_SKILL_RETIRE_PATH,
@@ -58,9 +59,11 @@ import {
   type TessMindSettings,
   type TessMindSettingsUpdateRequest,
   type TessMindLocalModelsResponse,
-  type TessMindSoftCheckRecordRequest,
-  type TessMindSoftCheckRecordResponse,
-  type TessMindSoftCheckThresholds,
+  type TessSceneDecisionRecordRequest,
+  type TessSceneDecisionRecordResponse,
+  type TessSceneThresholds,
+  type TessSceneToleranceResponse,
+  type TessSceneState,
   type TessMindSkill,
   type TessMindSkillRetireRequest,
   type TessMindTrait,
@@ -122,6 +125,7 @@ import {
   TESS_RUNTIME_NOTIFICATIONS_PATH,
   TESS_RUNTIME_NOTIFICATIONS_CLEAR_PATH,
   TESS_RUNTIME_NOTIFICATIONS_MUTE_PATH,
+  TESS_RUNTIME_NOTIFICATIONS_PARK_PATH,
   TESS_RUNTIME_NOTIFICATIONS_EVENTS_PATH,
   TESS_RUNTIME_TURN_QUEUE_PATH,
   TESS_RUNTIME_TURN_QUEUE_ACTION_PATH,
@@ -206,6 +210,8 @@ import {
   type TessSessionArchivePinResponse,
   type TessSessionArchiveCompactResponse,
   type TessNotificationQueueResponse,
+  type TessVoiceParkRequest,
+  type TessVoiceParkResponse,
   type TessTurnQueueStateResponse,
   type TessTurnQueueActionRequest,
   type TessOverheardListResponse,
@@ -1212,6 +1218,18 @@ export const markTessRuntimeNotificationsRead = (
     fetchFn,
   ) as Promise<TessNotificationQueueResponse>;
 
+export const parkTessVoiceNotification = (
+  prepared: PreparedConnection,
+  request: Req<typeof TessVoiceParkRequest>,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessVoiceParkResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_NOTIFICATIONS_PARK_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessVoiceParkResponse>;
+
 export const clearTessRuntimeNotifications = (
   prepared: PreparedConnection,
   fetchFn: Fetch = globalThis.fetch,
@@ -1511,23 +1529,20 @@ export const previewTessMindContext = mindPost<
   Req<typeof TessMindContextPreviewRequest>,
   TessMindContextPreview
 >(TESS_MIND_CONTEXT_PREVIEW_PATH);
-export const recordTessMindSoftCheck = mindPost<
-  Req<typeof TessMindSoftCheckRecordRequest>,
-  TessMindSoftCheckRecordResponse
->(TESS_MIND_SOFT_CHECKS_PATH);
-export const getTessMindSoftCheckThresholds = (
+export const recordTessMindSceneDecision = mindPost<
+  Req<typeof TessSceneDecisionRecordRequest>,
+  TessSceneDecisionRecordResponse
+>(TESS_MIND_SCENE_DECISIONS_PATH);
+export const getTessMindSceneThresholds = mindGet<TessSceneThresholds>(
+  TESS_MIND_SCENE_THRESHOLDS_PATH,
+);
+export const getTessMindSceneTolerance = (
   prepared: PreparedConnection,
-  options: { readonly topic?: string; readonly app?: string; readonly activity?: string } = {},
+  sceneState: TessSceneState,
   fetchFn: Fetch = globalThis.fetch,
-): Promise<TessMindSoftCheckThresholds> =>
-  mindGet<TessMindSoftCheckThresholds>(
-    `${TESS_MIND_SOFT_CHECK_THRESHOLDS_PATH}?${new URLSearchParams(
-      Object.fromEntries(
-        Object.entries(options).filter(
-          (entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length > 0,
-        ),
-      ),
-    )}`,
+): Promise<TessSceneToleranceResponse> =>
+  mindGet<TessSceneToleranceResponse>(
+    `${TESS_MIND_SCENE_TOLERANCE_PATH}?${new URLSearchParams({ scene_state: sceneState })}`,
   )(prepared, fetchFn);
 export const getTessMindLocalModels = mindGet<TessMindLocalModelsResponse>(
   TESS_MIND_LOCAL_MODELS_PATH,

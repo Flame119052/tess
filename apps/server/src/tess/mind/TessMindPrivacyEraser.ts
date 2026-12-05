@@ -17,7 +17,14 @@ const toErasure = (target: TessEraseTarget): MindErasure => ({
 });
 
 const count = (r: MindErasureResult) =>
-  r.eventBodies + r.facts + r.entities + r.traits + r.reviews + r.skillEvidence + r.tokenRows;
+  r.eventBodies +
+  r.facts +
+  r.entities +
+  r.traits +
+  r.reviews +
+  r.skillEvidence +
+  r.tokenRows +
+  r.sceneEvents;
 
 /**
  * Registers the mind with the privacy registry. Memories the mind traces to the incident by

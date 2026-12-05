@@ -46,3 +46,25 @@ it.effect("does not deliver while muted, but keeps the items for later", () =>
     expect(state.items[0]?.deliveredAt).not.toBeNull();
   }).pipe(Effect.provide(layerTest), Effect.scoped),
 );
+
+it.effect("queues a parked voice note with its moment id and delivery reason", () =>
+  Effect.gen(function* () {
+    const service = yield* TessNotificationService.TessNotificationService;
+    yield* service.enqueue({
+      kind: "parked",
+      summary: "Question parked while others were present",
+      momentId: "moment-42",
+      reason: "Parked from the voice scene; delivered at a natural break.",
+      dedupeKey: "parked:moment-42",
+    });
+
+    const state = yield* service.state;
+    expect(state.items).toHaveLength(1);
+    expect(state.items[0]).toMatchObject({
+      kind: "parked",
+      momentId: "moment-42",
+      reason: "Parked from the voice scene; delivered at a natural break.",
+    });
+    expect((yield* service.deliverDue).map((item) => item.momentId)).toEqual(["moment-42"]);
+  }).pipe(Effect.provide(layerTest), Effect.scoped),
+);

@@ -16,13 +16,14 @@ import {
   getTessMindLocalModels,
   getTessMindRoles,
   getTessMindSettings,
-  getTessMindSoftCheckThresholds,
+  getTessMindSceneThresholds,
+  getTessMindSceneTolerance,
   getTessMindWeekly,
   getTessRsiApprovalPage,
   decideTessRsiProposal,
   setTessRsiKillSwitch,
   rollbackTessRsiProposal,
-  recordTessMindSoftCheck,
+  recordTessMindSceneDecision,
   listTessMindSkills,
   listTessMindTraits,
   reportTessMindVoiceAffect,
@@ -62,6 +63,7 @@ import {
   listTessRuntimeSessions,
   maintainTessRuntimeSession,
   pauseTessRuntimeActivity,
+  parkTessVoiceNotification,
   pinTessRuntimeMemory,
   previewTessRuntimeContext,
   readTessRuntimeSession,
@@ -207,23 +209,36 @@ describe("Tess runtime client", () => {
     ],
     [
       "POST",
-      "/api/tess/mind/soft-checks",
+      "/api/tess/mind/scene-decisions",
       (c: PreparedConnection, f: Fetch) =>
-        recordTessMindSoftCheck(
+        recordTessMindSceneDecision(
           c,
-          { outcome: "yes", confidence: 0.8, topic: "builds", app: "Terminal", activity: "coding" },
+          {
+            moment_id: "moment-1",
+            scene_state: "owner_alone",
+            decision: "answer",
+            reaction: "engaged",
+            topic: "builds",
+            app: "Terminal",
+          },
           f,
         ),
     ],
     [
       "GET",
-      "/api/tess/mind/soft-checks/thresholds?topic=builds&app=Terminal&activity=coding",
+      "/api/tess/mind/scene-decisions/thresholds",
+      (c: PreparedConnection, f: Fetch) => getTessMindSceneThresholds(c, f),
+    ],
+    [
+      "GET",
+      "/api/tess/mind/scene-decisions/tolerance?scene_state=owner_alone",
+      (c: PreparedConnection, f: Fetch) => getTessMindSceneTolerance(c, "owner_alone", f),
+    ],
+    [
+      "POST",
+      "/api/tess/runtime/notifications/park",
       (c: PreparedConnection, f: Fetch) =>
-        getTessMindSoftCheckThresholds(
-          c,
-          { topic: "builds", app: "Terminal", activity: "coding" },
-          f,
-        ),
+        parkTessVoiceNotification(c, { text: "Park this", moment_id: "moment-1" }, f),
     ],
     [
       "POST",

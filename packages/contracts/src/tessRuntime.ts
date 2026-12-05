@@ -59,6 +59,7 @@ export const TESS_RUNTIME_SESSION_COMPACT_PATH = "/api/tess/runtime/sessions/com
 export const TESS_RUNTIME_NOTIFICATIONS_PATH = "/api/tess/runtime/notifications";
 export const TESS_RUNTIME_NOTIFICATIONS_CLEAR_PATH = "/api/tess/runtime/notifications/clear";
 export const TESS_RUNTIME_NOTIFICATIONS_MUTE_PATH = "/api/tess/runtime/notifications/mute";
+export const TESS_RUNTIME_NOTIFICATIONS_PARK_PATH = "/api/tess/runtime/notifications/park";
 export const TESS_RUNTIME_NOTIFICATIONS_EVENTS_PATH = "/api/tess/runtime/notifications/events";
 export const TESS_RUNTIME_TURN_QUEUE_PATH = "/api/tess/runtime/turn-queue";
 export const TESS_RUNTIME_TURN_QUEUE_ACTION_PATH = "/api/tess/runtime/turn-queue/action";
@@ -1256,6 +1257,7 @@ export const TessDelegatedNotificationKind = Schema.Literals([
   "failed",
   "needs_input",
   "question",
+  "parked",
 ]);
 export type TessDelegatedNotificationKind = typeof TessDelegatedNotificationKind.Type;
 export const TessDelegatedNotification = Schema.Struct({
@@ -1264,6 +1266,8 @@ export const TessDelegatedNotification = Schema.Struct({
   dedupeKey: Schema.String,
   threadId: Schema.NullOr(Schema.String),
   taskId: Schema.NullOr(Schema.String),
+  momentId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  reason: Schema.optionalKey(Schema.NullOr(Schema.String)),
   summary: Schema.String,
   createdAt: Schema.String,
   deliveredAt: Schema.NullOr(Schema.String),
@@ -1279,6 +1283,16 @@ export const TessNotificationQueueResponse = Schema.Struct({ state: TessNotifica
 export type TessNotificationQueueResponse = typeof TessNotificationQueueResponse.Type;
 export const TessNotificationMuteRequest = Schema.Struct({ muted: Schema.Boolean });
 export type TessNotificationMuteRequest = typeof TessNotificationMuteRequest.Type;
+export const TessVoiceParkRequest = Schema.Struct({
+  text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000)),
+  moment_id: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(160)))),
+});
+export type TessVoiceParkRequest = typeof TessVoiceParkRequest.Type;
+export const TessVoiceParkResponse = Schema.Struct({
+  parked: Schema.Literal(true),
+  state: TessNotificationQueueState,
+});
+export type TessVoiceParkResponse = typeof TessVoiceParkResponse.Type;
 export const TessNotificationEvent = Schema.Union([
   Schema.Struct({ type: Schema.Literal("notification_queued"), item: TessDelegatedNotification }),
   Schema.Struct({
