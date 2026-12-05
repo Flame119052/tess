@@ -1,7 +1,7 @@
 name: Fork Release
 
-# Publish Nightly from the source commit selected by t3-ship. The Mac build is unsigned, so its
-# update button reads this repository's release feed and t3-ship installs what it offers.
+# Publish Nightly from the source commit selected by tess-ship. The Mac build is unsigned, so its
+# update button reads this repository's release feed and tess-ship installs what it offers.
 
 on:
   workflow_dispatch:
@@ -138,7 +138,7 @@ jobs:
       resource_key: darwin-arm64
       launch_check: true
       # electron-updater reads the feed to offer the version and its notes; the app hands the
-      # download and install to t3-ship, which can replace an ad-hoc-signed bundle.
+      # download and install to tess-ship, which can replace an ad-hoc-signed bundle.
       update_feed: true
 
   publish:
@@ -172,7 +172,7 @@ jobs:
           merge-multiple: true
           path: release-assets
 
-      # t3-ship checks the Mac update zip against this file before it stages it.
+      # tess-ship checks the Mac update zip against this file before it stages it.
       - name: Write Mac update checksum
         working-directory: release-assets
         run: |

@@ -21,9 +21,9 @@ describe("formatForkReleaseNoteEntries", () => {
     const lines = formatForkReleaseNoteEntries(
       commitEntries([
         "fix(fork): fork releases carry T3 Connect's public sign-in config",
-        "fix(fork): t3-ship remembers launch checks that failed",
+        "fix(fork): tess-ship remembers launch checks that failed",
         "fix(fork): a failed release typecheck names its failing tasks",
-        "fix(desktop): t3-ship handoff tests typecheck again",
+        "fix(desktop): tess-ship handoff tests typecheck again",
         "fix(fork): release typecheck runs one package at a time so it stops running out of memory",
         "test(server): reproduce stale peer loopback routes",
         "fix(server): remove stale peer loopback routes",

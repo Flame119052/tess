@@ -50,9 +50,9 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
     const result = normalizeDesktopUpdateReleaseNotes(
       `<ul>
 <li>fix(fork): fork releases carry public build config</li>
-<li>fix(fork): t3-ship remembers launch checks that failed</li>
+<li>fix(fork): tess-ship remembers launch checks that failed</li>
 <li>fix(fork): a failed release typecheck names its failing tasks</li>
-<li>fix(desktop): t3-ship handoff tests typecheck again</li>
+<li>fix(desktop): tess-ship handoff tests typecheck again</li>
 <li>fix(fork): release typecheck runs one package at a time so it stops running out of memory</li>
 <li>test(server): reproduce stale peer loopback routes</li>
 <li>fix(server): remove stale peer loopback routes</li>

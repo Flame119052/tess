@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Proves release selection, staging and the merge plumbing without touching GitHub.
-source "${0:A:h}/t3-ship"
-tmp=$(mktemp -d /private/tmp/t3-ship-update.XXXXXXXX)
+source "${0:A:h}/tess-ship"
+tmp=$(mktemp -d /private/tmp/tess-ship-update.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 
 STATE="$tmp/state"
@@ -9,7 +9,7 @@ STAGED="$STATE/staged"
 PENDING="$STATE/pending"
 FAILED_ATTEMPTS="$STATE/failed-attempts"
 APP="$tmp/$APP_NAME"
-LOG="$STATE/ship.log"
+LOG="$STATE/tess-ship.log"
 mkdir -p "$STATE"
 APP_IS_RUNNING=0
 
@@ -183,11 +183,11 @@ print 'PASS offer_install starts no waiter when the app is not running'
 APP_IS_RUNNING=0
 
 # The plist launchd runs.
-BIN="$tmp/bin/t3-ship"
+BIN="$tmp/bin/tess-ship"
 render_plist "$tmp/agent.plist"
 /usr/bin/plutil -lint "$tmp/agent.plist" >/dev/null || die "the rendered plist does not lint"
 grep -Fq "<string>$BIN</string>" "$tmp/agent.plist" || die "the plist does not run the installed tool"
-grep -Fq "$STATE/check.log" "$tmp/agent.plist" || die "the plist does not log to the state directory"
+grep -Fq "$STATE/tess-ship-check.log" "$tmp/agent.plist" || die "the plist does not log to the state directory"
 print 'PASS the rendered launchd plist lints'
 
 # --- a version that keeps failing its launch check is not staged again --------
@@ -306,7 +306,8 @@ git -C "$repo" config user.email fixture@example.com
 git -C "$repo" symbolic-ref HEAD refs/heads/main
 git -C "$repo" remote add origin "$origin"
 mkdir -p "$repo/scripts/fork"
-print -r -- 'old tool' >"$repo/scripts/fork/t3-ship"
+print -r -- 'tool' >"$repo/scripts/fork/tess-ship"
+print -r -- 'shim' >"$repo/scripts/fork/t3-ship"
 print -r -- 'base' >"$repo/base"
 git -C "$repo" add -A
 git -C "$repo" commit --quiet -m base
@@ -329,7 +330,7 @@ branch_tree=$(git -C "$repo" rev-parse feature^{tree})
 print 'PASS merge creates a two-parent commit with the branch content'
 
 git -C "$repo" checkout --quiet --orphan orphan
-rm -f "$repo/base" "$repo/fix" "$repo/scripts/fork/t3-ship"
+rm -f "$repo/base" "$repo/fix" "$repo/scripts/fork/tess-ship" "$repo/scripts/fork/t3-ship"
 print -r -- 'elsewhere' >"$repo/elsewhere"
 git -C "$repo" add -A
 git -C "$repo" commit --quiet -m 'unrelated work'

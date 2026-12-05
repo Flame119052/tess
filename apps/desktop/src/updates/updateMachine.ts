@@ -152,7 +152,7 @@ export function reduceDesktopUpdateStateOnNoUpdate(
   };
 }
 
-// Null means the downloader reports no progress, as t3-ship's staging does.
+// Null means the downloader reports no progress, as tess-ship's staging does.
 export function reduceDesktopUpdateStateOnDownloadStart(
   state: DesktopUpdateState,
   downloadPercent: number | null = 0,

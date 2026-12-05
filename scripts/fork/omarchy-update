@@ -1,6 +1,6 @@
 #!/bin/bash
-# Keeps T3 Code on omarchy on the newest release of Krish's fork (t3-ship publishes one per Mac build).
-# Installed as ~/.local/bin/t3-omarchy-update, run by the t3-omarchy-update.timer user unit.
+# Keeps T3 Code on omarchy on the newest release of Krish's fork (tess-ship publishes one per Mac build).
+# Installed as ~/.local/bin/tess-omarchy-update, run by the tess-omarchy-update.timer user unit.
 # The app runs extracted, never from the AppImage itself: the FUSE mount under /tmp can vanish and kill it
 # (SIGBUS, 2026-11-26). A new version is unpacked beside the old one and the `current` link is switched;
 # the running app keeps its files and the new one starts the next time T3 Code opens.
@@ -55,7 +55,53 @@ fi
 # that version, and an entry that ran the AppImage died with its FUSE mount. Both are repaired here,
 # on every run, because the timer is the only thing on this machine that knows where the app lives.
 mkdir -p "$HOME/.local/bin" "$HOME/.config/systemd/user"
-run="$HOME/.local/bin/t3-omarchy-run"
+
+write_forwarding_shim() { # $1=legacy path, $2=new path
+  local target="$1" delegate="$2" tmp
+  tmp="$target.new.$$"
+  cat >"$tmp" <<SHIM
+#!/bin/bash
+exec "\$HOME/.local/bin/$(basename "$delegate")" "\$@"
+SHIM
+  chmod 755 "$tmp"
+  mv -f "$tmp" "$target"
+}
+
+update_bin="$HOME/.local/bin/tess-omarchy-update"
+legacy_update_bin="$HOME/.local/bin/t3-omarchy-update"
+self="${BASH_SOURCE[0]}"
+if [[ "$self" != "$update_bin" && -f "$self" ]]; then
+  tmp_update="$update_bin.new.$$"
+  cp "$self" "$tmp_update"
+  chmod 755 "$tmp_update"
+  mv -f "$tmp_update" "$update_bin"
+fi
+write_forwarding_shim "$legacy_update_bin" "$update_bin"
+
+# Move hand-written updater units when this machine has them. The old unit names stay as links,
+# so an already-enabled timer or service can finish the switch-over without a gap.
+migrate_unit() { # $1=legacy unit file name, $2=new unit file name
+  local legacy="$HOME/.config/systemd/user/$1" current="$HOME/.config/systemd/user/$2"
+  if [[ -f "$current" && ! -L "$current" && -f "$legacy" && ! -L "$legacy" ]]; then
+    echo "both $legacy and $current are real files; leaving both alone" >&2
+    return 0
+  fi
+  if [[ -f "$legacy" && ! -L "$legacy" ]]; then
+    local tmp
+    tmp="$current.new.$$"
+    sed -e 's/t3-omarchy-update/tess-omarchy-update/g' -e 's/t3-omarchy-run/tess-omarchy-run/g' \
+      "$legacy" >"$tmp"
+    mv -f "$tmp" "$current"
+    ln -sfn "$2" "$legacy"
+  fi
+}
+migrate_unit t3-omarchy-update.service tess-omarchy-update.service
+migrate_unit t3-omarchy-update.timer tess-omarchy-update.timer
+systemctl --user daemon-reload 2>/dev/null || true
+
+run="$HOME/.local/bin/tess-omarchy-run"
+# Keep the app unit name as t3code.service: T3 Code's own service detection and self-update
+# know that unit name. Only the helper command it exports moves to tess-omarchy-update here.
 cat >"$HOME/.config/systemd/user/t3code.service" <<'SERVICE'
 [Unit]
 Description=T3 Code
@@ -63,7 +109,7 @@ After=graphical-session.target
 
 [Service]
 Type=simple
-Environment="T3CODE_SELF_UPDATE_COMMAND=%h/.local/bin/t3-omarchy-update --install-and-restart"
+Environment="T3CODE_SELF_UPDATE_COMMAND=%h/.local/bin/tess-omarchy-update --install-and-restart"
 Environment="T3CODE_RELEASE_BASE_URL=https://github.com/Flame119052/t3code/releases/download"
 ExecStart=%h/.local/share/t3code/current/squashfs-root/t3code
 Restart=on-failure
@@ -79,7 +125,7 @@ cat >"$run" <<'RUN'
 # A clean quit (exit 0) stays quit.
 set -euo pipefail
 app="$HOME/.local/share/t3code/current/squashfs-root/t3code"
-[[ -x "$app" ]] || { echo "t3-omarchy-run: no T3 Code at $app; run t3-omarchy-update" >&2; exit 1; }
+[[ -x "$app" ]] || { echo "tess-omarchy-run: no T3 Code at $app; run tess-omarchy-update" >&2; exit 1; }
 # A second launch is a deep link: the running app takes it and this one exits. The app may have been
 # started from the desktop entry rather than this unit, so look for any running copy of it.
 running_app() {
@@ -98,12 +144,13 @@ fi
 # The persistent unit is the normal path. This transient one is only for a machine whose updater
 # script was copied before the unit existed; either supervised shape lets an update restart the app.
 systemd-run --user --unit=t3code --collect \
-  --setenv="T3CODE_SELF_UPDATE_COMMAND=$HOME/.local/bin/t3-omarchy-update --install-and-restart" \
+  --setenv="T3CODE_SELF_UPDATE_COMMAND=$HOME/.local/bin/tess-omarchy-update --install-and-restart" \
   --setenv="T3CODE_RELEASE_BASE_URL=https://github.com/Flame119052/t3code/releases/download" \
   --property=Restart=on-failure --property=RestartSec=5 --property=TimeoutStopSec=15 \
   -- "$app" "$@" 2>/dev/null || exec "$app" "$@"
 RUN
 chmod +x "$run"
+write_forwarding_shim "$HOME/.local/bin/t3-omarchy-run" "$run"
 
 icon="$HOME/.local/share/icons/com.t3tools.T3Code.desktop.png"
 [[ -f "$icon" ]] || icon=t3code

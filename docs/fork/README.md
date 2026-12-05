@@ -14,7 +14,7 @@ and the Mac downloads it and swaps it in the next time Nightly quits.
 When Krish tells you about a problem, that is permission to fix it and ship it to his iMac. Do not ask whether to
 merge, open a PR or ship. Ask first only for:
 
-- pushing anything to GitHub yourself (the fork is public). `t3-ship merge` and `t3-ship release` push `main` and
+- pushing anything to GitHub yourself (the fork is public). `tess-ship merge` and `tess-ship release` push `main` and
   start the build; nothing else goes up, and `tess/local-voice-pipeline` never does
 - changing omarchy or paperclip-vps by hand (they update themselves, below)
 - deleting data, `sudo`, or touching his real threads (`~/.t3/userdata`)
@@ -22,7 +22,7 @@ merge, open a PR or ship. Ask first only for:
 
 ## The path
 
-1. **Your own checkout, made from local `main`.** Never edit `~/Developer/t3code`: other agents commit there. `t3-ship` itself reads and writes only that repo's `main` ref, never its files.
+1. **Your own checkout, made from local `main`.** Never edit `~/Developer/t3code`: other agents commit there. `tess-ship` itself reads and writes only that repo's `main` ref, never its files.
    - If T3 already put you in a worktree, check it is on `main`: `git merge-base --is-ancestor main HEAD`, or rebase it
      onto `main`.
    - Otherwise make one:
@@ -41,15 +41,15 @@ merge, open a PR or ship. Ask first only for:
    what is real.
 7. **Commit on your branch.** Every commit title becomes one line of the changelog Krish reads when he hovers the
    Update button, so write it for him (see "Shipping rules" below), e.g. `fix(web): new threads no longer spike CPU`.
-8. **Ship it.** `t3-ship merge fix/<slug>`. It lands the branch on `main` as one merge commit, installs the tooling,
+8. **Ship it.** `tess-ship merge fix/<slug>`. It lands the branch on `main` as one merge commit, installs the tooling,
    pushes `main`, and asks GitHub to build it.
    - If it refuses, it says why. A branch that does not contain `main` needs `git rebase main` first; a conflicting
      `origin/main` becomes its own ticket.
    - GitHub builds and publishes in about 15 minutes. The Mac notices on its own: a launchd check runs
-     `t3-ship check` every 5 minutes, which downloads the release, checks its SHA-256 and its signature, and stages it.
-   - Never run `t3-ship` from inside `~/Developer/t3code`, and never edit `/Volumes/DellSSD/t3code/ship` by hand.
+     `tess-ship check` every 5 minutes, which downloads the release, checks its SHA-256 and its signature, and stages it.
+   - Never run `tess-ship` from inside `~/Developer/t3code`, and never edit `/Volumes/DellSSD/t3code/ship` by hand.
 9. **Confirm it built.** `gh run list -R Flame119052/t3code --workflow fork-release.yml -L 1` until it finishes, then
-   `t3-ship status` must show the new version as staged (or installed). If the run failed, read
+   `tess-ship status` must show the new version as staged (or installed). If the run failed, read
    `gh run view <id> --log-failed`, fix it on a new branch and ship again: a failed release reached nobody.
 10. **Tell Krish:**
 
@@ -66,7 +66,7 @@ You run inside that app, so never quit or kill it yourself.
 
 ## Shipping rules
 
-Every agent that ships follows these. `t3-ship` enforces the ones it can; the rest are on you.
+Every agent that ships follows these. `tess-ship` enforces the ones it can; the rest are on you.
 
 **Changelog (commit titles)**
 
@@ -77,7 +77,7 @@ Every agent that ships follows these. `t3-ship` enforces the ones it can; the re
   `git reset --soft main && git commit` to rewrite your branch into clean commits.
 - Fork-only tooling uses `(fork)` as the scope; product changes use the area (`web`, `desktop`, `server`, `mobile`).
 
-**Before `t3-ship merge`**
+**Before `tess-ship merge`**
 
 - The branch contains local `main` (`git rebase main`), and your checks passed after the rebase.
 - A different-provider review is done and real findings are fixed.
@@ -85,93 +85,99 @@ Every agent that ships follows these. `t3-ship` enforces the ones it can; the re
 
 **Never**
 
-- Build the app on the iMac or DellSSD, or copy an app into `/Applications` yourself. Only `t3-ship` installs.
+- Build the app on the iMac or DellSSD, or copy an app into `/Applications` yourself. Only `tess-ship` installs.
 - Quit, kill or restart Nightly. Krish quits it, or uses the Update button.
-- Disable, delete or rename the `Fork Release` workflow, or push to GitHub other than through `t3-ship`.
-- Edit `fork-release.yml`, `release-desktop.yml` or `scripts/fork/t3-ship` as a side effect of another fix. Changing
+- Disable, delete or rename the `Fork Release` workflow, or push to GitHub other than through `tess-ship`.
+- Edit `fork-release.yml`, `release-desktop.yml` or `scripts/fork/tess-ship` as a side effect of another fix. Changing
   how shipping works is its own ticket, and its tests (`scripts/fork/test-mac-install`,
-  `scripts/fork/test-mac-update`) must pass.
-- Run `t3-ship hold`, `rollback` or `setup` unless that is the task. If you `hold`, say so and `resume` when done.
-- Touch `~/.t3/userdata`, `~/.t3-ship`, or the launchd agent by hand.
+  `scripts/fork/test-mac-update`, `scripts/fork/tess-ship.test.zsh`) must pass.
+- Run `tess-ship hold`, `rollback` or `setup` unless that is the task. If you `hold`, say so and `resume` when done.
+- Touch `~/.t3/userdata`, `~/.tess-ship`, or the launchd agent by hand.
 
 **When you report**
 
-- What was wrong, what changed, the proof, the version that carries it (`t3-ship status`), and: "Click Update in
+- What was wrong, what changed, the proof, the version that carries it (`tess-ship status`), and: "Click Update in
   Nightly, or quit it (Cmd+Q); it reopens on the new version."
 
-## `t3-ship`
+## `tess-ship`
 
-| Command                   | What it does                                                                          |
-| ------------------------- | ------------------------------------------------------------------------------------- |
-| `t3-ship merge <branch>`  | Land a finished branch on `main` as one merge commit, push it, start the GitHub build |
-| `t3-ship sync`            | Merge Theo's latest (`origin/main`) into `main`. A conflict becomes its own ticket.   |
-| `t3-ship release`         | Push `main` as it is and start the build                                              |
-| `t3-ship release --retry` | Ask GitHub again for the last version, if it never published                          |
-| `t3-ship check`           | Download, verify and stage a newer release (launchd runs this every 5 minutes)        |
-| `t3-ship status`          | What the app runs, what is staged, what is on `main` but not in the app yet           |
-| `t3-ship install`         | Start the waiter that installs the staged build on the next quit                      |
-| `t3-ship recover`         | Finish recording an interrupted install after Nightly starts healthy                  |
-| `t3-ship rollback`        | Restore the previous app with Nightly closed                                          |
-| `t3-ship hold`            | Stop checking for and installing updates                                              |
-| `t3-ship resume`          | Allow them again, and forget a version that kept failing its launch check             |
-| `t3-ship setup`           | Install this tool, its signing certificate and its 5-minute launchd check (once)      |
+| Command                     | What it does                                                                          |
+| --------------------------- | ------------------------------------------------------------------------------------- |
+| `tess-ship merge <branch>`  | Land a finished branch on `main` as one merge commit, push it, start the GitHub build |
+| `tess-ship sync`            | Merge Theo's latest (`origin/main`) into `main`. A conflict becomes its own ticket.   |
+| `tess-ship release`         | Push `main` as it is and start the build                                              |
+| `tess-ship release --retry` | Ask GitHub again for the last version, if it never published                          |
+| `tess-ship check`           | Download, verify and stage a newer release (launchd runs this every 5 minutes)        |
+| `tess-ship status`          | What the app runs, what is staged, what is on `main` but not in the app yet           |
+| `tess-ship install`         | Start the waiter that installs the staged build on the next quit                      |
+| `tess-ship recover`         | Finish recording an interrupted install after Nightly starts healthy                  |
+| `tess-ship rollback`        | Restore the previous app with Nightly closed                                          |
+| `tess-ship hold`            | Stop checking for and installing updates                                              |
+| `tess-ship resume`          | Allow them again, and forget a version that kept failing its launch check             |
+| `tess-ship setup`           | Install this tool, its signing certificate and its 5-minute launchd check (once)      |
 
 The installer copies and verifies the entire app on the internal disk before swapping it into
 `/Applications` in one operation. If a shutdown interrupts the copy, the previous app is still
-installed. If a shutdown follows the swap, open Nightly and run `t3-ship recover` after it starts.
-If Nightly cannot open, quit it if necessary and run `t3-ship rollback` from Terminal. A failed
+installed. If a shutdown follows the swap, open Nightly and run `tess-ship recover` after it starts.
+If Nightly cannot open, quit it if necessary and run `tess-ship rollback` from Terminal. A failed
 update keeps the pre-update database backup. Rollback swaps the app bundles and leaves the live
-database in place. See `~/.t3-ship/ship.log`, `~/.t3-ship/check.log` or run `t3-ship status`.
+database in place. See `~/.tess-ship/tess-ship.log`, `~/.tess-ship/tess-ship-check.log` or run `tess-ship status`.
+
+The first `tess-ship` run moves `~/.t3-ship` to `~/.tess-ship` and leaves `~/.t3-ship` as a link, so an old waiter
+or app build still reads the same state. `~/.local/bin/t3-ship` stays as a small forwarding shim to
+`~/.local/bin/tess-ship`; the first run also retires `com.krish.t3-ship` and loads `com.krish.tess-ship`, so exactly
+one launchd agent runs the 5-minute check. If both state directories are real directories, nothing is moved or
+deleted: the run uses `~/.tess-ship` and logs a warning.
 
 ## Mac updates from GitHub
 
-`fork-release.yml` builds Nightly from the `main` commit `t3-ship` records. Everything runs on GitHub's free
+`fork-release.yml` builds Nightly from the `main` commit `tess-ship` records. Everything runs on GitHub's free
 runners, so the iMac builds nothing and needs no Apple Developer ID.
 
 - `typecheck` runs `vp run typecheck` on that commit.
 - `desktop_linux_x64` builds the AppImage and the `t3` server archive for omarchy and paperclip-vps.
 - `desktop_mac_arm64` builds the Mac app on `macos-26` with no Apple credentials. It is ad-hoc signed, so Electron's
   own installer rejects it by design: the release carries `app-update.yml` naming this repository so the app's
-  **Update** button works, but `t3-ship` installs what the feed offers instead of Electron.
+  **Update** button works, but `tess-ship` installs what the feed offers instead of Electron.
 - `publish` writes `T3-Code-<version>-arm64.zip.sha256` beside the zip, writes the release notes from the commits
   since the previous Nightly tag, checks that `nightly-mac.yml` (the feed the app reads) came out of the Mac build,
   then creates the prerelease. It runs only if all three jobs pass.
 
-`t3-ship check` takes the newest non-draft release that has both `T3-Code-<version>-arm64.zip` and its `.sha256`,
+`tess-ship check` takes the newest non-draft release that has both `T3-Code-<version>-arm64.zip` and its `.sha256`,
 compares it with the installed `CFBundleShortVersionString`, and stages it only when it is newer, the internal disk has
 2 GB free, the checksum matches, and the app inside has the right bundle id, the right version, a valid signature and
 no update feed except this fork's own. A version that failed its launch check is staged one more time (a slow first
-start can be bad luck); after a second failure `check` refuses it until `t3-ship resume` or a newer release, so one
-broken build cannot be re-offered forever. Run `t3-ship setup` once per machine: it installs the tool to
-`~/.local/bin/t3-ship`, makes the local signing certificate below, and loads
-`~/Library/LaunchAgents/com.krish.t3-ship.plist`.
+start can be bad luck); after a second failure `check` refuses it until `tess-ship resume` or a newer release, so one
+broken build cannot be re-offered forever. Run `tess-ship setup` once per machine: it installs the tool to
+`~/.local/bin/tess-ship` (with the compatibility shim at `~/.local/bin/t3-ship`), makes the local signing certificate below, and loads
+`~/Library/LaunchAgents/com.krish.tess-ship.plist`.
 
 ### One signature across updates
 
 macOS ties the permissions Krish grants (microphone, screen recording, folders) to the app's code signature. GitHub's
 builds are ad-hoc signed, so each one looked like a new app and every update asked for them again. After checking
-GitHub's signature, `t3-ship check` re-signs the staged app with a local certificate, "T3 Code Fork Signing": first the
+GitHub's signature, `tess-ship check` re-signs the staged app with a local certificate, "T3 Code Fork Signing": first the
 helper programs and native modules under `Contents/Resources`, then the app and its frameworks. The app's identity is
 then its bundle id plus that certificate, which stays the same from build to build.
 
-- The certificate is self-signed and lives in its own keychain, `~/.t3-ship/signing/t3-ship.keychain-db`, unlocked by
-  a random password in `~/.t3-ship/signing/keychain-password` (owner-only). The 5-minute launchd check signs with no
+- The certificate is self-signed and lives in its own keychain, `~/.tess-ship/signing/t3-ship.keychain-db`, unlocked by
+  a random password in `~/.tess-ship/signing/keychain-password` (owner-only). The 5-minute launchd check signs with no
   keychain prompt. The key never leaves the iMac, and the keychain is not in the login keychain's search list.
 - If the certificate is missing or signing fails, `check` stages GitHub's ad-hoc build and says so in the log; updates
-  never block on signing. `t3-ship setup` makes the certificate if it is missing.
+  never block on signing. `tess-ship setup` makes the certificate if it is missing.
 - The first signed build asks for permissions once more; later builds keep them. Deleting the certificate or its
-  keychain resets every grant again, so keep `~/.t3-ship/signing` when cleaning up.
-- Another Mac makes its own certificate with `t3-ship setup`; permissions are per machine anyway.
+  keychain resets every grant again, so keep `~/.tess-ship/signing` when cleaning up.
+- Another Mac makes its own certificate with `tess-ship setup`; permissions are per machine anyway.
 
 ## The Update button in Nightly
 
 Nightly shows the update button and the changelog on hover, like any T3 Code build. The version and notes come from
 `Flame119052/t3code`'s releases; the hover lists the commits since the Nightly release before the offered one.
 
-- **Update** runs `t3-ship check` and waits for it to stage the offered version - the same work the 5-minute check
-  does. It shows "Downloading update" with no percentage, because t3-ship reports none. If t3-ship cannot stage it
+- **Update** runs `tess-ship check` and waits for it to stage the offered version - the same work the 5-minute check
+  does. It shows "Downloading update" with no percentage, because tess-ship reports none. If tess-ship cannot stage it
   within ten minutes, the button says so and offers a retry. A version that has failed its launch check twice is
-  refused the moment the button is pressed, with the reason and `t3-ship resume` as the way out, instead of staging
+  refused the moment the button is pressed, with the reason and `tess-ship resume` as the way out, instead of staging
   a build that would roll back on the next quit.
 - **Restart and install** starts the waiter if none is running, then quits the app the way Cmd+Q does, so backends
   and tunnels stop cleanly; the waiter swaps the staged build in and reopens Nightly. Electron's macOS installer
@@ -184,13 +190,13 @@ The fork release also includes the Linux server archive and AppImage.
 "Update everything" on the Mac moves every machine here that is behind, and each machine's own row in the update
 dialog does the same for that machine. A machine updates in whichever of these ways applies:
 
-| How the server runs                                          | What updates it                                                                  |
-| ------------------------------------------------------------ | -------------------------------------------------------------------------------- |
-| The desktop app's own backend (the iMac)                     | the desktop app's update, on its track                                           |
-| omarchy's desktop app                                        | `t3-omarchy-update --install-and-restart`, named by `T3CODE_SELF_UPDATE_COMMAND` |
-| `t3 service install` — the unit runs `t3 __service-launcher` | T3 Code's service launcher, which restarts the server itself                     |
-| Any other install that sets `T3CODE_SELF_UPDATE_COMMAND`     | that command, after T3 Code stages the release and points `t3` at it             |
-| Anything else                                                | nothing: the row says "needs a manual update" and why                            |
+| How the server runs                                          | What updates it                                                                    |
+| ------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| The desktop app's own backend (the iMac)                     | the desktop app's update, on its track                                             |
+| omarchy's desktop app                                        | `tess-omarchy-update --install-and-restart`, named by `T3CODE_SELF_UPDATE_COMMAND` |
+| `t3 service install` — the unit runs `t3 __service-launcher` | T3 Code's service launcher, which restarts the server itself                       |
+| Any other install that sets `T3CODE_SELF_UPDATE_COMMAND`     | that command, after T3 Code stages the release and points `t3` at it               |
+| Anything else                                                | nothing: the row says "needs a manual update" and why                              |
 
 `T3CODE_SELF_UPDATE_COMMAND` is for an install T3 Code cannot restart by itself, such as a hand-written unit that
 runs `~/.local/bin/t3` directly. T3 Code downloads and verifies the release, moves the `t3` launcher to it, runs the
@@ -203,17 +209,19 @@ track or on a preview build still skip, with the reason on the row.
   on the Mac updates it to the Mac's version. The unit starts the launcher, so T3 Code restarts it itself and it
   needs no updater command.
 - **omarchy** runs the desktop app unpacked under `~/.local/share/t3code/current/` (never the AppImage itself: its
-  FUSE mount can vanish and kill the app). The `t3-omarchy-update.timer` user timer runs `scripts/fork/omarchy-update`
+  FUSE mount can vanish and kill the app). The `tess-omarchy-update.timer` user timer runs `scripts/fork/omarchy-update`
   every 15 minutes: it unpacks a new release beside the old one and points `current` at it. The new version runs the
   next time T3 Code starts there.
-  The same run installs the only launcher, `~/.local/bin/t3-omarchy-run`, the `t3code.service` user unit, and the
-  `t3code.desktop` entry that calls the launcher, so no menu entry pins a version the cleanup then deletes. The unit
+  The same run installs the only launcher, `~/.local/bin/tess-omarchy-run` (with forwarding shims at the old
+  `t3-omarchy-*` paths), the `t3code.service` user unit, and the
+  `t3code.desktop` entry that calls the launcher, so no menu entry pins a version the cleanup then deletes. `t3code.service`
+  keeps its name because the server's own self-update, restart and service detection know that unit. The unit
   exports `T3CODE_SELF_UPDATE_COMMAND` and `T3CODE_RELEASE_BASE_URL` (the fork's releases, as on paperclip-vps;
   without it a remote update fetches upstream's server archive, which has no fork version) and runs the app with `Restart=on-failure`: an OOM kill or a crash brings it
   back within seconds, quitting the app (exit 0) stays quit, and a remote update runs
-  `t3-omarchy-update --install-and-restart <version>` so the machine swaps `current` and restarts into that exact
-  release. `t3-omarchy-update` is not inside the release, so it is installed by hand: copy it to `~/.local/bin/`
-  after changing it here.
+  `tess-omarchy-update --install-and-restart <version>` so the machine swaps `current` and restarts into that exact
+  release. `tess-omarchy-update` is not inside the release, so it is installed by hand: copy it to
+  `~/.local/bin/tess-omarchy-update` after changing it here.
 
 ## Providers
 
@@ -237,8 +245,8 @@ newest version beside the old one and points the instance at it.
 
 - `main`: what the app runs. It is Theo's code plus Krish's shipped changes.
 - `tess/local-voice-pipeline`: the Tess voice work. It is not in the app until Krish says to ship it.
-- `origin/main`: the fork on GitHub. `t3-ship` pushes `main` there, and `.github/workflows/upstream-sync.yml` merges
-  Theo's `main` into it daily; `t3-ship sync` brings that back.
+- `origin/main`: the fork on GitHub. `tess-ship` pushes `main` there, and `.github/workflows/upstream-sync.yml` merges
+  Theo's `main` into it daily; `tess-ship sync` brings that back.
 
 ## T3 Connect is deleted, not switched off
 
@@ -277,4 +285,4 @@ There is no standing Dev app and no copy of his threads.
 - Never copy `~/.t3/userdata` into a test app. A test needs a thread, so create one there.
 - When Krish should see a change before it ships (a visual change, say), start the dev app from your
   worktree with a fresh `--home-dir`, tell him it is open, and stop it after he looks.
-- Then ship with `t3-ship merge`. If something is in Nightly, it shipped; if not, it hasn't.
+- Then ship with `tess-ship merge`. If something is in Nightly, it shipped; if not, it hasn't.

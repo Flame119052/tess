@@ -224,7 +224,7 @@ const layerDesktopApplication = Layer.mergeAll(
       Layer.provide(DesktopUpdatePolicy.layer),
       // The same layer as the foundation's, so the policy is still read once.
       Layer.provide(DesktopManagedPolicy.layer),
-      // This Mac build hands its download and install to t3-ship.
+      // This Mac build hands its download and install to tess-ship.
       Layer.provide(DesktopShipHandoff.layer),
     ),
   ),

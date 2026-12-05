@@ -3,7 +3,7 @@
 setopt err_exit pipe_fail no_unset
 
 SELF_TEST=${0:A}
-SCRIPT="${0:A:h}/t3-ship"
+SCRIPT="${0:A:h}/tess-ship"
 
 make_bundle() {
   local target="$1" version="$2"
@@ -154,7 +154,7 @@ if [[ "${1:-}" == __scenario ]]; then
   exit 0
 fi
 
-TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/t3-ship-test.XXXXXXXX")
+TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/tess-ship-test.XXXXXXXX")
 trap 'rm -rf "$TEST_ROOT"' EXIT
 
 line_count() {
@@ -220,7 +220,7 @@ validate_success_case() {
   open_count=$(line_count "$root/opens")
   [[ "$output_text" == *"installed 1.1.0"* ]] ||
     { case_failed "$root" "$name" "the install did not finish"; return 1; }
-  [[ "$(head -1 "$root/notifications" 2>/dev/null)" == "Updating T3 Code to 1.1.0…" ]] ||
+  [[ "$(head -1 "$root/notifications" 2>/dev/null)" == "Updating Tess to 1.1.0…" ]] ||
     { case_failed "$root" "$name" "the quit did not announce the update before installing"; return 1; }
   [[ "$notifications_text" == *"Updated to 1.1.0"* ]] ||
     { case_failed "$root" "$name" "the success notification was not shown"; return 1; }
@@ -320,6 +320,134 @@ run_case() {
   return "$result"
 }
 
+
+run_state_move_case() {
+  local name="state-move-is-once-and-keeps-a-legacy-link"
+  local root="$TEST_ROOT/$name"
+  mkdir -p "$root/home/.t3-ship/signing"
+  print -r -- "kept" >"$root/home/.t3-ship/signing/marker"
+
+  if ! HOME="$root/home" /bin/zsh "$SCRIPT" hold >"$root/first-output" 2>&1; then
+    case_failed "$root" "$name" "the first tess-ship run failed"
+    return 1
+  fi
+  [[ -f "$root/home/.tess-ship/signing/marker" ]] ||
+    { case_failed "$root" "$name" "the signing marker did not move"; return 1; }
+  [[ -L "$root/home/.t3-ship" ]] ||
+    { case_failed "$root" "$name" "the legacy path is not a symlink"; return 1; }
+  [[ "$(readlink "$root/home/.t3-ship")" == "$root/home/.tess-ship" ]] ||
+    { case_failed "$root" "$name" "the legacy symlink points somewhere else"; return 1; }
+
+  local before after
+  before=$(/usr/bin/stat -f %i "$root/home/.tess-ship")
+  if ! HOME="$root/home" /bin/zsh "$SCRIPT" hold >"$root/second-output" 2>&1; then
+    case_failed "$root" "$name" "the second tess-ship run failed"
+    return 1
+  fi
+  after=$(/usr/bin/stat -f %i "$root/home/.tess-ship")
+  [[ "$before" == "$after" ]] ||
+    { case_failed "$root" "$name" "the second run replaced the state directory"; return 1; }
+  [[ "$(cat "$root/second-output")" != *"moved the ship state"* ]] ||
+    { case_failed "$root" "$name" "the second run repeated the move"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
+run_both_state_dirs_case() {
+  local name="both-state-directories-are-left-alone"
+  local root="$TEST_ROOT/$name"
+  mkdir -p "$root/home/.t3-ship/signing" "$root/home/.tess-ship/signing"
+  print -r -- "legacy" >"$root/home/.t3-ship/signing/marker"
+  print -r -- "current" >"$root/home/.tess-ship/signing/marker"
+
+  if ! HOME="$root/home" /bin/zsh "$SCRIPT" hold >"$root/output" 2>&1; then
+    case_failed "$root" "$name" "the tess-ship run failed"
+    return 1
+  fi
+  [[ ! -L "$root/home/.t3-ship" && ! -L "$root/home/.tess-ship" ]] ||
+    { case_failed "$root" "$name" "one directory was replaced by a symlink"; return 1; }
+  [[ "$(cat "$root/home/.t3-ship/signing/marker")" == legacy &&
+     "$(cat "$root/home/.tess-ship/signing/marker")" == current ]] ||
+    { case_failed "$root" "$name" "one state directory was overwritten"; return 1; }
+  [[ -f "$root/home/.tess-ship/hold" && ! -e "$root/home/.t3-ship/hold" ]] ||
+    { case_failed "$root" "$name" "the run did not use the tess-ship state directory"; return 1; }
+  [[ "$(cat "$root/output")" == *"both "*" are real directories"* ]] ||
+    { case_failed "$root" "$name" "the warning was not logged"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
+run_shim_case() {
+  local name="legacy-shim-installs-and-execs-tess-ship"
+  local root="$TEST_ROOT/$name"
+  local repo="$root/repo" shim="${SELF_TEST:h}/t3-ship"
+  mkdir -p "$repo/scripts/fork" "$root/home"
+  cat >"$repo/scripts/fork/tess-ship" <<PAYLOAD
+#!/bin/zsh
+print -r -- "\$*" >"$root/executed"
+PAYLOAD
+  chmod 755 "$repo/scripts/fork/tess-ship"
+  git -C "$repo" init -q -b main
+  git -C "$repo" add scripts/fork/tess-ship
+  git -C "$repo" -c user.name=Tess -c user.email=tess@example.com commit -qm init
+
+  if ! HOME="$root/home" TESS_SHIP_REPO_DIR="$repo" /bin/zsh "$shim" check now >"$root/output" 2>&1; then
+    case_failed "$root" "$name" "the shim run failed"
+    return 1
+  fi
+  [[ -x "$root/home/.local/bin/tess-ship" ]] ||
+    { case_failed "$root" "$name" "tess-ship was not installed executable"; return 1; }
+  /usr/bin/cmp -s "$root/home/.local/bin/tess-ship" "$repo/scripts/fork/tess-ship" ||
+    { case_failed "$root" "$name" "the installed tess-ship does not match main"; return 1; }
+  [[ "$(cat "$root/executed" 2>/dev/null)" == "check now" ]] ||
+    { case_failed "$root" "$name" "the shim did not exec tess-ship with its arguments"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
+
+run_install_self_case() {
+  local name="install-self-installs-tess-ship-and-the-legacy-shim"
+  local root="$TEST_ROOT/$name"
+  local repo="$root/repo"
+  mkdir -p "$repo/scripts/fork" "$root/home"
+  print -r -- 'new tool' >"$repo/scripts/fork/tess-ship"
+  print -r -- 'forwarding shim' >"$repo/scripts/fork/t3-ship"
+  git -C "$repo" init -q -b main
+  git -C "$repo" add scripts/fork/tess-ship scripts/fork/t3-ship
+  git -C "$repo" -c user.name=Tess -c user.email=tess@example.com commit -qm init
+
+  if ! HOME="$root/home" /bin/zsh -c 'source "$1"; REPO_DIR="$2"; install_self' \
+      zsh "$SCRIPT" "$repo" >"$root/output" 2>&1; then
+    case_failed "$root" "$name" "install_self failed"
+    return 1
+  fi
+  [[ -x "$root/home/.local/bin/tess-ship" && -x "$root/home/.local/bin/t3-ship" ]] ||
+    { case_failed "$root" "$name" "both tools were not installed executable"; return 1; }
+  [[ "$(cat "$root/home/.local/bin/tess-ship")" == "new tool" &&
+     "$(cat "$root/home/.local/bin/t3-ship")" == "forwarding shim" ]] ||
+    { case_failed "$root" "$name" "the installed contents do not match main"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
+
+run_state_env_case() {
+  local name="tess-ship-state-env-wins-over-the-legacy-fallback"
+  local root="$TEST_ROOT/$name"
+  mkdir -p "$root/home"
+
+  if ! HOME="$root/home" TESS_SHIP_STATE="$root/tess-state" T3_SHIP_STATE="$root/legacy-state" \
+      /bin/zsh "$SCRIPT" hold >"$root/output" 2>&1; then
+    case_failed "$root" "$name" "the tess-ship run failed"
+    return 1
+  fi
+  [[ -f "$root/tess-state/hold" && ! -e "$root/legacy-state/hold" ]] ||
+    { case_failed "$root" "$name" "TESS_SHIP_STATE did not choose the state directory"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
 failed=0
 run_case "rolled-back-install-stays-closed" failure validate_failure_case || failed=1
 run_case "successful-install-reopens" success validate_success_case || failed=1
@@ -327,5 +455,10 @@ run_case "aborted-install-stays-closed" missing-staged validate_missing_staged_c
 run_case "refused-install-stays-closed" refused validate_refused_case || failed=1
 run_case "failed-install-says-so" unverified validate_unverified_case || failed=1
 run_case "manual-rollback-still-reopens" manual-rollback validate_manual_rollback_case || failed=1
+run_state_move_case || failed=1
+run_both_state_dirs_case || failed=1
+run_shim_case || failed=1
+run_install_self_case || failed=1
+run_state_env_case || failed=1
 
 exit "$failed"
