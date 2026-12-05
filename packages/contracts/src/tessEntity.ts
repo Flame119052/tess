@@ -5,7 +5,14 @@ import { IdentityDeviceIdentity, IdentityDeviceOperation } from "./identity.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { PeerLink, PeerLinkCreateInput } from "./peerLink.ts";
 import { SpeechModelUnloadTimeout } from "./speech.ts";
-import { TessVoiceProfile, TtsModelId, TtsRate, TtsVoiceId, WakeWordSensitivity } from "./tts.ts";
+import {
+  EnvironmentTtsSynthesizeRequest,
+  TessVoiceProfile,
+  TtsModelId,
+  TtsRate,
+  TtsVoiceId,
+  WakeWordSensitivity,
+} from "./tts.ts";
 import { TessWakeModelSettings } from "./voiceModules.ts";
 import {
   DEFAULT_TTS_OUTPUT_TIER_ID,
@@ -62,6 +69,8 @@ export const TESS_ENTITY_PEER_SECRET_HANDOFF_PATH = "/api/tess/entity/peer/secre
 export const TESS_ENTITY_PEER_MEMBERSHIP_PATH = "/api/tess/entity/peer/membership";
 export const TESS_ENTITY_PEER_COMPLETE_PAIRING_PATH = "/api/tess/entity/peer/complete-pairing";
 export const TESS_ENTITY_PEER_MACHINE_SETUP_PATH = "/api/tess/entity/peer/machine-setup";
+export const TESS_ENTITY_PEER_MODEL_STREAM_PATH = "/api/tess/entity/peer/model-stream";
+export const TESS_ENTITY_PEER_TTS_SYNTHESIZE_PATH = "/api/tess/entity/peer/tts-synthesize";
 
 export const TessEntityActiveHostOperation = Schema.Literals([
   "settingsGet",
@@ -84,6 +93,50 @@ export const TessEntityActiveHostProxyRequest = Schema.Struct({
   payload: Schema.optionalKey(Schema.Unknown),
 });
 export type TessEntityActiveHostProxyRequest = typeof TessEntityActiveHostProxyRequest.Type;
+
+export const TessPeerModelToolSpec = Schema.Struct({
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160)),
+  description: Schema.String.check(Schema.isMaxLength(4_000)),
+  parameters: Schema.Record(Schema.String, Schema.Unknown),
+});
+export type TessPeerModelToolSpec = typeof TessPeerModelToolSpec.Type;
+
+/** Inference-only work handed to an approved peer. Tool execution and Tess state stay on her active host. */
+export const TessPeerModelStreamRequest = Schema.Struct({
+  systemPrompt: Schema.String.check(Schema.isMaxLength(200_000)),
+  messages: Schema.Array(TessTraceMessage).check(Schema.isMaxLength(400)),
+  tools: Schema.Array(TessPeerModelToolSpec).check(Schema.isMaxLength(200)),
+  model: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  maxTokens: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32_000 })),
+  ),
+});
+export type TessPeerModelStreamRequest = typeof TessPeerModelStreamRequest.Type;
+
+export const TessPeerModelStreamEvent = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("text_delta"), text: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("reasoning_delta"), text: Schema.String }),
+  Schema.Struct({
+    type: Schema.Literal("tool_call_delta"),
+    index: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    id: Schema.optionalKey(Schema.String),
+    name: Schema.optionalKey(Schema.String),
+    argumentsDelta: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({ type: Schema.Literal("finish"), finishReason: Schema.NullOr(Schema.String) }),
+  Schema.Struct({ type: Schema.Literal("error"), detail: Schema.String }),
+]);
+export type TessPeerModelStreamEvent = typeof TessPeerModelStreamEvent.Type;
+
+export const TessPeerTtsSynthesizeRequest = Schema.Struct({
+  request: EnvironmentTtsSynthesizeRequest,
+});
+export type TessPeerTtsSynthesizeRequest = typeof TessPeerTtsSynthesizeRequest.Type;
+
+export const TessPeerTtsSynthesizeResponse = Schema.Struct({
+  audioBase64: Schema.String.check(Schema.isMaxLength(8_000_000)),
+});
+export type TessPeerTtsSynthesizeResponse = typeof TessPeerTtsSynthesizeResponse.Type;
 
 /** Public half of an ephemeral X25519 receiver key. The private half never leaves the target. */
 export const TessEntitySecretHandoffPublicKey = Schema.Struct({

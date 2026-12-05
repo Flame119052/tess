@@ -10,12 +10,14 @@ import {
   updateEnvironmentTtsSettings,
 } from "@t3tools/client-runtime/voice-input";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
+import { listTessEntityHosts } from "@t3tools/client-runtime/tess-runtime";
 import {
   AuthSettingsWriteScope,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   type EnvironmentTtsModel,
   type EnvironmentTtsStatus,
+  type TessEntityHost,
   type TessEnvironmentOverrides,
   type WakeWordSensitivity,
 } from "@t3tools/contracts";
@@ -105,6 +107,7 @@ export function TessVoiceSettingsSection({
     );
 
   const [status, setStatus] = useState<EnvironmentTtsStatus | null>(null);
+  const [entityHosts, setEntityHosts] = useState<readonly TessEntityHost[]>([]);
   const [models, setModels] = useState<readonly EnvironmentTtsModel[]>([]);
   const [busy, setBusy] = useState(false);
   const [testingVoice, setTestingVoice] = useState(false);
@@ -113,12 +116,14 @@ export function TessVoiceSettingsSection({
   const ttsPlayerRef = useRef<TtsPlaybackController | null>(null);
 
   const refresh = useStableCallback(async (connection: PreparedConnection) => {
-    const [nextStatus, nextModels] = await Promise.all([
+    const [nextStatus, nextModels, nextHosts] = await Promise.all([
       runEnvironmentSpeech(getEnvironmentTtsStatus(connection)).catch(() => null),
       runEnvironmentSpeech(getEnvironmentTtsModels(connection)).catch(() => null),
+      listTessEntityHosts(connection).catch(() => null),
     ]);
     if (nextStatus) setStatus(nextStatus);
     if (nextModels) setModels(nextModels.models);
+    if (nextHosts) setEntityHosts(nextHosts.hosts);
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches TTS catalog and live memory telemetry when environment connects
@@ -202,6 +207,65 @@ export function TessVoiceSettingsSection({
     ? Math.min(100, Math.round((memory.totalRssBytes / Math.max(1, memory.budgetBytes)) * 100))
     : 0;
   const controlsDisabled = busy || downloading || !canManage;
+
+  const writeModelPlacement = (role: "mind" | "tts", value: string | null) => {
+    if (value === null) return;
+    const current = settings.tessModelPlacement;
+    const nextRule =
+      value === "local" || value === "auto"
+        ? { mode: value, hostId: null }
+        : value.startsWith("host:")
+          ? { mode: "host" as const, hostId: value.slice(5) }
+          : null;
+    if (nextRule === null) return;
+    void writeTessSettings({
+      tessModelPlacement: {
+        ...current,
+        [role]: nextRule,
+      },
+    });
+  };
+  const placementSelect = (role: "mind" | "tts", label: string) => {
+    const rule = settings.tessModelPlacement[role];
+    const value: string =
+      rule.mode === "host"
+        ? rule.hostId === null
+          ? "local"
+          : `host:${rule.hostId}`
+        : rule.mode === "auto"
+          ? "auto"
+          : "local";
+    const hostOptions = entityHosts.filter(
+      (host) =>
+        host.hostId !== prepared?.environmentId &&
+        host.environmentId !== null &&
+        host.machineSetup?.approved === true,
+    );
+    return withOverrideReset(
+      "tessModelPlacement",
+      <Select value={value} onValueChange={(next) => writeModelPlacement(role, next)}>
+        <SelectTrigger size="sm" aria-label={label}>
+          <SelectValue>
+            {value === "local"
+              ? gt("Run here")
+              : value === "auto"
+                ? gt("Automatic")
+                : (hostOptions.find((host) => `host:${host.hostId}` === value)?.label ??
+                  gt("Named machine"))}
+          </SelectValue>
+        </SelectTrigger>
+        <SelectPopup align="end" alignItemWithTrigger={false}>
+          <SelectItem value="local">{gt("Run here")}</SelectItem>
+          <SelectItem value="auto">{gt("Automatic")}</SelectItem>
+          {hostOptions.map((host) => (
+            <SelectItem key={host.hostId} value={`host:${host.hostId}`}>
+              {host.label}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>,
+    );
+  };
 
   const sensitivityLabels: Record<WakeWordSensitivity, string> = {
     low: gt("Low (strict)"),
@@ -295,6 +359,30 @@ export function TessVoiceSettingsSection({
               }
             />,
           )}
+        />
+      </SettingsSection>
+
+      <SettingsSection id="tess-model-execution" title={gt("Heavy Model Execution")}>
+        <p className="mb-3 text-xs text-muted-foreground">
+          <T>
+            Only approved machines can run Tess’s heavy inference. The voice front end (echo
+            cancellation, listening, name detection, and speech-to-text) always stays beside the
+            microphone. If a chosen machine cannot answer, execution falls back here.
+          </T>
+        </p>
+        <SettingsRow
+          title={gt("Tess’s mind")}
+          description={gt(
+            "Where chat inference runs while this machine is Tess’s active host: here, automatically on a less-loaded approved machine, or on one named machine.",
+          )}
+          control={placementSelect("mind", gt("Tess mind execution"))}
+        />
+        <SettingsRow
+          title={gt("Voice synthesis")}
+          description={gt(
+            "Where heavy speech-tier inference runs. Playback still comes back to the machine speaking to you.",
+          )}
+          control={placementSelect("tts", gt("Voice synthesis execution"))}
         />
       </SettingsSection>
 

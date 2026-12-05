@@ -85,6 +85,13 @@ export const TESS_SETTING_SCOPE_ENTRIES = [
   },
   {
     surface: "server",
+    key: "tessModelPlacement",
+    scope: "per_environment",
+    reason:
+      "Where heavy model roles execute describes machine capacity and owner-approved placement, so it stays with the machine.",
+  },
+  {
+    surface: "server",
     key: "tessWakeModel",
     scope: "follows_tess",
     reason:

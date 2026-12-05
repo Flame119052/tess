@@ -643,6 +643,10 @@
       "types": "./src/tessCallerDevice.ts",
       "import": "./src/tessCallerDevice.ts"
     },
+    "./tessModelPlacement": {
+      "types": "./src/tessModelPlacement.ts",
+      "import": "./src/tessModelPlacement.ts"
+    },
     "./tessSentenceStream": {
       "types": "./src/tessSentenceStream.ts",
       "import": "./src/tessSentenceStream.ts"

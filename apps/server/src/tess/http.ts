@@ -61,6 +61,8 @@ import {
   TESS_ENTITY_PEER_PIN_PATH,
   TESS_ENTITY_PEER_MEMBERSHIP_PATH,
   TESS_ENTITY_PEER_MACHINE_SETUP_PATH,
+  TESS_ENTITY_PEER_MODEL_STREAM_PATH,
+  TESS_ENTITY_PEER_TTS_SYNTHESIZE_PATH,
   TESS_ENTITY_PEER_COMPLETE_PAIRING_PATH,
   TESS_ENTITY_AUDIT_PATH,
   TESS_ENTITY_PEER_DEVICE_IDENTITY_PATH,
@@ -126,6 +128,9 @@ import {
   TessEntityActivateRequest,
   TessEntityDeactivateRequest,
   TessEntitySecretHandoffRequest,
+  TessPeerModelStreamEvent,
+  TessPeerModelStreamRequest,
+  TessPeerTtsSynthesizeRequest,
 } from "@t3tools/contracts";
 import * as ByteSize from "effect/ByteSize";
 import * as Clock from "effect/Clock";
@@ -170,6 +175,12 @@ import * as TessEntityAuthServiceModule from "./entity/TessEntityAuthService.ts"
 import * as TessEntityServiceModule from "./entity/TessEntityService.ts";
 import * as TessEntityTransportModule from "./entity/TessEntityTransport.ts";
 import * as TessMachineSetupServiceModule from "./TessMachineSetupService.ts";
+import * as TessModelClient from "./TessModelClient.ts";
+import * as TtsService from "../speech/TtsService.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
+import { resolveTessEnvironmentSettings } from "@t3tools/shared/serverSettings";
 import packageJson from "../../package.json" with { type: "json" };
 import {
   readTailscalePeers,
@@ -199,6 +210,11 @@ const passkeyForwardOptions = (request: HttpServerRequest.HttpServerRequest) => 
 };
 
 const decodeTurn = Schema.decodeUnknownEffect(TessRuntimeTurnRequest);
+const decodePeerModelStream = Schema.decodeUnknownEffect(TessPeerModelStreamRequest);
+const decodePeerTtsSynthesize = Schema.decodeUnknownEffect(TessPeerTtsSynthesizeRequest);
+const encodePeerModelStreamEvent = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.toCodecJson(TessPeerModelStreamEvent)),
+);
 const decodeConfirm = Schema.decodeUnknownEffect(TessRuntimeConfirmRequest);
 const decodeAbort = Schema.decodeUnknownEffect(TessRuntimeAbortRequest);
 const decodeReset = Schema.decodeUnknownEffect(TessRuntimeResetRequest);
@@ -276,8 +292,11 @@ const encodeEntityEvent = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(TessEntityEvent)),
 );
 
-const refusal = (status: number, error: string) =>
-  HttpServerResponse.jsonUnsafe({ error }, { status, headers: NO_STORE });
+const refusal = (status: number, error: string, detail?: string) =>
+  HttpServerResponse.jsonUnsafe(detail === undefined ? { error } : { error, detail }, {
+    status,
+    headers: NO_STORE,
+  });
 
 const invalidBody = (error: string) => refusal(400, error);
 
@@ -1924,6 +1943,133 @@ const entityTailscalePairRoute = (
     }).pipe(Effect.provide(hostServices)),
   );
 
+/** Offload endpoints enforce the target machine owner's approval locally, not just the caller's copy of it. */
+const admitApprovedOffloadTarget = Effect.gen(function* () {
+  const machineSetup = yield* TessMachineSetupServiceModule.TessMachineSetupService;
+  const setup = yield* machineSetup.status.pipe(Effect.option);
+  if (Option.isNone(setup) || setup.value.approved !== true) {
+    return refusal(403, "machine_not_approved_for_offload");
+  }
+  return null;
+});
+
+/**
+ * Inference-only execution for Tess's mind. The peer receives the prompt and tool schema, never
+ * Tess's database or tool execution authority; tool results still come back to her active host.
+ */
+const entityPeerModelStreamRoute = (hostServices: EntityRouteHostServices) =>
+  HttpRouter.add(
+    "POST",
+    TESS_ENTITY_PEER_MODEL_STREAM_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitPeer;
+      if (refused) return refused;
+      const notApproved = yield* admitApprovedOffloadTarget;
+      if (notApproved) return notApproved;
+      const body = yield* readEntityBody(decodePeerModelStream);
+      if (body === undefined) return invalidBody("invalid_request");
+      const settingsServiceOption = yield* Effect.serviceOption(
+        ServerSettings.ServerSettingsService,
+      );
+      if (Option.isNone(settingsServiceOption)) {
+        return refusal(409, "model_offload_unavailable");
+      }
+      const settings = yield* settingsServiceOption.value.getSettings.pipe(Effect.option);
+      if (Option.isNone(settings)) return refusal(500, "settings_unavailable");
+      const config = resolveTessEnvironmentSettings(settings.value).tessRuntime;
+      if (config.providerMode === "subscription-cli") {
+        return refusal(409, "subscription_runtime_not_offloadable");
+      }
+      if (!config.baseUrl.trim()) return refusal(409, "model_runtime_not_configured");
+      const resolverOption = yield* Effect.serviceOption(SecretResolver.SecretResolver);
+      if (config.apiKey && Option.isNone(resolverOption)) {
+        return refusal(409, "model_runtime_secret_unavailable");
+      }
+      const apiKey =
+        config.apiKey && Option.isSome(resolverOption)
+          ? yield* requireSettingsSecret(resolverOption.value, config.apiKey)
+          : "";
+      const modelsOption = yield* Effect.serviceOption(TessModelClient.TessModelClient);
+      if (Option.isNone(modelsOption)) return refusal(409, "model_offload_unavailable");
+      const models = modelsOption.value;
+      return eventStreamResponse(
+        models
+          .streamChat({
+            providerMode: config.providerMode,
+            baseUrl: config.baseUrl,
+            apiKey,
+            model: body.model,
+            systemPrompt: body.systemPrompt,
+            messages: body.messages,
+            tools: body.tools,
+            ...(body.maxTokens !== undefined ? { maxTokens: body.maxTokens } : {}),
+            disableOffload: true,
+          })
+          .pipe(
+            Stream.map((chunk) => chunk as TessPeerModelStreamEvent),
+            Stream.catchTag("TessModelClientError", (error) =>
+              Stream.make({
+                type: "error" as const,
+                detail: error.detail,
+              }),
+            ),
+          ),
+        encodePeerModelStreamEvent,
+      );
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.succeed(
+          refusal(
+            500,
+            "model_execution_failed",
+            error instanceof Error ? error.message : String(error),
+          ),
+        ),
+      ),
+      Effect.provide(hostServices),
+    ),
+  );
+
+/** Speech-tier execution on an approved peer. The endpoint is forced local so offload cannot loop. */
+const entityPeerTtsSynthesizeRoute = (hostServices: EntityRouteHostServices) =>
+  HttpRouter.add(
+    "POST",
+    TESS_ENTITY_PEER_TTS_SYNTHESIZE_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitPeer;
+      if (refused) return refused;
+      const notApproved = yield* admitApprovedOffloadTarget;
+      if (notApproved) return notApproved;
+      const body = yield* readEntityBody(decodePeerTtsSynthesize);
+      if (body === undefined) return invalidBody("invalid_request");
+      const ttsOption = yield* Effect.serviceOption(TtsService.TtsService);
+      if (Option.isNone(ttsOption)) return refusal(409, "speech_offload_unavailable");
+      const audio = yield* ttsOption.value.synthesize(body.request, { disableOffload: true });
+      return HttpServerResponse.jsonUnsafe(
+        { audioBase64: Buffer.from(audio).toString("base64") },
+        { headers: NO_STORE },
+      );
+    }).pipe(
+      Effect.catchTags({
+        TtsBusyError: () =>
+          Effect.succeed(refusal(409, "speech_busy", "Tess voice is busy on this machine.")),
+        TtsModelNotFoundError: () => Effect.succeed(refusal(409, "speech_model_unavailable")),
+        TtsOperationError: (error) =>
+          Effect.succeed(refusal(500, "speech_execution_failed", error.message)),
+      }),
+      Effect.catch((error) =>
+        Effect.succeed(
+          refusal(
+            500,
+            "speech_execution_failed",
+            error instanceof Error ? error.message : String(error),
+          ),
+        ),
+      ),
+      Effect.provide(hostServices),
+    ),
+  );
+
 const entityPeerMachineSetupRoute = (
   entity: TessEntityServiceModule.TessEntityService["Service"],
   hostServices: EntityRouteHostServices,
@@ -2499,7 +2645,7 @@ const entityAuditRoute = (hostServices: EntityRouteHostServices) =>
 const entityRoutes = Layer.unwrap(
   Effect.gen(function* () {
     const entity = yield* TessEntityServiceModule.TessEntityService;
-    const hostServices = yield* Effect.context<
+    const baseHostServices = yield* Effect.context<
       | ServerConfig.ServerConfig
       | FileSystem.FileSystem
       | Path.Path
@@ -2513,6 +2659,25 @@ const entityRoutes = Layer.unwrap(
       | TessEntityTransportModule.TessEntityTransport
       | TessMachineSetupServiceModule.TessMachineSetupService
     >();
+    // Offload execution is optional in smaller test and CLI graphs. Capture a heavy service when
+    // the full server graph has one, without making every lightweight consumer of entity routes
+    // construct speech and model runtimes it does not use.
+    const modelClient = yield* Effect.serviceOption(TessModelClient.TessModelClient);
+    const ttsService = yield* Effect.serviceOption(TtsService.TtsService);
+    const settingsService = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+    const secretResolver = yield* Effect.serviceOption(SecretResolver.SecretResolver);
+    const withModelClient = Option.isSome(modelClient)
+      ? Context.add(baseHostServices, TessModelClient.TessModelClient, modelClient.value)
+      : baseHostServices;
+    const withTtsService = Option.isSome(ttsService)
+      ? Context.add(withModelClient, TtsService.TtsService, ttsService.value)
+      : withModelClient;
+    const withSettingsService = Option.isSome(settingsService)
+      ? Context.add(withTtsService, ServerSettings.ServerSettingsService, settingsService.value)
+      : withTtsService;
+    const hostServices = Option.isSome(secretResolver)
+      ? Context.add(withSettingsService, SecretResolver.SecretResolver, secretResolver.value)
+      : withSettingsService;
     return Layer.mergeAll(
       entityStatusRoute(entity),
       entityHostsRoute(entity),
@@ -2536,6 +2701,8 @@ const entityRoutes = Layer.unwrap(
       entityPeerPinRoute(entity),
       entityPeerMembershipRoute(entity),
       entityPeerMachineSetupRoute(entity, hostServices),
+      entityPeerModelStreamRoute(hostServices),
+      entityPeerTtsSynthesizeRoute(hostServices),
       entityPeerCompletePairingRoute(entity, hostServices),
       entityPeerSnapshotRoute(entity),
       entityPeerChangesRoute(entity),

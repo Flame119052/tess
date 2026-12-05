@@ -83,6 +83,11 @@ import {
   WakeWordSensitivity,
 } from "./tts.ts";
 import { DEFAULT_TTS_OUTPUT_TIER_ID, TtsOutputTierId } from "./modelRegistry.ts";
+import {
+  DEFAULT_TESS_MODEL_PLACEMENT_SETTINGS,
+  TessModelPlacementSettings,
+  TessModelPlacementSettingsPatch,
+} from "./modelPlacement.ts";
 // tess: fast agent runtime settings
 import {
   DEFAULT_TESS_RUNTIME_CONFIG,
@@ -1461,6 +1466,7 @@ export const TessEnvironmentOverrides = Schema.Struct({
   tessFastRuntimeEnabled: Schema.optionalKey(Schema.Boolean),
   tessVoiceProfile: Schema.optionalKey(Schema.NullOr(TessVoiceProfile)),
   tessModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  tessModelPlacement: Schema.optionalKey(TessModelPlacementSettings),
   tessWakeModel: Schema.optionalKey(TessWakeModelSettings),
   ttsModelId: Schema.optionalKey(TtsModelId),
   ttsOutputTier: Schema.optionalKey(TtsOutputTierId),
@@ -1563,6 +1569,10 @@ export const ServerSettings = Schema.Struct({
   ),
   tessModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Machine-local execution placement for heavy Tess model roles; overrides tune one host. */
+  tessModelPlacement: TessModelPlacementSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_MODEL_PLACEMENT_SETTINGS)),
   ),
   // Vocabulary shared by everyone who dictates in a project; it lives with the project's environment.
   speechProjectCustomWords: SpeechCustomWords.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
@@ -2061,6 +2071,7 @@ export const ServerSettingsPatch = Schema.Struct({
   tessFastRuntimeEnabled: Schema.optionalKey(Schema.Boolean),
   tessVoiceProfile: Schema.optionalKey(Schema.NullOr(TessVoiceProfile)),
   tessModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  tessModelPlacement: Schema.optionalKey(TessModelPlacementSettingsPatch),
   speechProjectCustomWords: Schema.optionalKey(SpeechCustomWords),
   speechPostProcessingModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   projectAgentBrowserAccessOverrides: Schema.optionalKey(
