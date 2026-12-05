@@ -42,6 +42,7 @@ import {
   SERVICE_STATE_FILE,
   SERVICE_RESTART_PENDING_FILE,
   SERVICE_STOP_MARKER_FILE,
+  LEGACY_SERVICE_UNIT_ENV,
   SERVICE_UNIT_ENV,
   systemdUnitDirectoryOf,
 } from "./cloud/serviceProtocol.ts";
@@ -206,7 +207,7 @@ async function readSystemdUnitDirectory(): Promise<string | undefined> {
 async function serviceUnitFromEnvironment(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ServiceUnit | undefined> {
-  const unitName = env[SERVICE_UNIT_ENV]?.trim();
+  const unitName = (env[SERVICE_UNIT_ENV] ?? env[LEGACY_SERVICE_UNIT_ENV])?.trim();
   if (!unitName) return undefined;
   if (unitName.endsWith(".xml")) {
     const localAppData = env.LOCALAPPDATA?.trim();
@@ -1625,7 +1626,7 @@ export interface LauncherOptions {
 }
 
 export async function main(options: LauncherOptions = {}): Promise<void> {
-  const baseDir = options.baseDir ?? process.env.T3CODE_HOME;
+  const baseDir = options.baseDir ?? process.env.TESS_HOME ?? process.env.T3CODE_HOME;
   if (baseDir === undefined || baseDir.trim() === "") {
     throw new Error("T3CODE_HOME is required by the T3 Code service launcher.");
   }
@@ -1641,6 +1642,7 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
     // changes only what the server gets.
     const managerEnvironment = {
       ...process.env,
+      TESS_HOME: baseDir,
       T3CODE_HOME: baseDir,
       ...(options.serviceUnit === undefined ? {} : { [SERVICE_UNIT_ENV]: options.serviceUnit }),
     };
