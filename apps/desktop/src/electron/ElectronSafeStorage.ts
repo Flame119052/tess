@@ -279,67 +279,190 @@ const syncDirectory = Effect.fnUntraced(function* (
 
 type MigrationProtectionError = ElectronSafeStorageEncryptError | ElectronSafeStorageDecryptError;
 
-const rewriteVerifiedFile = Effect.fn("ElectronSafeStorage.rewriteVerifiedFile")(function* (input: {
-  readonly fileSystem: FileSystem.FileSystem;
+type PreparedDocumentMigration = {
   readonly filePath: string;
   readonly directoryPath: string;
-  readonly transform: (
-    raw: string,
-  ) => Effect.Effect<string | null, MigrationProtectionError, never>;
-  readonly verify: (raw: string) => Effect.Effect<boolean, never, never>;
-}): Effect.fn.Return<boolean, PlatformError.PlatformError | MigrationProtectionError> {
-  const original = yield* input.fileSystem.readFileString(input.filePath).pipe(
+  readonly original: string;
+  readonly transformed: string;
+  readonly verify: (raw: string) => Effect.Effect<boolean>;
+};
+
+const backupPathFor = (filePath: string) => `${filePath}.before-file-key`;
+
+const readDocumentIfPresent = Effect.fnUntraced(function* (
+  fileSystem: FileSystem.FileSystem,
+  filePath: string,
+) {
+  return yield* fileSystem.readFileString(filePath).pipe(
     Effect.catchIf(
       (error) => error.reason._tag === "NotFound",
       () => Effect.succeed(null),
     ),
   );
+});
+
+const prepareConnectionCatalogMigration = Effect.fn(
+  "ElectronSafeStorage.prepareConnectionCatalogMigration",
+)(function* (input: {
+  readonly fileSystem: FileSystem.FileSystem;
+  readonly filePath: string;
+  readonly directoryPath: string;
+  readonly safeStorage: ElectronSafeStorage["Service"];
+}): Effect.fn.Return<
+  PreparedDocumentMigration | null,
+  PlatformError.PlatformError | MigrationProtectionError
+> {
+  const original = yield* readDocumentIfPresent(input.fileSystem, input.filePath);
   if (original === null) {
-    return false;
+    return null;
   }
-  const transformed = yield* input.transform(original);
-  if (transformed === null) {
-    return false;
+  const document = parseJsonObject(original);
+  const encoded = document?.encryptedCatalog;
+  if (document === null || typeof encoded !== "string") {
+    return null;
   }
-
-  const suffix = migrationTempSuffix();
-  const tempPath = `${input.filePath}.${suffix}.tmp`;
-  const restoreTempPath = `${input.filePath}.${suffix}.restore.tmp`;
-  const backupPath = `${input.filePath}.before-file-key-${suffix}`;
-  const restoreOriginal = writeFileStringSynced(input.fileSystem, restoreTempPath, original, {
-    flag: "wx",
-    mode: 0o600,
-  }).pipe(
-    Effect.flatMap(() => input.fileSystem.rename(restoreTempPath, input.filePath)),
-    Effect.andThen(syncDirectory(input.fileSystem, input.directoryPath)),
-  );
-
-  return yield* Effect.gen(function* () {
-    yield* writeFileStringSynced(input.fileSystem, backupPath, original, {
-      flag: "wx",
-      mode: 0o600,
-    });
-    yield* writeFileStringSynced(input.fileSystem, tempPath, transformed, {
-      flag: "wx",
-      mode: 0o600,
-    });
-    yield* input.fileSystem.rename(tempPath, input.filePath);
-    yield* syncDirectory(input.fileSystem, input.directoryPath);
-    const reread = yield* input.fileSystem.readFileString(input.filePath);
-    const verified = yield* input.verify(reread);
-    if (!verified) {
-      yield* restoreOriginal;
+  const encrypted = Buffer.from(encoded, "base64");
+  if (hasFileKeyMagic(encrypted)) {
+    return null;
+  }
+  const plaintext = yield* input.safeStorage.decryptString(encrypted);
+  const reencrypted = yield* input.safeStorage.encryptString(plaintext);
+  const transformed = `${stringifyJsonObject({
+    ...document,
+    encryptedCatalog: Buffer.from(reencrypted).toString("base64"),
+  })}\n`;
+  const verify = Effect.fnUntraced(function* (raw: string) {
+    const document = parseJsonObject(raw);
+    const encoded = document?.encryptedCatalog;
+    if (document === null || typeof encoded !== "string") {
       return false;
     }
-    yield* input.fileSystem.remove(backupPath, { force: true }).pipe(Effect.ignore);
+    const encrypted = Buffer.from(encoded, "base64");
+    if (!hasFileKeyMagic(encrypted)) {
+      return false;
+    }
+    const decrypted = yield* input.safeStorage
+      .decryptString(encrypted)
+      .pipe(Effect.orElseSucceed(() => null));
+    return decrypted === plaintext;
+  });
+  return {
+    filePath: input.filePath,
+    directoryPath: input.directoryPath,
+    original,
+    transformed,
+    verify,
+  };
+});
+
+const prepareSavedEnvironmentsMigration = Effect.fn(
+  "ElectronSafeStorage.prepareSavedEnvironmentsMigration",
+)(function* (input: {
+  readonly fileSystem: FileSystem.FileSystem;
+  readonly filePath: string;
+  readonly directoryPath: string;
+  readonly safeStorage: ElectronSafeStorage["Service"];
+}): Effect.fn.Return<
+  PreparedDocumentMigration | null,
+  PlatformError.PlatformError | MigrationProtectionError
+> {
+  const original = yield* readDocumentIfPresent(input.fileSystem, input.filePath);
+  if (original === null) {
+    return null;
+  }
+  const document = parseJsonObject(original);
+  const records = document?.records;
+  if (document === null || !Array.isArray(records)) {
+    return null;
+  }
+  const migratedTokens: Array<{ readonly index: number; readonly plaintext: string }> = [];
+  let changed = false;
+  const nextRecords: unknown[] = [];
+  for (const [index, record] of records.entries()) {
+    if (!Predicate.isObject(record) || typeof record.encryptedBearerToken !== "string") {
+      nextRecords.push(record);
+      continue;
+    }
+    const encrypted = Buffer.from(record.encryptedBearerToken, "base64");
+    if (hasFileKeyMagic(encrypted)) {
+      nextRecords.push(record);
+      continue;
+    }
+    const plaintext = yield* input.safeStorage.decryptString(encrypted);
+    const reencrypted = yield* input.safeStorage.encryptString(plaintext);
+    migratedTokens.push({ index, plaintext });
+    changed = true;
+    nextRecords.push({
+      ...record,
+      encryptedBearerToken: Buffer.from(reencrypted).toString("base64"),
+    });
+  }
+  if (!changed) {
+    return null;
+  }
+  const expectedTokens: ReadonlyArray<{ readonly index: number; readonly plaintext: string }> =
+    migratedTokens;
+  const transformed = `${stringifyJsonObject({ ...document, records: nextRecords })}\n`;
+  const verify = Effect.fnUntraced(function* (raw: string) {
+    const document = parseJsonObject(raw);
+    const records = document?.records;
+    if (document === null || !Array.isArray(records)) {
+      return false;
+    }
+    for (const expected of expectedTokens) {
+      const record: unknown = records[expected.index];
+      if (!Predicate.isObject(record) || typeof record.encryptedBearerToken !== "string") {
+        return false;
+      }
+      const encrypted = Buffer.from(record.encryptedBearerToken, "base64");
+      if (!hasFileKeyMagic(encrypted)) {
+        return false;
+      }
+      const plaintext = yield* input.safeStorage
+        .decryptString(encrypted)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (plaintext !== expected.plaintext) {
+        return false;
+      }
+    }
     return true;
+  });
+  return {
+    filePath: input.filePath,
+    directoryPath: input.directoryPath,
+    original,
+    transformed,
+    verify,
+  };
+});
+
+const publishPreparedMigration = Effect.fnUntraced(function* (
+  fileSystem: FileSystem.FileSystem,
+  preparation: PreparedDocumentMigration,
+) {
+  const suffix = migrationTempSuffix();
+  const backupPath = backupPathFor(preparation.filePath);
+  const backupTempPath = `${backupPath}.${suffix}.tmp`;
+  const tempPath = `${preparation.filePath}.${suffix}.tmp`;
+  yield* Effect.gen(function* () {
+    yield* writeFileStringSynced(fileSystem, backupTempPath, preparation.original, {
+      flag: "wx",
+      mode: 0o600,
+    });
+    yield* fileSystem.rename(backupTempPath, backupPath);
+    yield* syncDirectory(fileSystem, preparation.directoryPath);
+    yield* writeFileStringSynced(fileSystem, tempPath, preparation.transformed, {
+      flag: "wx",
+      mode: 0o600,
+    });
+    yield* fileSystem.rename(tempPath, preparation.filePath);
+    yield* syncDirectory(fileSystem, preparation.directoryPath);
   }).pipe(
-    Effect.tapError(() => restoreOriginal.pipe(Effect.ignore)),
     Effect.ensuring(
       Effect.all(
         [
-          input.fileSystem.remove(tempPath, { force: true }).pipe(Effect.ignore),
-          input.fileSystem.remove(restoreTempPath, { force: true }).pipe(Effect.ignore),
+          fileSystem.remove(backupTempPath, { force: true }).pipe(Effect.ignore),
+          fileSystem.remove(tempPath, { force: true }).pipe(Effect.ignore),
         ],
         { concurrency: 2 },
       ),
@@ -347,140 +470,65 @@ const rewriteVerifiedFile = Effect.fn("ElectronSafeStorage.rewriteVerifiedFile")
   );
 });
 
-const migrateConnectionCatalog = Effect.fn("ElectronSafeStorage.migrateConnectionCatalog")(
-  function* (input: {
-    readonly fileSystem: FileSystem.FileSystem;
-    readonly filePath: string;
-    readonly directoryPath: string;
-    readonly safeStorage: ElectronSafeStorage["Service"];
-  }) {
-    let expectedPlaintext: string | null = null;
-    const transform = Effect.fn("ElectronSafeStorage.migrateConnectionCatalog.transform")(
-      function* (raw: string) {
-        const document = parseJsonObject(raw);
-        const encoded = document?.encryptedCatalog;
-        if (document === null || typeof encoded !== "string") {
-          return null;
-        }
-        const encrypted = Buffer.from(encoded, "base64");
-        if (hasFileKeyMagic(encrypted)) {
-          return null;
-        }
-        const plaintext = yield* input.safeStorage.decryptString(encrypted);
-        const reencrypted = yield* input.safeStorage.encryptString(plaintext);
-        expectedPlaintext = plaintext;
-        return `${stringifyJsonObject({
-          ...document,
-          encryptedCatalog: Buffer.from(reencrypted).toString("base64"),
-        })}\n`;
-      },
-    );
-    const verify = Effect.fn("ElectronSafeStorage.migrateConnectionCatalog.verify")(function* (
-      raw: string,
-    ) {
-      const document = parseJsonObject(raw);
-      const encoded = document?.encryptedCatalog;
-      if (document === null || typeof encoded !== "string" || expectedPlaintext === null) {
-        return false;
-      }
-      const encrypted = Buffer.from(encoded, "base64");
-      if (!hasFileKeyMagic(encrypted)) {
-        return false;
-      }
-      const plaintext = yield* input.safeStorage
-        .decryptString(encrypted)
-        .pipe(Effect.orElseSucceed(() => null));
-      return plaintext === expectedPlaintext;
+const restorePreparedMigration = Effect.fnUntraced(function* (
+  fileSystem: FileSystem.FileSystem,
+  preparation: PreparedDocumentMigration,
+) {
+  const restoreTempPath = `${preparation.filePath}.${migrationTempSuffix()}.restore.tmp`;
+  yield* Effect.gen(function* () {
+    yield* writeFileStringSynced(fileSystem, restoreTempPath, preparation.original, {
+      flag: "wx",
+      mode: 0o600,
     });
-    return yield* rewriteVerifiedFile({
-      fileSystem: input.fileSystem,
-      filePath: input.filePath,
-      directoryPath: input.directoryPath,
-      transform,
-      verify,
-    });
-  },
-);
+    yield* fileSystem.rename(restoreTempPath, preparation.filePath);
+    yield* syncDirectory(fileSystem, preparation.directoryPath);
+  }).pipe(Effect.ensuring(fileSystem.remove(restoreTempPath, { force: true }).pipe(Effect.ignore)));
+});
 
-const migrateSavedEnvironments = Effect.fn("ElectronSafeStorage.migrateSavedEnvironments")(
-  function* (input: {
-    readonly fileSystem: FileSystem.FileSystem;
-    readonly filePath: string;
-    readonly directoryPath: string;
-    readonly safeStorage: ElectronSafeStorage["Service"];
-  }) {
-    let expectedTokens: ReadonlyArray<{ readonly index: number; readonly plaintext: string }> = [];
-    const transform = Effect.fn("ElectronSafeStorage.migrateSavedEnvironments.transform")(
-      function* (raw: string) {
-        const document = parseJsonObject(raw);
-        const records = document?.records;
-        if (document === null || !Array.isArray(records)) {
-          return null;
-        }
-        const migratedTokens: Array<{ readonly index: number; readonly plaintext: string }> = [];
-        let changed = false;
-        const nextRecords: unknown[] = [];
-        for (const [index, record] of records.entries()) {
-          if (!Predicate.isObject(record) || typeof record.encryptedBearerToken !== "string") {
-            nextRecords.push(record);
-            continue;
-          }
-          const encrypted = Buffer.from(record.encryptedBearerToken, "base64");
-          if (hasFileKeyMagic(encrypted)) {
-            nextRecords.push(record);
-            continue;
-          }
-          const plaintext = yield* input.safeStorage.decryptString(encrypted);
-          const reencrypted = yield* input.safeStorage.encryptString(plaintext);
-          migratedTokens.push({ index, plaintext });
-          changed = true;
-          nextRecords.push({
-            ...record,
-            encryptedBearerToken: Buffer.from(reencrypted).toString("base64"),
-          });
-        }
-        if (!changed) {
-          return null;
-        }
-        expectedTokens = migratedTokens;
-        return `${stringifyJsonObject({ ...document, records: nextRecords })}\n`;
-      },
-    );
-    const verify = Effect.fn("ElectronSafeStorage.migrateSavedEnvironments.verify")(function* (
-      raw: string,
-    ) {
-      const document = parseJsonObject(raw);
-      const records = document?.records;
-      if (document === null || !Array.isArray(records)) {
+const restorePreparedMigrations = Effect.fnUntraced(function* (
+  fileSystem: FileSystem.FileSystem,
+  preparations: ReadonlyArray<PreparedDocumentMigration>,
+) {
+  yield* Effect.forEach(
+    [...preparations].reverse(),
+    (preparation) =>
+      restorePreparedMigration(fileSystem, preparation).pipe(
+        Effect.tapError((error) =>
+          Effect.logWarning("Could not restore a pre-migration safe storage document.", {
+            filePath: preparation.filePath,
+            error,
+          }),
+        ),
+        Effect.ignore,
+      ),
+    { discard: true },
+  );
+});
+
+const publishPreparedMigrations = Effect.fnUntraced(function* (
+  fileSystem: FileSystem.FileSystem,
+  preparations: ReadonlyArray<PreparedDocumentMigration>,
+) {
+  const written: Array<PreparedDocumentMigration> = [];
+  const writeAndVerify = Effect.gen(function* () {
+    for (const preparation of preparations) {
+      written.push(preparation);
+      yield* publishPreparedMigration(fileSystem, preparation);
+    }
+    for (const preparation of preparations) {
+      const reread = yield* fileSystem.readFileString(preparation.filePath);
+      const verified = yield* preparation.verify(reread);
+      if (!verified) {
+        yield* restorePreparedMigrations(fileSystem, written);
         return false;
       }
-      for (const expected of expectedTokens) {
-        const record: unknown = records[expected.index];
-        if (!Predicate.isObject(record) || typeof record.encryptedBearerToken !== "string") {
-          return false;
-        }
-        const encrypted = Buffer.from(record.encryptedBearerToken, "base64");
-        if (!hasFileKeyMagic(encrypted)) {
-          return false;
-        }
-        const plaintext = yield* input.safeStorage
-          .decryptString(encrypted)
-          .pipe(Effect.orElseSucceed(() => null));
-        if (plaintext !== expected.plaintext) {
-          return false;
-        }
-      }
-      return true;
-    });
-    return yield* rewriteVerifiedFile({
-      fileSystem: input.fileSystem,
-      filePath: input.filePath,
-      directoryPath: input.directoryPath,
-      transform,
-      verify,
-    });
-  },
-);
+    }
+    return true;
+  });
+  return yield* writeAndVerify.pipe(
+    Effect.tapError(() => restorePreparedMigrations(fileSystem, written)),
+  );
+});
 
 export const migrateLegacyDocuments = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
@@ -492,26 +540,38 @@ export const migrateLegacyDocuments = Effect.gen(function* () {
   const stateDir = environment.stateDir;
   const safeStorage = yield* ElectronSafeStorage;
 
-  yield* migrateConnectionCatalog({
-    fileSystem,
-    filePath: path.join(stateDir, "connection-catalog.json"),
-    directoryPath: stateDir,
-    safeStorage,
+  yield* Effect.gen(function* () {
+    const preparations: Array<PreparedDocumentMigration> = [];
+    const catalogMigration = yield* prepareConnectionCatalogMigration({
+      fileSystem,
+      filePath: path.join(stateDir, "connection-catalog.json"),
+      directoryPath: stateDir,
+      safeStorage,
+    });
+    if (catalogMigration !== null) {
+      preparations.push(catalogMigration);
+    }
+    const environmentsMigration = yield* prepareSavedEnvironmentsMigration({
+      fileSystem,
+      filePath: path.join(stateDir, "saved-environments.json"),
+      directoryPath: stateDir,
+      safeStorage,
+    });
+    if (environmentsMigration !== null) {
+      preparations.push(environmentsMigration);
+    }
+    if (preparations.length === 0) {
+      return;
+    }
+    const migrated = yield* publishPreparedMigrations(fileSystem, preparations);
+    if (!migrated) {
+      yield* Effect.logWarning(
+        "File-key safe storage migration did not verify; restored the original documents.",
+      );
+    }
   }).pipe(
     Effect.catch((error) =>
-      Effect.logWarning("Could not migrate the connection catalog to file-key safe storage.", {
-        error,
-      }),
-    ),
-  );
-  yield* migrateSavedEnvironments({
-    fileSystem,
-    filePath: path.join(stateDir, "saved-environments.json"),
-    directoryPath: stateDir,
-    safeStorage,
-  }).pipe(
-    Effect.catch((error) =>
-      Effect.logWarning("Could not migrate saved environments to file-key safe storage.", {
+      Effect.logWarning("Could not migrate safe storage documents to file-key storage.", {
         error,
       }),
     ),
@@ -524,10 +584,8 @@ export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const keyPath = path.join(environment.stateDir, fileKeyName);
-  const loadExistingKey = yield* Effect.cached(readExistingFileKey(fileSystem, keyPath));
-  const loadOrCreateKey = yield* Effect.cached(
-    readOrCreateFileKey(fileSystem, keyPath, environment.stateDir),
-  );
+  const loadExistingKey = readExistingFileKey(fileSystem, keyPath);
+  const loadOrCreateKey = readOrCreateFileKey(fileSystem, keyPath, environment.stateDir);
   const useFileKey = environment.platform === "darwin";
 
   return ElectronSafeStorage.of({

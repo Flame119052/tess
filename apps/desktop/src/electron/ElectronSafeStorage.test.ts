@@ -149,18 +149,20 @@ describe("ElectronSafeStorage", () => {
         const encrypted = yield* safeStorage.encryptString("already migrated");
         yield* fileSystem.remove(keyPath);
 
-        const error = yield* Effect.flip(
-          withFreshSafeStorage(
-            baseDir,
-            Effect.gen(function* () {
-              const nextSafeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
-              return yield* nextSafeStorage.decryptString(encrypted);
-            }),
-          ),
+        const result = yield* withFreshSafeStorage(
+          baseDir,
+          Effect.gen(function* () {
+            const nextSafeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
+            const error = yield* Effect.flip(nextSafeStorage.decryptString(encrypted));
+            const replacement = yield* nextSafeStorage.encryptString("replacement secret");
+            const roundTrip = yield* nextSafeStorage.decryptString(replacement);
+            return { error, roundTrip };
+          }),
         );
 
-        assert.equal(error._tag, "ElectronSafeStorageDecryptError");
-        assert.isFalse(yield* fileSystem.exists(keyPath));
+        assert.equal(result.error._tag, "ElectronSafeStorageDecryptError");
+        assert.equal(result.roundTrip, "replacement secret");
+        assert.isTrue(yield* fileSystem.exists(keyPath));
       }),
     ),
   );
