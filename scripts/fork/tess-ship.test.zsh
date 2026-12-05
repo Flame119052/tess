@@ -744,6 +744,27 @@ run_download_release_asset_case() {
   return 0
 }
 
+
+run_userdata_resolution_case() {
+  local name="tess-ship-userdata-resolves-either-home"
+  local root="$TEST_ROOT/$name"
+  mkdir -p "$root/legacy-only/home/.t3/userdata" "$root/both/home/.tess/userdata" "$root/fresh/home"
+  ln -s .tess "$root/both/home/.t3"
+
+  local legacy both fresh
+  legacy=$(HOME="$root/legacy-only/home" /bin/zsh -c 'source "$1"; print -r -- "$USERDATA"' zsh "$SCRIPT") || return 1
+  both=$(HOME="$root/both/home" /bin/zsh -c 'source "$1"; print -r -- "$USERDATA"' zsh "$SCRIPT") || return 1
+  fresh=$(HOME="$root/fresh/home" /bin/zsh -c 'source "$1"; print -r -- "$USERDATA"' zsh "$SCRIPT") || return 1
+  [[ "$legacy" == "$root/legacy-only/home/.t3/userdata" ]] ||
+    { case_failed "$root" "$name" "a legacy-only home did not resolve to .t3: $legacy"; return 1; }
+  [[ "$both" == "$root/both/home/.tess/userdata" ]] ||
+    { case_failed "$root" "$name" "a migrated home did not prefer .tess: $both"; return 1; }
+  [[ "$fresh" == "$root/fresh/home/.tess/userdata" ]] ||
+    { case_failed "$root" "$name" "a fresh home did not default to .tess: $fresh"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
 failed=0
 run_case "rolled-back-install-stays-closed" failure validate_failure_case || failed=1
 run_case "successful-install-reopens" success validate_success_case || failed=1
@@ -772,5 +793,6 @@ run_install_self_case || failed=1
 run_state_env_case || failed=1
 run_newest_release_assets_case || failed=1
 run_download_release_asset_case || failed=1
+run_userdata_resolution_case || failed=1
 
 exit "$failed"

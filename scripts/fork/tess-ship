@@ -44,7 +44,11 @@ APP="/Applications/$APP_NAME"
 APP_EXEC="$APP/Contents/MacOS/${APP_NAME:r}"
 BUNDLE_ID=codes.tess.app
 LEGACY_BUNDLE_ID=com.t3tools.t3code
-USERDATA="$HOME/.t3/userdata"
+if [[ -L "$HOME/.t3" || ! -e "$HOME/.t3" ]]; then
+  USERDATA="$HOME/.tess/userdata"
+else
+  USERDATA="$HOME/.t3/userdata"
+fi
 LOG="$STATE/tess-ship.log"
 PENDING="$STATE/pending"
 PREPARED="$STATE/prepared"
@@ -69,6 +73,11 @@ require_verified_logins() { # $1=installed bundle, $2=candidate bundle
         "$(plist "$1" CFBundleName)" == "$(plist "$2" CFBundleName)" &&
         "$(plist "$1" CFBundleExecutable)" == "$(plist "$2" CFBundleExecutable)" ]]; then
     return 0
+  fi
+  if [[ -d "$HOME/.t3" && ! -L "$HOME/.t3" && -d "$HOME/.tess" ]]; then
+    say "Both .t3 and .tess contain data. Tess left them in place and paused the update." | /usr/bin/tee -a "$LOG"
+    notify "Both .t3 and .tess contain data. Run tess-ship status before updating."
+    return 1
   fi
   [[ -f "$USERDATA/.safe-storage-verified" && ! -L "$USERDATA/.safe-storage-verified" ]] && return 0
   local message="Open Tess once on this version so it can move your saved logins, then quit again."
