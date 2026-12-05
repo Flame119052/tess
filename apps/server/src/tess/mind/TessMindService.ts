@@ -430,8 +430,8 @@ export const layer = Layer.effect(
       ttlMs: 120_000,
       minChars: 8,
     });
-    const warmKey = (mode: string, subject: string, settings: unknown) =>
-      `${mode}|${subject}|${policySettingsJson(settings as PolicySettings)}`;
+    const warmKey = (mode: string, subject: string, settings: PolicySettings) =>
+      `${mode}|${subject}|${policySettingsJson(settings)}`;
 
     /** What the last turn put in front of the model, per subject, so the reply can be scored against it. */
     const lastInjection = yield* Ref.make<
@@ -1137,7 +1137,11 @@ export const layer = Layer.effect(
       if (Option.isNone(warm))
         return { ms: (yield* Clock.currentTimeMillis) - started, stored: false as const };
       speculation.put(
-        warmKey(input.mode, input.subject, settings),
+        warmKey(input.mode, input.subject, {
+          contextPolicy: settings.policy,
+          retrieval: settings.retrieval,
+          selection: settings.selection,
+        }),
         input.input,
         warm.value,
         started,
@@ -1428,7 +1432,11 @@ export const layer = Layer.effect(
           detail: "Settings changed since they were read.",
         });
       yield* run((mind) => {
-        const before = policySettingsJson(current);
+        const before = policySettingsJson({
+          contextPolicy: current.policy,
+          retrieval: current.retrieval,
+          selection: current.selection,
+        });
         if (input.reset) {
           mind.kv.set(KV_POLICY, JSON.stringify(DEFAULT_CONTEXT_POLICY));
           mind.kv.set(KV_RETRIEVAL, JSON.stringify(DEFAULT_RETRIEVAL_SETTINGS));
@@ -1473,7 +1481,15 @@ export const layer = Layer.effect(
       return view;
     });
 
-    const currentPolicy = readSettings.pipe(Effect.map((s) => policySettingsJson(s)));
+    const currentPolicy = readSettings.pipe(
+      Effect.map((s) =>
+        policySettingsJson({
+          contextPolicy: s.policy,
+          retrieval: s.retrieval,
+          selection: s.selection,
+        }),
+      ),
+    );
 
     const policyProbeIds = run((mind) => mind.policyProbes().probes.map((p) => p.id));
 

@@ -107,17 +107,19 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyKnobs = {
       textBytes: 120,
       halfLifeHours: 0.17,
     }),
-    // Several short snippets beat one long one: tuned on the real-thread dev split.
+    // Several short snippets beat one long one: tuned on the real-thread dev split. Text gets room
+    // for eight of them out of the 2,400 B total now that selection decides how many earn a place;
+    // voice keeps its 240 B, because its first word is the tightest budget of all.
     memories: slot({
       trigger: "relevant",
       priority: 84,
       voiceBytes: 240,
-      textBytes: 600,
+      textBytes: 1500,
       voiceItemBytes: 75,
       textItemBytes: 150,
       minRelevance: 0.5,
       halfLifeHours: 24 * 180,
-      maxItems: 4,
+      maxItems: 8,
     }),
     project_memory: slot({
       trigger: "relevant",

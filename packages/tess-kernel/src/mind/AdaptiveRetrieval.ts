@@ -35,11 +35,13 @@ export interface SelectionSettings {
 }
 
 export const DEFAULT_SELECTION_SETTINGS: SelectionSettings = {
-  // Text uses the LoCoMo pool (60 → 30) that scored .800; bytes still cap what is injected.
-  poolSize: 60,
+  // Tuned on the sealed real-thread dev split: a pool of 40 beat both the shipped 30 and the
+  // LoCoMo 60, which is still the ceiling the settings may reach. Bytes cap what is injected.
+  poolSize: 40,
   ceiling: 30,
+  // The memories slot's own 0.50 floor binds first on real turns, so this sits at the same value.
   relevanceFloor: 0.5,
-  marginalCutoff: 0.16,
+  marginalCutoff: 0.24,
   relevanceWeight: 0.5,
   rerankWeight: 0.35,
   lexicalWeight: 0.15,

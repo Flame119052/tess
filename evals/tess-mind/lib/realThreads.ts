@@ -18,6 +18,8 @@ import {
 export const PRIVATE_ROOT = "/Volumes/DellSSD/tess-eval-private";
 /** Tuning only ever reads the dev split; v1 is retired as contaminated and test is run once. */
 export const SEALED_REAL_THREADS_DEV = `${PRIVATE_ROOT}/sealed/real-threads-v2-dev.json`;
+/** Held out: read once, for the report, never for a decision. */
+export const SEALED_REAL_THREADS_TEST = `${PRIVATE_ROOT}/sealed/real-threads-v2-test.json`;
 
 export interface SealedSet {
   readonly version: 1;
