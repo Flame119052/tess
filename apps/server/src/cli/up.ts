@@ -141,15 +141,13 @@ const formatSetup = (setup: Setup, _hints: Hints) => {
 };
 
 const formatNextSteps = (routes: { readonly lan: boolean }, serviceInstalled: boolean, hints: Hints) =>
-  [
-    ...(routes.lan
+  (routes.lan
       ? [`Run \`${hints.pair}\`. Use the code on your other device.`]
       : [
           serviceInstalled
             ? "Remote access is off. T3 Code still runs here in the background."
             : `Remote access is off. Run \`${hints.run}\` to use T3 Code here.`,
-        ]),
-  ].join("\n");
+        ]).join("\n");
 
 const interactiveTerminal = () => Boolean(process.stdin.isTTY && process.stdout.isTTY);
 
