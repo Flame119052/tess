@@ -35,6 +35,7 @@ const { values } = NodeUtil.parseArgs({
     "no-qa": { type: "boolean", default: false },
     split: { type: "string", default: "dev" },
     seed: { type: "string", default: "lme-heldout-v1" },
+    offset: { type: "string", default: "0" },
     rerank: { type: "string", default: "0" },
     "time-weight": { type: "string", default: "1" },
     "annotate-dates": { type: "boolean", default: false },
@@ -100,7 +101,7 @@ const subset = [...byType.entries()]
               hash(`${values.seed}:${b.question_id}`),
             ),
           )
-          .slice(0, n);
+          .slice(Number(values.offset), Number(values.offset) + n);
   });
 if (values.split !== "dev" && values.split !== "heldout") throw new Error("--split dev|heldout");
 console.error(`LongMemEval subset: ${subset.length} questions`);
@@ -311,6 +312,7 @@ const summary = {
     ]),
   ),
   split: values.split,
+  offset: values.split === "heldout" ? Number(values.offset) : null,
   reader: values.reader,
   rerankPool: RERANK_POOL,
   timeWeight: Number(values["time-weight"]),
