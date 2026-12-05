@@ -1,3 +1,4 @@
+// @effect-diagnostics globalTimers:off - CDP promise callbacks own and clear their response deadlines outside the Effect runtime.
 type Params = Record<string, unknown>;
 type Message = {
   id?: number;
@@ -9,7 +10,7 @@ type Message = {
 };
 type Pending = {
   finish: (error?: Error, value?: unknown) => void;
-  session?: string;
+  session: string | undefined;
 };
 
 export class CdpClient {

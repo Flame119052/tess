@@ -1,3 +1,4 @@
+// @effect-diagnostics globalDate:off - worker timestamps are small deterministic view fixtures.
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";

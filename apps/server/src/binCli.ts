@@ -45,6 +45,21 @@ import { connectCommand, statusCommand, upCommand } from "./cli/up.ts";
 
 const layerCliRuntime = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer);
 
+type EraseCommandRequirements<C> =
+  C extends Command.Command<
+    infer Name,
+    infer Input,
+    infer ContextInput,
+    infer Error,
+    infer _Requirements
+  >
+    ? Command.Command<Name, Input, ContextInput, Error, never>
+    : never;
+
+const eraseCommandRequirements = <C>(command: C): EraseCommandRequirements<C> =>
+  // @effect-diagnostics-next-line unsafeEffectTypeAssertion:off -- subcommand implementations remain typed; only their heterogeneous composed requirements are erased at this CLI boundary.
+  command as EraseCommandRequirements<C>;
+
 const connectPublicConfigMissingMessage =
   "T3 Connect commands are unavailable: this build is missing T3 Connect public configuration.";
 
@@ -70,55 +85,57 @@ const connectUnavailableCommand = Command.make("connect", {
 );
 
 export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
-  Command.make("t3", { ...sharedServerCommandFlags }).pipe(
-    Command.withDescription(
-      "Run T3 Code in this terminal and open it in your browser. To use it from your other devices, run `t3 up`.",
-    ),
-    Command.withHandler(runDefaultServerCommand),
-    Command.withSubcommands([
-      Command.make("help").pipe(
-        Command.withDescription("Show command help."),
-        Command.withHandler(() =>
-          Effect.fail(new CliError.ShowHelp({ commandPath: ["t3"], errors: [] })),
+  eraseCommandRequirements(
+    Command.make("t3", { ...sharedServerCommandFlags }).pipe(
+      Command.withDescription(
+        "Run T3 Code in this terminal and open it in your browser. To use it from your other devices, run `t3 up`.",
+      ),
+      Command.withHandler(runDefaultServerCommand),
+      Command.withSubcommands([
+        Command.make("help").pipe(
+          Command.withDescription("Show command help."),
+          Command.withHandler(() =>
+            Effect.fail(new CliError.ShowHelp({ commandPath: ["t3"], errors: [] })),
+          ),
         ),
-      ),
-      acpMcpBridgeCommand,
-      acpMcpCallCommand,
-      startCommand,
-      serveCommand,
-      appCommand,
-      pairCommand,
-      authCommand,
-      environmentCommand,
-      browserCommand,
-      projectCommand,
-      threadCommand,
-      feedbackCommand,
-      workflowCommand,
-      upCommand,
-      statusCommand,
-      serviceCommand,
-      updateCommand,
-      installCommand,
-      uninstallCommand,
-      // bin.ts runs the bare service invocation; this keeps flags and help working like other commands.
-      Command.make("__service-launcher").pipe(
-        Command.unlisted,
-        // The launcher owns shutdown until its child exits; `runMain` would interrupt that shutdown.
-        Command.withHandler(() => Effect.sync(() => void runServiceLauncherCli())),
-      ),
-      claudeHistoryCommand,
-      speechWorkerCommand,
-      sshHelperCommand,
+        acpMcpBridgeCommand,
+        acpMcpCallCommand,
+        startCommand,
+        serveCommand,
+        appCommand,
+        pairCommand,
+        authCommand,
+        environmentCommand,
+        browserCommand,
+        projectCommand,
+        threadCommand,
+        feedbackCommand,
+        workflowCommand,
+        upCommand,
+        statusCommand,
+        serviceCommand,
+        updateCommand,
+        installCommand,
+        uninstallCommand,
+        // bin.ts runs the bare service invocation; this keeps flags and help working like other commands.
+        Command.make("__service-launcher").pipe(
+          Command.unlisted,
+          // The launcher owns shutdown until its child exits; `runMain` would interrupt that shutdown.
+          Command.withHandler(() => Effect.sync(() => void runServiceLauncherCli())),
+        ),
+        claudeHistoryCommand,
+        speechWorkerCommand,
+        sshHelperCommand,
 
-      servicePreflightCommand,
-      themeCommand,
-      traceCommand,
-      doctorCommand,
-      policyCommand,
-      triageCommand,
-      cloudEnabled ? connectCommand : connectUnavailableCommand,
-    ]),
+        servicePreflightCommand,
+        themeCommand,
+        traceCommand,
+        doctorCommand,
+        policyCommand,
+        triageCommand,
+        cloudEnabled ? connectCommand : connectUnavailableCommand,
+      ]),
+    ),
   );
 
 export const cli = makeCli();

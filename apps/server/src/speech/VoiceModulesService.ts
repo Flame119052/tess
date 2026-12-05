@@ -216,7 +216,6 @@ const make = Effect.gen(function* () {
     }
   };
 
-
   return VoiceModulesService.of({
     analyzeProsody: Effect.fn("VoiceModulesService.analyzeProsody")(function* (pcmBytes) {
       const pcm = yield* Effect.try({

@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Chromium process and CDP callbacks are the promise-based browser boundary outside the Effect runtime.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -68,15 +69,15 @@ function allowedUrl(value: string) {
 
 export class TessBrowserManager {
   readonly options: BrowserOptions;
-  #child?: NodeChildProcess.ChildProcess;
-  #exited?: Promise<void>;
-  #client?: CdpClient;
-  #target?: string;
-  #session?: string;
-  #clearRefs?: () => void;
+  #child: NodeChildProcess.ChildProcess | undefined;
+  #exited: Promise<void> | undefined;
+  #client: CdpClient | undefined;
+  #target: string | undefined;
+  #session: string | undefined;
+  #clearRefs: (() => void) | undefined;
   #refs = new Map<string, number>();
   #contexts = new Map<string, string>();
-  #launch?: Promise<void>;
+  #launch: Promise<void> | undefined;
   #refSeq = 0;
   constructor(options: BrowserOptions) {
     this.options = options;
@@ -178,7 +179,7 @@ export class TessBrowserManager {
         const announced = log.match(
           /DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[\w-]+)/,
         );
-        if (announced) return announced[1];
+        if (announced?.[1]) return announced[1];
         const file = await NodeFSP.readFile(this.#portFile, "utf8").catch(() => "");
         const [port, path] = file.split("\n").map((line) => line.trim());
         if (port && path) return `ws://127.0.0.1:${port}${path}`;
@@ -410,7 +411,7 @@ export class TessBrowserManager {
       }
     };
     if (nodes[0]) walk(nodes[0], 0);
-    return { ...doc, tree: lines.NodePath.join("\n"), truncated: lines.length >= 350 };
+    return { ...doc, tree: lines.join("\n"), truncated: lines.length >= 350 };
   }
   #backend(ref: string) {
     const id = this.#refs.get(ref);
@@ -427,9 +428,10 @@ export class TessBrowserManager {
       const { model } = await this.#page<{ model: { border: number[] } }>("DOM.getBoxModel", {
         backendNodeId,
       });
-      const q = model.border,
-        x = (q[0] + q[2] + q[4] + q[6]) / 4,
-        y = (q[1] + q[3] + q[5] + q[7]) / 4;
+      const q = model.border;
+      if (q.length < 8) throw new Error("Control has no clickable box");
+      const x = (q[0]! + q[2]! + q[4]! + q[6]!) / 4,
+        y = (q[1]! + q[3]! + q[5]! + q[7]!) / 4;
       const { result } = await this.#page<{ result: { value: boolean } }>(
         "Runtime.callFunctionOn",
         {
