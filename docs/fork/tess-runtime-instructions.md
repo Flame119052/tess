@@ -142,20 +142,21 @@ There is **no fixed daily cap** (the old 3/day cap is removed). Instead:
 
 ---
 
-## Soft-check outcome calibration
+## Scene-decision calibration
 
-Source of truth: [`packages/tess-kernel/src/mind/SoftCheckStats.ts`](../../packages/tess-kernel/src/mind/SoftCheckStats.ts), with the voice-facing API in [`apps/server/src/tess/mind/http.ts`](../../apps/server/src/tess/mind/http.ts).
+Source of truth: [`packages/tess-kernel/src/mind/SceneDecisionStats.ts`](../../packages/tess-kernel/src/mind/SceneDecisionStats.ts), with the voice-facing API in [`apps/server/src/tess/mind/http.ts`](../../apps/server/src/tess/mind/http.ts). This replaces the rejected per-sentence directedness soft-check model.
 
-A soft check is the quiet middle ground between staying silent and acting: Tess asks a short confirmation first. The voice stack records only the outcome envelope with `POST /api/tess/mind/soft-checks`: `outcome` (`yes`, `no`, `silence`, or `dismissed`), `confidence`, normalized `topic`, optional `app`, and optional `activity`. The server adds the timestamp and derives the time-of-day bucket. It must never send or store raw audio, transcripts, screen text, or free-form sensitive context.
+The voice stack records only the outcome envelope with `POST /api/tess/mind/scene-decisions`: `moment_id`, `scene_state` (`owner_alone`, `others_present`, or `on_call`), `decision` (`answer`, `micro_ack`, `soft_offer`, `park`, or `silent`), `reaction` (`engaged`, `ignored`, `not_now`, or `repeated`), and optional topic/app/time labels. It must never send or store raw audio, transcripts, screen text, or free-form sensitive context.
 
 Recorded outcomes stay pending until dreaming. Dream consolidation then:
 
-- folds them into overall, per-topic, time-of-day, per-app, and per-activity acceptance/rejection rates;
-- feeds the same outcomes into the proactivity meter (`yes` as welcomed, `no`/`dismissed` as dismissed, `silence` as ignored);
-- records one reversible **`soft-check` review-journal entry** whose rollback restores both the soft-check counts and the paired meter state;
-- calibrates the directedness band from the default **0.55–0.78** within safe bounds (**low 0.45–0.68**, **high 0.70–0.90**, minimum width **0.12**). Accepted contexts widen the band; rejected or dismissed contexts narrow it; silence counts as weaker negative evidence.
+- feeds every outcome into the proactivity meter;
+- records one reversible **`scene-decision` review-journal entry** whose rollback restores both the scene counts/thresholds and the paired meter state;
+- calibrates per-scene `name_fusion_threshold` and `speak_threshold` within safe bounds. `repeated` means a missed call and lowers the name threshold slightly; `ignored` or `not_now` after a spoken answer/offer/ack raises the speak threshold; `engaged` reinforces speaking. `on_call` stays strict: its name threshold never falls below **0.85**.
 
-Voice reads `GET /api/tess/mind/soft-checks/thresholds?topic=...&app=...&activity=...` before deciding whether to ask. The response chooses the most specific context with at least three samples (topic, then activity, app, time-of-day, otherwise overall). Directedness below `low` stays silent, inside `low..high` asks the soft check, and above `high` may act directly subject to the ordinary privacy and interruption rules.
+Voice polls `GET /api/tess/mind/scene-decisions/thresholds` for calibrated thresholds in the voice-side `SceneThresholds` shape, and `GET /api/tess/mind/scene-decisions/tolerance?scene_state=...` for the proactivity-derived 0–1 tolerance. `POST /api/tess/runtime/notifications/park` implements the voice `park(text, moment_id)` protocol by enqueueing a `parked` notification with the moment id and delivery reason; normal proactivity rules still decide when it is surfaced.
+
+Kernel erasure also forwards subject/time-range erasures to the voice side through the loopback URL configured in `T3_TESS_VOICE_ERASE_URL`. The receiver is a voice-side responsibility: it accepts `POST` JSON `{ "subject"?, "since"?, "until"? }`, with times in epoch seconds, and applies its storage-budget erase. The call is best-effort so an offline voice receiver cannot block local erasure. Without that variable Tess erases locally and does not call out.
 
 ## Background-role model routing
 
