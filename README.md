@@ -38,7 +38,7 @@ upstream's releases.
 
 ### Command line
 
-This installs the `t3` command. Run `t3` to start the server and open the web app.
+This installs the `tess` command. Run `tess` to start the server and open the web app.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Flame119052/tess/main/scripts/install.sh | sh
@@ -50,8 +50,7 @@ On Windows, in PowerShell:
 irm https://raw.githubusercontent.com/Flame119052/tess/main/scripts/install.ps1 | iex
 ```
 
-Both follow the nightly train by default, because that is what this fork publishes. To try it once
-without an install, run `npx t3@latest`.
+Both follow the nightly train by default, because that is what this fork publishes.
 
 ### Phone
 

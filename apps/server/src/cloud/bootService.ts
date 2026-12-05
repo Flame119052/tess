@@ -31,8 +31,12 @@ import {
   launcherOwnsVersionsDir,
   pinnedRuntimeCommand,
   pinnedRuntimePaths,
+  preferTessRuntime,
   pinnedRuntimeVersionsDir,
   PinnedRuntimeInstallError,
+  readPosixLauncherTarget,
+  writePosixLauncher,
+  isVersionExecutable,
 } from "./pinnedRuntime.ts";
 import {
   SERVICE_LAUNCHER_PROTOCOL,
@@ -108,7 +112,7 @@ export function renderBootServiceUnit(plan: BootServicePlan): string {
   // The user manager has no reliable network-online target; server networking retries itself.
   return [
     "[Unit]",
-    "Description=T3 Code server",
+    "Description=Tess server",
     "StartLimitIntervalSec=300",
     "StartLimitBurst=5",
     "",
@@ -135,7 +139,7 @@ export function renderBootServiceUnit(plan: BootServicePlan): string {
     // protection of user.slice and user@.service, which only root can grant.
     "MemoryLow=1536M",
     // A user manager's own score, the lowest it may set: below its other services (200) and agents (800).
-    // `t3 service protect` lowers it further through a drop-in.
+    // `tess service protect` lowers it further through a drop-in.
     "OOMScoreAdjust=100",
     // systemd-oomd ignores this preference when the watched cgroup is root-owned, as user-1000.slice usually is.
     "ManagedOOMPreference=avoid",
@@ -234,7 +238,7 @@ export function renderBootServiceTask(
   return [
     `<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">`,
     `  <RegistrationInfo>`,
-    `    <Description>T3 Code server</Description>`,
+    `    <Description>Tess server</Description>`,
     `  </RegistrationInfo>`,
     `  <Triggers>`,
     `    <LogonTrigger>`,
@@ -657,7 +661,7 @@ export class BootServiceInstallError extends Schema.TaggedError<BootServiceInsta
   { cause: Schema.Defect() },
 ) {
   override get message(): string {
-    return "Could not set up the T3 Code background service.";
+    return "Could not set up the Tess background service.";
   }
 }
 
@@ -674,8 +678,8 @@ type BootServiceProblem = typeof BootServiceProblem.Type;
 export function formatBootServiceProblem(
   problem: BootServiceProblem,
   commands: { readonly install: string; readonly restart: string } = {
-    install: "t3 service install",
-    restart: "t3 service restart",
+    install: "tess service install",
+    restart: "tess service restart",
   },
 ): string {
   switch (problem) {
@@ -684,7 +688,7 @@ export function formatBootServiceProblem(
     case "linger-unavailable":
       return 'Cannot check whether this user can run services after logout. Run `loginctl show-user "$(id -un)" --property=Linger` and check that systemd-logind is available.';
     case "linger-disabled":
-      return 'Lingering is disabled. T3 Code will stop when your last login session ends and will not start at boot. Run `sudo loginctl enable-linger "$(id -un)"` on this machine, then retry the service command as your normal user.';
+      return 'Lingering is disabled. Tess will stop when your last login session ends and will not start at boot. Run `sudo loginctl enable-linger "$(id -un)"` on this machine, then retry the service command as your normal user.';
     case "service-disabled":
       return `The service is not enabled to start automatically. Run \`${commands.install}\` to repair it.`;
     case "service-stopped":
@@ -723,7 +727,7 @@ export class BootServiceDowngradeRefusedError extends Schema.TaggedError<BootSer
   },
 ) {
   override get message(): string {
-    return `Refusing to replace t3@${this.installedVersion} with older t3@${this.targetVersion}. Run the command again with --allow-downgrade to continue.`;
+    return `Refusing to replace tess@${this.installedVersion} with older tess@${this.targetVersion}. Run the command again with --allow-downgrade to continue.`;
   }
 }
 
@@ -738,7 +742,7 @@ export class BootServiceOtherBaseDirError extends Schema.TaggedError<BootService
   },
 ) {
   override get message(): string {
-    return `The T3 Code service on this machine serves ${this.installedBaseDir}, not ${this.baseDir}. Pass ${formatBootServiceBaseDirOption(this.installedBaseDir)} to manage it, or run \`t3 service uninstall ${formatBootServiceBaseDirOption(this.installedBaseDir)}\` first to move it; both data directories are kept.`;
+    return `The Tess service on this machine serves ${this.installedBaseDir}, not ${this.baseDir}. Pass ${formatBootServiceBaseDirOption(this.installedBaseDir)} to manage it, or run \`tess service uninstall ${formatBootServiceBaseDirOption(this.installedBaseDir)}\` first to move it; both data directories are kept.`;
   }
 
   // A refusal the user fixes by rerunning, so the CLI prints the message, not a stack trace.
@@ -752,7 +756,7 @@ export class BootServiceBaseDirUnsupportedError extends Schema.TaggedError<BootS
   { baseDir: Schema.String },
 ) {
   override get message(): string {
-    return `systemd cannot run T3 Code from ${JSON.stringify(this.baseDir)}: the path contains a quote, backslash or control character. Choose another T3 home with --base-dir.`;
+    return `systemd cannot run Tess from ${JSON.stringify(this.baseDir)}: the path contains a quote, backslash or control character. Choose another T3 home with --base-dir.`;
   }
 
   override get [CliError.userMessage]() {
@@ -861,6 +865,8 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
         };
   const host = input.host ?? { execPath: hostExecPath };
   const runtimePaths = pinnedRuntimePaths(path, input.baseDir, input.cliVersion, platform);
+  const serviceShim = path.join(input.baseDir, "bin", "tess");
+  const usesServiceShim = (manager: BootServiceManager) => manager.kind === "systemd";
   const versionsDir = pinnedRuntimeVersionsDir(path, input.baseDir);
   const xmlSafeInstallerDirectories = installerPath.split(":").filter(
     (directory) =>
@@ -1018,7 +1024,10 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     });
     const unitPath = manager?.unitPath ?? "";
     const plan: BootServicePlan = {
-      program: [runtimePaths.entryPath, "__service-launcher"],
+      program: [
+        manager !== undefined && usesServiceShim(manager) ? serviceShim : runtimePaths.entryPath,
+        "__service-launcher",
+      ],
       baseDir: input.baseDir,
       logPath,
       unitPath,
@@ -1317,7 +1326,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       }
     }
 
-    yield* ensurePinnedRuntimeInstalled({
+    const installedRuntime = yield* ensurePinnedRuntimeInstalled({
       baseDir: input.baseDir,
       version: input.cliVersion,
       fs,
@@ -1338,7 +1347,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
             Effect.mapError(
               (cause) =>
                 new PinnedRuntimeInstallError({
-                  step: "verifying the pinned t3 runtime",
+                  step: "verifying the pinned Tess runtime",
                   cause,
                 }),
             ),
@@ -1348,7 +1357,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
                 ? Effect.void
                 : Effect.fail(
                     new PinnedRuntimeInstallError({
-                      step: "verifying the pinned t3 runtime",
+                      step: "verifying the pinned Tess runtime",
                       exitCode: Number(result.code),
                       stdoutLength: result.stdout.length,
                       stderrLength: result.stderr.length,
@@ -1386,7 +1395,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
         `--property=StandardOutput=append:${logPath}`,
         `--property=StandardError=append:${logPath}`,
         `--setenv=${SERVICE_UNIT_ENV}=`,
-        runtimePaths.entryPath,
+        installedRuntime.entryPath,
         "service",
         "install",
         "--base-dir",
@@ -1451,9 +1460,41 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
           yield* fs
             .makeDirectory(path.dirname(unitPath), { recursive: true })
             .pipe(Effect.mapError((cause) => new BootServiceInstallError({ cause })));
-          // Files can match the new version even when activation fails; keep that install retryable.
+          // Keep a failed activation retryable.
           yield* fs.writeFileString(restartPendingPath, `${input.cliVersion}\n`, { mode: 0o600 });
-          const plan = planForUnit(currentlyInstalled ? yield* readUnit() : "");
+          const configuredPlan = planForUnit(currentlyInstalled ? yield* readUnit() : "");
+          let plan: BootServicePlan = {
+            ...configuredPlan,
+            program: [installedRuntime.entryPath, "__service-launcher"],
+          };
+          const useShim = usesServiceShim(manager);
+          const existing = useShim
+            ? yield* readPosixLauncherTarget(serviceShim).pipe(
+                Effect.provideService(FileSystem.FileSystem, fs),
+              )
+            : undefined;
+          const shimExists =
+            useShim &&
+            ((yield* fs.exists(serviceShim)) ||
+              Option.isSome(yield* fs.readLink(serviceShim).pipe(Effect.option)));
+          if (
+            shimExists &&
+            (existing === undefined ||
+              (!isVersionExecutable(
+                path,
+                pinnedRuntimeVersionsDir(path, input.baseDir),
+                existing,
+              ) &&
+                !isVersionExecutable(
+                  path,
+                  yield* canonicalPath(pinnedRuntimeVersionsDir(path, input.baseDir)),
+                  yield* canonicalPath(existing),
+                )))
+          ) {
+            return yield* new BootServiceInstallError({
+              cause: new Error(`Another command is already at ${serviceShim}.`),
+            });
+          }
           yield* writeDurably(
             statePath,
             // @effect-diagnostics-next-line globalJsonInEffect:off - fixed launcher-owned document.
@@ -1474,6 +1515,20 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
             if (serviceStateActiveVersion(written) !== input.cliVersion) {
               return yield* new BootServiceUpdatePendingError();
             }
+          }
+          if (useShim) {
+            yield* fs.makeDirectory(path.dirname(serviceShim), { recursive: true });
+            if (existing !== installedRuntime.entryPath) {
+              yield* writePosixLauncher({
+                launcher: serviceShim,
+                executable: installedRuntime.entryPath,
+                exclusive: !shimExists,
+              }).pipe(
+                Effect.provideService(FileSystem.FileSystem, fs),
+                Effect.provideService(Path.Path, path),
+              );
+            }
+            plan = { ...plan, program: configuredPlan.program };
           }
           const unit = manager.render(plan);
           yield* writeDurably(
@@ -1618,9 +1673,9 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     if (!(yield* fs.exists(unitPath))) {
       return { supported: true, installed: false, current: false, unitPath, logPath };
     }
-    const [unit, runtimeEntryExists, runtimeSentinel, stateText] = yield* Effect.all([
+    const [unit, selectedRuntime, runtimeSentinel, stateText] = yield* Effect.all([
       readUnit(),
-      fs.exists(runtimePaths.entryPath),
+      preferTessRuntime(fs, path, runtimePaths, platform),
       fs.readFileString(runtimePaths.sentinelPath).pipe(Effect.option),
       fs.readFileString(statePath).pipe(Effect.option),
     ]);
@@ -1635,6 +1690,14 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       installedBaseDir !== undefined && otherBaseDir === undefined
         ? unit.replaceAll(installedBaseDir, () => input.baseDir)
         : unit;
+    const installedPlan = planForUnit(unit);
+    const expectedPlan = usesServiceShim(manager)
+      ? installedPlan
+      : {
+          ...installedPlan,
+          program: [selectedRuntime.entryPath, "__service-launcher"],
+        };
+    const launcherReady = yield* fs.exists(expectedPlan.program[0] ?? selectedRuntime.entryPath);
     const normalizeUnit = (contents: string) =>
       manager.kind === "launchd"
         ? contents.replace(/(<key>PATH<\/key>\n\s*<string>)[^<]*(<\/string>)/, "$1$2")
@@ -1656,8 +1719,9 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       current:
         problems.length === 0 &&
         !(manager.kind === "systemd" && systemdUnsafeValue(planForUnit(unit))) &&
-        normalizeUnit(thisHomeUnit) === normalizeUnit(manager.render(planForUnit(unit))) &&
-        runtimeEntryExists &&
+        normalizeUnit(thisHomeUnit) === normalizeUnit(manager.render(expectedPlan)) &&
+        launcherReady &&
+        (yield* fs.exists(selectedRuntime.entryPath)) &&
         Option.isSome(runtimeSentinel) &&
         runtimeSentinel.value.trim() === input.cliVersion &&
         state?.activeVersion === input.cliVersion &&

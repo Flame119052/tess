@@ -8,7 +8,7 @@ You need at least one installed, authenticated coding agent (provider) before st
 
 ## Command line
 
-Install the `t3` command to `~/.local/bin`:
+Install the `tess` command to `~/.local/bin`:
 
 ```bash
 # macOS / Linux
@@ -20,23 +20,23 @@ curl -fsSL https://raw.githubusercontent.com/Flame119052/tess/main/scripts/insta
 irm https://raw.githubusercontent.com/Flame119052/tess/main/scripts/install.ps1 | iex
 ```
 
-The installer follows the nightly train, because that is what this fork publishes. Set `T3CODE_VERSION=<ver>` to pin a version. To try once without installing, run `npx t3@latest` (requires Node.js; always runs the latest release).
+The installer follows the nightly train, because that is what this fork publishes. Set `T3CODE_VERSION=<ver>` to pin a version.
 
-| Task                          | Command                                                                 |
-| ----------------------------- | ----------------------------------------------------------------------- |
-| Start server and open web app | `t3` (or `t3 ./my-project`)                                             |
-| Start server without browser  | `t3 serve`                                                              |
-| Set up remote access          | `t3 up` ([Remote access](./remote-access.md))                           |
-| Run in the background         | `t3 service install` ([Background service](./background-service.md))    |
-| Update                        | `t3 update`                                                             |
-| Reclaim database space        | `t3 doctor` ([Details](./background-service.md#reclaim-database-space)) |
-| Uninstall                     | `t3 uninstall`                                                          |
+| Task                          | Command                                                                   |
+| ----------------------------- | ------------------------------------------------------------------------- |
+| Start server and open web app | `tess` (or `tess ./my-project`)                                           |
+| Start server without browser  | `tess serve`                                                              |
+| Set up remote access          | `tess up` ([Remote access](./remote-access.md))                           |
+| Run in the background         | `tess service install` ([Background service](./background-service.md))    |
+| Update                        | `tess update`                                                             |
+| Reclaim database space        | `tess doctor` ([Details](./background-service.md#reclaim-database-space)) |
+| Uninstall                     | `tess uninstall`                                                          |
 
-If `t3` reports a server is already running, connect with `t3 pair` or pass a separate `--base-dir`. Run `t3 --help` for all commands.
+If `tess` reports a server is already running, connect with `tess pair` or pass a separate `--base-dir`. Run `tess --help` for all commands.
 
 ### Intel Macs
 
-There is no standalone `t3` binary for Intel Macs—use the desktop app, or build a server from source with `vp` ([development runbook](../operations/00_development.md#first-checkout)):
+There is no standalone `tess` binary for Intel Macs—use the desktop app, or build a server from source with `vp` ([development runbook](../operations/00_development.md#first-checkout)):
 
 ```bash
 git clone https://github.com/Flame119052/tess
@@ -51,11 +51,13 @@ Download from [Releases](https://github.com/Flame119052/tess/releases). This for
 - **Debian / Ubuntu**: `sudo apt install ./T3-Code-*.deb`. It self-updates with a password prompt.
 - **Linux AppImage**: `chmod +x ./T3-Code-*.AppImage && ./T3-Code-*.AppImage` (x86_64).
 
-### The `t3` command
+### The `tess` command
 
-The desktop app bundles `t3` and sets it up on first launch (manage anytime under **Settings → About → t3 command**). Use **Add to PATH** if needed, then open a new terminal.
+For one release, existing launchers owned by the app or installer also accept `t3`. Regenerate shell completions with `tess --completions zsh` for zsh or substitute your shell name.
 
-- **Open a folder in the running desktop app**: Run `t3 app` (or `t3 app ../my-project`) from a terminal, or drag folders from your file manager onto the desktop sidebar.
+The desktop app bundles `tess` and sets it up on first launch (manage anytime under **Settings → About → tess command**). Use **Add to PATH** if needed, then open a new terminal.
+
+- **Open a folder in the running desktop app**: Run `tess app` (or `tess app ../my-project`) from a terminal, or drag folders from your file manager onto the desktop sidebar.
 
 ### Windows Subsystem for Linux
 
@@ -95,7 +97,7 @@ Open **Settings → Providers** (web or desktop), select the environment, and en
 If a working CLI times out during T3 Code's readiness check, increase its probe deadline (in milliseconds) in the server's environment (or systemd override / `service.env`) and restart:
 
 ```bash
-T3CODE_CODEX_PROBE_TIMEOUT_MS=60000 T3CODE_CLAUDE_PROBE_TIMEOUT_MS=60000 t3 serve
+T3CODE_CODEX_PROBE_TIMEOUT_MS=60000 T3CODE_CLAUDE_PROBE_TIMEOUT_MS=60000 tess serve
 ```
 
 | Provider     | Environment variable                   |

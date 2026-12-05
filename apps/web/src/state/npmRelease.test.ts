@@ -36,7 +36,7 @@ const configFor = (environmentId: EnvironmentId | null, supported = true) =>
       serverVersion: version,
       capabilities: {
         repositoryIdentity: true,
-        ...(supported ? { npmReleaseLookup: true } : {}),
+        ...(supported ? { cliReleaseMetadata: true } : {}),
       },
     },
     auth: {

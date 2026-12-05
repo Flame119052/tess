@@ -832,10 +832,12 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         protocol: SERVICE_LAUNCHER_PROTOCOL,
         activeVersion: "1.2.3",
       });
-      expect(plan.program).toEqual([runtime.entryPath, "__service-launcher"]);
+      const shim = path.join(plan.baseDir, "bin", "tess");
+      expect(plan.program).toEqual([shim, "__service-launcher"]);
+      expect(yield* fs.readFileString(shim)).toContain(runtime.entryPath);
       expect(yield* fs.readFileString(plan.unitPath)).not.toContain("T3CODE_INSTALL_BIN_DIR");
       expect(yield* fs.readFileString(plan.unitPath)).toContain(
-        `ExecStart=${runtime.entryPath} __service-launcher`,
+        `ExecStart=${shim} __service-launcher`,
       );
       expect(yield* service.status).toMatchObject({
         current: true,
@@ -994,6 +996,9 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         const { service, fs, baseDir, statePath, commands, makeService } =
           yield* makeHarness(platform);
         const path = yield* Path.Path;
+        // systemd runs this home's `tess` shim; launchd runs the pinned executable itself.
+        const launchedExecutable = (program: readonly string[]) =>
+          platform === "linux" ? fs.readFileString(program[0]!) : Effect.succeed(program[0]!);
         const envPath = path.join(baseDir, SERVICE_ENV_FILE);
         const envBytes = new TextEncoder().encode(
           '# user configuration\r\nT3CODE_TOKEN="literal $HOME # token"',
@@ -1013,7 +1018,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
           protocol: SERVICE_LAUNCHER_PROTOCOL,
           activeVersion: "1.2.4",
         });
-        expect(yield* fs.readFileString(plan.unitPath)).toContain("versions/1.2.4/t3");
+        expect(yield* launchedExecutable(plan.program)).toContain("versions/1.2.4/t3");
         expect(
           commands.filter(
             (command) =>
@@ -1030,12 +1035,12 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         expect((yield* newer.status).current).toBe(true);
 
         const latest = yield* makeService(undefined, "1.2.5");
-        yield* latest.install({ start: true });
+        const latestPlan = yield* latest.install({ start: true });
         expect(parseServiceState(yield* fs.readFileString(statePath))).toEqual({
           protocol: SERVICE_LAUNCHER_PROTOCOL,
           activeVersion: "1.2.5",
         });
-        expect(yield* fs.readFileString(plan.unitPath)).toContain("versions/1.2.5/t3");
+        expect(yield* launchedExecutable(latestPlan.program)).toContain("versions/1.2.5/t3");
         expect((yield* latest.status).current).toBe(true);
         expect(
           yield* fs.exists(path.join(path.dirname(statePath), SERVICE_RESTART_PENDING_FILE)),
@@ -1181,7 +1186,7 @@ process.disconnect();
           protocol: SERVICE_LAUNCHER_PROTOCOL,
           activeVersion: "1.2.4",
         });
-        expect(yield* fs.readFileString(plan.unitPath)).toContain("versions/1.2.4/t3");
+        expect(yield* fs.readFileString(plan.program[0]!)).toContain("versions/1.2.4/t3");
         expect(
           yield* fs.readFileString(
             path.join(path.dirname(statePath), SERVICE_RESTART_PENDING_FILE),
