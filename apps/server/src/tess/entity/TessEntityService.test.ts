@@ -670,6 +670,10 @@ describe("TessEntityService", () => {
         expect(syncedBox?.lastStateSyncAt).not.toBeNull();
         yield* vps.service.heartbeatNow;
         yield* dell.service.heartbeatNow;
+        const syncedBoxAfterHeartbeat = (yield* imac.service.listHosts).find(
+          (host) => host.hostId === "vps",
+        );
+        expect(syncedBoxAfterHeartbeat?.lastStateSyncAt).toBe(syncedBox?.lastStateSyncAt);
         yield* TestClock.adjust("900 millis");
         cluster.network.services.delete("imac");
         yield* vps.service.heartbeatNow;

@@ -67,6 +67,17 @@ import {
 } from "./TessEntityStore.ts";
 import { TessEntityTransport, TessEntityTransportError } from "./TessEntityTransport.ts";
 
+/**
+ * `lastStateSyncAt` records when this host last pushed state to that peer. Only this host observes
+ * it, so a peer's heartbeat or a fresh tailnet record must not erase it.
+ */
+const withKnownStateSync = (hosts: ReadonlyArray<TessEntityHost>, host: TessEntityHost) => {
+  const known = hostById(hosts, host.hostId)?.lastStateSyncAt;
+  if (known === undefined || known === null) return host;
+  if (host.lastStateSyncAt !== undefined && host.lastStateSyncAt !== null) return host;
+  return { ...host, lastStateSyncAt: known };
+};
+
 export class TessEntityError extends Schema.TaggedError<
   TessEntityError,
   { readonly brand: unique symbol }
@@ -2083,7 +2094,10 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     }),
     registerHost: Effect.fn("TessEntityService.registerHost")(function* (host) {
       yield* write(
-        store.update(fallback, (state) => ({ ...state, hosts: upsertHost(state.hosts, host) })),
+        store.update(fallback, (state) => ({
+          ...state,
+          hosts: upsertHost(state.hosts, withKnownStateSync(state.hosts, host)),
+        })),
       );
       yield* publishStatus;
     }),
@@ -2116,7 +2130,10 @@ export const make = Effect.fn("TessEntityService.make")(function* (
               heartbeat.migration !== null && acceptMigration
                 ? upsertMigration(state.migrations, heartbeat.migration)
                 : state.migrations,
-            hosts: upsertHost(state.hosts, { ...heartbeat.host, reachable: true }),
+            hosts: upsertHost(
+              state.hosts,
+              withKnownStateSync(state.hosts, { ...heartbeat.host, reachable: true }),
+            ),
           };
         }),
       );
