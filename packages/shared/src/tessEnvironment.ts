@@ -48,12 +48,36 @@ export const withTessEnvAliases = <Env extends Readonly<Record<string, string | 
   const copy: Record<string, string | undefined> = { ...env };
   for (const [name, value] of Object.entries(env)) {
     if (value === undefined) continue;
+    if (name === "TESS_BOOT_SERVICE_UNIT" || name.startsWith("TESS_")) {
+      // The new spelling wins even for a legacy reader in the child.
+      copy[legacyT3EnvName(name)] = value;
+    }
+  }
+  for (const [name, value] of Object.entries(env)) {
+    if (value === undefined) continue;
     if (name === "T3_BOOT_SERVICE_UNIT" || name.startsWith("T3CODE_")) {
       copy[tessEnvName(name)] ??= value;
     }
-    if (name === "TESS_BOOT_SERVICE_UNIT" || name.startsWith("TESS_")) {
-      copy[legacyT3EnvName(name)] ??= value;
-    }
   }
   return copy;
+};
+
+/** Remove both spellings before a child environment is re-marshalled. */
+export const deleteTessEnvAliases = (
+  env: Record<string, string | undefined>,
+  legacyName: string,
+): void => {
+  delete env[tessEnvName(legacyName)];
+  delete env[legacyName];
+};
+
+/** Normalize a mutable process environment before legacy read sites run. */
+export const normalizeTessEnvAliases = (env: Record<string, string | undefined>): void => {
+  for (const [name, value] of Object.entries(withTessEnvAliases(env))) {
+    if (value === undefined) {
+      delete env[name];
+    } else {
+      env[name] = value;
+    }
+  }
 };

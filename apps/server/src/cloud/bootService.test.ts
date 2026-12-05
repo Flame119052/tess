@@ -69,9 +69,13 @@ it("reads the served T3 home and log back out of a rendered unit, plist, or task
     unitPath: "/home/theo/.config/systemd/user/t3code.service",
   });
 
-  expect(
-    BootService.bootServiceBaseDirOf(BootService.renderBootServiceUnit(plan("/home/theo/.t3"))),
-  ).toBe("/home/theo/.t3");
+  const unit = BootService.renderBootServiceUnit(plan("/home/theo/.t3"));
+  expect(BootService.bootServiceBaseDirOf(unit)).toBe("/home/theo/.t3");
+  expect(unit).toContain("Environment=TESS_HOME=/home/theo/.t3");
+  expect(unit).toContain("Environment=TESS_BOOT_SERVICE_UNIT=t3code.service");
+  expect(unit).not.toContain("T3CODE_HOME=");
+  expect(unit).not.toContain("T3CODE_INSTALL_BIN_DIR=");
+  expect(unit).not.toContain("T3_BOOT_SERVICE_UNIT=");
   expect(
     BootService.bootServiceBaseDirOf(
       BootService.renderBootServiceUnit(plan("/home/theo/T3 Data/100%")),
@@ -734,8 +738,8 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         const unit = yield* fs.readFileString(plan.unitPath);
         expect(unit).toContain(
           platform === "linux"
-            ? 'Environment=T3CODE_INSTALL_BIN_DIR="/custom/T3\t& <100%%>/\\"quoted\\"\\\\bin"'
-            : '<key>T3CODE_INSTALL_BIN_DIR</key>\n    <string>/custom/T3\t&amp; &lt;100%&gt;/"quoted"\\bin</string>',
+            ? 'Environment=TESS_INSTALL_BIN_DIR="/custom/T3\t& <100%%>/\\"quoted\\"\\\\bin"'
+            : '<key>TESS_INSTALL_BIN_DIR</key>\n    <string>/custom/T3\t&amp; &lt;100%&gt;/"quoted"\\bin</string>',
         );
         expect((yield* service.status).current).toBe(true);
 
@@ -835,7 +839,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       const shim = path.join(plan.baseDir, "bin", "tess");
       expect(plan.program).toEqual([shim, "__service-launcher"]);
       expect(yield* fs.readFileString(shim)).toContain(runtime.entryPath);
-      expect(yield* fs.readFileString(plan.unitPath)).not.toContain("T3CODE_INSTALL_BIN_DIR");
+      expect(yield* fs.readFileString(plan.unitPath)).not.toContain("TESS_INSTALL_BIN_DIR");
       expect(yield* fs.readFileString(plan.unitPath)).toContain(
         `ExecStart=${shim} __service-launcher`,
       );
@@ -1387,7 +1391,7 @@ process.disconnect();
         "--quiet",
         `--property=StandardOutput=append:${plan.logPath}`,
         `--property=StandardError=append:${plan.logPath}`,
-        "--setenv=T3_BOOT_SERVICE_UNIT=",
+        "--setenv=TESS_BOOT_SERVICE_UNIT=",
         pinnedRuntimePaths(path, baseDir, "1.2.4", "linux").entryPath,
         "service",
         "install",

@@ -670,6 +670,10 @@
     "./tessEnvironment": {
       "types": "./src/tessEnvironment.ts",
       "import": "./src/tessEnvironment.ts"
+    },
+    "./initializeTessEnvironment": {
+      "types": "./src/initializeTessEnvironment.ts",
+      "default": "./src/initializeTessEnvironment.ts"
     }
   },
   "scripts": {
