@@ -252,10 +252,12 @@ export class OwnerModel {
           query: input.query,
           statement: trait.statement,
         });
-        return { trait, relevance, weight: this.weight(trait, now) };
+        // Closeness breaks the many ties a shared scope leaves; only one fits a voice turn.
+        const rank = relevance + 2 * (c ?? 0);
+        return { trait, relevance, rank, weight: this.weight(trait, now) };
       })
       .filter((p) => p.weight >= (input.minWeight ?? 0.2))
-      .toSorted((a, b) => b.relevance - a.relevance || b.trait.lastSeen - a.trait.lastSeen)
+      .toSorted((a, b) => b.rank - a.rank || b.trait.lastSeen - a.trait.lastSeen)
       .slice(0, input.limit)
       .map(({ trait, relevance }) => ({ trait, relevance }));
   }

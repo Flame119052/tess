@@ -82,6 +82,7 @@ export {
   PREFERENCE_SCOPE_NAMES,
   PREFERENCE_SCOPES,
   scopesByWords,
+  scopesFor,
   scopesOf,
   type PreferenceKind,
   type StatedPreference,

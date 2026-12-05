@@ -14,7 +14,7 @@ import {
   OwnerModel,
   PREFERENCE_SCOPE_NAMES,
   PREFERENCE_SCOPES,
-  scopesOf,
+  scopesFor,
   TessDatabase,
   type RetrievalMode,
   type RetrievedMemory,
@@ -113,7 +113,7 @@ export async function buildIndex(
     );
     const vectors = await embedder.embedPassages(stated.map((p) => p.statement));
     stated.forEach((p, i) =>
-      owner.setScope(p.id, scopesOf(vectors[i]!, scopeVectors!, 2), vectors[i]),
+      owner.setScope(p.id, scopesFor(p.statement, vectors[i], scopeVectors), vectors[i]),
     );
   }
   return {
@@ -197,8 +197,7 @@ export async function statedPreferences(
     .relevantPreferences({
       subject: "owner",
       query,
-      queryScopes:
-        queryEmbedding && index.scopeVectors ? scopesOf(queryEmbedding, index.scopeVectors, 2) : [],
+      queryScopes: scopesFor(query, queryEmbedding, index.scopeVectors),
       queryEmbedding,
       limit,
     })

@@ -1,7 +1,7 @@
-// PrefEval explicit preferences. Zero-shot and RAG see the full history (a ceiling); Tess sees none,
-// only what the production mind's ingest and context plan inject. Dev is the first 2 per topic by
-// sha1(question); held-out is the rest in seeded order. Tune on dev, report held-out.
-// Usage: prefeval.ts --split dev|heldout [--per-topic 4] [--arms tess] [--mode chat|voice]
+// PrefEval explicit preferences. Zero-shot and RAG see the full history; Tess sees only what the
+// production mind injects. Dev: first 2 per topic by sha1(question). Held-out: the rest in seeded
+// order; --offset skips that many per topic so later slices never overlap a reported one.
+// Usage: prefeval.ts --split dev|heldout [--offset 0] [--per-topic 4] [--arms tess] [--mode chat]
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -27,6 +27,7 @@ const { values } = NodeUtil.parseArgs({
   options: {
     split: { type: "string", default: "dev" },
     "per-topic": { type: "string", default: "4" },
+    offset: { type: "string", default: "0" },
     seed: { type: "string", default: "prefeval-heldout-v1" },
     arms: { type: "string", default: "zero-shot,rag,tess" },
     mode: { type: "string", default: "chat" },
@@ -65,7 +66,11 @@ const tasks = topics.flatMap((file) =>
         ? 0
         : hash(`${values.seed}:${a.question}`).localeCompare(hash(`${values.seed}:${b.question}`)),
     )
-    .slice(0, values.split === "dev" ? DEV_PER_TOPIC : Number(values["per-topic"]))
+    .slice(
+      ...(values.split === "dev"
+        ? [0, DEV_PER_TOPIC]
+        : [Number(values.offset), Number(values.offset) + Number(values["per-topic"])]),
+    )
     .map((t) => ({ ...t, topic: file.replace(/\.json$/, "") })),
 );
 const turns = (
@@ -280,6 +285,7 @@ const summary = {
   benchmark: "PrefEval explicit preference, generation task (stratified subset)",
   split: values.split,
   seed: values.split === "heldout" ? values.seed : null,
+  offset: values.split === "heldout" ? Number(values.offset) : null,
   ingestion: "production TessMindService.ingestTurn + contextPlan, fresh mind per item",
   items: rows.length,
   interTurns: INTER,
@@ -315,7 +321,7 @@ const summary = {
 NodeFS.mkdirSync(values.out!, { recursive: true });
 const file = NodePath.join(
   values.out!,
-  `prefeval-${EVAL_TIER}-${values.split}-${MODE}-d${DISTRACTORS}-${Date.now()}.json`,
+  `prefeval-${EVAL_TIER}-${values.split}${values.offset === "0" ? "" : `-o${values.offset}`}-${MODE}-d${DISTRACTORS}-${Date.now()}.json`,
 );
 NodeFS.writeFileSync(file, JSON.stringify({ summary, rows }, null, 2));
 console.log(JSON.stringify(summary, null, 2));

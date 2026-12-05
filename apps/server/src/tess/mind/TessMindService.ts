@@ -39,8 +39,7 @@ import {
   PREFERENCE_FACETS,
   PREFERENCE_SCOPES,
   PREFERENCE_SCOPE_NAMES,
-  scopesByWords,
-  scopesOf,
+  scopesFor,
   TRAIT_FACETS,
   sanitizeContextPolicy,
   type ContextCandidate,
@@ -297,11 +296,7 @@ export const layer = Layer.effect(
       yield* run((mind) =>
         preferences.forEach((p, i) => {
           const vector = vectors?.[i];
-          mind.owner.setScope(
-            p.id,
-            vector && prototypes ? scopesOf(vector, prototypes, 2) : scopesByWords(p.statement, 2),
-            vector,
-          );
+          mind.owner.setScope(p.id, scopesFor(p.statement, vector, prototypes), vector);
         }),
       ).pipe(Effect.ignore);
     });
@@ -660,10 +655,7 @@ export const layer = Layer.effect(
         const preferences = mind.owner.relevantPreferences({
           subject: input.subject,
           query: input.input,
-          queryScopes:
-            queryEmbedding && prototypes
-              ? scopesOf(queryEmbedding, prototypes, 2)
-              : scopesByWords(input.input, 2),
+          queryScopes: scopesFor(input.input, queryEmbedding, prototypes),
           queryEmbedding,
           limit: 6,
         });

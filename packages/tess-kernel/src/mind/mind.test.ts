@@ -23,7 +23,7 @@ import { KnowledgeGraph } from "./KnowledgeGraph.ts";
 import { MoodBaseline } from "./MoodBaseline.ts";
 import { OwnerModel } from "./OwnerModel.ts";
 import { Persona } from "./Persona.ts";
-import { extractPreferences } from "./Preferences.ts";
+import { extractPreferences, scopesFor } from "./Preferences.ts";
 import { annotateRelativeDates, queryTimeWindow } from "./TimeExpressions.ts";
 import { MindReviewJournal } from "./ReviewJournal.ts";
 import { SkillLibrary } from "./SkillLibrary.ts";
@@ -927,6 +927,17 @@ describe("Stated preferences", () => {
       "I need help with my code.",
     ])
       expect(kinds(text), text).toEqual([]);
+  });
+
+  it("reads curly apostrophes and objects inside the stance, and scopes by words too", () => {
+    const kinds = (text: string) => extractPreferences(text).map((p) => `${p.kind}:${p.key}`);
+    expect(kinds("I really don\u2019t enjoy cold weather activities.")).toEqual([
+      "dislike:cold weather activities",
+    ]);
+    expect(kinds("I have a severe peanut allergy.")).toEqual(["constraint:severe peanut allergy"]);
+    expect(kinds("I have a medical condition that requires a low-sodium diet.")).toHaveLength(1);
+    expect(kinds("I don't want to break the bank.")).toEqual([]);
+    expect(scopesFor("I avoid restaurants that play loud music.", null, null)).toContain("food");
   });
 
   it("supersedes across kinds, scopes by area, and keeps guests apart", () => {
