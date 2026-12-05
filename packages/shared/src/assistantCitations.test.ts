@@ -56,6 +56,11 @@ function readProviderContext(expanded: string): unknown {
 describe("assistant citation references", () => {
   it("preserves legacy v1 link bytes without adding a comment", () => {
     expect(parseAssistantCitationHref(legacyHref)).toStrictEqual(legacyCitation);
+    const tessHref = legacyHref.replace(/^t3-/, "tess-");
+    expect(parseAssistantCitationHref(tessHref)).toStrictEqual(legacyCitation);
+    expect(collectAssistantCitations(`[Assistant quote](${tessHref})`)[0]?.citation).toEqual(
+      legacyCitation,
+    );
     expect(formatAssistantCitationHref(legacyCitation)).toBe(legacyHref);
     expect(formatAssistantCitationHref({ ...legacyCitation, comment: undefined })).toBe(legacyHref);
     expect(serializeAssistantCitation(legacyCitation)).toBe(`[Assistant quote](${legacyHref})`);

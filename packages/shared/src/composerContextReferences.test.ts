@@ -30,6 +30,11 @@ describe("href codec", () => {
   it("round-trips kind and id", () => {
     const href = formatComposerContextHref("review-comment", ctx("ctx_1"));
     expect(href).toBe("t3-context://v1/review-comment/ctx_1");
+    const tessHref = "tess-context://v1/review-comment/ctx_1";
+    expect(parseComposerContextHref(tessHref)).toEqual(parseComposerContextHref(href));
+    expect(collectComposerContextReferences(`[Note](${tessHref})`)[0]?.source).toBe(
+      `[Note](${tessHref})`,
+    );
     expect(parseComposerContextHref(href)).toEqual({ kind: "review-comment", contextId: "ctx_1" });
   });
 

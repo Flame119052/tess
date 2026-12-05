@@ -168,7 +168,7 @@ Icon=$icon
 Terminal=false
 StartupWMClass=t3code
 StartupNotify=true
-MimeType=x-scheme-handler/t3code;x-scheme-handler/t3code-dev;
+MimeType=x-scheme-handler/t3code;x-scheme-handler/t3code-dev;x-scheme-handler/tess;x-scheme-handler/tess-dev;
 Categories=Development;
 DESKTOP
 
@@ -176,7 +176,7 @@ DESKTOP
 rm -f "$HOME/.local/share/applications/com.t3tools.T3Code.desktop"
 # Declaring the MimeType is not enough: without a default, xdg-open has no handler for pairing links.
 if command -v xdg-mime >/dev/null; then
-  xdg-mime default t3code.desktop x-scheme-handler/t3code x-scheme-handler/t3code-dev
+  xdg-mime default t3code.desktop x-scheme-handler/t3code x-scheme-handler/t3code-dev x-scheme-handler/tess x-scheme-handler/tess-dev
 fi
 
 # Keep the two newest versions besides the current one; the running app may still use an older one.
