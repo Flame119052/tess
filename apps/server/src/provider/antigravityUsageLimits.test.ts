@@ -98,6 +98,61 @@ describe("antigravityQuotaWindows", () => {
     ]);
   });
 
+  it("drops a model bucket that exactly repeats its Claude & GPT window", () => {
+    const windows = antigravityQuotaWindows({
+      status: "SUCCESS",
+      command: {
+        name: "usage",
+        data: {
+          groups: [
+            {
+              name: "Claude and GPT models",
+              buckets: [
+                {
+                  id: "3p-5h",
+                  window: "5h",
+                  remaining_fraction: 0,
+                  reset_time: "2026-12-01T14:30:00Z",
+                },
+                {
+                  id: "claude-sonnet-5-5",
+                  window: "5h",
+                  remaining_fraction: 0,
+                  reset_time: "2026-12-01T14:30:00Z",
+                },
+                {
+                  id: "gpt-6",
+                  window: "5h",
+                  remaining_fraction: 0.5,
+                  reset_time: "2026-12-01T14:30:00Z",
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+
+    expect(windows).toEqual([
+      {
+        id: "3p-5h",
+        kind: "session",
+        label: "Claude & GPT · 5-hour",
+        usedPercent: 100,
+        resetsAt: "2026-12-01T14:30:00.000Z",
+        windowDurationMins: 5 * 60,
+      },
+      {
+        id: "gpt-6",
+        kind: "session",
+        label: "Claude and GPT models · 5-hour",
+        usedPercent: 50,
+        resetsAt: "2026-12-01T14:30:00.000Z",
+        windowDurationMins: 5 * 60,
+      },
+    ]);
+  });
+
   it("separates Argon, Carbon, Gemini, Claude & GPT, and custom buckets cleanly", () => {
     const requestedAt = Date.parse("2026-12-01T10:00:00.000Z");
     const windows = antigravityQuotaWindows(
