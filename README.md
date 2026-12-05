@@ -7,19 +7,19 @@
 <p align="center">A personal fork of T3 Code, the open-source control plane for coding agents.</p>
 
 <p align="center">
-  <a href="https://github.com/Flame119052/t3code/releases"><strong>Download</strong></a> ·
+  <a href="https://github.com/Flame119052/tess/releases"><strong>Download</strong></a> ·
   <a href="./docs/README.md">Docs</a> ·
-  <a href="https://github.com/Flame119052/t3code/issues">Issues</a>
+  <a href="https://github.com/Flame119052/tess/issues">Issues</a>
 </p>
 
 > **This is an unofficial fork of T3 Code. It is not affiliated with, sponsored by, or endorsed by T3
 > Tools, Inc., and issues with this build belong in [this repository's
-> tracker](https://github.com/Flame119052/t3code/issues), not upstream's.**
+> tracker](https://github.com/Flame119052/tess/issues), not upstream's.**
 
 Tess runs the coding agents already installed on your machine and gives them one interface on desktop,
 in a browser, and on a phone. It is built from T3 Code's MIT-licensed source, and the parts that exist only
 for T3 Tools' own service and accounts are on their way out; what the fork changes, and why, is tracked in
-[the fork's own docs](./docs/fork/README.md) and [issue #34](https://github.com/Flame119052/t3code/issues/34).
+[the fork's own docs](./docs/fork/README.md) and [issue #34](https://github.com/Flame119052/tess/issues/34).
 
 It drives Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and any
 [ACP](./docs/user/providers-acp.md) agent. Your subscriptions stay yours: Tess does not resell tokens, it
@@ -29,7 +29,7 @@ drives the agents you are already signed in to.
 
 ### Desktop app
 
-[Releases](https://github.com/Flame119052/t3code/releases) holds the arm64 Mac build, the Linux
+[Releases](https://github.com/Flame119052/tess/releases) holds the arm64 Mac build, the Linux
 AppImage, and the Linux server archive, newest first. The Mac build updates itself from this repository,
 so later releases arrive when you quit the app.
 
@@ -41,13 +41,13 @@ upstream's releases.
 This installs the `t3` command. Run `t3` to start the server and open the web app.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Flame119052/t3code/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Flame119052/tess/main/scripts/install.sh | sh
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/Flame119052/t3code/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/Flame119052/tess/main/scripts/install.ps1 | iex
 ```
 
 Both follow the nightly train by default, because that is what this fork publishes. To try it once

@@ -48,7 +48,7 @@ merge, open a PR or ship. Ask first only for:
    - GitHub builds and publishes in about 15 minutes. The Mac notices on its own: a launchd check runs
      `tess-ship check` every 5 minutes, which downloads the release, checks its SHA-256 and its signature, and stages it.
    - Never run `tess-ship` from inside `~/Developer/t3code`, and never edit `/Volumes/DellSSD/t3code/ship` by hand.
-9. **Confirm it built.** `gh run list -R Flame119052/t3code --workflow fork-release.yml -L 1` until it finishes, then
+9. **Confirm it built.** `gh run list -R Flame119052/tess --workflow fork-release.yml -L 1` until it finishes, then
    `tess-ship status` must show the new version as staged (or installed). If the run failed, read
    `gh run view <id> --log-failed`, fix it on a new branch and ship again: a failed release reached nobody.
 10. **Tell Krish:**
@@ -172,7 +172,7 @@ then its bundle id plus that certificate, which stays the same from build to bui
 ## The Update button in Nightly
 
 Nightly shows the update button and the changelog on hover, like any T3 Code build. The version and notes come from
-`Flame119052/t3code`'s releases; the hover lists the commits since the Nightly release before the offered one.
+`Flame119052/tess`'s releases; the hover lists the commits since the Nightly release before the offered one.
 
 - **Update** runs `tess-ship check` and waits for it to stage the offered version - the same work the 5-minute check
   does. It shows "Downloading update" with no percentage, because tess-ship reports none. If tess-ship cannot stage it

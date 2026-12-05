@@ -29,7 +29,7 @@ SELF=${0:A}
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 REPO_DIR=/Users/krishay/Developer/t3code
-GH_REPO=Flame119052/t3code
+GH_REPO=Flame119052/tess
 STATE="${TESS_SHIP_STATE:-${T3_SHIP_STATE:-$HOME/.tess-ship}}"
 STAGED="$STATE/staged"
 BIN="$HOME/.local/bin/tess-ship"
