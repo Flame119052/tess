@@ -12,6 +12,10 @@ import {
   type TessMindRoleConfig,
   type TessMindRoles,
   type TessMindSettings,
+  type TessMindSoftCheckOutcome,
+  type TessMindSoftCheckRecordResponse,
+  type TessMindSoftCheckThresholds,
+  type TessMindLocalModelsResponse,
   type TessMindWeeklyPage,
 } from "@t3tools/contracts";
 import {
@@ -62,6 +66,7 @@ import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 import { ServerConfig } from "../../config.ts";
 import { TessKernelService } from "../TessKernelService.ts";
@@ -135,6 +140,19 @@ export class TessMindService extends Context.Service<
       readonly senseVoiceEmotion?: string | null;
       readonly quarantined?: boolean;
     }) => Effect.Effect<TessMindMoodReading | null, TessMindError>;
+    readonly recordSoftCheck: (input: {
+      readonly outcome: TessMindSoftCheckOutcome;
+      readonly confidence: number;
+      readonly topic: string;
+      readonly app?: string | null;
+      readonly activity?: string | null;
+    }) => Effect.Effect<TessMindSoftCheckRecordResponse, TessMindError>;
+    readonly softCheckThresholds: (input: {
+      readonly topic?: string | null;
+      readonly app?: string | null;
+      readonly activity?: string | null;
+    }) => Effect.Effect<TessMindSoftCheckThresholds, TessMindError>;
+    readonly localModelOptions: Effect.Effect<TessMindLocalModelsResponse, TessMindError>;
     readonly contextPlan: (
       input: TessMindContextInput,
     ) => Effect.Effect<ContextPlan & { readonly ms: number }>;
@@ -231,6 +249,7 @@ export const layer = Layer.effect(
     const { stateDir } = yield* ServerConfig;
     const liveOption = yield* Effect.serviceOption(TessLiveAwarenessService);
     const callRole = yield* makeRoleCaller;
+    const httpClientOption = yield* Effect.serviceOption(HttpClient.HttpClient);
     const events = yield* PubSub.unbounded<TessMindEvent>();
     const dreaming = yield* Ref.make(false);
     const fail = (code: TessMindErrorCode) => (error: unknown) =>
@@ -580,6 +599,76 @@ export const layer = Layer.effect(
             }),
           );
 
+    const recordSoftCheck: TessMindService["Service"]["recordSoftCheck"] = (input) =>
+      run((mind) => {
+        const event = mind.softCheck.record(input);
+        return { id: event.id, recorded: true as const };
+      });
+
+    const softCheckThresholds: TessMindService["Service"]["softCheckThresholds"] = (input) =>
+      run((mind) => mind.softCheck.thresholds(input));
+
+    const localModelOptions: TessMindService["Service"]["localModelOptions"] = Effect.gen(
+      function* () {
+        const roleList = yield* roles;
+        const baseUrls = [
+          ...new Set(roleList.roles.map((role) => role.localBaseUrl.trim()).filter(Boolean)),
+        ];
+        const endpoints: Array<TessMindLocalModelsResponse["endpoints"][number]> = [];
+        for (const baseUrl of baseUrls.slice(0, 8)) {
+          endpoints.push(
+            yield* Effect.gen(function* () {
+              const unreachable = (detail: string) => ({
+                baseUrl,
+                reachable: false as const,
+                models: [],
+                detail,
+              });
+              if (!/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/.test(baseUrl))
+                return unreachable("not a loopback endpoint");
+              if (Option.isNone(httpClientOption))
+                return unreachable("local model server is not answering");
+              const responseResult = yield* httpClientOption.value
+                .execute(HttpClientRequest.get(`${baseUrl.replace(/\/+$/, "")}/models`))
+                .pipe(
+                  Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+                  Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+                  Effect.timeoutOption("1500 millis"),
+                  Effect.option,
+                );
+              const response =
+                Option.isSome(responseResult) && Option.isSome(responseResult.value)
+                  ? responseResult.value.value
+                  : null;
+              if (!response) return unreachable("local model server is not answering");
+              if (response.status < 200 || response.status >= 300)
+                return unreachable(`local model server returned HTTP ${response.status}`);
+              const json = yield* response.json.pipe(Effect.option);
+              if (Option.isNone(json))
+                return unreachable("local model server returned invalid JSON");
+              const list = Array.isArray(json.value)
+                ? json.value
+                : Array.isArray((json.value as { data?: unknown }).data)
+                  ? (json.value as { data: unknown[] }).data
+                  : [];
+              const models = list
+                .map((entry) =>
+                  typeof entry === "string"
+                    ? entry
+                    : typeof (entry as { id?: unknown })?.id === "string"
+                      ? (entry as { id: string }).id
+                      : null,
+                )
+                .filter((id): id is string => Boolean(id))
+                .slice(0, 100);
+              return { baseUrl, reachable: true as const, models, detail: null };
+            }),
+          );
+        }
+        return { endpoints };
+      },
+    );
+
     const contextPlan: TessMindService["Service"]["contextPlan"] = Effect.fn(
       "TessMindService.contextPlan",
     )(function* (input) {
@@ -817,6 +906,21 @@ export const layer = Layer.effect(
         if (yield* Ref.getAndSet(dreaming, true))
           return result("skipped", { detail: "already dreaming" });
         return yield* Effect.gen(function* () {
+          const consolidateDeterministic = (actor: string) =>
+            run((mind) => {
+              const softCheckOutcome = mind.dream.consolidateSoftChecks({ actor });
+              const proactivityOutcome = mind.dream.consolidateProactivity({ actor });
+              return [
+                ...(softCheckOutcome?.entry ? [softCheckOutcome.entry] : []),
+                ...(proactivityOutcome?.entry ? [proactivityOutcome.entry] : []),
+              ];
+            }).pipe(
+              Effect.tap((entries) =>
+                Effect.forEach(entries, (entry) => publish({ type: "review_changed", entry }), {
+                  discard: true,
+                }),
+              ),
+            );
           const ready = yield* kernel
             .run((stores) => {
               const control = stores.dreamControl.get();
@@ -837,7 +941,10 @@ export const layer = Layer.effect(
             .slice(0, DREAM_BATCH)
             .toSorted((a, b) => a.created - b.created)
             .map((m) => ({ id: m.id, text: m.text, at: m.created, layer: m.layer }));
-          if (sources.length < 2) return result("skipped", { detail: "not enough new memories" });
+          if (sources.length < 2) {
+            yield* consolidateDeterministic("dream:deterministic");
+            return result("skipped", { detail: "not enough new memories" });
+          }
           const completion = yield* callRole({
             config,
             system: settings.dreamPrompt,
@@ -845,11 +952,13 @@ export const layer = Layer.effect(
             maxTokens: 1500,
             allowRemote: ready.allowRemote,
           });
-          if (!completion)
+          if (!completion) {
+            yield* consolidateDeterministic("dream:deterministic");
             return result("failed", {
               sources: sources.length,
               detail: "no dream model available",
             });
+          }
           yield* recordUsage(completion);
           const parsed = parseDreamV2(completion.text, sources);
           const applied = yield* run((mind) => {
@@ -859,11 +968,15 @@ export const layer = Layer.effect(
               scope: TESS_OWNER_MEMORY_SCOPE,
               actor: `dream:${completion.model}`,
             });
+            const softCheckOutcome = mind.dream.consolidateSoftChecks({
+              actor: `dream:${completion.model}`,
+            });
             const proactivityOutcome = mind.dream.consolidateProactivity({
               actor: `dream:${completion.model}`,
             });
             const entries = [
               ...outcome.applied,
+              ...(softCheckOutcome?.entry ? [softCheckOutcome.entry] : []),
               ...(proactivityOutcome?.entry ? [proactivityOutcome.entry] : []),
             ];
             mind.events.append({
@@ -876,6 +989,9 @@ export const layer = Layer.effect(
                 applied: entries.length,
                 rejected: parsed.rejected.length,
                 skipped: outcome.skipped.length,
+                ...(softCheckOutcome?.processedCount
+                  ? { softCheckOutcomes: softCheckOutcome.processedCount }
+                  : {}),
                 ...(proactivityOutcome?.processedCount
                   ? { proactivityFeedback: proactivityOutcome.processedCount }
                   : {}),
@@ -908,7 +1024,20 @@ export const layer = Layer.effect(
       function* (list: ReadonlyArray<TessMindRoleConfig>, expectedRevision: number) {
         const conflict = judgeFamilyConflict(list);
         if (conflict) return yield* new TessMindError({ code: "invalid", detail: conflict });
-        for (const r of list)
+        const requiredRoles = new Set(defaultRoles().roles.map((role) => role.role));
+        const seen = new Set<string>();
+        for (const r of list) {
+          if (!requiredRoles.has(r.role) || seen.has(r.role))
+            return yield* new TessMindError({
+              code: "invalid",
+              detail: "Roles must name each background job exactly once.",
+            });
+          seen.add(r.role);
+          if (r.backend === "subscription" && (!r.providerInstanceId?.trim() || !r.model?.trim()))
+            return yield* new TessMindError({
+              code: "invalid",
+              detail: "Cloud roles need an explicit provider and model.",
+            });
           if (
             r.backend === "local" &&
             !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/.test(r.localBaseUrl)
@@ -917,6 +1046,12 @@ export const layer = Layer.effect(
               code: "invalid",
               detail: "Local role endpoints must be loopback.",
             });
+        }
+        if (seen.size !== requiredRoles.size)
+          return yield* new TessMindError({
+            code: "invalid",
+            detail: "Roles must name each background job exactly once.",
+          });
         yield* run((mind) => mind.kv.set(KV_ROLES, JSON.stringify(list), expectedRevision)).pipe(
           Effect.mapError(
             () =>
@@ -1151,6 +1286,9 @@ export const layer = Layer.effect(
 
     return TessMindService.of({
       ingestTurn,
+      recordSoftCheck,
+      softCheckThresholds,
+      localModelOptions,
       voiceAffect,
       contextPlan,
       contextPreview,

@@ -70,11 +70,8 @@ const collectText = <E, R>(stream: Stream.Stream<TessModelStreamChunk, E, R>) =>
     ),
   );
 
-/**
- * Runs one mind role (dream, scout, researcher, reviewer, judge) on the configured backend.
- * `brain` reuses Tess's own brain: the HTTP endpoint or the owner's subscription CLI, which is how
- * the free OpenCode models run. Any failure falls back to the role's loopback model; when that is
- * also unavailable the caller gets null and uses its deterministic path. Roles never get tools.
+/** Runs one mind role on its configured backend. Backend choice is strict: no cross-tier fallback.
+ * Unavailable roles return null for deterministic handling. Roles never get tools.
  */
 export const makeRoleCaller = Effect.gen(function* () {
   const settingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
@@ -88,14 +85,15 @@ export const makeRoleCaller = Effect.gen(function* () {
     user: string,
     maxTokens: number,
   ) {
-    if (Option.isNone(clientOption) || !isLoopback(config.localBaseUrl)) return null;
+    const localModel = config.localModel.trim();
+    if (Option.isNone(clientOption) || !isLoopback(config.localBaseUrl) || !localModel) return null;
     const started = performance.now();
     const text = yield* collectText(
       clientOption.value.streamChat({
         providerMode: "openai-compatible",
         baseUrl: config.localBaseUrl,
         apiKey: "",
-        model: config.localModel || "default",
+        model: localModel,
         systemPrompt: system,
         messages: [{ role: "user", content: user }],
         tools: [],
@@ -105,7 +103,7 @@ export const makeRoleCaller = Effect.gen(function* () {
     if (Option.isNone(text) || !text.value.trim()) return null;
     return {
       text: text.value,
-      model: `local:${config.localModel || config.localBaseUrl}`,
+      model: `local:${localModel}`,
       backend: "local",
       inputTokens: estimateTokens(system + user),
       outputTokens: estimateTokens(text.value),
@@ -226,14 +224,11 @@ export const makeRoleCaller = Effect.gen(function* () {
   }): Effect.Effect<RoleCompletion | null> =>
     Effect.gen(function* () {
       if (input.config.backend === "off") return null;
-      if (input.config.backend === "subscription" && input.allowRemote) {
-        const sub = yield* viaSubscription(input.config, input.system, input.user);
-        if (sub) return sub;
-      }
-      if (input.config.backend === "brain" && input.allowRemote) {
-        const brain = yield* viaBrain(input.config.role, input.system, input.user, input.maxTokens);
-        if (brain) return brain;
-      }
-      return yield* viaLocal(input.config, input.system, input.user, input.maxTokens);
+      if (input.config.backend === "local")
+        return yield* viaLocal(input.config, input.system, input.user, input.maxTokens);
+      if (!input.allowRemote) return null;
+      if (input.config.backend === "subscription")
+        return yield* viaSubscription(input.config, input.system, input.user);
+      return yield* viaBrain(input.config.role, input.system, input.user, input.maxTokens);
     });
 });

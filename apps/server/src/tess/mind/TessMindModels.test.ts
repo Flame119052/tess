@@ -1,6 +1,42 @@
 import { describe, expect, it } from "vite-plus/test";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 
-import { defaultRoles, judgeFamilyConflict } from "./TessMindModels.ts";
+import { TessModelClient } from "../TessModelClient.ts";
+import { TessSubscriptionAdapter } from "../TessSubscriptionAdapter.ts";
+import { defaultRoles, judgeFamilyConflict, makeRoleCaller } from "./TessMindModels.ts";
+
+async function runEffect<A>(effect: Effect.Effect<A, never, never>): Promise<A> {
+  // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- @effect/vitest is not initialized reliably in isolated vite-plus server runs.
+  return Effect.runPromise(effect);
+}
+
+function mockClients(input: {
+  readonly subscriptionText?: string;
+  readonly localText?: string;
+  readonly onSubscription?: () => void;
+  readonly onLocal?: () => void;
+}) {
+  const subscription = Layer.mock(TessSubscriptionAdapter)({
+    streamTurn: () => {
+      input.onSubscription?.();
+      return input.subscriptionText
+        ? Stream.fromIterable([{ type: "text_delta" as const, text: input.subscriptionText }])
+        : Stream.empty;
+    },
+    closeSession: () => Effect.succeed(true),
+  });
+  const local = Layer.mock(TessModelClient)({
+    streamChat: () => {
+      input.onLocal?.();
+      return input.localText
+        ? Stream.fromIterable([{ type: "text_delta" as const, text: input.localText }])
+        : Stream.empty;
+    },
+  });
+  return Layer.merge(subscription, local);
+}
 
 describe("TessMindModels roles", () => {
   it("defaults every role to a subscription model and keeps the judge a different family", () => {
@@ -23,5 +59,120 @@ describe("TessMindModels roles", () => {
       localBaseUrl: "http://127.0.0.1:18431/v1",
     }));
     expect(judgeFamilyConflict(local)).toMatch(/judge/);
+  });
+
+  it("routes a cloud role to its subscription model without touching the local fallback", async () => {
+    let subscriptionCalls = 0;
+    let localCalls = 0;
+    await runEffect(
+      Effect.gen(function* () {
+        const layer = mockClients({
+          subscriptionText: '{"ops":[]}',
+          onSubscription: () => subscriptionCalls++,
+          onLocal: () => localCalls++,
+        });
+        const caller = yield* makeRoleCaller.pipe(Effect.provide(layer));
+        const role = defaultRoles().roles.find((r) => r.role === "dream")!;
+        const completion = yield* caller({
+          config: role,
+          system: "system",
+          user: "user",
+          maxTokens: 100,
+          allowRemote: true,
+        });
+        expect(completion?.text).toBe('{"ops":[]}');
+      }),
+    );
+    expect(subscriptionCalls).toBe(1);
+    expect(localCalls).toBe(0);
+  });
+
+  it("never falls back to cloud when a local role is unavailable", async () => {
+    let subscriptionCalls = 0;
+    let localCalls = 0;
+    await runEffect(
+      Effect.gen(function* () {
+        const layer = mockClients({
+          subscriptionText: "cloud",
+          onSubscription: () => subscriptionCalls++,
+          onLocal: () => localCalls++,
+        });
+        const caller = yield* makeRoleCaller.pipe(Effect.provide(layer));
+        const role = {
+          ...defaultRoles().roles.find((r) => r.role === "dream")!,
+          backend: "local" as const,
+          localBaseUrl: "http://127.0.0.1:18431/v1",
+          localModel: "missing-local-model",
+        };
+        const completion = yield* caller({
+          config: role,
+          system: "system",
+          user: "user",
+          maxTokens: 100,
+          allowRemote: true,
+        });
+        expect(completion).toBeNull();
+      }),
+    );
+    expect(localCalls).toBe(1);
+    expect(subscriptionCalls).toBe(0);
+  });
+
+  it("does not invent a default local model when none is configured", async () => {
+    let subscriptionCalls = 0;
+    let localCalls = 0;
+    await runEffect(
+      Effect.gen(function* () {
+        const layer = mockClients({
+          subscriptionText: "cloud",
+          localText: "local",
+          onSubscription: () => subscriptionCalls++,
+          onLocal: () => localCalls++,
+        });
+        const caller = yield* makeRoleCaller.pipe(Effect.provide(layer));
+        const role = {
+          ...defaultRoles().roles.find((r) => r.role === "dream")!,
+          backend: "local" as const,
+          localBaseUrl: "http://127.0.0.1:18431/v1",
+          localModel: "",
+        };
+        const completion = yield* caller({
+          config: role,
+          system: "system",
+          user: "user",
+          maxTokens: 100,
+          allowRemote: true,
+        });
+        expect(completion).toBeNull();
+      }),
+    );
+    expect(localCalls).toBe(0);
+    expect(subscriptionCalls).toBe(0);
+  });
+
+  it("does not replace a failed cloud role with a local model", async () => {
+    let subscriptionCalls = 0;
+    let localCalls = 0;
+    await runEffect(
+      Effect.gen(function* () {
+        const layer = mockClients({
+          localText: "local",
+          onSubscription: () => subscriptionCalls++,
+          onLocal: () => localCalls++,
+        });
+        const caller = yield* makeRoleCaller.pipe(Effect.provide(layer));
+        const role = defaultRoles().roles.find((r) => r.role === "dream")!;
+        const completion = yield* caller({
+          config: role,
+          system: "system",
+          user: "user",
+          maxTokens: 100,
+          allowRemote: true,
+        });
+        expect(completion).toBeNull();
+      }),
+    );
+    expect(subscriptionCalls).toBe(1);
+    expect(localCalls).toBe(0);
   });
 });

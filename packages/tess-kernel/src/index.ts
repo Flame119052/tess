@@ -135,6 +135,19 @@ export {
   type RuntimeInjectionSlotSpec,
 } from "./context/RuntimeInstructions.ts";
 export {
+  SoftCheckStats,
+  calibrateSoftCheckBand,
+  SOFT_CHECK_DEFAULT_HIGH,
+  SOFT_CHECK_DEFAULT_LOW,
+  type SoftCheckContextCounts,
+  type SoftCheckDreamConsolidation,
+  type SoftCheckEvent,
+  type SoftCheckOutcome,
+  type SoftCheckStatsState,
+  type SoftCheckThresholds,
+  type SoftCheckThresholdSource,
+} from "./mind/SoftCheckStats.ts";
+export {
   ProactivityMeter,
   timeOfDayBucket,
   type ContextProactivityBucket,

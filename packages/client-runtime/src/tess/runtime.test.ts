@@ -13,13 +13,16 @@ import {
   decideTessMindTrait,
   getTessMindGraph,
   getTessMindPersona,
+  getTessMindLocalModels,
   getTessMindRoles,
   getTessMindSettings,
+  getTessMindSoftCheckThresholds,
   getTessMindWeekly,
   getTessRsiApprovalPage,
   decideTessRsiProposal,
   setTessRsiKillSwitch,
   rollbackTessRsiProposal,
+  recordTessMindSoftCheck,
   listTessMindSkills,
   listTessMindTraits,
   reportTessMindVoiceAffect,
@@ -197,6 +200,31 @@ describe("Tess runtime client", () => {
   });
   it.each([
     ["GET", "/api/tess/mind/roles", (c: PreparedConnection, f: Fetch) => getTessMindRoles(c, f)],
+    [
+      "GET",
+      "/api/tess/mind/local-models",
+      (c: PreparedConnection, f: Fetch) => getTessMindLocalModels(c, f),
+    ],
+    [
+      "POST",
+      "/api/tess/mind/soft-checks",
+      (c: PreparedConnection, f: Fetch) =>
+        recordTessMindSoftCheck(
+          c,
+          { outcome: "yes", confidence: 0.8, topic: "builds", app: "Terminal", activity: "coding" },
+          f,
+        ),
+    ],
+    [
+      "GET",
+      "/api/tess/mind/soft-checks/thresholds?topic=builds&app=Terminal&activity=coding",
+      (c: PreparedConnection, f: Fetch) =>
+        getTessMindSoftCheckThresholds(
+          c,
+          { topic: "builds", app: "Terminal", activity: "coding" },
+          f,
+        ),
+    ],
     [
       "POST",
       "/api/tess/mind/roles",

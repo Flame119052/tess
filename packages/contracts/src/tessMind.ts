@@ -47,6 +47,7 @@ export const TessMindReviewSystem = Schema.Literals([
   "retrieval",
   "persona",
   "proactivity",
+  "soft-check",
   "rsi",
   "scratch",
 ]);
@@ -264,6 +265,47 @@ export const TessMindDreamResult = Schema.Struct({
 });
 export type TessMindDreamResult = typeof TessMindDreamResult.Type;
 
+export const TessMindSoftCheckOutcome = Schema.Literals(["yes", "no", "silence", "dismissed"]);
+export type TessMindSoftCheckOutcome = typeof TessMindSoftCheckOutcome.Type;
+
+/** Labels only: the voice side sends what happened, never audio or transcript text. */
+export const TessMindSoftCheckRecordRequest = Schema.Struct({
+  outcome: TessMindSoftCheckOutcome,
+  confidence: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+  topic: Schema.String.check(Schema.isMaxLength(120)),
+  app: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(120)))),
+  activity: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(120)))),
+});
+export type TessMindSoftCheckRecordRequest = typeof TessMindSoftCheckRecordRequest.Type;
+export const TessMindSoftCheckRecordResponse = Schema.Struct({
+  id: Schema.String,
+  recorded: Schema.Literal(true),
+});
+export type TessMindSoftCheckRecordResponse = typeof TessMindSoftCheckRecordResponse.Type;
+
+export const TessMindSoftCheckThresholds = Schema.Struct({
+  low: Schema.Number,
+  high: Schema.Number,
+  samples: Schema.Int,
+  acceptanceRate: Schema.Number,
+  rejectionRate: Schema.Number,
+  source: Schema.Literals(["overall", "topic", "time_of_day", "app", "activity"]),
+  updated: Schema.Number,
+});
+export type TessMindSoftCheckThresholds = typeof TessMindSoftCheckThresholds.Type;
+
+export const TessMindLocalModelEndpoint = Schema.Struct({
+  baseUrl: Schema.String,
+  reachable: Schema.Boolean,
+  models: Schema.Array(Schema.String),
+  detail: Schema.NullOr(Schema.String),
+});
+export type TessMindLocalModelEndpoint = typeof TessMindLocalModelEndpoint.Type;
+export const TessMindLocalModelsResponse = Schema.Struct({
+  endpoints: Schema.Array(TessMindLocalModelEndpoint),
+});
+export type TessMindLocalModelsResponse = typeof TessMindLocalModelsResponse.Type;
+
 export const TessMindWeeklyPage = Schema.Struct({
   since: Schema.Number,
   events: Schema.Record(Schema.String, Schema.Int),
@@ -303,6 +345,9 @@ export const TessMindErrorCode = Schema.Literals([
 export type TessMindErrorCode = typeof TessMindErrorCode.Type;
 
 export const TESS_MIND_ROLES_PATH = "/api/tess/mind/roles";
+export const TESS_MIND_LOCAL_MODELS_PATH = "/api/tess/mind/local-models";
+export const TESS_MIND_SOFT_CHECKS_PATH = "/api/tess/mind/soft-checks";
+export const TESS_MIND_SOFT_CHECK_THRESHOLDS_PATH = "/api/tess/mind/soft-checks/thresholds";
 export const TESS_MIND_REVIEWS_PATH = "/api/tess/mind/reviews";
 export const TESS_MIND_REVIEW_DECISION_PATH = "/api/tess/mind/reviews/decide";
 export const TESS_MIND_TRAITS_PATH = "/api/tess/mind/traits";

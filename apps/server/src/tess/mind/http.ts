@@ -12,6 +12,9 @@ import {
   TESS_MIND_ROLES_PATH,
   TESS_MIND_SEARCH_PATH,
   TESS_MIND_SETTINGS_PATH,
+  TESS_MIND_LOCAL_MODELS_PATH,
+  TESS_MIND_SOFT_CHECKS_PATH,
+  TESS_MIND_SOFT_CHECK_THRESHOLDS_PATH,
   TESS_MIND_SKILL_RETIRE_PATH,
   TESS_MIND_SKILLS_PATH,
   TESS_MIND_TRAIT_DECISION_PATH,
@@ -28,6 +31,7 @@ import {
   TessMindRolesUpdateRequest,
   TessMindSearchRequest,
   TessMindSettingsUpdateRequest,
+  TessMindSoftCheckRecordRequest,
   TessMindSkillRetireRequest,
   TessMindTraitDecisionRequest,
   TessMindVoiceAffectRequest,
@@ -270,6 +274,23 @@ export const layer = Layer.mergeAll(
       sessionStart: body.sessionStart ?? false,
     }),
   ),
+  route("POST", TESS_MIND_SOFT_CHECKS_PATH, TessMindSoftCheckRecordRequest, (body, mind) =>
+    mind.recordSoftCheck({
+      outcome: body.outcome,
+      confidence: body.confidence,
+      topic: body.topic,
+      ...(body.app !== undefined ? { app: body.app } : {}),
+      ...(body.activity !== undefined ? { activity: body.activity } : {}),
+    }),
+  ),
+  route("GET", TESS_MIND_SOFT_CHECK_THRESHOLDS_PATH, null, (_, mind, url) =>
+    mind.softCheckThresholds({
+      ...(url.searchParams.get("topic") ? { topic: url.searchParams.get("topic") } : {}),
+      ...(url.searchParams.get("app") ? { app: url.searchParams.get("app") } : {}),
+      ...(url.searchParams.get("activity") ? { activity: url.searchParams.get("activity") } : {}),
+    }),
+  ),
+  route("GET", TESS_MIND_LOCAL_MODELS_PATH, null, (_, mind) => mind.localModelOptions),
   route("GET", TESS_MIND_SETTINGS_PATH, null, (_, mind) => mind.settings),
   route("POST", TESS_MIND_SETTINGS_PATH, TessMindSettingsUpdateRequest, (body, mind) =>
     mind.updateSettings({

@@ -59,6 +59,8 @@ export interface ProactivityDecision {
 
 export interface ProactivityDreamConsolidation {
   readonly entry: MindReviewEntry | null;
+  readonly refId: string | null;
+  readonly previousState: ProactivityMeterState;
   readonly briefingLine: string | null;
   readonly patterns: readonly string[];
   readonly processedCount: number;
@@ -296,6 +298,10 @@ export class ProactivityMeter {
     readonly actor: string;
     readonly feedback?: readonly ProactivityFeedbackEvent[];
     readonly now?: number;
+    /** Stable snapshot id; soft-check consolidation uses it so one rollback can restore both stores. */
+    readonly refId?: string;
+    /** False when a caller combines this meter shift into its own review-journal entry. */
+    readonly recordEntry?: boolean;
   }): ProactivityDreamConsolidation {
     const now = input.now ?? this.#db.now();
     const usingQueue = input.feedback === undefined;
@@ -304,6 +310,8 @@ export class ProactivityMeter {
     if (events.length === 0) {
       return {
         entry: null,
+        refId: null,
+        previousState: before,
         briefingLine: null,
         patterns: [],
         processedCount: 0,
@@ -350,7 +358,7 @@ export class ProactivityMeter {
 
     const overallDelta = next.overall - before.overall;
     const notableShift = Math.abs(overallDelta) >= 0.08 || patterns.length > 0;
-    const refId = NodeCrypto.randomUUID();
+    const refId = input.refId ?? NodeCrypto.randomUUID();
     const summaryParts = [
       `Proactivity meter ${before.overall.toFixed(2)} -> ${next.overall.toFixed(2)} from ${events.length} reactions`,
       ...patterns.slice(0, 3),
@@ -383,19 +391,24 @@ export class ProactivityMeter {
       this.#putKv(KV_BRIEFING, JSON.stringify({ refId, text: briefingLine, at: now }), now);
     }
 
-    const entry = input.journal.record({
-      system: "proactivity",
-      refId,
-      summary,
-      before: JSON.stringify(before),
-      after: JSON.stringify(next),
-      evidence: events.map((e) => e.id),
-      actor: input.actor,
-      status: "applied",
-    });
+    const entry =
+      input.recordEntry === false
+        ? null
+        : input.journal.record({
+            system: "proactivity",
+            refId,
+            summary,
+            before: JSON.stringify(before),
+            after: JSON.stringify(next),
+            evidence: events.map((e) => e.id),
+            actor: input.actor,
+            status: "applied",
+          });
 
     return {
       entry,
+      refId,
+      previousState: before,
       briefingLine,
       patterns,
       processedCount: events.length,

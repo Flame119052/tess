@@ -13,6 +13,7 @@ export type MindReviewSystem =
   | "retrieval"
   | "persona"
   | "proactivity"
+  | "soft-check"
   | "rsi"
   | "scratch";
 export type MindReviewStatus = "pending" | "applied" | "accepted" | "rejected" | "rolled_back";

@@ -9,6 +9,9 @@ import {
   TESS_MIND_REVIEW_DECISION_PATH,
   TESS_MIND_REVIEWS_PATH,
   TESS_MIND_ROLES_PATH,
+  TESS_MIND_LOCAL_MODELS_PATH,
+  TESS_MIND_SOFT_CHECKS_PATH,
+  TESS_MIND_SOFT_CHECK_THRESHOLDS_PATH,
   TESS_MIND_SEARCH_PATH,
   TESS_MIND_SETTINGS_PATH,
   TESS_MIND_SKILL_RETIRE_PATH,
@@ -54,6 +57,10 @@ import {
   type TessMindSearchResponse,
   type TessMindSettings,
   type TessMindSettingsUpdateRequest,
+  type TessMindLocalModelsResponse,
+  type TessMindSoftCheckRecordRequest,
+  type TessMindSoftCheckRecordResponse,
+  type TessMindSoftCheckThresholds,
   type TessMindSkill,
   type TessMindSkillRetireRequest,
   type TessMindTrait,
@@ -1504,6 +1511,27 @@ export const previewTessMindContext = mindPost<
   Req<typeof TessMindContextPreviewRequest>,
   TessMindContextPreview
 >(TESS_MIND_CONTEXT_PREVIEW_PATH);
+export const recordTessMindSoftCheck = mindPost<
+  Req<typeof TessMindSoftCheckRecordRequest>,
+  TessMindSoftCheckRecordResponse
+>(TESS_MIND_SOFT_CHECKS_PATH);
+export const getTessMindSoftCheckThresholds = (
+  prepared: PreparedConnection,
+  options: { readonly topic?: string; readonly app?: string; readonly activity?: string } = {},
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessMindSoftCheckThresholds> =>
+  mindGet<TessMindSoftCheckThresholds>(
+    `${TESS_MIND_SOFT_CHECK_THRESHOLDS_PATH}?${new URLSearchParams(
+      Object.fromEntries(
+        Object.entries(options).filter(
+          (entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length > 0,
+        ),
+      ),
+    )}`,
+  )(prepared, fetchFn);
+export const getTessMindLocalModels = mindGet<TessMindLocalModelsResponse>(
+  TESS_MIND_LOCAL_MODELS_PATH,
+);
 export const getTessMindSettings = mindGet<TessMindSettings>(TESS_MIND_SETTINGS_PATH);
 export const updateTessMindSettings = mindPost<
   Req<typeof TessMindSettingsUpdateRequest>,

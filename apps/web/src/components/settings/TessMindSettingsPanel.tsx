@@ -10,6 +10,8 @@ import {
   getTessDream,
   getTessHome,
   getTessMindGraph,
+  getTessMindLocalModels,
+  getTessMindRoles,
   getTessMindSettings,
   getTessMindWeekly,
   getTessPersonalMemory,
@@ -23,6 +25,7 @@ import {
   restoreTessTidy,
   rollbackTessRsiProposal,
   saveTessRuntimeMemory,
+  setTessMindRoles,
   setTessRsiKillSwitch,
   startTessRsiCycle,
   tidyTessHome,
@@ -32,26 +35,33 @@ import {
   AuthOrchestrationOperateScope,
   type TessDreamJournal,
   type TessMindContextPreview,
+  type TessMindRole,
+  type TessMindRoleConfig,
   type TessRsiProposal,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { msg, T, useGT, Var } from "gt-react";
 import { useEffect, useState } from "react";
 
+import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { m } from "../../i18n/messages";
-import { usePrimaryEnvironmentId } from "../../state/environments";
+import { getCustomModelOptionsByInstance } from "../../modelSelection";
+import { providerInstanceEntriesFor } from "../../providerInstances";
+import { useEnvironmentProviders, usePrimaryEnvironmentId } from "../../state/environments";
 import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
+import { ProviderModelPicker } from "../chat/ProviderModelPicker";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 
-type Tab = "memory" | "profile" | "dreams" | "improve" | "home" | "context";
+type Tab = "memory" | "profile" | "dreams" | "models" | "improve" | "home" | "context";
 type Prepared = PreparedConnection;
 
 /** Loads one server resource and runs actions that reload it; failures become toasts. */
@@ -112,6 +122,7 @@ export function TessMindSettingsPanel() {
         <Toggle value="memory">{gt("Memory")}</Toggle>
         <Toggle value="profile">{gt("Profile")}</Toggle>
         <Toggle value="dreams">{gt("Dreams")}</Toggle>
+        <Toggle value="models">{gt("Models")}</Toggle>
         <Toggle value="improve">{gt("Self-improvement")}</Toggle>
         <Toggle value="home">{gt("Home")}</Toggle>
         <Toggle value="context">{gt("Context")}</Toggle>
@@ -134,6 +145,8 @@ export function TessMindSettingsPanel() {
         <ProfileTab prepared={prepared} />
       ) : tab === "dreams" ? (
         <DreamsTab prepared={prepared} />
+      ) : tab === "models" ? (
+        <ModelsTab prepared={prepared} />
       ) : tab === "improve" ? (
         <ImproveTab prepared={prepared} />
       ) : tab === "home" ? (
@@ -142,6 +155,230 @@ export function TessMindSettingsPanel() {
         <ContextTab prepared={prepared} />
       )}
     </SettingsPageContainer>
+  );
+}
+
+function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
+  const gt = useGT();
+  const roles = useServerResource(prepared, getTessMindRoles);
+  const localModels = useServerResource(prepared, getTessMindLocalModels);
+  const providers = useEnvironmentProviders().get(prepared.environmentId) ?? [];
+  const settings = useEnvironmentSettings(prepared.environmentId);
+  const instanceEntries = providerInstanceEntriesFor(providers, settings, null);
+  const endpoints = localModels.data?.endpoints ?? [];
+  const titles: Record<TessMindRole, string> = {
+    dream: gt("Dreaming"),
+    scout: gt("Scouting"),
+    researcher: gt("Research"),
+    reviewer: gt("Reviewing"),
+    judge: gt("Judge"),
+  };
+  const modeLabels = {
+    cloud: gt("Cloud"),
+    local: gt("Local"),
+    off: gt("Off"),
+  } as const;
+
+  const saveRole = (role: TessMindRoleConfig, patch: Partial<TessMindRoleConfig>) => {
+    const current = roles.data;
+    if (!current) return;
+    void roles.act(() =>
+      setTessMindRoles(prepared, {
+        roles: current.roles.map((candidate) =>
+          candidate.role === role.role ? { ...candidate, ...patch } : candidate,
+        ),
+        expectedRevision: current.revision,
+      }),
+    );
+  };
+
+  const chooseCloud = (role: TessMindRoleConfig) => {
+    const requested = instanceEntries.find(
+      (entry) => String(entry.instanceId) === role.providerInstanceId,
+    );
+    const entry = requested ?? instanceEntries[0];
+    const model =
+      role.model && entry?.models.some((candidate) => candidate.slug === role.model)
+        ? role.model
+        : (entry?.models.find((candidate) => candidate.isDefault)?.slug ?? entry?.models[0]?.slug);
+    saveRole(role, {
+      backend: "subscription",
+      ...(entry ? { providerInstanceId: String(entry.instanceId) } : {}),
+      ...(model ? { model } : {}),
+    });
+  };
+
+  const chooseLocal = (role: TessMindRoleConfig) => {
+    const endpoint = endpoints.find((candidate) => candidate.baseUrl === role.localBaseUrl);
+    saveRole(role, {
+      backend: "local",
+      localModel: role.localModel || endpoint?.models[0] || "",
+    });
+  };
+
+  return (
+    <SettingsSection title={gt("Background models")}>
+      <T>
+        <p className="text-muted-foreground max-w-3xl text-sm">
+          Choose where each background job runs. Cloud jobs use one of your signed-in providers.
+          Local jobs use a model server on this machine and never fall back to the cloud. The choice
+          belongs to Tess and follows her between machines; if a local model is missing, that job
+          pauses instead of silently using the cloud.
+        </p>
+      </T>
+      {(roles.data?.roles ?? []).map((role) => {
+        const mode: keyof typeof modeLabels =
+          role.backend === "local" ? "local" : role.backend === "off" ? "off" : "cloud";
+        const endpoint = endpoints.find((candidate) => candidate.baseUrl === role.localBaseUrl);
+        const localModelMissing =
+          mode === "local" &&
+          endpoint?.reachable === true &&
+          role.localModel.length > 0 &&
+          !endpoint.models.includes(role.localModel);
+        const description =
+          mode === "off"
+            ? gt("This background job is paused.")
+            : mode === "local"
+              ? endpoint?.reachable === false
+                ? gt("The local model server is not answering, so this job will not run.")
+                : localModelMissing
+                  ? gt("This exact local model is missing, so this job will not run.")
+                  : gt("Runs locally on this machine. It never falls back to the cloud.")
+              : role.backend === "brain"
+                ? gt(
+                    "Uses Tess's main brain. Pick a cloud model here to give this job its own model.",
+                  )
+                : gt("Runs on the selected cloud provider.");
+        const activeEntry =
+          instanceEntries.find((entry) => String(entry.instanceId) === role.providerInstanceId) ??
+          instanceEntries[0];
+        const activeModel =
+          role.model ??
+          activeEntry?.models.find((candidate) => candidate.isDefault)?.slug ??
+          activeEntry?.models[0]?.slug ??
+          "";
+        return (
+          <SettingsRow
+            key={role.role}
+            title={titles[role.role]}
+            description={description}
+            control={
+              <div className="flex flex-col items-end gap-2">
+                <Select
+                  value={mode}
+                  disabled={roles.busy}
+                  onValueChange={(value) => {
+                    if (value === "cloud") chooseCloud(role);
+                    else if (value === "local") chooseLocal(role);
+                    else if (value === "off") saveRole(role, { backend: "off" });
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label={gt("Where this job runs")}>
+                    <SelectValue>{modeLabels[mode]}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="end" alignItemWithTrigger={false}>
+                    <SelectItem value="cloud" disabled={instanceEntries.length === 0}>
+                      <T>Cloud</T>
+                    </SelectItem>
+                    <SelectItem value="local">
+                      <T>Local</T>
+                    </SelectItem>
+                    <SelectItem value="off">
+                      <T>Off</T>
+                    </SelectItem>
+                  </SelectPopup>
+                </Select>
+                {mode === "cloud" ? (
+                  activeEntry ? (
+                    <ProviderModelPicker
+                      environmentId={prepared.environmentId}
+                      activeInstanceId={activeEntry.instanceId}
+                      model={activeModel}
+                      lockedProvider={null}
+                      instanceEntries={instanceEntries}
+                      modelOptionsByInstance={getCustomModelOptionsByInstance(
+                        settings,
+                        providers,
+                        activeEntry.instanceId,
+                        activeModel,
+                      )}
+                      isComposerOwned={false}
+                      size="sm"
+                      compact
+                      popupAlign="end"
+                      triggerAriaLabel={gt("Background job cloud model")}
+                      disabled={roles.busy}
+                      onInstanceModelChange={(instanceId, model) =>
+                        saveRole(role, {
+                          backend: "subscription",
+                          providerInstanceId: String(instanceId),
+                          model,
+                        })
+                      }
+                    />
+                  ) : (
+                    <T>
+                      <span className="text-muted-foreground text-xs">
+                        No cloud provider is available on this server.
+                      </span>
+                    </T>
+                  )
+                ) : null}
+                {mode === "local" ? (
+                  <div className="flex flex-wrap justify-end gap-2">
+                    <Select
+                      value={role.localBaseUrl}
+                      disabled={roles.busy || endpoints.length === 0}
+                      onValueChange={(value) => {
+                        if (typeof value === "string") saveRole(role, { localBaseUrl: value });
+                      }}
+                    >
+                      <SelectTrigger size="sm" aria-label={gt("Local model server")}>
+                        <SelectValue>{role.localBaseUrl}</SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup align="end" alignItemWithTrigger={false}>
+                        {[
+                          ...new Set([
+                            role.localBaseUrl,
+                            ...endpoints.map((entry) => entry.baseUrl),
+                          ]),
+                        ].map((baseUrl) => (
+                          <SelectItem key={baseUrl} value={baseUrl}>
+                            {baseUrl}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                    <Select
+                      value={role.localModel}
+                      disabled={roles.busy || !endpoint || endpoint.models.length === 0}
+                      onValueChange={(value) => {
+                        if (typeof value === "string") saveRole(role, { localModel: value });
+                      }}
+                    >
+                      <SelectTrigger size="sm" aria-label={gt("Local model")}>
+                        <SelectValue>{role.localModel || gt("Choose a local model")}</SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup align="end" alignItemWithTrigger={false}>
+                        {role.localModel &&
+                        !(endpoint?.models.includes(role.localModel) ?? false) ? (
+                          <SelectItem value={role.localModel}>{role.localModel}</SelectItem>
+                        ) : null}
+                        {(endpoint?.models ?? []).map((model) => (
+                          <SelectItem key={model} value={model}>
+                            {model}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                  </div>
+                ) : null}
+              </div>
+            }
+          />
+        );
+      })}
+    </SettingsSection>
   );
 }
 

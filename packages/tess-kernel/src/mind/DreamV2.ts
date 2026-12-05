@@ -11,6 +11,7 @@ import type {
   ProactivityMeter,
 } from "./ProactivityMeter.ts";
 import type { MindReviewEntry, MindReviewJournal } from "./ReviewJournal.ts";
+import type { SoftCheckDreamConsolidation, SoftCheckStats } from "./SoftCheckStats.ts";
 import type { SkillLibrary } from "./SkillLibrary.ts";
 import { ensureMindSchema } from "./schema.ts";
 
@@ -254,6 +255,7 @@ interface DreamStores {
   readonly personal: PersonalMemoryStore;
   readonly journal: MindReviewJournal;
   readonly proactivity?: ProactivityMeter;
+  readonly softCheck?: SoftCheckStats;
 }
 
 export class DreamApplier {
@@ -286,6 +288,31 @@ export class DreamApplier {
         },
       });
     }
+    if (stores.softCheck) {
+      const softCheck = stores.softCheck;
+      const meter = stores.proactivity;
+      stores.journal.register("soft-check", {
+        revert: (refId) => {
+          const [softRef, meterRef] = refId.split(":");
+          if (softRef) softCheck.restoreSnapshot(softRef);
+          if (meter && meterRef) meter.restoreSnapshot(meterRef);
+        },
+      });
+    }
+  }
+
+  /** Consolidates pending soft-check outcomes and the meter shift they imply as one reversible entry. */
+  consolidateSoftChecks(input: {
+    readonly actor: string;
+    readonly now?: number;
+  }): SoftCheckDreamConsolidation | null {
+    if (!this.stores.softCheck || !this.stores.proactivity) return null;
+    return this.stores.softCheck.consolidateDream({
+      journal: this.stores.journal,
+      proactivity: this.stores.proactivity,
+      actor: input.actor,
+      ...(input.now !== undefined ? { now: input.now } : {}),
+    });
   }
 
   /** Consolidates the day's proactive-note feedback into the meter as a reversible journal entry. */

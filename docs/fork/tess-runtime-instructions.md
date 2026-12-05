@@ -142,6 +142,33 @@ There is **no fixed daily cap** (the old 3/day cap is removed). Instead:
 
 ---
 
+## Soft-check outcome calibration
+
+Source of truth: [`packages/tess-kernel/src/mind/SoftCheckStats.ts`](../../packages/tess-kernel/src/mind/SoftCheckStats.ts), with the voice-facing API in [`apps/server/src/tess/mind/http.ts`](../../apps/server/src/tess/mind/http.ts).
+
+A soft check is the quiet middle ground between staying silent and acting: Tess asks a short confirmation first. The voice stack records only the outcome envelope with `POST /api/tess/mind/soft-checks`: `outcome` (`yes`, `no`, `silence`, or `dismissed`), `confidence`, normalized `topic`, optional `app`, and optional `activity`. The server adds the timestamp and derives the time-of-day bucket. It must never send or store raw audio, transcripts, screen text, or free-form sensitive context.
+
+Recorded outcomes stay pending until dreaming. Dream consolidation then:
+
+- folds them into overall, per-topic, time-of-day, per-app, and per-activity acceptance/rejection rates;
+- feeds the same outcomes into the proactivity meter (`yes` as welcomed, `no`/`dismissed` as dismissed, `silence` as ignored);
+- records one reversible **`soft-check` review-journal entry** whose rollback restores both the soft-check counts and the paired meter state;
+- calibrates the directedness band from the default **0.55–0.78** within safe bounds (**low 0.45–0.68**, **high 0.70–0.90**, minimum width **0.12**). Accepted contexts widen the band; rejected or dismissed contexts narrow it; silence counts as weaker negative evidence.
+
+Voice reads `GET /api/tess/mind/soft-checks/thresholds?topic=...&app=...&activity=...` before deciding whether to ask. The response chooses the most specific context with at least three samples (topic, then activity, app, time-of-day, otherwise overall). Directedness below `low` stays silent, inside `low..high` asks the soft check, and above `high` may act directly subject to the ordinary privacy and interruption rules.
+
+## Background-role model routing
+
+Source of truth: [`apps/server/src/tess/mind/TessMindModels.ts`](../../apps/server/src/tess/mind/TessMindModels.ts) and the **Tess settings → Models** panel.
+
+Each background role (`dream`, `scout`, `researcher`, `reviewer`, `judge`) has a server-owned route: `subscription` (an explicit signed-in cloud provider and model), `local` (an exact loopback OpenAI-compatible endpoint and model), `off`, or the legacy `brain` route. `GET/POST /api/tess/mind/roles` reads and replaces the whole list with optimistic revision checks; `GET /api/tess/mind/local-models` discovers only loopback endpoint model lists for the picker.
+
+Routing is strict. A local role never falls back to a cloud provider, and a missing or empty local model simply means the role does not run. A cloud role never falls back to a local model, and remote-disabled input does not run remotely. The server rejects duplicate/missing roles, cloud roles without an explicit provider/model, non-loopback local endpoints, and judge configurations that use the same model family as a role being graded.
+
+Because this choice is part of Tess rather than a machine capability, it is stored under the server mind key `mind.roles` so it can follow her between machines. When merging with the `tess/entity` settings-scope registry, add `mind.roles` as a server `follows_tess` entry; local endpoints and installed model files themselves remain per-machine.
+
+---
+
 ## Cited sources
 
 - **Anthropic — Effective Context Engineering for AI Agents** (engineering blog): context as a finite attention budget; "context rot" as prompts grow; smallest set of high-signal tokens; structured sections; tool minimization and just-in-time retrieval.
