@@ -1,7 +1,7 @@
 # Security
 
 Report vulnerabilities through this repository's
-[private vulnerability reporting](https://github.com/Flame119052/t3code/security/advisories/new). There
+[private vulnerability reporting](https://github.com/Flame119052/tess/security/advisories/new). There
 is no security email address. The [security policy](.github/SECURITY.md) covers disclosure and scope.
 
 The rest of this file is for agents and maintainers auditing Tess or triaging

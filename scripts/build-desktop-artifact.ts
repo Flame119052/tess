@@ -2868,7 +2868,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       icon: "icons",
       category: "Development",
       synopsis: "Desktop GUI for coding agents",
-      maintainer: "Tess (unofficial T3 Code fork) <https://github.com/Flame119052/t3code>",
+      maintainer: "Tess (unofficial T3 Code fork) <https://github.com/Flame119052/tess>",
       protocols: [
         {
           name: "Tess",
@@ -3880,7 +3880,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     description:
       "Tess is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
     license: "MIT",
-    homepage: "https://github.com/Flame119052/t3code",
+    homepage: "https://github.com/Flame119052/tess",
     author: "Tess (unofficial T3 Code fork)",
     main: "apps/desktop/dist-electron/boot.cjs",
     build: yield* createBuildConfig(
