@@ -85,6 +85,7 @@ it.layer(
   layerWithNative({
     available: true,
     start: () => Effect.succeed(nativeSession()),
+    startRealScreen: () => Effect.succeed(nativeSession()),
   }),
 )("BackgroundWorkspaceService lifecycle", (it) => {
   it.effect("starts, reports status, and stops a session", () =>
@@ -127,6 +128,7 @@ it.layer(
               : Effect.succeed({ ok: true }),
         }),
       ),
+    startRealScreen: () => Effect.succeed(nativeSession()),
   }),
 )("BackgroundWorkspaceService boundaries", (it) => {
   it.effect("refuses apps outside the session allowlist and audits the refusal", () =>
@@ -220,6 +222,7 @@ it.effect("uses an isolated hidden browser lease and refuses foreign browser tab
         Layer.succeed(TessWorkspaceNative.TessWorkspaceNative, {
           available: true,
           start: () => Effect.succeed(nativeSession()),
+          startRealScreen: () => Effect.succeed(nativeSession()),
         }),
       ),
       Layer.provide(brokerLayer),

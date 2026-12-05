@@ -489,13 +489,11 @@ const make = Effect.gen(function* () {
   ) {
     const pendingTask = yield* Ref.get(pendingDelegationTaskRef);
     if (pendingTask === null) {
-      return yield* Effect.fail(
-        new ComputerUseError({
-          operation: "answerDelegation",
-          mode: "delegatedAgent",
-          reason: "No delegation clarification is waiting for an answer.",
-        }),
-      );
+      return yield* new ComputerUseError({
+        operation: "answerDelegation",
+        mode: "delegatedAgent",
+        reason: "No delegation clarification is waiting for an answer.",
+      });
     }
     const outcome = yield* workers
       .startWorker({

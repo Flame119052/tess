@@ -15,6 +15,7 @@ import {
   type ScreenControlWindow,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
@@ -25,7 +26,6 @@ import * as Stream from "effect/Stream";
 import * as TessWorkspaceNative from "../workspace/background/TessWorkspaceNative.ts";
 
 const MAX_AUDIT_ENTRIES = 80;
-const now = () => new Date().toISOString();
 
 interface ActiveSession {
   readonly snapshot: ScreenControlSnapshot;
@@ -102,6 +102,8 @@ const make = Effect.gen(function* () {
     ),
   );
 
+  const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
+
   const publish = (event: ScreenControlEvent) => PubSub.publish(events, event).pipe(Effect.asVoid);
 
   const setActive = (active: ActiveSession | null) =>
@@ -113,14 +115,16 @@ const make = Effect.gen(function* () {
 
   const refreshSnapshot = (active: ActiveSession, patch: Partial<ScreenControlSnapshot> = {}) =>
     Effect.mapError(
-      Effect.map(active.native.status(), (status) => {
+      Effect.gen(function* () {
+        const status = yield* active.native.status();
+        const updatedAt = yield* nowIso;
         const windows = Array.isArray(status.windows)
           ? status.windows.map(windowFromNative).filter((item) => item !== null)
           : [];
         return {
           ...active.snapshot,
           ...patch,
-          updatedAt: now(),
+          updatedAt,
           available: nativeService.available,
           permissions: {
             screenRecording: permission(status.permissions.screenRecording),
@@ -140,21 +144,16 @@ const make = Effect.gen(function* () {
 
   const requireActive = (sessionId?: string) =>
     Ref.get(activeRef).pipe(
-      Effect.flatMap((active) => {
-        if (
-          active === null ||
-          (sessionId !== undefined && active.snapshot.sessionId !== sessionId)
-        ) {
-          return Effect.fail(
-            new ScreenControlError({
-              operation: "session",
-              ...(sessionId === undefined ? {} : { sessionId }),
-              reason: "No matching screen-control session is active.",
-            }),
-          );
-        }
-        return Effect.succeed(active);
-      }),
+      Effect.filterOrFail(
+        (active): active is ActiveSession =>
+          active !== null && (sessionId === undefined || active.snapshot.sessionId === sessionId),
+        () =>
+          new ScreenControlError({
+            operation: "session",
+            ...(sessionId === undefined ? {} : { sessionId }),
+            reason: "No matching screen-control session is active.",
+          }),
+      ),
     );
 
   const start = Effect.fn("ScreenControlService.start")(function* (input: ScreenControlStartInput) {
@@ -169,7 +168,7 @@ const make = Effect.gen(function* () {
           });
         }
         const sessionId = `screen-${NodeCrypto.randomUUID()}`;
-        const startedAt = now();
+        const startedAt = yield* nowIso;
         const initial: ScreenControlSnapshot = {
           sessionId,
           state: "starting",
@@ -231,7 +230,9 @@ const make = Effect.gen(function* () {
         const result = yield* (() => {
           switch (action.kind) {
             case "capture":
-              return active.native.capture(action);
+              return active.native.capture(
+                action.windowId === undefined ? {} : { windowId: action.windowId },
+              );
             case "windows":
               return active.native.status();
             case "axTree":
@@ -264,7 +265,7 @@ const make = Effect.gen(function* () {
               });
           }
         })().pipe(Effect.mapError((cause) => error("act", cause, input.sessionId)));
-        const at = now();
+        const at = yield* nowIso;
         yield* publish({
           type: "activity",
           sessionId: input.sessionId,
@@ -293,7 +294,11 @@ const make = Effect.gen(function* () {
         ) {
           return null;
         }
-        const stopping = { ...active.snapshot, state: "stopping" as const, updatedAt: now() };
+        const stopping = {
+          ...active.snapshot,
+          state: "stopping" as const,
+          updatedAt: yield* nowIso,
+        };
         yield* Ref.set(activeRef, { ...active, snapshot: stopping });
         yield* publish({ type: "snapshot", snapshot: stopping });
         yield* active.native
@@ -302,7 +307,7 @@ const make = Effect.gen(function* () {
         const stopped = {
           ...stopping,
           state: "stopped" as const,
-          updatedAt: now(),
+          updatedAt: yield* nowIso,
           stopReason: input.reason ?? (input.panic === true ? "panic" : "stopped"),
         };
         yield* Ref.set(activeRef, null);
