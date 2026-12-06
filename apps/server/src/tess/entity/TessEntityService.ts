@@ -155,6 +155,7 @@ export interface TessEntityServiceConfig {
   readonly localHost: Omit<TessEntityHost, "lastSeenAt" | "stateVersion" | "reachable">;
   readonly leaseDurationMs: number;
   readonly heartbeatIntervalMs: number;
+  readonly leaseSkewMarginMs?: number;
   /** Local CPU/memory/load sampler. Tests inject a deterministic one; production samples the host OS. */
   readonly sampleResources?: () => import("@t3tools/contracts").TessEntityResourceUsage;
   /** True while a user-facing reply is active. Automatic migration must never interrupt it. */
@@ -620,10 +621,15 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     return next;
   });
 
+  // Clocks across machines skew. The holder fences itself this much before the nominal
+  // expiry, and a host that may take the lease alone waits this much past it, so the two
+  // sides can never both believe they own Tess inside the skew window.
+  const leaseSkewMarginMs = config.leaseSkewMarginMs ?? Math.max(config.leaseDurationMs / 4, 5000);
+
   const localLeaseLive = (state: TessEntityStoredState, nowMs: number) =>
     state.lease !== null &&
     state.lease.hostId === config.localHost.hostId &&
-    millis(state.lease.expiresAt) > nowMs &&
+    millis(state.lease.expiresAt) - leaseSkewMarginMs > nowMs &&
     !awaitingActivation(state);
 
   const assertActive = Effect.gen(function* () {
@@ -2238,9 +2244,18 @@ export const make = Effect.fn("TessEntityService.make")(function* (
           }
           return yield* publishStatus;
         }
+        // A host that may hold the lease alone has no quorum to absorb clock skew, so it
+        // must wait the skew margin past the nominal expiry before taking over. Meanwhile
+        // the holder fences itself the same margin early, closing the overlap window.
+        const takeoverExpiryMs =
+          initial.lease !== null && mayHoldLeaseAlone(initial, config.localHost.hostId)
+            ? millis(initial.lease.expiresAt) + leaseSkewMarginMs
+            : initial.lease !== null
+              ? millis(initial.lease.expiresAt)
+              : 0;
         if (
           initial.lease !== null &&
-          millis(initial.lease.expiresAt) > initialNowMs &&
+          takeoverExpiryMs > initialNowMs &&
           initial.lease.hostId !== config.localHost.hostId
         ) {
           return yield* entityError("active_elsewhere", "The current Tess lease has not expired.", {

@@ -340,6 +340,7 @@ const serviceConfig = (
     machineSetup: readyMachineSetup,
   },
   leaseDurationMs: 1_000,
+  leaseSkewMarginMs: 100,
   heartbeatIntervalMs: 100,
   ...(options?.resources === undefined ? {} : { sampleResources: () => options.resources![id]! }),
   ...(options?.activeReply === undefined
@@ -898,7 +899,9 @@ describe("TessEntityService", () => {
         yield* imac.service.heartbeatNow;
         const early = yield* vps.service.recoverNow.pipe(Effect.flip);
         expect(early).toMatchObject({ code: "active_elsewhere" });
-        yield* TestClock.adjust("500 millis");
+        // The preferred box may hold the lease alone, so it waits the skew margin (250ms
+        // in this harness) past the nominal expiry before taking over.
+        yield* TestClock.adjust("700 millis");
         yield* vps.service.heartbeatNow;
         const recovered = yield* vps.service.recoverNow;
         expect(recovered).toMatchObject({ activeHostId: "vps", localRole: "active" });
@@ -921,6 +924,38 @@ describe("TessEntityService", () => {
           activeHostId: "vps",
           localRole: "standby",
         });
+      }),
+    ),
+  );
+
+  it.effect("closes the clock-skew window on both sides of a two-voter lease", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        yield* imac.service.recoverNow;
+        yield* imac.service.setMembership({ voters: ["imac", "vps"] });
+        yield* imac.service.setPolicy({ failoverHostId: "vps" });
+        yield* imac.service.heartbeatNow;
+        yield* vps.service.heartbeatNow;
+
+        // Partition both voters so the holder cannot renew. The lease expires at t=1000
+        // and the harness skew margin is 100ms, so the holder must fence itself at t=900
+        // and the preferred box may not take over alone before t=1100.
+        cluster.network.blocked.add("imac");
+        cluster.network.blocked.add("vps");
+        yield* TestClock.adjust("950 millis");
+
+        const holderWrite = yield* imac.service.publishLocalState().pipe(Effect.flip);
+        expect(holderWrite).toMatchObject({ code: "not_active" });
+
+        yield* TestClock.adjust("100 millis");
+        const earlyTakeover = yield* vps.service.recoverNow.pipe(Effect.flip);
+        expect(earlyTakeover).toMatchObject({ code: "active_elsewhere" });
+
+        yield* TestClock.adjust("100 millis");
+        const recovered = yield* vps.service.recoverNow;
+        expect(recovered).toMatchObject({ activeHostId: "vps", localRole: "active" });
       }),
     ),
   );
