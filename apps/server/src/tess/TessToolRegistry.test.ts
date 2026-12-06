@@ -282,7 +282,12 @@ describe("TessToolRegistry", () => {
       const result = yield* registry.execute(
         "send_thread_message",
         { threadId: "thread-run", message: "Please finish the fix" },
-        { sessionId: "default", turnId: "turn-1", callId: "call-send" },
+        {
+          sessionId: "default",
+          turnId: "turn-1",
+          callId: "call-send",
+          ownerRequest: "  Tell them to finish it.\nDon't push.  ",
+        },
       );
       expect(result.isError).toBeUndefined();
       expect(JSON.parse(result.output)).toMatchObject({
@@ -295,7 +300,7 @@ describe("TessToolRegistry", () => {
       expect(sentMessages.at(-1)).toMatchObject({
         threadId: "thread-run",
         projectId: "project-1",
-        text: "Please finish the fix",
+        text: "Tess's summary:\nPlease finish the fix\n\nOwner's request (verbatim):\n  Tell them to finish it.\nDon't push.  ",
         mode: "auto",
       });
     }).pipe(Effect.provide(layerRegistry)),

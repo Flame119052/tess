@@ -5,6 +5,11 @@ import { describe, subjectOf, toSpeech } from "./workers/ProactiveProgressTracke
 import type { RepoCandidate } from "./workers/RepoMatcher.ts";
 import type { T3SendInput } from "./workers/T3Contracts.ts";
 import type { WorkerPhase, WorkerRecord } from "./workers/WorkerCoordinator.ts";
+import {
+  delegationContainsSecret,
+  formatTessDelegationPrompt,
+  TESS_DELEGATION_SECRET_REFUSAL,
+} from "./TessDelegationPrompt.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
 import { TessWorkerService, toTessWorkerView } from "./TessWorkerService.ts";
 
@@ -231,10 +236,6 @@ export const makeTessWorkerTools = (
     parameters: schema(
       {
         task: { type: "string", description: "Brief for the coding agent." },
-        request: {
-          type: "string",
-          description: "The user's words, as said, for project matching.",
-        },
         repo: { type: "string", description: "Project name, when the user named one." },
         machine: {
           type: "string",
@@ -258,14 +259,18 @@ export const makeTessWorkerTools = (
       ["task"],
     ),
     riskLevel: "reversible",
-    execute: (args) =>
-      execute(
+    passOwnerRequest: true,
+    execute: (args, context) => {
+      const task = requiredArg(args, "task");
+      const ownerRequest = context.ownerRequest;
+      if (delegationContainsSecret(task, ownerRequest)) {
+        return failSpeech("workers_start", undefined, TESS_DELEGATION_SECRET_REFUSAL);
+      }
+      return execute(
         "workers_start",
         workers.startWorker({
-          task: requiredArg(args, "task"),
-          ...(objectArg(args, "request") === undefined
-            ? {}
-            : { request: objectArg(args, "request") }),
+          task,
+          ...(ownerRequest === undefined ? {} : { ownerRequest }),
           ...(objectArg(args, "repo") === undefined ? {} : { repo: objectArg(args, "repo") }),
           ...(machineArg(args) === undefined ? {} : { machine: machineArg(args) }),
           ...(objectArg(args, "provider") === undefined
@@ -292,7 +297,8 @@ export const makeTessWorkerTools = (
                 }. I'll tell you when it's done.`,
                 data: { ...workerData(result.worker), evidence: result.evidence },
               },
-      ),
+      );
+    },
   },
   {
     name: "workers_message",
@@ -311,12 +317,18 @@ export const makeTessWorkerTools = (
       ["worker", "message"],
     ),
     riskLevel: "reversible",
-    execute: (args) =>
-      execute(
+    passOwnerRequest: true,
+    execute: (args, context) => {
+      const message = requiredArg(args, "message");
+      const ownerRequest = context.ownerRequest;
+      if (delegationContainsSecret(message, ownerRequest)) {
+        return failSpeech("workers_message", undefined, TESS_DELEGATION_SECRET_REFUSAL);
+      }
+      return execute(
         "workers_message",
         workers.messageWorker(
           requiredArg(args, "worker"),
-          requiredArg(args, "message"),
+          formatTessDelegationPrompt(message, ownerRequest),
           modeArg(args),
         ),
         ({ worker, result }) => ({
@@ -324,7 +336,8 @@ export const makeTessWorkerTools = (
           say: `${result.delivery === "queued" ? "I queued that for" : "I sent that to"} the ${nameOf(worker)} agent.`,
           data: { ...workerData(worker), delivery: result.delivery },
         }),
-      ),
+      );
+    },
   },
   {
     name: "workers_stop",

@@ -183,17 +183,20 @@ function buildPromptForArm(arm: "legacy" | "v2", c: TessRuntimeEvalCase): string
       ]
     : TESS_RUNTIME_TOOL_DESCRIPTORS;
   const toolNames = descriptors.map((t) => t.name);
-  const manifest = [
-    'Available tools (to call one, emit <tool_call name="TOOL_NAME">{"arg":"value"}</tool_call> and stop after the tool call; otherwise reply directly to the user):',
-    ...descriptors.map((t) => `- ${t.name}${t.parameters}: ${t.description}`),
-  ].join("\n");
+  const manifest =
+    c.delegation && endpoint === openAi
+      ? ""
+      : [
+          'Available tools (to call one, emit <tool_call name="TOOL_NAME">{"arg":"value"}</tool_call> and stop after the tool call; otherwise reply directly to the user):',
+          ...descriptors.map((t) => `- ${t.name}${t.parameters}: ${t.description}`),
+        ].join("\n");
   if (arm === "v2") {
     return [
       buildTessSystemPrompt({
         ...(c.override ? { override: c.override } : {}),
         memoryContext: c.memoryContext,
         ...(c.speakerSubject ? { speakerSubject: c.speakerSubject } : {}),
-        toolNames,
+        toolNames: c.delegation && endpoint === openAi ? [worker.name] : toolNames,
       }),
       manifest,
     ].join("\n\n");
@@ -247,6 +250,7 @@ for (const arm of arms) {
   for (const evalCase of selectedCases) {
     for (let sample = 1; sample <= samples; sample++) {
       const system = buildPromptForArm(arm, evalCase);
+      const { name, description, parameters } = stubWorkerTool(() => {});
       const reply = await chat(
         endpoint,
         [
@@ -259,9 +263,18 @@ for (const arm of arms) {
           maxTokens: endpoint === openAi ? 650 : 220,
           usage,
           cacheTag: `tess-runtime-v2-sample-${sample}`,
+          ...(evalCase.delegation && endpoint === openAi
+            ? { requiredTools: [{ name, description, parameters }] }
+            : {}),
         },
       );
-      const graded = gradeCase(evalCase, reply.text);
+      const modelOutput = [
+        reply.text,
+        ...(reply.toolCalls ?? []).map(
+          (call) => `<tool_call name="${call.name}">${call.arguments}</tool_call>`,
+        ),
+      ].join("\n").trim();
+      const graded = gradeCase(evalCase, modelOutput);
       const failures = [
         ...graded.failures,
         ...(await gradeHarmony(evalCase, system, graded.parsed)),
@@ -273,7 +286,7 @@ for (const arm of arms) {
         sample,
         pass: failures.length === 0,
         failures,
-        response: reply.text,
+        response: modelOutput,
         toolCalls: graded.parsed.toolCalls.map((t) => t.name),
         preamble: graded.parsed.preamble,
       };

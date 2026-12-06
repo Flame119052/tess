@@ -22,6 +22,11 @@ import * as Schema from "effect/Schema";
 
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import {
+  delegationContainsSecret,
+  formatTessDelegationPrompt,
+  TESS_DELEGATION_SECRET_REFUSAL,
+} from "./TessDelegationPrompt.ts";
 import { TessActivityAwarenessService } from "./TessActivityAwarenessService.ts";
 import { TessKernelService } from "./TessKernelService.ts";
 import { TessMindService } from "./mind/TessMindService.ts";
@@ -57,6 +62,8 @@ export interface TessToolExecutionContext {
   readonly sessionId: string;
   readonly turnId: string;
   readonly callId: string;
+  /** Current owner-scoped input copied by the runtime, never supplied by tool arguments. */
+  readonly ownerRequest?: string;
   /** Verified speaker memory boundary; defaults to "owner" when omitted. */
   readonly speakerSubject?: MemorySubject;
   /** The computer calling Tess this turn, as it advertised itself. Routing only, never authority. */
@@ -88,6 +95,7 @@ export interface TessToolDefinition {
   readonly description: string;
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly riskLevel: TessToolRiskLevel;
+  readonly passOwnerRequest?: true;
   readonly confirmationAssurance?: TessConfirmationAssurance;
   /** Set on tools that may run on the caller's machine instead of the host's. */
   readonly device?: TessToolDevice;
@@ -450,6 +458,7 @@ const makeStarterTools = Effect.gen(function* () {
       additionalProperties: false,
     },
     riskLevel: "destructive",
+    passOwnerRequest: true,
     describeConfirmation: (args) =>
       `Send a message to T3 thread ${typeof args.threadId === "string" ? args.threadId : "unknown"}?`,
     execute: Effect.fn("TessTool.send_thread_message")(function* (args, context) {
@@ -458,6 +467,12 @@ const makeStarterTools = Effect.gen(function* () {
       if (!rawThreadId || !message) {
         return {
           output: stringifyToolOutput({ error: "threadId and a non-empty message are required." }),
+          isError: true,
+        };
+      }
+      if (delegationContainsSecret(message, context.ownerRequest)) {
+        return {
+          output: stringifyToolOutput({ error: TESS_DELEGATION_SECRET_REFUSAL }),
           isError: true,
         };
       }
@@ -488,7 +503,7 @@ const makeStarterTools = Effect.gen(function* () {
           commandId: CommandId.make(`tess:send:${context.callId}`),
           threadId,
           messageId: MessageId.make(`tess:send:${context.callId}`),
-          text: message,
+          text: formatTessDelegationPrompt(message, context.ownerRequest),
           attachments: [],
           mode,
           createdBy: "agent",

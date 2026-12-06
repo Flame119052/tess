@@ -75,6 +75,7 @@ export class TessWorkerError extends Schema.TaggedError<TessWorkerError>()("Tess
 export interface TessWorkerStartInput {
   readonly task: string;
   readonly request?: string | undefined;
+  readonly ownerRequest?: string | undefined;
   readonly repo?: string | undefined;
   readonly machine?: "imac" | "dell" | undefined;
   readonly provider?: string | undefined;
@@ -738,7 +739,7 @@ const make = Effect.fn("TessWorkerService.make")(function* (options?: {
         );
       }
       yield* discoverEnvironments();
-      const request = input.request ?? input.task;
+      const request = input.ownerRequest ?? input.request ?? input.task;
       const match = yield* promise("match the project", () =>
         input.repo === undefined
           ? coordinator.pickRepo(request, input.screen)
@@ -762,7 +763,7 @@ const make = Effect.fn("TessWorkerService.make")(function* (options?: {
         coordinator.launch({
           project,
           task: input.task,
-          ...(input.request === undefined ? {} : { request: input.request }),
+          ...(input.ownerRequest === undefined ? {} : { ownerRequest: input.ownerRequest }),
           ...(input.screen === undefined ? {} : { screen: input.screen }),
           ...(input.provider === undefined || input.model === undefined
             ? {}

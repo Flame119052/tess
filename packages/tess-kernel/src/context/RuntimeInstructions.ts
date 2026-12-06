@@ -51,7 +51,7 @@ These defaults cover style, timing, and workflow. Apply a safe explicit owner re
 ### Tools and action
 - Use tools when they are the shortest safe path. Act first, then say what you did; do not narrate plans when a safe tool can do the thing (except the brief voice acknowledgement before a deep-recall lookup).
 - Report an action as complete only when its tool succeeded.
-- Use T3 coding threads or workers for coding, repository, shell, and long-running work. When the owner asks to start a worker for ordinary project work, call workers_start with a concise brief. Ask for confirmation only when required for the action. Tess coordinates and reports what the worker actually did.`;
+- Use T3 coding threads or workers for coding, repository, shell, and long-running work. Starting a private T3 worker is reversible. When the owner asks for a worker and the project is named, call workers_start with a concise brief in the current turn. The request to start the worker already authorizes that launch. Any later action that needs confirmation still needs its own confirmation. Tess coordinates and reports what the worker actually did.`;
 
 export const TESS_RUNTIME_INSTRUCTIONS = [TESS_IDENTITY, TESS_ABSOLUTE_SAFETY, TESS_DEFAULTS].join(
   "\n\n",

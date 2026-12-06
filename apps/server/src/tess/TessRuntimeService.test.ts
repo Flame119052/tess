@@ -1077,6 +1077,46 @@ describe("TessRuntimeService", () => {
     ),
   );
 
+  it.effect("provides original owner text only to a tool that requests it", () =>
+    Effect.gen(function* () {
+      const inputs: Array<string | undefined> = [];
+      const input = "  Ask a worker to check this.\nDon't push.  ";
+      const tool = {
+        description: "Captures the tool context.",
+        parameters: { type: "object", properties: {}, additionalProperties: false },
+        riskLevel: "read" as const,
+        execute: (_args: unknown, context: { readonly ownerRequest?: string }) =>
+          Effect.sync(() => {
+            inputs.push(context.ownerRequest);
+            return { output: "Done" };
+          }),
+      };
+      yield* withRuntime(
+        {
+          tools: [
+            { ...tool, name: "capture_delegation", passOwnerRequest: true },
+            { ...tool, name: "capture_context" },
+          ],
+          steps: [
+            step(toolCall({ id: "call-1", name: "capture_delegation", args: "{}" }), finish),
+            step(text("Done."), finish),
+            step(toolCall({ id: "call-2", name: "capture_context", args: "{}" }), finish),
+            step(text("Done."), finish),
+            step(toolCall({ id: "call-3", name: "capture_delegation", args: "{}" }), finish),
+            step(text("Done."), finish),
+          ],
+        },
+        ({ runtime }) =>
+          Effect.gen(function* () {
+            yield* runtime.runTurn({ input, speakerSubject: "owner" }).pipe(Stream.runDrain);
+            yield* runtime.runTurn({ input, speakerSubject: "owner" }).pipe(Stream.runDrain);
+            yield* runtime.runTurn({ input, speakerSubject: "guest:sam" }).pipe(Stream.runDrain);
+          }),
+      );
+      expect(inputs).toEqual([input, undefined, undefined]);
+    }),
+  );
+
   it.effect("emits a typed client action carried by a tool result", () =>
     withRuntime(
       {

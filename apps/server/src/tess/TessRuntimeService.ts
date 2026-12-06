@@ -69,7 +69,7 @@ import * as IdentityVerification from "../identity/IdentityVerificationService.t
 import * as TessCallerDeviceBridge from "./TessCallerDeviceBridge.ts";
 import * as TessDeviceToolRouter from "./callerDevices/TessDeviceToolRouter.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { buildTessSystemPrompt } from "./TessConstitution.ts";
+import { buildTessSystemPrompt, tessTurnContextSections } from "./TessConstitution.ts";
 import * as TessContextService from "./TessContextService.ts";
 import * as TessMemoryService from "./TessMemoryService.ts";
 import { TessSpeechDirectionExtractor } from "./speechDirection.ts";
@@ -1464,13 +1464,16 @@ const make = Effect.gen(function* () {
                   ...(speakerSubject !== undefined ? { speakerSubject } : {}),
                 })
                 .pipe(Effect.orElseSucceed(() => TessContextService.emptyContext));
-              const systemPrompt = buildTessSystemPrompt({
-                override: config.systemPromptOverride,
+              const turnContext = {
                 ...(context.text ? { memoryContext: context.text } : {}),
                 ...(request.emotionCue !== undefined ? { emotionCue: request.emotionCue } : {}),
                 ...(request.speakerSubject !== undefined
-                  ? { speakerSubject: request.speakerSubject }
+                  ? { speakerSubject: speakerSubject ?? "unknown" }
                   : {}),
+              };
+              const systemPrompt = buildTessSystemPrompt({
+                ...turnContext,
+                override: config.systemPromptOverride,
                 toolNames: tools.map((tool) => tool.name),
               });
               const modelTools: ReadonlyArray<TessModelClient.TessModelToolSpec> = tools.map(
@@ -1533,8 +1536,8 @@ const make = Effect.gen(function* () {
               // A persistent CLI session cannot change its warm system prompt, so its per-turn
               // context rides with the first prompt instead. Direct providers receive it in the system prompt.
               const firstStepInput =
-                mode === "subscription-cli" && context.text
-                  ? `<tess-context>\n${context.text}\n</tess-context>\n\n${request.input}`
+                mode === "subscription-cli"
+                  ? [...tessTurnContextSections(turnContext), request.input].join("\n\n")
                   : request.input;
               // Step one speaks the owner's words; later steps hand back what the tools answered.
               let stepInput = firstStepInput;
@@ -1664,16 +1667,20 @@ const make = Effect.gen(function* () {
                     riskLevel,
                   });
 
+                  const tool = Option.getOrUndefined(maybeTool);
                   const toolContext = {
                     sessionId,
                     turnId,
                     callId: call.id,
+                    ...(tool?.passOwnerRequest &&
+                    (request.speakerSubject === undefined || speakerSubject === "owner")
+                      ? { ownerRequest: request.input }
+                      : {}),
                     ...(speakerSubject !== undefined ? { speakerSubject } : {}),
                     ...(turnCallingDevice !== undefined
                       ? { callingDevice: turnCallingDevice }
                       : {}),
                   };
-                  const tool = Option.getOrUndefined(maybeTool);
                   const device = tool?.device;
                   const routedTool =
                     tool !== undefined && device !== undefined && Option.isSome(deviceToolRouter)

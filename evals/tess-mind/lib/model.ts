@@ -80,8 +80,15 @@ export const JUDGE = judgeOverride ?? (EVAL_TIER === "cheap" ? LOCAL_JUDGE : TER
 
 const CACHE_DIR = process.env.TESS_EVAL_CACHE ?? "/Volumes/DellSSD/tess-bench/cache";
 
+interface ChatTool {
+  readonly name: string;
+  readonly description: string;
+  readonly parameters: Readonly<Record<string, unknown>>;
+}
+
 export interface ChatResult {
   readonly text: string;
+  readonly toolCalls?: ReadonlyArray<{ readonly name: string; readonly arguments: string }>;
   readonly promptTokens: number;
   readonly completionTokens: number;
   readonly ms: number;
@@ -126,6 +133,7 @@ export async function chat(
     readonly usage?: UsageLedger | undefined;
     readonly privateData?: boolean | undefined;
     readonly cacheTag?: string;
+    readonly requiredTools?: readonly ChatTool[];
   } = {},
 ): Promise<ChatResult> {
   if (options.privateData && (!endpoint.local || !isLoopback(endpoint.baseUrl)))
@@ -139,10 +147,16 @@ export async function chat(
           reasoning_effort: endpoint.reasoningEffort,
         }
       : { max_tokens: options.maxTokens ?? 256, temperature: options.temperature ?? 0 }),
+    ...(options.requiredTools
+      ? {
+          tools: options.requiredTools.map((tool) => ({ type: "function", function: tool })),
+          tool_choice: "required",
+        }
+      : {}),
     stream: false,
   };
   const key = NodeCrypto.createHash("sha256")
-    .update(JSON.stringify([endpoint.baseUrl, body, options.cacheTag ?? ""]))
+    .update(JSON.stringify([endpoint.model, body, options.cacheTag ?? "", ...(endpoint.headers ? [endpoint.baseUrl] : [])]))
     .digest("hex");
   const dir = NodePath.join(CACHE_DIR, key.slice(0, 2));
   const file = NodePath.join(dir, `${key}.json`);
@@ -220,13 +234,23 @@ export async function chat(
         throw new Error(`${response.status} ${await response.text()}`);
       }
       const json = (await response.json()) as {
-        choices: { message: { content: string } }[];
+        choices: {
+          message: {
+            content: string | null;
+            tool_calls?: ReadonlyArray<{
+              type: "function";
+              function: { name: string; arguments: string };
+            }>;
+          };
+        }[];
         usage?: { prompt_tokens?: number; completion_tokens?: number };
       };
+      const message = json.choices[0]?.message;
       const result: ChatResult = {
-        text: (json.choices[0]?.message.content ?? "")
+        text: (message?.content ?? "")
           .replace(/<think>[\s\S]*?<\/think>/g, "")
           .trim(),
+        ...(message?.tool_calls ? { toolCalls: message.tool_calls.map((call) => call.function) } : {}),
         promptTokens: json.usage?.prompt_tokens ?? 0,
         completionTokens: json.usage?.completion_tokens ?? 0,
         ms: Math.round(performance.now() - started),

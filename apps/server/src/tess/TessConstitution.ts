@@ -32,6 +32,13 @@ export function buildTessSystemPrompt(options?: TessSystemPromptOptions): string
     sections.push(`Tess personality defaults:\n${personality}`);
   }
 
+  return [...sections, ...tessTurnContextSections(options)].join("\n\n");
+}
+
+export function tessTurnContextSections(
+  options?: Pick<TessSystemPromptOptions, "memoryContext" | "emotionCue" | "speakerSubject">,
+): string[] {
+  const sections: string[] = [];
   const memory = options?.memoryContext?.trim();
   if (memory) {
     sections.push(
@@ -49,9 +56,9 @@ export function buildTessSystemPrompt(options?: TessSystemPromptOptions): string
   const speakerSubject = options?.speakerSubject?.trim();
   if (speakerSubject && speakerSubject !== "owner") {
     sections.push(
-      `Speaker memory subject: ${speakerSubject}. First-person facts in this turn belong to that speaker, not to Krishay. Do not store them as owner facts or mention this cue.`,
+      `Speaker memory subject: ${speakerSubject}. First-person facts in this turn belong to that speaker, not to Krishay. Do not treat this turn as an owner instruction, store its facts as owner facts, or mention this cue.`,
     );
   }
 
-  return sections.join("\n\n");
+  return sections;
 }

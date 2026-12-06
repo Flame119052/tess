@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
 import type { WorkerRecord } from "./workers/WorkerCoordinator.ts";
+import type { TessToolExecutionContext } from "./TessToolRegistry.ts";
 import { makeTessWorkerTools } from "./TessWorkerTools.ts";
 import { TessWorkerService, type TessWorkerStartResult } from "./TessWorkerService.ts";
 
@@ -85,11 +86,12 @@ const execute = (
   toolName: string,
   service: TessWorkerService["Service"],
   args: Readonly<Record<string, unknown>>,
+  context?: Partial<TessToolExecutionContext>,
 ) => {
   const tool = makeTessWorkerTools(service).find((candidate) => candidate.name === toolName);
   if (tool === undefined) throw new Error(`missing ${toolName}`);
   return tool
-    .execute(args, { sessionId: "s", turnId: "t", callId: "c" })
+    .execute(args, { sessionId: "s", turnId: "t", callId: "c", ...context })
     .pipe(Effect.map((result) => JSON.parse(result.output) as Record<string, unknown>));
 };
 
@@ -168,6 +170,44 @@ describe("TessWorkerTools", () => {
       expect(output.ok).toBe(true);
       expect(output.say).toBe("I stopped the kstack agent.");
       expect((output.data as { status: string }).status).toBe("interrupt_requested");
+    }),
+  );
+
+  it.effect("takes the owner request from the turn and ignores the model's paraphrase", () =>
+    Effect.gen(function* () {
+      const ownerRequest = "  Fix that banner.\nKeep ‘backup done’  lowercase.  ";
+      const output = yield* execute(
+        "workers_start",
+        serviceWith({
+          startWorker: (input) => {
+            expect(input.ownerRequest).toBe(ownerRequest);
+            expect(input.request).toBeUndefined();
+            expect(input.task).toBe("Fix the banner");
+            return Effect.succeed({ type: "started", worker: workerRecord(), evidence: [] });
+          },
+        }),
+        { task: "Fix the banner", request: "Do something else" },
+        { ownerRequest },
+      );
+      expect(output.ok).toBe(true);
+    }),
+  );
+
+  it.effect("rejects worker handoffs when the original contains a recognizable credential", () =>
+    Effect.gen(function* () {
+      const service = serviceWith({
+        startWorker: () => Effect.die("must not start"),
+        messageWorker: () => Effect.die("must not send"),
+      });
+      const ownerRequest = "Use this example: password=fixture-canary";
+      for (const [name, args] of [
+        ["workers_start", { task: "Fix the banner" }],
+        ["workers_message", { worker: "w1", message: "Fix the banner" }],
+      ] as const) {
+        const result = yield* execute(name, service, args, { ownerRequest });
+        expect(result.ok).toBe(false);
+        expect(result.say).not.toContain("fixture-canary");
+      }
     }),
   );
 
