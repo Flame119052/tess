@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { T, useGT } from "gt-react";
 import { RefreshCwIcon } from "lucide-react";
 
@@ -11,6 +11,7 @@ import type {
   TessEntityTailscaleNode,
 } from "@t3tools/contracts";
 
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 import { TessCallerDevicesSection } from "./TessCallerDevicesSection";
@@ -62,6 +63,9 @@ export function TessMachinesSettings() {
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const gt = useGT();
+  const notReadyYet = gt("Not ready yet");
+  const moveReadinessId = useId();
+  const failoverReadinessId = useId();
 
   const refresh = async () => {
     try {
@@ -308,19 +312,25 @@ export function TessMachinesSettings() {
 
       <SettingsSection title={gt("Automatic behavior")}>
         <div className="flex flex-wrap gap-3">
-          <label className="flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={status?.policy?.autoMoveEnabled ?? true}
-              disabled={busy || status === null}
-              onChange={(event) =>
-                void act(() =>
-                  post("/api/tess/entity/policy", { autoMoveEnabled: event.target.checked }),
-                )
-              }
-            />
-            <T>Move away from heavily loaded machines automatically</T>
-          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={status?.policy?.autoMoveEnabled ?? true}
+                disabled={busy || status === null}
+                aria-describedby={moveReadinessId}
+                onChange={(event) =>
+                  void act(() =>
+                    post("/api/tess/entity/policy", { autoMoveEnabled: event.target.checked }),
+                  )
+                }
+              />
+              <T>Move away from heavily loaded machines automatically</T>
+            </label>
+            <Badge variant="warning" size="sm" id={moveReadinessId}>
+              {notReadyYet}
+            </Badge>
+          </div>
           <label className="flex items-center gap-2 text-sm">
             <input
               type="checkbox"
@@ -336,11 +346,17 @@ export function TessMachinesSettings() {
           </label>
         </div>
         <div className="mt-4 max-w-xl">
-          <label className="text-sm font-medium" htmlFor="tess-failover-box">
-            <T>Always-on failover box</T>
-          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="text-sm font-medium" htmlFor="tess-failover-box">
+              <T>Always-on failover box</T>
+            </label>
+            <Badge variant="warning" size="sm" id={failoverReadinessId}>
+              {notReadyYet}
+            </Badge>
+          </div>
           <select
             id="tess-failover-box"
+            aria-describedby={failoverReadinessId}
             className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
             value={status?.policy?.failoverHostId ?? ""}
             disabled={busy || status === null}
@@ -546,26 +562,34 @@ export function TessMachinesSettings() {
                     {host.kind} · {host.reachable ? "reachable" : "unreachable"} · v
                     {host.stateVersion}
                   </span>
-                  <span className="ms-auto flex gap-2">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={
-                        busy ||
-                        active ||
-                        !host.reachable ||
-                        !tessEntityMachineReady(host.machineSetup)
-                      }
-                      onClick={() =>
-                        void act(() => post("/api/tess/entity/move", { targetHostId: host.hostId }))
-                      }
-                    >
-                      {status?.localHostId === host.hostId ? (
-                        <T>Bring Tess back here</T>
-                      ) : (
-                        <T>Move here</T>
-                      )}
-                    </Button>
+                  <span className="ms-auto flex flex-wrap items-center gap-2">
+                    <span className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        aria-describedby={moveReadinessId}
+                        disabled={
+                          busy ||
+                          active ||
+                          !host.reachable ||
+                          !tessEntityMachineReady(host.machineSetup)
+                        }
+                        onClick={() =>
+                          void act(() =>
+                            post("/api/tess/entity/move", { targetHostId: host.hostId }),
+                          )
+                        }
+                      >
+                        {status?.localHostId === host.hostId ? (
+                          <T>Bring Tess back here</T>
+                        ) : (
+                          <T>Move here</T>
+                        )}
+                      </Button>
+                      <Badge variant="warning" size="sm" aria-hidden="true">
+                        {notReadyYet}
+                      </Badge>
+                    </span>
                     {host.machineSetup?.approved === true ? (
                       <Button
                         size="sm"

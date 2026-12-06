@@ -13017,6 +13017,7 @@
   "34c300dea53970ff": "none",
   "a12eba8d7d503e0f": "ready",
   "90e6b21c4bab8a7f": "not ready",
+  "48b5ab1be48e10ce": "Not ready yet",
   "178073796f9b8444": "Always-on failover box",
   "dcec4e65cd5770c2": "The active machine continuously syncs Tess to this box first. If the active machine drops, the box resumes her latest copy; when the machine returns, it can bring Tess back without losing offline turns.",
   "1dbc590027050cc9": "Pairing is confirmed on both machines. On the other computer, open Tess's Connections settings or run `tess pair`, copy the pairing code, and enter it here. Approving a machine installs or updates Tess there and downloads her local models.",
