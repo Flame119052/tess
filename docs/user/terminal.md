@@ -1,22 +1,22 @@
 # Terminal
 
-T3 Code includes integrated terminals running on the environment's host machine, with persistent scrollback across reconnects.
+Open a terminal in a thread to run a shell on its host. Reconnecting keeps the retained scrollback.
 
 ## Choose a shell
 
-Set `T3CODE_TERMINAL_SHELL` in the T3 server's environment to an executable name or full path (no quotes or arguments) to override the platform default shell for new terminals. This does not affect agent commands or project setup/settle scripts.
+Set `T3CODE_TERMINAL_SHELL` in the server environment to the executable name or full path for new terminals. Leave out quotes and arguments. Agent commands and setup or settle actions use their own launch settings.
 
-Example for Git Bash on Windows (PowerShell, then fully quit and reopen T3 Code):
+For Git Bash on Windows, set this in PowerShell and quit and reopen Tess.
 
 ```powershell
 [Environment]::SetEnvironmentVariable('T3CODE_TERMINAL_SHELL', 'C:\Program Files\Git\bin\bash.exe', 'User')
 ```
 
-> Note: Use `bin\bash.exe`, not `git-bash.exe`. Remove with `$null` to restore the default.
+Point to `bin\bash.exe` instead of the `git-bash.exe` launcher. To restore the system default, clear the variable with `$null`.
 
 ## Scrollback and navigation
 
-Each terminal retains up to **5,000 lines** and **8 MiB** of scrollback on the server.
+The server retains at most **5,000 lines** and **8 MiB** for each terminal.
 
 | Action                     | macOS                              | Windows / Linux                            |
 | -------------------------- | ---------------------------------- | ------------------------------------------ |
@@ -25,8 +25,8 @@ Each terminal retains up to **5,000 lines** and **8 MiB** of scrollback on the s
 | Select all retained output | `Cmd+A`                            | `Ctrl+Shift+A` (`Ctrl+A` stays shell home) |
 | Next / previous terminal   | `Cmd+Shift+]` / `Cmd+Shift+[`      | `Ctrl+Alt+]` / `Ctrl+Alt+[`                |
 
-On iOS/iPadOS, long-press the terminal to paste or choose **Select Text**.
+Touch and hold the terminal on iOS or iPadOS to paste or choose **Select Text**.
 
 ## fish shell
 
-T3 Code launches `fish` with `no-query-term` to avoid startup delays, which overrides universal `fish_features`. To keep custom flags or re-enable `query-term`, export `fish_features` in the environment that launches T3 Code.
+To skip startup delays, Tess launches `fish` with `no-query-term`, which overrides universal `fish_features`. Export `fish_features` in the launch environment to preserve your flags or re-enable `query-term`.

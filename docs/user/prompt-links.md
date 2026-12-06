@@ -1,19 +1,19 @@
 # Prompt links
 
-A prompt link opens T3 Code with a prefilled draft—useful for sharing prompts or adding one-click fixes in pull request comments.
+A prompt link fills a draft with text you can share, for example to hand someone a starting prompt from a pull request review.
 
-Links **never** auto-send or change your permission mode, branch, or worktree. They only open a draft for you to review and send.
+Review the draft and send it yourself. The link leaves permissions, branch, and worktree unchanged.
 
 ## Create a link
 
-- **From the composer**: Open the command palette and choose **Copy prompt link** (or **Copy prompt link with repo and model** on GitHub projects).
-- **From a sent message**: Click **Copy prompt link**.
-- **By hand** (URL-encode the prompt, e.g. with `encodeURIComponent`):
+- In the composer, use the command palette's **Copy prompt link**. On a GitHub project, **Copy prompt link with repo and model** includes those choices.
+- To reuse a sent message, choose its **Copy prompt link** action.
+- To build a desktop link yourself, encode the prompt with `encodeURIComponent` or an equivalent URL encoder.
 
 ```text
-https://app.t3.codes/new?prompt=Rate%20my%20swearing
-https://app.t3.codes/new?prompt=Fix%20the%20build&repo=owner/name&provider=codex&model=gpt-5.5
-https://app.t3.codes/new?pr=owner/name/123&prompt=Fix%20the%20failing%20check
+tess://new?prompt=Explain%20the%20test
+tess://new?prompt=Fix%20the%20build&repo=owner/name&provider=codex&model=gpt-5.5
+tess://new?pr=owner/name/123&prompt=Fix%20the%20failing%20check
 ```
 
 | Parameter  | Description                                                       |
@@ -26,16 +26,14 @@ https://app.t3.codes/new?pr=owner/name/123&prompt=Fix%20the%20failing%20check
 
 ## How links open
 
-Opening a link on `app.t3.codes` asks whether to use the desktop/mobile app, the current browser, or the download page (**Remember my choice** skips this next time).
+- With no `repo`, the draft opens without a project on your last-used machine.
+- `repo` chooses your most recent project for that repository or offers **Clone** and **Use without project**.
+- `provider` and `model` apply when available. Tess shows a notice and uses your defaults otherwise.
+- `pr` opens the linked thread. If there is none, confirm checkout to prepare a worktree draft for the PR branch.
+- Add `?prompt=…` to a supported thread link to fill that thread's composer. Tess asks before replacing an existing draft.
 
-- **No `repo`**: Opens a no-project draft on your last-used machine.
-- **`repo`**: Opens in your most recent project for that repo (or offers **Clone** / **Use without project**).
-- **`provider` / `model`**: Applied if configured; otherwise falls back to your default with a notice.
-- **`pr`**: Opens the thread linked to that PR, or prepares a new worktree draft on the PR branch after you confirm checkout.
-- **Thread prompt link** (`https://app.t3.codes/<environment>/<thread>?prompt=…`): Prefills that thread's composer (asks before overwriting an existing draft).
-
-T3 Code strips invisible characters (such as zero-width and hidden tag characters) and warns you if a prompt contained them.
+Tess removes invisible characters such as zero-width or hidden tag characters and warns if the linked prompt included them.
 
 ## Share a thread
 
-**Copy thread** copies a link (`https://app.t3.codes/threads/<environment>/<thread>`) that opens in T3 Code on desktop, web, or mobile and pastes into any composer as a thread chip. Only someone connected to the machine running that thread can view it.
+Use **Copy thread** to get a conversation link. Paste it into a composer as a thread chip. The recipient needs access to the environment that holds the thread.

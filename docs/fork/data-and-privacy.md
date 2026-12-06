@@ -39,7 +39,7 @@ Only what you ask for, or what the app cannot work without:
   connections carry your work between your own machines, never through a Tess or T3 Code server.
 - **Diagnostics you export yourself.** If you set an OpenTelemetry endpoint in Diagnostics, the server
   sends traces there — the receiver you named, and nothing else. See
-  [Data and privacy](../user/telemetry.md).
+  [Export diagnostics](../user/diagnostics.md#export-diagnostics-to-your-own-opentelemetry-receiver).
 - **Services you connect.** Git hosting for pull requests and issues, and the web pages you open in the
   built-in browser, see their usual traffic.
 

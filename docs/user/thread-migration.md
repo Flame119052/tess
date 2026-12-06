@@ -1,21 +1,21 @@
-# Threads from older T3 Code versions
+# Threads from older versions
 
-On your first V2 launch, T3 Code automatically copies your V1 database (`state.sqlite`) to `statev2.sqlite` in the same data directory and migrates it. V1 and V2 stay independent afterward (changes in one do not sync to the other), while settings, attachments, and workspace files remain shared.
+On first V2 startup, Tess copies `state.sqlite` beside it as `statev2.sqlite` and migrates the copy. V1 and V2 then keep independent histories with shared settings, attachments, and files.
 
 ## What migrates
 
-- **Included**: Thread metadata (title, project, provider/model, modes, branch/worktree, archive/settle/snooze/pin state, linked PR), user/assistant messages, timestamps, and supported attachments. On desktop, first launch also copies V1 stashed prompts, drafts, layout, and theme (browser cookies/caches do not carry over).
-- **Not included**: Live provider sessions, old run records, checkpoints/diffs, tool activity, approvals, and proposed plan history.
+- Tess carries over thread titles, projects, providers, models, modes, branches, worktrees, state flags, linked PRs, timestamps, visible user and assistant messages, and supported attachments. Desktop can also copy V1 prompt stashes, drafts, layout, and theme. Browser cookies and caches are excluded.
+- Live provider sessions, old runs, checkpoints, diffs, tool activity, approvals, and proposed plans remain outside the migration.
 
 ## Continuing a migrated thread
 
-Sending your first message starts a fresh provider session using the [portable handoff budget](./portable-handoffs.md). Omitted text remains saved in the thread and readable by the agent, though for long or critical threads it's worth restating key constraints—or starting a fresh thread with a short summary.
+Your first new prompt starts a fresh session with a [portable handoff](./portable-handoffs.md). Omitted messages are still saved and readable by the agent. For a long or critical thread, repeat constraints or start fresh with a summary.
 
 ## Keeping a recovery copy
 
-T3 Code does not have a whole-thread export command. Before a major server update, stop the server and back up your `userdata` directory (`~/.t3/userdata` by default, or `<base-dir>/userdata`).
+Before a major update, stop the server and copy `userdata`, normally `~/.t3/userdata` or `<base-dir>/userdata`. The app has no command to export an entire thread.
 
-If a migrated transcript is missing, inspect your backup read-only without pointing a server at it:
+If a transcript is missing after migration, examine the backup read-only. Keep the server pointed at the active data directory.
 
 ```sh
 sqlite3 -readonly /path/to/recovery-copy/state.sqlite

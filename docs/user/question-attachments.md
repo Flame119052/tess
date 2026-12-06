@@ -1,14 +1,14 @@
 # Files in question answers
 
-When an agent asks a question that accepts a custom answer, you can attach files or paste images alongside (or instead of) a typed response.
+Attach a file or paste an image when the question allows a custom answer. Send it with text or on its own.
 
-- **Web and desktop**: Click **Attach files** or paste an image into the answer field.
-- **Mobile**: Tap the attachment button to choose photos or files.
+- On web or desktop, choose **Attach files** or paste an image into the field.
+- On mobile, select photos or files with the attachment button.
 
 ## Behavior and limits
 
-- **Limits**: Up to 100 files across one set of answers, with the same per-file and image size limits as the [composer](./composer.md#attach-files).
-- **Per-question drafts**: Each question keeps its own attachments while you move between questions, separate from your main composer draft. Wait for uploads to finish before submitting.
-- **How the agent sees them**: Files upload to the thread's environment (including remote environments), and the agent receives their saved file paths with your answer.
-- **Availability**: Only shown for questions that accept custom text (not fixed-choice-only questions). Requires an up-to-date server.
-- **Cleanup**: Submitted attachments stay in thread history and are cleaned up when you revert past or delete the thread.
+- One set of answers can hold 100 files, with the same file and image caps as the [composer](./composer.md#attach-files).
+- Each question keeps its own attachments as you move around. The main draft is separate. Wait for uploads before sending.
+- The thread's environment stores the files, including on a remote host. The agent gets their saved paths.
+- Use an up-to-date server and a question that takes custom text. Fixed-choice questions omit the attachment control.
+- Submitted files stay in history until you revert past them or delete the thread.
