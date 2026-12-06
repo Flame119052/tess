@@ -1455,18 +1455,23 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
             if (serviceStateHasPendingUpdate(previousStateText.value)) {
               const windows = platform === "win32";
               const quote = (word: string) => `'${word.replaceAll("'", windows ? "''" : "'\\''")}'`;
-              const launcher = (version: string) =>
-                quote(pinnedRuntimePaths(path, input.baseDir, version, platform).entryPath);
-              return yield* new BootServiceUpdatePendingError(
-                !currentlyInstalled && installedVersion !== undefined
-                  ? {
-                      // PowerShell has no inline variable assignment; the launcher takes a flag.
-                      recoveryCommand: windows
-                        ? `& ${launcher(installedVersion)} __service-launcher --base-dir ${quote(input.baseDir)}`
-                        : `T3CODE_HOME=${quote(input.baseDir)} ${launcher(installedVersion)} __service-launcher`,
-                    }
-                  : {},
+              if (currentlyInstalled || installedVersion === undefined) {
+                return yield* new BootServiceUpdatePendingError({});
+              }
+              const launcher = quote(
+                (yield* preferTessRuntime(
+                  fs,
+                  path,
+                  pinnedRuntimePaths(path, input.baseDir, installedVersion, platform),
+                  platform,
+                )).entryPath,
               );
+              return yield* new BootServiceUpdatePendingError({
+                // PowerShell has no inline variable assignment; the launcher takes a flag.
+                recoveryCommand: windows
+                  ? `& ${launcher} __service-launcher --base-dir ${quote(input.baseDir)}`
+                  : `T3CODE_HOME=${quote(input.baseDir)} ${launcher} __service-launcher`,
+              });
             }
             // Read the final version after stopping the launcher; a remote update may finish after the status check.
             if (

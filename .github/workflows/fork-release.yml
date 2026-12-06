@@ -180,13 +180,16 @@ jobs:
           node scripts/build-cli-archive.ts --platform linux --arch arm64 --version "$VERSION" --output-dir release-cli
 
       - name: Smoke-test CLI archive
-        run: node scripts/smoke-cli-archive.ts --archive "release-cli/t3-$VERSION-linux-arm64.tar.gz" --expect-version "$VERSION"
+        run: |
+          for prefix in tess t3; do
+            node scripts/smoke-cli-archive.ts --archive "release-cli/$prefix-$VERSION-linux-arm64.tar.gz" --expect-version "$VERSION"
+          done
 
       - name: Upload CLI archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli-linux-arm64
-          path: release-cli/t3-${{ inputs.version }}-linux-arm64.tar.gz
+          path: release-cli/*-${{ inputs.version }}-linux-arm64.tar.gz
           if-no-files-found: error
           compression-level: 0
 
@@ -281,10 +284,17 @@ jobs:
 
       - name: Write CLI archive checksums
         working-directory: release-assets
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
-          shopt -s nullglob
-          archives=(t3-*.tar.gz)
-          [[ ${#archives[@]} -gt 0 ]] || { echo "No CLI archives were produced." >&2; exit 1; }
+          archives=()
+          for platform in linux-x64 linux-arm64; do
+            for prefix in tess t3; do
+              archive="$prefix-$VERSION-$platform.tar.gz"
+              [[ -f "$archive" ]] || { echo "Missing CLI archive: $archive" >&2; exit 1; }
+              archives+=("$archive")
+            done
+          done
           sha256sum "${archives[@]}" > SHA256SUMS
           cat SHA256SUMS
           ls -la

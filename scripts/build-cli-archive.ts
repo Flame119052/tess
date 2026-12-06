@@ -95,15 +95,6 @@ export function cliArchivePlatformKey(platform: BuildPlatform, arch: BuildArch):
   return `${nodePlatform}-${arch}`;
 }
 
-export function cliArchiveStem(version: string, platform: BuildPlatform, arch: BuildArch): string {
-  return `t3-${version}-${cliArchivePlatformKey(platform, arch)}`;
-}
-
-export function cliArchiveFileName(version: string, platform: BuildPlatform, arch: BuildArch) {
-  // Minimal hosts may lack xz, but tar and Node zlib handle gzip without it.
-  return `${cliArchiveStem(version, platform, arch)}.${platform === "win" ? "zip" : "tar.gz"}`;
-}
-
 const runCommand = Effect.fn("runCommand")(function* (
   command: ChildProcess.Command,
   label: string,
@@ -596,21 +587,18 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   const path = yield* Path.Path;
   const repoRoot = yield* RepoRoot;
   const serverDir = path.join(repoRoot, "apps/server");
-  const executableName = input.platform === "win" ? "t3.exe" : "t3";
+  const exeSuffix = input.platform === "win" ? ".exe" : "";
+  const executableName = `tess${exeSuffix}`;
   // tsdown suffixes cross-built executables; prefer the exact target over the plain host build.
   const targetKey = `${input.platform === "mac" ? "darwin" : input.platform}-${input.arch}`;
-  const targetExecutable = path.join(
-    serverDir,
-    "dist-exe",
-    `t3-${targetKey}${input.platform === "win" ? ".exe" : ""}`,
-  );
+  const targetExecutable = path.join(serverDir, "dist-exe", `t3-${targetKey}${exeSuffix}`);
   // The unsuffixed executable is valid only for the host platform and architecture.
   const hostPlatform = yield* HostProcess.Platform;
   const hostKey = `${hostPlatform === "win32" ? "win" : hostPlatform}-${yield* HostProcess.Architecture}`;
   const builtExecutable = (yield* fs.exists(targetExecutable))
     ? targetExecutable
     : targetKey === hostKey
-      ? path.join(serverDir, "dist-exe", executableName)
+      ? path.join(serverDir, "dist-exe", `t3${exeSuffix}`)
       : targetExecutable;
   const webClient = path.join(serverDir, "dist/client");
   const resourceMonitorDir = Option.getOrElse(input.resourceMonitorDir, () =>
@@ -627,7 +615,8 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
     "Build the resource monitor or pass --resource-monitor-dir.",
   );
 
-  const stem = cliArchiveStem(input.version, input.platform, input.arch);
+  const platformKey = cliArchivePlatformKey(input.platform, input.arch);
+  const stem = `tess-${input.version}-${platformKey}`;
   const stageRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-archive-" });
   const contentDir = path.join(stageRoot, stem);
   yield* fs.makeDirectory(contentDir, { recursive: true });
@@ -671,43 +660,57 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   }
 
   yield* fs.makeDirectory(input.outputDir, { recursive: true });
-  const archivePath = path.join(
-    input.outputDir,
-    cliArchiveFileName(input.version, input.platform, input.arch),
-  );
-  yield* fs.remove(archivePath, { force: true });
-  if (input.platform === "win" && hostPlatform !== "win32") {
-    yield* runCommand(
-      ChildProcess.make("zip", ["-q", "-r", "-X", path.resolve(archivePath), stem], {
-        cwd: stageRoot,
-      }),
-      "zip",
-    );
-  } else if (input.platform === "win") {
-    // Windows ships bsdtar, which writes zip natively. Name it by path: under
-    // the Git Bash shell CI uses, a bare `tar` is GNU tar, which neither
-    // writes zip nor accepts a drive-letter path.
-    yield* runCommand(
-      ChildProcess.make(windowsSystemTar(), ["-a", "-c", "-f", archivePath, "-C", stageRoot, stem]),
-      "tar (zip)",
-    );
-  } else {
-    // npm rejects Linux hardlink entries; macOS pnpm clones and bsdtar lacks this flag.
-    yield* runCommand(
-      ChildProcess.make("tar", [
-        ...(input.platform === "linux" ? ["--hard-dereference"] : []),
-        "-czf",
-        archivePath,
-        "-C",
-        stageRoot,
-        stem,
-      ]),
-      "tar (gzip)",
-    );
-  }
-  const stat = yield* fs.stat(archivePath);
-  yield* Effect.log(`[cli-archive] Wrote ${archivePath} (${String(stat.size)} bytes).`);
-  return archivePath;
+  const writeArchive = Effect.fn("writeCliArchive")(function* (archiveStem: string) {
+    const extension = input.platform === "win" ? "zip" : "tar.gz";
+    const archivePath = path.join(input.outputDir, `${archiveStem}.${extension}`);
+    yield* fs.remove(archivePath, { force: true });
+    if (input.platform === "win" && hostPlatform !== "win32") {
+      yield* runCommand(
+        ChildProcess.make("zip", ["-q", "-r", "-X", path.resolve(archivePath), archiveStem], {
+          cwd: stageRoot,
+        }),
+        "zip",
+      );
+    } else if (input.platform === "win") {
+      // Windows ships bsdtar, which writes zip natively. Name it by path: under
+      // the Git Bash shell CI uses, a bare `tar` is GNU tar, which neither
+      // writes zip nor accepts a drive-letter path.
+      yield* runCommand(
+        ChildProcess.make(windowsSystemTar(), [
+          "-a",
+          "-c",
+          "-f",
+          archivePath,
+          "-C",
+          stageRoot,
+          archiveStem,
+        ]),
+        "tar (zip)",
+      );
+    } else {
+      // npm rejects Linux hardlink entries; macOS pnpm clones and bsdtar lacks this flag.
+      yield* runCommand(
+        ChildProcess.make("tar", [
+          ...(input.platform === "linux" ? ["--hard-dereference"] : []),
+          "-czf",
+          archivePath,
+          "-C",
+          stageRoot,
+          archiveStem,
+        ]),
+        "tar (gzip)",
+      );
+    }
+    const stat = yield* fs.stat(archivePath);
+    yield* Effect.log(`[cli-archive] Wrote ${archivePath} (${String(stat.size)} bytes).`);
+  });
+
+  yield* writeArchive(stem);
+  // Older clients expect both the t3 archive root and the t3 executable.
+  const legacyStem = `t3-${input.version}-${platformKey}`;
+  yield* fs.rename(executablePath, path.join(contentDir, `t3${exeSuffix}`));
+  yield* fs.rename(contentDir, path.join(stageRoot, legacyStem));
+  yield* writeArchive(legacyStem);
 });
 
 const command = Command.make(
