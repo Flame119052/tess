@@ -101,7 +101,10 @@ const makeHarness = Effect.fn("TestRemoteAuthorization.makeHarness")(function* (
         Effect.as(`proof:${proofInput.url}`),
       ),
   });
-  const layer = RemoteEnvironmentAuthorization.layer.pipe(
+  const authorizationLayer = input.directWebSocketHeaders
+    ? RemoteEnvironmentAuthorization.layerWithOptions({ directWebSocketHeaders: true })
+    : RemoteEnvironmentAuthorization.layer;
+  const layer = authorizationLayer.pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         RpcHttp.layerRemoteHttpClient(fetch.fetchFn),

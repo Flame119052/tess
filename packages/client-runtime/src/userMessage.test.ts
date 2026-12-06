@@ -109,7 +109,7 @@ describe("resolveUserMessagePresentation", () => {
   });
 
   it("recovers the triggering automation from older scheduler message ids", () => {
-    const legacyText = "Check for crashes.\n";
+    const legacyText = "[Triggered by schedule task: Daily audit]\n\nCheck for crashes.\n";
     for (const trigger of ["scheduled", "manual"]) {
       expect(
         resolveUserMessagePresentation({

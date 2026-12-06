@@ -1391,7 +1391,7 @@ it.effect("restarts the turn for an image when native steering takes text only",
         status: "cancelled",
         secretStatus: "cancelled",
         nodeId: card.nodeId,
-      };
+      } as const;
       assert.deepInclude(
         after.turnItems.find((item) => item.id === card.turnItemId),
         cancelled,
