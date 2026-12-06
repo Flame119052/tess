@@ -101,7 +101,7 @@ function devinUsageRowToRecord(row: DevinUsageRow): UsageRecord | null {
     totals,
     ...(cacheCreation1hTokens > 0 ? { cacheCreation1hTokens } : {}),
     reportedCostUsd,
-    speed: "standard",
+    speed: model.endsWith("-lightning") ? "ultrafast" : "standard",
     dedupeKey: `devin:${JSON.stringify([sessionId, ...key])}`,
   };
 }

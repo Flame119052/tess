@@ -43,7 +43,7 @@ const writeJson = (file: string, value: unknown) =>
 
 it.layer(NodeServices.layer)("Devin usage limits", (it) => {
   it.effect(
-    "reads the default pool folder with safe labels and keeps a failing account's last reading",
+    "reads the selected pool folder with safe labels and keeps a failing account's last reading",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -92,9 +92,10 @@ it.layer(NodeServices.layer)("Devin usage limits", (it) => {
                 planInfo: { planName: "Pro" },
               }),
         );
-        const reader = yield* makeDevinUsageLimitsReader({ HOME: home }).pipe(
-          Effect.provideService(HttpClient.HttpClient, server.client),
-        );
+        const reader = yield* makeDevinUsageLimitsReader(
+          { HOME: home },
+          { accountsDirectory: pool },
+        ).pipe(Effect.provideService(HttpClient.HttpClient, server.client));
 
         const initial = yield* reader.read;
         // api_key is preferred over session_token, as devin-cli-proxy's picker signs with it.
@@ -301,6 +302,12 @@ it.layer(NodeServices.layer)("Devin usage limits", (it) => {
       const home = yield* fs.makeTempDirectoryScoped();
       const folder = path.join(home, ".local", "share", "devin");
       yield* fs.makeDirectory(folder, { recursive: true });
+      const ambientPool = path.join(home, ".config", "devin-cli-proxy", "accounts");
+      yield* fs.makeDirectory(ambientPool, { recursive: true });
+      yield* writeJson(path.join(ambientPool, "other.json"), {
+        type: "devin",
+        api_key: "fixture-unrelated",
+      });
       const save = (origin: string) =>
         fs.writeFileString(
           path.join(folder, "credentials.toml"),

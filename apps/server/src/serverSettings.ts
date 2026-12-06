@@ -9,8 +9,11 @@ import {
   type ProviderInstanceMutation,
   defaultInstanceIdForDriver,
   isProviderDriverKind,
+  isRetiredAcpRegistryAgent,
+  nativeDriverForAcpRegistryAgent,
   ProviderDriverKind,
   ProviderInstanceId,
+  providerInstanceConfigEnabledFlag,
   resolveProviderInstanceEnabled,
   ResponseStreamingMode,
   ServerSettings,
@@ -83,6 +86,62 @@ const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
+const isSettingsRecord = Schema.is(Schema.Record(Schema.String, Schema.Unknown));
+
+function migrateRetiredProviderInstances<T>(settings: T): T {
+  if (!isSettingsRecord(settings) || !isSettingsRecord(settings.providerInstances)) {
+    return settings;
+  }
+  const entries = Object.entries(settings.providerInstances);
+  let changed = false;
+  const current = entries.flatMap(([instanceId, instance]): Array<[string, unknown]> => {
+    if (instanceId === "zcode" || (isSettingsRecord(instance) && instance.driver === "zcode")) {
+      changed = true;
+      return [];
+    }
+    if (!isSettingsRecord(instance) || instance.driver !== "acpRegistry") {
+      return [[instanceId, instance]];
+    }
+    const config = isSettingsRecord(instance.config) ? instance.config : {};
+    const { agentId, commandPath } = config;
+    const driver = nativeDriverForAcpRegistryAgent(
+      agentId ||
+        (instanceId.startsWith("acpRegistry_")
+          ? instanceId.slice("acpRegistry_".length)
+          : undefined),
+    );
+    if (driver !== undefined) {
+      changed = true;
+      return [
+        [
+          instanceId,
+          {
+            ...instance,
+            driver,
+            enabled: instance.enabled !== false && config.enabled !== false,
+            config: {
+              ...(typeof commandPath === "string" && commandPath.trim()
+                ? { binaryPath: commandPath }
+                : {}),
+              ...(Array.isArray(config.customModels) ? { customModels: config.customModels } : {}),
+            },
+          },
+        ],
+      ];
+    }
+    const binary =
+      typeof commandPath === "string" ? commandPath.split(/[/\\\\]/).at(-1) : undefined;
+    if (
+      isRetiredAcpRegistryAgent(agentId) ||
+      (binary && /^zcode(?:-acp)?(?:\.exe)?$/i.test(binary))
+    ) {
+      changed = true;
+      return [];
+    }
+    return [[instanceId, instance]];
+  });
+  return changed ? { ...settings, providerInstances: Object.fromEntries(current) } : settings;
+}
 
 // Conflicting flags resolve to false to preserve user disables.
 const foldProviderInstanceEnabledFlags = (settings: ServerSettings): ServerSettings => {
@@ -126,7 +185,7 @@ const foldProviderInstanceEnabledFlags = (settings: ServerSettings): ServerSetti
 const normalizeServerSettings = (
   settings: ServerSettings,
 ): Effect.Effect<ServerSettings, ServerSettingsError> =>
-  encodeServerSettings(settings).pipe(
+  encodeServerSettings(migrateRetiredProviderInstances(settings)).pipe(
     Effect.flatMap(decodeServerSettings),
     Effect.map(foldProviderInstanceEnabledFlags),
     Effect.map((next) => withIdleCompaction(next, globalIdleCompaction(next))),
@@ -205,13 +264,46 @@ export function applyProviderInstanceMutation(
   settings: ServerSettings,
   mutation: ProviderInstanceMutation,
 ): ServerSettings {
-  const providerInstances = { ...settings.providerInstances };
-  if (mutation.operation === "upsert" || mutation.operation === "create") {
-    providerInstances[mutation.instanceId] = mutation.instance;
-  } else {
-    delete providerInstances[mutation.instanceId];
+  const { instanceId } = mutation;
+  const removed = settings.removedProviderInstanceIds.includes(instanceId);
+  if (mutation.operation === "remove") {
+    const providerInstances = { ...settings.providerInstances };
+    delete providerInstances[instanceId];
+    return {
+      ...settings,
+      providerInstances,
+      removedProviderInstanceIds: removed
+        ? settings.removedProviderInstanceIds
+        : [...settings.removedProviderInstanceIds, instanceId],
+    };
   }
-  return { ...settings, providerInstances };
+  const current = Object.hasOwn(settings.providerInstances, instanceId)
+    ? settings.providerInstances[instanceId]
+    : undefined;
+  if (mutation.operation === "upsert" && mutation.fromSync) {
+    if (
+      removed ||
+      (current &&
+        (current.enabled !== undefined ||
+          providerInstanceConfigEnabledFlag(current.config) === false ||
+          resolveProviderInstanceEnabled(current)))
+    )
+      return settings;
+    return {
+      ...settings,
+      providerInstances: {
+        ...settings.providerInstances,
+        [instanceId]: current ? { ...current, enabled: true } : mutation.instance,
+      },
+    };
+  }
+  return {
+    ...settings,
+    providerInstances: { ...settings.providerInstances, [instanceId]: mutation.instance },
+    removedProviderInstanceIds: removed
+      ? settings.removedProviderInstanceIds.filter((id) => id !== instanceId)
+      : settings.removedProviderInstanceIds,
+  };
 }
 
 const secretProviderConfigGuards = new Map(
@@ -416,9 +508,14 @@ function decodeSettingsFile(
   managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
 ) {
   const parsed = decodeSettingsFileJsonExit(raw);
+  const sanitized = Exit.isSuccess(parsed)
+    ? migrateRetiredProviderInstances(parsed.value)
+    : undefined;
   const decoded = Exit.isFailure(parsed)
     ? parsed
-    : decodePersistedServerSettingsExit(managed.withDefaults(parsed.value));
+    : decodePersistedServerSettingsExit(
+        migrateRetiredProviderInstances(managed.withDefaults(sanitized)),
+      );
   const legacy = decodeLegacyProviderSettingsJsonExit(raw);
   const failure = Exit.isFailure(decoded)
     ? decoded.cause
@@ -438,7 +535,12 @@ function decodeSettingsFile(
           enableAgentBrowserAccess: false,
           defaultRuntimeMode: "approval-required",
         };
-  return { settings, legacy: Exit.isSuccess(legacy) ? legacy.value : undefined, failure };
+  return {
+    settings,
+    legacy: Exit.isSuccess(legacy) ? legacy.value : undefined,
+    removedRetiredInstances: Exit.isSuccess(parsed) && sanitized !== parsed.value,
+    failure,
+  };
 }
 
 const LEGACY_BITBUCKET_SECRET_NAMES: Readonly<Record<string, string>> = {
@@ -519,7 +621,13 @@ function migrateLegacyProviderSettings(
     if (!legacyEntries.has(driver)) legacyEntries.set(driver, {});
   }
   for (const [kind, blob] of legacyEntries) {
-    if (!isProviderDriverKind(kind) || blob === null || typeof blob !== "object") continue;
+    if (
+      kind === "zcode" ||
+      !isProviderDriverKind(kind) ||
+      blob === null ||
+      typeof blob !== "object"
+    )
+      continue;
     if (Array.isArray(blob)) continue;
     const driver = kind;
     const instanceId = defaultInstanceIdForDriver(driver);
@@ -827,6 +935,7 @@ const make = Effect.gen(function* () {
 
   const loadSettingsFromDisk = Effect.gen(function* () {
     let settings = managed.defaults;
+    let removedRetiredInstances = false;
     let legacyProviders: Readonly<Record<string, unknown>> | undefined;
     let legacySourceControl: Parameters<typeof migrateLegacySourceControlSettings>[1] = {};
     let parseFailure = Option.none<unknown>();
@@ -838,6 +947,7 @@ const make = Effect.gen(function* () {
         legacySourceControl = { bitbucket: file.legacy.bitbucket, github: file.legacy.github };
       }
       settings = file.settings;
+      removedRetiredInstances = file.removedRetiredInstances;
       if (file.failure !== undefined) {
         parseFailure = Option.some(Cause.squash(file.failure));
         yield* Effect.logWarning("failed to parse settings.json, using defaults", {
@@ -943,7 +1053,7 @@ const make = Effect.gen(function* () {
       : folded;
     if (
       migrated !== loaded ||
-      (settingsFileTrusted && legacyProviders !== undefined) ||
+      (settingsFileTrusted && (legacyProviders !== undefined || removedRetiredInstances)) ||
       hasLegacySourceControl
     ) {
       yield* writeSettingsAtomically(migrated);
