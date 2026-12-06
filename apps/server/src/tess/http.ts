@@ -1,4 +1,8 @@
-import { signEntityPeerRequest, verifyEntityPeerRequest } from "./entity/peerProof.ts";
+import {
+  secretHandoffPreparePayload,
+  signEntityPeerRequest,
+  verifyEntityPeerRequest,
+} from "./entity/peerProof.ts";
 import {
   AuthAccessWriteScope,
   AuthTessVoiceScope,
@@ -436,7 +440,7 @@ const invalidBody = (error: string) => refusal(400, error);
 /**
  * Operate access still implies read access for compatibility with existing owner sessions.
  */
-const admitWithScope = Effect.fn("admitWithScope")(function* (
+const sessionWithScope = Effect.fn("sessionWithScope")(function* (
   requiredScope: AuthEnvironmentScope,
   additionalScope?: AuthEnvironmentScope,
   allowVoice = false,
@@ -446,7 +450,7 @@ const admitWithScope = Effect.fn("admitWithScope")(function* (
   const session = yield* auth.authenticateHttpRequest(request).pipe(Effect.option);
   if (Option.isNone(session)) return refusal(401, "unauthorized");
   const scopes = session.value.scopes;
-  if (allowVoice && scopes.includes(AuthTessVoiceScope)) return null;
+  if (allowVoice && scopes.includes(AuthTessVoiceScope)) return session.value;
   const admitted =
     requiredScope === AuthOrchestrationReadScope
       ? scopes.includes(AuthOrchestrationReadScope) ||
@@ -454,8 +458,10 @@ const admitWithScope = Effect.fn("admitWithScope")(function* (
       : scopes.includes(requiredScope);
   if (!admitted || (additionalScope !== undefined && !scopes.includes(additionalScope)))
     return refusal(403, "scope_required");
-  return null;
+  return session.value;
 });
+const admitWithScope = (...args: Parameters<typeof sessionWithScope>) =>
+  sessionWithScope(...args).pipe(Effect.map((result) => ("sessionId" in result ? null : result)));
 const admitRead = admitWithScope(AuthOrchestrationReadScope);
 const admitOperate = admitWithScope(AuthOrchestrationOperateScope);
 const admitVoiceRead = admitWithScope(AuthOrchestrationReadScope, undefined, true);
@@ -489,15 +495,18 @@ const admitEntityOperation = Effect.fn("TessHttp.admitEntityOperation")(function
     : refusal(403, "peer_member_required");
 });
 
-const admitPeerFullAccess = Effect.gen(function* () {
+const fullAccessPeerSession = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
   const session = yield* auth.authenticateMcpClient(request).pipe(Effect.option);
   if (Option.isNone(session)) return refusal(401, "unauthorized");
   if (!session.value.peerLink) return refusal(403, "peer_link_required");
   if (session.value.access !== "full-access") return refusal(403, "full_access_required");
-  return null;
+  return session.value;
 });
+const admitPeerFullAccess = fullAccessPeerSession.pipe(
+  Effect.map((result) => ("sessionId" in result ? null : result)),
+);
 
 // A declared length over the cap is refused before reading; chunked bodies hit the reader cap.
 const readJsonWithLimit = Effect.fn("TessHttp.readJsonWithLimit")(function* (
@@ -628,11 +637,25 @@ const turnRoute = HttpRouter.add(
   "POST",
   TESS_RUNTIME_TURN_PATH,
   Effect.gen(function* () {
-    const refused = yield* admitVoiceTurn;
-    if (refused) return refused;
+    const session = yield* sessionWithScope(AuthOrchestrationOperateScope, undefined, true);
+    if (!("sessionId" in session)) return session;
     const body = yield* readBody(decodeTurn);
     if (body === undefined) return invalidBody("invalid_request");
     if (body.speaker !== undefined) return invalidBody("untrusted_speaker_signal");
+    const { speakerSubject, ...request } = body;
+    const trustedVoice = session.scopes.includes(AuthTessVoiceScope) && request.channel !== "typed";
+    const turn =
+      trustedVoice && speakerSubject !== undefined
+        ? {
+            ...request,
+            speakerSubject,
+            speaker: {
+              type: "voice",
+              isOwner: speakerSubject === "owner",
+              source: "host_mic",
+            } as const,
+          }
+        : request;
     const runtime = yield* TessRuntimeService.TessRuntimeService;
     const status = yield* runtime.status.pipe(Effect.option);
     if (Option.isNone(status)) return refusal(500, "status_unavailable");
@@ -640,7 +663,7 @@ const turnRoute = HttpRouter.add(
     if (body.quarantined !== true && !status.value.configured)
       return refusal(409, "not_configured");
     return eventStreamResponse(
-      runtime.runTurn(body).pipe(
+      runtime.runTurn(turn).pipe(
         // The response is already open; a mid-turn failure is one event, then the end.
         Stream.catchTag("TessRuntimeError", (error) =>
           Stream.make({
@@ -2570,7 +2593,40 @@ const localReversePairingUrls = Effect.gen(function* () {
 });
 
 const decodePeerDeviceIdentity = Schema.decodeUnknownOption(TessEntityPeerDeviceIdentityResponse);
-const decodePeerEnrollAck = Schema.decodeUnknownOption(Schema.Struct({ enrolled: Schema.Boolean }));
+const enrollDeviceFromPairedLink = Effect.fn("TessHttp.enrollDeviceFromPairedLink")(function* (
+  client: HttpClient.HttpClient,
+  peer: PeerLinks.ResolvedPeerLink,
+  allowKeyReplacement = false,
+) {
+  const raw = yield* postPeerJson(client, peer, TESS_ENTITY_PEER_DEVICE_IDENTITY_PATH, {});
+  const identity = decodePeerDeviceIdentity(raw);
+  if (Option.isNone(identity) || identity.value.environmentId !== peer.link.environmentId)
+    return false;
+  const { device, environmentId, label, operations } = identity.value;
+  const verification = yield* IdentityVerification.IdentityVerificationService;
+  const enrolled = yield* verification
+    .enrollDevice(
+      {
+        deviceId: device.deviceId,
+        publicKey: device.publicKey,
+        keyStorage: device.keyStorage,
+        environmentId,
+        label,
+        source: "pairing",
+        operations,
+      },
+      { allowKeyReplacement },
+    )
+    .pipe(Effect.option);
+  if (Option.isNone(enrolled)) return false;
+  yield* appendEntityAudit({
+    event: "device_key_enrolled",
+    hostId: environmentId,
+    environmentId,
+    detail: `Enrolled ${label}'s device key (${device.keyStorage}).`,
+  }).pipe(Effect.ignore);
+  return true;
+});
 
 const entityTailscalePairRoute = (
   entity: TessEntityServiceModule.TessEntityService["Service"],
@@ -2624,7 +2680,8 @@ const entityTailscalePairRoute = (
           .pipe(Effect.option, Effect.map(Option.flatten));
         let link = Option.isSome(stored) ? stored.value : null;
         let createdForwardLink = false;
-        if (link === null || link.access !== "full-access") {
+        const localPairing = body.pairingCode !== undefined;
+        if (link === null || link.access !== "full-access" || localPairing) {
           if (body.pairingCode === undefined) {
             return HttpServerResponse.jsonUnsafe(
               {
@@ -2665,8 +2722,6 @@ const entityTailscalePairRoute = (
           }).pipe(Effect.ignore);
         }
 
-        // Device-key exchange: fetch the peer's key over the authenticated link, enroll it
-        // here, then offer ours so both machines verify each other's attestations.
         const resolved = yield* links.resolve(probe.descriptor.environmentId).pipe(Effect.option);
         if (Option.isNone(resolved)) {
           if (createdForwardLink) {
@@ -2721,7 +2776,7 @@ const entityTailscalePairRoute = (
             alternateUrls: reverseUrls.slice(1),
             pairingCode: reverseCredential.value.credential,
             access: "full-access",
-            expectedEnvironmentId: localStatus.localHostId,
+            expectedEnvironmentId: localHost.environmentId ?? localStatus.localHostId,
             expectedLabel: localHost.label,
             host: localHost,
           },
@@ -2762,73 +2817,12 @@ const entityTailscalePairRoute = (
           detail: `${link.label} linked back to ${localHost.label} as ${reverseLink.access}.`,
         }).pipe(Effect.ignore);
 
-        // Device-key exchange: fetch the peer's key over the authenticated link, enroll it
-        // here, then offer ours so both machines verify each other's attestations.
-        let deviceKeysExchanged = false;
-        let peerEnrolled = false;
-        if (Option.isSome(resolved)) {
-          const peerRaw = yield* postPeerJson(
-            client,
-            resolved.value,
-            TESS_ENTITY_PEER_DEVICE_IDENTITY_PATH,
-            {},
-          );
-          const peerIdentity = decodePeerDeviceIdentity(peerRaw);
-          const identity = yield* IdentityVerification.IdentityVerificationService;
-          if (
-            Option.isSome(peerIdentity) &&
-            peerIdentity.value.environmentId === probe.descriptor.environmentId &&
-            peerIdentity.value.device.deviceId.length > 0
-          ) {
-            const enrolled = yield* identity
-              .enrollDevice(
-                {
-                  deviceId: peerIdentity.value.device.deviceId,
-                  environmentId: peerIdentity.value.environmentId,
-                  label: peerIdentity.value.label,
-                  publicKey: peerIdentity.value.device.publicKey,
-                  keyStorage: peerIdentity.value.device.keyStorage,
-                  source: "pairing",
-                  operations: peerIdentity.value.operations,
-                },
-                { allowKeyReplacement: createdForwardLink },
-              )
-              .pipe(Effect.option);
-            if (Option.isSome(enrolled)) {
-              deviceKeysExchanged = true;
-              yield* appendEntityAudit({
-                event: "device_key_enrolled",
-                hostId: probe.descriptor.environmentId,
-                environmentId: peerIdentity.value.environmentId,
-                detail: `Enrolled ${peerIdentity.value.label}'s device key (${peerIdentity.value.device.keyStorage}).`,
-              }).pipe(Effect.ignore);
-            }
-          }
-          const [descriptor, selfDevice, selfStatus] = yield* Effect.all([
-            (yield* ServerEnvironment.ServerEnvironment).getDescriptor,
-            identity.deviceIdentity,
-            identity.status.pipe(Effect.option),
-          ]);
-          const enrollAck = yield* postPeerJson(
-            client,
-            resolved.value,
-            TESS_ENTITY_PEER_ENROLL_DEVICE_PATH,
-            {
-              environmentId: descriptor.environmentId,
-              label: descriptor.label,
-              device: selfDevice,
-              operations:
-                Option.isSome(selfStatus) && selfStatus.value.helperAvailable
-                  ? [
-                      ...(selfStatus.value.cameraAvailable ? (["face_verify"] as const) : []),
-                      ...(selfStatus.value.touchIdAvailable ? (["biometric_verify"] as const) : []),
-                    ]
-                  : [],
-            },
-          );
-          const enrollAckDecoded = decodePeerEnrollAck(enrollAck);
-          peerEnrolled = Option.isSome(enrollAckDecoded) && enrollAckDecoded.value.enrolled;
-        }
+        const deviceKeysExchanged = yield* enrollDeviceFromPairedLink(
+          client,
+          resolved.value,
+          localPairing,
+        );
+        const peerEnrolled = reverseDecoded.value.deviceKeyEnrolled === true;
 
         const enrolled = yield* enrollTailscaleNode(entity, node);
         if (enrolled.host === null) {
@@ -3206,7 +3200,7 @@ const readSignedEntityBody = Effect.fn("TessHttp.readSignedEntityBody")(function
   if (sender === undefined || sender === status.localHostId) return null;
   const body = yield* decode(raw.value).pipe(Effect.option);
   if (Option.isNone(body)) return null;
-  return { sender, body: body.value, status };
+  return { sender, senderEnvironmentId: signedBy.value, body: body.value, status };
 });
 
 const entityPeerHeartbeatRoute = (
@@ -3524,10 +3518,27 @@ const entityPeerSecretHandoffPrepareRoute = (
       if (status.activeHostId !== sender || !status.membership?.voters.includes(sender))
         return refusal(403, "peer_member_required");
       return yield* entity.peerPrepareSecretHandoff(sender).pipe(
-        Effect.map((response) => HttpServerResponse.jsonUnsafe(response, { headers: NO_STORE })),
+        Effect.flatMap(
+          Effect.fnUntraced(function* (response) {
+            const environment = yield* ServerEnvironment.ServerEnvironment;
+            const identity = yield* IdentityVerification.IdentityVerificationService;
+            const receiver = yield* environment.getEnvironmentId;
+            const proof = yield* identity
+              .signDevicePayload(
+                secretHandoffPreparePayload(response, signed.senderEnvironmentId, receiver),
+              )
+              .pipe(Effect.option);
+            if (Option.isNone(proof)) return refusal(500, "handoff_signing_failed");
+            return HttpServerResponse.jsonUnsafe(
+              { ...response, signature: proof.value.signature },
+              { headers: NO_STORE },
+            );
+          }),
+        ),
         Effect.catchTags({
           TessEntityError: (error) => Effect.succeed(entityErrorResponse(error)),
         }),
+        Effect.provide(hostServices),
       );
     }),
   );
@@ -3595,15 +3606,29 @@ const entityPeerDeviceIdentityRoute = (hostServices: EntityRouteHostServices) =>
   );
 
 /** A linked machine registering its device signing key here, during pairing. */
-const entityPeerEnrollDeviceRoute = (hostServices: EntityRouteHostServices) =>
+const entityPeerEnrollDeviceRoute = (
+  entity: TessEntityServiceModule.TessEntityService["Service"],
+  hostServices: EntityRouteHostServices,
+) =>
   HttpRouter.add(
     "POST",
     TESS_ENTITY_PEER_ENROLL_DEVICE_PATH,
     Effect.gen(function* () {
-      const refused = yield* admitPeerFullAccess;
-      if (refused) return refused;
+      const session = yield* fullAccessPeerSession;
+      if (!("sessionId" in session)) return session;
       const body = yield* readEntityBody(decodeEntityPeerEnrollDevice);
       if (body === undefined) return invalidBody("invalid_request");
+      if (session.peerEnvironmentId !== body.environmentId) {
+        return refusal(403, "peer_environment_mismatch");
+      }
+      const status = yield* entity.getStatus;
+      if (
+        status.hosts.some(
+          (host) => host.environmentId === body.environmentId || host.hostId === body.environmentId,
+        )
+      ) {
+        return refusal(403, "local_pairing_required");
+      }
       const identity = yield* IdentityVerification.IdentityVerificationService;
       const enrolled = yield* identity
         .enrollDevice({
@@ -3635,10 +3660,16 @@ const entityPeerCompletePairingRoute = (
     "POST",
     TESS_ENTITY_PEER_COMPLETE_PAIRING_PATH,
     Effect.gen(function* () {
-      const refused = yield* admitPeerFullAccess;
-      if (refused) return refused;
+      const session = yield* fullAccessPeerSession;
+      if (!("sessionId" in session)) return session;
       const body = yield* readBody(decodeEntityPeerCompletePairing);
       if (body === undefined) return invalidBody("invalid_request");
+      if (
+        session.peerEnvironmentId === undefined ||
+        session.peerEnvironmentId !== body.expectedEnvironmentId
+      ) {
+        return refusal(403, "peer_environment_mismatch");
+      }
       if (
         body.host !== undefined &&
         body.host.environmentId !== null &&
@@ -3672,7 +3703,11 @@ const entityPeerCompletePairingRoute = (
           { status: cause.reason === "disabled" ? 409 : 502, headers: NO_STORE },
         );
       }
-      if (body.host !== undefined) {
+      const peer = yield* links.resolve(linked.success.environmentId).pipe(Effect.option);
+      const deviceKeyEnrolled =
+        Option.isSome(peer) &&
+        (yield* enrollDeviceFromPairedLink(yield* HttpClient.HttpClient, peer.value));
+      if (body.host !== undefined && deviceKeyEnrolled) {
         yield* entity.registerHost(body.host).pipe(Effect.option);
       }
       yield* appendEntityAudit({
@@ -3681,7 +3716,10 @@ const entityPeerCompletePairingRoute = (
         environmentId: body.expectedEnvironmentId ?? null,
         detail: `Linked back to ${linked.success.label} as ${linked.success.access}.`,
       }).pipe(Effect.ignore);
-      return HttpServerResponse.jsonUnsafe({ link: linked.success }, { headers: NO_STORE });
+      return HttpServerResponse.jsonUnsafe(
+        { link: linked.success, deviceKeyEnrolled },
+        { headers: NO_STORE },
+      );
     }).pipe(Effect.provide(hostServices)),
   );
 
@@ -3769,7 +3807,7 @@ const entityRoutes = Layer.unwrap(
       entityPeerSecretHandoffPrepareRoute(entity, hostServices),
       entityPeerSecretHandoffRoute(entity, hostServices),
       entityPeerDeviceIdentityRoute(hostServices),
-      entityPeerEnrollDeviceRoute(hostServices),
+      entityPeerEnrollDeviceRoute(entity, hostServices),
       entityPeerCompletePairingRoute(entity, hostServices),
       entityAuditRoute(hostServices),
     );

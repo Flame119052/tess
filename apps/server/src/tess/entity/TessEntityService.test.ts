@@ -455,6 +455,21 @@ describe("TessEntityService", () => {
     ),
   );
 
+  it.effect("bounds outstanding secret handoffs and releases expired slots", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const service = cluster.byId("vps").service;
+        for (let count = 0; count < 64; count++) {
+          yield* service.peerPrepareSecretHandoff("imac");
+        }
+        const overflow = yield* service.peerPrepareSecretHandoff("imac").pipe(Effect.result);
+        expect(overflow._tag).toBe("Failure");
+        yield* TestClock.adjust("2 minutes");
+        expect(yield* service.peerPrepareSecretHandoff("imac")).toHaveProperty("handoffId");
+      }),
+    ),
+  );
+
   it.effect("carries connector secrets only to the move target, ready for immediate use", () =>
     withCluster((cluster) =>
       Effect.gen(function* () {

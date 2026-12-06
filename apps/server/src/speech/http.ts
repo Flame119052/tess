@@ -468,7 +468,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
       .handle(
         "streamTts",
         Effect.fn("environment.voice.streamTts")(function* (args) {
-          yield* guard(args.endpoint.name);
+          yield* guardVoice(args.endpoint.name);
           return yield* tts.stream(args.payload).pipe(mapTtsError);
         }),
       )

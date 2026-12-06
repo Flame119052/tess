@@ -803,19 +803,23 @@ const make = Effect.gen(function* () {
       details: TessPendingConfirmation,
       attestation: Extract<IdentityVerificationResult, { readonly verified: true }>,
       expectedMethod: "face" | "touchid",
+      expectedEnvironmentId?: string,
     ) {
       if (attestation.method !== expectedMethod || attestation.action !== details.action)
         return false;
       const now = yield* Clock.currentTimeMillis;
       if (Date.parse(attestation.expiresAt) <= now) return false;
       if (now - Date.parse(attestation.verifiedAt) > 60_000) return false;
-      const enrolled = yield* identityVerification.enrolledDevices;
+      const operation = expectedMethod === "face" ? "face_verify" : "biometric_verify";
+      const enrolled = (yield* identityVerification.enrolledDevices).filter((device) =>
+        device.operations.includes(operation),
+      );
       const trust = resolveCallerDeviceTrust({
         ...(attestation.deviceId !== undefined
           ? { attestationDeviceId: attestation.deviceId }
           : {}),
-        ...(details.callingDevice?.environmentId !== undefined
-          ? { callingDeviceEnvironmentId: details.callingDevice.environmentId }
+        ...(expectedEnvironmentId !== undefined
+          ? { callingDeviceEnvironmentId: expectedEnvironmentId }
           : {}),
         enrolled,
       });
@@ -880,6 +884,16 @@ const make = Effect.gen(function* () {
         },
       });
       if (result !== null && result.ok && result.attestation !== undefined) {
+        const enrolled = yield* identityVerification.enrolledDevices;
+        if (
+          !enrolled.some(
+            (device) =>
+              device.deviceId === result.attestation?.deviceId &&
+              device.environmentId === candidate.environmentId &&
+              device.operations.includes(operation),
+          )
+        )
+          continue;
         yield* Effect.logInfo("Tess routed owner verification to another enrolled device.", {
           requestId,
           operation,
@@ -1948,6 +1962,9 @@ const make = Effect.gen(function* () {
                                   currentDetails,
                                   faceVerification,
                                   "face",
+                                  useCallerFaceBridge
+                                    ? (currentDetails.callingDevice?.environmentId ?? "")
+                                    : undefined,
                                 )
                               : yield* identityVerification.consumeAttestation(faceVerification, {
                                   action: binding.action,
@@ -2099,6 +2116,9 @@ const make = Effect.gen(function* () {
                                       currentDetails,
                                       touchIdVerification,
                                       "touchid",
+                                      useCallerTouchBridge
+                                        ? (currentDetails.callingDevice?.environmentId ?? "")
+                                        : undefined,
                                     )
                                   : yield* identityVerification.consumeAttestation(
                                       touchIdVerification,

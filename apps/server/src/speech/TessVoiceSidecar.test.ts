@@ -148,6 +148,44 @@ const fixture = (input: {
   );
 };
 
+it.effect("keeps a healthy voice engine running beyond its former token rotation interval", () =>
+  Effect.gen(function* () {
+    const engineStarted = yield* Deferred.make<(line: string) => void>();
+    const exited = yield* Deferred.make<string>();
+    const stopped: string[] = [];
+    let launches = 0;
+    const handle = fixture({
+      externalGrader: true,
+      launch: (input) => {
+        launches++;
+        input.onLine("tess-voice-engine ready");
+        Deferred.doneUnsafe(engineStarted, Effect.succeed(input.onLine));
+        return {
+          pid: 31,
+          exited: Deferred.await(exited),
+          signal: (signal) => {
+            stopped.push(signal);
+            Deferred.doneUnsafe(exited, Effect.succeed("fixture stopped"));
+          },
+        };
+      },
+    });
+    yield* Effect.gen(function* () {
+      const sidecar = yield* TessVoiceSidecar.TessVoiceSidecar;
+      const emit = yield* Deferred.await(engineStarted);
+      yield* Effect.forever(
+        Effect.sleep("5 seconds").pipe(
+          Effect.andThen(Effect.sync(() => emit("tess-voice-engine heartbeat"))),
+        ),
+      ).pipe(Effect.forkChild);
+      yield* TestClock.adjust("15 minutes");
+      expect(launches).toBe(1);
+      expect(stopped).toEqual([]);
+      expect((yield* sidecar.status).processes[0]).toMatchObject({ pid: 31, state: "running" });
+    }).pipe(Effect.provide(TessVoiceSidecar.layer.pipe(Layer.provide(handle))));
+  }),
+);
+
 it.effect("accounts for both process trees and stops both children at the cap", () =>
   Effect.gen(function* () {
     const mb = 1024 * 1024;

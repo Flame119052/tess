@@ -2311,6 +2311,9 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         for (const [handoffId, receiver] of secretHandoffReceivers) {
           if (receiver.expiresAtMs <= nowMs) secretHandoffReceivers.delete(handoffId);
         }
+        if (secretHandoffReceivers.size >= 64) {
+          return yield* entityError("invalid_state", "Too many pending connector-secret handoffs.");
+        }
         const pair = NodeCrypto.generateKeyPairSync("x25519");
         const handoffId = NodeCrypto.randomUUID();
         secretHandoffReceivers.set(handoffId, {

@@ -25,6 +25,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -272,25 +273,34 @@ export const layer = Layer.effect(
     ) {
       const revoked = new Set<TessCallerDeviceOperation>(request.operations ?? []);
       const revokesAll = request.operations === undefined;
-      yield* updateGrants((current) => {
-        const grants = current.flatMap((entry) => {
-          if (entry.hostEnvironmentId !== request.hostEnvironmentId) return [entry];
-          if (revokesAll) return [];
-          const operations = entry.operations.filter((operation) => !revoked.has(operation));
-          return operations.length === 0 ? [] : [{ ...entry, operations }];
-        });
-        return grants;
-      });
-      const active = yield* Ref.get(activeRef);
-      for (const entry of active.values()) {
-        if (
-          entry.use.hostEnvironmentId === request.hostEnvironmentId &&
-          (revokesAll || revoked.has(entry.use.operation))
-        ) {
-          yield* Deferred.succeed(entry.stop, undefined);
-        }
-      }
+      const saved = yield* writeLock.withPermits(1)(
+        Effect.gen(function* () {
+          const grants = yield* Ref.modify(grantsRef, (current) => {
+            for (const entry of Ref.getUnsafe(activeRef).values()) {
+              if (
+                entry.use.hostEnvironmentId === request.hostEnvironmentId &&
+                (revokesAll || revoked.has(entry.use.operation))
+              )
+                Deferred.doneUnsafe(entry.stop, Effect.void);
+            }
+            const next = current.flatMap((entry) => {
+              if (entry.hostEnvironmentId !== request.hostEnvironmentId) return [entry];
+              if (revokesAll) return [];
+              const operations = entry.operations.filter((operation) => !revoked.has(operation));
+              return operations.length === 0 ? [] : [{ ...entry, operations }];
+            });
+            return [next, next];
+          });
+          yield* saveAtomically(grantsPath, yield* encodeGrantFile({ grants }));
+        }).pipe(Effect.uninterruptible, Effect.result),
+      );
       yield* publish("revoked");
+      if (Result.isFailure(saved)) {
+        return yield* refusalError(
+          "execution_failed",
+          "Caller-device permissions could not be saved.",
+        );
+      }
       return yield* state;
     });
 

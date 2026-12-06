@@ -183,8 +183,10 @@ export const makeRoleCaller = Effect.gen(function* () {
         background: true,
         text: user,
       }),
-    ).pipe(Effect.option);
-    yield* subscriptionOption.value.closeSession(sessionId).pipe(Effect.ignore);
+    ).pipe(
+      Effect.option,
+      Effect.ensuring(subscriptionOption.value.closeSession(sessionId).pipe(Effect.ignore)),
+    );
     if (Option.isNone(text) || !text.value.trim()) return null;
     return {
       text: text.value,
@@ -229,9 +231,10 @@ export const makeRoleCaller = Effect.gen(function* () {
           background: true,
           text: user,
         }),
-      ).pipe(Effect.option);
-      // A role is single-shot: close the session so the next call cannot see this one.
-      yield* subscriptionOption.value.closeSession(sessionId).pipe(Effect.ignore);
+      ).pipe(
+        Effect.option,
+        Effect.ensuring(subscriptionOption.value.closeSession(sessionId).pipe(Effect.ignore)),
+      );
       if (Option.isNone(text) || !text.value.trim()) return null;
       return {
         text: text.value,

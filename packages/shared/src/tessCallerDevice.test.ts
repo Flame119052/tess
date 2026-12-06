@@ -7,6 +7,7 @@ import {
   callerOwnerProofOrder,
   chooseTessCallerDeviceRoute,
   chooseTessToolDevice,
+  resolveCallerDeviceTrust,
   withCallingMachine,
 } from "./tessCallerDevice.ts";
 
@@ -39,6 +40,24 @@ const capabilitylessCaller: TessCallingDeviceCapabilities = {
 };
 
 describe("tess caller-device routing", () => {
+  it("does not match a different enrolled device by the caller's environment id", () => {
+    const enrolled = [{ environmentId: "env-caller", deviceId: "device-caller", publicKey: "key" }];
+    assert.isUndefined(
+      resolveCallerDeviceTrust({
+        enrolled,
+        attestationDeviceId: "substituted-device",
+        callingDeviceEnvironmentId: "env-caller",
+      }),
+    );
+    assert.deepEqual(
+      resolveCallerDeviceTrust({
+        enrolled,
+        attestationDeviceId: "device-caller",
+        callingDeviceEnvironmentId: "env-caller",
+      }),
+      { trustedKey: "key", source: "enrolled" },
+    );
+  });
   it("keeps microphone, TTS, Glance, and Touch ID operations on the calling computer", () => {
     for (const operation of [
       "voice_input",

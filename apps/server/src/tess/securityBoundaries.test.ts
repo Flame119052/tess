@@ -83,7 +83,7 @@ it("uses trusted device records when choosing fallback confirmation", () => {
   expect(source("./TessRuntimeService.ts")).not.toContain("device.camera !== true");
 });
 
-it("issues renewable voice-only sessions and clears abandoned engine sessions", () => {
+it("issues voice-only sessions and clears abandoned engine sessions", () => {
   const voice = source("../speech/TessVoiceSidecar.ts");
   expect(voice).toContain("scopes: [AuthTessVoiceScope]");
   expect(voice).toContain("ttl: VOICE_SESSION_TTL");

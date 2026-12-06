@@ -155,6 +155,11 @@ export const TessEntitySecretHandoffPrepareResponse = Schema.Struct({
 export type TessEntitySecretHandoffPrepareResponse =
   typeof TessEntitySecretHandoffPrepareResponse.Type;
 
+export const TessEntitySignedSecretHandoffPrepareResponse = Schema.Struct({
+  ...TessEntitySecretHandoffPrepareResponse.fields,
+  signature: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+});
+
 /** AEAD payload whose plaintext is visible only to the holder of the target's ephemeral private key. */
 export const TessEntitySecretHandoffRequest = Schema.Struct({
   handoffId: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
@@ -893,6 +898,7 @@ const PeerLinkPlainJson = Schema.Struct({
 
 export const TessEntityPeerCompletePairingResponse = Schema.Struct({
   link: PeerLinkPlainJson,
+  deviceKeyEnrolled: Schema.optionalKey(Schema.Boolean),
 });
 export type TessEntityPeerCompletePairingResponse =
   typeof TessEntityPeerCompletePairingResponse.Type;

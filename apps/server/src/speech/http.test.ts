@@ -10,6 +10,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
+  AuthTessVoiceScope,
   type AuthEnvironmentScope,
   CloudSpeechError,
   DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
@@ -20,6 +21,7 @@ import {
   EnvironmentAuthenticatedPrincipal,
   type EnvironmentSpeechModel,
   EnvironmentVoiceHttpApi,
+  ENVIRONMENT_TTS_STREAM_PATH,
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -619,6 +621,44 @@ effectIt.live(
         Layer.mergeAll(NodeHttpServer.layerTest, NodeServices.layer, NodeCrypto.layer),
       ),
     ),
+);
+
+effectIt.effect("streams TTS for a voice-only engine session", () =>
+  Effect.gen(function* () {
+    const fixture = Layer.mergeAll(
+      dependencies,
+      Layer.mock(TtsService.TtsService)({
+        stream: () => Effect.succeed(Stream.make(new Uint8Array([1, 2, 3]))),
+      }),
+      Layer.mock(SpeechService.SpeechService)({}),
+      NodeServices.layer,
+    );
+    const { handler, dispose } = HttpRouter.toWebHandler(
+      HttpApiBuilder.layer(HttpApi.make("environment").add(EnvironmentVoiceHttpApi)).pipe(
+        Layer.provide(speechHttpApiLayer),
+        Layer.provide(principal(AuthTessVoiceScope)),
+        Layer.provide(fixture),
+        Layer.provide(HttpServer.layerServices),
+      ),
+      { disableLogger: true },
+    );
+    yield* Effect.addFinalizer(() => Effect.promise(dispose));
+    const context = yield* Layer.build(fixture);
+    const response = yield* Effect.promise(() =>
+      handler(
+        new Request(`http://localhost${ENVIRONMENT_TTS_STREAM_PATH}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ text: "hello" }),
+        }),
+        context,
+      ),
+    );
+    expect(response.status).toBe(200);
+    expect(new Uint8Array(yield* Effect.promise(() => response.arrayBuffer()))).toEqual(
+      new Uint8Array([1, 2, 3]),
+    );
+  }).pipe(Effect.scoped),
 );
 
 effectIt.effect("forwards Tess voice operations to her active host without local fallback", () =>

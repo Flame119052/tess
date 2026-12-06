@@ -7,7 +7,9 @@ import {
   TESS_MIND_TERRA_PROVIDER_INSTANCE_ID,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
@@ -98,6 +100,38 @@ describe("TessMindModels roles", () => {
     );
     expect(subscriptionCalls).toBe(1);
     expect(localCalls).toBe(0);
+  });
+
+  it("closes the subscription session when a role is interrupted", async () => {
+    const closed: string[] = [];
+    await runEffect(
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<string>();
+        const subscription = Layer.mock(TessSubscriptionAdapter)({
+          streamTurn: ({ sessionId }) =>
+            Stream.fromEffect(
+              Deferred.succeed(started, sessionId).pipe(Effect.andThen(Effect.never)),
+            ),
+          closeSession: (sessionId) =>
+            Effect.sync(() => {
+              closed.push(sessionId);
+              return true;
+            }),
+        });
+        const caller = yield* makeRoleCaller.pipe(Effect.provide(subscription));
+        const role = defaultRoles().roles.find((entry) => entry.role === "dream")!;
+        const judgment = yield* caller({
+          config: role,
+          system: "system",
+          user: "user",
+          maxTokens: 100,
+          allowRemote: true,
+        }).pipe(Effect.forkChild);
+        const sessionId = yield* Deferred.await(started);
+        yield* Fiber.interrupt(judgment);
+        expect(closed).toEqual([sessionId]);
+      }),
+    );
   });
 
   it("never falls back to cloud when a local role is unavailable", async () => {

@@ -242,6 +242,8 @@ An ACP Registry instance that sets its own command (`commandPath`) is the user's
 will not replace a binary it did not write. Everything else in `~/.t3/tools` is T3 Code's, and one click installs the
 newest version beside the old one and points the instance at it.
 
+Tess Entity replicates connector commands, arguments, and environment settings to every host. Secret values move through the encrypted handoff.
+
 ## Branches
 
 - `main`: what the app runs. It is Theo's code plus Krish's shipped changes.

@@ -8,7 +8,10 @@ import {
   AuthAccessWriteScope,
   AuthOrchestrationOperateScope,
   AuthSessionId,
+  AuthTessVoiceScope,
   type AuthEnvironmentScope,
+  type AuthMcpClientAccess,
+  EnvironmentId,
   emptyTessEntityPortableState,
   TessConnectorListResponse,
   TessConnectorMutationResponse,
@@ -79,8 +82,10 @@ import {
   TESS_ENTITY_LOG_PATH,
   TESS_ENTITY_EVENTS_PATH,
   TESS_ENTITY_PEER_PIN_PATH,
+  TESS_ENTITY_PEER_ENROLL_DEVICE_PATH,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -104,6 +109,8 @@ import * as TessMachineSetupServiceModule from "./TessMachineSetupService.ts";
 import * as TessBrainService from "./TessBrainService.ts";
 import * as TessConnectorService from "./TessConnectorService.ts";
 import * as TessHttp from "./http.ts";
+import * as TessKernel from "./TessKernelService.ts";
+import { TESS_OWNER_MEMORY_SCOPE } from "./TessMemoryService.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessNotificationService from "./TessNotificationService.ts";
 import * as TessPrivacyService from "./TessPrivacyService.ts";
@@ -117,6 +124,7 @@ import * as TessDeviceToolRouter from "./callerDevices/TessDeviceToolRouter.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
 import * as TessTraceRecorder from "./TessTraceRecorder.ts";
 import * as TessRsiService from "./rsi/TessRsiService.ts";
+import * as TessMind from "./mind/TessMindService.ts";
 
 interface Reply {
   /** One model response's SSE frames, as the provider would send them. */
@@ -237,7 +245,11 @@ const testBrainCore = {
   model: "test-model",
 };
 
-const layerAuth = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
+const layerAuth = (
+  scopes: ReadonlyArray<AuthEnvironmentScope>,
+  peerAccess: AuthMcpClientAccess = "full-access",
+  peerEnvironmentId?: string,
+) =>
   Layer.mock(EnvironmentAuth.EnvironmentAuth)({
     authenticateHttpRequest: () =>
       Effect.succeed({
@@ -250,8 +262,11 @@ const layerAuth = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
       Effect.succeed({
         sessionId: AuthSessionId.make("peer-session-1"),
         label: "linked test host",
-        access: "full-access" as const,
+        access: peerAccess,
         peerLink: true,
+        ...(peerEnvironmentId === undefined
+          ? {}
+          : { peerEnvironmentId: EnvironmentId.make(peerEnvironmentId) }),
       }),
   });
 
@@ -408,6 +423,13 @@ const readSse = (response: Response) => {
 interface Served {
   readonly call: (path: string, init?: RequestInit) => Promise<Response>;
   readonly tracesPath: string;
+  readonly readMemories: Effect.Effect<
+    ReadonlyArray<{
+      readonly text: string;
+      readonly subject: string;
+      readonly provenance: string;
+    }>
+  >;
 }
 
 const withServer = <A, E>(
@@ -416,6 +438,10 @@ const withServer = <A, E>(
     readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
     readonly enabled?: boolean;
     readonly unauthenticated?: boolean;
+    readonly peerAccess?: AuthMcpClientAccess;
+    readonly peerEnvironmentId?: string;
+    readonly refuseOwnerPresence?: boolean;
+    readonly captureMemories?: boolean;
     readonly activity?: Partial<
       TessActivityAwarenessService.TessActivityAwarenessService["Service"]
     >;
@@ -426,6 +452,34 @@ const withServer = <A, E>(
     const fs = yield* FileSystem.FileSystem;
     const directory = yield* fs.makeTempDirectoryScoped({ prefix: "tess-http-" });
     const tracesPath = `${directory}/traces.jsonl`;
+    const localConfig = ServerConfig.layerTest(directory, { prefix: "tess-http-mind-" });
+    const kernel =
+      input.captureMemories === true
+        ? Context.get(
+            yield* Layer.build(
+              TessKernel.layer.pipe(Layer.provide(localConfig), Layer.provide(NodeServices.layer)),
+            ),
+            TessKernel.TessKernelService,
+          )
+        : null;
+    const mindLayer =
+      kernel === null
+        ? Layer.empty
+        : TessMind.layer.pipe(
+            Layer.provide(Layer.succeed(TessKernel.TessKernelService, kernel)),
+            Layer.provide(localConfig),
+            Layer.provide(NodeServices.layer),
+          );
+    const identityLayer =
+      input.refuseOwnerPresence === true
+        ? Layer.effect(
+            IdentityVerification.IdentityVerificationService,
+            Effect.map(IdentityVerification.IdentityVerificationService, (identity) => ({
+              ...identity,
+              consumeAttestation: () => Effect.succeed(false),
+            })),
+          ).pipe(Layer.provide(layerFacePassIdentity))
+        : layerFacePassIdentity;
     const layerNotifications = Layer.succeed(TessNotificationService.TessNotificationService, {
       state: Effect.succeed({ muted: false, items: [], rateLimitedUntil: null }),
       enqueue: () => Effect.succeed({ muted: false, items: [], rateLimitedUntil: null }),
@@ -437,6 +491,7 @@ const withServer = <A, E>(
     });
     const layerPrivacy = Layer.mock(TessPrivacyService.TessPrivacyService)({});
     const layerRuntime = TessRuntimeService.layer.pipe(
+      Layer.provide(mindLayer),
       Layer.provide(Layer.mock(TessDeviceToolRouter.TessDeviceToolRouter)({})),
       Layer.provide(TessModelClient.layer),
       Layer.provide(
@@ -558,6 +613,8 @@ const withServer = <A, E>(
                 AuthSettingsWriteScope,
                 AuthAccessWriteScope,
               ],
+              input.peerAccess,
+              input.peerEnvironmentId,
             ),
       ),
       Layer.provideMerge(layerProvider(input.replies)),
@@ -567,7 +624,7 @@ const withServer = <A, E>(
         Layer.mergeAll(
           NodeServices.layer,
           FetchHttpClient.layer,
-          layerFacePassIdentity,
+          identityLayer,
           Layer.mock(ServerEnvironment.ServerEnvironment)({}),
           Layer.mock(DirectEndpoints.DirectEndpoints)({}),
           Layer.mock(PeerLinks.PeerLinks)({}),
@@ -588,6 +645,9 @@ const withServer = <A, E>(
     return yield* body({
       call: (path, init) => served.handler(new Request(`http://localhost${path}`, init), context),
       tracesPath,
+      readMemories:
+        kernel?.run((stores) => stores.memory.list(TESS_OWNER_MEMORY_SCOPE)).pipe(Effect.orDie) ??
+        Effect.succeed([]),
     }).pipe(Effect.provide(NodeFileSystem.layer));
   }).pipe(
     Effect.scoped,
@@ -770,6 +830,79 @@ describe("Tess runtime routes", () => {
           error: "untrusted_speaker_signal",
         });
       }),
+    ),
+  );
+
+  it.effect("stores an engine-verified owner turn under the owner with voice provenance", () =>
+    withServer(
+      {
+        scopes: [AuthTessVoiceScope],
+        captureMemories: true,
+        replies: [{ frames: [delta("I’ll remember that."), finished] }],
+      },
+      ({ call, readMemories }) =>
+        Effect.gen(function* () {
+          const response = yield* Effect.promise(() =>
+            postJson(
+              TESS_RUNTIME_TURN_PATH,
+              {
+                input: "Remember my preferred editor is Vim.",
+                speakerSubject: "owner",
+                channel: "voice",
+              },
+              call,
+            ),
+          );
+          expect(response.status).toBe(200);
+          yield* Effect.promise(() => readAll(response));
+          expect(yield* readMemories).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                text: expect.stringContaining("preferred editor is Vim"),
+                subject: "owner",
+                provenance: expect.stringMatching(/^voice:/),
+              }),
+            ]),
+          );
+        }),
+    ),
+  );
+
+  it.effect.each([
+    { scope: AuthOrchestrationOperateScope, channel: "voice" },
+    { scope: AuthTessVoiceScope, channel: "typed" },
+  ])("keeps an unverified $channel turn out of owner memory", ({ scope, channel }) =>
+    withServer(
+      {
+        scopes: [scope],
+        captureMemories: true,
+        replies: [{ frames: [delta("I heard you."), finished] }],
+      },
+      ({ call, readMemories }) =>
+        Effect.gen(function* () {
+          const response = yield* Effect.promise(() =>
+            postJson(
+              TESS_RUNTIME_TURN_PATH,
+              {
+                input: "Remember my preferred editor is Vim.",
+                speakerSubject: "owner",
+                channel,
+              },
+              call,
+            ),
+          );
+          expect(response.status).toBe(200);
+          yield* Effect.promise(() => readAll(response));
+          expect(yield* readMemories).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                text: expect.stringContaining("preferred editor is Vim"),
+                subject: "unknown",
+              }),
+            ]),
+          );
+          expect((yield* readMemories).some((memory) => memory.subject === "owner")).toBe(false);
+        }),
     ),
   );
 
@@ -1552,6 +1685,109 @@ describe("Tess runtime routes", () => {
         expect(result.status).toBe(403);
         expect(yield* Effect.promise(() => result.json())).toEqual({
           error: "peer_signature_required",
+        });
+      }),
+    ),
+  );
+
+  it.effect("refuses approval-required peer sessions before checking peer proofs", () =>
+    withServer({ replies: [], peerAccess: "approval-required" }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() => postJson(TESS_ENTITY_PEER_PIN_PATH, {}, call));
+        expect(response.status).toBe(403);
+        expect(yield* Effect.promise(() => response.json())).toEqual({
+          error: "full_access_required",
+        });
+      }),
+    ),
+  );
+
+  it.effect("refuses enrollment for an environment outside the authenticated peer session", () =>
+    withServer({ replies: [], peerEnvironmentId: "env-caller" }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() =>
+          postJson(
+            TESS_ENTITY_PEER_ENROLL_DEVICE_PATH,
+            {
+              environmentId: "env-other",
+              label: "Fixture environment",
+              device: {
+                deviceId: "fixture-device",
+                algorithm: "ES256",
+                publicKey: "fixture-key",
+                keyStorage: "software_file",
+              },
+              operations: ["face_verify", "biometric_verify"],
+            },
+            call,
+          ),
+        );
+        expect(response.status).toBe(403);
+        expect(yield* Effect.promise(() => response.json())).toEqual({
+          error: "peer_environment_mismatch",
+        });
+      }),
+    ),
+  );
+
+  it.effect("refuses direct enrolment of an already-known environment", () =>
+    withServer({ replies: [], peerEnvironmentId: "test-host" }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() =>
+          postJson(
+            TESS_ENTITY_PEER_ENROLL_DEVICE_PATH,
+            {
+              environmentId: "test-host",
+              label: "Known fixture environment",
+              device: {
+                deviceId: "fixture-device",
+                algorithm: "ES256",
+                publicKey: "fixture-key",
+                keyStorage: "software_file",
+              },
+              operations: ["face_verify"],
+            },
+            call,
+          ),
+        );
+        expect(response.status).toBe(403);
+        expect(yield* Effect.promise(() => response.json())).toEqual({
+          error: "local_pairing_required",
+        });
+      }),
+    ),
+  );
+
+  it.effect("refuses fallback registration when the owner attestation cannot be consumed", () =>
+    withServer({ replies: [], refuseOwnerPresence: true }, ({ call }) =>
+      Effect.gen(function* () {
+        const challengeResponse = yield* Effect.promise(() =>
+          postJson(
+            TESS_ENTITY_AUTH_CHALLENGE_PATH,
+            {
+              action: "tess-entity-auth-register",
+              method: "password",
+            },
+            call,
+          ),
+        );
+        const challenge = (yield* Effect.promise(() => challengeResponse.json())) as {
+          challengeId: string;
+        };
+        const registration = yield* Effect.promise(() =>
+          postJson(
+            TESS_ENTITY_AUTH_REGISTER_PATH,
+            {
+              challengeId: challenge.challengeId,
+              method: "password",
+              password: "fixture password for Tess",
+            },
+            call,
+          ),
+        );
+        expect(registration.status).toBe(403);
+        expect(yield* Effect.promise(() => registration.json())).toEqual({
+          error: "owner_presence_required",
         });
       }),
     ),

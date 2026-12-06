@@ -38,8 +38,7 @@ const HEARTBEAT_TIMEOUT_MS = 30_000;
 const MAX_RESTARTS = 5;
 const VOICE_SESSION_LABEL = "Tess voice engine";
 const VOICE_SESSION_SUBJECT = "tess-voice-sidecar";
-const VOICE_SESSION_TTL = Duration.minutes(15);
-const VOICE_SESSION_ROTATING = "Renewing the Tess voice session.";
+const VOICE_SESSION_TTL = Duration.hours(24);
 
 type Launch = {
   readonly entrypoint: string;
@@ -432,8 +431,7 @@ const make = Effect.gen(function* () {
               }
             }
           });
-          const rotation = Effect.sleep("14 minutes").pipe(Effect.as(VOICE_SESSION_ROTATING));
-          return yield* Effect.raceFirst(Effect.raceFirst(child.exited, watchdog), rotation);
+          return yield* Effect.raceFirst(child.exited, watchdog);
         }),
       ).pipe(
         Effect.ensuring(
@@ -456,10 +454,6 @@ const make = Effect.gen(function* () {
             : Effect.succeed("Could not start the voice process."),
         ),
       );
-      if (result === VOICE_SESSION_ROTATING) {
-        attempt = -1;
-        continue;
-      }
       process.status = {
         ...process.status,
         state: attempt === MAX_RESTARTS ? "crashed" : "starting",

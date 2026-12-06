@@ -9,10 +9,12 @@ import {
   tessCallerDeviceSigningPayload,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as PlatformError from "effect/PlatformError";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -99,6 +101,7 @@ const withGrants = <A, E, R>(
   options: {
     readonly hosts: ReadonlyArray<HostKey>;
     readonly device?: TessCallingDeviceCapabilities;
+    readonly failGrantSave?: () => boolean;
   },
   body: (fixture: {
     readonly grants: TessCallerDeviceGrants.TessCallerDeviceGrants["Service"];
@@ -106,6 +109,7 @@ const withGrants = <A, E, R>(
   }) => Effect.Effect<A, E, R>,
 ) =>
   Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
     const context = yield* Layer.build(
       TessCallerDeviceGrants.layer.pipe(
         Layer.provide(TessLocalDevices.layerFixed(options.device ?? imac)),
@@ -116,6 +120,22 @@ const withGrants = <A, E, R>(
         ),
         Layer.provideMerge(
           ServerConfig.layerTest(process.cwd(), { prefix: "tess-caller-grants-" }),
+        ),
+        Layer.provide(
+          Layer.succeed(FileSystem.FileSystem, {
+            ...fs,
+            rename: (source, target) =>
+              target.endsWith("/grants.json") && options.failGrantSave?.() === true
+                ? Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "PermissionDenied",
+                      module: "FileSystem",
+                      method: "rename",
+                      pathOrDescriptor: target,
+                    }),
+                  )
+                : fs.rename(source, target),
+          }),
         ),
       ),
     );
@@ -246,6 +266,31 @@ describe("TessCallerDeviceGrants", () => {
             refusal: "capability_missing",
           });
           expect(yield* Ref.get(runs)).toBe(0);
+        }),
+      );
+    }),
+  );
+
+  it.effect("revokes a live use and its in-memory grant even when saving fails", () =>
+    Effect.gen(function* () {
+      const host = makeHostKey("env-vps");
+      let failGrantSave = false;
+      yield* withGrants({ hosts: [host], failGrantSave: () => failGrantSave }, ({ grants }) =>
+        Effect.gen(function* () {
+          yield* grants.grant({ hostEnvironmentId: "env-vps", operations: ["screen_observe"] });
+          const started = yield* Deferred.make<void>();
+          const active = yield* grants
+            .execute(signedRequest(host), () =>
+              Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+            )
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(started);
+          failGrantSave = true;
+
+          const error = yield* grants.revoke({ hostEnvironmentId: "env-vps" }).pipe(Effect.flip);
+          expect(error).toMatchObject({ refusal: "execution_failed" });
+          expect((yield* grants.state).grants).toEqual([]);
+          expect(yield* Fiber.join(active)).toMatchObject({ ok: false, refusal: "stopped" });
         }),
       );
     }),

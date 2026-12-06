@@ -1,3 +1,4 @@
+import type { TessEntitySecretHandoffPrepareResponse } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -6,6 +7,21 @@ import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as IdentityVerification from "../../identity/IdentityVerificationService.ts";
 
 const freshnessMs = 30_000;
+
+export const secretHandoffPreparePayload = (
+  response: TessEntitySecretHandoffPrepareResponse,
+  sender: string,
+  receiver: string,
+) =>
+  JSON.stringify([
+    "tess-entity-secret-handoff-v1",
+    response.handoffId,
+    response.publicKey.kty,
+    response.publicKey.crv,
+    response.publicKey.x,
+    sender,
+    receiver,
+  ]);
 
 const entityPeerPayload = (
   path: string,

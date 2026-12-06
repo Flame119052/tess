@@ -77,8 +77,8 @@ export function resolveCallerDeviceTrust(input: {
 }): CallerDeviceTrust | undefined {
   const enrolledDevice = input.enrolled.find(
     (device) =>
-      device.deviceId === input.attestationDeviceId ||
-      (input.callingDeviceEnvironmentId !== undefined &&
+      device.deviceId === input.attestationDeviceId &&
+      (input.callingDeviceEnvironmentId === undefined ||
         device.environmentId === input.callingDeviceEnvironmentId),
   );
   return enrolledDevice === undefined

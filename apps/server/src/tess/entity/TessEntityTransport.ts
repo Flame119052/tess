@@ -26,7 +26,7 @@ import {
   type TessEntityLease,
   type TessEntityPin,
   type TessEntitySecretHandoffPrepareResponse,
-  TessEntitySecretHandoffPrepareResponse as TessEntitySecretHandoffPrepareResponseSchema,
+  TessEntitySignedSecretHandoffPrepareResponse,
   type TessEntitySecretHandoffRequest,
   type TessEntityMembership,
   type TessEntityOfflineMergeBatch,
@@ -54,7 +54,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as IdentityVerification from "../../identity/IdentityVerificationService.ts";
-import { signEntityPeerRequest } from "./peerProof.ts";
+import { secretHandoffPreparePayload, signEntityPeerRequest } from "./peerProof.ts";
 
 export class TessEntityTransportError extends Schema.TaggedError<
   TessEntityTransportError,
@@ -136,6 +136,8 @@ export const layerHttp = Layer.effect(
   Effect.gen(function* () {
     const links = yield* PeerLinks.PeerLinks;
     const client = yield* HttpClient.HttpClient;
+    const environment = yield* ServerEnvironment.ServerEnvironment;
+    const identity = yield* IdentityVerification.IdentityVerificationService;
     const proofContext = yield* Effect.context<
       ServerEnvironment.ServerEnvironment | IdentityVerification.IdentityVerificationService
     >();
@@ -268,14 +270,38 @@ export const layerHttp = Layer.effect(
         ack("activate", target, TESS_ENTITY_PEER_ACTIVATE_PATH, request),
       deactivate: (target, request) =>
         ack("deactivate", target, TESS_ENTITY_PEER_DEACTIVATE_PATH, request),
-      prepareSecretHandoff: (target) =>
-        post(
-          "prepareSecretHandoff",
-          target,
-          TESS_ENTITY_PEER_SECRET_HANDOFF_PREPARE_PATH,
-          {},
-          TessEntitySecretHandoffPrepareResponseSchema,
-        ),
+      prepareSecretHandoff: Effect.fn("TessEntityTransport.prepareSecretHandoff")(
+        function* (target) {
+          const response = yield* post(
+            "prepareSecretHandoff",
+            target,
+            TESS_ENTITY_PEER_SECRET_HANDOFF_PREPARE_PATH,
+            {},
+            TessEntitySignedSecretHandoffPrepareResponse,
+          );
+          const receiver = target.environmentId;
+          const enrolled = yield* identity.enrolledDevices;
+          const pinned = enrolled.find((device) => device.environmentId === receiver);
+          const sender = yield* environment.getEnvironmentId;
+          if (
+            receiver === null ||
+            pinned === undefined ||
+            !IdentityVerification.verifyDevicePayloadSignature({
+              payload: secretHandoffPreparePayload(response, sender, receiver),
+              signature: response.signature,
+              deviceId: pinned.deviceId,
+              publicKey: pinned.publicKey,
+            })
+          ) {
+            return yield* unavailable(
+              target,
+              "prepareSecretHandoff",
+              "The peer did not sign the handoff with its enrolled device key.",
+            );
+          }
+          return { handoffId: response.handoffId, publicKey: response.publicKey };
+        },
+      ),
       receiveSecretHandoff: (target, request) =>
         ack("receiveSecretHandoff", target, TESS_ENTITY_PEER_SECRET_HANDOFF_PATH, request),
       machineSetup: (target, request) =>
