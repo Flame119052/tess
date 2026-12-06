@@ -44,6 +44,7 @@ import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
 import {
   normalizeDesktopUpdateReleaseNotes,
   releaseNotesOfOfferedVersion,
+  stagedDesktopUpdateReleaseNotes,
 } from "./releaseNotes.ts";
 import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
@@ -403,7 +404,6 @@ export const make = Effect.gen(function* () {
   // Any user can set the mock flag, so it never replaces an administrator's update source.
   const mockUpdates = config.mockUpdates && policy.message === null;
 
-  const appUpdateYmlConfigRef = yield* Ref.make<Option.Option<AppUpdateYmlConfig>>(Option.none());
   const activeUpdateActionRef = yield* Ref.make<Option.Option<UpdateAction>>(Option.none());
   const installRunningBackendsRef = yield* Ref.make<
     ReadonlyArray<DesktopBackendPool.DesktopBackendInstance>
@@ -481,16 +481,17 @@ export const make = Effect.gen(function* () {
           )
       : false;
 
-  const hasUpdateFeedConfig = Ref.get(appUpdateYmlConfigRef).pipe(
-    Effect.map(
-      (appUpdateYmlConfig) =>
-        Option.isSome(appUpdateYmlConfig) || mockUpdates || policy.feedUrl !== undefined,
-    ),
-  );
+  const appUpdateYml = yield* readAppUpdateYml;
+  const useStagedSource =
+    environment.platform === "darwin" &&
+    !mockUpdates &&
+    policy.feedUrl === undefined &&
+    Option.isSome(appUpdateYml) &&
+    appUpdateYml.value.owner === "Flame119052" &&
+    appUpdateYml.value.repo === "tess";
 
-  const resolveDisabledReason = Effect.gen(function* () {
-    const hasFeedConfig = yield* hasUpdateFeedConfig;
-    return Option.fromNullishOr(
+  const resolveDisabledReason = Effect.sync(() =>
+    Option.fromNullishOr(
       getAutoUpdateDisabledReason({
         policy,
         isDevelopment: environment.isDevelopment,
@@ -499,10 +500,14 @@ export const make = Effect.gen(function* () {
         appImage: Option.getOrUndefined(config.appImagePath),
         isDebPackage,
         disabledByEnv: config.disableAutoUpdate,
-        hasUpdateFeedConfig: hasFeedConfig,
-      }),
-    );
-  });
+        hasUpdateFeedConfig:
+          Option.isSome(appUpdateYml) || mockUpdates || policy.feedUrl !== undefined,
+      }) ??
+        (useStagedSource && !shipHandoff.available
+          ? "Tess Ship is required to update this Mac build."
+          : null),
+    ),
+  );
 
   // Without nightly, an install on that channel stays put until its user picks stable: moving it
   // silently would be a downgrade nobody asked for, and checking nightly would break the policy.
@@ -628,6 +633,10 @@ export const make = Effect.gen(function* () {
     if (actionReservation === "acquire" && !(yield* tryStartUpdateAction("check"))) return false;
 
     const check = Effect.gen(function* () {
+      if (useStagedSource) {
+        yield* applyStagedUpdate(yield* shipHandoff.stagedUpdate);
+        return true;
+      }
       // An offer stays on screen while re-checking, so finding it again changes nothing.
       if (!isOffered(state)) {
         yield* setState(reduceDesktopUpdateStateOnCheckStart(state, yield* currentIsoTimestamp));
@@ -693,7 +702,7 @@ export const make = Effect.gen(function* () {
     const offered = yield* Ref.get(updateStateRef);
     let state = offered;
     return yield* Effect.gen(function* () {
-      if (refresh) {
+      if (refresh && !useStagedSource) {
         // electron-updater downloads what its last check found, which can be hours old.
         yield* logUpdaterInfo("checking for updates", { reason: "download" });
         yield* runUpdaterCheck(
@@ -713,17 +722,12 @@ export const make = Effect.gen(function* () {
       if (state.status !== "available") {
         return { accepted: true, completed: false };
       }
-      // A build Electron cannot install - the ad-hoc-signed Mac app - is staged by tess-ship, which
-      // reports no percentage, so this download is indeterminate in the UI.
-      if (shipHandoff.available && state.availableVersion !== null) {
+      if (useStagedSource && state.availableVersion !== null) {
         const version = state.availableVersion;
-        yield* setState(reduceDesktopUpdateStateOnDownloadStart(state, null));
-        yield* logUpdaterInfo("staging update with tess-ship", { version });
         yield* shipHandoff.stage(version);
-        yield* setState(
-          reduceDesktopUpdateStateOnDownloadComplete(yield* Ref.get(updateStateRef), version),
-        );
-        yield* logUpdaterInfo("update staged", { version });
+        const current = yield* Ref.get(updateStateRef);
+        if (current.availableVersion !== version) return { accepted: true, completed: false };
+        yield* setState(reduceDesktopUpdateStateOnDownloadComplete(current, version));
         return { accepted: true, completed: true };
       }
       yield* setState(reduceDesktopUpdateStateOnDownloadStart(state));
@@ -969,8 +973,8 @@ export const make = Effect.gen(function* () {
           if (downloadedVersion !== null) yield* writeInstallRecord(downloadedVersion);
           // tess-ship installs the staged build the moment this app quits, and reopens it. Quitting
           // through the app's own path stops backends and tunnels before the swap.
-          if (shipHandoff.available) {
-            yield* shipHandoff.ensureInstallWaiter;
+          if (useStagedSource && downloadedVersion !== null) {
+            yield* shipHandoff.install(downloadedVersion);
             yield* logUpdaterInfo("quitting so tess-ship can install the staged update", {
               version: downloadedVersion,
             });
@@ -1094,6 +1098,7 @@ export const make = Effect.gen(function* () {
       }
     } else if (
       // A download can be hours old: a release published since replaces it before restarting.
+      !useStagedSource &&
       retainsExpectedDownload &&
       (yield* checkForUpdates(
         "install",
@@ -1169,6 +1174,7 @@ export const make = Effect.gen(function* () {
 
   const handleUpdateAvailable = Effect.fn("desktop.updates.handleUpdateAvailable")(function* (
     raw: unknown,
+    stagedNotes?: ReturnType<typeof stagedDesktopUpdateReleaseNotes>,
   ) {
     yield* decodeUpdateInfo(raw).pipe(
       Effect.flatMap(
@@ -1187,12 +1193,14 @@ export const make = Effect.gen(function* () {
           if (isOffered(state) && state.availableVersion === info.version) return;
 
           const checkedAt = yield* currentIsoTimestamp;
-          const { releaseNotes, omittedReleaseCount } = normalizeDesktopUpdateReleaseNotes(
-            releaseNotesOfOfferedVersion(info),
-            info.version,
-            state.channel,
-            info.releaseDate,
-          );
+          const { releaseNotes, omittedReleaseCount } =
+            stagedNotes ??
+            normalizeDesktopUpdateReleaseNotes(
+              releaseNotesOfOfferedVersion(info),
+              info.version,
+              state.channel,
+              info.releaseDate,
+            );
           yield* setState(
             reduceDesktopUpdateStateOnUpdateAvailable(
               state,
@@ -1231,6 +1239,26 @@ export const make = Effect.gen(function* () {
     yield* Ref.set(lastLoggedDownloadMilestoneRef, -1);
     yield* logUpdaterInfo("no updates available");
   }).pipe(Effect.withSpan("desktop.updates.handleUpdateNotAvailable"));
+
+  const applyStagedUpdate = Effect.fn("desktop.updates.applyStagedUpdate")(function* (
+    staged: Option.Option<DesktopShipHandoff.StagedUpdate>,
+  ) {
+    if (yield* Ref.get(desktopState.quitting)) return;
+    const state = yield* Ref.get(updateStateRef);
+    if (state.status === "disabled") return;
+    if (
+      Option.isSome(staged) &&
+      compareSemverVersions(staged.value.version, environment.appVersion) > 0
+    ) {
+      yield* handleUpdateAvailable(
+        staged.value,
+        stagedDesktopUpdateReleaseNotes(staged.value.releaseNotes),
+      );
+      return;
+    }
+    const checkedAt = yield* currentIsoTimestamp;
+    yield* setState(yield* noOfferState(reduceDesktopUpdateStateOnDownloadLost(state), checkedAt));
+  });
 
   const handleUpdaterError = Effect.fn("desktop.updates.handleUpdaterError")(function* (
     cause: unknown,
@@ -1371,9 +1399,6 @@ export const make = Effect.gen(function* () {
         void Effect.runPromiseWith(context)(effect);
       };
 
-      const appUpdateYmlConfig = yield* readAppUpdateYml;
-      yield* Ref.set(appUpdateYmlConfigRef, appUpdateYmlConfig);
-
       const notAppliedVersion = yield* readNotAppliedInstallVersion;
       yield* Ref.set(notAppliedVersionRef, notAppliedVersion);
       if (Option.isSome(notAppliedVersion)) {
@@ -1413,27 +1438,18 @@ export const make = Effect.gen(function* () {
 
       yield* electronUpdater.setAutoDownload(false);
       yield* electronUpdater.setAutoInstallOnAppQuit(false);
+      if (useStagedSource) {
+        yield* applyStagedUpdate(yield* shipHandoff.stagedUpdate);
+        yield* shipHandoff.stagedUpdates.pipe(
+          Stream.runForEach(applyStagedUpdate),
+          Effect.forkScoped,
+        );
+        return;
+      }
       yield* applyAutoUpdaterChannel(settings.updateChannel);
       yield* electronUpdater.setDisableDifferentialDownload(
         isArm64HostRunningIntelBuild(environment.runtimeInfo),
       );
-
-      // A quit-time install can lose its waiter when Nightly is reopened mid-install. Startup is
-      // the next trustworthy chance to re-arm it while the staged build is still waiting.
-      if (shipHandoff.available) {
-        const staged = yield* shipHandoff.stagedVersion;
-        if (Option.isSome(staged) && staged.value !== environment.appVersion) {
-          yield* shipHandoff.ensureInstallWaiter.pipe(
-            Effect.catchTags({
-              DesktopShipHandoffError: (error) =>
-                logUpdaterWarning("could not re-arm the tess-ship install waiter", {
-                  errorTag: error._tag,
-                  step: error.step,
-                }),
-            }),
-          );
-        }
-      }
 
       if (isArm64HostRunningIntelBuild(environment.runtimeInfo)) {
         yield* logUpdaterInfo(
@@ -1523,7 +1539,7 @@ export const make = Effect.gen(function* () {
           return yield* Ref.get(updateStateRef);
         }
 
-        yield* applyAutoUpdaterChannel(nextChannel);
+        if (!useStagedSource) yield* applyAutoUpdaterChannel(nextChannel);
         // Only leaving the running build's track can need an older release.
         yield* checkForUpdates(
           "channel-change",

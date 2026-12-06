@@ -244,3 +244,20 @@ export function normalizeDesktopUpdateReleaseNotes(
     omittedReleaseCount: Math.max(0, normalizedNotes.length - MAX_RELEASE_NOTE_GROUPS),
   };
 }
+
+export function stagedDesktopUpdateReleaseNotes(
+  groups: ReadonlyArray<{ readonly version: string; readonly subjects: ReadonlyArray<string> }>,
+): NormalizedDesktopUpdateReleaseNotes {
+  return {
+    releaseNotes: groups.map(({ version, subjects }) => {
+      const releasedAt = resolveReleasedAt(version, version, undefined);
+      return {
+        version,
+        items: subjects,
+        totalItems: subjects.length,
+        ...(releasedAt ? { releasedAt } : {}),
+      };
+    }),
+    omittedReleaseCount: 0,
+  };
+}

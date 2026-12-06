@@ -1,9 +1,14 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Option from "effect/Option";
+import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
@@ -45,7 +50,7 @@ const withTempHome = <A, E>(
   ) => Effect.Effect<
     A,
     E,
-    DesktopShipHandoff.DesktopShipHandoff | FileSystem.FileSystem | Path.Path
+    DesktopShipHandoff.DesktopShipHandoff | FileSystem.FileSystem | Path.Path | Scope.Scope
   >,
   options: { readonly tessToolScript?: (home: string) => string } = {},
 ) =>
@@ -96,60 +101,52 @@ const refusedRecord = (version: string, attempts: number) =>
   `version=${version}\nattempts=${attempts}\nlast=2026-11-29 22:21:29\n`;
 
 describe("DesktopShipHandoff", () => {
-  it.effect("refuses to stage a version tess-ship stopped retrying", () =>
+  it.live("ignores a partial stage and offers the complete manifest on publication", () =>
     withTempHome((home) =>
       Effect.gen(function* () {
         const handoff = yield* DesktopShipHandoff.DesktopShipHandoff;
-        yield* writeShipState(home, { ".t3-ship/failed-attempts": refusedRecord("1.2.4", 2) });
-
-        assert.isTrue(handoff.available);
-        const failure = yield* handoff.stage("1.2.4").pipe(Effect.flip);
-
-        assert.equal(failure._tag, "DesktopShipHandoffError");
-        assert.equal(failure.step, "download");
-        assert.include(
-          failure.message,
-          "the last 2 installs of 1.2.4 did not pass their launch check",
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const watching = yield* Deferred.make<void>();
+        const readUpdates = yield* handoff.stagedUpdates.pipe(
+          Stream.tap((stage) =>
+            Option.isNone(stage) ? Deferred.succeed(watching, undefined) : Effect.void,
+          ),
+          Stream.filter(Option.isSome),
+          Stream.runHead,
+          Effect.forkScoped,
         );
-        assert.include(failure.message, "tess-ship resume");
-        assert.isFalse(yield* toolRan(home));
-      }),
-    ),
-  );
+        yield* Deferred.await(watching);
 
-  it.effect("still stages a version after a single failed launch check", () =>
-    withTempHome((home) =>
-      Effect.gen(function* () {
-        const handoff = yield* DesktopShipHandoff.DesktopShipHandoff;
         yield* writeShipState(home, {
-          ".tess-ship/failed-attempts": refusedRecord("1.2.4", 1),
-          ".tess-ship/staged/info": "commit=fixture\nversion=1.2.4\nbuilt=2026-11-29 22:00\n",
+          ".tess-ship/staged.new/info": "commit=fixture\nversion=1.2.4\n",
         });
-
-        yield* handoff.stage("1.2.4");
-
-        assert.isFalse(yield* toolRan(home));
-      }),
-    ),
-  );
-
-  it.effect("ignores an unreadable failed-attempts record", () =>
-    withTempHome((home) =>
-      Effect.gen(function* () {
-        const handoff = yield* DesktopShipHandoff.DesktopShipHandoff;
+        assert.isTrue(Option.isNone(yield* handoff.stagedUpdate));
         yield* writeShipState(home, {
-          ".t3-ship/failed-attempts": "nonsense",
-          ".t3-ship/staged/info": "commit=fixture\nversion=1.2.4\n",
+          ".tess-ship/staged.new/info":
+            "commit=fixture\nversion=1.2.4\nbuild=1.2.4\nnote=Newest change\nbuild=1.2.3\nnote=Previous change\n",
         });
+        yield* fileSystem.rename(
+          path.join(home, ".tess-ship", "staged.new"),
+          path.join(home, ".tess-ship", "staged"),
+        );
 
-        yield* handoff.stage("1.2.4");
-
+        assert.deepEqual(
+          Option.flatten(yield* Fiber.join(readUpdates)),
+          Option.some({
+            version: "1.2.4",
+            releaseNotes: [
+              { version: "1.2.4", subjects: ["Newest change"] },
+              { version: "1.2.3", subjects: ["Previous change"] },
+            ],
+          }),
+        );
         assert.isFalse(yield* toolRan(home));
       }),
     ),
   );
 
-  it.effect("refuses to install a staged version tess-ship stopped retrying", () =>
+  it.effect("omits a stage after two failed launches", () =>
     withTempHome((home) =>
       Effect.gen(function* () {
         const handoff = yield* DesktopShipHandoff.DesktopShipHandoff;
@@ -158,31 +155,38 @@ describe("DesktopShipHandoff", () => {
           ".t3-ship/failed-attempts": refusedRecord("1.2.4", 2),
         });
 
-        const failure = yield* handoff.ensureInstallWaiter.pipe(Effect.flip);
-
-        assert.equal(failure._tag, "DesktopShipHandoffError");
-        assert.equal(failure.step, "install");
-        assert.include(failure.message, "did not pass their launch check");
+        assert.isTrue(handoff.available);
+        assert.isTrue(Option.isNone(yield* handoff.stagedUpdate));
         assert.isFalse(yield* toolRan(home));
       }),
     ),
   );
 
-  it.effect("prefers tess-ship over the legacy installed path", () =>
+  it.effect("accepts a verified older manifest with no notes after one failed launch", () =>
+    withTempHome((home) =>
+      Effect.gen(function* () {
+        const handoff = yield* DesktopShipHandoff.DesktopShipHandoff;
+        yield* writeShipState(home, {
+          ".tess-ship/failed-attempts": refusedRecord("1.2.4", 1),
+          ".tess-ship/staged/info": "commit=fixture\nversion=1.2.4\n",
+        });
+
+        yield* handoff.stage("1.2.4");
+        assert.isFalse(yield* toolRan(home));
+      }),
+    ),
+  );
+
+  it.effect("passes the selected version to the explicit install command", () =>
     withTempHome(
       (home) =>
         Effect.gen(function* () {
           const handoff = yield* DesktopShipHandoff.DesktopShipHandoff;
-
-          const failure = yield* handoff.ensureInstallWaiter.pipe(Effect.flip);
-
-          assert.equal(failure.step, "install");
-          assert.equal((yield* spawnedText(home)).trim(), "tess-ship");
+          yield* handoff.install("1.2.4");
+          assert.equal((yield* spawnedText(home)).trim(), "tess-ship install --from-app 1.2.4");
         }),
       {
-        tessToolScript: (home) => `#!/bin/zsh
-print -r -- tess-ship >> ${home}/spawned
-`,
+        tessToolScript: (home) => `#!/bin/zsh\nprint -r -- tess-ship "$@" >> ${home}/spawned\n`,
       },
     ),
   );

@@ -6,6 +6,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as PlatformError from "effect/PlatformError";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
@@ -53,10 +54,11 @@ export interface UpdatesHarnessOptions {
   readonly shipHandoff?: {
     /** What the tool has already staged; defaults to nothing. */
     readonly stagedVersion?: string;
+    readonly stagedUpdates?: Stream.Stream<Option.Option<DesktopShipHandoff.StagedUpdate>>;
     readonly stage?: (
       version: string,
     ) => Effect.Effect<void, DesktopShipHandoff.DesktopShipHandoffError>;
-    readonly ensureInstallWaiter?: Effect.Effect<void, DesktopShipHandoff.DesktopShipHandoffError>;
+    readonly install?: Effect.Effect<void, DesktopShipHandoff.DesktopShipHandoffError>;
   };
 }
 
@@ -164,32 +166,30 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     }),
   });
 
-  let stagedVersion = Option.fromNullishOr(options.shipHandoff?.stagedVersion);
-  const layerShipHandoff = options.shipHandoff
-    ? Layer.succeed(DesktopShipHandoff.DesktopShipHandoff, {
-        available: true,
-        stagedVersion: Effect.sync(() => stagedVersion),
-        stage: (version) =>
-          Effect.sync(() => {
-            shipSteps.push(`stage ${version}`);
-          }).pipe(
-            Effect.andThen(options.shipHandoff?.stage?.(version) ?? Effect.void),
-            Effect.tap(() =>
-              Effect.sync(() => {
-                stagedVersion = Option.some(version);
-              }),
-            ),
-          ),
-        ensureInstallWaiter: Effect.sync(() => {
-          shipSteps.push("ensureInstallWaiter");
-        }).pipe(Effect.andThen(options.shipHandoff?.ensureInstallWaiter ?? Effect.void)),
-      } satisfies DesktopShipHandoff.DesktopShipHandoff["Service"])
-    : Layer.succeed(DesktopShipHandoff.DesktopShipHandoff, {
-        available: false,
-        stagedVersion: Effect.succeedNone,
-        stage: () => Effect.die("unexpected tess-ship download"),
-        ensureInstallWaiter: Effect.die("unexpected tess-ship install"),
-      } satisfies DesktopShipHandoff.DesktopShipHandoff["Service"]);
+  const initialStage = options.shipHandoff?.stagedVersion;
+  let staged: Option.Option<DesktopShipHandoff.StagedUpdate> =
+    initialStage === undefined
+      ? Option.none()
+      : Option.some({ version: initialStage, releaseNotes: [] });
+  const layerShipHandoff = Layer.succeed(DesktopShipHandoff.DesktopShipHandoff, {
+    available: options.shipHandoff !== undefined,
+    stagedUpdate: Effect.sync(() => staged),
+    stagedUpdates: (options.shipHandoff?.stagedUpdates ?? Stream.empty).pipe(
+      Stream.tap((next) =>
+        Effect.sync(() => {
+          staged = next;
+        }),
+      ),
+    ),
+    stage: Effect.fn("test.shipHandoff.stage")(function* (version) {
+      shipSteps.push(`stage ${version}`);
+      yield* options.shipHandoff?.stage?.(version) ?? Effect.void;
+    }),
+    install: Effect.fn("test.shipHandoff.install")(function* (version) {
+      shipSteps.push(`install ${version}`);
+      yield* options.shipHandoff?.install ?? Effect.void;
+    }),
+  });
 
   let backendDesiredRunning = options.backendDesiredRunning ?? true;
   const stubBackendInstance: DesktopBackendPool.DesktopBackendInstance = {
@@ -243,7 +243,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
         NodeServices.layer,
         DesktopConfig.layerTest({
           T3CODE_HOME: `/tmp/t3-desktop-updates-test-${process.pid}`,
-          T3CODE_DESKTOP_MOCK_UPDATES: "true",
+          T3CODE_DESKTOP_MOCK_UPDATES: options.shipHandoff === undefined ? "true" : "false",
           T3CODE_DESKTOP_MOCK_UPDATE_SERVER_PORT: "4141",
           ...options.env,
         }),
@@ -304,6 +304,9 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
         ? (installRecords.get(path) ?? previousInstallRecord)
         : undefined;
       if (installRecord !== undefined) return Effect.succeed(installRecord);
+      if (path.endsWith("/app-update.yml") && options.shipHandoff) {
+        return Effect.succeed("provider: github\nowner: Flame119052\nrepo: tess\n");
+      }
       return path === "/missing/resources/package-type" && options.packageType !== undefined
         ? Effect.succeed(options.packageType)
         : Effect.fail(
@@ -354,7 +357,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     Layer.provideMerge(
       DesktopConfig.layerTest({
         T3CODE_HOME: `/tmp/t3-desktop-updates-test-${process.pid}`,
-        T3CODE_DESKTOP_MOCK_UPDATES: "true",
+        T3CODE_DESKTOP_MOCK_UPDATES: options.shipHandoff === undefined ? "true" : "false",
         T3CODE_DESKTOP_MOCK_UPDATE_SERVER_PORT: "4141",
         ...options.env,
       }),

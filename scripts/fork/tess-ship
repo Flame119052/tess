@@ -1,6 +1,6 @@
 #!/bin/zsh
 # tess-ship: get a finished fix into Krish's T3 Code app. See docs/fork/README.md.
-# GitHub builds the app; this stages the download and swaps it in on the next quit.
+# GitHub builds the app; this stages it until the user presses Update in Nightly.
 #
 #   tess-ship merge <branch>   merge a finished branch into main and release it
 #   tess-ship sync             merge Theo's latest (origin/main, kept current by the sync bot) into main
@@ -8,14 +8,14 @@
 #   tess-ship release --retry  ask GitHub again for the recorded version, if it never published
 #   tess-ship check            download, verify, re-sign and stage a newer release (launchd, every 5 minutes)
 #   tess-ship status           what the app runs, what is staged, what is on main but not shipped
-#   tess-ship install          wait for Nightly to quit and install the staged build
+#   tess-ship install --from-app <version>  prepare the update Nightly's Update button selected
 #   tess-ship recover          record an interrupted update after Nightly starts
 #   tess-ship rollback         put the previous app back (T3 Code must be closed)
 #   tess-ship hold             stop checking for and installing updates
 #   tess-ship resume           allow them again, and forget a version that kept failing its launch check
 #   tess-ship setup            install this tool, its signing certificate and its 5-minute launchd check
 #
-# A staged build is installed by a small waiter the moment T3 Code quits, then T3 Code reopens.
+# When the user presses Update, Nightly quits and a waiter installs the selected build and reopens it.
 # If the install fails, the app stays closed and a notification says so.
 # Agents run inside that app, so nothing here ever quits or kills it.
 # A version that fails its launch check twice is not staged again until 'tess-ship resume' or a newer
@@ -181,7 +181,7 @@ on_exit() {
   if [[ -n "$RELEASE_DIR" ]]; then rm -rf "$RELEASE_DIR"; fi
   if (( OWN_LOCK )); then rm -rf "$STATE/lock"; fi
   if (( WAITER )); then
-    rm -f "$STATE/waiter.pid"
+    [[ "$(cat "$STATE/waiter.pid" 2>/dev/null || true)" != "$$" ]] || rm -f "$STATE/waiter.pid"
     # The waiter runs unseen after Krish quits, so a die there must still reach him.
     (( code == 0 )) || app_running || notify "The update did not install, so Tess stayed closed. Open it to keep using the current version; run 'tess-ship status' for details."
   fi
@@ -444,17 +444,9 @@ record_pending_attempt() { # $1=version, expects $PENDING
 }
 
 waiter_alive() {
-  local pid; pid=$(cat "$STATE/waiter.pid" 2>/dev/null || true)
-  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
-}
-
-# Nothing is offered to an app that is not running: the next quit would not happen.
-offer_install() {
-  app_running || return 0
-  waiter_alive && return 0
-  start_waiter
-  say "ready: quit Tess (Cmd+Q) and it reopens on the new version by itself."
-  notify "Update ready. Quit Tess (Cmd+Q) and it reopens updated."
+  local pid
+  pid=$(cat "$STATE/waiter.pid" 2>/dev/null || true)
+  [[ "$pid" == <1-> ]] && kill -0 "$pid" 2>/dev/null
 }
 
 check_for_update() {
@@ -473,10 +465,8 @@ check_for_update() {
     say "$candidate failed its launch check $(kv "$FAILED_ATTEMPTS" attempts) times; not staging it again. Run 'tess-ship resume' to try again, or wait for a newer release."
     return 0
   fi
-  if [[ "$(kv "$STAGED/info" version)" == "$candidate" ]]; then
-    offer_install
-    return 0
-  fi
+  local staged_version; staged_version=$(kv "$STAGED/info" version)
+  if [[ -n "$staged_version" ]] && ! newer "$candidate" "$staged_version"; then return 0; fi
   local free
   free=$(/bin/df -k "$STATE" | /usr/bin/awk 'NR == 2 { print $4 }')
   [[ -n "$free" && "$free" -ge 2097152 ]] ||
@@ -514,31 +504,94 @@ check_for_update() {
   fi
   rm -rf "$dir"
   RELEASE_DIR=""
-  offer_install
 }
 
 cmd_check() {
   take_lock quiet || return 0
   recover_pending
   [[ -f "$STATE/hold" ]] && { say "updates are on hold; nothing was staged."; return 0; }
+  waiter_alive && return 0
   check_for_update
 }
 
 cmd_hold() { mkdir -p "$STATE"; : >"$STATE/hold"; say "updates are on hold. Run 'tess-ship resume' to allow them again."; }
 
 cmd_resume() {
+  take_lock
+  if [[ -f "$STATE/hold" ]] && waiter_alive; then
+    die "an install waiter is still active. Close and reopen Nightly with updates on hold before resuming."
+  fi
   rm -f "$STATE/hold" "$FAILED_ATTEMPTS"
   say "updates are allowed again and failed launch checks are forgotten."
-  [[ -f "$STAGED/info" ]] && offer_install
-  return 0
 }
 
-# $1=zip $2=version $3=commit. Refuses anything it cannot verify, and leaves nothing staged.
+ensure_note_commit() {
+  [[ "$1" =~ '^[[:xdigit:]]{40}$' ]] || return 1
+  git_main cat-file -e "$1^{commit}" 2>/dev/null ||
+    git_main fetch --quiet --no-tags --no-write-fetch-head origin "$1" >>"$LOG" 2>&1
+}
+
+write_stage_manifest() { # $1=version $2=commit $3=installed bundle
+  local version="$1" commit="$2" installed_version base previous previous_version previous_notes subjects history=""
+  installed_version=$(plist "$3" CFBundleShortVersionString)
+  base=$(kv "$STATE/installed" commit)
+  if [[ -z "$base" || "$(kv "$STATE/installed" version)" != "$installed_version" ]]; then
+    base=$(release_commit "$installed_version" 2>/dev/null || true)
+  fi
+  if ensure_note_commit "$base" && ensure_note_commit "$commit"; then
+    previous=$(kv "$STAGED/info" commit)
+    local lower="$base"
+    if [[ -n "$previous" && "$(kv "$STAGED/info" baseCommit)" == "$base" &&
+          "$(kv "$STAGED/info" buildCommit)" == "$previous" ]] &&
+        git_main merge-base --is-ancestor "$previous" "$commit" 2>/dev/null; then
+      lower="$previous"
+      history=$(/usr/bin/sed -n '/^build=/,$p' "$STAGED/info")
+    elif [[ -z "$(kv "$STAGED/info" baseCommit)" && "$previous" != "$base" ]] &&
+        ensure_note_commit "$previous" &&
+        git_main merge-base --is-ancestor "$base" "$previous" &&
+        git_main merge-base --is-ancestor "$previous" "$commit"; then
+      previous_version=$(kv "$STAGED/info" version)
+      if newer "$version" "$previous_version" &&
+          previous_notes=$(git_main log --no-merges --format=note=%s "$base..$previous" 2>>"$LOG"); then
+        lower="$previous"
+        history="build=$previous_version
+buildCommit=$previous"
+        [[ -z "$previous_notes" ]] || history+=$'\n'"$previous_notes"
+      fi
+    fi
+    subjects=$(git_main log --no-merges --format=note=%s "$lower..$commit" 2>>"$LOG") ||
+      { say "could not read the commit subjects for $version." >>"$LOG"; history="" subjects=""; }
+  else
+    say "could not resolve the commits for $version's changelog." >>"$LOG"
+    base="" subjects=""
+  fi
+  local manifest="commit=$commit
+version=$version
+built=$(date '+%Y-%m-%d %H:%M')
+baseCommit=$base
+build=$version
+buildCommit=$commit"
+  [[ -z "$subjects" ]] || manifest+=$'\n'"$subjects"
+  [[ -z "$history" ]] || manifest+=$'\n'"$history"
+  print -r -- "$manifest"
+}
+
+publish_directory() {
+  if [[ -d "$2" && ! -L "$2" ]]; then
+    swap_bundles "$1" "$2" || return 1
+    rm -rf "$1"
+  else
+    /bin/mv -h "$1" "$2"
+  fi
+}
+
+# Verify the download and prepare the installable copy before publishing the ready manifest.
 stage_zip() {
   local zip="$1" version="$2" commit="$3"
   rm -rf "$STAGED.new"
   mkdir -p "$STAGED.new"
-  /usr/bin/ditto -x -k "$zip" "$STAGED.new"
+  /usr/bin/ditto -x -k "$zip" "$STAGED.new" ||
+    { rm -rf "$STAGED.new"; say "the download could not be unpacked."; return 1; }
   local app installed_bundle expected_name
   app=$(bundle_in_directory "$STAGED.new") ||
     { rm -rf "$STAGED.new"; say "the download contains both app names."; return 1; }
@@ -568,19 +621,19 @@ stage_zip() {
     say "local signing failed; staging GitHub's ad-hoc signature, so macOS may ask for permissions again."
     rm -rf "$STAGED.new"
     mkdir -p "$STAGED.new"
-    /usr/bin/ditto -x -k "$zip" "$STAGED.new"
+    /usr/bin/ditto -x -k "$zip" "$STAGED.new" ||
+      { rm -rf "$STAGED.new"; say "the download could not be unpacked."; return 1; }
   fi
-  /usr/bin/codesign --verify --deep --strict "$app" ||
-    { rm -rf "$STAGED.new"; say "the staged app failed its signature check."; return 1; }
-  print -r -- "commit=$commit
-version=$version
-built=$(date '+%Y-%m-%d %H:%M')" >"$STAGED.new/info"
-  rm -rf "$STAGED"
-  mv "$STAGED.new" "$STAGED"
-  say "staged $version."
-  if ! prepare_staged_copy "$version"; then
-    say "could not prepare $version yet; the install waiter will try again."
+  verify_bundle "$app" "$version" ||
+    { rm -rf "$STAGED.new"; say "the staged app failed verification."; return 1; }
+  if ! prepare_staged_copy "$version" "$STAGED.new" ||
+      ! write_stage_manifest "$version" "$commit" "$installed_bundle" >"$STAGED.new/info" ||
+      ! publish_directory "$STAGED.new" "$STAGED"; then
+    rm -rf "$STAGED.new"
+    say "could not stage $version."
+    return 1
   fi
+  say "staged $version. Use Update in Nightly."
 }
 
 # macOS ties granted permissions (microphone, screen recording, folders) to the code signature.
@@ -652,12 +705,42 @@ extendedKeyUsage=critical,codeSigning" >"$work/cert.cnf"
   say "made the local signing certificate '$SIGNING_NAME'."
 }
 
-start_waiter() {
-  waiter_alive && return 0
-  # Its own session so it outlives the agent turn that shipped; it exits once the update is in.
-  /usr/bin/python3 -c 'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' \
-    /bin/zsh "$SELF" _wait-and-install </dev/null >>"$LOG" 2>&1 &
-  print $! >"$STATE/waiter.pid"
+start_waiter() { # $1=version $2=commit $3=app pid
+  local pid
+  # It must outlive the app that requested the install.
+  pid=$(/usr/bin/python3 -c '
+import subprocess
+import sys
+process = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=open(sys.argv[1], "ab"),
+                           stderr=subprocess.STDOUT, start_new_session=True)
+print(process.pid)
+' "$LOG" /bin/zsh "$SELF" _wait-and-install "$1" "$2" "$3") || die "could not start the install waiter."
+  print -r -- "$pid" >"$STATE/waiter.pid"
+}
+
+cmd_install() {
+  [[ $# == 2 && "$1" == --from-app ]] || die "press Update in Nightly to install."
+  local version="$2" commit app_pid installed_bundle staged_bundle
+  take_lock
+  [[ ! -f "$STATE/hold" ]] || die "updates are on hold. Run 'tess-ship resume' before updating."
+  waiter_alive && die "an install waiter is already running."
+  recover_pending
+  [[ -n "$version" && "$(kv "$STAGED/info" version)" == "$version" ]] ||
+    die "the staged update changed. Open Update again."
+  commit=$(kv "$STAGED/info" commit)
+  [[ -n "$commit" ]] || die "the staged update is missing its commit."
+  [[ "$(refused_version)" != "$version" ]] ||
+    die "$version failed its launch check twice. Run 'tess-ship resume' to try again."
+  installed_bundle=$(installed_app) || die "both Tess and T3 Code are installed."
+  staged_bundle=$(bundle_in_directory "$STAGED") || die "multiple staged app bundles."
+  [[ -d "$installed_bundle" && -d "$staged_bundle" ]] || die "an installed or staged app is missing."
+  [[ "$(plist "$installed_bundle" CFBundleShortVersionString)" != "$version" ]] ||
+    die "$version is already installed."
+  require_verified_logins "$installed_bundle" "$staged_bundle" || return 1
+  prepare_staged_copy "$version" || die "could not prepare the staged update."
+  app_pid=$(app_pids)
+  [[ "$app_pid" == <1-> ]] || die "could not identify the running Nightly that requested the update."
+  start_waiter "$version" "$commit" "$app_pid"
 }
 
 # Returns 0 when the new server is up and answering; otherwise HEALTH_REASON names the failing
@@ -688,9 +771,9 @@ copy_bundle() {
 
 # The quit itself has seconds, not minutes. Clone the verified staged build while Nightly is
 # still running and verify that copy too; APFS makes the clone cheap, and the later swap is a rename.
-prepare_staged_copy() { # $1=version
+prepare_staged_copy() { # $1=version $2=source directory (default staged)
   local version="$1" source target
-  source=$(bundle_in_directory "$STAGED") || return 1
+  source=$(bundle_in_directory "${2:-$STAGED}") || return 1
   target="$PREPARED/${source:t}"
   [[ -d "$source" ]] || return 1
   if [[ -d "$PREPARED" ]]; then
@@ -698,7 +781,6 @@ prepare_staged_copy() { # $1=version
       verify_bundle "$target" "$version"; then
       return 0
     fi
-    rm -rf "$PREPARED"
   fi
   rm -rf "$PREPARED.new"
   mkdir -m 700 "$PREPARED.new" || return 1
@@ -710,8 +792,9 @@ prepare_staged_copy() { # $1=version
     rm -rf "$PREPARED.new"
     return 1
   fi
-  mv "$PREPARED.new" "$PREPARED"
-  say "prepared $version for the next quit."
+  publish_directory "$PREPARED.new" "$PREPARED" ||
+    { rm -rf "$PREPARED.new"; return 1; }
+  say "prepared $version for installation."
 }
 
 swap_bundles() {
@@ -803,39 +886,28 @@ recover_pending() {
 }
 
 cmd_wait_and_install() {
-  # A hold leaves the staged copy for Krish to install by hand once he resumes.
-  [[ -f "$STATE/hold" ]] && { say "updates are on hold; left the staged copy alone."; return 0; }
-  local waiting_version; waiting_version=$(kv "$STAGED/info" version)
-  if [[ -n "$waiting_version" ]]; then
-    take_lock wait
-    recover_pending
-    if prepare_staged_copy "$waiting_version"; then
-      release_lock
-    else
-      release_lock
-      say "could not prepare $waiting_version yet; will retry when Nightly quits."
-    fi
-  fi
-  while true; do
-    if ! app_running; then
-      sleep 3
-      app_running || break
-    fi
-    sleep 5
-  done
-  local quit_version quit_previous
-  quit_version=$(kv "$STAGED/info" version)
-  quit_previous=$(plist "$(installed_app)" CFBundleShortVersionString)
-  if [[ -n "$quit_version" && "$quit_previous" != "$quit_version" && -n "$quit_previous" &&
-        ! -f "$STATE/hold" && "$(refused_version)" != "$quit_version" ]]; then
-    notify "Updating Tess to $quit_version…"
-  fi
+  local version="$1" commit="$2" app_pid="$3" previous
+  local deadline=$(( SECONDS + 60 ))
   WAITER=1
+  while (( SECONDS < deadline )) && [[ "$(app_pids)" == "$app_pid" ]]; do
+    [[ ! -f "$STATE/hold" ]] || return 0
+    sleep 1
+  done
+  if (( SECONDS >= deadline )); then
+    say "Nightly did not quit after requesting the update. Press Update to try again."
+    return 0
+  fi
+  sleep 3
+  app_running && return 0
+
   take_lock wait
   recover_pending
-  [[ -f "$STAGED/info" ]] || return 0
   [[ -f "$STATE/hold" ]] && { say "updates are on hold; left the staged copy alone."; return 0; }
-  local version commit previous; version=$(kv "$STAGED/info" version); commit=$(kv "$STAGED/info" commit)
+  if [[ "$(kv "$STAGED/info" version)" != "$version" || "$(kv "$STAGED/info" commit)" != "$commit" ]]; then
+    say "the selected stage is no longer available."
+    notify "The staged update changed. Open Nightly and press Update again."
+    return 0
+  fi
   if [[ "$(refused_version)" == "$version" ]]; then
     say "$version failed its launch check $(kv "$FAILED_ATTEMPTS" attempts) times; leaving the staged copy alone. Run 'tess-ship resume' to try again."
     notify "Tess's update is paused: it failed its launch check twice. Run 'tess-ship status' in Terminal."
@@ -851,6 +923,7 @@ cmd_wait_and_install() {
   fi
   [[ -n "$previous" ]] || die "cannot identify the installed app at $APP."
   require_verified_logins "$installed_bundle" "$staged_bundle" || return 1
+  notify "Updating Tess to $version…"
   say "$(date '+%F %T') installing the prepared copy of $version"
 
   prepared_bundle="$PREPARED/${staged_bundle:t}"
@@ -860,7 +933,7 @@ cmd_wait_and_install() {
   fi
   require_verified_logins "$installed_bundle" "$prepared_bundle" || return 1
   mv "$PREPARED" "$PENDING"
-  if app_running; then die "Nightly was reopened during preparation; run 'tess-ship install' to retry on the next quit."; fi
+  if app_running; then die "Nightly was reopened during preparation. Press Update to try again."; fi
 
   mkdir "$PENDING/db-before"
   local f
@@ -878,7 +951,7 @@ version=$version
 since=$since
 inode=$inode" >"$PENDING/info.new"
   mv "$PENDING/info.new" "$PENDING/info"
-  if app_running; then die "Nightly was reopened during preparation; run 'tess-ship install' to retry on the next quit."; fi
+  if app_running; then die "Nightly was reopened during preparation. Press Update to try again."; fi
   replace_bundle "$installed_bundle" "$PENDING/${prepared_bundle:t}" || die "could not replace the installed app."
 
   open_app
@@ -981,7 +1054,7 @@ cmd_status() {
     elif [[ "$(refused_version)" == "$staged_v" ]]; then
       say "staged: $staged_v, but tess-ship refuses to install it ($(kv "$FAILED_ATTEMPTS" attempts) failed launch checks; 'tess-ship resume' to try again)"
     else
-      say "staged: $staged_v (run 'tess-ship install' if no waiter is running)"
+      say "staged: $staged_v (press Update in Nightly)"
     fi
   fi
   say "main:   $(git_main log -1 --format='%h %s' refs/heads/main 2>/dev/null || print 'unknown')"
@@ -1079,13 +1152,18 @@ main() {
     release) cmd_release "$@" ;;
     check) cmd_check ;;
     status) cmd_status ;;
-    install) take_lock; [[ -f "$STAGED/info" ]] || die "no staged update."; start_waiter ;;
+    install) cmd_install "$@" ;;
     recover) take_lock; recover_pending ;;
     rollback) cmd_rollback ;;
     hold) cmd_hold ;;
     resume) cmd_resume ;;
     setup) cmd_setup ;;
-    _wait-and-install) cmd_wait_and_install ;;
+    _wait-and-install)
+      take_lock wait
+      [[ $# == 3 && "$(cat "$STATE/waiter.pid" 2>/dev/null || true)" == "$$" ]] || return 1
+      release_lock
+      cmd_wait_and_install "$@"
+      ;;
     *) die "unknown command '$cmd'. Commands: merge <branch>, sync, release [--retry], check, status, install, recover, rollback, hold, resume, setup" ;;
   esac
 }
