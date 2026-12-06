@@ -105,6 +105,10 @@ export class TessEntityStateProviderError extends Schema.TaggedError<
   }
 }
 
+// Plain-data serialization for conflict copies and comparisons. Kept out of Effect
+// generators: the inputs are schema-decoded portable values, which are always serializable.
+const conflictJsonString = (value: unknown): string => JSON.stringify(value) ?? "";
+
 const isTessEntityError = Schema.is(TessEntityError);
 const isStateProviderError = Schema.is(TessEntityStateProviderError);
 
@@ -468,6 +472,18 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   const fencedLocalGenerationsRef = yield* Ref.make(new Set<number>());
   const activationRepairNeededRef = yield* Ref.make(true);
   const heartbeatErrorRef = yield* Ref.make<string | null>(null);
+  // Discarded divergent settings/kernel copies from offline merges, newest last.
+  // Bounded: at most 5 records, each serialized content capped at 256 KiB.
+  const offlineMergeConflictsRef = yield* Ref.make<
+    ReadonlyArray<{
+      readonly at: string;
+      readonly sourceHostId: string;
+      readonly kind: "settings" | "kernelDatabase";
+      readonly contentJson: string | null;
+    }>
+  >([]);
+  const OFFLINE_MERGE_CONFLICT_LIMIT = 5;
+  const OFFLINE_MERGE_CONFLICT_CONTENT_BYTES = 256 * 1024;
   const secretHandoffReceivers = new Map<
     string,
     {
@@ -554,7 +570,8 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       Clock.currentTimeMillis,
       Ref.get(heartbeatErrorRef),
     ]);
-    const status = statusFrom(state, nowMs);
+    const offlineMergeConflicts = (yield* Ref.get(offlineMergeConflictsRef)).length;
+    const status = { ...statusFrom(state, nowMs), offlineMergeConflicts };
     if (
       status.localRole === "active" &&
       status.lease !== null &&
@@ -959,8 +976,47 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         reason: "The fencing generation is not visible here yet; retry the offline merge.",
       } satisfies TessEntityMergeOfflineResponse;
     }
+    const discarded: Array<{
+      readonly kind: "settings" | "kernelDatabase";
+      readonly content: unknown;
+    }> = [];
     for (const change of ordered) {
+      // Committed wins these opaque scalars, so a divergent copy present on both sides is
+      // dropped here. Losing offline writes must never be silent: keep a bounded copy.
+      if (
+        merged.settings !== undefined &&
+        change.state.settings !== undefined &&
+        conflictJsonString(merged.settings) !== conflictJsonString(change.state.settings)
+      ) {
+        discarded.push({ kind: "settings", content: change.state.settings });
+      }
+      if (
+        merged.kernelDatabase !== undefined &&
+        change.state.kernelDatabase !== undefined &&
+        conflictJsonString(merged.kernelDatabase) !==
+          conflictJsonString(change.state.kernelDatabase)
+      ) {
+        discarded.push({ kind: "kernelDatabase", content: change.state.kernelDatabase });
+      }
       merged = mergeTessEntityPortableStates(merged, change.state);
+    }
+    if (discarded.length > 0) {
+      const at = yield* nowIso;
+      yield* Ref.update(offlineMergeConflictsRef, (records) =>
+        [
+          ...records,
+          ...discarded.map((entry) => {
+            const serialized = conflictJsonString(entry.content);
+            return {
+              at,
+              sourceHostId: batch.sourceHostId,
+              kind: entry.kind,
+              contentJson:
+                serialized.length <= OFFLINE_MERGE_CONFLICT_CONTENT_BYTES ? serialized : null,
+            };
+          }),
+        ].slice(-OFFLINE_MERGE_CONFLICT_LIMIT),
+      );
     }
     if (encodePortableState(merged) === before) {
       return {

@@ -1040,11 +1040,16 @@ describe("TessEntityService", () => {
                 hostId: "vps",
                 createdAt: "1970-01-01T00:00:00.000Z",
                 kind: "state",
-                state: portable("offline divergent"),
+                state: {
+                  ...portable("offline divergent"),
+                  settings: { ...settings, ttsRate: 2.0 },
+                },
               },
             ],
           });
           expect(response.accepted).toBe(true);
+          // The divergent branch's settings lose to committed-wins; the discard is not silent.
+          expect((yield* imac.service.getStatus).offlineMergeConflicts).toBe(1);
           // What a standby pulls is what replication ships: it must carry the live settings,
           // never the merge-time capture that predates the concurrent write.
           const replicated = yield* imac.service.peerChangesSince(0);

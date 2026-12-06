@@ -732,6 +732,9 @@ export const TessEntityStatus = Schema.Struct({
   heartbeatError: Schema.optionalKey(Schema.NullOr(Schema.String)),
   membership: Schema.optionalKey(TessEntityMembership),
   policy: Schema.optionalKey(TessEntityMigrationPolicy),
+  // Count of divergent offline settings/kernel copies the merge could not take
+  // (committed wins); the discarded copies are kept on the active host.
+  offlineMergeConflicts: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 export type TessEntityStatus = typeof TessEntityStatus.Type;
 
