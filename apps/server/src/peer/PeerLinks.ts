@@ -658,6 +658,7 @@ const make = Effect.gen(function* () {
     return {
       ...(yield* withLabel(yield* healRoutes(link), answered.value.label)),
       status: "reachable",
+      threadImport: answered.value.capabilities.threadImport === true,
     };
   });
 

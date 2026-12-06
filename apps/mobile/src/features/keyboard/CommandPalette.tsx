@@ -53,7 +53,9 @@ import {
 import { useThreadSearch } from "../../state/queries";
 import { requestThreadMessageJump } from "../threads/threadMessageJump";
 import { canShareWithGuest } from "../threads/canShareWithGuest";
+import { useCanMoveThreads } from "../../state/threadHandoff";
 import { useCanMoveThreadWorkspace } from "../threads/useThreadWorkspace";
+import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -271,6 +273,7 @@ export function CommandPalette(props: {
     environmentLabels === undefined ? {} : { environmentLabels },
   );
   const guestShareAvailable = canShareWithGuest(activeThreadRef?.environmentId ?? null);
+  const canMoveThreads = useCanMoveThreads(activeThreadRef?.environmentId ?? null);
   const canMoveWorkspace = useCanMoveThreadWorkspace(activeThreadRef?.environmentId ?? null);
   const contentMatchByKey = new Map(
     search.matches
@@ -391,6 +394,7 @@ export function CommandPalette(props: {
         canMoveWorkspace &&
         activeThread != null &&
         activeThread.lineage.relationshipToParent !== "subagent" &&
+        threadCanStartHandoff(activeThread.handoff) &&
         threadRuntimeCanArchive(activeThread.runtime)
       ) {
         actions.push({
@@ -400,6 +404,20 @@ export function CommandPalette(props: {
           searchTerms: ["move", "project", "workspace", "folder"],
           run: () =>
             navigation.navigate("ThreadWorkspace", { ...activeThreadRef, mode: "project" }),
+        });
+      }
+      if (
+        canMoveThreads &&
+        activeThread != null &&
+        threadCanStartHandoff(activeThread.handoff) &&
+        threadRuntimeCanArchive(activeThread.runtime)
+      ) {
+        actions.push({
+          key: "continueElsewhere",
+          kind: "action",
+          title: gt("Continue on another machine"),
+          searchTerms: ["continue", "move", "hand off", "handoff", "machine", "environment"],
+          run: () => navigation.navigate("ThreadHandoff", activeThreadRef),
         });
       }
     }
@@ -479,6 +497,7 @@ export function CommandPalette(props: {
     activeThreadRef,
     environments.length,
     guestShareAvailable,
+    canMoveThreads,
     canMoveWorkspace,
     navigation,
     projects,

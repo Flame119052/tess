@@ -3087,154 +3087,253 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     }),
   );
 
-  it.effect("refuses busy merge-back targets without blocking the queue", () =>
-    Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const eventSink = yield* EventSink.EventSinkV2;
-      const now = yield* DateTime.now;
-      const projectId = ProjectId.make("runtime-layer-waiting-merge-project");
-      const targetThreadId = ThreadId.make("runtime-layer-waiting-merge-target");
-      const sourceThreadId = ThreadId.make("runtime-layer-waiting-merge-source");
-      const baseRunId = RunId.make("runtime-layer-waiting-merge-base-run");
-      const sourceRunId = RunId.make("runtime-layer-waiting-merge-source-run");
-      const sourceProviderThreadId = ProviderThreadId.make(
-        "runtime-layer-waiting-merge-provider-thread",
-      );
-      const forkTransferId = ContextTransferId.make("runtime-layer-waiting-merge-fork-transfer");
+  const seedMergeBack = Effect.fn(function* (prefix: string) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const projectId = ProjectId.make(`${prefix}-project`);
+    const targetThreadId = ThreadId.make(`${prefix}-target`);
+    const sourceThreadId = ThreadId.make(`${prefix}-source`);
+    const baseRunId = RunId.make(`${prefix}-base-run`);
+    const sourceRunId = RunId.make(`${prefix}-source-run`);
+    const sourceProviderThreadId = ProviderThreadId.make(`${prefix}-provider-thread`);
+    const forkTransferId = ContextTransferId.make(`${prefix}-fork-transfer`);
 
-      yield* seedProject({
-        projectId,
-        title: "Merge-back project",
-        workspaceRoot: process.cwd(),
-        defaultModelSelection: modelSelection,
-        createdAt: DateTime.formatIso(now),
-      });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-waiting-merge-create-target"),
-        threadId: targetThreadId,
-        projectId,
-        title: "Waiting merge target",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
-      const target = yield* orchestrator.getThreadProjection(targetThreadId);
+    yield* seedProject({
+      projectId,
+      title: "Merge-back project",
+      workspaceRoot: process.cwd(),
+      defaultModelSelection: modelSelection,
+      createdAt: DateTime.formatIso(now),
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make(`${prefix}-create-target`),
+      threadId: targetThreadId,
+      projectId,
+      title: "Waiting merge target",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+    });
+    const target = yield* orchestrator.getThreadProjection(targetThreadId);
 
-      yield* eventSink.write({
-        commandId: CommandId.make("runtime-layer-waiting-merge-seed"),
-        events: [
-          {
-            id: EventId.make("runtime-layer-waiting-merge-source-thread-event"),
-            type: "thread.created",
-            threadId: sourceThreadId,
-            providerInstanceId: modelSelection.instanceId,
-            occurredAt: now,
-            payload: {
-              ...target.thread,
-              id: sourceThreadId,
-              title: "Waiting merge source",
-              activeProviderThreadId: null,
-              lineage: {
-                parentThreadId: targetThreadId,
-                relationshipToParent: "fork",
-                rootThreadId: targetThreadId,
-              },
-              forkedFrom: {
-                type: "run",
-                threadId: targetThreadId,
-                runId: baseRunId,
-              },
-              createdAt: now,
-              updatedAt: now,
+    yield* eventSink.write({
+      commandId: CommandId.make(`${prefix}-seed`),
+      events: [
+        {
+          id: EventId.make(`${prefix}-source-thread-event`),
+          type: "thread.created",
+          threadId: sourceThreadId,
+          providerInstanceId: modelSelection.instanceId,
+          occurredAt: now,
+          payload: {
+            ...target.thread,
+            id: sourceThreadId,
+            title: "Waiting merge source",
+            activeProviderThreadId: null,
+            lineage: {
+              parentThreadId: targetThreadId,
+              relationshipToParent: "fork",
+              rootThreadId: targetThreadId,
             },
-          },
-          {
-            id: EventId.make("runtime-layer-waiting-merge-fork-transfer-event"),
-            type: "context-transfer.created",
-            threadId: sourceThreadId,
-            providerInstanceId: modelSelection.instanceId,
-            occurredAt: now,
-            payload: {
-              id: forkTransferId,
-              type: "fork",
-              sourceThreadId: targetThreadId,
-              targetThreadId: sourceThreadId,
-              sourcePoint: { threadId: targetThreadId, runId: baseRunId },
-              basePoint: null,
-              sourceProviderInstanceId: modelSelection.instanceId,
-              targetProviderInstanceId: modelSelection.instanceId,
-              targetRunId: null,
-              status: "consumed",
-              resolution: null,
-              createdBy: "user",
-              error: null,
-              createdAt: now,
-              updatedAt: now,
-              consumedAt: now,
+            forkedFrom: {
+              type: "run",
+              threadId: targetThreadId,
+              runId: baseRunId,
             },
+            createdAt: now,
+            updatedAt: now,
           },
-          {
-            id: EventId.make("runtime-layer-waiting-merge-provider-thread-event"),
-            type: "provider-thread.updated",
-            threadId: sourceThreadId,
+        },
+        {
+          id: EventId.make(`${prefix}-fork-transfer-event`),
+          type: "context-transfer.created",
+          threadId: sourceThreadId,
+          providerInstanceId: modelSelection.instanceId,
+          occurredAt: now,
+          payload: {
+            id: forkTransferId,
+            type: "fork",
+            sourceThreadId: targetThreadId,
+            targetThreadId: sourceThreadId,
+            sourcePoint: { threadId: targetThreadId, runId: baseRunId },
+            basePoint: null,
+            sourceProviderInstanceId: modelSelection.instanceId,
+            targetProviderInstanceId: modelSelection.instanceId,
+            targetRunId: null,
+            status: "consumed",
+            resolution: null,
+            createdBy: "user",
+            error: null,
+            createdAt: now,
+            updatedAt: now,
+            consumedAt: now,
+          },
+        },
+        {
+          id: EventId.make(`${prefix}-provider-thread-event`),
+          type: "provider-thread.updated",
+          threadId: sourceThreadId,
+          driver,
+          providerInstanceId: modelSelection.instanceId,
+          occurredAt: now,
+          payload: {
+            id: sourceProviderThreadId,
             driver,
             providerInstanceId: modelSelection.instanceId,
-            occurredAt: now,
-            payload: {
-              id: sourceProviderThreadId,
+            providerSessionId: null,
+            appThreadId: sourceThreadId,
+            ownerNodeId: null,
+            nativeThreadRef: {
               driver,
-              providerInstanceId: modelSelection.instanceId,
-              providerSessionId: null,
-              appThreadId: sourceThreadId,
-              ownerNodeId: null,
-              nativeThreadRef: {
-                driver,
-                nativeId: "native-waiting-merge-source",
-                strength: "strong",
-              },
-              nativeConversationHeadRef: null,
-              status: "idle",
-              firstRunOrdinal: 1,
-              lastRunOrdinal: 1,
-              handoffIds: [],
-              forkedFrom: null,
-              createdAt: now,
-              updatedAt: now,
+              nativeId: "native-waiting-merge-source",
+              strength: "strong",
             },
+            nativeConversationHeadRef: null,
+            status: "idle",
+            firstRunOrdinal: 1,
+            lastRunOrdinal: 1,
+            handoffIds: [],
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
           },
-          {
-            id: EventId.make("runtime-layer-waiting-merge-source-run-event"),
-            type: "run.created",
+        },
+        {
+          id: EventId.make(`${prefix}-source-run-event`),
+          type: "run.created",
+          threadId: sourceThreadId,
+          runId: sourceRunId,
+          providerInstanceId: modelSelection.instanceId,
+          occurredAt: now,
+          payload: {
+            id: sourceRunId,
             threadId: sourceThreadId,
-            runId: sourceRunId,
+            ordinal: 1,
             providerInstanceId: modelSelection.instanceId,
-            occurredAt: now,
-            payload: {
-              id: sourceRunId,
-              threadId: sourceThreadId,
-              ordinal: 1,
-              providerInstanceId: modelSelection.instanceId,
-              modelSelection,
-              providerThreadId: sourceProviderThreadId,
-              userMessageId: MessageId.make("runtime-layer-waiting-merge-message"),
-              rootNodeId: null,
-              activeAttemptId: null,
-              status: "waiting",
-              queuePosition: null,
-              requestedAt: now,
-              startedAt: now,
-              completedAt: null,
-              checkpointId: null,
-              contextHandoffId: null,
-            },
+            modelSelection,
+            providerThreadId: sourceProviderThreadId,
+            userMessageId: MessageId.make(`${prefix}-message`),
+            rootNodeId: null,
+            activeAttemptId: null,
+            status: "waiting",
+            queuePosition: null,
+            requestedAt: now,
+            startedAt: now,
+            completedAt: null,
+            checkpointId: null,
+            contextHandoffId: null,
           },
-        ],
+        },
+      ],
+    });
+
+    return {
+      orchestrator,
+      eventSink,
+      now,
+      projectId,
+      targetThreadId,
+      sourceThreadId,
+      sourceRunId,
+      baseRunId,
+    };
+  });
+
+  it.effect("refuses to merge back into a thread during or after handoff", () =>
+    Effect.gen(function* () {
+      const { orchestrator, projectId, targetThreadId, sourceThreadId, sourceRunId } =
+        yield* seedMergeBack("runtime-layer-moving-merge");
+      const destination = {
+        handoffId: "merge-back-move",
+        environmentId: EnvironmentId.make("box"),
+        label: "Box",
+      };
+      const states = [
+        { expected: null, handoff: { ...destination, state: "pending", projectId } },
+        { expected: "pending", handoff: { ...destination, state: "departing", projectId } },
+        {
+          expected: "departing",
+          handoff: { ...destination, state: "departed", threadId: ThreadId.make("box-thread") },
+        },
+      ] as const;
+      for (const { expected, handoff } of states) {
+        yield* orchestrator.dispatch({
+          type: "thread.handoff.update",
+          commandId: CommandId.make(`guard-merge-${handoff.state}`),
+          threadId: targetThreadId,
+          expected,
+          handoff,
+        });
+        const error = yield* orchestrator
+          .dispatch({
+            type: "thread.merge_back",
+            createdBy: "user",
+            creationSource: "mcp",
+            commandId: CommandId.make(`merge-back-${handoff.state}`),
+            sourceThreadId,
+            targetThreadId,
+            sourcePoint: { type: "run", runId: sourceRunId },
+          })
+          .pipe(Effect.flip);
+        assert.instanceOf(error, Orchestrator.OrchestratorDispatchError);
+        assert.match(
+          String(error.cause),
+          /Cannot merge work into a thread that is moving or has moved/,
+        );
+      }
+    }),
+  );
+
+  it.effect("refuses to rebind the worktree of a departing thread", () =>
+    Effect.gen(function* () {
+      const {
+        orchestrator,
+        projectId,
+        targetThreadId: threadId,
+      } = yield* seedMergeBack("runtime-layer-moving-rebind");
+      yield* orchestrator.dispatch({
+        type: "thread.handoff.update",
+        commandId: CommandId.make("rebind-test-departing"),
+        threadId,
+        expected: null,
+        handoff: {
+          handoffId: "rebind-test",
+          environmentId: EnvironmentId.make("box"),
+          label: "Box",
+          state: "departing",
+          projectId,
+        },
       });
+      const error = yield* orchestrator
+        .dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("rebind-during-handoff"),
+          threadId,
+          worktreePath: "/another-worktree",
+        })
+        .pipe(Effect.flip);
+      assert.match(error.message, /This thread is moving to Box/);
+      assert.isNull((yield* orchestrator.getThreadProjection(threadId)).thread.worktreePath);
+    }),
+  );
+
+  it.effect("refuses busy merge-back targets without blocking the queue", () =>
+    Effect.gen(function* () {
+      const {
+        orchestrator,
+        eventSink,
+        now,
+        targetThreadId,
+        sourceThreadId,
+        sourceRunId,
+        baseRunId,
+      } = yield* seedMergeBack("runtime-layer-waiting-merge");
 
       yield* orchestrator.dispatch({
         type: "message.dispatch",
@@ -5075,6 +5174,109 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         ["#15: merged, stopped watching"],
       );
       assert.include(wakes[0]!.text, "merged into main by juliusmarminge as 3b2f958");
+    }),
+  );
+
+  it.effect("keeps the source thread idle if its watched pull request merges after a move", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("runtime-pull-request-watch-moved");
+      const projectId = ProjectId.make("pr-watch-moved-project");
+      yield* seedProject({
+        projectId,
+        title: "Watch merged",
+        workspaceRoot: "/workspace/watch-merged",
+        defaultModelSelection: null,
+        createdAt: "2026-10-01T00:00:00.000Z",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("pr-watch-moved-create"),
+        threadId,
+        projectId,
+        title: "Watch merged",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make("pr-watch-moved-start"),
+        threadId,
+        host: "github.com",
+        repository: "pingdotgg/t3code",
+        number: 15,
+        watching: true,
+        link: { url: "https://github.com/pingdotgg/t3code/pull/15", source: "agent" },
+      });
+      const move = { type: "thread.handoff.update" as const, threadId };
+      const destination = {
+        handoffId: "test-move",
+        environmentId: EnvironmentId.make("box"),
+        label: "Box",
+      };
+      const startMove = orchestrator.dispatch({
+        ...move,
+        commandId: CommandId.make("pr-watch-moved-departing"),
+        expected: null,
+        handoff: { ...destination, state: "departing", projectId },
+      });
+      const finishMove = orchestrator.dispatch({
+        ...move,
+        commandId: CommandId.make("pr-watch-moved-departed"),
+        expected: "departing",
+        handoff: { ...destination, state: "departed", threadId: ThreadId.make("thread:on-box") },
+      });
+
+      let detailReads = 0;
+      const reactor = yield* PullRequestWatchReactor.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            Layer.mock(PullRequestService.PullRequestService)({
+              detail: (reference) =>
+                Effect.succeed({
+                  ...watchedPullRequestDetail({
+                    projectId,
+                    number: 15,
+                    at: "2026-10-02T12:00:00.000Z",
+                  }),
+                  state: "merged" as const,
+                  mergedAt: "2026-10-02T12:00:00.000Z",
+                  mergeCommitSha: "3b2f958603a51d8c42c4ede02eee7b8cb310b2d9",
+                  mergedBy: { login: "juliusmarminge", name: null, avatarUrl: null },
+                }).pipe(
+                  Effect.tap(() => {
+                    if (reference.projectId !== projectId) return Effect.void;
+                    detailReads += 1;
+                    return startMove.pipe(Effect.orDie);
+                  }),
+                ),
+              activity: () =>
+                Effect.succeed({
+                  comments: [],
+                  commentCount: 0,
+                  commentsTruncated: false,
+                  reviewThreads: [],
+                  commits: [],
+                }),
+            }),
+          ),
+        ),
+      );
+      yield* reactor.sweep;
+      const { runs } = yield* orchestrator.getThreadRecords(threadId, ["runs"]);
+      assert.lengthOf(runs, 0);
+      yield* reactor.sweep;
+      assert.exists((yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch);
+      yield* finishMove.pipe(Effect.andThen(reactor.sweep));
+      assert.isUndefined((yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch);
+      assert.strictEqual(detailReads, 1);
     }),
   );
 

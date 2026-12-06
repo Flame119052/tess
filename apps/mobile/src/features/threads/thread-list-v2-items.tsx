@@ -78,6 +78,8 @@ import { useCanMoveThreadWorkspace } from "./useThreadWorkspace";
 import { canTurnThreadIntoProject, turnThreadIntoProject } from "./turnThreadIntoProject";
 import { threadCanArchive } from "../home/threadArchive";
 import { canShareWithGuest } from "./canShareWithGuest";
+import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
+import { useCanMoveThreads } from "../../state/threadHandoff";
 import {
   THREAD_LIST_V2_SETTLED_PAGE_COUNT,
   resolveThreadListV2SnoozeGateExpiryMs,
@@ -944,9 +946,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     !useEnvironmentScopeDenied(thread.environmentId, AuthOrchestrationOperateScope) &&
     !canOperateThread;
   const guestShareAvailable = canShareWithGuest(thread.environmentId);
+  const canContinueElsewhere =
+    useCanMoveThreads(thread.environmentId) && threadCanStartHandoff(thread.handoff);
   const canMoveWorkspace =
     useCanMoveThreadWorkspace(thread.environmentId) &&
     thread.lineage.relationshipToParent !== "subagent" &&
+    threadCanStartHandoff(thread.handoff) &&
     thread.archivedAt === null;
   const navigation = useNavigation();
   const handleRegenerateTitle = useCallback(
@@ -1142,6 +1147,17 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             } satisfies MenuAction,
           ]
         : []),
+      ...(canContinueElsewhere
+        ? [
+            {
+              id: "continue-elsewhere",
+              title: gt("Continue on another machine"),
+              image: "arrow.up.right",
+              // The server refuses a move while a turn runs.
+              attributes: { disabled: !threadCanArchive(thread.runtime) },
+            } satisfies MenuAction,
+          ]
+        : []),
     ];
     if (snoozedRow) {
       return layoutThreadListV2RowMenuActions(
@@ -1222,6 +1238,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   }, [
     autoSettleMenuItems,
     guestShareAvailable,
+    canContinueElsewhere,
     canMoveWorkspace,
     thread.runtime,
     canUnsettle,
@@ -1284,6 +1301,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           environmentId: thread.environmentId,
           threadId: thread.id,
           mode: "project",
+        });
+      }
+      if (nativeEvent.event === "continue-elsewhere") {
+        navigation.navigate("ThreadHandoff", {
+          environmentId: thread.environmentId,
+          threadId: thread.id,
         });
       }
       if (nativeEvent.event === "delete") handleDelete();

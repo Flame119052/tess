@@ -68,6 +68,18 @@ The receiving agent is limited by the link's access level and the originating th
 
 Open a linked thread or delegated task in the right panel to watch it live. The preview is read-only. Use **Connect to interact** to pair directly. A Full access link can do this in one click if you can manage access. Files, images, and HTML renders remain on the remote host until you connect.
 
+### Continue a thread on another machine
+
+From an idle thread, choose **Continue on another machine** in the thread menu or command palette. The thread menu opens with a long press on mobile. Pick a linked machine that supports thread moves. Choose **Add project and move** if the destination still needs a clone.
+
+You can also ask an agent to move its thread. The agent opens a card where you can pick a machine and confirm or decline. The card can set up a link to a machine your app already connects to. If you confirm during a turn, the move begins after the turn ends. Sending another message before then cancels the move.
+
+The thread continues in a new worktree with its recent conversation, unpushed commits, edits, and new Git-visible files. Ignored files such as `.env` stay on the source machine. After the destination confirms the move, the original thread becomes read-only and links to the new thread. If Tess cannot confirm the move after retrying, you can continue in the original thread. Check the destination for a copy before retrying.
+
+- The source needs a Git checkout with at least one commit. Git LFS files, a diverged destination branch, and moves larger than 50 MB are refused.
+- Commit and push changes inside submodules before moving. Tess checks out submodules from their remotes using the destination's worktree submodule setting. A destination set to **Skip** refuses uncommitted changes that need a submodule checkout. Run `git submodule init -- <path>` in the new worktree if you need to run Git submodule commands there.
+- A move over a limited link carries that link's access restrictions. If your app is already connected to the destination, it can adopt the thread there. You can also open the destination thread and choose **Make it a normal thread**.
+
 ## Manage or revoke access
 
 Use **Settings → Sharing & access** or `tess auth --help` to inspect and revoke pairing links and sessions.

@@ -1,5 +1,6 @@
 import {
   CommandId,
+  isThreadMoving,
   type ProjectId,
   type ThreadId,
   type ThreadWorkspaceDestination,
@@ -84,7 +85,7 @@ const make = Effect.gen(function* () {
       if (thread === null || thread.deletedAt !== null || thread.archivedAt !== null) {
         return yield* new ThreadWorkspaceError({ reason: "Thread is unavailable." });
       }
-      if (thread.lineage.relationshipToParent === "subagent") {
+      if (thread.lineage.relationshipToParent === "subagent" || isThreadMoving(thread.handoff)) {
         return yield* new ThreadWorkspaceError({
           reason: "This thread cannot change workspace.",
         });
@@ -155,6 +156,11 @@ const make = Effect.gen(function* () {
         );
         for (const candidate of rooted) {
           if (candidate.id === threadId) continue;
+          if (candidate.handoff?.state === "pending" || candidate.handoff?.state === "departing") {
+            return yield* new ThreadWorkspaceError({
+              reason: `"${candidate.title}" is moving to another machine. Try again after it finishes.`,
+            });
+          }
           const candidateBlocker = yield* (
             candidate.archivedAt === null
               ? threads
