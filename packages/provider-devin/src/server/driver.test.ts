@@ -186,43 +186,29 @@ describe("Devin driver", () => {
         persisted,
         [],
       );
-      const swe = enriched.models.find((model) => model.slug === "swe-2-1");
-      const opus = enriched.models.find((model) => model.slug === "claude-opus-5-5-high");
-      const sweMedium = enriched.models.find((model) => model.slug === "swe-2-1-medium");
       assert.deepEqual(
-        sweMedium?.capabilities?.optionDescriptors?.flatMap((option) =>
+        enriched.models.map((model) => model.slug),
+        ["swe-2-flash-medium", "swe-1-6-slow"],
+      );
+      assert.lengthOf(persisted.models, 8);
+      assert.equal(enriched.models[0]?.isDefault, true);
+      assert.deepEqual(
+        enriched.models[0]?.capabilities?.optionDescriptors?.map((option) => option.id),
+        ["_t3/session-mode"],
+      );
+      yield* restarted.learn(live);
+      const recovered = withDevinModelCatalog(enriched, yield* restarted.get, []);
+      const swe = recovered.models.find((model) => model.slug === "swe-2-1");
+      assert.deepEqual(
+        swe?.capabilities?.optionDescriptors?.flatMap((option) =>
           option.type === "select" && option.id !== "_t3/session-mode"
             ? [[option.id, option.options.map((choice) => choice.id)]]
             : [],
         ),
         [
-          ["thought_level", ["low", "medium", "max"]],
-          ["speed", ["standard", "ultrafast"]],
+          ["thought_level", ["medium", "high"]],
+          ["speed", ["standard", "lightning"]],
         ],
-      );
-      assert.equal(
-        enriched.models.find((model) => model.slug === "swe-2-flash-medium")?.isDefault,
-        true,
-      );
-      assert.deepEqual(
-        swe?.capabilities?.optionDescriptors?.map((descriptor) => descriptor.id),
-        ["_t3/session-mode", "thought_level", "speed"],
-      );
-      assert.equal(
-        swe?.capabilities?.optionDescriptors?.find(
-          (descriptor) => descriptor.id === "thought_level",
-        )?.role,
-        "reasoning",
-      );
-      assert.equal(
-        swe?.capabilities?.optionDescriptors?.find(
-          (descriptor) => descriptor.id === "_t3/session-mode",
-        )?.role,
-        "mode",
-      );
-      assert.deepEqual(
-        opus?.capabilities?.optionDescriptors?.map((descriptor) => descriptor.id),
-        ["_t3/session-mode"],
       );
     }).pipe(Effect.provide(NodeServices.layer)),
   );
@@ -256,7 +242,7 @@ describe("Devin driver", () => {
         const existing = JSON.parse(
           yield* Effect.promise(() => NodeFSP.readFile(seed.filePath, "utf8")),
         );
-        delete existing.state.nativeOptions;
+        delete existing.state.selectableModelIds;
         existing.state.modelsFromModelSelect = true;
         yield* Effect.promise(() => NodeFSP.writeFile(seed.filePath, JSON.stringify(existing)));
 
@@ -285,12 +271,12 @@ describe("Devin driver", () => {
           state.sharedOptions.map((option) => option.id),
           ["_t3/session-mode"],
         );
-        assert.deepEqual(
-          state.nativeOptions?.["swe-2-1-medium"]?.flatMap((option) =>
-            option.type === "select" ? [option.options.map((choice) => choice.id)] : [],
-          ),
-          [["low", "medium", "max"]],
-        );
+        assert.isUndefined(state.selectableModelIds);
+        yield* upgraded.learn(normalizeDevinLiveConfiguration(configOptions, modeState));
+        assert.deepEqual((yield* upgraded.get).selectableModelIds, [
+          "swe-2-1",
+          "claude-opus-5-5-high",
+        ]);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

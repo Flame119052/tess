@@ -8,6 +8,9 @@ import type { DevinSettings } from "../settings.ts";
 /** The ACP Registry's Devin entry launches `devin acp` on every platform. */
 export const DEVIN_ACP_ARGS = ["acp"] as const;
 
+export const isDevinPoolExecutable = (command: string): boolean =>
+  command.split(/[/\\\\]/).at(-1) === "devin-pool";
+
 export interface DevinExecutable {
   /** What sessions launch: the override, devin-pool, or the Devin CLI. */
   readonly command: string;
