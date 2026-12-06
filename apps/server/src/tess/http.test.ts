@@ -938,6 +938,17 @@ describe("Tess runtime routes", () => {
     ),
   );
 
+  it.effect("refuses unauthenticated offline-merge conflict export", () =>
+    withServer({ replies: [], unauthenticated: true }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() =>
+          call("/api/tess/entity/offline-merge-conflict-export?id=abc"),
+        );
+        expect(response.status).toBe(401);
+      }),
+    ),
+  );
+
   it.effect("reports the risky-action policy to an authenticated client", () =>
     withServer({ replies: [] }, ({ call }) =>
       Effect.gen(function* () {

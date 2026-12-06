@@ -2166,6 +2166,8 @@ const entityOfflineMergeConflictExportRoute = (
     "GET",
     TESS_ENTITY_OFFLINE_MERGE_CONFLICT_EXPORT_PATH,
     Effect.gen(function* () {
+      const refused = yield* admitOperate;
+      if (refused) return refused;
       const request = yield* HttpServerRequest.HttpServerRequest;
       const id = queryParams(request.url).get("id");
       if (id === null || id.length === 0) return invalidBody("invalid_request");
