@@ -66,42 +66,19 @@ export interface TessModelChatRequest {
   readonly disableOffload?: boolean;
 }
 
-export interface TessModelRouteInput {
-  readonly input: string;
-  readonly modelOverride?: string;
-  readonly preferFast?: boolean;
-}
-
-export interface TessModelRouteDecision {
-  readonly model: string;
-  readonly route: "override" | "fast-route" | "primary";
-}
-
 const SIMPLE_FAST_QUERY_PATTERN =
   /^(?:what(?:'s| is) the time|what time is it|what day is it|what(?:'s| is) today(?:'s)? date|hello|hi|hey|thanks|thank you|stop|never ?mind|list (?:my )?threads|what threads are running)\b/i;
 
-/**
- * Per-turn model routing hook. Uses `modelOverride` first, then optionally selects `fastModel`
- * for short/simple utterances when configured, otherwise falls back to the primary model.
- */
 export function selectModelForTurn(
-  turn: TessModelRouteInput,
+  input: string,
   config: Pick<TessRuntimeConfig, "model" | "fastModel">,
-): TessModelRouteDecision {
-  const override = turn.modelOverride?.trim();
-  if (override) {
-    return { model: override, route: "override" };
-  }
+) {
   const fastModel = config.fastModel.trim();
-  const primaryModel = config.model.trim();
-  if (
-    fastModel &&
-    (turn.preferFast === true ||
-      (turn.input.trim().length <= 80 && SIMPLE_FAST_QUERY_PATTERN.test(turn.input.trim())))
-  ) {
-    return { model: fastModel, route: "fast-route" };
+  const prompt = input.trim();
+  if (fastModel && prompt.length <= 80 && SIMPLE_FAST_QUERY_PATTERN.test(prompt)) {
+    return { model: fastModel, route: "fast-route" as const };
   }
-  return { model: primaryModel || fastModel, route: "primary" };
+  return { model: config.model.trim() || fastModel, route: "primary" as const };
 }
 
 export class TessModelClient extends Context.Service<

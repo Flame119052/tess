@@ -3652,7 +3652,6 @@ const entityRoutes = Layer.unwrap(
       entityPeerMachineSetupRoute(entity, hostServices),
       entityPeerModelStreamRoute(hostServices),
       entityPeerTtsSynthesizeRoute(hostServices),
-      entityPeerCompletePairingRoute(entity, hostServices),
       entityPeerSnapshotRoute(entity),
       entityPeerChangesRoute(entity),
       entityPeerMergeOfflineRoute(entity),

@@ -316,6 +316,7 @@ export const layerRuntimeStateProvider = Layer.effect(
           ttsOutputTier: settings.ttsOutputTier,
           ttsVoiceId: settings.ttsVoiceId,
           ttsRate: settings.ttsRate,
+          ttsDirectionEnabled: settings.ttsDirectionEnabled,
           ttsModelUnloadTimeout: settings.ttsModelUnloadTimeout,
         },
         conversations: portableRuntime.conversations,
@@ -467,6 +468,9 @@ export const layerRuntimeStateProvider = Layer.effect(
             ttsOutputTier: state.settings.ttsOutputTier,
             ttsVoiceId: state.settings.ttsVoiceId,
             ttsRate: state.settings.ttsRate,
+            ...(state.settings.ttsDirectionEnabled === undefined
+              ? {}
+              : { ttsDirectionEnabled: state.settings.ttsDirectionEnabled }),
             ttsModelUnloadTimeout: state.settings.ttsModelUnloadTimeout,
           })
           .pipe(Effect.mapError((cause) => providerError("restore", cause)));

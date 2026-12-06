@@ -28,6 +28,19 @@ export const TESS_SETTING_SCOPE_ENTRIES = [
   },
   {
     surface: "server",
+    key: "tessConnectors",
+    scope: "per_environment",
+    reason:
+      "Connector executables, filesystem scopes, and credentials are approved separately on each host.",
+  },
+  {
+    surface: "server",
+    key: "tessVoiceProfiles",
+    scope: "per_environment",
+    reason: "Speaker verification depends on the local embedding model and recordings.",
+  },
+  {
+    surface: "server",
     key: "tessEnvironmentOverrides",
     scope: "per_environment",
     reason:
@@ -124,6 +137,12 @@ export const TESS_SETTING_SCOPE_ENTRIES = [
   },
   {
     surface: "server",
+    key: "ttsDirectionEnabled",
+    scope: "follows_tess",
+    reason: "Whether Tess applies speaking directions is part of her voice behavior.",
+  },
+  {
+    surface: "server",
     key: "ttsModelUnloadTimeout",
     scope: "follows_tess",
     reason:
@@ -210,6 +229,7 @@ const TESS_FOLLOWS_SERVER_SETTING_KEYS = [
   "ttsVoiceId",
   "ttsRate",
   "ttsModelUnloadTimeout",
+  "ttsDirectionEnabled",
 ] as const;
 
 export const isTessFollowsServerSettingKey = (key: string): boolean =>

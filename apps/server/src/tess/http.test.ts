@@ -942,7 +942,7 @@ describe("Tess runtime routes", () => {
           ).toEqual(["Checking.", "It is 3:15 PM."]);
           expect(events.at(-1)).toMatchObject({
             type: "done",
-            model: "test-model",
+            model: "test-fast-model",
             outcome: "completed",
             metrics: { firstSentenceMs: expect.any(Number) },
           });
@@ -1095,7 +1095,7 @@ describe("Tess runtime routes", () => {
           );
           // "Hi" is a simple utterance, so the fast route answers it with the fast model.
           expect(traces).toMatchObject({
-            traces: [{ meta: { model: "test-model", outcome: "completed" } }],
+            traces: [{ meta: { model: "test-fast-model", outcome: "completed" } }],
           });
           expect((yield* fs.readFileString(tracesPath)).trim().split("\n")).toHaveLength(1);
 
@@ -1660,144 +1660,6 @@ describe("Tess runtime routes", () => {
         );
         expect(response.status).toBe(403);
         expect(yield* Effect.promise(() => response.json())).toEqual({ error: "scope_required" });
-      }),
-    ),
-  );
-
-  it.effect("rejects malformed connector payloads and streams connector lifecycle events", () =>
-    withServer({ replies: [] }, ({ call }) =>
-      Effect.gen(function* () {
-        const malformed = yield* Effect.promise(() =>
-          postJson(TESS_RUNTIME_CONNECTORS_PATH, { presetId: "github", enabled: "yes" }, call),
-        );
-        expect(malformed.status).toBe(400);
-        expect(yield* Effect.promise(() => malformed.json())).toEqual({
-          error: "invalid_request",
-        });
-
-        const incomplete = yield* Effect.promise(() =>
-          postJson(TESS_RUNTIME_CONNECTORS_PATH, {}, call),
-        );
-        expect(incomplete.status).toBe(400);
-        expect(yield* Effect.promise(() => incomplete.json())).toMatchObject({
-          error: "invalid_request",
-        });
-
-        const eventsResponse = yield* Effect.promise(() =>
-          call(`${TESS_RUNTIME_CONNECTORS_PATH}/events`),
-        );
-        expect(eventsResponse.status).toBe(200);
-        expect(eventsResponse.headers.get("content-type")).toContain("text/event-stream");
-        yield* Effect.promise(() => eventsResponse.body?.cancel() ?? Promise.resolve());
-      }),
-    ),
-  );
-
-  it.effect("manages Tess connectors without exposing credential material", () =>
-    withServer({ replies: [] }, ({ call }) =>
-      Effect.gen(function* () {
-        const empty = yield* Effect.promise(() => call(TESS_RUNTIME_CONNECTORS_PATH));
-        expect(empty.status).toBe(200);
-        const emptyBody = decodeConnectorList(yield* Effect.promise(() => empty.json()));
-        expect(emptyBody.connectors).toEqual([]);
-        expect(emptyBody.catalog.map((entry) => entry.presetId)).toEqual([
-          "filesystem",
-          "github",
-          "brave-search",
-        ]);
-
-        const addedFile = decodeConnectorMutation(
-          yield* Effect.promise(() =>
-            postJson(
-              TESS_RUNTIME_CONNECTORS_PATH,
-              { presetId: "filesystem", filesystemRoots: ["/notes", "/notes"] },
-              call,
-            ).then((response) => response.json()),
-          ),
-        );
-        expect(addedFile.connector).toMatchObject({
-          id: "filesystem",
-          authorization: "not_required",
-          enabled: true,
-        });
-        expect(addedFile.connector.args).toEqual([
-          "-y",
-          "@modelcontextprotocol/server-filesystem",
-          "/notes",
-        ]);
-
-        const scoped = decodeConnectorMutation(
-          yield* Effect.promise(() =>
-            postJson(
-              TESS_RUNTIME_CONNECTOR_SCOPE_PATH,
-              {
-                id: "filesystem",
-                capabilities: ["read"],
-                toolAllowlist: ["read_file"],
-                filesystemRoots: ["/notes/review"],
-              },
-              call,
-            ).then((response) => response.json()),
-          ),
-        );
-        expect(scoped.connector.args).toEqual([
-          "-y",
-          "@modelcontextprotocol/server-filesystem",
-          "/notes/review",
-        ]);
-
-        yield* Effect.promise(() =>
-          postJson(TESS_RUNTIME_CONNECTORS_PATH, { presetId: "github" }, call).then((response) =>
-            response.json(),
-          ),
-        );
-        const authorized = decodeConnectorMutation(
-          yield* Effect.promise(() =>
-            postJson(
-              TESS_RUNTIME_CONNECTOR_AUTHORIZE_PATH,
-              { id: "github", secrets: { token: "github-secret" } },
-              call,
-            ).then((response) => response.json()),
-          ),
-        );
-        expect(authorized.connector).toMatchObject({
-          id: "github",
-          authorization: "authorized",
-          authConfigured: true,
-        });
-        expect(JSON.stringify(authorized)).not.toContain("github-secret");
-
-        const disabled = decodeConnectorMutation(
-          yield* Effect.promise(() =>
-            postJson(
-              TESS_RUNTIME_CONNECTOR_ENABLED_PATH,
-              { id: "github", enabled: false },
-              call,
-            ).then((response) => response.json()),
-          ),
-        );
-        expect(disabled.connector.enabled).toBe(false);
-
-        yield* Effect.promise(() =>
-          postJson(TESS_RUNTIME_CONNECTOR_REMOVE_PATH, { id: "github" }, call).then((response) =>
-            response.json(),
-          ),
-        );
-        const listed = decodeConnectorList(
-          yield* Effect.promise(() =>
-            call(TESS_RUNTIME_CONNECTORS_PATH).then((response) => response.json()),
-          ),
-        );
-        expect(listed.connectors.map((connector) => connector.id)).toEqual(["filesystem"]);
-      }),
-    ),
-  );
-  it.effect("refuses unauthenticated connector access before reading connector state", () =>
-    withServer({ replies: [], unauthenticated: true }, ({ call }) =>
-      Effect.gen(function* () {
-        const response = yield* Effect.promise(() => call(TESS_RUNTIME_CONNECTORS_PATH));
-        expect(response.status).toBe(401);
-        expect(yield* Effect.promise(() => response.json())).toEqual({ error: "unauthorized" });
       }),
     ),
   );

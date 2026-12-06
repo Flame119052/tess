@@ -1278,7 +1278,7 @@ const make = Effect.gen(function* () {
         const routed =
           config.providerMode === "subscription-cli"
             ? { model: subscriptionModel(config), route: "primary" as const }
-            : TessModelClient.selectModelForTurn(request, config);
+            : TessModelClient.selectModelForTurn(request.input, config);
 
         const channel = request.channel ?? (request.speaker?.type === "voice" ? "voice" : "typed");
         yield* enqueueTurnGate({

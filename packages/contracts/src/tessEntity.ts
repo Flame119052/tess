@@ -640,6 +640,7 @@ export const TessEntityPortableSettings = Schema.Struct({
   ),
   ttsVoiceId: TtsVoiceId,
   ttsRate: TtsRate,
+  ttsDirectionEnabled: Schema.optionalKey(Schema.Boolean),
   ttsModelUnloadTimeout: SpeechModelUnloadTimeout,
 });
 export type TessEntityPortableSettings = typeof TessEntityPortableSettings.Type;
