@@ -13,6 +13,7 @@ import {
   defaultInstanceIdForDriver,
   isProviderDriverKind,
   isRetiredAcpRegistryAgent,
+  isUnconfiguredDefaultInstanceEnabled,
   nativeDriverForAcpRegistryAgent,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -211,6 +212,35 @@ function migrateProviderDisplayNames(settings: ServerSettings): ServerSettings {
     ]),
   );
   return { ...settings, providerInstances, providerDisplayNamesMigrated: true };
+}
+
+function migrateProviderUsageAccess(
+  settings: ServerSettings,
+  existingFile: boolean,
+): ServerSettings {
+  if (settings.providerUsageAccessMigrated) return settings;
+  const providerInstances = { ...settings.providerInstances };
+  if (existingFile) {
+    for (const driver of Object.keys(PROVIDER_DISPLAY_NAMES)) {
+      const instanceId = ProviderInstanceId.make(driver);
+      if (
+        isUnconfiguredDefaultInstanceEnabled(instanceId) &&
+        !Object.hasOwn(providerInstances, instanceId) &&
+        !settings.removedProviderInstanceIds.includes(instanceId)
+      ) {
+        providerInstances[instanceId] = { driver: ProviderDriverKind.make(driver) };
+      }
+    }
+    for (const [instanceId, instance] of Object.entries(providerInstances)) {
+      if (instance.usageAccess === undefined) {
+        providerInstances[ProviderInstanceId.make(instanceId)] = {
+          ...instance,
+          usageAccess: "allowed",
+        };
+      }
+    }
+  }
+  return { ...settings, providerInstances, providerUsageAccessMigrated: true };
 }
 
 const normalizeServerSettings = (
@@ -1160,7 +1190,8 @@ const make = Effect.gen(function* () {
     let legacySourceControl: Parameters<typeof migrateLegacySourceControlSettings>[1] = {};
     let parseFailure = Option.none<unknown>();
 
-    if (yield* readConfigExists) {
+    const existingFile = yield* readConfigExists;
+    if (existingFile) {
       const file = decodeSettingsFile(yield* readRawConfig, managed);
       if (file.legacy !== undefined) {
         legacyProviders = file.legacy.providers;
@@ -1271,7 +1302,9 @@ const make = Effect.gen(function* () {
       ? migrateLegacySourceControlSettings(folded, legacySourceControl)
       : { settings: folded, secretMoves: [] };
     const migrated = settingsFileTrusted
-      ? yield* moveInlineSettingsSecrets(sourceControlMigration.settings)
+      ? yield* moveInlineSettingsSecrets(
+          migrateProviderUsageAccess(sourceControlMigration.settings, existingFile),
+        )
       : folded;
     if (
       migrated !== loaded ||

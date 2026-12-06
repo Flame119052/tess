@@ -134,6 +134,48 @@ function strictSecretReferencePaths(
 }
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {
+  it.effect("grants existing providers usage access once and leaves new providers unasked", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const existing = ProviderInstanceId.make("cursor_work");
+      const optedOut = ProviderInstanceId.make("cursor_other");
+      const added = ProviderInstanceId.make("cursor_new");
+      const driver = ProviderDriverKind.make("cursor");
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({
+          providerInstances: {
+            [existing]: { driver, enabled: false },
+            [optedOut]: { driver, usageAccess: "denied" },
+          },
+        }),
+      );
+
+      const migrated = yield* service.getSettings;
+      assert.equal(migrated.providerInstances[existing]?.usageAccess, "allowed");
+      assert.isFalse(migrated.providerInstances[existing]?.enabled);
+      assert.equal(migrated.providerInstances[optedOut]?.usageAccess, "denied");
+      assert.equal(
+        migrated.providerInstances[ProviderInstanceId.make("codex")]?.usageAccess,
+        "allowed",
+      );
+      const stored = yield* decodeServerSettingsJson(yield* fs.readFileString(config.settingsPath));
+      assert.isTrue(stored.providerUsageAccessMigrated);
+      assert.equal(stored.providerInstances[existing]?.usageAccess, "allowed");
+
+      yield* service.updateProviderInstance({
+        operation: "upsert",
+        instanceId: added,
+        instance: { driver },
+      });
+      const reloaded = yield* service.updateSettings({ defaultAutoPull: true });
+      assert.isDefined(reloaded.providerInstances[added]);
+      assert.isUndefined(reloaded.providerInstances[added]?.usageAccess);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("persists and broadcasts model preferences to other connected clients", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -508,10 +550,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.deepEqual(settings.providerInstances, {
         [ProviderInstanceId.make("codex")]: {
           driver: ProviderDriverKind.make("codex"),
+          usageAccess: "allowed",
           config: { binaryPath: "/opt/guard/bin/codex" },
         },
         [ProviderInstanceId.make("claudeAgent")]: {
           driver: ProviderDriverKind.make("claudeAgent"),
+          usageAccess: "allowed",
           enabled: false,
           config: {},
         },
@@ -522,6 +566,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.equal(persisted.addProjectBaseDirectory, "~/Development");
       assert.deepEqual(persisted.providerInstances.codex, {
         driver: "codex",
+        usageAccess: "allowed",
         config: { binaryPath: "/opt/guard/bin/codex" },
       });
     }).pipe(Effect.provide(layerServerSettings())),
@@ -546,6 +591,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
 
       assert.deepEqual(settings.providerInstances[ProviderInstanceId.make("codex")], {
         driver: ProviderDriverKind.make("codex"),
+        usageAccess: "allowed",
         enabled: true,
         config: { binaryPath: "/explicit/codex" },
       });
@@ -575,6 +621,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
 
       assert.deepEqual(settings.providerInstances[ProviderInstanceId.make("opencode")], {
         driver: ProviderDriverKind.make("opencode"),
+        usageAccess: "allowed",
         enabled: true,
         config: { serverUrl: "http://127.0.0.1:4096" },
       });
@@ -604,6 +651,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
 
       assert.deepEqual(settings.providerInstances[ProviderInstanceId.make("grok")], {
         driver: ProviderDriverKind.make("grok"),
+        usageAccess: "allowed",
         enabled: false,
         config: { binaryPath: "/opt/grok" },
       });
@@ -689,7 +737,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       );
       yield* service.start;
       const settings = yield* service.getSettings;
-      assert.deepEqual(Object.keys(settings.providerInstances), [cline]);
+      assert.sameMembers(Object.keys(settings.providerInstances), [cline, "codex", "claudeAgent"]);
       assert.isFalse(settings.autoUpdateProviders);
       yield* service.updateSettings({ continueThreadsAfterServerUpdate: false });
       const raw = yield* fs.readFileString(config.settingsPath);
@@ -729,12 +777,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       const settings = yield* service.getSettings;
       assert.deepEqual(settings.providerInstances[devin], {
         driver: ProviderDriverKind.make("devin"),
+        usageAccess: "allowed",
         displayName: "Work Devin",
         enabled: true,
         config: { customModels: ["my-model"] },
       });
       assert.deepEqual(settings.providerInstances[vibe], {
         driver: ProviderDriverKind.make("mistral"),
+        usageAccess: "allowed",
         enabled: false,
         config: { binaryPath: "/opt/vibe-acp" },
       });
@@ -818,18 +868,21 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       const codexWorkId = ProviderInstanceId.make("codex_work");
       assert.deepEqual(settings.providerInstances[grokId], {
         driver: ProviderDriverKind.make("grok"),
+        usageAccess: "allowed",
         enabled: false,
         config: {},
       });
 
       assert.deepEqual(settings.providerInstances[codexWorkId], {
         driver: ProviderDriverKind.make("codex"),
+        usageAccess: "allowed",
         enabled: true,
         config: { homePath: "~/.codex" },
       });
 
       assert.deepEqual(settings.providerInstances[ProviderInstanceId.make("cursor")], {
         driver: ProviderDriverKind.make("cursor"),
+        usageAccess: "allowed",
         config: { enabled: "nope" },
       });
     }).pipe(Effect.provide(layerServerSettings())),
@@ -1868,6 +1921,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
         // The shape servers' docs and other agents' configs use.
         const file = JSON.stringify({
+          providerUsageAccessMigrated: true,
           defaultRuntimeMode: "full-access",
           mcpServers: {
             linear: {
@@ -2498,6 +2552,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         yield* fs.writeFileString(
           config.settingsPath,
           JSON.stringify({
+            providerUsageAccessMigrated: true,
             providerInstances: {
               [claudeId]: {
                 driver: claude,
@@ -2702,6 +2757,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         yield* fs.writeFileString(
           config.settingsPath,
           JSON.stringify({
+            providerUsageAccessMigrated: true,
             providerInstances: {
               [claudeId]: storedClaude,
               [registryId]: {

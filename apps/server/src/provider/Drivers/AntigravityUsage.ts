@@ -214,9 +214,8 @@ const make = Effect.gen(function* () {
     fromMemory = false,
     maxStaleMs,
   }) {
-    // No allowed instance means nothing to count, not even T3's own Antigravity profiles.
-    if (instances.length === 0) return [];
-    yield* ensureLoaded;
+    // Keep history in orphaned Tess profiles after the last instance is removed.
+    if (instances.length === 0 && unreadInstanceIds.length > 0) return [];
     const roots: Array<string> = [];
     for (const instance of instances) roots.push(...(yield* dataRoots(instance.environment)));
     for (const { instanceId } of instances) {
@@ -234,6 +233,8 @@ const make = Effect.gen(function* () {
       const profileDir = path.join(profilesDir, profile);
       if (!unreadProfiles.has(profileDir)) roots.push(path.join(profileDir, "antigravity-acp"));
     }
+    if (roots.length === 0) return [];
+    yield* ensureLoaded;
     const conversationDirs = new Set<string>();
     for (const root of roots) {
       const resolvedRoot = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
