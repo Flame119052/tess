@@ -1809,7 +1809,7 @@ const ACP_FENCE_CLOSE_RE = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/;
  * Returns true when unnamed streaming ACP text ends inside an unclosed code fence or inline code
  * span, where splitting the message before a new tool call would break the Markdown.
  */
-export function acpUnnamedTextEndsInsideCode(text: string): boolean {
+function acpUnnamedTextEndsInsideCode(text: string): boolean {
   let fenceChar: "`" | "~" | null = null;
   let fenceLength = 0;
   let inlineCodeTicks = 0;
