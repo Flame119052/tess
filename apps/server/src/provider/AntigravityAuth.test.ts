@@ -346,7 +346,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AntigravityAuth"
       const harness = yield* makeHarness({ interactive: false });
       yield* harness.auth.controller.start(owner);
       yield* Deferred.await(harness.authenticateCalled);
-      const detail = "Antigravity 1.5.0 requires an allowlisted editor to access the full model catalog.";
+      const detail =
+        "Antigravity 1.5.0 requires an allowlisted editor to access the full model catalog.";
       yield* Deferred.fail(
         harness.authenticated,
         new AcpErrors.AcpTransportError({

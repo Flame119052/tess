@@ -162,6 +162,8 @@ export interface AcpSessionRuntimeOptions {
   ) => Effect.Effect<void, never>;
   readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
+  /** Only for dedicated first-party flavors whose agent takes HTTP MCP servers without advertising them. */
+  readonly acceptsUnadvertisedHttpMcp?: boolean;
   readonly requestLogger?: (event: AcpSessionRequestLogEvent) => Effect.Effect<void, never>;
   readonly protocolLogging?: {
     readonly logIncoming?: boolean;
@@ -2399,7 +2401,10 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     if (mcpCapabilities?.http === true && httpServers.length > 0) {
       return httpServers;
     }
-    return activationOptions?.mcpServers ?? options.mcpServers ?? [];
+    const servers = activationOptions?.mcpServers ?? options.mcpServers ?? [];
+    return mcpCapabilities?.http === true || options.acceptsUnadvertisedHttpMcp === true
+      ? servers
+      : servers.filter((server) => !("type" in server) || server.type !== "http");
   };
 
   const sessionSetupFields = (initializeResult: EffectAcpSchema.InitializeResponse) => {
