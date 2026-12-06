@@ -714,7 +714,18 @@ export function normalizeAntigravityToolCall(
   if (cwd !== undefined) data.cwd = cwd;
   if (imagePath !== undefined) data.imagePath = imagePath;
   if (kind === "edit") {
-    const content = Array.isArray(data.content) ? data.content : [];
+    const failed = toolCall.status === "failed";
+    // A failed edit changed nothing, and an omitted marker (possibly merged from an earlier
+    // frame) would hide its error text.
+    const content = (Array.isArray(data.content) ? data.content : []).filter(
+      (entry) =>
+        !failed ||
+        !(
+          Predicate.isObject(entry) &&
+          Predicate.isObject(entry.patch) &&
+          entry.patch.format === "omitted"
+        ),
+    );
     // Full-access edits report only a path; without a hunk the checkpoint diff is the review.
     data.content = content.some((entry) => Predicate.isObject(entry) && entry.type === "diff")
       ? withAntigravityEditPatches(
@@ -722,7 +733,9 @@ export function normalizeAntigravityToolCall(
           data,
           toolCall.status === "pending" ? readPreEditFile : undefined,
         )
-      : [...content, { type: "diff", patch: { format: "omitted" } }];
+      : failed
+        ? content
+        : [...content, { type: "diff", patch: { format: "omitted" } }];
   }
   if (kind === "execute") {
     data.item = {
@@ -733,8 +746,17 @@ export function normalizeAntigravityToolCall(
       ...(exitCode !== undefined ? { exitCode } : {}),
     };
   }
+  // agy reports run_command as completed even when the shell exits non-zero.
+  const status =
+    kind === "execute" &&
+    toolCall.status === "completed" &&
+    exitCode !== undefined &&
+    exitCode !== 0
+      ? "failed"
+      : toolCall.status;
   const normalized: AcpToolCallState = {
     ...toolCall,
+    ...(status !== undefined ? { status } : {}),
     ...(kind !== undefined ? { kind } : {}),
     ...(command !== undefined ? { command } : {}),
     ...(toolCall.title !== undefined ? { title: boundText(toolCall.title) } : {}),
