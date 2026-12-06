@@ -1,3 +1,4 @@
+import { EnvironmentVoiceEngineStatus } from "./tessVoiceEngine.ts";
 import * as Context from "effect/Context";
 import type * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -1034,6 +1035,20 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
     })
       .middleware(EnvironmentVoiceBodyLimit)
       .middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("voiceEngineStatus", "/api/voice/engine/status", {
+      headers: OptionalBearerHeaders,
+      success: EnvironmentVoiceEngineStatus,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("restartVoiceEngine", "/api/voice/engine/restart", {
+      headers: OptionalBearerHeaders,
+      success: EnvironmentVoiceEngineStatus,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
   )
   .add(
     HttpApiEndpoint.get("ttsStatus", "/api/voice/tts/status", {

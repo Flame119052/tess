@@ -56,6 +56,7 @@ import * as PullRequestHttp from "./pullRequest/http.ts";
 import * as SpeechModelStore from "./speech/SpeechModelStore.ts";
 import * as SpeechService from "./speech/SpeechService.ts";
 import * as TtsModelStore from "./speech/TtsModelStore.ts";
+import * as TessVoiceSidecar from "./speech/TessVoiceSidecar.ts";
 import * as TtsService from "./speech/TtsService.ts";
 import * as VoiceMemoryCoordinator from "./speech/VoiceMemoryCoordinator.ts";
 import * as VoiceModulesService from "./speech/VoiceModulesService.ts";
@@ -1076,9 +1077,13 @@ const layerSpeechServices = Layer.mergeAll(
   ),
   TtsService.layer.pipe(Layer.provide(layerServerSettings), Layer.provide(TtsModelStore.layer)),
   VoiceModulesService.layer,
+  TessVoiceSidecar.layer,
   layerTessSpeakerIdentity,
   WakeWordService.layer.pipe(Layer.provide(layerServerSettings)),
-).pipe(Layer.provideMerge(VoiceMemoryCoordinator.layer));
+).pipe(
+  Layer.provideMerge(VoiceMemoryCoordinator.layer.pipe(Layer.provide(layerServerSettings))),
+  Layer.provide(layerServerSettings),
+);
 
 const layerMakeRoutes = Layer.mergeAll(
   Layer.mergeAll(
@@ -1152,7 +1157,6 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provideMerge(PeerLinks.layer),
     ),
   ),
-  Layer.provideMerge(layerSpeechServices),
   Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
   Layer.provideMerge(layerTessRuntime),
   Layer.provide(layerServerSettings),
@@ -1612,11 +1616,11 @@ const layerMakeServer = Layer.unwrap(
 
     return layerServerApplication.pipe(
       Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
-      Layer.provideMerge(layerSpeechServices),
       // Tess is an application capability rather than a private route dependency: HTTP routes and
       // MCP tools share these service instances, while the ordinary runtime services below satisfy
       // the Tess layer's project, thread, provider, and orchestration inputs.
       Layer.provideMerge(layerTessRuntime),
+      Layer.provideMerge(layerSpeechServices),
       Layer.provideMerge(layerRuntimeServices),
       Layer.provideMerge(
         McpSessionRegistry.layer.pipe(

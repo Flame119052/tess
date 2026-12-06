@@ -379,6 +379,24 @@ export const detectEnvironmentSpeechVad = (
     run: ({ client, headers }) => client.detectSpeech({ headers, payload: pcm }),
   });
 
+export const getEnvironmentVoiceEngineStatus = (prepared: PreparedConnection) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "GET",
+    path: (urls) => urls.voiceEngineStatus(),
+    run: ({ client, headers }) => client.voiceEngineStatus({ headers }),
+  });
+
+export const restartEnvironmentVoiceEngine = (prepared: PreparedConnection) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.restartVoiceEngine(),
+    run: ({ client, headers }) => client.restartVoiceEngine({ headers }),
+  });
+
 export const getEnvironmentTtsStatus = (prepared: PreparedConnection) =>
   request({
     group: "voice",

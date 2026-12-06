@@ -1,5 +1,6 @@
 import { encodeSpeechPcmRequest } from "@t3tools/shared/speech";
 // @effect-diagnostics nodeBuiltinImport:off globalFetch:off globalFetchInEffect:off - real HTTP streaming boundary test.
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it as effectIt } from "@effect/vitest";
@@ -30,11 +31,19 @@ import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import type * as NetAddress from "effect/net/NetAddress";
 import * as SpeechService from "./SpeechService.ts";
+import * as TessVoiceSidecar from "./TessVoiceSidecar.ts";
 import * as TtsService from "./TtsService.ts";
 import * as VoiceMemoryCoordinator from "./VoiceMemoryCoordinator.ts";
 import * as VoiceModulesService from "./VoiceModulesService.ts";
 import * as VoiceProfileService from "./VoiceProfileService.ts";
 import * as WakeWordService from "./WakeWordService.ts";
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as AuthHttp from "../auth/http.ts";
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as CloudSpeech from "./CloudSpeech.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -56,7 +65,21 @@ const principalWith = (scopes: ReadonlySet<AuthEnvironmentScope>) =>
   );
 const principal = (...scopes: AuthEnvironmentScope[]) => principalWith(new Set(scopes));
 
+const engineStatus = {
+  enabled: true,
+  source: "override" as const,
+  processes: [],
+  budgetBytes: 1024,
+  sidecarRssBytes: 0,
+  overBudget: false,
+  overrideAllowed: true,
+};
+
 const dependencies = Layer.mergeAll(
+  Layer.mock(TessVoiceSidecar.TessVoiceSidecar)({
+    status: Effect.succeed(engineStatus),
+    restart: Effect.succeed(engineStatus),
+  }),
   Layer.mock(CloudSpeech.CloudSpeech)({}),
   Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
   Layer.mock(ServerSettings.ServerSettingsService)({
@@ -489,4 +512,74 @@ effectIt.effect("tells the client why transcript cleanup failed", () =>
     expect(response.ok).toBe(false);
     expect(yield* Effect.promise(() => response.text())).toContain(detail);
   }),
+);
+
+effectIt.live(
+  "a minted orchestration bearer can transcribe and synthesize but cannot restart the engine",
+  () =>
+    Effect.gen(function* () {
+      const authLayer = EnvironmentAuth.layer.pipe(
+        Layer.provide(ManagedPolicy.layerTest()),
+        Layer.provide(Sqlite.layerMemory),
+        Layer.provide(ServerSecretStore.layer),
+        Layer.provide(ServerEnvironment.layerIdentity),
+        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "voice-http-bearer-" })),
+      );
+      const routes = HttpApiBuilder.layer(
+        HttpApi.make("environment").add(EnvironmentVoiceHttpApi),
+      ).pipe(
+        Layer.provide(speechHttpApiLayer),
+        Layer.provide(AuthHttp.layerAuthenticatedAuth),
+        Layer.provide(dependencies),
+        Layer.provide(
+          Layer.mock(SpeechService.SpeechService)({
+            transcribe: () => Effect.succeed("fixture transcription"),
+          }),
+        ),
+      );
+      const context = yield* Layer.build(
+        HttpRouter.serve(routes, { disableLogger: true, disableListenLog: true }).pipe(
+          Layer.provideMerge(authLayer),
+        ),
+      );
+      const auth = yield* Effect.service(EnvironmentAuth.EnvironmentAuth).pipe(
+        Effect.provide(context),
+      );
+      const session = yield* auth.issueSession({ scopes: [AuthOrchestrationOperateScope] });
+      const address = (yield* HttpServer.HttpServer).address as NetAddress.InetAddress;
+      const base = `http://127.0.0.1:${address.port}/api/voice/`;
+      const call = (path: string, request: RequestInit = {}) =>
+        Effect.promise(() =>
+          fetch(new URL(path, base), {
+            ...request,
+            headers: { ...request.headers, authorization: `Bearer ${session.token}` },
+          }),
+        );
+
+      const transcribed = yield* call("transcribe", {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: encodeSpeechPcmRequest(new Uint8Array(4), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS),
+      });
+      expect(transcribed.status).toBe(200);
+      expect(yield* Effect.promise(() => transcribed.json())).toEqual({
+        text: "fixture transcription",
+      });
+      expect(
+        (yield* call("tts/synthesize", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ text: "fixture" }),
+        })).status,
+      ).toBe(200);
+      expect((yield* call("engine/status")).status).toBe(200);
+      expect((yield* call("engine/restart", { method: "POST" })).status).toBe(403);
+      yield* auth.revokeSession(session.sessionId);
+      expect((yield* call("engine/status")).status).toBe(401);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(NodeHttpServer.layerTest, NodeServices.layer, NodeCrypto.layer),
+      ),
+    ),
 );
