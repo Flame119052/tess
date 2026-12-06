@@ -895,6 +895,8 @@ export const OrchestrationV2Run = Schema.Struct({
   /** The sender asked for a separate turn; it is not an ordering barrier for a later auto send. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
   steerWhenReadyRunId: Schema.optional(RunId),
+  /** The queued run ended because this run received its message. */
+  foldedIntoRunId: Schema.optional(RunId),
   requestedAt: Schema.DateTimeUtc,
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -1113,7 +1115,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   model: Schema.NullOr(Schema.String),
   modelSelection: Schema.optional(ModelSelection),
   executedModel: Schema.optional(Schema.String),
-  completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
+  completionWake: Schema.optional(Schema.Literals(["always", "settled_only", "never"])),
+  foldedIntoRunId: Schema.optional(RunId),
   completionDelivery: Schema.optional(OrchestrationV2DelegatedCompletionTaskDelivery),
   // The run whose unfinished task was cancelled, committed with its Stop.
   cancelledRunId: Schema.optional(RunId),
@@ -4061,6 +4064,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     driver: ProviderDriverKind,
     modelSelection: ModelSelection,
     remoteChild: OrchestrationV2RemoteTaskChild,
+    silentCompletion: Schema.optional(Schema.Literal(true)),
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
   }),
   /**
@@ -4076,6 +4080,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     taskId: NodeId,
     status: Schema.Literals(["completed", "failed", "cancelled", "interrupted"]),
     result: Schema.String,
+    foldedIntoRunId: Schema.optional(RunId),
     executedModel: Schema.optional(Schema.String),
     /**
      * `ran-out`: the run there ended by itself; `stopped`: a stop from here reached it. Either

@@ -289,6 +289,13 @@ export function subagentResultForRun(
   },
   run: OrchestrationV2Run,
 ) {
+  if (run.foldedIntoRunId !== undefined) {
+    return {
+      text: `Folded into run ${run.foldedIntoRunId}.`,
+      messageId: null,
+      turnItemId: null,
+    };
+  }
   const result = resultOfRun(projection, run);
   if (
     run.status !== "completed" ||

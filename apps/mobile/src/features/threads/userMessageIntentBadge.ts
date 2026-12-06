@@ -29,10 +29,8 @@ export function resolveUserMessageIntentBadge(
       };
     case "promoted_queued_to_steer":
       return {
-        label: resolve(msg("Steer", { $context: "badge, message sent into the running turn" })),
-        accessibilityLabel: resolve(
-          msg("Originally queued, then promoted to steer the active turn"),
-        ),
+        label: resolve(msg("Folded into turn")),
+        accessibilityLabel: resolve(msg("Queued message folded into the active turn")),
       };
     case "queued_turn":
     case "turn_start":

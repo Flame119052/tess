@@ -51,6 +51,7 @@ const TERMINAL_RUN_STATUSES = new Set<OrchestratorMcpThreadRun["status"]>([
   "cancelled",
   "interrupted",
   "rolled_back",
+  "folded",
 ]);
 const READ_PAGE_LIMIT = 100;
 const READ_ITEM_MAX_CHARS = 20_000;
