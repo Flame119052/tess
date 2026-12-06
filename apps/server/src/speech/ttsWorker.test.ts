@@ -1,6 +1,43 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Exercises the worker executable and native package.
+import * as NodeChildProcess from "node:child_process";
+import * as NodePath from "node:path";
+import { it as effectIt } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Effect from "effect/Effect";
 import { expect, it } from "vite-plus/test";
 
 import { peakRssBytes, ttsWorkerSource } from "./ttsWorker.ts";
+
+effectIt.effect("starts the internal speech worker and loads the native runtime from disk", () =>
+  Effect.gen(function* () {
+    if ((yield* HostProcess.Platform) === "darwin" && (yield* HostProcess.Architecture) === "x64")
+      return;
+    yield* Effect.promise(async () => {
+      const entry = NodePath.resolve(import.meta.dirname, "../bin.ts");
+      const child = NodeChildProcess.spawn(process.execPath, [entry, "__tts-worker"], {
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
+        signal: AbortSignal.timeout(10_000),
+      });
+      const reply = new Promise<unknown>((resolve, reject) => {
+        child.once("message", resolve);
+        child.once("error", reject);
+        child.once("exit", (code) => {
+          reject(new Error(`Speech worker exited before handling its message (${String(code)}).`));
+        });
+      });
+      try {
+        child.send({ kind: "load", engine: "kokoro", modelPath: import.meta.filename });
+        await expect(reply).resolves.toMatchObject({
+          type: "t3-tts-reply",
+          ok: false,
+          error: expect.stringContaining("Protobuf parsing failed"),
+        });
+      } finally {
+        child.kill();
+      }
+    });
+  }),
+);
 
 it("creates the ONNX session with the CPU arena on and the memory pattern off", () => {
   // Measured on the same graph: arena on is 377 MiB peak against 510 MiB with it off, and the

@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeSea from "node:sea";
 import { ENVIRONMENT_TTS_STREAM_SAMPLE_RATE, type TtsEngineKind } from "@t3tools/contracts";
 import type { KokoroRenderPlan } from "./kokoroDirection.ts";
 import { encodeWavPcm16 } from "@t3tools/shared/tts";
@@ -155,25 +156,14 @@ function reportRssBytes() {
   return peakRssBytes;
 }
 
-async function loadPackage(name) {
+function loadPackage(name) {
   const pkgPath = findPackageJSON(name, baseUrl);
   if (!pkgPath) throw new Error("Required TTS runtime package not found: " + name);
-  const req = createRequire(pkgPath);
-  try {
-    return req(name);
-  } catch {
-    return await import(pkgPath);
-  }
+  return createRequire(pkgPath)(name);
 }
 
-async function loadPhonemizer() {
-  if (phonemizer) return phonemizer;
-  const pkgPath = findPackageJSON("phonemizer", baseUrl);
-  if (!pkgPath) throw new Error("Required phonemizer package not found.");
-  const pkg = JSON.parse(await fs.readFile(pkgPath, "utf8"));
-  const entry = typeof pkg.module === "string" ? pkg.module : (pkg.main || "dist/phonemizer.js");
-  phonemizer = await import(new URL(entry, "file://" + pkgPath).href);
-  return phonemizer;
+function loadPhonemizer() {
+  return phonemizer ??= loadPackage("phonemizer");
 }
 
 // Minimal ZIP/NPZ reader for KittenTTS voices.npz (uncompressed or deflate .npy float32 entries).
@@ -222,7 +212,7 @@ function tokenizePhonemes(phonemes) {
 }
 
 async function textToPhonemes(text, accent) {
-  const ph = await loadPhonemizer();
+  const ph = loadPhonemizer();
   const lang = accent === "uk" ? "en-gb" : "en-us";
   const parts = await ph.phonemize(text, lang);
   const joined = Array.isArray(parts) ? parts.join(" ") : String(parts ?? "");
@@ -335,7 +325,7 @@ async function synthesizePcmSegment(input) {
 process.on("message", async (message) => {
   try {
     if (message.kind === "load") {
-      ort = await loadPackage("onnxruntime-node");
+      ort = loadPackage("onnxruntime-node");
       engineKind = message.engine;
       voiceCache.clear();
       npzVoices = null;
@@ -451,7 +441,8 @@ export async function loadNativeTtsWorker(input: {
   input.signal.throwIfAborted();
   input.startupSignal?.throwIfAborted();
   const loader = `const baseUrl = ${JSON.stringify(import.meta.url)};\n${ttsWorkerEntry}`;
-  const child = NodeChildProcess.spawn(process.execPath, ["--input-type=module", "-e", loader], {
+  const args = NodeSea.isSea() ? ["__tts-worker"] : ["--input-type=module", "-e", loader];
+  const child = NodeChildProcess.spawn(process.execPath, args, {
     stdio: ["ignore", "ignore", "inherit", "ipc"],
     serialization: "advanced",
     env: {

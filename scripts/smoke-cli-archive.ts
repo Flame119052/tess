@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// @effect-diagnostics nodeBuiltinImport:off -- The packaged speech worker uses Node child IPC.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Duration from "effect/Duration";
@@ -56,6 +58,68 @@ const runExecutable = Effect.fn("runExecutable")(function* (
     { concurrency: "unbounded" },
   );
   return { stdout, stderr, exitCode };
+});
+
+const probeSpeechWorker = Effect.fn("probeSpeechWorker")(function* (
+  executable: string,
+  cwd: string,
+  invalidModel: string,
+) {
+  yield* Effect.tryPromise({
+    try: async (signal) => {
+      const child = NodeChildProcess.spawn(executable, ["__tts-worker"], {
+        cwd,
+        env: { PATH: "", HOME: cwd, TMPDIR: cwd },
+        stdio: ["ignore", "ignore", "inherit", "ipc"],
+        signal,
+      });
+      const reply = new Promise<unknown>((resolve, reject) => {
+        child.once("message", resolve);
+        child.once("error", reject);
+        child.once("exit", (code) => {
+          reject(new Error(`Speech worker exited before handling its message (${String(code)}).`));
+        });
+      });
+      try {
+        child.send({ kind: "load", engine: "kokoro", modelPath: invalidModel });
+        const result = await reply;
+        if (
+          typeof result !== "object" ||
+          result === null ||
+          !("error" in result) ||
+          typeof result.error !== "string" ||
+          !result.error.includes("Protobuf parsing failed")
+        ) {
+          throw new Error(
+            typeof result === "object" &&
+              result !== null &&
+              "error" in result &&
+              typeof result.error === "string"
+              ? result.error
+              : "Expected the native ONNX parser to reject the probe.",
+          );
+        }
+      } finally {
+        child.kill();
+      }
+    },
+    catch: (error) =>
+      new CliArchiveSmokeError({
+        step: "launching the archive's native speech worker",
+        detail: error instanceof Error ? error.message : String(error),
+      }),
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: "10 seconds",
+      orElse: () =>
+        Effect.fail(
+          new CliArchiveSmokeError({
+            step: "launching the archive's native speech worker",
+            detail: "the worker did not respond",
+          }),
+        ),
+    }),
+  );
 });
 
 const smokeCliArchive = Effect.fn("smokeCliArchive")(function* (input: {
@@ -127,6 +191,23 @@ const smokeCliArchive = Effect.fn("smokeCliArchive")(function* (input: {
         detail: ldd,
       });
     }
+
+    const speech = yield* runExecutable(
+      process.execPath,
+      [
+        "--input-type=commonjs",
+        "-e",
+        'require("node:module").createRequire(process.cwd() + "/package.json")("phonemizer");',
+      ],
+      contentDir,
+    );
+    if (speech.exitCode !== 0) {
+      return yield* new CliArchiveSmokeError({
+        step: "loading the archive's native speech dependencies",
+        detail: speech.stderr || `exit ${String(speech.exitCode)}`,
+      });
+    }
+    yield* probeSpeechWorker(executable, contentDir, path.join(contentDir, "client/index.html"));
   }
 
   const version = yield* runExecutable(executable, ["--version"], contentDir);

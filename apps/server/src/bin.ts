@@ -6,11 +6,8 @@ import * as NodeURL from "node:url";
 
 import { isEntrypoint } from "./entrypoint.ts";
 
-// Loads the CLI outside the launcher's module graph. Packaged builds embed it as a raw asset.
-async function loadCliMain(): Promise<typeof import("./binMain.ts")> {
-  if (!NodeSea.isSea()) return import("./binMain.ts");
-
-  // Keep the executable's module URL so the CLI finds the web client and native packages beside it.
+// Keep the executable's module URL so its modules find the native packages beside it.
+function loadExecutableModule(source: Uint8Array | string): unknown {
   const require = NodeModule.createRequire(import.meta.url);
   // require() resolves links in the executable path, such as a Windows junction.
   const cliUrl = NodeURL.pathToFileURL(require.resolve(process.execPath)).href;
@@ -19,16 +16,23 @@ async function loadCliMain(): Promise<typeof import("./binMain.ts")> {
       if (url !== cliUrl) return next(url, context);
       return {
         format: "module",
-        source: new Uint8Array(NodeSea.getRawAsset("binMain.mjs")),
+        source,
         shortCircuit: true,
       };
     },
   });
   try {
-    return require(process.execPath) as typeof import("./binMain.ts");
+    return require(process.execPath);
   } finally {
     hook.deregister();
   }
+}
+
+async function loadCliMain(): Promise<typeof import("./binMain.ts")> {
+  if (!NodeSea.isSea()) return import("./binMain.ts");
+  return loadExecutableModule(
+    new Uint8Array(NodeSea.getRawAsset("binMain.mjs")),
+  ) as typeof import("./binMain.ts");
 }
 
 function ignoreOutputError(): void {}
@@ -58,6 +62,9 @@ if (
     // Single executables host the launcher here; other builds start process-launcher.mjs directly.
     const { runProcessLauncher } = await import("./process/processLauncherWorker.ts");
     runProcessLauncher();
+  } else if (process.argv[2] === "__tts-worker" && process.send !== undefined) {
+    const { ttsWorkerSource } = await import("./speech/ttsWorker.ts");
+    loadExecutableModule(`const baseUrl = ${JSON.stringify(import.meta.url)};\n${ttsWorkerSource}`);
   } else {
     const { runCliCommand } = await loadCliMain();
     await runCliCommand();

@@ -1,11 +1,13 @@
 // @effect-diagnostics nodeBuiltinImport:off -- onnxruntime and the tokenizer load from local files synchronously; this is a plain adapter, not Effect code.
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 
 import { loadWordPieceVocab, wordPieceIds, type WordPieceVocab } from "@t3tools/tess-kernel";
 
 type Ort = typeof import("onnxruntime-node");
 type Session = Awaited<ReturnType<Ort["InferenceSession"]["create"]>>;
+const requireOrt = NodeModule.createRequire(import.meta.url);
 
 /**
  * Local cross-encoder (ms-marco-MiniLM-L-6-v2, int8 ONNX): reads the query and a memory together
@@ -23,7 +25,7 @@ export class TessReranker {
   }
 
   static async load(modelDir: string) {
-    const ort = (await import("onnxruntime-node")) as Ort;
+    const ort = requireOrt("onnxruntime-node") as Ort;
     const vocab = loadWordPieceVocab(
       NodeFS.readFileSync(NodePath.join(modelDir, "tokenizer.json"), "utf8"),
     );

@@ -1545,6 +1545,30 @@ export function createStageWorkspaceConfig(input: {
   };
 }
 
+export const pruneStagedOnnxBinaries = Effect.fn("pruneStagedOnnxBinaries")(function* (
+  stageDir: string,
+  platform: typeof BuildPlatform.Type,
+  arch: typeof BuildArch.Type,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const binaries = path.join(stageDir, "node_modules/onnxruntime-node/bin/napi-v6");
+  if (!(yield* fs.exists(binaries))) return;
+  const targetPlatform = platform === "mac" ? "darwin" : platform === "win" ? "win32" : "linux";
+  for (const entry of yield* fs.readDirectory(binaries)) {
+    const platformDir = path.join(binaries, entry);
+    if (entry !== targetPlatform) {
+      yield* fs.remove(platformDir, { recursive: true });
+    } else if (arch !== "universal") {
+      for (const binaryArch of yield* fs.readDirectory(platformDir)) {
+        if (binaryArch !== arch) {
+          yield* fs.remove(path.join(platformDir, binaryArch), { recursive: true });
+        }
+      }
+    }
+  }
+});
+
 export function createStagePatchedDependencies(
   patchedDependencies: Record<string, string>,
   dependencies: Record<string, unknown>,
@@ -3167,9 +3191,11 @@ export const stageWindowsServerSidecar = Effect.fn("stageWindowsServerSidecar")(
     ChildProcess.make(installCommand.command, installCommand.args, {
       cwd: serverStageDir,
       shell: installCommand.shell,
+      env: { ONNXRUNTIME_NODE_INSTALL: "skip" },
     }),
     { label: "vp install --prod (server sidecar)", verbose: input.verbose },
   );
+  yield* pruneStagedOnnxBinaries(serverStageDir, "win", input.arch);
 
   yield* Effect.log("[desktop-artifact] Packing server.asar...");
   yield* fs.makeDirectory(path.dirname(input.asarPath), { recursive: true });
@@ -4029,9 +4055,11 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     ChildProcess.make(installCommand.command, installCommand.args, {
       cwd: stageAppDir,
       shell: installCommand.shell,
+      env: { ONNXRUNTIME_NODE_INSTALL: "skip" },
     }),
     { label: "vp install --prod", verbose: options.verbose },
   );
+  yield* pruneStagedOnnxBinaries(stageAppDir, options.platform, options.arch);
   yield* stageKeyringNativeBinaries(stageAppDir, options.platform, options.arch);
 
   if (options.platform === "win" && windowsServerAsarPath) {

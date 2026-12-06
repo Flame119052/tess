@@ -24,6 +24,7 @@ import serverPackageJson from "../apps/server/package.json" with { type: "json" 
 import {
   createStagePatchedDependencies,
   createStageWorkspaceConfig,
+  pruneStagedOnnxBinaries,
   resolveFffNativeDependencies,
   STAGE_INSTALL_ARGS,
 } from "./build-desktop-artifact.ts";
@@ -189,6 +190,7 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
     ChildProcess.make(install.command, install.args, {
       cwd: input.stageDir,
       shell: install.shell,
+      env: { ONNXRUNTIME_NODE_INSTALL: "skip" },
       stdout: "inherit",
       stderr: "inherit",
     }),
@@ -202,6 +204,7 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
     .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))).filter(
     (entry) => entry !== platformKey,
   );
+  yield* pruneStagedOnnxBinaries(input.stageDir, input.platform, input.arch);
   for (const entry of [
     "package.json",
     "pnpm-workspace.yaml",
