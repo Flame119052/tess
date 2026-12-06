@@ -12,6 +12,5 @@ export function providerColors(scheme: "light" | "dark"): Record<UsageProviderKi
     muse: "#0866ff",
     devin: "#12b886",
     mistral: "#f26a21",
-    zcode: "#3b82f6",
   };
 }

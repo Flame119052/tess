@@ -3,7 +3,6 @@ import {
   readMistralAccount,
   readVibePlanText,
 } from "@t3tools/provider-mistral/server";
-import { makeZCodeUsageLimitsReader } from "@t3tools/provider-zcode/server";
 import { makeDevinUsageLimitsReader } from "@t3tools/provider-devin/server";
 import {
   ProviderAgentUsageLimitsReaders,
@@ -73,19 +72,6 @@ const readMistral = Effect.fn("ProviderAgentUsageLimitsReaders.readMistral")(fun
   );
 });
 
-const readZCode = Effect.fn("ProviderAgentUsageLimitsReaders.readZCode")(function* (
-  environment: NodeJS.ProcessEnv,
-) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const home = environment.HOME ?? environment.USERPROFILE;
-  return yield* makeZCodeUsageLimitsReader(environment, home === undefined ? {} : { home }).pipe(
-    Effect.provide(FetchHttpClient.layer),
-    Effect.provideService(FileSystem.FileSystem, fileSystem),
-    Effect.provideService(Path.Path, path),
-  );
-});
-
 const unsupported = (message: string): ProviderAgentUsageLimitsReader => ({
   read: Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
@@ -129,13 +115,6 @@ export const layer = Layer.effect(
       }
       if (agentId === "github-copilot-cli" || agentId === "copilot") {
         return makeCopilotUsageLimitsReader(environment);
-      }
-      if (agentId === "zcode" || agentId === "zcode-acp") {
-        return yield* readZCode(environment).pipe(
-          Effect.provideService(FileSystem.FileSystem, fileSystem),
-          Effect.provideService(Path.Path, path),
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        );
       }
       if (agentId === "cline") {
         return unsupported(

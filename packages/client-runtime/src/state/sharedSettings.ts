@@ -141,6 +141,7 @@ const switchedOffOnPurpose = (instance: ProviderInstanceConfig): boolean =>
 export interface ProviderInstanceSyncEnvironment {
   readonly environmentId: EnvironmentId;
   readonly instances: ProviderInstanceConfigMap;
+  readonly removedProviderInstanceIds?: ReadonlyArray<ProviderInstanceId>;
 }
 
 export interface ProviderInstanceSyncWrite {
@@ -172,10 +173,12 @@ export function planProviderInstanceSync(
     }
   }
 
-  return environments.flatMap(({ environmentId, instances }) => {
+  return environments.flatMap(({ environmentId, instances, removedProviderInstanceIds }) => {
     if (!writable.has(environmentId)) return [];
+    const removed = new Set(removedProviderInstanceIds);
     return [...switchedOn].flatMap(
       ([instanceId, source]): ReadonlyArray<ProviderInstanceSyncWrite> => {
+        if (removed.has(instanceId)) return [];
         const local = Object.hasOwn(instances, instanceId) ? instances[instanceId] : undefined;
         if (local === undefined) {
           return [{ environmentId, instanceId, instance: source }];

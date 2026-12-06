@@ -33,7 +33,7 @@ it.layer(layerTest)("agent usage limits readers", (it) => {
       const fs = yield* FileSystem.FileSystem;
       const home = yield* fs.makeTempDirectoryScoped();
       const mapped = yield* ProviderAgentUsageLimitsReaders;
-      for (const agentId of ["mistral-vibe", "github-copilot-cli", "glm-acp-agent", "zcode-acp"]) {
+      for (const agentId of ["mistral-vibe", "github-copilot-cli", "glm-acp-agent"]) {
         expect(yield* mapped.forAgent(agentId, { HOME: home })).toBeDefined();
       }
       for (const agentId of ["cline"]) {

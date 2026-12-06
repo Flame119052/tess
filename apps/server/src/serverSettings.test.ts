@@ -1108,6 +1108,76 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("drops retired ZCode providers on startup and preserves other settings on write", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const devin = ProviderInstanceId.make("acpRegistry_devin");
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({
+          projectSettingsFolded: true,
+          autoUpdateProviders: false,
+          providers: { zcode: { enabled: true } },
+          providerInstances: {
+            zcode: { driver: "zcode", enabled: true, environment: "obsolete" },
+            work_zcode: { driver: "zcode", enabled: true },
+            acp_zcode: { driver: "acpRegistry", config: { agentId: "zcode-acp" } },
+            local_zcode: {
+              driver: "acpRegistry",
+              config: { source: "local", commandPath: "/opt/bin/zcode" },
+            },
+            [devin]: { driver: "acpRegistry", config: { agentId: "devin" } },
+          },
+        }),
+      );
+      yield* service.start;
+      const settings = yield* service.getSettings;
+      assert.deepEqual(Object.keys(settings.providerInstances), [devin]);
+      assert.isFalse(settings.autoUpdateProviders);
+      yield* service.updateSettings({ continueThreadsAfterServerUpdate: false });
+      const raw = yield* fs.readFileString(config.settingsPath);
+      assert.notInclude(raw, "zcode");
+      const persisted = yield* decodeServerSettingsJson(raw);
+      assert.deepEqual(persisted.providerInstances, settings.providerInstances);
+      assert.isFalse(persisted.autoUpdateProviders);
+      assert.isFalse(persisted.continueThreadsAfterServerUpdate);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("persists removal before a queued provider sync and permits explicit recreation", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const instanceId = ProviderInstanceId.make("acpRegistry_devin");
+      const instance = {
+        driver: ProviderDriverKind.make("acpRegistry"),
+        config: { agentId: "devin" },
+      };
+      yield* service.updateProviderInstance({ operation: "create", instanceId, instance });
+      yield* service.updateProviderInstance({ operation: "remove", instanceId });
+      const afterSync = yield* service.updateProviderInstance({
+        operation: "upsert",
+        instanceId,
+        instance,
+        fromSync: true,
+      });
+      const stored = yield* decodeServerSettingsJson(yield* fs.readFileString(config.settingsPath));
+      assert.isUndefined(afterSync.providerInstances[instanceId]);
+      assert.isUndefined(stored.providerInstances[instanceId]);
+      assert.deepEqual(stored.removedProviderInstanceIds, [instanceId]);
+      const added = yield* service.updateProviderInstance({
+        operation: "create",
+        instanceId,
+        instance,
+      });
+      assert.deepEqual(added.providerInstances[instanceId], instance);
+      assert.deepEqual(added.removedProviderInstanceIds, []);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("keeps a default-off provider's new instance disabled and sparse on disk", () =>
     Effect.gen(function* () {
       const serverConfig = yield* ServerConfig.ServerConfig;
