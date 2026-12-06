@@ -19395,7 +19395,6 @@
   "3f4ce8ead5ea09be": "Move away from heavily loaded machines automatically",
   "d6775827d73c1993": "Delay shutdown while Tess is active",
   "178073796f9b8444": "Always-on failover box",
-  "dcec4e65cd5770c2": "The active machine continuously syncs Tess to this box first. If the active machine drops, the box resumes her latest copy; when the machine returns, it can bring Tess back without losing offline turns.",
   "c6f94b6babde95d6": "Automatic moves never start while Tess is actively replying. Pins always win.",
   "f0b9712c8eb127ae": "Shutdown guarantees: macOS can delay termination and show the Tess handoff prompt, but the user or OS can still force quit. Windows can be asked to wait at query-session-end and shows Tess as the blocking app; Electron cannot provide Tess's custom block reason, and Windows may force the session closed. Linux uses a best-effort inhibitor where the desktop honors it. No operating system guarantees a graceful handoff.",
   "298ff7a5cf4e2568": "Unavailable",
@@ -22465,5 +22464,13 @@
   "8a7fde7c3ead39fc": "Granskningsguiden är klar",
   "6d7f7e9d1c304fbf": "Granskningsguiden misslyckades",
   "3c0251c48f1b09b1": "Öppna guiden",
-  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide"
+  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide",
+  "a69ca779f96f25ab": [
+    "Tess kunde inte synkronisera sitt tillstånd. Hon försöker igen. ",
+    ["detail"]
+  ],
+  "2e20f48aff40b8de": "Med två röstande datorer kan den dator som alltid är på fortsätta skriva på egen hand. Den andra datorn behöver dess röst för att skriva.",
+  "083fe854f2d4d493": "Båda datorerna måste bekräfta den dator som alltid är på innan den kan skriva på egen hand.",
+  "3635c42eebe69486": "En dator behöver röster från en majoritet av de röstande datorerna för att skriva. Den dator som alltid är på får sin kopia först.",
+  "ac07584e401ef82e": "Chatt via prenumerationens CLI körs på Tess aktiva dator. Konfigurera en API-modell för att köra chatten på en annan dator."
 }

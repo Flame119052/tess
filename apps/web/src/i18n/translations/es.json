@@ -19475,7 +19475,6 @@
   "3f4ce8ead5ea09be": "Move away from heavily loaded machines automatically",
   "d6775827d73c1993": "Delay shutdown while Tess is active",
   "178073796f9b8444": "Always-on failover box",
-  "dcec4e65cd5770c2": "The active machine continuously syncs Tess to this box first. If the active machine drops, the box resumes her latest copy; when the machine returns, it can bring Tess back without losing offline turns.",
   "c6f94b6babde95d6": "Automatic moves never start while Tess is actively replying. Pins always win.",
   "f0b9712c8eb127ae": "Shutdown guarantees: macOS can delay termination and show the Tess handoff prompt, but the user or OS can still force quit. Windows can be asked to wait at query-session-end and shows Tess as the blocking app; Electron cannot provide Tess's custom block reason, and Windows may force the session closed. Linux uses a best-effort inhibitor where the desktop honors it. No operating system guarantees a graceful handoff.",
   "298ff7a5cf4e2568": "Unavailable",
@@ -22593,5 +22592,13 @@
   "8a7fde7c3ead39fc": "Guía de revisión lista",
   "6d7f7e9d1c304fbf": "Falló la guía de revisión",
   "3c0251c48f1b09b1": "Abrir guía",
-  "f105ebba00bd4f07": "No se pudo iniciar una guía de revisión"
+  "f105ebba00bd4f07": "No se pudo iniciar una guía de revisión",
+  "a69ca779f96f25ab": [
+    "Tess no ha podido sincronizar su estado. Volverá a intentarlo. ",
+    ["detail"]
+  ],
+  "2e20f48aff40b8de": "Con dos equipos con derecho a voto, el equipo siempre activo puede seguir escribiendo por sí solo. El otro equipo necesita su voto para escribir.",
+  "083fe854f2d4d493": "Ambos equipos deben confirmar el equipo siempre activo antes de que pueda escribir por sí solo.",
+  "3635c42eebe69486": "Para escribir, un equipo necesita los votos de la mayoría de los equipos con derecho a voto. El equipo siempre activo recibe su copia primero.",
+  "ac07584e401ef82e": "El chat mediante la CLI de suscripción se ejecuta en el equipo activo de Tess. Para ejecutarlo en otro equipo, configura un modelo de API."
 }

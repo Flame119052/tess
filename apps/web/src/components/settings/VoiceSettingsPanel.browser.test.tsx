@@ -27,6 +27,28 @@ import { VoiceSettingsPanel } from "./VoiceSettingsPanel";
 vi.mock(import("../../speech/useEnvironmentSpeechInput"), { spy: true });
 vi.mock(import("../../state/session"), { spy: true });
 
+it("explains why subscription chat cannot use a remote model while speech still can", async () => {
+  await using screen = await render(
+    <SettingsScopeProvider search={{}} onChange={() => {}}>
+      <VoiceSettingsPanel />
+    </SettingsScopeProvider>,
+  );
+
+  await expect
+    .element(
+      screen.getByText(
+        "Subscription CLI chat runs on Tess’s active machine. To offload chat, configure an API model.",
+      ),
+    )
+    .toBeVisible();
+  await expect
+    .element(screen.getByRole("combobox", { name: "Tess mind execution" }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("combobox", { name: "Voice synthesis execution" }))
+    .toBeVisible();
+});
+
 // The real connection runtime authorizes direct DPoP requests with its device key.
 vi.mock("../../connection/runtime", async () => {
   const [{ DpopSigner }, rpc, { Atom }, Context, Effect, Layer] = await Promise.all([

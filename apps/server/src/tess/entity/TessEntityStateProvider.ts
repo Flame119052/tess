@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDateInEffect:off -- migration artifacts are byte-for-byte files, so their checksums use Node crypto.
 import {
+  TESS_ENTITY_HOME_TOTAL_LIMIT_BYTES,
   TESS_ENTITY_PERSONALITY_ARTIFACTS,
   TESS_ENTITY_VOICE_STORE_ARTIFACT_PREFIX,
   type TessEntityArtifact,
@@ -9,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -16,8 +18,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Option from "effect/Option";
+import type { PlatformError } from "effect/PlatformError";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
@@ -60,34 +64,49 @@ const safeArtifactPath = (value: string) =>
 
 const HOME_ARTIFACT_PREFIX = "home/";
 const HOME_FILE_LIMIT_BYTES = 8 * 1024 * 1024;
-const HOME_TOTAL_LIMIT_BYTES = 24 * 1024 * 1024;
 
-const secretLikeHomeFile = (relativePath: string) => {
-  const name = relativePath.split("/").pop() ?? relativePath;
-  return name === ".env" || name.startsWith(".env.") || name.endsWith(".secret");
-};
+const localOnlyHomeEntry = (name: string) =>
+  name === "scratch" ||
+  name === ".tess-merge-conflicts" ||
+  name === "node_modules" ||
+  name === ".cache" ||
+  name === ".DS_Store" ||
+  name.startsWith(".tess-restore-") ||
+  name === ".env" ||
+  name.startsWith(".env.") ||
+  name.endsWith(".secret");
 
-const listTessHomeFiles = (root: string) => {
-  if (!NodeFS.existsSync(root)) return [];
+const skipMissingArtifact = <A>(effect: Effect.Effect<A, PlatformError>) =>
+  effect.pipe(
+    Effect.catch((cause) =>
+      cause.reason._tag === "NotFound"
+        ? Effect.undefined
+        : Effect.fail(providerError("capture", cause)),
+    ),
+  );
+
+const listManagedFiles = (root: string, totalLimitBytes = Infinity) => {
   const files: string[] = [];
   let total = 0;
   const visit = (directory: string, prefix: string) => {
-    for (const entry of NodeFS.readdirSync(directory, { withFileTypes: true })) {
-      if (entry.name === "node_modules" || entry.name === ".cache" || entry.name === ".DS_Store") {
-        continue;
-      }
-      const absolute = `${directory}/${entry.name}`;
+    let entries: NodeFS.Dirent[];
+    try {
+      entries = NodeFS.readdirSync(directory, { withFileTypes: true });
+    } catch (cause) {
+      if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") return;
+      throw cause;
+    }
+    for (const entry of entries) {
+      if (localOnlyHomeEntry(entry.name)) continue;
+      const absolute = NodePath.join(directory, entry.name);
       const relative = prefix.length === 0 ? entry.name : `${prefix}/${entry.name}`;
       if (entry.isDirectory()) {
         visit(absolute, relative);
       } else if (entry.isFile()) {
-        if (secretLikeHomeFile(relative)) continue;
-        const size = NodeFS.statSync(absolute).size;
-        if (size > HOME_FILE_LIMIT_BYTES) {
-          throw new Error(`Tess home file ${relative} is larger than 8 MiB.`);
-        }
-        total += size;
-        if (total > HOME_TOTAL_LIMIT_BYTES) {
+        const stats = NodeFS.lstatSync(absolute, { throwIfNoEntry: false });
+        if (!stats?.isFile() || stats.size > HOME_FILE_LIMIT_BYTES) continue;
+        total += stats.size;
+        if (total > totalLimitBytes) {
           throw new Error("Tess home is larger than the 24 MiB migration snapshot limit.");
         }
         files.push(relative);
@@ -96,6 +115,67 @@ const listTessHomeFiles = (root: string) => {
   };
   visit(root, "");
   return files.sort();
+};
+
+const assertManagedDestination = (
+  root: string,
+  relative: string,
+  managedFiles: ReadonlySet<string>,
+) => {
+  const segments = relative.split("/");
+  if (segments.some(localOnlyHomeEntry)) {
+    throw new Error(`Refusing to restore a local-only artifact: ${relative}.`);
+  }
+  let destination = root;
+  for (const [index, segment] of segments.entries()) {
+    destination = NodePath.join(destination, segment);
+    const stats = NodeFS.lstatSync(destination, { throwIfNoEntry: false });
+    if (stats === undefined) return;
+    if (index < segments.length - 1 && stats.isDirectory()) continue;
+    if (stats.isFile() && managedFiles.has(segments.slice(0, index + 1).join("/"))) return;
+    throw new Error(`Restoring ${relative} would replace local content.`);
+  }
+};
+
+export const prepareRestoredTessHome = (homeRoot: string, incoming: ReadonlySet<string>): void => {
+  const home = NodeFS.lstatSync(homeRoot, { throwIfNoEntry: false });
+  if (home !== undefined && !home.isDirectory()) {
+    throw new Error("Tess home is not a directory.");
+  }
+  const scratch = NodePath.join(homeRoot, "scratch");
+  const scratchInfo = NodeFS.lstatSync(scratch, { throwIfNoEntry: false });
+  if (scratchInfo !== undefined && !scratchInfo.isDirectory()) {
+    throw new Error("Tess home scratch is not a directory.");
+  }
+  const managed = new Set(listManagedFiles(homeRoot));
+  for (const relative of incoming) {
+    if (relative === "scratch") throw new Error("Tess home scratch must be a directory.");
+    assertManagedDestination(homeRoot, relative, managed);
+  }
+  const backup = `${homeRoot}.pre-migration`;
+  if (home !== undefined) {
+    const staged = NodeFS.mkdtempSync(`${backup}.tmp-`);
+    try {
+      let backedUpBytes = 0;
+      for (const relative of managed) {
+        const source = NodePath.join(homeRoot, relative);
+        const size = NodeFS.lstatSync(source).size;
+        if (backedUpBytes + size > TESS_ENTITY_HOME_TOTAL_LIMIT_BYTES) break;
+        const destination = NodePath.join(staged, relative);
+        NodeFS.mkdirSync(NodePath.dirname(destination), { recursive: true });
+        NodeFS.copyFileSync(source, destination, NodeFS.constants.COPYFILE_FICLONE);
+        backedUpBytes += size;
+      }
+      NodeFS.rmSync(backup, { recursive: true, force: true });
+      NodeFS.renameSync(staged, backup);
+    } finally {
+      NodeFS.rmSync(staged, { recursive: true, force: true });
+    }
+  }
+  for (const relative of managed) {
+    if (!incoming.has(relative)) NodeFS.rmSync(NodePath.join(homeRoot, relative), { force: true });
+  }
+  NodeFS.mkdirSync(scratch, { recursive: true, mode: 0o700 });
 };
 
 const conversationsWithPartialReplies = (
@@ -126,6 +206,133 @@ const conversationsWithPartialReplies = (
   return next;
 };
 
+const MERGE_CONFLICT_DIR = ".tess-merge-conflicts";
+const MERGE_CONFLICT_KEEP = 5;
+const MERGE_CONFLICT_TOTAL_BYTES = 64 * 1024 * 1024;
+
+interface MergeConflictFile {
+  readonly id: string;
+  readonly at: string;
+  readonly sourceHostId: string;
+  readonly kind: "settings" | "kernelDatabase";
+  readonly sizeBytes: number;
+  readonly contentJson: string;
+}
+
+const mergeConflictDirFor = (homeRoot: string) => NodePath.join(homeRoot, MERGE_CONFLICT_DIR);
+
+export const listMergeConflictFiles = (
+  homeRoot: string,
+): ReadonlyArray<{
+  readonly id: string;
+  readonly at: string;
+  readonly kind: "settings" | "kernelDatabase";
+  readonly sizeBytes: number;
+}> => {
+  const dir = mergeConflictDirFor(homeRoot);
+  let names: string[];
+  try {
+    names = NodeFS.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const records: Array<{
+    id: string;
+    at: string;
+    kind: "settings" | "kernelDatabase";
+    sizeBytes: number;
+  }> = [];
+  for (const name of names) {
+    // Status reads only the small metadata sidecars, never the full content payloads.
+    if (!name.endsWith(".meta.json")) continue;
+    try {
+      const meta = JSON.parse(NodeFS.readFileSync(NodePath.join(dir, name), "utf8"));
+      records.push({ id: meta.id, at: meta.at, kind: meta.kind, sizeBytes: meta.sizeBytes });
+    } catch {
+      // A partially written metadata file is ignored, never fatal.
+    }
+  }
+  return records.sort((left, right) => left.at.localeCompare(right.at));
+};
+
+const readMergeConflictContent = (homeRoot: string, id: string): string | null => {
+  if (!/^[a-f0-9]{64}$/.test(id)) return null;
+  try {
+    const parsed = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(mergeConflictDirFor(homeRoot), `${id}.json`), "utf8"),
+    ) as MergeConflictFile;
+    return parsed.contentJson;
+  } catch {
+    return null;
+  }
+};
+
+export const writeMergeConflict = (
+  homeRoot: string,
+  input: Omit<MergeConflictFile, "id" | "sizeBytes">,
+) => {
+  const id = NodeCrypto.createHash("sha256")
+    .update(`${input.kind}:${input.contentJson}`)
+    .digest("hex");
+  const sizeBytes = Buffer.byteLength(input.contentJson, "utf8");
+  const record: MergeConflictFile = { ...input, id, sizeBytes };
+  const dir = mergeConflictDirFor(homeRoot);
+  NodeFS.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = NodePath.join(dir, `${id}.json`);
+  // De-dupe by content hash, but keep an existing copy only if it still parses and its hash
+  // matches; a corrupted or torn file is rewritten rather than trusted.
+  let existingValid = false;
+  if (NodeFS.existsSync(file)) {
+    try {
+      const parsed = JSON.parse(NodeFS.readFileSync(file, "utf8"));
+      existingValid =
+        NodeCrypto.createHash("sha256")
+          .update(`${parsed.kind}:${parsed.contentJson}`)
+          .digest("hex") === id;
+    } catch {
+      existingValid = false;
+    }
+  }
+  if (!existingValid) {
+    // Write-temp-fsync-rename so a crash can never leave a half-written copy under the final name.
+    const tmp = NodePath.join(dir, `${id}.json.tmp-${process.pid}`);
+    const fd = NodeFS.openSync(tmp, "w", 0o600);
+    try {
+      NodeFS.writeFileSync(fd, JSON.stringify(record));
+      NodeFS.fsyncSync(fd);
+    } finally {
+      NodeFS.closeSync(fd);
+    }
+    NodeFS.renameSync(tmp, file);
+  }
+  // Metadata sidecar: status reads only this small file, never the big content payload.
+  const metadata = { id, at: input.at, kind: input.kind, sizeBytes };
+  const metaTmp = NodePath.join(dir, `${id}.meta.json.tmp-${process.pid}`);
+  const metaFd = NodeFS.openSync(metaTmp, "w", 0o600);
+  try {
+    NodeFS.writeFileSync(metaFd, JSON.stringify(metadata));
+    NodeFS.fsyncSync(metaFd);
+  } finally {
+    NodeFS.closeSync(metaFd);
+  }
+  NodeFS.renameSync(metaTmp, NodePath.join(dir, `${id}.meta.json`));
+  // Keep the newest five within a 64 MiB total budget.
+  const records = listMergeConflictFiles(homeRoot);
+  let total = records.reduce((sum, entry) => sum + entry.sizeBytes, 0);
+  const kept = records.slice(-MERGE_CONFLICT_KEEP);
+  for (const stale of records.slice(0, Math.max(0, records.length - MERGE_CONFLICT_KEEP))) {
+    NodeFS.rmSync(NodePath.join(dir, `${stale.id}.json`), { force: true });
+    NodeFS.rmSync(NodePath.join(dir, `${stale.id}.meta.json`), { force: true });
+    total -= stale.sizeBytes;
+  }
+  for (const entry of kept) {
+    if (total <= MERGE_CONFLICT_TOTAL_BYTES) break;
+    NodeFS.rmSync(NodePath.join(dir, `${entry.id}.json`), { force: true });
+    NodeFS.rmSync(NodePath.join(dir, `${entry.id}.meta.json`), { force: true });
+    total -= entry.sizeBytes;
+  }
+};
+
 /** The production bridge: runtime memory-in-motion, one consistent kernel database snapshot, and file-backed traces/archives. */
 export const layerRuntimeStateProvider = Layer.effect(
   TessEntityStateProvider,
@@ -142,6 +349,7 @@ export const layerRuntimeStateProvider = Layer.effect(
     const descriptor = yield* environment.getDescriptor;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const snapshotLock = yield* Semaphore.make(1);
     const interruptedTurns = yield* Ref.make<
       ReadonlyArray<{
         turnId: string;
@@ -176,14 +384,7 @@ export const layerRuntimeStateProvider = Layer.effect(
       ) {
         files.push({ relativePath: "sessions.jsonl", absolutePath: sessionsPath });
       }
-      const archiveExists = yield* fs
-        .exists(archiveDir)
-        .pipe(Effect.mapError((cause) => providerError("capture", cause)));
-      const archiveEntries = archiveExists
-        ? yield* fs
-            .readDirectory(archiveDir)
-            .pipe(Effect.mapError((cause) => providerError("capture", cause)))
-        : [];
+      const archiveEntries = (yield* skipMissingArtifact(fs.readDirectory(archiveDir))) ?? [];
       for (const entry of archiveEntries.sort()) {
         if (entry.endsWith(".json")) {
           files.push({
@@ -204,7 +405,7 @@ export const layerRuntimeStateProvider = Layer.effect(
       }
       const voiceStoreRoot = path.join(tessDir, "voice-stores");
       const voiceStoreFiles = yield* Effect.try({
-        try: () => listTessHomeFiles(voiceStoreRoot),
+        try: () => listManagedFiles(voiceStoreRoot, TESS_ENTITY_HOME_TOTAL_LIMIT_BYTES),
         catch: (cause) => providerError("capture", cause),
       });
       for (const relativePath of voiceStoreFiles) {
@@ -215,7 +416,7 @@ export const layerRuntimeStateProvider = Layer.effect(
       }
       const homeRoot = tessHomeRootFor(config.baseDir);
       const homeFiles = yield* Effect.try({
-        try: () => listTessHomeFiles(homeRoot),
+        try: () => listManagedFiles(homeRoot, TESS_ENTITY_HOME_TOTAL_LIMIT_BYTES),
         catch: (cause) => providerError("capture", cause),
       });
       for (const relativePath of homeFiles) {
@@ -226,14 +427,19 @@ export const layerRuntimeStateProvider = Layer.effect(
       }
       const artifacts: TessEntityArtifact[] = [];
       for (const file of files) {
-        const bytes = yield* fs
-          .readFile(file.absolutePath)
-          .pipe(Effect.mapError((cause) => providerError("capture", cause)));
+        const stats = yield* skipMissingArtifact(fs.stat(file.absolutePath));
+        if (stats === undefined) continue;
+        const bytes = yield* skipMissingArtifact(fs.readFile(file.absolutePath));
+        if (bytes === undefined) continue;
+        const mtimeIso = Option.match(stats.mtime, {
+          onNone: () => nowIso,
+          onSome: (mtime) => DateTime.formatIso(DateTime.makeUnsafe(mtime)),
+        });
         artifacts.push({
           path: file.relativePath,
           sha256: NodeCrypto.createHash("sha256").update(bytes).digest("hex"),
           bytesBase64: Buffer.from(bytes).toString("base64"),
-          updatedAt: nowIso,
+          updatedAt: mtimeIso,
         });
       }
       return artifacts;
@@ -296,6 +502,9 @@ export const layerRuntimeStateProvider = Layer.effect(
       }));
       return {
         settings: {
+          ...(settings.tessSettingsReplayReceipts === undefined
+            ? {}
+            : { replayReceipts: settings.tessSettingsReplayReceipts }),
           tessConnectors: portableConnectors,
           tessRuntime: {
             ...settings.tessRuntime,
@@ -338,6 +547,29 @@ export const layerRuntimeStateProvider = Layer.effect(
       ),
     );
 
+    const restoreHomeArtifact = Effect.fn("TessEntityStateProvider.restoreHomeArtifact")(function* (
+      destination: string,
+      directory: string,
+      bytes: Buffer,
+    ) {
+      const existing = yield* fs.readFile(destination).pipe(
+        Effect.catchIf(
+          (cause) => cause.reason._tag === "NotFound",
+          () => Effect.undefined,
+        ),
+      );
+      if (existing !== undefined && bytes.equals(existing)) return;
+      const mode = existing === undefined ? 0o600 : (yield* fs.stat(destination)).mode & 0o777;
+      const tempDirectory = yield* fs.makeTempDirectoryScoped({
+        directory,
+        prefix: ".tess-restore-",
+      });
+      const tempFile = path.join(tempDirectory, "artifact");
+      yield* fs.writeFile(tempFile, bytes, { mode: 0o600 });
+      yield* fs.chmod(tempFile, mode);
+      yield* fs.rename(tempFile, destination);
+    }, Effect.scoped);
+
     const restoreArtifacts = Effect.fn("TessEntityStateProvider.restoreArtifacts")(
       function* (artifacts: ReadonlyArray<TessEntityArtifact>) {
         const tessDir = path.join(config.stateDir, "tess");
@@ -364,6 +596,12 @@ export const layerRuntimeStateProvider = Layer.effect(
                 return yield* providerError("restore", `Unsafe artifact path ${artifact.path}`);
               }
               const bytes = Buffer.from(artifact.bytesBase64, "base64");
+              if (homeArtifact && bytes.length > HOME_FILE_LIMIT_BYTES) {
+                return yield* providerError(
+                  "restore",
+                  `Tess home artifact ${artifact.path} exceeds 8 MiB.`,
+                );
+              }
               const actual = NodeCrypto.createHash("sha256").update(bytes).digest("hex");
               if (actual !== artifact.sha256) {
                 return yield* providerError(
@@ -404,24 +642,27 @@ export const layerRuntimeStateProvider = Layer.effect(
         }
 
         const homeRoot = tessHomeRootFor(config.baseDir);
-        const hasHomeArtifacts = decoded.some(({ artifact }) =>
-          artifact.path.startsWith(HOME_ARTIFACT_PREFIX),
+        const homeArtifacts = new Set(
+          decoded
+            .filter(({ artifact }) => artifact.path.startsWith(HOME_ARTIFACT_PREFIX))
+            .map(({ artifact }) => artifact.path.slice(HOME_ARTIFACT_PREFIX.length)),
         );
-        if (hasHomeArtifacts && NodeFS.existsSync(homeRoot)) {
+        if (homeArtifacts.size > 0) {
           yield* Effect.try({
-            try: () => {
-              const backup = `${homeRoot}.pre-migration-${Date.now()}`;
-              NodeFS.renameSync(homeRoot, backup);
-            },
+            try: () => prepareRestoredTessHome(homeRoot, homeArtifacts),
             catch: (cause) => providerError("restore", cause),
           });
         }
         for (const { artifact, bytes } of decoded) {
-          const destination = artifact.path.startsWith(HOME_ARTIFACT_PREFIX)
+          const homeArtifact = artifact.path.startsWith(HOME_ARTIFACT_PREFIX);
+          const destination = homeArtifact
             ? path.join(homeRoot, artifact.path.slice(HOME_ARTIFACT_PREFIX.length))
             : path.join(tessDir, artifact.path);
-          yield* fs.makeDirectory(path.dirname(destination), { recursive: true });
-          yield* fs.writeFile(destination, bytes);
+          const directory = path.dirname(destination);
+          yield* fs.makeDirectory(directory, { recursive: true });
+          yield* homeArtifact
+            ? restoreHomeArtifact(destination, directory, bytes)
+            : fs.writeFile(destination, bytes);
         }
       },
       Effect.mapError((cause) =>
@@ -429,59 +670,67 @@ export const layerRuntimeStateProvider = Layer.effect(
       ),
     );
 
-    const restore = Effect.fn("TessEntityStateProvider.restore")(function* (
-      state: TessEntityPortableState,
-    ) {
-      yield* runtime
-        .importPortableState({
-          conversations: conversationsWithPartialReplies(state.conversations, state.partialReplies),
-          pendingConfirmations: state.pendingConfirmations,
-          activeTurns: [],
-        })
-        .pipe(Effect.mapError((cause) => providerError("restore", cause)));
-      yield* proactive
-        .importState(state.proactive)
-        .pipe(Effect.mapError((cause) => providerError("restore", cause)));
-      yield* live
-        .importState(state.live)
-        .pipe(Effect.mapError((cause) => providerError("restore", cause)));
-      if (state.kernelDatabase !== undefined) {
-        yield* kernel
-          .run((stores) => restoreTessDatabaseSnapshot(stores.database, state.kernelDatabase!))
-          .pipe(Effect.mapError((cause) => providerError("restore", cause)));
-      }
-      yield* restoreArtifacts(state.artifacts);
-      if (state.settings !== undefined) {
-        yield* serverSettings
-          .updateSettings({
-            tessRuntime: state.settings.tessRuntime,
-            ...(state.settings.tessConnectors === undefined
-              ? {}
-              : { tessConnectors: state.settings.tessConnectors }),
-            tessOwnerSettingsMigrationRevision: state.settings.tessOwnerSettingsMigrationRevision,
-            tessVoiceHudEnabled: state.settings.tessVoiceHudEnabled,
-            tessWakeWordEnabled: state.settings.tessWakeWordEnabled,
-            tessWakeWordSensitivity: state.settings.tessWakeWordSensitivity,
-            tessAutoSpeakResponses: state.settings.tessAutoSpeakResponses,
-            tessFastRuntimeEnabled: state.settings.tessFastRuntimeEnabled,
-            tessVoiceProfile: state.settings.tessVoiceProfile,
-            tessModelSelection: state.settings.tessModelSelection,
-            tessWakeModel: state.settings.tessWakeModel,
-            ttsModelId: state.settings.ttsModelId,
-            ttsOutputTier: state.settings.ttsOutputTier,
-            ttsVoiceId: state.settings.ttsVoiceId,
-            ttsRate: state.settings.ttsRate,
-            ...(state.settings.ttsDirectionEnabled === undefined
-              ? {}
-              : { ttsDirectionEnabled: state.settings.ttsDirectionEnabled }),
-            ttsModelUnloadTimeout: state.settings.ttsModelUnloadTimeout,
+    const restore = Effect.fn("TessEntityStateProvider.restore")(
+      function* (state: TessEntityPortableState) {
+        yield* runtime
+          .importPortableState({
+            conversations: conversationsWithPartialReplies(
+              state.conversations,
+              state.partialReplies,
+            ),
+            pendingConfirmations: state.pendingConfirmations,
+            activeTurns: [],
           })
           .pipe(Effect.mapError((cause) => providerError("restore", cause)));
-      }
-    });
+        yield* proactive
+          .importState(state.proactive)
+          .pipe(Effect.mapError((cause) => providerError("restore", cause)));
+        yield* live
+          .importState(state.live)
+          .pipe(Effect.mapError((cause) => providerError("restore", cause)));
+        if (state.kernelDatabase !== undefined) {
+          yield* kernel
+            .run((stores) => restoreTessDatabaseSnapshot(stores.database, state.kernelDatabase!))
+            .pipe(Effect.mapError((cause) => providerError("restore", cause)));
+        }
+        yield* restoreArtifacts(state.artifacts);
+        if (state.settings !== undefined) {
+          yield* serverSettings
+            .updateSettings(
+              {
+                tessRuntime: state.settings.tessRuntime,
+                ...(state.settings.tessConnectors === undefined
+                  ? {}
+                  : { tessConnectors: state.settings.tessConnectors }),
+                tessOwnerSettingsMigrationRevision:
+                  state.settings.tessOwnerSettingsMigrationRevision,
+                tessVoiceHudEnabled: state.settings.tessVoiceHudEnabled,
+                tessWakeWordEnabled: state.settings.tessWakeWordEnabled,
+                tessWakeWordSensitivity: state.settings.tessWakeWordSensitivity,
+                tessAutoSpeakResponses: state.settings.tessAutoSpeakResponses,
+                tessFastRuntimeEnabled: state.settings.tessFastRuntimeEnabled,
+                tessVoiceProfile: state.settings.tessVoiceProfile,
+                tessModelSelection: state.settings.tessModelSelection,
+                tessWakeModel: state.settings.tessWakeModel,
+                ttsModelId: state.settings.ttsModelId,
+                ttsOutputTier: state.settings.ttsOutputTier,
+                ttsVoiceId: state.settings.ttsVoiceId,
+                ttsRate: state.settings.ttsRate,
+                ...(state.settings.ttsDirectionEnabled === undefined
+                  ? {}
+                  : { ttsDirectionEnabled: state.settings.ttsDirectionEnabled }),
+                ttsModelUnloadTimeout: state.settings.ttsModelUnloadTimeout,
+              },
+              { restoreReplayReceipts: state.settings.replayReceipts ?? {} },
+            )
+            .pipe(Effect.mapError((cause) => providerError("restore", cause)));
+        }
+      },
+      (effect) => snapshotLock.withPermit(effect),
+    );
 
     return TessEntityStateProvider.of({
-      capture,
+      capture: snapshotLock.withPermit(capture),
       restore,
       quiesce: Effect.gen(function* () {
         const portableRuntime = yield* runtime.quiesceForMigration.pipe(
@@ -496,6 +745,24 @@ export const layerRuntimeStateProvider = Layer.effect(
       deactivate: runtime
         .setMigrationMode(true)
         .pipe(Effect.mapError((cause) => providerError("deactivate", cause))),
+      recordOfflineMergeConflict: Effect.fn("TessEntityStateProvider.recordOfflineMergeConflict")(
+        (input) =>
+          Effect.try({
+            try: () => writeMergeConflict(tessHomeRootFor(config.baseDir), input),
+            catch: (cause) => providerError("capture", cause),
+          }),
+      ),
+      listOfflineMergeConflicts: Effect.try({
+        try: () => listMergeConflictFiles(tessHomeRootFor(config.baseDir)),
+        catch: (cause) => providerError("capture", cause),
+      }),
+      readOfflineMergeConflict: Effect.fn("TessEntityStateProvider.readOfflineMergeConflict")(
+        (id) =>
+          Effect.try({
+            try: () => readMergeConflictContent(tessHomeRootFor(config.baseDir), id),
+            catch: (cause) => providerError("capture", cause),
+          }),
+      ),
       exportConnectorSecrets: Effect.gen(function* () {
         const settings = yield* serverSettings.getSettings;
         const slots: Array<{ secretName: string; value: string }> = [];

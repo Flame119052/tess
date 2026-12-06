@@ -13,6 +13,7 @@ import type {
 
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 import { TessCallerDevicesSection } from "./TessCallerDevicesSection";
 
@@ -67,7 +68,7 @@ export function TessMachinesSettings() {
   const moveReadinessId = useId();
   const failoverReadinessId = useId();
 
-  const refresh = async () => {
+  const refresh = useStableCallback(async () => {
     try {
       const [nextStatus, hostResponse, tailscale, nextAuth, audit] = await Promise.all([
         get<TessEntityStatus>("/api/tess/entity/status"),
@@ -91,7 +92,7 @@ export function TessMachinesSettings() {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
-  };
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the machine roster synchronized with the server's live entity ownership state while this page is mounted.
   useEffect(() => {
@@ -304,6 +305,15 @@ export function TessMachinesSettings() {
         </div>
       ) : null}
 
+      {status?.heartbeatError ? (
+        <div
+          role="status"
+          className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm"
+        >
+          {gt`Tess could not sync her state. She will retry. ${{ detail: status.heartbeatError }}`}
+        </div>
+      ) : null}
+
       <SettingsSection title={gt`Automatic behavior`}>
         <div className="flex flex-wrap gap-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -370,11 +380,11 @@ export function TessMachinesSettings() {
             ))}
           </select>
           <p className="mt-1 text-xs text-muted-foreground">
-            <T>
-              The active machine continuously syncs Tess to this box first. If the active machine
-              drops, the box resumes her latest copy; when the machine returns, it can bring Tess
-              back without losing offline turns.
-            </T>
+            {status?.leaseRule === "preferred"
+              ? gt`With two voting machines, the always-on box can keep writing by itself. The other machine needs its vote to write.`
+              : status?.leaseRule === "confirming_preferred"
+                ? gt`Both machines must confirm the always-on box before it can write by itself.`
+                : gt`A machine needs votes from a majority of the voting machines to write. The always-on box receives its copy first.`}
           </p>
           {failoverHost === undefined ? null : (
             <p className="mt-1 text-xs text-muted-foreground">

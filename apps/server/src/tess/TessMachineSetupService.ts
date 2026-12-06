@@ -34,7 +34,11 @@ export class TessMachineSetupError extends Schema.TaggedError<TessMachineSetupEr
     step: Schema.String,
     detail: Schema.String,
   },
-) {}
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
 
 const baseSteps = [
   { id: "install", label: "Install or update Tess" },
@@ -308,7 +312,7 @@ export const layer: Layer.Layer<
         : next;
     });
 
-    const status = computeStatus(readJson(setupPath));
+    const status = Effect.sync(() => readJson(setupPath)).pipe(Effect.flatMap(computeStatus));
 
     const save = (setup: TessEntityMachineSetup) =>
       Effect.try({
@@ -480,13 +484,18 @@ export const layer: Layer.Layer<
         mark(id, "running", null).pipe(
           Effect.andThen(effect),
           Effect.flatMap((detail) => mark(id, "completed", detail)),
-          Effect.catch((error) =>
-            mark(id, "failed", error.detail).pipe(
+          Effect.catch((error) => {
+            setup = {
+              ...setup,
+              state: "setup_failed",
+              detail: error.detail,
+            };
+            return mark(id, "failed", error.detail).pipe(
               Effect.andThen(
                 Effect.fail(new TessMachineSetupError({ step: id, detail: error.detail })),
               ),
-            ),
-          ),
+            );
+          }),
         );
 
       yield* runStep(

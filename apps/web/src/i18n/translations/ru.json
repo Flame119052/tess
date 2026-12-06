@@ -20741,7 +20741,6 @@
   "3f4ce8ead5ea09be": "Move away from heavily loaded machines automatically",
   "d6775827d73c1993": "Delay shutdown while Tess is active",
   "178073796f9b8444": "Always-on failover box",
-  "dcec4e65cd5770c2": "The active machine continuously syncs Tess to this box first. If the active machine drops, the box resumes her latest copy; when the machine returns, it can bring Tess back without losing offline turns.",
   "c6f94b6babde95d6": "Automatic moves never start while Tess is actively replying. Pins always win.",
   "f0b9712c8eb127ae": "Shutdown guarantees: macOS can delay termination and show the Tess handoff prompt, but the user or OS can still force quit. Windows can be asked to wait at query-session-end and shows Tess as the blocking app; Electron cannot provide Tess's custom block reason, and Windows may force the session closed. Linux uses a best-effort inhibitor where the desktop honors it. No operating system guarantees a graceful handoff.",
   "298ff7a5cf4e2568": "Unavailable",
@@ -24051,5 +24050,13 @@
   "8a7fde7c3ead39fc": "Гид по ревью готов",
   "6d7f7e9d1c304fbf": "Не удалось создать гид по ревью",
   "3c0251c48f1b09b1": "Открыть гид",
-  "f105ebba00bd4f07": "Не удалось запустить гид по ревью"
+  "f105ebba00bd4f07": "Не удалось запустить гид по ревью",
+  "a69ca779f96f25ab": [
+    "Tess не удалось синхронизировать своё состояние. Она попробует снова. ",
+    ["detail"]
+  ],
+  "2e20f48aff40b8de": "Если голосуют две машины, постоянно включённая машина может продолжать запись самостоятельно. Другой машине для записи нужен её голос.",
+  "083fe854f2d4d493": "Прежде чем постоянно включённая машина сможет записывать самостоятельно, обе машины должны её подтвердить.",
+  "3635c42eebe69486": "Для записи нужны голоса большинства голосующих машин. Постоянно включённая машина получает копию первой.",
+  "ac07584e401ef82e": "Чат через CLI по подписке работает на активной машине Tess. Чтобы выполнять чат на другой машине, настройте модель с доступом через API."
 }

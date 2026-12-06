@@ -210,9 +210,10 @@ import {
   overlayTessSettings,
   partitionTessSettingsPatch,
   readActiveTessSettingsIfInactive,
-  updateActiveTessSettingsIfInactive,
+  routeTessSettingsWrite,
 } from "./tess/settingsAccess.ts";
 import { TessActiveHostProxy } from "./tess/activeHostProxy.ts";
+import { TessSettingsOutbox } from "./tess/TessSettingsOutbox.ts";
 import { invalidateSettingsSecrets } from "./sourceControl/sourceControlHostSecrets.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
@@ -1626,7 +1627,10 @@ export const layerWsRpc = (
       const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const tessActiveHost = yield* TessActiveHostProxy;
-      const tessSettingsAccessContext = yield* Effect.context<TessActiveHostProxy>();
+      const tessSettingsOutbox = yield* TessSettingsOutbox;
+      const tessSettingsAccessContext = yield* Effect.context<
+        TessActiveHostProxy | TessSettingsOutbox
+      >();
       const presentServerSettings = Effect.fn("ws.presentServerSettings")(function* (
         settings: Parameters<typeof ServerSettings.redactServerSettingsForClient>[0],
       ) {
@@ -1634,7 +1638,9 @@ export const layerWsRpc = (
           Effect.provide(tessSettingsAccessContext),
         );
         return ServerSettings.redactServerSettingsForClient(
-          active === null ? settings : overlayTessSettings(settings, active),
+          yield* tessSettingsOutbox.present(
+            active === null ? settings : overlayTessSettings(settings, active),
+          ),
           settingsClient,
         );
       });
@@ -3005,24 +3011,26 @@ export const layerWsRpc = (
               : undefined;
             const nextPatch = { ...patch, ...(deviceHosts ? { deviceHosts } : {}) };
             const { tessPatch, localPatch, hasTessPatch } = partitionTessSettingsPatch(nextPatch);
-            const activeTessSettings = hasTessPatch
-              ? yield* updateActiveTessSettingsIfInactive(tessPatch).pipe(
+            const tessWrite = hasTessPatch
+              ? yield* routeTessSettingsWrite(tessPatch).pipe(
                   Effect.provide(tessSettingsAccessContext),
                 )
-              : null;
-            const patchForLocal =
-              activeTessSettings === null
-                ? nextPatch
-                : { ...localPatch, ...(deviceHosts ? { deviceHosts } : {}) };
+              : { kind: "local" as const };
+            const patchForLocal = tessWrite.kind === "local" ? nextPatch : localPatch;
             const settings = yield* providerInstanceMutation === undefined
-              ? serverSettings.updateSettings(patchForLocal)
+              ? Object.keys(patchForLocal).length === 0
+                ? serverSettings.getSettings
+                : serverSettings.updateSettings(patchForLocal)
               : serverSettings.updateProviderInstance(providerInstanceMutation, patchForLocal);
-            if (activeTessSettings === null && hasTessPatch) {
-              yield* tessActiveHost
-                .publishLocalState({ waitForReplication: true })
-                .pipe(Effect.option);
-            }
-            return yield* presentServerSettings(settings);
+            if (!hasTessPatch) return yield* presentServerSettings(settings);
+            const acknowledged =
+              tessWrite.kind === "forwarded"
+                ? overlayTessSettings(settings, tessWrite.settings)
+                : settings;
+            return ServerSettings.redactServerSettingsForClient(
+              yield* tessSettingsOutbox.present(acknowledged),
+              settingsClient,
+            );
           }),
         [WS_METHODS.identityStatus]: (_input) => identityVerification.status,
         [WS_METHODS.identityEnroll]: (input) => identityVerification.enroll(input),
@@ -4028,6 +4036,7 @@ export const layer = Layer.unwrap(
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const peerLinks = yield* PeerLinks.PeerLinks;
     const tessActiveHost = yield* TessActiveHostProxy;
+    const tessSettingsOutbox = yield* TessSettingsOutbox;
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
@@ -4111,7 +4120,12 @@ export const layer = Layer.unwrap(
                 ),
               ),
               Layer.provide(Layer.succeed(PeerLinks.PeerLinks, peerLinks)),
-              Layer.provide(Layer.succeed(TessActiveHostProxy, tessActiveHost)),
+              Layer.provide(
+                Layer.merge(
+                  Layer.succeed(TessActiveHostProxy, tessActiveHost),
+                  Layer.succeed(TessSettingsOutbox, tessSettingsOutbox),
+                ),
+              ),
               Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),
               Layer.provide(Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay)),
               Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),

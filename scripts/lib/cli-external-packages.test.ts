@@ -47,6 +47,26 @@ describe("shouldBundleCliDependency", () => {
   });
 });
 
+it.effect("stages the packages the speech worker resolves from the installed archive", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const server = decodeManifest(
+      yield* fileSystem.readFileString(
+        path.resolve(
+          path.dirname(NodeURL.fileURLToPath(import.meta.url)),
+          "../../apps/server/package.json",
+        ),
+      ),
+    );
+
+    assert.containsAllKeys(selectCliRuntimeExternalDependencies(server.dependencies ?? {}), [
+      "onnxruntime-node",
+      "phonemizer",
+    ]);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it.layer(NodeServices.layer)("external package dependency closure", (it) => {
   // Read the pnpm store directly: isolation hides transitive names and exports maps can block package.json.
   const readInstalledPackages = Effect.gen(function* () {

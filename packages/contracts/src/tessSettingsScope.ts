@@ -55,6 +55,13 @@ export const TESS_SETTING_SCOPE_ENTRIES = [
   },
   {
     surface: "server",
+    key: "tessSettingsReplayReceipts",
+    scope: "follows_tess",
+    reason:
+      "The highest settings write applied per origin is part of her portable settings and must survive a machine move.",
+  },
+  {
+    surface: "server",
     key: "tessVoiceHudEnabled",
     scope: "follows_tess",
     reason:

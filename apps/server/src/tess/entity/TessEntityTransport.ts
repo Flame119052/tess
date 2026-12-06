@@ -46,6 +46,7 @@ import {
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
@@ -55,6 +56,15 @@ import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as IdentityVerification from "../../identity/IdentityVerificationService.ts";
 import { secretHandoffPreparePayload, signEntityPeerRequest } from "./peerProof.ts";
+
+const decodePeerRefusal = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      error: Schema.optionalKey(Schema.Unknown),
+      message: Schema.optionalKey(Schema.Unknown),
+    }),
+  ),
+);
 
 export class TessEntityTransportError extends Schema.TaggedError<
   TessEntityTransportError,
@@ -73,7 +83,10 @@ export interface TessEntityTransportShape {
   readonly heartbeat: (
     target: TessEntityHost,
     heartbeat: TessEntityHeartbeat,
-  ) => Effect.Effect<void, TessEntityTransportError>;
+  ) => Effect.Effect<
+    { readonly receivedAtMs: number; readonly processingMs: number },
+    TessEntityTransportError
+  >;
   readonly writeLease: (
     target: TessEntityHost,
     lease: TessEntityLease,
@@ -191,11 +204,15 @@ export const layerHttp = Layer.effect(
             Effect.mapError((error) => unavailable(target, operation, error.message)),
           );
           if (response.status === 401 || response.status === 403) {
-            return yield* unavailable(
-              target,
-              operation,
-              "The peer rejected the linked-environment credential.",
-            );
+            const refusal = yield* decodePeerRefusal(text).pipe(Effect.option);
+            const fields = Option.getOrUndefined(refusal);
+            const detail =
+              [fields?.message, fields?.error]
+                .find(
+                  (value): value is string => typeof value === "string" && value.trim().length > 0,
+                )
+                ?.trim() ?? "The peer rejected the linked-environment credential.";
+            return yield* unavailable(target, operation, detail.slice(0, 240));
           }
           if (response.status < 200 || response.status >= 300) {
             return yield* unavailable(
@@ -217,7 +234,17 @@ export const layerHttp = Layer.effect(
 
     return TessEntityTransport.of({
       heartbeat: (target, heartbeat) =>
-        ack("heartbeat", target, TESS_ENTITY_PEER_HEARTBEAT_PATH, heartbeat),
+        post(
+          "heartbeat",
+          target,
+          TESS_ENTITY_PEER_HEARTBEAT_PATH,
+          heartbeat,
+          // Older peers omit processingMs; treat it as zero so mixed versions keep heartbeating.
+          Schema.Struct({
+            receivedAtMs: Schema.Int,
+            processingMs: Schema.optionalKey(Schema.Int),
+          }),
+        ).pipe(Effect.map((receipt) => ({ ...receipt, processingMs: receipt.processingMs ?? 0 }))),
       writeLease: (target, lease) =>
         post(
           "writeLease",

@@ -18249,7 +18249,6 @@
   "3f4ce8ead5ea09be": "Move away from heavily loaded machines automatically",
   "d6775827d73c1993": "Delay shutdown while Tess is active",
   "178073796f9b8444": "Always-on failover box",
-  "dcec4e65cd5770c2": "The active machine continuously syncs Tess to this box first. If the active machine drops, the box resumes her latest copy; when the machine returns, it can bring Tess back without losing offline turns.",
   "c6f94b6babde95d6": "Automatic moves never start while Tess is actively replying. Pins always win.",
   "f0b9712c8eb127ae": "Shutdown guarantees: macOS can delay termination and show the Tess handoff prompt, but the user or OS can still force quit. Windows can be asked to wait at query-session-end and shows Tess as the blocking app; Electron cannot provide Tess's custom block reason, and Windows may force the session closed. Linux uses a best-effort inhibitor where the desktop honors it. No operating system guarantees a graceful handoff.",
   "298ff7a5cf4e2568": "Unavailable",
@@ -21142,5 +21141,10 @@
   "8a7fde7c3ead39fc": "审查导览已就绪",
   "6d7f7e9d1c304fbf": "审查导览生成失败",
   "3c0251c48f1b09b1": "打开导览",
-  "f105ebba00bd4f07": "无法开始生成审查导览"
+  "f105ebba00bd4f07": "无法开始生成审查导览",
+  "a69ca779f96f25ab": ["Tess 无法同步她的状态，将重试。", ["detail"]],
+  "2e20f48aff40b8de": "有两台投票机器时，常开机器可以独自继续写入。另一台机器需要它投票才能写入。",
+  "083fe854f2d4d493": "两台机器都必须确认常开机器，它才能独自写入。",
+  "3635c42eebe69486": "机器需要获得多数投票机器的同意才能写入。常开机器会最先收到副本。",
+  "ac07584e401ef82e": "订阅 CLI 聊天会在 Tess 的当前活动机器上运行。要将聊天交给其他机器运行，请配置 API 模型。"
 }

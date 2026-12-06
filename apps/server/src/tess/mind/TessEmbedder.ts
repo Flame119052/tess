@@ -1,11 +1,13 @@
 // @effect-diagnostics nodeBuiltinImport:off -- onnxruntime and the tokenizer load from local files synchronously; this is a plain adapter, not Effect code.
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 
 import { loadWordPieceVocab, wordPieceIds, type WordPieceVocab } from "@t3tools/tess-kernel";
 
 type Ort = typeof import("onnxruntime-node");
 type Session = Awaited<ReturnType<Ort["InferenceSession"]["create"]>>;
+const requireOrt = NodeModule.createRequire(import.meta.url);
 
 // bge-small-en-v1.5 retrieval convention: queries carry this instruction, passages do not.
 const BGE_QUERY_PREFIX = "Represent this sentence for searching relevant passages: ";
@@ -36,7 +38,7 @@ export class TessEmbedder {
   }
 
   static async load(modelDir: string, options: { readonly quantized?: boolean } = {}) {
-    const ort = (await import("onnxruntime-node")) as Ort;
+    const ort = requireOrt("onnxruntime-node") as Ort;
     const file = NodePath.join(
       modelDir,
       "onnx",

@@ -43,6 +43,8 @@ export const TESS_ENTITY_TAILSCALE_PATH = "/api/tess/entity/tailscale";
 export const TESS_ENTITY_TAILSCALE_CONNECT_PATH = "/api/tess/entity/tailscale/connect";
 export const TESS_ENTITY_TAILSCALE_PAIR_PATH = "/api/tess/entity/tailscale/pair";
 export const TESS_ENTITY_POLICY_PATH = "/api/tess/entity/policy";
+export const TESS_ENTITY_OFFLINE_MERGE_CONFLICT_EXPORT_PATH =
+  "/api/tess/entity/offline-merge-conflict-export";
 export const TESS_ENTITY_HOST_APPROVE_PATH = "/api/tess/entity/host/approve";
 export const TESS_ENTITY_HOST_UNAPPROVE_PATH = "/api/tess/entity/host/unapprove";
 export const TESS_ENTITY_MEMBERSHIP_PATH = "/api/tess/entity/membership";
@@ -77,6 +79,7 @@ export const TESS_ENTITY_PEER_TTS_SYNTHESIZE_PATH = "/api/tess/entity/peer/tts-s
 export const TessEntityActiveHostOperation = Schema.Literals([
   "settingsGet",
   "settingsUpdate",
+  "settingsReplay",
   "ttsStatus",
   "ttsModels",
   "ttsDownloadModel",
@@ -167,6 +170,9 @@ export const TessEntitySecretHandoffRequest = Schema.Struct({
   nonceBase64: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
   ciphertextBase64: TrimmedNonEmptyString.check(Schema.isMaxLength(64_000)),
   tagBase64: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  // Why the secrets are crossing; the receiver checks it against its own membership view.
+  // Absent from older senders, which the receiver treats as routine failover sync.
+  purpose: Schema.optionalKey(Schema.Literals(["move", "failover"])),
 });
 export type TessEntitySecretHandoffRequest = typeof TessEntitySecretHandoffRequest.Type;
 
@@ -513,6 +519,10 @@ export const TessEntityKernelDatabaseSnapshot = Schema.Struct({
 export type TessEntityKernelDatabaseSnapshot = typeof TessEntityKernelDatabaseSnapshot.Type;
 
 /** A file beneath Tess's durable state directory, encoded for snapshot/log shipping. */
+// Total byte cap for the home files a migration snapshot can carry. Capture enforces it,
+// and the offline merge validates the union against it before mutating anything.
+export const TESS_ENTITY_HOME_TOTAL_LIMIT_BYTES = 24 * 1024 * 1024;
+
 export const TessEntityArtifact = Schema.Struct({
   path: TrimmedNonEmptyString.check(Schema.isMaxLength(500)),
   sha256: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
@@ -557,7 +567,11 @@ export const TessEntityLiveState = Schema.Struct({
 export type TessEntityLiveState = typeof TessEntityLiveState.Type;
 
 export const TessEntityMigrationPolicy = Schema.Struct({
-  /** Preferred always-on standby. Null keeps failover open to every approved voter. */
+  /**
+   * Preferred always-on standby. Null keeps failover open to every approved voter; for
+   * connector-secret sync the single other approved voter is then the implicit failover
+   * host, and with two or more no secrets sync until a failover machine is picked.
+   */
   failoverHostId: Schema.NullOr(TessEntityHostId).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -628,8 +642,16 @@ export const TESS_ENTITY_PERSONALITY_ARTIFACTS = [
  * deliberately not captured under this prefix. */
 export const TESS_ENTITY_VOICE_STORE_ARTIFACT_PREFIX = "voice-stores/";
 
+/** The highest settings write applied from each origin follows the settings during a handoff. */
+export const TessSettingsReplayReceipts = Schema.Record(
+  EnvironmentId,
+  Schema.Int.check(Schema.isGreaterThan(0)),
+);
+export type TessSettingsReplayReceipts = typeof TessSettingsReplayReceipts.Type;
+
 /** Server-owned settings that are part of Tess herself rather than the machine she is using. */
 export const TessEntityPortableSettings = Schema.Struct({
+  replayReceipts: Schema.optionalKey(TessSettingsReplayReceipts),
   tessRuntime: TessRuntimeConfig,
   tessConnectors: Schema.optionalKey(Schema.Array(TessConnectorConfig)),
   tessOwnerSettingsMigrationRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
@@ -724,8 +746,39 @@ export const TessEntityStatus = Schema.Struct({
   localStateVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   migration: Schema.NullOr(TessMigrationRecord),
   follow: TessEntityClientFollow,
+  leaseRule: Schema.optionalKey(Schema.Literals(["majority", "preferred", "confirming_preferred"])),
+  heartbeatError: Schema.optionalKey(Schema.NullOr(Schema.String)),
   membership: Schema.optionalKey(TessEntityMembership),
   policy: Schema.optionalKey(TessEntityMigrationPolicy),
+  // Count of divergent offline settings/kernel copies the merge could not take
+  // (committed wins); the discarded copies are kept on the active host.
+  offlineMergeConflicts: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        at: Schema.String,
+        kind: Schema.Literals(["settings", "kernelDatabase"]),
+        sizeBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      }),
+    ),
+  ),
+  // Set when connector secrets sync nowhere because no failover host is configured and
+  // several approved voters make the target ambiguous.
+  failoverSecretsWarning: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  // Set when a measured peer clock offset exceeds the lease skew margin and solo lease
+  // takeover is refused as unsafe.
+  clockSkewWarning: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  // The last offline merge rejected before mutation, kept after the batch drops so the
+  // operator can see why a branch never lands. Null when nothing was rejected.
+  offlineMergeRejection: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        at: Schema.String,
+        reason: Schema.String,
+        sizeBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      }),
+    ),
+  ),
 });
 export type TessEntityStatus = typeof TessEntityStatus.Type;
 
@@ -1040,6 +1093,9 @@ export const TessEntityAuthVerifyResponse = Schema.Struct({
 export type TessEntityAuthVerifyResponse = typeof TessEntityAuthVerifyResponse.Type;
 
 export const TessEntityHeartbeat = Schema.Struct({
+  // Sender clock reading at send time. Peers use it for round-trip clock-offset estimates:
+  // entity safety assumes clocks across machines differ by less than the lease skew margin.
+  sentAtMs: Schema.optionalKey(Schema.Int),
   host: TessEntityHost,
   lease: Schema.NullOr(TessEntityLease),
   pin: TessEntityPin,
@@ -1119,6 +1175,7 @@ export const TessEntityActivateRequest = Schema.Struct({
   lease: TessEntityLease,
   expectedStateVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   migrationId: TrimmedNonEmptyString,
+  migration: Schema.optionalKey(TessMigrationRecord),
 });
 export type TessEntityActivateRequest = typeof TessEntityActivateRequest.Type;
 

@@ -289,7 +289,7 @@ const layerUnauthenticated = Layer.mock(EnvironmentAuth.EnvironmentAuth)({
 const layerEntityTransportTest = Layer.succeed(
   TessEntityTransport.TessEntityTransport,
   TessEntityTransport.TessEntityTransport.of({
-    heartbeat: () => Effect.void,
+    heartbeat: () => Effect.succeed({ receivedAtMs: 0, processingMs: 0 }),
     writeLease: () => Effect.succeed({ accepted: true, highestGeneration: 0, reason: null }),
     writePin: () => Effect.succeed({ accepted: true, highestRevision: 0, reason: null }),
     writeMembership: () => Effect.succeed({ accepted: true, highestEpoch: 0, reason: null }),
@@ -453,6 +453,7 @@ const withServer = <A, E>(
     readonly peerEnvironmentId?: string;
     readonly refuseOwnerPresence?: boolean;
     readonly captureMemories?: boolean;
+    readonly entityStandby?: boolean;
     readonly activity?: Partial<
       TessActivityAwarenessService.TessActivityAwarenessService["Service"]
     >;
@@ -603,7 +604,16 @@ const withServer = <A, E>(
       Layer.provide(layerFacePassIdentity),
     );
     const layerRoutes = TessHttp.layer.pipe(
-      Layer.provideMerge(layerEntityTest(directory)),
+      Layer.provideMerge(
+        input.entityStandby === true
+          ? layerEntityTest(directory)
+          : Layer.effectDiscard(
+              TessEntityService.TessEntityService.pipe(
+                Effect.flatMap((entity) => entity.recoverNow),
+                Effect.orDie,
+              ),
+            ).pipe(Layer.provideMerge(layerEntityTest(directory))),
+      ),
       Layer.provideMerge(TessEntityAuthService.layerWithStateDir(directory)),
       Layer.provideMerge(layerRuntime),
       Layer.provideMerge(TessConnectorService.layerTest()),
@@ -695,6 +705,18 @@ describe("Tailscale Tess discovery", () => {
       "https://paperclip-vps.tail56a61a.ts.net",
       "http://paperclip-vps.tail56a61a.ts.net:3773",
       "http://paperclip-vps.tail56a61a.ts.net:13773",
+    ]);
+  });
+
+  it("limits probing to configured ports when TESS_ENTITY_TAILSCALE_PROBE_PORTS is set", () => {
+    expect(
+      TessHttp.tailscaleTessProbeBaseUrls(
+        { tailscaleName: "paperclip-vps.tail56a61a.ts.net." },
+        "18773, 443, invalid, 18773",
+      ),
+    ).toEqual([
+      "http://paperclip-vps.tail56a61a.ts.net:18773",
+      "https://paperclip-vps.tail56a61a.ts.net",
     ]);
   });
 });
@@ -806,6 +828,20 @@ describe("Tess runtime routes", () => {
           },
         });
         expect(status.toolNames).toContain("get_current_time");
+      }),
+    ),
+  );
+
+  it.effect("serves replica memory reads while refusing writes without a lease", () =>
+    withServer({ replies: [], entityStandby: true }, ({ call }) =>
+      Effect.gen(function* () {
+        const read = yield* Effect.promise(() => call(TESS_RUNTIME_MEMORY_PATH));
+        expect(read.status).toBe(200);
+        const write = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_MEMORY_PATH, { text: "standby write" }, call),
+        );
+        expect(write.status).toBe(409);
+        expect(yield* Effect.promise(() => write.json())).toMatchObject({ error: "not_active" });
       }),
     ),
   );
@@ -1118,6 +1154,17 @@ describe("Tess runtime routes", () => {
         );
         expect(response.status).toBe(401);
         expect(yield* Effect.promise(() => response.json())).toEqual({ error: "unauthorized" });
+      }),
+    ),
+  );
+
+  it.effect("refuses unauthenticated offline-merge conflict export", () =>
+    withServer({ replies: [], unauthenticated: true }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() =>
+          call("/api/tess/entity/offline-merge-conflict-export?id=abc"),
+        );
+        expect(response.status).toBe(401);
       }),
     ),
   );
@@ -1698,7 +1745,7 @@ describe("Tess runtime routes", () => {
   );
 
   it.effect("serves the Tess entity status, hosts, pin, log, and event surface", () =>
-    withServer({ replies: [] }, ({ call }) =>
+    withServer({ replies: [], entityStandby: true }, ({ call }) =>
       Effect.gen(function* () {
         const status = yield* Effect.promise(() => call(TESS_ENTITY_STATUS_PATH));
         expect(status.status).toBe(200);

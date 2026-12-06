@@ -33,6 +33,9 @@ const CURSOR_RUNTIME_DEPENDENCIES = [
   "@fastify/busboy",
 ] as const;
 
+// Tess loads these from their package directories at runtime, outside the bundler's import graph.
+const TESS_RUNTIME_PACKAGES = ["onnxruntime-node", "phonemizer"] as const;
+
 export function isRuntimeExternalCliDependency(id: string): boolean {
   return (
     CLI_RUNTIME_EXTERNAL_PREFIXES.some((prefix) => id.startsWith(prefix)) ||
@@ -54,7 +57,11 @@ export function selectCliRuntimeExternalDependencies(
   dependencies: Readonly<Record<string, string>>,
 ): Record<string, string> {
   return Object.fromEntries(
-    Object.entries(dependencies).filter(([name]) => isRuntimeExternalCliDependency(name)),
+    Object.entries(dependencies).filter(
+      ([name]) =>
+        isRuntimeExternalCliDependency(name) ||
+        TESS_RUNTIME_PACKAGES.some((packageName) => packageName === name),
+    ),
   );
 }
 

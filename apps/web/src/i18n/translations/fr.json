@@ -19552,7 +19552,6 @@
   "3f4ce8ead5ea09be": "Move away from heavily loaded machines automatically",
   "d6775827d73c1993": "Delay shutdown while Tess is active",
   "178073796f9b8444": "Always-on failover box",
-  "dcec4e65cd5770c2": "The active machine continuously syncs Tess to this box first. If the active machine drops, the box resumes her latest copy; when the machine returns, it can bring Tess back without losing offline turns.",
   "c6f94b6babde95d6": "Automatic moves never start while Tess is actively replying. Pins always win.",
   "f0b9712c8eb127ae": "Shutdown guarantees: macOS can delay termination and show the Tess handoff prompt, but the user or OS can still force quit. Windows can be asked to wait at query-session-end and shows Tess as the blocking app; Electron cannot provide Tess's custom block reason, and Windows may force the session closed. Linux uses a best-effort inhibitor where the desktop honors it. No operating system guarantees a graceful handoff.",
   "298ff7a5cf4e2568": "Unavailable",
@@ -22678,5 +22677,10 @@
   "8a7fde7c3ead39fc": "Guide de revue prêt",
   "6d7f7e9d1c304fbf": "Échec du guide de revue",
   "3c0251c48f1b09b1": "Ouvrir le guide",
-  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue"
+  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue",
+  "a69ca779f96f25ab": ["Tess n’a pas pu synchroniser son état. Elle réessaiera. ", ["detail"]],
+  "2e20f48aff40b8de": "Avec deux machines votantes, la machine toujours allumée peut continuer à écrire seule. L’autre machine a besoin de son vote pour écrire.",
+  "083fe854f2d4d493": "Les deux machines doivent confirmer la machine toujours allumée avant qu’elle puisse écrire seule.",
+  "3635c42eebe69486": "Une machine doit obtenir les voix de la majorité des machines votantes pour écrire. La machine toujours allumée reçoit sa copie en premier.",
+  "ac07584e401ef82e": "Le chat via la CLI d’abonnement s’exécute sur la machine active de Tess. Pour le déporter, configurez un modèle accessible par API."
 }

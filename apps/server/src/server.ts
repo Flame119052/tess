@@ -70,6 +70,7 @@ import * as TessConnectorService from "./tess/TessConnectorService.ts";
 import * as TessHttp from "./tess/http.ts";
 import * as TessActiveHostHttp from "./tess/activeHostHttp.ts";
 import * as TessActiveHostProxy from "./tess/activeHostProxy.ts";
+import * as TessSettingsOutbox from "./tess/TessSettingsOutbox.ts";
 import * as TessCallerDeviceBridge from "./tess/TessCallerDeviceBridge.ts";
 import * as TessCallerDeviceGrants from "./tess/callerDevices/TessCallerDeviceGrants.ts";
 import * as TessCallerDeviceRemote from "./tess/callerDevices/TessCallerDeviceRemote.ts";
@@ -924,17 +925,18 @@ const layerTessSessionArchives = TessSessionArchiveService.layer.pipe(
   Layer.provide(layerServerSettings),
 );
 const layerTessLive = TessLiveAwarenessService.layer;
+const layerTessModelClient = TessModelClient.layer.pipe(Layer.provide(PeerLinks.layer));
 const layerTessMind = TessMindService.layer.pipe(
   Layer.provide(TessKernel.layer),
   Layer.provide(layerTessLive),
-  Layer.provide(TessModelClient.layer),
+  Layer.provide(layerTessModelClient),
   Layer.provide(layerTessBrain),
 );
 const layerTessDream = TessDreamService.layer.pipe(
   Layer.provide(TessKernel.layer),
   Layer.provide(layerTessMind),
   Layer.provide(layerTessMemory),
-  Layer.provide(TessModelClient.layer),
+  Layer.provide(layerTessModelClient),
   Layer.provide(layerTessBrain),
   Layer.provide(TessSessionLifecycle.layer),
   Layer.provide(layerTessSessionArchives),
@@ -1012,7 +1014,7 @@ const layerTessRuntimeCore = Layer.mergeAll(
   layerTessExtensionToolRegistration,
   layerTessComputerUseToolRegistration,
 ).pipe(
-  Layer.provide(TessModelClient.layer),
+  Layer.provideMerge(layerTessModelClient),
   Layer.provideMerge(layerTessWorker),
   Layer.provideMerge(TessBrowserService.layer),
   Layer.provideMerge(BrowserExtensionService.layer),
@@ -1034,7 +1036,7 @@ const layerTessRuntimeCore = Layer.mergeAll(
   Layer.provideMerge(layerTessComputerUse),
 );
 const layerTessIntentModel = TessIntentDecisionService.layerTessIntentModel.pipe(
-  Layer.provide(TessModelClient.layer),
+  Layer.provide(layerTessModelClient),
   Layer.provide(layerTessBrain),
 );
 const layerTessIntent = TessIntentDecisionService.layer.pipe(
@@ -1115,7 +1117,11 @@ const layerSpeechServices = Layer.mergeAll(
     Layer.provide(layerServerSettings),
     Layer.provide(SpeechModelStore.layer),
   ),
-  TtsService.layer.pipe(Layer.provide(layerServerSettings), Layer.provide(TtsModelStore.layer)),
+  TtsService.layer.pipe(
+    Layer.provide(layerServerSettings),
+    Layer.provide(TtsModelStore.layer),
+    Layer.provide(PeerLinks.layer),
+  ),
   VoiceModulesService.layer,
   TessVoiceSidecar.layer,
   layerTessSpeakerIdentity,
@@ -1217,6 +1223,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
     Layer.provide(PreviewBrowser.layer),
     // Tess ownership access used by settings and voice handlers; its peer/entity inputs are fed below.
+    Layer.provide(TessSettingsOutbox.layer),
     Layer.provide(TessActiveHostProxy.layer),
     // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
     Layer.provide(

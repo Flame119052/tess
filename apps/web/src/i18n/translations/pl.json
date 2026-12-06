@@ -20923,7 +20923,6 @@
   "3f4ce8ead5ea09be": "Move away from heavily loaded machines automatically",
   "d6775827d73c1993": "Delay shutdown while Tess is active",
   "178073796f9b8444": "Always-on failover box",
-  "dcec4e65cd5770c2": "The active machine continuously syncs Tess to this box first. If the active machine drops, the box resumes her latest copy; when the machine returns, it can bring Tess back without losing offline turns.",
   "c6f94b6babde95d6": "Automatic moves never start while Tess is actively replying. Pins always win.",
   "f0b9712c8eb127ae": "Shutdown guarantees: macOS can delay termination and show the Tess handoff prompt, but the user or OS can still force quit. Windows can be asked to wait at query-session-end and shows Tess as the blocking app; Electron cannot provide Tess's custom block reason, and Windows may force the session closed. Linux uses a best-effort inhibitor where the desktop honors it. No operating system guarantees a graceful handoff.",
   "298ff7a5cf4e2568": "Unavailable",
@@ -24205,5 +24204,13 @@
   "8a7fde7c3ead39fc": "Przewodnik przeglądu gotowy",
   "6d7f7e9d1c304fbf": "Przewodnik przeglądu nie powiódł się",
   "3c0251c48f1b09b1": "Otwórz przewodnik",
-  "f105ebba00bd4f07": "Nie udało się rozpocząć przewodnika przeglądu"
+  "f105ebba00bd4f07": "Nie udało się rozpocząć przewodnika przeglądu",
+  "a69ca779f96f25ab": [
+    "Tess nie mogła zsynchronizować swojego stanu. Spróbuje ponownie. ",
+    ["detail"]
+  ],
+  "2e20f48aff40b8de": "Gdy głosują dwie maszyny, maszyna włączona na stałe może samodzielnie kontynuować zapis. Druga maszyna potrzebuje jej głosu, aby zapisywać.",
+  "083fe854f2d4d493": "Obie maszyny muszą potwierdzić maszynę włączoną na stałe, zanim będzie ona mogła samodzielnie zapisywać.",
+  "3635c42eebe69486": "Aby zapisywać, maszyna potrzebuje głosów większości maszyn uprawnionych do głosowania. Maszyna włączona na stałe otrzymuje swoją kopię jako pierwsza.",
+  "ac07584e401ef82e": "Czat przez interfejs CLI subskrypcji działa na aktywnej maszynie Tess. Aby przenieść obsługę czatu na inną maszynę, skonfiguruj model dostępny przez API."
 }

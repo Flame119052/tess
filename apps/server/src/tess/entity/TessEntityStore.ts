@@ -26,6 +26,11 @@ export interface TessEntityStoredState {
   readonly generationCuts: ReadonlyArray<TessEntityGenerationCut>;
   readonly lease: TessEntityLease | null;
   readonly pendingActivation: { readonly generation: number; readonly sourceHostId: string } | null;
+  readonly pendingReconciliation: {
+    readonly lease: TessEntityLease;
+    readonly previousLocalGeneration: number | null;
+  } | null;
+  readonly confirmedFailover: { readonly hostId: string; readonly epoch: number } | null;
   readonly pin: TessEntityPin;
   readonly membership: TessEntityMembership;
   readonly policy: TessEntityMigrationPolicy;
@@ -50,6 +55,22 @@ const StoredStateSchema = Schema.Struct({
   pendingActivation: Schema.optionalKey(
     Schema.NullOr(Schema.Struct({ generation: Schema.Int, sourceHostId: Schema.String })),
   ),
+  pendingReconciliation: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        lease: TessEntityLease,
+        previousLocalGeneration: Schema.NullOr(Schema.Int),
+      }),
+    ),
+  ),
+  confirmedFailover: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        hostId: Schema.String,
+        epoch: Schema.Int,
+      }),
+    ),
+  ),
   pin: TessEntityPin,
   membership: Schema.optionalKey(TessEntityMembership),
   policy: Schema.optionalKey(TessEntityMigrationPolicy),
@@ -71,6 +92,8 @@ export const initialTessEntityStoredState = (input: {
   generationCuts: [],
   lease: null,
   pendingActivation: null,
+  pendingReconciliation: null,
+  confirmedFailover: null,
   pin: { hostId: null, reason: null, revision: 0, updatedAt: input.nowIso },
   membership: { epoch: 0, voters: [], updatedAt: input.nowIso, reason: "Bootstrap membership." },
   policy: { ...defaultTessEntityMigrationPolicy, updatedAt: input.nowIso },
@@ -88,6 +111,7 @@ export const initialTessEntityStoredState = (input: {
 export class TessEntityStore {
   readonly #path: string;
   readonly #flushDirectory: boolean;
+  #state: TessEntityStoredState | undefined;
 
   constructor(path: string, options: { readonly flushDirectory?: boolean } = {}) {
     this.#path = path;
@@ -99,12 +123,15 @@ export class TessEntityStore {
   }
 
   read(fallback: TessEntityStoredState): TessEntityStoredState {
+    if (this.#state !== undefined) return this.#state;
     if (!NodeFS.existsSync(this.#path)) return fallback;
     const parsed: unknown = JSON.parse(NodeFS.readFileSync(this.#path, "utf8"));
     const decoded = decodeStoredState(parsed);
-    return {
+    this.#state = {
       ...decoded,
       pendingActivation: decoded.pendingActivation ?? null,
+      pendingReconciliation: decoded.pendingReconciliation ?? null,
+      confirmedFailover: decoded.confirmedFailover ?? null,
       membership: decoded.membership ?? {
         epoch: 0,
         voters: [],
@@ -112,11 +139,14 @@ export class TessEntityStore {
         reason: "Bootstrap membership.",
       },
       policy: decoded.policy ?? defaultTessEntityMigrationPolicy,
+      changes: decoded.changes.slice(-MAX_RETAINED_CHANGES),
       pendingOfflineMerges: decoded.pendingOfflineMerges ?? [],
     };
+    return this.#state;
   }
 
   write(state: TessEntityStoredState): void {
+    if (state === this.#state) return;
     const directory = NodePath.dirname(this.#path);
     NodeFS.mkdirSync(directory, { recursive: true });
     const temporary = `${this.#path}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
@@ -136,6 +166,7 @@ export class TessEntityStore {
         NodeFS.closeSync(directoryHandle);
       }
     }
+    this.#state = state;
   }
 
   update(
@@ -165,9 +196,11 @@ export const hostById = (
 export const latestMigration = (
   migrations: ReadonlyArray<TessMigrationRecord>,
 ): TessMigrationRecord | null =>
-  migrations.find((migration) => migration.phase !== "completed" && migration.phase !== "failed") ??
-  migrations[0] ??
-  null;
+  migrations.reduce<TessMigrationRecord | null>(
+    (latest, migration) =>
+      latest === null || migration.startedAt > latest.startedAt ? migration : latest,
+    null,
+  );
 
 export const majorityOf = (clusterSize: number): number => Math.floor(clusterSize / 2) + 1;
 
@@ -185,10 +218,14 @@ export const upsertMigration = (
   return next.slice(0, 200);
 };
 
+const MAX_RETAINED_CHANGES = 16;
+
 export const appendChange = (
   changes: ReadonlyArray<TessEntityChange>,
   change: TessEntityChange,
 ): ReadonlyArray<TessEntityChange> => {
   if (changes.some((existing) => existing.sequence === change.sequence)) return changes;
-  return [...changes, change].sort((left, right) => left.sequence - right.sequence).slice(-1_000);
+  return [...changes, change]
+    .sort((left, right) => left.sequence - right.sequence)
+    .slice(-MAX_RETAINED_CHANGES);
 };

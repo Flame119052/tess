@@ -26,6 +26,7 @@ import {
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 import { UsageModelFilter } from "./usage.ts";
 import { SecretProviderId, SecretProviderSlug } from "./secretReference.ts";
+import { TessSettingsReplayReceipts } from "./tessEntity.ts";
 import { containsSecretReference, SettingsSecretValue } from "./settingsSecretValue.ts";
 import { EnvironmentMachineKind, ThreadEnvMode, WorktreeSubmodules } from "./environment.ts";
 import { KeybindingShortcut } from "./keybindings.ts";
@@ -1579,6 +1580,7 @@ export const ServerSettings = Schema.Struct({
   tessOwnerSettingsMigrationRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).pipe(
     Schema.withDecodingDefault(Effect.succeed(0)),
   ),
+  tessSettingsReplayReceipts: Schema.optionalKey(TessSettingsReplayReceipts),
   tessEnvironmentOverrides: TessEnvironmentOverrides.pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),

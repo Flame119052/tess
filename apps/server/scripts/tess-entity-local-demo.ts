@@ -218,7 +218,12 @@ const makeDemoTransport = (): TessEntityTransport["Service"] => {
     });
   return TessEntityTransport.of({
     heartbeat: (target, heartbeat) =>
-      post(target, "heartbeat", TESS_ENTITY_PEER_HEARTBEAT_PATH, heartbeat).pipe(Effect.asVoid),
+      post<{ readonly receivedAtMs: number; readonly processingMs?: number }>(
+        target,
+        "heartbeat",
+        TESS_ENTITY_PEER_HEARTBEAT_PATH,
+        heartbeat,
+      ).pipe(Effect.map((receipt) => ({ ...receipt, processingMs: receipt.processingMs ?? 0 }))),
     writeLease: (target, lease) =>
       post<TessEntityWriteLeaseResponse>(target, "writeLease", TESS_ENTITY_PEER_LEASE_PATH, {
         lease,
@@ -294,6 +299,9 @@ const runChild = async (options: ChildOptions) => {
     }),
     exportConnectorSecrets: Effect.succeed([]),
     importConnectorSecrets: () => Effect.void,
+    recordOfflineMergeConflict: () => Effect.void,
+    listOfflineMergeConflicts: Effect.succeed([]),
+    readOfflineMergeConflict: () => Effect.succeed(null),
   });
   const localUrl = `http://127.0.0.1:${options.port}`;
   const peerUrl = `http://127.0.0.1:${options.peerPort}`;

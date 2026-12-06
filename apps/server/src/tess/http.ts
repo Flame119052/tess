@@ -101,6 +101,7 @@ import {
   TESS_ENTITY_HOSTS_PATH,
   TESS_ENTITY_MOVE_PATH,
   TESS_ENTITY_PIN_PATH,
+  TESS_ENTITY_OFFLINE_MERGE_CONFLICT_EXPORT_PATH,
   TESS_ENTITY_POLICY_PATH,
   TESS_ENTITY_HOST_APPROVE_PATH,
   TESS_ENTITY_HOST_UNAPPROVE_PATH,
@@ -233,6 +234,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import type * as Types from "effect/Types";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -2179,6 +2181,35 @@ const entityPinRoute = (
     }).pipe(Effect.provide(hostServices)),
   );
 
+const entityOfflineMergeConflictExportRoute = (
+  entity: TessEntityServiceModule.TessEntityService["Service"],
+  hostServices: EntityRouteHostServices,
+) =>
+  HttpRouter.add(
+    "GET",
+    TESS_ENTITY_OFFLINE_MERGE_CONFLICT_EXPORT_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitOperate;
+      if (refused) return refused;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const id = queryParams(request.url).get("id");
+      if (id === null || id.length === 0) return invalidBody("invalid_request");
+      return yield* entity.exportOfflineMergeConflict(id).pipe(
+        Effect.map((exported) =>
+          exported === null
+            ? HttpServerResponse.jsonUnsafe(
+                { error: "not_found", message: "No offline merge conflict with that id." },
+                { status: 404, headers: NO_STORE },
+              )
+            : HttpServerResponse.jsonUnsafe(exported, { headers: NO_STORE }),
+        ),
+        Effect.catchTags({
+          TessEntityError: (error) => Effect.succeed(entityErrorResponse(error)),
+        }),
+      );
+    }).pipe(Effect.provide(hostServices)),
+  );
+
 const entityPolicyRoute = (
   entity: TessEntityServiceModule.TessEntityService["Service"],
   hostServices: EntityRouteHostServices,
@@ -2314,11 +2345,27 @@ interface TailscaleTessProbe {
 
 const decodeEnvironmentDescriptor = Schema.decodeUnknownEffect(ExecutionEnvironmentDescriptor);
 
-export const tailscaleTessProbeBaseUrls = (node: {
-  readonly tailscaleName: string;
-}): ReadonlyArray<string> => {
+export const tailscaleTessProbeBaseUrls = (
+  node: {
+    readonly tailscaleName: string;
+  },
+  probePortsRaw: string | undefined = process.env.TESS_ENTITY_TAILSCALE_PROBE_PORTS ??
+    process.env.T3_TESS_TAILSCALE_PROBE_PORTS,
+): ReadonlyArray<string> => {
   const name = node.tailscaleName.trim().replace(/\.$/u, "").toLowerCase();
   if (!name.includes(".")) return [];
+  const configured = probePortsRaw?.trim();
+  if (configured) {
+    const urls: string[] = [];
+    const seen = new Set<number>();
+    for (const part of configured.split(",")) {
+      const port = Number(part.trim());
+      if (!Number.isInteger(port) || port < 1 || port > 65535 || seen.has(port)) continue;
+      seen.add(port);
+      urls.push(port === 443 ? `https://${name}` : `http://${name}:${port}`);
+    }
+    if (urls.length > 0) return urls;
+  }
   // Tailscale Serve terminates TLS at the node name. The plain-http candidates never leave
   // WireGuard, and using the MagicDNS hostname (rather than a raw 100.x address) is also what
   // PeerLinks accepts as an encrypted tailnet route.
@@ -2397,8 +2444,9 @@ const tailnetHost = (input: {
 const enrollTailscaleNode = Effect.fn("TessHttp.enrollTailscaleNode")(function* (
   entity: TessEntityServiceModule.TessEntityService["Service"],
   node: TailscalePeerNode,
+  existingProbe?: TailscaleTessProbe,
 ) {
-  const probe = yield* probeTailscaleTess(node);
+  const probe = existingProbe ?? (yield* probeTailscaleTess(node));
   if (probe === null) return { host: null, membership: null, probe: null } as const;
   const host = tailnetHost({ node, probe });
   yield* entity.registerHost(host);
@@ -2824,7 +2872,7 @@ const entityTailscalePairRoute = (
         );
         const peerEnrolled = reverseDecoded.value.deviceKeyEnrolled === true;
 
-        const enrolled = yield* enrollTailscaleNode(entity, node);
+        const enrolled = yield* enrollTailscaleNode(entity, node, probe);
         if (enrolled.host === null) {
           return HttpServerResponse.jsonUnsafe(
             { error: "tess_not_running", install: installHint(node) },
@@ -2901,7 +2949,11 @@ const entityPeerModelStreamRoute = (
       if (Option.isNone(settings)) return refusal(500, "settings_unavailable");
       const config = resolveTessEnvironmentSettings(settings.value).tessRuntime;
       if (config.providerMode === "subscription-cli") {
-        return refusal(409, "subscription_runtime_not_offloadable");
+        return refusal(
+          409,
+          "subscription_runtime_not_offloadable",
+          "Subscription CLI chat runs on Tess's active machine. Configure an API model on this machine to receive offloaded chat.",
+        );
       }
       if (!config.baseUrl.trim()) return refusal(409, "model_runtime_not_configured");
       if (
@@ -3223,7 +3275,7 @@ const entityPeerHeartbeatRoute = (
       const { sender, body } = signed;
       if (body.host.hostId !== sender) return refusal(403, "peer_sender_mismatch");
       return yield* entity.peerHeartbeat(body, sender).pipe(
-        Effect.map(() => HttpServerResponse.jsonUnsafe({ ok: true }, { headers: NO_STORE })),
+        Effect.map((receipt) => HttpServerResponse.jsonUnsafe(receipt, { headers: NO_STORE })),
         Effect.catchTags({
           TessEntityError: (error) => Effect.succeed(entityErrorResponse(error)),
         }),
@@ -3779,6 +3831,7 @@ const entityRoutes = Layer.unwrap(
       entityMoveRoute(entity, hostServices),
       entityPinRoute(entity, hostServices),
       entityPolicyRoute(entity, hostServices),
+      entityOfflineMergeConflictExportRoute(entity, hostServices),
       entityMembershipRoute(entity, hostServices),
       entityHostApprovalRoute(entity, hostServices, true, TESS_ENTITY_HOST_APPROVE_PATH),
       entityHostApprovalRoute(entity, hostServices, false, TESS_ENTITY_HOST_UNAPPROVE_PATH),
@@ -3830,10 +3883,46 @@ type TessRuntimeRouteServices =
 const tessRuntimeMiddleware = HttpRouter.middleware<{
   provides: TessRuntimeRouteServices;
 }>()(
-  Effect.map(
-    Effect.context<TessRuntimeRouteServices>(),
-    (context) => (effect) => Effect.provideContext(effect, context),
-  ),
+  Effect.gen(function* () {
+    const context = yield* Effect.context<TessRuntimeRouteServices>();
+    const entity = yield* Effect.serviceOption(TessEntityServiceModule.TessEntityService);
+    const auth = yield* EnvironmentAuth.EnvironmentAuth;
+    return (
+      effect: Effect.Effect<
+        HttpServerResponse.HttpServerResponse,
+        Types.unhandled,
+        TessRuntimeRouteServices
+      >,
+    ): Effect.Effect<
+      HttpServerResponse.HttpServerResponse,
+      Types.unhandled,
+      HttpServerRequest.HttpServerRequest
+    > =>
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const path = request.url.split("?", 1)[0];
+        if (
+          Option.isSome(entity) &&
+          request.method !== "GET" &&
+          request.method !== "HEAD" &&
+          path !== TESS_RUNTIME_CONTEXT_PREVIEW_PATH &&
+          path !== TESS_RUNTIME_INTENT_PATH
+        ) {
+          const status = yield* entity.value.getStatus.pipe(Effect.option);
+          if (Option.isNone(status) || status.value.localRole !== "active") {
+            const session = yield* auth.authenticateHttpRequest(request).pipe(Effect.option);
+            if (Option.isSome(session)) {
+              return refusal(
+                409,
+                "not_active",
+                "This Tess replica is read-only until it holds the write lease.",
+              );
+            }
+          }
+        }
+        return yield* Effect.provideContext(effect, context);
+      });
+  }),
 ).layer;
 
 const connectorRefusal = (error: TessConnectorService.TessConnectorError) =>
