@@ -1,4 +1,6 @@
 import "vite-plus/test/config";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- vitest sizes worker parallelism outside any Effect runtime.
+import * as NodeOS from "node:os";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- tsdown needs the asset path when it reads this config.
 import * as NodePath from "node:path";
 import { defineConfig, mergeConfig } from "vite-plus";
@@ -154,8 +156,10 @@ export default mergeConfig(
       },
     },
     test: {
-      // Parallel sqlite/git/worktree/orchestration tests introduce load-sensitive flakes.
-      fileParallelism: false,
+      // Bound file parallelism (matching CI's 4-way shard concurrency) instead of serializing
+      // all server test files on one core; unbounded parallelism starves sqlite/git/worktree fixtures.
+      fileParallelism: true,
+      maxWorkers: Math.min(4, Math.max(2, Math.floor(NodeOS.availableParallelism() / 2))),
       sequence: { sequencer: WeightedShardSequencer },
       setupFiles: [
         "./src/testUtils/gitConfig.setup.ts",
