@@ -15,7 +15,6 @@ import {
   readAntigravityChildWork,
   readAntigravityDetachedChildrenAtWork,
   readAntigravityPendingReply,
-  readAntigravitySubagentTranscript,
 } from "./AntigravityChildWork.ts";
 import { sanitizeAntigravityToolPayload } from "./AntigravityProtocol.ts";
 import {
