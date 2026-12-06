@@ -195,7 +195,7 @@ interface Served {
   readonly tracesPath: string;
 }
 
-const withServer = <A, E, R>(
+const withServer = <A, E>(
   input: {
     readonly replies: ReadonlyArray<Reply>;
     readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;

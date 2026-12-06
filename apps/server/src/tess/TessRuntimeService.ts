@@ -161,7 +161,6 @@ interface PendingConfirmationEntry {
   }>;
 }
 
-
 const parseRuntimeMemorySubject = (subject: string | undefined): MemorySubject | undefined => {
   if (subject === "owner" || subject === "unknown") return subject;
   return subject !== undefined && /^guest:[^\s:]+$/.test(subject)
