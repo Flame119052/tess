@@ -353,11 +353,13 @@ describe("Tess entity two real servers", () => {
         });
       }
 
-      const discovered = await api<{ nodes: TessEntityTailscaleNode[] }>(
-        imac,
-        TESS_ENTITY_TAILSCALE_PATH,
-      );
-      expect(discovered.nodes.map((node) => node.nodeId)).toContain("node-vps");
+      await waitFor("iMac to discover the VPS on its fixture tailnet", async () => {
+        const { nodes } = await api<{ nodes: TessEntityTailscaleNode[] }>(
+          imac,
+          TESS_ENTITY_TAILSCALE_PATH,
+        );
+        return nodes.find((node) => node.nodeId === "node-vps") ?? null;
+      });
 
       const pairingCode = (
         await execFileAsync(

@@ -152,6 +152,7 @@ const makeMemoryProvider = (options?: {
 interface Network {
   readonly services: Map<string, TessEntityServiceModule.TessEntityService["Service"]>;
   readonly blocked: Set<string>;
+  afterLeaseVote?: (hostId: string, leaseOwnerId: string) => Effect.Effect<void>;
 }
 
 const networkTransport = (network: Network): TessEntityTransportShape => {
@@ -197,7 +198,17 @@ const networkTransport = (network: Network): TessEntityTransportShape => {
     heartbeat: (target, heartbeat) =>
       call(target, "heartbeat", (service) => service.peerHeartbeat(heartbeat)),
     writeLease: (target, lease) =>
-      call(target, "writeLease", (service) => service.peerWriteLease(lease)),
+      call(target, "writeLease", (service) =>
+        service
+          .peerWriteLease(lease)
+          .pipe(
+            Effect.tap((response) =>
+              response.accepted
+                ? (network.afterLeaseVote?.(target.hostId, lease.hostId) ?? Effect.void)
+                : Effect.void,
+            ),
+          ),
+      ),
     writePin: (target, pin) => call(target, "writePin", (service) => service.peerWritePin(pin)),
     writeMembership: (target, membership) =>
       call(target, "writeMembership", (service) => service.peerWriteMembership(membership)),
@@ -520,6 +531,40 @@ describe("TessEntityService", () => {
           expect(yield* vps.service.getStatus).toMatchObject({ activeHostId: "vps" });
         }),
       { holdQuiesceOn: "imac" },
+    ),
+  );
+
+  it.effect("keeps the move target on the transferred version until activation", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        yield* activateImac(cluster);
+        yield* replicate(imac, "state at the handoff boundary");
+
+        const beforeActivation = yield* Ref.make<{
+          role: string;
+          version: number;
+        } | null>(null);
+        cluster.network.afterLeaseVote = (hostId, leaseOwnerId) =>
+          hostId === "vps" && leaseOwnerId === "vps"
+            ? Effect.gen(function* () {
+                yield* vps.service.heartbeatNow;
+                const status = yield* vps.service.recoverNow;
+                yield* Ref.set(beforeActivation, {
+                  role: status.localRole,
+                  version: status.localStateVersion,
+                });
+              })
+            : Effect.void;
+
+        const moved = yield* imac.service.moveNow({ targetHostId: "vps" });
+        expect(yield* Ref.get(beforeActivation)).toEqual({
+          role: "standby",
+          version: moved.migration.sourceVersion,
+        });
+        expect((yield* vps.service.getStatus).localRole).toBe("active");
+      }),
     ),
   );
 

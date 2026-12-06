@@ -3462,7 +3462,7 @@ const entityPeerActivateRoute = (
       const { sender, body, status } = signed;
       if (status.lease?.hostId !== body.lease.hostId || !status.membership?.voters.includes(sender))
         return refusal(403, "peer_sender_mismatch");
-      return yield* entity.peerActivate(body).pipe(
+      return yield* entity.peerActivate(body, sender).pipe(
         Effect.map(() => HttpServerResponse.jsonUnsafe({ ok: true }, { headers: NO_STORE })),
         Effect.catchTags({
           TessEntityError: (error) => Effect.succeed(entityErrorResponse(error)),

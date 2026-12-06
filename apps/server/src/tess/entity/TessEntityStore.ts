@@ -25,6 +25,7 @@ export interface TessEntityStoredState {
   readonly highestGeneration: number;
   readonly generationCuts: ReadonlyArray<TessEntityGenerationCut>;
   readonly lease: TessEntityLease | null;
+  readonly pendingActivation: { readonly generation: number; readonly sourceHostId: string } | null;
   readonly pin: TessEntityPin;
   readonly membership: TessEntityMembership;
   readonly policy: TessEntityMigrationPolicy;
@@ -46,6 +47,9 @@ const StoredStateSchema = Schema.Struct({
     }),
   ),
   lease: Schema.NullOr(TessEntityLease),
+  pendingActivation: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ generation: Schema.Int, sourceHostId: Schema.String })),
+  ),
   pin: TessEntityPin,
   membership: Schema.optionalKey(TessEntityMembership),
   policy: Schema.optionalKey(TessEntityMigrationPolicy),
@@ -66,6 +70,7 @@ export const initialTessEntityStoredState = (input: {
   highestGeneration: 0,
   generationCuts: [],
   lease: null,
+  pendingActivation: null,
   pin: { hostId: null, reason: null, revision: 0, updatedAt: input.nowIso },
   membership: { epoch: 0, voters: [], updatedAt: input.nowIso, reason: "Bootstrap membership." },
   policy: { ...defaultTessEntityMigrationPolicy, updatedAt: input.nowIso },
@@ -99,6 +104,7 @@ export class TessEntityStore {
     const decoded = decodeStoredState(parsed);
     return {
       ...decoded,
+      pendingActivation: decoded.pendingActivation ?? null,
       membership: decoded.membership ?? {
         epoch: 0,
         voters: [],

@@ -375,6 +375,7 @@ export class TessEntityService extends Context.Service<
     ) => Effect.Effect<TessEntityWriteMembershipResponse, TessEntityError>;
     readonly peerActivate: (
       request: TessEntityActivateRequest,
+      sender?: string,
     ) => Effect.Effect<void, TessEntityError | TessEntityStateProviderError>;
     readonly peerDeactivate: (
       request: TessEntityDeactivateRequest,
@@ -456,6 +457,9 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   const read = Effect.sync(() => store.read(fallback));
   const write = (state: TessEntityStoredState) => Effect.sync(() => store.write(state));
   const nowIso = Effect.map(Clock.currentTimeMillis, iso);
+  const awaitingActivation = (state: TessEntityStoredState) =>
+    state.pendingActivation !== null &&
+    state.lease?.generation === state.pendingActivation.generation;
 
   const localHost = (
     state: TessEntityStoredState,
@@ -478,11 +482,12 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   };
 
   const followFor = (state: TessEntityStoredState): TessEntityClientFollow => {
-    const activeHost = state.lease === null ? null : hostById(state.hosts, state.lease.hostId);
+    const lease = awaitingActivation(state) ? null : state.lease;
+    const activeHost = lease === null ? null : hostById(state.hosts, lease.hostId);
     return {
-      activeHostId: state.lease?.hostId ?? null,
+      activeHostId: lease?.hostId ?? null,
       urls: activeHost?.urls ?? [],
-      generation: state.lease?.generation ?? null,
+      generation: lease?.generation ?? null,
     };
   };
 
@@ -490,7 +495,8 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     const leaseLive =
       state.lease !== null &&
       millis(state.lease.expiresAt) > nowMs &&
-      state.lease.hostId.length > 0;
+      state.lease.hostId.length > 0 &&
+      !awaitingActivation(state);
     const localRole =
       leaseLive && state.lease?.hostId === config.localHost.hostId
         ? "active"
@@ -550,7 +556,8 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   const localLeaseLive = (state: TessEntityStoredState, nowMs: number) =>
     state.lease !== null &&
     state.lease.hostId === config.localHost.hostId &&
-    millis(state.lease.expiresAt) > nowMs;
+    millis(state.lease.expiresAt) > nowMs &&
+    !awaitingActivation(state);
 
   const assertActive = Effect.gen(function* () {
     const [state, nowMs] = yield* Effect.all([read, Clock.currentTimeMillis]);
@@ -1024,6 +1031,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   const writeLeaseLocally = Effect.fn("TessEntityService.writeLeaseLocally")(function* (
     lease: TessEntityLease,
     sender?: string,
+    peerVote = false,
   ) {
     const before = yield* read;
     let rejection: string | null = null;
@@ -1067,9 +1075,21 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         rejection = `conflicting generation ${lease.generation} lease for ${state.lease.hostId}`;
         return state;
       }
+      const previousOwner = state.lease?.hostId;
+      const pendingActivation =
+        peerVote &&
+        lease.generation > state.highestGeneration &&
+        lease.hostId === config.localHost.hostId &&
+        previousOwner !== undefined &&
+        previousOwner !== lease.hostId
+          ? { generation: lease.generation, sourceHostId: previousOwner }
+          : state.pendingActivation?.generation === lease.generation
+            ? state.pendingActivation
+            : null;
       return {
         ...state,
         lease,
+        pendingActivation,
         highestGeneration: lease.generation,
         generationCuts: recordGenerationCut(state.generationCuts, lease),
       };
@@ -1729,7 +1749,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     if (
       beforeHeartbeat.lease !== null &&
       beforeHeartbeat.lease.hostId === config.localHost.hostId &&
-      !localLeaseLive(beforeHeartbeat, heartbeatNowMs)
+      millis(beforeHeartbeat.lease.expiresAt) <= heartbeatNowMs
     ) {
       yield* fenceLocalRuntime(beforeHeartbeat.lease.generation);
     }
@@ -1748,7 +1768,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     );
     const heartbeat: TessEntityHeartbeat = {
       host: self,
-      lease: current.lease,
+      lease: awaitingActivation(current) ? null : current.lease,
       pin: current.pin,
       migration: latestMigration(current.migrations),
       membership: current.membership,
@@ -1994,6 +2014,13 @@ export const make = Effect.fn("TessEntityService.make")(function* (
 
   const recoverNow = Effect.gen(function* () {
     const [initial, initialNowMs] = yield* Effect.all([read, Clock.currentTimeMillis]);
+    if (
+      initial.lease !== null &&
+      awaitingActivation(initial) &&
+      millis(initial.lease.expiresAt) > initialNowMs
+    ) {
+      return yield* publishStatus;
+    }
     if (localLeaseLive(initial, initialNowMs)) {
       if (yield* Ref.get(activationRepairNeededRef)) {
         yield* provider.activate;
@@ -2230,7 +2257,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     peerChangesSince: replicationPack,
     peerMergeOfflineChanges: applyOfflineMergeBatch,
     peerWriteLease: Effect.fn("TessEntityService.peerWriteLease")(function* (lease, sender) {
-      const accepted = yield* writeLeaseLocally(lease, sender);
+      const accepted = yield* writeLeaseLocally(lease, sender, true);
       if (accepted.accepted && lease.hostId !== config.localHost.hostId) {
         yield* fenceLocalRuntime(lease.generation);
         yield* flushOfflineMerges().pipe(Effect.ignore);
@@ -2239,10 +2266,21 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     }),
     peerWritePin: writePinLocally,
     peerWriteMembership: writeMembershipLocally,
-    peerActivate: Effect.fn("TessEntityService.peerActivate")(function* (request) {
+    peerActivate: Effect.fn("TessEntityService.peerActivate")(function* (request, sender) {
       const current = yield* read;
-      if (request.lease.generation < current.highestGeneration) {
-        return yield* entityError("stale_generation", "The activation lease is stale.");
+      if (
+        current.lease?.hostId !== config.localHost.hostId ||
+        current.lease.hostId !== request.lease.hostId ||
+        current.lease.generation !== request.lease.generation ||
+        current.highestGeneration !== request.lease.generation ||
+        current.lease.stateVersion !== request.expectedStateVersion ||
+        millis(current.lease.expiresAt) <= (yield* Clock.currentTimeMillis)
+      ) {
+        return yield* entityError("stale_generation", "The activation lease is not current.");
+      }
+      if (!awaitingActivation(current)) return;
+      if (sender !== undefined && current.pendingActivation?.sourceHostId !== sender) {
+        return yield* entityError("invalid_state", "Only the move source may activate the lease.");
       }
       if (stateVersion(current) !== request.expectedStateVersion) {
         return yield* entityError(
@@ -2250,12 +2288,15 @@ export const make = Effect.fn("TessEntityService.make")(function* (
           `This host has version ${stateVersion(current)}, not required version ${request.expectedStateVersion}.`,
         );
       }
-      const accepted = yield* writeLeaseLocally(request.lease);
-      if (!accepted.accepted) {
-        return yield* entityError("stale_generation", accepted.reason ?? "The lease was rejected.");
-      }
       yield* provider.activate;
       yield* Ref.set(activationRepairNeededRef, false);
+      yield* write(
+        store.update(fallback, (state) =>
+          state.pendingActivation?.generation === request.lease.generation
+            ? { ...state, pendingActivation: null }
+            : state,
+        ),
+      );
       yield* publishStatus;
     }),
     peerDeactivate: Effect.fn("TessEntityService.peerDeactivate")(function* (request) {
