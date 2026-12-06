@@ -67,6 +67,18 @@ const secretLikeHomeFile = (relativePath: string) => {
   return name === ".env" || name.startsWith(".env.") || name.endsWith(".secret");
 };
 
+export const prepareRestoredTessHome = (homeRoot: string): void => {
+  if (NodeFS.existsSync(homeRoot)) {
+    const backup = `${homeRoot}.pre-migration`;
+    if (NodeFS.existsSync(backup)) {
+      NodeFS.rmSync(homeRoot, { recursive: true, force: true });
+    } else {
+      NodeFS.renameSync(homeRoot, backup);
+    }
+  }
+  NodeFS.mkdirSync(`${homeRoot}/scratch`, { recursive: true, mode: 0o700 });
+};
+
 const listTessHomeFiles = (root: string) => {
   if (!NodeFS.existsSync(root)) return [];
   const files: string[] = [];
@@ -407,12 +419,9 @@ export const layerRuntimeStateProvider = Layer.effect(
         const hasHomeArtifacts = decoded.some(({ artifact }) =>
           artifact.path.startsWith(HOME_ARTIFACT_PREFIX),
         );
-        if (hasHomeArtifacts && NodeFS.existsSync(homeRoot)) {
+        if (hasHomeArtifacts) {
           yield* Effect.try({
-            try: () => {
-              const backup = `${homeRoot}.pre-migration-${Date.now()}`;
-              NodeFS.renameSync(homeRoot, backup);
-            },
+            try: () => prepareRestoredTessHome(homeRoot),
             catch: (cause) => providerError("restore", cause),
           });
         }
