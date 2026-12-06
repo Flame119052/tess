@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 
 import "@fontsource-variable/inter";
 import "./index.css";
+import "./tessLocalStorageMigration";
 
 import { trackKeyboardLayout } from "./keyboardLayout";
 import { startAppServices } from "./appInit";

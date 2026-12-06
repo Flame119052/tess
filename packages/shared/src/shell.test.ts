@@ -30,6 +30,7 @@ import {
   listLoginShellCandidates,
   mergePathEntries,
   mergePathValues,
+  extractEnvironmentValues,
   npmShimExecutable,
   preferGitForWindowsBinary,
   readEnvironmentFromLoginShell,
@@ -71,6 +72,15 @@ const withWindowsEnvironmentMocks = <A, E, R>(
     ),
     Effect.provideService(CommandAvailability, commandAvailable),
   );
+
+it("reads new capture markers and legacy capture markers", () => {
+  expect(
+    extractEnvironmentValues(
+      "__TESS_ENV_PATH_START__\n/new/bin\n__TESS_ENV_PATH_END__\n__T3CODE_ENV_SSH_AUTH_SOCK_START__\n/tmp/agent.sock\n__T3CODE_ENV_SSH_AUTH_SOCK_END__\n",
+      ["PATH", "SSH_AUTH_SOCK"],
+    ),
+  ).toEqual({ PATH: "/new/bin", SSH_AUTH_SOCK: "/tmp/agent.sock" });
+});
 
 describe("readEnvironmentFromLoginShell", () => {
   // Opt in with an explicit binary, like the provider live probes; CI need not install Nu.
@@ -132,7 +142,11 @@ describe("readEnvironmentFromLoginShell", () => {
           encoding: "utf8",
           env: { PATH: process.env.PATH },
         }).trim();
-        NodeFS.copyFileSync(printenv, NodePath.join(tools, "printenv"));
+        NodeFS.writeFileSync(
+          NodePath.join(tools, "printenv"),
+          `#!/bin/sh\nexec '${printenv.replaceAll("'", "'\\''")}' "$@"\n`,
+          { mode: 0o755 },
+        );
         vi.stubEnv("PATH", tools);
         const shellPath = NodePath.join(home, "bin");
         const bashEnv = NodePath.join(home, "env.bash");

@@ -13,6 +13,9 @@ export const DesktopBackendBootstrap = Schema.Struct({
   port: PortSchema,
   // Omit in WSL to use the Linux home instead of the mapped Windows directory.
   t3Home: Schema.optional(Schema.String),
+  // True when the desktop resolved the default home rather than a user-configured one,
+  // so the server remains responsible for the one-time default-home move.
+  t3HomeIsDefault: Schema.optionalKey(Schema.Boolean),
   host: Schema.String,
   desktopBootstrapToken: Schema.String,
   // Derives rotating tokens instead of trusting desktopBootstrapToken indefinitely; see @t3tools/shared/desktopBootstrapToken.
