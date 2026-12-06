@@ -1,5 +1,4 @@
 import "vite-plus/test/config";
-import * as NodeOS from "node:os";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- tsdown needs the asset path when it reads this config.
 import * as NodePath from "node:path";
 import { defineConfig, mergeConfig } from "vite-plus";
@@ -157,11 +156,10 @@ export default mergeConfig(
     test: {
       // Isolate process.chdir and native/subprocess fixtures per OS process.
       pool: "forks",
-      // Bound file parallelism (matching CI's 4-way shard concurrency) instead of serializing
-      // all server test files on one core; unbounded parallelism starves sqlite/git/worktree fixtures.
-      fileParallelism: true,
-      maxWorkers: Math.min(4, Math.max(2, Math.floor(NodeOS.availableParallelism() / 2))),
-      sequence: { sequencer: WeightedShardSequencer },
+      // Real-server fixtures time out when their child processes compete with other test files.
+      fileParallelism: false,
+      // Vitest requires projects with different worker limits to use separate groups.
+      sequence: { groupOrder: 1, sequencer: WeightedShardSequencer },
       setupFiles: [
         "./src/testUtils/gitConfig.setup.ts",
         "./src/testUtils/managedServiceEnv.setup.ts",
