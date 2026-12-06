@@ -189,11 +189,18 @@ export const layerHttp = Layer.effect(
             Effect.mapError((error) => unavailable(target, operation, error.message)),
           );
           if (response.status === 401 || response.status === 403) {
-            return yield* unavailable(
-              target,
-              operation,
-              "The peer rejected the linked-environment credential.",
-            );
+            let detail = "The peer rejected the linked-environment credential.";
+            try {
+              const parsed = JSON.parse(text) as { error?: unknown; message?: unknown };
+              if (typeof parsed.message === "string" && parsed.message.trim().length > 0) {
+                detail = parsed.message.trim();
+              } else if (typeof parsed.error === "string" && parsed.error.trim().length > 0) {
+                detail = parsed.error.trim();
+              }
+            } catch {
+              // Keep generic credential refusal when the peer did not return JSON.
+            }
+            return yield* unavailable(target, operation, detail);
           }
           if (response.status < 200 || response.status >= 300) {
             return yield* unavailable(

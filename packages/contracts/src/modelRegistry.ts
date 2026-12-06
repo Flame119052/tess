@@ -421,7 +421,7 @@ export const MODEL_REGISTRY: readonly ModelRegistryEntry[] = [
         detail: "Use a configured model path or download the trained tess.onnx artifact.",
       },
     ],
-    requiredForEntitySetup: true,
+    requiredForEntitySetup: false,
   }),
 ];
 
