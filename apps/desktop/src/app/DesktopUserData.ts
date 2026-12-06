@@ -93,6 +93,16 @@ export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPa
             )
         : [];
       if (!destinationExists || destinationEntries.length === 0) {
+        // Windows rename cannot replace an existing directory, even an empty one.
+        if (destinationExists) {
+          yield* fs
+            .remove(destinationPath, { recursive: true })
+            .pipe(
+              Effect.mapError((cause) =>
+                DesktopUserDataInitializationError.fromFileSystem(cause, "remove", destinationPath),
+              ),
+            );
+        }
         yield* fs
           .rename(previousPath, destinationPath)
           .pipe(
