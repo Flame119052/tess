@@ -648,9 +648,12 @@ export class MissingDesktopBuildInputError extends Schema.TaggedError<MissingDes
 
 class TessVoiceBundleError extends Schema.TaggedError<TessVoiceBundleError>()(
   "TessVoiceBundleError",
-  { reason: Schema.Literals(["signing-required", "incomplete-bundle"]) },
+  { reason: Schema.Literals(["signing-required", "incomplete-bundle", "invalid-local-signing"]) },
 ) {
   override get message(): string {
+    if (this.reason === "invalid-local-signing") {
+      return "Local Tess voice signing requires a signed ARM64 macOS preview directory build and a voice bundle.";
+    }
     return this.reason === "signing-required"
       ? "TESS_DESKTOP_TESS_VOICE_BUNDLE_DIR requires a signed macOS build."
       : "The Tess voice bundle must include tess.sh, python/bin/python3 and bin/aec_mic.";
@@ -3704,6 +3707,20 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   const tessVoiceBundle = yield* Config.option(
     tessConfig("T3CODE_DESKTOP_TESS_VOICE_BUNDLE_DIR", Config.String),
   );
+  const localTessVoiceSigning = yield* Config.Boolean(
+    "T3CODE_DESKTOP_TESS_VOICE_LOCAL_SIGNING",
+  ).pipe(Config.withDefault(false));
+  if (
+    localTessVoiceSigning &&
+    (Option.isNone(tessVoiceBundle) ||
+      options.platform !== "mac" ||
+      options.arch !== "arm64" ||
+      options.target !== "dir" ||
+      !options.signed ||
+      !isDesktopPreviewVersion(appVersion))
+  ) {
+    return yield* new TessVoiceBundleError({ reason: "invalid-local-signing" });
+  }
   if (Option.isSome(tessVoiceBundle)) {
     if (options.platform !== "mac" || !options.signed) {
       return yield* new TessVoiceBundleError({ reason: "signing-required" });
@@ -3892,7 +3909,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   }
 
   const configuredMacPasskeySigning =
-    options.platform === "mac" && options.signed
+    options.platform === "mac" && options.signed && !localTessVoiceSigning
       ? yield* Effect.try({
           try: () => resolveMacPasskeySigningConfiguration(loadRepoEnv({ repoRoot })),
           catch: MacPasskeySigningConfigurationResolutionError.fromCause,
@@ -4071,8 +4088,11 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     delete buildEnv.CSC_LINK;
     delete buildEnv.CSC_KEY_PASSWORD;
   }
-  if (!options.signed) {
+  if (!options.signed || localTessVoiceSigning) {
     buildEnv.CSC_IDENTITY_AUTO_DISCOVERY = "false";
+    delete buildEnv.CSC_NAME;
+    delete buildEnv.APPLE_ID;
+    delete buildEnv.APPLE_APP_SPECIFIC_PASSWORD;
     delete buildEnv.CSC_LINK;
     delete buildEnv.CSC_KEY_PASSWORD;
     delete buildEnv.APPLE_API_KEY;
@@ -4134,6 +4154,18 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       platform: options.platform,
       arch: options.arch,
     });
+  }
+
+  if (localTessVoiceSigning) {
+    const app = path.join(
+      stageDistDir,
+      "mac-arm64",
+      `${resolveDesktopProductName(appVersion)}.app`,
+    );
+    yield* runCommand(
+      ChildProcess.make(path.join(repoRoot, "scripts/fork/sign-tess-local-app"), [app]),
+      { label: "Sign and verify Tess's local macOS voice preview", verbose: options.verbose },
+    );
   }
 
   if (options.platform === "win") {
