@@ -179,7 +179,8 @@ fork’s Mac updates. The regular desktop updater still checks its feed on other
 
 The first rollout of this flow needs a compatible app and helper together. Older Nightly builds use the same
 helper command on startup and when you click the button. The new helper accepts only the versioned command from
-the new app.
+the new app, so the Update button in an older Nightly fails. Move an older Nightly over once by hand: with the new
+build staged and Nightly open, run `tess-ship install --from-app <version>`, then quit Nightly.
 
 ## Krish's other machines
 

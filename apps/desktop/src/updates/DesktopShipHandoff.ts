@@ -148,10 +148,8 @@ const make = Effect.gen(function* () {
           Effect.acquireRelease(
             Effect.try({
               try: () => {
-                const watcher = NodeFS.watch(directory, { persistent: false }, (_event, name) => {
-                  if (name === null || name === "staged" || name === "failed-attempts") {
-                    Queue.offerUnsafe(queue, undefined);
-                  }
+                const watcher = NodeFS.watch(directory, { persistent: false }, () => {
+                  Queue.offerUnsafe(queue, undefined);
                 });
                 watcher.on("error", (cause) =>
                   Queue.failCauseUnsafe(queue, Cause.fail(new DesktopShipWatchError({ cause }))),
