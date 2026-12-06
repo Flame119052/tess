@@ -4,33 +4,75 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type * as EffectAcpSchema from "effect-acp/compat";
+import { resolveSpawnCommand } from "@t3tools/shared/shell";
 
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import { parseSessionModeState } from "@t3tools/provider-acp/server/runtimeModel";
 import {
   providerProbeEnvironment,
   resolveProviderProbeTimeoutMs,
+  spawnAndCollect,
 } from "@t3tools/provider-core/server/snapshotProbe";
 import type { DevinSettings } from "../settings.ts";
 import { buildDevinAcpSpawnInput } from "./adapter.ts";
 import { DEVIN_CLIENT_CAPABILITIES_META } from "./devinAcp.ts";
-import { normalizeDevinLiveConfiguration } from "./devinModelDiscovery.ts";
+import {
+  decodeDevinNativeCatalog,
+  normalizeDevinLiveConfiguration,
+} from "./devinModelDiscovery.ts";
 
+const NATIVE_CATALOG_TIMEOUT_MS = 15_000;
 const PROBE_TIMEOUT_MS = 45_000;
 const MODEL_ADVERTISEMENT_GRACE = "5 seconds";
 const PROBE_SESSION_DELETE_TIMEOUT = "5 seconds";
 
-/**
- * Opens one disposable Devin ACP session to read its live catalog. Passive health checks never call
- * this; only snapshot enrichment does, after the passive check has already completed.
- */
 class DevinProbeTimeoutError extends Schema.TaggedError<
   DevinProbeTimeoutError,
   { readonly brand: unique symbol }
 >()("DevinProbeTimeoutError", {}) {}
 
+export const probeDevinNativeCatalog = Effect.fn("probeDevinNativeCatalog")(
+  function* (input: {
+    readonly settings: DevinSettings;
+    readonly cwd: string;
+    readonly environment: NodeJS.ProcessEnv;
+  }) {
+    const environment = providerProbeEnvironment(input.environment);
+    const { command } = yield* buildDevinAcpSpawnInput(input.settings, input.cwd, environment);
+    const spawn = yield* resolveSpawnCommand(
+      command,
+      ["models", "list", "--format", "json", "--process-model", "in-process"],
+      { env: environment },
+    );
+    const result = yield* spawnAndCollect(
+      command,
+      ChildProcess.make(spawn.command, spawn.args, {
+        cwd: input.cwd,
+        env: environment,
+        shell: spawn.shell,
+      }),
+    );
+    if (result.code !== 0) return undefined;
+    return yield* decodeDevinNativeCatalog(result.stdout).pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
+  },
+  Effect.scoped,
+  (effect, input) =>
+    Effect.timeoutOrElse(effect, {
+      duration: resolveProviderProbeTimeoutMs(
+        "devin",
+        NATIVE_CATALOG_TIMEOUT_MS,
+        input.environment,
+      ),
+      orElse: () => Effect.fail(new DevinProbeTimeoutError()),
+    }),
+);
+
+/** Snapshot enrichment opens one disposable ACP session to learn the live options. */
 export const probeDevinLiveConfiguration = Effect.fn("probeDevinLiveConfiguration")(
   function* (input: {
     readonly settings: DevinSettings;
