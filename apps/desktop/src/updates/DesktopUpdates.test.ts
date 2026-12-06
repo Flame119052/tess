@@ -1357,46 +1357,7 @@ describe("DesktopUpdates", () => {
 });
 
 describe("DesktopUpdates with the tess-ship handoff", () => {
-  // The fork's Mac app is ad-hoc signed, so electron-updater checks the feed and tess-ship installs.
-  it.effect("stages the download through tess-ship without asking electron-updater to", () => {
-    const staging = Deferred.makeUnsafe<void>();
-    const releaseStaging = Deferred.makeUnsafe<void>();
-    const harness = makeHarness({
-      shipHandoff: {
-        stage: () =>
-          Deferred.succeed(staging, undefined).pipe(Effect.andThen(Deferred.await(releaseStaging))),
-      },
-    });
-
-    return Effect.scoped(
-      Effect.gen(function* () {
-        const updates = yield* DesktopUpdates.DesktopUpdates;
-        yield* updates.configure;
-        harness.emit("update-available", { version: "1.2.4" });
-        yield* flushCallbacks;
-
-        const downloadFiber = yield* updates.download.pipe(Effect.forkScoped);
-        yield* Deferred.await(staging);
-        // tess-ship reports no percentage, so the download is indeterminate.
-        const downloading = yield* updates.getState;
-        assert.equal(downloading.status, "downloading");
-        assert.isNull(downloading.downloadPercent);
-
-        yield* Deferred.succeed(releaseStaging, undefined);
-        const result = yield* Fiber.join(downloadFiber);
-
-        assert.isTrue(result.accepted);
-        assert.isTrue(result.completed);
-        assert.equal(harness.downloadCount(), 0);
-        assert.deepEqual(harness.shipSteps, ["stage 1.2.4"]);
-        const state = yield* updates.getState;
-        assert.equal(state.status, "downloaded");
-        assert.equal(state.downloadedVersion, "1.2.4");
-      }),
-    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
-  });
-
-  it.effect("re-arms the install waiter on startup when tess-ship has a staged update", () => {
+  it.effect("uses the existing download step to accept the already-staged build", () => {
     const harness = makeHarness({ shipHandoff: { stagedVersion: "1.2.4" } });
 
     return Effect.scoped(
@@ -1404,26 +1365,109 @@ describe("DesktopUpdates with the tess-ship handoff", () => {
         const updates = yield* DesktopUpdates.DesktopUpdates;
         yield* updates.configure;
 
-        assert.deepEqual(harness.shipSteps, ["ensureInstallWaiter"]);
+        const result = yield* updates.download;
+
+        assert.isTrue(result.accepted);
+        assert.isTrue(result.completed);
+        assert.equal(harness.downloadCount(), 0);
+        assert.deepEqual(harness.shipSteps, ["stage 1.2.4"]);
+        assert.equal(result.state.status, "downloaded");
+        assert.equal(result.state.downloadedVersion, "1.2.4");
       }),
     ).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("starts a waiter and quits the app instead of quitting to install", () => {
-    const harness = makeHarness({ shipHandoff: {} });
+  it.effect(
+    "offers a completed stage at launch without arming an installer or polling GitHub",
+    () => {
+      const harness = makeHarness({ shipHandoff: { stagedVersion: "1.2.4" } });
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+
+          const state = yield* updates.getState;
+          assert.equal(state.status, "available");
+          assert.equal(state.availableVersion, "1.2.4");
+          assert.deepEqual(harness.shipSteps, []);
+
+          yield* TestClock.adjust("4 hours");
+          assert.equal(harness.checkCount(), 0);
+          assert.notInclude(harness.installSteps, "appQuit");
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    },
+  );
+
+  it.effect("replaces the staged offer and keeps the previous build's notes", () => {
+    const initial = {
+      version: "1.2.4",
+      releaseNotes: [{ version: "1.2.4", subjects: ["First staged change"] }],
+    };
+    const latest = {
+      version: "1.2.5",
+      releaseNotes: [
+        { version: "1.2.5", subjects: ["Second staged change"] },
+        ...initial.releaseNotes,
+      ],
+    };
+    const finishStaging = Deferred.makeUnsafe<void>();
+    const harness = makeHarness({
+      shipHandoff: {
+        stagedVersion: initial.version,
+        stagedUpdates: Stream.fromEffect(
+          Deferred.await(finishStaging).pipe(Effect.as(Option.some(latest))),
+        ),
+      },
+    });
 
     return Effect.scoped(
       Effect.gen(function* () {
         const updates = yield* DesktopUpdates.DesktopUpdates;
         yield* updates.configure;
-        harness.emit("update-downloaded", { version: "1.2.4" });
-        yield* flushCallbacks;
+        assert.equal((yield* updates.getState).availableVersion, initial.version);
+
+        const subscription = yield* updates.subscribe;
+        yield* Deferred.succeed(finishStaging, undefined);
+        const changed = yield* subscription.changes.pipe(
+          Stream.filter((state) => state.availableVersion === latest.version),
+          Stream.runHead,
+        );
+        assert.isTrue(Option.isSome(changed));
+        if (Option.isNone(changed)) return;
+        assert.deepEqual(
+          changed.value.releaseNotes.map((group) => [group.version, group.items]),
+          [
+            [latest.version, ["Second staged change"]],
+            [initial.version, ["First staged change"]],
+          ],
+        );
+        const reopened = yield* Effect.scoped(updates.subscribe);
+        assert.deepEqual(reopened.latest.releaseNotes, changed.value.releaseNotes);
+        assert.equal(harness.checkCount(), 0);
+        assert.deepEqual(harness.shipSteps, []);
+        yield* updates.download;
+        yield* updates.install;
+        assert.deepEqual(harness.shipSteps, ["stage 1.2.5", "install 1.2.5"]);
+      }),
+    ).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("requests installation of the staged version before quitting", () => {
+    const harness = makeHarness({ shipHandoff: { stagedVersion: "1.2.4" } });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        yield* updates.download;
 
         const result = yield* updates.install;
 
         assert.isTrue(result.accepted);
         assert.equal(harness.quitAndInstalls(), 0);
-        assert.deepEqual(harness.shipSteps, ["ensureInstallWaiter"]);
+        assert.deepEqual(harness.shipSteps, ["stage 1.2.4", "install 1.2.4"]);
         assert.include(harness.installSteps, "appQuit");
       }),
     ).pipe(Effect.provide(harness.layer));
@@ -1432,6 +1476,7 @@ describe("DesktopUpdates with the tess-ship handoff", () => {
   it.effect("reports a failed download when tess-ship cannot stage the version", () => {
     const harness = makeHarness({
       shipHandoff: {
+        stagedVersion: "1.2.4",
         stage: () =>
           Effect.fail(
             new DesktopShipHandoff.DesktopShipHandoffError({
@@ -1446,9 +1491,6 @@ describe("DesktopUpdates with the tess-ship handoff", () => {
       Effect.gen(function* () {
         const updates = yield* DesktopUpdates.DesktopUpdates;
         yield* updates.configure;
-        harness.emit("update-available", { version: "1.2.4" });
-        yield* flushCallbacks;
-
         const result = yield* updates.download;
 
         assert.isFalse(result.completed);
@@ -1464,7 +1506,8 @@ describe("DesktopUpdates with the tess-ship handoff", () => {
   it.effect("reports a failed install when no waiter starts", () => {
     const harness = makeHarness({
       shipHandoff: {
-        ensureInstallWaiter: Effect.fail(
+        stagedVersion: "1.2.4",
+        install: Effect.fail(
           new DesktopShipHandoff.DesktopShipHandoffError({
             step: "install",
             detail: "tess-ship install exited 1.",
@@ -1477,8 +1520,7 @@ describe("DesktopUpdates with the tess-ship handoff", () => {
       Effect.gen(function* () {
         const updates = yield* DesktopUpdates.DesktopUpdates;
         yield* updates.configure;
-        harness.emit("update-downloaded", { version: "1.2.4" });
-        yield* flushCallbacks;
+        yield* updates.download;
 
         const result = yield* updates.install;
 

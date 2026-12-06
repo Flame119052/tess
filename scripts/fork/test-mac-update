@@ -1,13 +1,9 @@
 #!/bin/zsh
 # Proves release selection, staging and the merge plumbing without touching GitHub.
-source "${0:A:h}/tess-ship"
 tmp=$(mktemp -d /private/tmp/tess-ship-update.XXXXXXXX)
+export HOME="$tmp/home" TESS_SHIP_STATE="$tmp/state"
+source "${0:A:h}/tess-ship"
 trap 'rm -rf "$tmp"' EXIT
-
-STATE="$tmp/state"
-STAGED="$STATE/staged"
-PENDING="$STATE/pending"
-FAILED_ATTEMPTS="$STATE/failed-attempts"
 APP="$tmp/$APP_NAME"
 USERDATA="$tmp/userdata"
 mkdir -p "$USERDATA"
@@ -17,7 +13,7 @@ APP_IS_RUNNING=0
 
 # Every network call and side effect is stubbed, so nothing here reaches GitHub or Nightly.
 app_running() { (( APP_IS_RUNNING )); }
-start_waiter() { print -r -- "WAITER" >>"$tmp/waiters"; }
+start_waiter() { print -r -- "$*" >>"$tmp/waiters"; }
 notify() { :; }
 install_self() { :; }
 cmd_release() { :; }
@@ -192,17 +188,91 @@ cmd_check >>"$tmp/check.log" 2>&1
 rm -f "$STATE/hold"
 print 'PASS hold blocks staging'
 
-# offer_install does nothing while the app is closed.
-rm -f "$tmp/waiters" "$STATE/waiter.pid"
-APP_IS_RUNNING=0
-offer_install
-[[ ! -e "$tmp/waiters" && ! -e "$STATE/waiter.pid" ]] || die "a waiter started with the app closed"
-APP_IS_RUNNING=1
-rm -f "$tmp/waiters"
-offer_install
-[[ -f "$tmp/waiters" ]] || die "no waiter started with the app running"
-print 'PASS offer_install starts no waiter when the app is not running'
-APP_IS_RUNNING=0
+button_tests_failed=0
+(
+  rm -f "$tmp/waiters"
+  APP_IS_RUNNING=1
+  cmd_check >>"$tmp/check.log" 2>&1
+  [[ "$(staged_version)" == "$good" ]] || die "the update was not staged"
+  [[ ! -e "$tmp/waiters" ]] || die "a background check armed an install waiter"
+  cmd_check >>"$tmp/check.log" 2>&1
+  [[ ! -e "$tmp/waiters" ]] || die "checking an already staged build armed an install waiter"
+  print 'PASS a background check stages without arming an install waiter'
+) || button_tests_failed=1
+(
+  rm -f "$tmp/waiters"
+  APP_IS_RUNNING=1
+  : >"$STATE/hold"
+  cmd_resume >>"$tmp/check.log" 2>&1
+  [[ ! -e "$tmp/waiters" ]] || die "resuming updates armed an install waiter"
+  print 'PASS resuming updates leaves installation to the app button'
+) || button_tests_failed=1
+(
+  rm -f "$tmp/waiters"
+  APP_IS_RUNNING=1
+  app_pids() { print 12345; }
+  (main install) >"$tmp/install.log" 2>&1 && die "a legacy install invocation was accepted"
+  [[ ! -e "$tmp/waiters" ]] || die "a legacy install invocation armed a waiter"
+  (main install --from-app "$late") >>"$tmp/install.log" 2>&1 && die "a superseded version was accepted"
+  [[ ! -e "$tmp/waiters" ]] || die "a superseded version armed a waiter"
+  (main install --from-app "$good") >>"$tmp/install.log" 2>&1 || die "the app could not install the staged version"
+  [[ "$(cat "$tmp/waiters")" == "$good fixture-commit 12345" ]] ||
+    die "the button's install was not bound to the staged build and running app"
+  print 'PASS only a button request for the current stage arms a bounded install'
+) || button_tests_failed=1
+(
+  repo="$tmp/changelog"
+  git init --quiet "$repo"
+  REPO_DIR="$repo"
+  git_main -c user.name=fixture -c user.email=fixture@example.com commit --quiet --allow-empty -m 'already installed'
+  installed_commit=$(git_main rev-parse HEAD)
+  git_main -c user.name=fixture -c user.email=fixture@example.com commit --quiet --allow-empty -m 'first change'
+  first_commit=$(git_main rev-parse HEAD)
+  git_main -c user.name=fixture -c user.email=fixture@example.com commit --quiet --allow-empty -m 'latest change = ready'
+  next_commit=$(git_main rev-parse HEAD)
+  print -r -- "version=$installed
+commit=$installed_commit" >"$STATE/installed"
+  (stage_zip "$fixtures/Tess-$late-arm64.zip" "$late" "$first_commit") >>"$tmp/check.log" 2>&1 ||
+    die "the first verified update did not stage"
+  (stage_zip "$fixtures/Tess-$own-arm64.zip" "$own" "$next_commit") >>"$tmp/check.log" 2>&1 ||
+    die "the verified replacement did not stage"
+  expected="baseCommit=$installed_commit
+build=$own
+buildCommit=$next_commit
+note=latest change = ready
+build=$late
+buildCommit=$first_commit
+note=first change"
+  [[ "$(sed -n '/^baseCommit=/,$p' "$STAGED/info")" == "$expected" ]] ||
+    die "the newest stage did not group the exact commits since the installed build"
+  print -r -- "version=$late
+commit=$first_commit" >"$STAGED/info"
+  (stage_zip "$fixtures/Tess-$own-arm64.zip" "$own" "$next_commit") >>"$tmp/check.log" 2>&1 ||
+    die "the replacement of a legacy stage did not finish"
+  [[ "$(sed -n '/^baseCommit=/,$p' "$STAGED/info")" == "$expected" ]] ||
+    die "the newest stage lost the changelog group for a legacy stage"
+  print -r -- "version=$installed
+commit=$first_commit" >"$STATE/installed"
+  (stage_zip "$fixtures/Tess-$transition-arm64.zip" "$transition" "$next_commit") >>"$tmp/check.log" 2>&1 ||
+    die "the stage against the new installed base did not finish"
+  expected="baseCommit=$first_commit
+build=$transition
+buildCommit=$next_commit
+note=latest change = ready"
+  [[ "$(sed -n '/^baseCommit=/,$p' "$STAGED/info")" == "$expected" ]] ||
+    die "the stage carried forward notes from a different installed base"
+  print 'PASS superseded stages preserve version groups only from the current installed base'
+) || button_tests_failed=1
+(
+  original=$(cat "$STAGED/info")
+  copy_bundle() { return 1; }
+  (stage_zip "$fixtures/Tess-$own-arm64.zip" "$own" fixture-commit) >>"$tmp/check.log" 2>&1 &&
+    die "a build with a failed prepared copy was published"
+  [[ "$(cat "$STAGED/info")" == "$original" ]] || die "a failed stage replaced the ready manifest"
+  [[ -d "$STAGED/$APP_NAME" && ! -e "$STAGED.new" ]] || die "a partial stage displaced the verified stage"
+  print 'PASS a failed preparation preserves the last ready stage'
+) || button_tests_failed=1
+(( button_tests_failed == 0 )) || exit 1
 
 # The plist launchd runs.
 BIN="$tmp/bin/tess-ship"

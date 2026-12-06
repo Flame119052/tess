@@ -89,12 +89,62 @@ install_test_doubles() {
   }
 }
 
+press_update() {
+  local selected_version="${1:-1.1.0}" selected_commit=fixture app_pid=12345
+  if [[ -f "$STAGED/info" ]]; then
+    prepare_staged_copy "$selected_version" || true
+  fi
+  cmd_wait_and_install "$selected_version" "$selected_commit" "$app_pid"
+}
+
+scenario_ordinary_quit() {
+  local root="$1"
+  setup_case "$root"
+  prepare_staged_update
+  install_test_doubles "$root" failure
+  # A legacy waiter invocation is no longer an install request.
+  (main _wait-and-install) >"$root/output" 2>&1 || true
+  [[ ! -e "$root/opens" && ! -e "$PENDING" && -f "$STAGED/info" ]]
+  [[ "$(plist "$APP" CFBundleShortVersionString)" == 1.0.0 ]]
+}
+
+scenario_superseded_selection() {
+  local root="$1"
+  setup_case "$root"
+  prepare_staged_update
+  install_test_doubles "$root" failure
+  cmd_wait_and_install 1.0.5 older-commit 12345 >"$root/output" 2>&1
+  [[ ! -e "$root/opens" && ! -e "$PENDING" && -f "$STAGED/info" ]]
+  [[ "$(plist "$APP" CFBundleShortVersionString)" == 1.0.0 ]]
+}
+
+scenario_waiter_timeout() {
+  local root="$1"
+  setup_case "$root"
+  prepare_staged_update
+  install_test_doubles "$root" failure
+  local requesting_app_running=1
+  app_running() { (( requesting_app_running )); }
+  app_pids() { (( requesting_app_running )) && print 12345 || true; }
+  sleep() {
+    if [[ "$1" == 1 ]]; then
+      SECONDS=$(( SECONDS + 61 ))
+    else
+      requesting_app_running=0
+    fi
+  }
+  cmd_wait_and_install 1.1.0 fixture 12345 >"$root/output" 2>&1
+  grep -Fq 'Nightly did not quit after requesting the update' "$root/output"
+  [[ ! -e "$root/opens" && ! -e "$PENDING" && -f "$STAGED/info" ]]
+  [[ "$(plist "$APP" CFBundleShortVersionString)" == 1.0.0 ]]
+}
+
 scenario_failure() {
   local root="$1"
   setup_case "$root"
   prepare_staged_update
   install_test_doubles "$root" failure
-  cmd_wait_and_install >"$root/output" 2>&1
+  press_update >"$root/output" 2>&1
 }
 
 scenario_success() {
@@ -111,9 +161,9 @@ scenario_success() {
   app_running() {
     (( APP_OPENED )) && return 0
     APP_POLLS=$(( APP_POLLS + 1 ))
-    (( APP_POLLS == 1 ))
+    return 1
   }
-  cmd_wait_and_install >"$root/output" 2>&1
+  press_update >"$root/output" 2>&1
 }
 
 scenario_unverified_logins() {
@@ -122,7 +172,7 @@ scenario_unverified_logins() {
   prepare_staged_update
   install_test_doubles "$root" success
   /usr/libexec/PlistBuddy -c "Set :CFBundleName Before Rename" "$APP/Contents/Info.plist"
-  cmd_wait_and_install >"$root/output" 2>&1 && return 1
+  press_update >"$root/output" 2>&1 && return 1
   [[ "$(plist "$APP" CFBundleShortVersionString)" == 1.0.0 && ! -e "$PENDING" ]]
   [[ ! -e "$root/opens" ]]
   grep -Fq 'Open Tess once on this version so it can move your saved logins, then quit again.'     "$root/notifications"
@@ -145,16 +195,16 @@ scenario_identity_change_with_verified_logins() {
   app_running() {
     (( APP_OPENED )) && return 0
     APP_POLLS=$(( APP_POLLS + 1 ))
-    (( APP_POLLS == 1 ))
+    return 1
   }
-  cmd_wait_and_install >"$root/output" 2>&1
+  press_update >"$root/output" 2>&1
 }
 
 scenario_missing_staged() {
   local root="$1"
   setup_case "$root"
   install_test_doubles "$root" failure
-  cmd_wait_and_install >"$root/output" 2>&1
+  press_update >"$root/output" 2>&1
 }
 
 scenario_refused() {
@@ -165,7 +215,7 @@ scenario_refused() {
   print -r -- "version=1.1.0
 attempts=2
 last=2026-12-02 20:00" >"$FAILED_ATTEMPTS"
-  cmd_wait_and_install >"$root/output" 2>&1
+  press_update >"$root/output" 2>&1
 }
 
 scenario_unverified() {
@@ -173,7 +223,7 @@ scenario_unverified() {
   setup_case "$root"
   prepare_staged_update
   install_test_doubles "$root" unverified
-  cmd_wait_and_install >"$root/output" 2>&1
+  press_update >"$root/output" 2>&1
 }
 
 scenario_manual_rollback() {
@@ -181,7 +231,7 @@ scenario_manual_rollback() {
   setup_case "$root"
   prepare_staged_update
   install_test_doubles "$root" running-unhealthy
-  cmd_wait_and_install >"$root/output" 2>&1
+  press_update >"$root/output" 2>&1
 
   local first_pid
   first_pid=$(head -1 "$root/pids")
@@ -204,9 +254,9 @@ scenario_adoption() {
   app_running() {
     (( APP_OPENED )) && return 0
     APP_POLLS=$(( APP_POLLS + 1 ))
-    (( APP_POLLS == 1 ))
+    return 1
   }
-  cmd_wait_and_install >"$root/output" 2>&1
+  press_update >"$root/output" 2>&1
 }
 
 scenario_rename_rollback() {
@@ -214,7 +264,7 @@ scenario_rename_rollback() {
   setup_legacy_case "$root"
   prepare_staged_update
   install_test_doubles "$root" running-unhealthy
-  cmd_wait_and_install >"$root/output" 2>&1
+  press_update >"$root/output" 2>&1
 
   local first_pid
   first_pid=$(head -1 "$root/pids")
@@ -267,6 +317,9 @@ if [[ "${1:-}" == __scenario ]]; then
   source "$SCRIPT"
   case "$scenario_name" in
     failure) scenario_failure "$scenario_root" ;;
+    ordinary-quit) scenario_ordinary_quit "$scenario_root" ;;
+    superseded-selection) scenario_superseded_selection "$scenario_root" ;;
+    waiter-timeout) scenario_waiter_timeout "$scenario_root" ;;
     success) scenario_success "$scenario_root" ;;
     missing-staged) scenario_missing_staged "$scenario_root" ;;
     refused) scenario_refused "$scenario_root" ;;
@@ -795,6 +848,9 @@ run_userdata_resolution_case() {
 }
 
 failed=0
+run_case "ordinary-quit-leaves-the-update-staged" ordinary-quit validate_missing_staged_case || failed=1
+run_case "superseded-selection-cannot-install-another-build" superseded-selection validate_missing_staged_case || failed=1
+run_case "a-cancelled-update-expires-before-the-next-quit" waiter-timeout validate_missing_staged_case || failed=1
 run_case "rolled-back-install-stays-closed" failure validate_failure_case || failed=1
 run_case "successful-install-reopens" success validate_success_case || failed=1
 run_case "aborted-install-stays-closed" missing-staged validate_missing_staged_case || failed=1

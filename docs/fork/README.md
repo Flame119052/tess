@@ -9,7 +9,7 @@ Krish.
 
 Use **Tess (Nightly)** for day-to-day work. It lives in `/Applications` on the iMac and stores the
 working threads in `~/.t3/userdata`. GitHub builds it: every fork release publishes an arm64 Mac app,
-and the Mac downloads it and swaps it in the next time Nightly quits.
+and the Mac stages it so you can apply it from Nightly’s Update button.
 
 When Krish tells you about a problem, that is permission to fix it and ship it to his iMac. Do not ask whether to
 merge, open a PR or ship. Ask first only for:
@@ -56,9 +56,8 @@ merge, open a PR or ship. Ask first only for:
 - what was wrong
 - what changed
 - the proof
-- How to apply it: quit Nightly (Cmd+Q) and it reopens on the new version by itself. It never installs while the
-  app is open. If the install fails, the app stays closed and a notification says so; open it again to keep the
-  current version.
+- Click Update in Nightly, then confirm the restart. Nightly reopens on the new version. If the install fails,
+  the updater reports it and keeps the previous app available.
 
 You run inside that app, so never quit or kill it yourself.
 
@@ -97,7 +96,7 @@ Every agent that ships follows these. `tess-ship` enforces the ones it can; the 
 **When you report**
 
 - What was wrong, what changed, the proof, the version that carries it (`tess-ship status`), and: "Click Update in
-  Nightly, or quit it (Cmd+Q); it reopens on the new version."
+  Nightly and confirm the restart."
 
 ## `tess-ship`
 
@@ -109,7 +108,6 @@ Every agent that ships follows these. `tess-ship` enforces the ones it can; the 
 | `tess-ship release --retry` | Ask GitHub again for the last version, if it never published                          |
 | `tess-ship check`           | Download, verify and stage a newer release (launchd runs this every 5 minutes)        |
 | `tess-ship status`          | What the app runs, what is staged, what is on `main` but not in the app yet           |
-| `tess-ship install`         | Start the waiter that installs the staged build on the next quit                      |
 | `tess-ship recover`         | Finish recording an interrupted install after Nightly starts healthy                  |
 | `tess-ship rollback`        | Restore the previous app with Nightly closed                                          |
 | `tess-ship hold`            | Stop checking for and installing updates                                              |
@@ -123,8 +121,7 @@ If Nightly cannot open, quit it if necessary and run `tess-ship rollback` from T
 update keeps the pre-update database backup. Rollback swaps the app bundles and leaves the live
 database in place. See `~/.tess-ship/tess-ship.log`, `~/.tess-ship/tess-ship-check.log` or run `tess-ship status`.
 
-The first `tess-ship` run moves `~/.t3-ship` to `~/.tess-ship` and leaves `~/.t3-ship` as a link, so an old waiter
-or app build still reads the same state. `~/.local/bin/t3-ship` stays as a small forwarding shim to
+The first `tess-ship` run moves `~/.t3-ship` to `~/.tess-ship` and leaves `~/.t3-ship` as a link, so an older app build still reads the same state. `~/.local/bin/t3-ship` stays as a small forwarding shim to
 `~/.local/bin/tess-ship`; the first run also retires `com.krish.t3-ship` and loads `com.krish.tess-ship`, so exactly
 one launchd agent runs the 5-minute check. If both state directories are real directories, nothing is moved or
 deleted: the run uses `~/.tess-ship` and logs a warning.
@@ -171,17 +168,19 @@ then its bundle id plus that certificate, which stays the same from build to bui
 
 ## The Update button in Nightly
 
-Nightly shows the update button and the changelog on hover, like any T3 Code build. The version and notes come from
-`Flame119052/tess`'s releases; the hover lists the commits since the Nightly release before the offered one.
+Nightly shows the existing Update button and release notes as soon as Tess Ship publishes a verified stage.
+The notes list commit subjects since the installed build, grouped by staged version with the newest build first.
+If Tess Ship stages a newer build before you update, the button offers it and keeps the intervening builds’ notes.
+Closing the notes or quitting Nightly leaves the stage available.
 
-- **Update** runs `tess-ship check` and waits for it to stage the offered version - the same work the 5-minute check
-  does. It shows "Downloading update" with no percentage, because tess-ship reports none. If tess-ship cannot stage it
-  within ten minutes, the button says so and offers a retry. A version that has failed its launch check twice is
-  refused the moment the button is pressed, with the reason and `tess-ship resume` as the way out, instead of staging
-  a build that would roll back on the next quit.
-- **Restart and install** starts the waiter if none is running, then quits the app the way Cmd+Q does, so backends
-  and tunnels stop cleanly; the waiter swaps the staged build in and reopens Nightly. Electron's macOS installer
-  never runs: it installs only Developer ID-signed apps.
+Click **Update** and use **Restart and install** to apply the build. Nightly asks Tess Ship to install that version,
+shuts down cleanly, and Tess Ship swaps in the build and reopens the app. Nightly uses the local stage for this
+fork’s Mac updates. The regular desktop updater still checks its feed on other builds.
+
+The first rollout of this flow needs a compatible app and helper together. Older Nightly builds use the same
+helper command on startup and when you click the button. The new helper accepts only the versioned command from
+the new app, so the Update button in an older Nightly fails. Move an older Nightly over once by hand: with the new
+build staged and Nightly open, run `tess-ship install --from-app <version>`, then quit Nightly.
 
 ## Krish's other machines
 
