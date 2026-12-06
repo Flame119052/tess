@@ -37,15 +37,15 @@ const layerUnauthenticated = Layer.mock(EnvironmentAuth.EnvironmentAuth)({
 const withRoutes = <A, E>(
   input: {
     readonly scopes?: ReadonlyArray<AuthEnvironmentScope> | "unauthenticated";
-    readonly onPrewarm?: (text: string) => void;
+    readonly onPrewarm?: (input: { readonly text: string; readonly sessionId?: string }) => void;
   },
   body: (call: (path: string, init?: RequestInit) => Promise<Response>) => Effect.Effect<A, E>,
 ): Effect.Effect<A, E> =>
   Effect.gen(function* () {
     const layerMind = Layer.mock(TessMindService)({
-      prewarmContext: (request: { readonly text: string }) =>
+      prewarmContext: (request: { readonly text: string; readonly sessionId?: string }) =>
         Effect.sync(() => {
-          input.onPrewarm?.(request.text);
+          input.onPrewarm?.(request);
           return { ms: 1, stored: true, brain: false };
         }),
       voiceBudget: Effect.succeed(voiceStorageBudget({ storageCapMb: 1_536, ramCapMb: 1_024 })),
@@ -78,9 +78,9 @@ const postPrewarm = (
 describe("Tess mind prewarm route", () => {
   // What the voice lab sends: the partial transcript and nothing else.
   it.effect("accepts the partial transcript the voice side sends", () => {
-    const seen: string[] = [];
+    const seen: unknown[] = [];
     return withRoutes(
-      { scopes: [AuthOrchestrationOperateScope], onPrewarm: (text) => seen.push(text) },
+      { scopes: [AuthOrchestrationOperateScope], onPrewarm: (input) => seen.push(input) },
       (call) =>
         Effect.gen(function* () {
           const response = yield* Effect.promise(() =>
@@ -92,7 +92,15 @@ describe("Tess mind prewarm route", () => {
             stored: true,
             brain: false,
           });
-          expect(seen).toEqual(["hey tess book the porto hotel"]);
+          expect(
+            (yield* Effect.promise(() =>
+              postPrewarm({ text: "same call", sessionId: "voice-2" }, call),
+            )).status,
+          ).toBe(200);
+          expect(seen).toEqual([
+            { text: "hey tess book the porto hotel" },
+            { text: "same call", sessionId: "voice-2" },
+          ]);
         }),
     );
   });
@@ -104,6 +112,8 @@ describe("Tess mind prewarm route", () => {
           { input: "hey tess", mode: "voice" },
           { text: "" },
           { text: "x".repeat(401) },
+          { text: "hey tess", sessionId: " " },
+          { text: "hey tess", sessionId: "x".repeat(121) },
           {},
         ]) {
           const response = yield* Effect.promise(() => postPrewarm(body, call));

@@ -62,6 +62,7 @@ export interface TessModelChatRequest {
   readonly messages: ReadonlyArray<TessTraceMessage>;
   readonly tools: ReadonlyArray<TessModelToolSpec>;
   readonly maxTokens?: number;
+  readonly systemPromptPrefix?: string;
   /** Peer inference endpoints set this so a forced-local execution cannot bounce back to another host. */
   readonly disableOffload?: boolean;
 }
@@ -151,9 +152,22 @@ function splitSseDataLines(
   );
 }
 
+export function supportsTessPromptCache(baseUrl: string, model: string): boolean {
+  return (
+    /^https:\/\/api\.openai\.com\/v1(?:\/chat\/completions)?\/*$/i.test(baseUrl.trim()) &&
+    /^(?:gpt-(?:4o|4\.1|5|6)|o[134])(?:[.-]|$)/.test(model)
+  );
+}
+
 function buildOpenAiRequest(request: TessModelChatRequest): HttpClientRequest.HttpClientRequest {
+  const cacheSupported = supportsTessPromptCache(request.baseUrl, request.model);
+  const prefix = cacheSupported ? request.systemPromptPrefix : undefined;
+  const instructions =
+    prefix && request.systemPrompt.startsWith(`${prefix}\n\n`)
+      ? [prefix, request.systemPrompt.slice(prefix.length + 2)]
+      : [request.systemPrompt];
   const messages: Array<Record<string, unknown>> = [
-    { role: "system", content: request.systemPrompt },
+    ...instructions.map((content) => ({ role: "system", content })),
     ...request.messages.map((message) => {
       if (message.role === "user") {
         return { role: "user", content: message.content };
@@ -179,7 +193,9 @@ function buildOpenAiRequest(request: TessModelChatRequest): HttpClientRequest.Ht
     model: request.model,
     stream: true,
     messages,
-    ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {}),
+    ...(request.maxTokens !== undefined
+      ? { [cacheSupported ? "max_completion_tokens" : "max_tokens"]: request.maxTokens }
+      : {}),
     ...(request.tools.length > 0
       ? {
           tools: request.tools.map((tool) => ({

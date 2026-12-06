@@ -3700,7 +3700,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     prefix: `t3code-desktop-${options.platform}-stage-`,
   });
 
-  // TODO(#37): Assemble the relocatable runtime and capture helper from pinned lab inputs.
+  // scripts/fork/build-tess-voice-bundle stages the lab engine and its relocatable runtime.
   const tessVoiceBundle = yield* Config.option(
     tessConfig("T3CODE_DESKTOP_TESS_VOICE_BUNDLE_DIR", Config.String),
   );
@@ -3883,7 +3883,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   const stageProdResourcesDir = path.join(stageAppDir, "apps/desktop/prod-resources");
   yield* fs.copy(stageResourcesDir, stageProdResourcesDir);
   if (Option.isSome(tessVoiceBundle)) {
-    yield* fs.copy(tessVoiceBundle.value, path.join(stageProdResourcesDir, "tess-voice"));
+    const from = tessVoiceBundle.value;
+    const to = path.join(stageProdResourcesDir, "tess-voice");
+    yield* Effect.tryPromise({
+      try: () => NodeFSP.cp(from, to, { recursive: true, verbatimSymlinks: true }),
+      catch: (cause) => new DesktopBuildArtifactCopyError({ from, to, cause }),
+    });
   }
 
   const configuredMacPasskeySigning =

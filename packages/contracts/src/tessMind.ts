@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 // Tess's mind: the shared plumbing (events, provenance, subjects, review journal) plus memory
 // retrieval, the knowledge graph, skills, the owner model, persona and the context policy.
@@ -226,6 +227,7 @@ export const TessMindContextPreviewRequest = Schema.Struct({
 /** A partial transcript the voice side sends while he is still talking; it debounces these. */
 export const TessMindPrewarmRequest = Schema.Struct({
   text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(400)),
+  sessionId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
 });
 export const TessMindPrewarmResponse = Schema.Struct({
   ms: Schema.Number,

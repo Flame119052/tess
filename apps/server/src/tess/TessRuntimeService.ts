@@ -742,20 +742,48 @@ const make = Effect.gen(function* () {
     }).pipe(Effect.ignore({ log: true })),
   );
 
-  /**
-   * A partial transcript starts the same session the spoken turn will use, so the CLI's context
-   * and its prompt cache are already built when the turn arrives. The mind asks for this in the
-   * background; a runtime that is off, or an API-mode brain with no warmable session, costs
-   * nothing and answers as before.
-   */
+  const apiPromptFor = (
+    config: TessRuntimeConfig,
+    tools: ReadonlyArray<TessModelClient.TessModelToolSpec>,
+  ) => ({
+    override: config.systemPromptOverride,
+    toolNames: tools.map((tool) => tool.name),
+  });
+
+  let nextPrefixWarmAt = 0;
   if (Option.isSome(mind))
-    mind.value.setVoiceWarm?.((_text: string) =>
-      readConfig().pipe(
-        Effect.flatMap((config) =>
-          warmSubscriptionSession(DEFAULT_TESS_SESSION_ID, config).pipe(Effect.asVoid),
-        ),
-        Effect.catchTags({ TessRuntimeError: () => Effect.void }),
-      ),
+    mind.value.setVoiceWarm?.(({ text }) =>
+      Effect.gen(function* () {
+        const config = yield* readConfig();
+        const model = TessModelClient.selectModelForTurn(text, config).model;
+        if (
+          !config.enabled ||
+          config.providerMode !== "openai-compatible" ||
+          !TessModelClient.supportsTessPromptCache(config.baseUrl, model)
+        )
+          return;
+        const now = yield* Clock.currentTimeMillis;
+        if (now < nextPrefixWarmAt || (yield* Ref.get(activeTurnsRef)).size > 0) return;
+        nextPrefixWarmAt = now + 60_000;
+
+        const tools = yield* toolRegistry.list;
+        const apiKey = yield* resolveApiKey(config);
+        const systemPrompt = buildTessSystemPrompt(apiPromptFor(config, tools));
+        yield* modelClient
+          .streamChat({
+            providerMode: config.providerMode,
+            baseUrl: config.baseUrl,
+            apiKey,
+            model,
+            systemPrompt,
+            systemPromptPrefix: systemPrompt,
+            messages: [{ role: "user", content: "Ready?" }],
+            tools,
+            maxTokens: 1,
+            disableOffload: true,
+          })
+          .pipe(Stream.runDrain);
+      }).pipe(Effect.ignore()),
     );
   const noteCallingDevice = Effect.fn("TessRuntimeService.noteCallingDevice")(function* (
     capabilities: TessCallingDeviceCapabilities,
@@ -1464,14 +1492,14 @@ const make = Effect.gen(function* () {
                   ...(speakerSubject !== undefined ? { speakerSubject } : {}),
                 })
                 .pipe(Effect.orElseSucceed(() => TessContextService.emptyContext));
+              const promptOptions = apiPromptFor(config, tools);
               const systemPrompt = buildTessSystemPrompt({
-                override: config.systemPromptOverride,
+                ...promptOptions,
                 ...(context.text ? { memoryContext: context.text } : {}),
                 ...(request.emotionCue !== undefined ? { emotionCue: request.emotionCue } : {}),
                 ...(request.speakerSubject !== undefined
                   ? { speakerSubject: request.speakerSubject }
                   : {}),
-                toolNames: tools.map((tool) => tool.name),
               });
               const modelTools: ReadonlyArray<TessModelClient.TessModelToolSpec> = tools.map(
                 (tool) => ({
@@ -1482,6 +1510,11 @@ const make = Effect.gen(function* () {
               );
 
               const mode = config.providerMode;
+              const systemPromptPrefix =
+                mode === "openai-compatible" &&
+                TessModelClient.supportsTessPromptCache(config.baseUrl, routed.model)
+                  ? buildTessSystemPrompt(promptOptions)
+                  : undefined;
               // The warm session is keyed by this prompt, so it must be identical between turns.
               const subscriptionWarmRequest = yield* subscriptionSessionRequest(sessionId, config);
               // Subscription turns reuse the running CLI session, so only new text is sent each step.
@@ -1499,6 +1532,7 @@ const make = Effect.gen(function* () {
                         apiKey,
                         model: routed.model,
                         systemPrompt,
+                        ...(systemPromptPrefix === undefined ? {} : { systemPromptPrefix }),
                         messages: workingMessages,
                         tools: modelTools,
                       })

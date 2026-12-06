@@ -255,6 +255,7 @@ export const layer = Layer.effect(
               mode,
               subject: speakerSubject,
               sessionStart: messages.length === 0,
+              ...(sessionId !== undefined ? { sessionId } : {}),
               sessionSummary: isOwner ? previousSession : null,
               dreamBriefing: isOwner ? kernelResult.contextBriefing || null : null,
             })
