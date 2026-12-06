@@ -26,8 +26,8 @@ import { Route as ThreadsEnvironmentIdThreadIdRouteImport } from './routes/threa
 import { Route as ChatSettingsWorktreesRouteImport } from './routes/_chat.settings.worktrees'
 import { Route as ChatSettingsVoiceRouteImport } from './routes/_chat.settings.voice'
 import { Route as ChatSettingsThreadsRouteImport } from './routes/_chat.settings.threads'
-import { Route as ChatSettingsTessRouteImport } from './routes/_chat.settings.tess'
 import { Route as ChatSettingsTessMachinesRouteImport } from './routes/_chat.settings.tess-machines'
+import { Route as ChatSettingsTessRouteImport } from './routes/_chat.settings.tess'
 import { Route as ChatSettingsStorageRouteImport } from './routes/_chat.settings.storage'
 import { Route as ChatSettingsSourceControlRouteImport } from './routes/_chat.settings.source-control'
 import { Route as ChatSettingsSnapShotRouteImport } from './routes/_chat.settings.snap-shot'
@@ -141,17 +141,17 @@ const ChatSettingsThreadsRoute = ChatSettingsThreadsRouteImport.update({
   path: '/threads',
   getParentRoute: () => ChatSettingsRoute,
 } as any)
-const ChatSettingsTessRoute = ChatSettingsTessRouteImport.update({
-  id: '/tess',
-  path: '/tess',
-  getParentRoute: () => ChatSettingsRoute,
-} as any)
 const ChatSettingsTessMachinesRoute =
   ChatSettingsTessMachinesRouteImport.update({
     id: '/tess-machines',
     path: '/tess-machines',
     getParentRoute: () => ChatSettingsRoute,
   } as any)
+const ChatSettingsTessRoute = ChatSettingsTessRouteImport.update({
+  id: '/tess',
+  path: '/tess',
+  getParentRoute: () => ChatSettingsRoute,
+} as any)
 const ChatSettingsStorageRoute = ChatSettingsStorageRouteImport.update({
   id: '/storage',
   path: '/storage',
@@ -715,18 +715,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChatSettingsThreadsRouteImport
       parentRoute: typeof ChatSettingsRoute
     }
-    '/_chat/settings/tess': {
-      id: '/_chat/settings/tess'
-      path: '/tess'
-      fullPath: '/settings/tess'
-      preLoaderRoute: typeof ChatSettingsTessRouteImport
-      parentRoute: typeof ChatSettingsRoute
-    }
     '/_chat/settings/tess-machines': {
       id: '/_chat/settings/tess-machines'
       path: '/tess-machines'
       fullPath: '/settings/tess-machines'
       preLoaderRoute: typeof ChatSettingsTessMachinesRouteImport
+      parentRoute: typeof ChatSettingsRoute
+    }
+    '/_chat/settings/tess': {
+      id: '/_chat/settings/tess'
+      path: '/tess'
+      fullPath: '/settings/tess'
+      preLoaderRoute: typeof ChatSettingsTessRouteImport
       parentRoute: typeof ChatSettingsRoute
     }
     '/_chat/settings/storage': {
