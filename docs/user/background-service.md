@@ -54,7 +54,7 @@ Review the proposed changes and confirm `sudo` if you choose to apply them. The 
 
 When the host is in trouble, the sidebar (or a pill at the bottom of the thread
 list on mobile) says so: **Low on memory** (this can happen before
-memory runs out), **Almost out of disk space** (where T3 Code keeps its data and
+memory runs out), **Almost out of disk space** (where Tess keeps its data and
 worktrees), or **Machine overloaded** (work waiting for a CPU or for the disk).
 A machine that is merely busy shows nothing. With several machines in trouble,
 one notice covers them all. On Linux the warning names the agents using the most
