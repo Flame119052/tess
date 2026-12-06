@@ -225,15 +225,11 @@ export function toProgressLine(line: string): string | null {
     : `${text.slice(0, UPDATE_PROGRESS_MAX_LENGTH - 1)}…`;
 }
 
-function updateLockKey(capabilities: ProviderMaintenanceCapabilities): string | null {
-  return capabilities.update?.lockKey ?? capabilities.managedUpdate?.lockKey ?? null;
-}
-
 function installationTargetKey(
   provider: ProviderDriverKind,
   capabilities: ProviderMaintenanceCapabilities,
 ): string | null {
-  const lockKey = updateLockKey(capabilities);
+  const lockKey = providerUpdateLockKey(capabilities);
   if (lockKey === null) {
     return null;
   }
@@ -483,15 +479,16 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
     const targetVersion = typeof target === "string" ? undefined : target.targetVersion;
     const requireSupportedLatest =
       typeof target === "string" ? false : target.requireSupportedLatest === true;
-    const targetKey = `instance:${instanceId}`;
     const capabilities = yield* providerRegistry.getProviderMaintenanceCapabilitiesForInstance(
       instanceId,
       provider,
     );
     const update = capabilities.update;
     const selfUpdate = capabilities.selfUpdate;
+    const managedUpdate = capabilities.managedUpdate;
+    const targetKey = installationTargetKey(provider, capabilities);
     const lockKey = providerUpdateLockKey(capabilities);
-    if (lockKey === null || (!update && !selfUpdate)) {
+    if (lockKey === null || targetKey === null || (!update && !selfUpdate && !managedUpdate)) {
       return yield* new ServerProviderUpdateError({
         provider,
         reason: "This provider does not support one-click updates.",

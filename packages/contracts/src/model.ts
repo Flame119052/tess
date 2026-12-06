@@ -218,5 +218,4 @@ export const PROVIDER_DISPLAY_NAMES: Partial<Record<ProviderDriverKind, string>>
   [OPENCODE_DRIVER_KIND]: "OpenCode",
   [ProviderDriverKind.make("devin")]: "Devin",
   [ProviderDriverKind.make("mistral")]: "Mistral",
-  [ProviderDriverKind.make("zcode")]: "ZCode",
 };

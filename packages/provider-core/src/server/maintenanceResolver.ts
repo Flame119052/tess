@@ -1540,7 +1540,12 @@ function canUpdateProviderInstall(capabilities: ProviderMaintenanceCapabilities)
 export function providerUpdateLockKey(
   capabilities: ProviderMaintenanceCapabilities,
 ): string | null {
-  return capabilities.update?.lockKey ?? capabilities.selfUpdate?.lockKey ?? null;
+  return (
+    capabilities.update?.lockKey ??
+    capabilities.selfUpdate?.lockKey ??
+    capabilities.managedUpdate?.lockKey ??
+    null
+  );
 }
 
 function deriveVersionAdvisory(input: {

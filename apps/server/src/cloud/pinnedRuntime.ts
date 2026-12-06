@@ -508,13 +508,12 @@ const publishedArchive = Effect.fn("cloud.pinned_runtime.published_archive")(fun
           ),
         );
   const checksums = parseChecksums(new TextDecoder().decode(checksumsBytes));
-  const fileName = checksums.has(primary)
-    ? primary
-    : cliArchiveFileName(input.version, platformKey, "t3");
+  const legacy = cliArchiveFileName(input.version, platformKey, "t3");
+  const fileName = checksums.has(primary) ? primary : legacy;
   const expected = checksums.get(fileName);
   if (expected === undefined) {
     return yield* new PinnedRuntimeInstallError({
-      step: `finding ${fileName} in the t3 release checksums`,
+      step: `finding ${primary} or ${legacy} in the t3 release checksums`,
     });
   }
   return { fileName, expected, releaseAssets };

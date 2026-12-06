@@ -219,7 +219,7 @@ describe("readDevinUsageDatabase", () => {
       message(
         "new",
         "2026-01-10T12:00:00Z",
-        "gpt-6-2-astra-high",
+        "swe-2-1-max-lightning",
         { cache_read_tokens: 5 },
         "request",
       ),
@@ -228,7 +228,12 @@ describe("readDevinUsageDatabase", () => {
 
     expect(await readDevinUsageDatabase(databasePath)).toMatchObject([
       { sessionId: "one", rateModel: "gpt-6.2-astra", totals: { outputTokens: 3 } },
-      { sessionId: "two", rateModel: "gpt-6.2-astra", totals: { cachedInputTokens: 5 } },
+      {
+        sessionId: "two",
+        rateModel: "swe-2-1",
+        speed: "ultrafast",
+        totals: { cachedInputTokens: 5 },
+      },
     ]);
     expect(devinRateModel("swe-2-max-lightning")).toBe("swe-2");
     expect(devinRateModel("claude-fable-5-2-xhigh")).toBe("claude-fable-5-2");

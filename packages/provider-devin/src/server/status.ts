@@ -38,7 +38,7 @@ import {
   readDevinPoolAccounts,
   readDevinSavedLogin,
 } from "./credentials.ts";
-import { resolveDevinExecutable } from "./executable.ts";
+import { isDevinPoolExecutable, resolveDevinExecutable } from "./executable.ts";
 
 const DEVIN_DRIVER_KIND = ProviderDriverKind.make("devin");
 const DEVIN_PRESENTATION = { displayName: "Devin" } as const;
@@ -85,17 +85,21 @@ export const buildInitialDevinProviderSnapshot = Effect.fn(
 const detectDevinAuth = Effect.fn("DevinProvider.detectDevinAuth")(function* (
   settings: Pick<DevinSettings, "accountsDirectory">,
   environment: NodeJS.ProcessEnv,
+  command: string,
 ): Effect.fn.Return<ServerProviderAuth, never, FileSystem.FileSystem | Path.Path> {
   if (environment[DEVIN_API_KEY_ENV]?.trim()) {
     return { status: "authenticated", type: "api_key", label: "Devin API key" };
   }
   const path = yield* Path.Path;
   const home = devinHome(environment, yield* HostProcess.HomeDirectory);
-  const pool = yield* readDevinPoolAccounts(
-    yield* listDevinPoolAccountFiles(
-      devinAccountsDirectory(settings.accountsDirectory, home, path),
-    ),
-  );
+  const pool =
+    settings.accountsDirectory || isDevinPoolExecutable(command)
+      ? yield* readDevinPoolAccounts(
+          yield* listDevinPoolAccountFiles(
+            devinAccountsDirectory(settings.accountsDirectory, home, path),
+          ),
+        )
+      : [];
   if (pool.length > 0) {
     return {
       status: "authenticated",
@@ -175,7 +179,7 @@ export const checkDevinProviderStatus = Effect.fn("checkDevinProviderStatus")(fu
     });
   }
 
-  const auth = yield* detectDevinAuth(settings, environment);
+  const auth = yield* detectDevinAuth(settings, environment, executable.command);
   return snapshot(settings, checkedAt, {
     installed: true,
     version,

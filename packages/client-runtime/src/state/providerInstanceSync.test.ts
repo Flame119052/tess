@@ -106,7 +106,7 @@ describe("portableProviderInstance for ACP agents", () => {
       portableProviderInstance({
         driver: acpRegistry,
         enabled: true,
-        config: { source: "local", commandPath: "/opt/zcode/bin/zcode", agentId: "" },
+        config: { source: "local", commandPath: "/opt/acp/bin/local-agent", agentId: "" },
       }),
     ).toBeUndefined();
   });
@@ -247,13 +247,28 @@ describe("planProviderInstanceSync", () => {
     expect(write?.instance.config).not.toHaveProperty("distribution");
   });
 
+  it("leaves removed instances gone when another machine still runs them", () => {
+    const installed = instances({ acpRegistry_devin: macDevin, claude_work: macClaude });
+    const initial = [
+      { environmentId: mac, instances: installed },
+      { environmentId: vps, instances: instances({}) },
+    ];
+    const [owner, copy] = applyWrites(initial, planProviderInstanceSync(initial));
+    const afterRemoval = {
+      ...owner!,
+      instances: instances({}),
+      removedProviderInstanceIds: [instance("acpRegistry_devin"), instance("claude_work")],
+    };
+    expect(planProviderInstanceSync([afterRemoval, copy!])).toEqual([]);
+  });
+
   it("does not hand a machine-only agent to the others", () => {
     expect(
       planProviderInstanceSync([
         {
           environmentId: mac,
           instances: instances({
-            zcode: { driver: acpRegistry, enabled: true, config: { source: "local" } },
+            local_agent: { driver: acpRegistry, enabled: true, config: { source: "local" } },
           }),
         },
         { environmentId: vps, instances: instances({}) },

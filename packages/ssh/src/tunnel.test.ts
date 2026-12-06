@@ -1970,15 +1970,20 @@ describe("SSH launch during desktop update", () => {
   );
 
   it.effect.each(["managed", "external"] as const)(
-    "reuses recorded %s server without runtime metadata or an update wait",
+    "reuses a recorded %s server once its ownership can be verified",
     (recordedKind) =>
       Effect.gen(function* () {
+        const external = recordedKind === "external";
         const result = runLauncher(yield* captureLauncher, {
           marker: { startedAt: 0, expiresAt: 60_000 },
           recordedKind,
+          ...(external ? { readyAt: 2_000 } : {}),
         });
-        assert.deepEqual(result.output, { remotePort: 5999, serverKind: recordedKind });
-        assert.equal(result.now, 0);
+        assert.deepEqual(result.output, {
+          remotePort: external ? 4888 : 5999,
+          serverKind: recordedKind,
+        });
+        assert.equal(result.now, external ? 2_000 : 0);
         assert.isFalse(result.events.some((event) => event.startsWith("kill ")));
         assert.isFalse(result.events.some((event) => event.startsWith("start ")));
       }),

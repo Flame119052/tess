@@ -12,7 +12,6 @@ import { MistralDriver, type MistralDriverEnv } from "@t3tools/provider-mistral/
 import { OpenCodeDriver, type OpenCodeDriverEnv } from "@t3tools/provider-opencode/server";
 import { MuseDriver, type MuseDriverEnv } from "@t3tools/provider-muse/server";
 import { PiDriver, type PiDriverEnv } from "@t3tools/provider-pi/server";
-import { ZCodeDriver, type ZCodeDriverEnv } from "@t3tools/provider-zcode/server";
 import type {
   AnyProviderDriver,
   ProviderUsageReaderEnv,
@@ -31,8 +30,7 @@ export type BuiltInDriversEnv =
   | MistralDriverEnv
   | OpenCodeDriverEnv
   | PiDriverEnv
-  | MuseDriverEnv
-  | ZCodeDriverEnv;
+  | MuseDriverEnv;
 
 export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv>> = [
   CodexDriver,
@@ -46,7 +44,6 @@ export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv
   MuseDriver,
   DevinDriver,
   MistralDriver,
-  ZCodeDriver,
   AcpRegistryDriver,
 ];
 
@@ -59,8 +56,7 @@ export type BuiltInUsageReadersEnv =
   | ProviderUsageReaderEnv<typeof PiDriver>
   | ProviderUsageReaderEnv<typeof MuseDriver>
   | ProviderUsageReaderEnv<typeof DevinDriver>
-  | ProviderUsageReaderEnv<typeof MistralDriver>
-  | ProviderUsageReaderEnv<typeof ZCodeDriver>;
+  | ProviderUsageReaderEnv<typeof MistralDriver>;
 
 /** Order matters: aggregation keeps the first duplicate record. */
 export const BUILT_IN_USAGE_DRIVERS: ReadonlyArray<
@@ -75,5 +71,4 @@ export const BUILT_IN_USAGE_DRIVERS: ReadonlyArray<
   CursorDriver,
   DevinDriver,
   MistralDriver,
-  ZCodeDriver,
 ];

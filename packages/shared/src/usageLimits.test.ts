@@ -1159,17 +1159,6 @@ describe("pools", () => {
         resetsAt: "2026-10-01T00:00:00.000Z",
       },
     ],
-    [
-      "zcode",
-      {
-        id: "zcode-plan",
-        kind: "weekly",
-        label: "Start Plan",
-        usedPercent: 100,
-        windowDurationMins: 10_080,
-        resetsAt: "2026-09-06T12:00:00.000Z",
-      },
-    ],
   ] as const)(
     "keeps a saturated %s window visible in accounts and pools",
     (driverName, saturated) => {
