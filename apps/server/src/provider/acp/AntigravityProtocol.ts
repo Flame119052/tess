@@ -15,7 +15,10 @@ import {
   ACP_RAW_INPUT_PATH_KEYS,
   acpChangedPathsOfToolCall,
 } from "@t3tools/provider-acp/server/clientPolicy";
-import type { AcpAdapterV2Flavor } from "@t3tools/provider-acp/server/adapter";
+import type {
+  AcpAdapterV2Flavor,
+  AcpPromptSteerBoundary,
+} from "@t3tools/provider-acp/server/adapter";
 import { parseElicitationForm } from "@t3tools/provider-acp/server/elicitationForm";
 import {
   extractMcpToolCallIdentity,
@@ -416,17 +419,38 @@ export function makeAntigravityReadRepair() {
   };
 }
 
+const omitToolSummary = (record: Record<string, unknown>): Record<string, unknown> => {
+  if (!("toolSummary" in record)) return record;
+  const { toolSummary: _toolSummary, ...rest } = record;
+  return rest;
+};
+
+const stripProxyArgumentsToolSummary = (
+  record: Record<string, unknown>,
+): Record<string, unknown> => {
+  let next = omitToolSummary(record);
+  if (
+    typeof next.name === "string" &&
+    Predicate.isObject(next.arguments) &&
+    !Array.isArray(next.arguments) &&
+    "toolSummary" in next.arguments
+  ) {
+    next = {
+      ...next,
+      arguments: omitToolSummary(next.arguments as Record<string, unknown>),
+    };
+  }
+  return next;
+};
+
 function stripAntigravityToolSummary(value: unknown): unknown {
   if (!Predicate.isObject(value) || Array.isArray(value)) return value;
-  const record = value as Record<string, unknown>;
-  let next: Record<string, unknown> = record;
-  if ("toolSummary" in next) {
-    const { toolSummary: _toolSummary, ...rest } = next;
-    next = rest;
-  }
-  if (Predicate.isObject(next.Arguments) && "toolSummary" in next.Arguments) {
-    const { toolSummary: _toolSummary, ...args } = next.Arguments;
-    next = { ...next, Arguments: args };
+  let next = stripProxyArgumentsToolSummary(value as Record<string, unknown>);
+  if (Predicate.isObject(next.Arguments) && !Array.isArray(next.Arguments)) {
+    const strippedArgs = stripProxyArgumentsToolSummary(next.Arguments as Record<string, unknown>);
+    if (strippedArgs !== next.Arguments) {
+      next = { ...next, Arguments: strippedArgs };
+    }
   }
   return next;
 }
@@ -504,7 +528,8 @@ export function normalizeAntigravitySessionUpdate(
     const decoded = Option.getOrUndefined(
       decodeToolCallContent(sanitizeToolValue(entry, contentBudget, 0)),
     );
-    const kept = decoded === undefined ? [] : [decoded];
+    // ACP v1 subagent `session` content has no compat shape; drop it as before v1.35.
+    const kept = decoded === undefined || decoded.type === "session" ? [] : [decoded];
     // The size limits may drop an entry or cut its path; what is left is not the whole change.
     return namesSamePaths({ content: [entry] }, { content: kept })
       ? kept
@@ -692,7 +717,18 @@ export function normalizeAntigravityToolCall(
   if (cwd !== undefined) data.cwd = cwd;
   if (imagePath !== undefined) data.imagePath = imagePath;
   if (kind === "edit") {
-    const content = Array.isArray(data.content) ? data.content : [];
+    const failed = toolCall.status === "failed";
+    // A failed edit changed nothing, and an omitted marker (possibly merged from an earlier
+    // frame) would hide its error text.
+    const content = (Array.isArray(data.content) ? data.content : []).filter(
+      (entry) =>
+        !failed ||
+        !(
+          Predicate.isObject(entry) &&
+          Predicate.isObject(entry.patch) &&
+          entry.patch.format === "omitted"
+        ),
+    );
     // Full-access edits report only a path; without a hunk the checkpoint diff is the review.
     data.content = content.some((entry) => Predicate.isObject(entry) && entry.type === "diff")
       ? withAntigravityEditPatches(
@@ -700,7 +736,9 @@ export function normalizeAntigravityToolCall(
           data,
           toolCall.status === "pending" ? readPreEditFile : undefined,
         )
-      : [...content, { type: "diff", patch: { format: "omitted" } }];
+      : failed
+        ? content
+        : [...content, { type: "diff", patch: { format: "omitted" } }];
   }
   if (kind === "execute") {
     data.item = {
@@ -711,8 +749,17 @@ export function normalizeAntigravityToolCall(
       ...(exitCode !== undefined ? { exitCode } : {}),
     };
   }
+  // agy reports run_command as completed even when the shell exits non-zero.
+  const status =
+    kind === "execute" &&
+    toolCall.status === "completed" &&
+    exitCode !== undefined &&
+    exitCode !== 0
+      ? "failed"
+      : toolCall.status;
   const normalized: AcpToolCallState = {
     ...toolCall,
+    ...(status !== undefined ? { status } : {}),
     ...(kind !== undefined ? { kind } : {}),
     ...(command !== undefined ? { command } : {}),
     ...(toolCall.title !== undefined ? { title: boundText(toolCall.title) } : {}),
@@ -1003,7 +1050,84 @@ export function classifyAntigravitySubagentToolCall(
   return Predicate.isObject(meta) && meta.is_mcp_tool_call === true ? "mcp" : "subagent";
 }
 
+const ANTIGRAVITY_DETACHED_SUBAGENT_CONTROL_TITLES = new Set([
+  "Run send_message",
+  "Running send_message",
+  "Run send_message?",
+  "Run manage_subagents",
+  "Running manage_subagents",
+  "Run manage_subagents?",
+]);
+
+/** Native swarm and subagent coordination tools that can wake, park, or kill detached children. */
+export function antigravityToolMayChangeOutlivingSubagents(toolCall: AcpToolCallState): boolean {
+  const swarm = identifyAntigravitySwarmToolCall(toolCall);
+  if (swarm !== undefined) return !swarm.mcp;
+  if (
+    toolCall.title === undefined ||
+    !ANTIGRAVITY_DETACHED_SUBAGENT_CONTROL_TITLES.has(toolCall.title.trim())
+  ) {
+    return false;
+  }
+  const meta = readToolMeta(toolCall);
+  return !(Predicate.isObject(meta) && meta.is_mcp_tool_call === true);
+}
+
 export function antigravitySubagentOutput(toolCall: AcpToolCallState): string | undefined {
   const output = toolCall.data.rawOutput;
   return typeof output === "string" && output.trim() ? boundText(output.trim()) : undefined;
+}
+
+/**
+ * Antigravity ends each model reply with `usage_update`. When a prompt-steer arrives while a
+ * reply is in flight, `agy acp` can finish that reply first and then handle the steer in a
+ * follow-up reply within the same turn.
+ */
+export function createAntigravityPromptSteerBoundary(): AcpPromptSteerBoundary {
+  let replyOpen = false;
+  return {
+    onSteerQueued: ({ previousPromptSettled, hasPendingSteers, hasAssistantReply }) => {
+      if (!replyOpen && !hasPendingSteers && hasAssistantReply) {
+        return "finalize_prior_reply";
+      }
+      if (replyOpen || hasPendingSteers || !previousPromptSettled) {
+        return "defer";
+      }
+      return "none";
+    },
+    onSessionUpdate: ({
+      notification,
+      ingestsOutput,
+      hasPendingSteers,
+      hasCompletedPreSteerReply,
+      isKnownToolCall,
+    }) => {
+      const update = notification.update;
+      if (update.sessionUpdate === "usage_update") {
+        replyOpen = false;
+        return hasPendingSteers ? "mark_reply_complete" : "none";
+      }
+      if (
+        !ingestsOutput ||
+        ((update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") &&
+          isKnownToolCall)
+      ) {
+        return "none";
+      }
+      replyOpen = true;
+      return hasCompletedPreSteerReply && hasPendingSteers ? "release_deferred" : "none";
+    },
+    onPermissionRequest: ({ hasPendingSteers, hasCompletedPreSteerReply, isKnownToolCall }) => {
+      if (isKnownToolCall) return "none";
+      replyOpen = true;
+      return hasCompletedPreSteerReply && hasPendingSteers ? "release_deferred" : "none";
+    },
+    onUserInputRequest: ({ hasPendingSteers, hasCompletedPreSteerReply }) => {
+      replyOpen = true;
+      return hasCompletedPreSteerReply && hasPendingSteers ? "release_deferred" : "none";
+    },
+    onReplyResumed: () => {
+      replyOpen = true;
+    },
+  };
 }
