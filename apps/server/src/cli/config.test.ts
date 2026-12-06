@@ -34,7 +34,7 @@ import {
 } from "../cloud/serviceProtocol.ts";
 import { deriveServerPaths } from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
-import { acquireServerOwnership } from "../serverOwnership.ts";
+import { acquireServerOwnership, holdServerOwnershipLock } from "../serverOwnership.ts";
 import { resolveServerConfig } from "./config.ts";
 
 const deriveExplicitServerPaths = (baseDir: string, devUrl: URL | undefined) =>
@@ -144,6 +144,40 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       assert.equal(config.baseDir, path.join(home, ".tess"));
       assert.equal(NodeFS.readlinkSync(path.join(home, ".t3")), ".tess");
       assert.isTrue(yield* fs.exists(path.join(home, ".tess", "userdata")));
+    }),
+  );
+
+  it.effect("uses the legacy home while a server owns it and migrates after release", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-home-busy-" });
+      const legacy = path.join(home, ".t3");
+      const current = path.join(home, ".tess");
+      const legacyRuntime = path.join(legacy, "userdata", "server-runtime.json");
+      const resolveConfig = resolveServerConfig(
+        { ...minimalWebFlags(home), baseDir: Option.none(), cwd: Option.some(home) },
+        Option.none(),
+      ).pipe(
+        Effect.provide(
+          Layer.merge(NetService.layer, ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))),
+        ),
+        Effect.provideService(HostProcess.HomeDirectory, home),
+      );
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* holdServerOwnershipLock(legacyRuntime);
+          const config = yield* resolveConfig;
+          assert.equal(config.baseDir, legacy);
+          assert.equal(config.serverRuntimeStatePath, legacyRuntime);
+          assert.isTrue(NodeFS.lstatSync(legacy).isDirectory());
+          assert.isFalse(yield* fs.exists(current));
+        }),
+      );
+
+      assert.equal((yield* resolveConfig).baseDir, current);
+      assert.equal(NodeFS.readlinkSync(legacy), ".tess");
     }),
   );
 
