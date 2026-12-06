@@ -40,6 +40,23 @@ const spendLimit = (
   });
 
 describe("Mistral Vibe budget", () => {
+  it("uses Mistral's customer id as the shared account identity across login credentials", async () => {
+    const reader = makeMistralUsageLimitsReader({ fetch: async () => budget(29) });
+    const throughLogin = await reader.read({
+      ...api,
+      principal: "oidc:v1:login",
+      customerId: "customer-1",
+    });
+    const throughKey = await reader.read({
+      ...api,
+      principal: "api-key-hash",
+      customerId: "customer-1",
+    });
+    expect(throughLogin.credentialFingerprint).toBeDefined();
+    expect(throughKey.credentialFingerprint).toBe(throughLogin.credentialFingerprint);
+    expect(throughLogin.credentialFingerprint).not.toBe("oidc:v1:login");
+  });
+
   it("reads only the fixed billing origin, preserves both ends of the percentage scale and the last good check time", async () => {
     let call = 0;
     const reader = makeMistralUsageLimitsReader({

@@ -34,7 +34,7 @@ import { type DevinAdapterV2DriverEnv, makeDevinAdapterV2Driver } from "./adapte
 import { DEVIN_POOL_ACCOUNTS_ENV, makeDevinUsageLimitsReader } from "./devinUsageLimits.ts";
 import { devinUsageReader } from "./devinUsageScan.ts";
 import { makeDevinModelCatalogStore, withDevinModelCatalog } from "./devinModelDiscovery.ts";
-import { probeDevinLiveConfiguration } from "./devinProbe.ts";
+import { probeDevinLiveConfiguration, probeDevinNativeCatalog } from "./devinProbe.ts";
 import { buildInitialDevinProviderSnapshot, checkDevinProviderStatus } from "./status.ts";
 
 const DRIVER_KIND = ProviderDriverKind.make("devin");
@@ -137,7 +137,9 @@ export const DevinDriver: ProviderDriver<DevinSettings, DevinDriverEnv> = {
     const catalogChanges = yield* Effect.acquireRelease(PubSub.sliding<void>(1), PubSub.shutdown);
     const publishCatalogChange = PubSub.publish(catalogChanges, undefined).pipe(Effect.asVoid);
     const applyModelCatalog = Effect.fnUntraced(function* (provider: ServerProvider) {
-      return withDevinModelCatalog(provider, yield* modelCatalog.get, effectiveConfig.customModels);
+      return provider.enabled
+        ? withDevinModelCatalog(provider, yield* modelCatalog.get, effectiveConfig.customModels)
+        : provider;
     });
     const checkProvider = checkDevinProviderStatus(effectiveConfig, processEnv).pipe(
       // Usage is read only once the CLI runs and a sign-in may exist.
@@ -161,7 +163,10 @@ export const DevinDriver: ProviderDriver<DevinSettings, DevinDriverEnv> = {
       streamSettings: snapshotSettings.streamSettings,
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,
       initialSnapshot: (settings) =>
-        buildInitialDevinProviderSnapshot(settings.provider).pipe(Effect.map(stampIdentity)),
+        buildInitialDevinProviderSnapshot(settings.provider).pipe(
+          Effect.map(stampIdentity),
+          Effect.flatMap(applyModelCatalog),
+        ),
       checkProvider,
       checkUsageLimits,
       invalidateUsageCache: usageLimits.invalidate,
@@ -177,13 +182,23 @@ export const DevinDriver: ProviderDriver<DevinSettings, DevinDriverEnv> = {
           Stream.mapEffect(() => publishCurrent),
           Stream.runDrain,
         );
+        const probeInput = {
+          settings: effectiveConfig,
+          cwd: host.paths.cwd,
+          environment: processEnv,
+        };
+        const nativeProbe = probeDevinNativeCatalog(probeInput).pipe(
+          Effect.tap((catalog) =>
+            catalog === undefined
+              ? Effect.void
+              : modelCatalog.refreshNative(catalog).pipe(Effect.andThen(publishCurrent)),
+          ),
+          Effect.ignoreCause({ log: true }),
+        );
         const probe =
           snapshot.installed && snapshot.auth.status !== "unauthenticated"
-            ? probeDevinLiveConfiguration({
-                settings: effectiveConfig,
-                cwd: host.paths.cwd,
-                environment: processEnv,
-              }).pipe(
+            ? nativeProbe.pipe(
+                Effect.andThen(probeDevinLiveConfiguration(probeInput)),
                 Effect.tap((configuration) => modelCatalog.learn(configuration)),
                 Effect.andThen(publishCurrent),
                 Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -243,7 +258,6 @@ export const DevinDriver: ProviderDriver<DevinSettings, DevinDriverEnv> = {
       accentColor,
       enabled,
       snapshot,
-      invalidateCaches: modelCatalog.clear,
       orchestrationAdapter,
       textGeneration: unsupportedTextGeneration,
     } satisfies ProviderInstance;

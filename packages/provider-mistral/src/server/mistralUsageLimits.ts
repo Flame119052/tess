@@ -1,3 +1,6 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off - customer ids are hashed before they leave the machine.
+import * as NodeCrypto from "node:crypto";
+
 import type { ServerProviderUsageLimits, ServerProviderUsageWindow } from "@t3tools/contracts";
 import { clampPercent } from "@t3tools/provider-core/server/usageLimits";
 import * as DateTime from "effect/DateTime";
@@ -292,12 +295,17 @@ export function makeMistralUsageLimitsReader(
     settingsKey?: string,
   ): Promise<ServerProviderUsageLimits> {
     const probe = ++revision;
-    if (identity !== undefined && identity !== account.principal) {
+    const accountIdentity = account.customerId
+      ? NodeCrypto.createHash("sha256")
+          .update(`mistral-customer\0${account.customerId}`)
+          .digest("hex")
+      : account.principal;
+    if (identity !== undefined && identity !== accountIdentity) {
       baseline = undefined;
       exhausted = undefined;
       planCache = undefined;
     }
-    identity = account.principal;
+    identity = accountIdentity;
     const checkedAt = isoMillis(now());
     const base = {
       checkedAt,

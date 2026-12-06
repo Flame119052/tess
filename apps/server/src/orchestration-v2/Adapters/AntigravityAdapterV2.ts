@@ -36,22 +36,27 @@ import {
   antigravitySubagentLaunches,
   describeAntigravitySubagentLaunches,
   readAntigravityChildrenAtWork,
+  readAntigravityDetachedChildrenAtWork,
   readAntigravityExecutedModel,
   readAntigravityPendingReply,
+  readAntigravitySubagentTranscript,
 } from "../../provider/acp/AntigravityChildWork.ts";
 import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
 import {
   antigravityRefusalOutcome,
+  observeAntigravityPromptOutcome,
   watchAntigravityPromptOutcome,
 } from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
   antigravitySwarmAddChildSessionId,
   antigravitySwarmAddModel,
+  antigravityToolMayChangeOutlivingSubagents,
   antigravityToolOutlivesPrompt,
   antigravityCommandOutlivesPrompt,
   antigravitySubagentOutput,
   classifyAntigravitySubagentToolCall,
+  createAntigravityPromptSteerBoundary,
   extractAntigravityElicitationForm,
   extractAntigravityUserInputQuestion,
   makeAntigravityReadRepair,
@@ -79,6 +84,7 @@ const AntigravityProviderCapabilitiesV2 = {
   tools: {
     ...AcpProviderCapabilitiesV2.tools,
     supportsMcpTools: true,
+    supportsBackgroundWait: true,
   },
   subagents: {
     ...AcpProviderCapabilitiesV2.subagents,
@@ -300,6 +306,8 @@ export function makeAntigravityAcpAdapterFlavor(
     supportsNativeGoals: options.supportsNativeGoals ?? Effect.succeed(false),
     // Agents that advertise HTTP MCP skip the stdio bridge process; others keep stdio.
     mcpOverHttp: true,
+    // Antigravity freezes its toolbox per turn, so optional T3 tools run through `tool_call`.
+    deferMcpTools: "proxy",
     sessionCarriesPullRequestLinking: antigravityAppendsSystemPrompt,
     makeRuntime,
     buildAttachmentPrompt: ({ text, attachments, resolveAttachmentPath, promptCapabilities }) =>
@@ -333,6 +341,7 @@ export function makeAntigravityAcpAdapterFlavor(
     preserveRuntimeOnSettledInterrupt: true,
     // `agy acp` reads a prompt sent mid-turn as a steer; cancel-and-restart killed its subagents.
     steersWithPrompt: antigravitySteersWithPrompt,
+    promptSteerBoundary: createAntigravityPromptSteerBoundary,
     ...(options.onSessionEvent === undefined ? {} : { onSessionEvent: options.onSessionEvent }),
     applyModelSelection: Effect.fn("AntigravityAdapterV2.applyModelSelection")(function* ({
       runtime,
@@ -354,6 +363,7 @@ export function makeAntigravityAcpAdapterFlavor(
         readAntigravityClientTextFile({
           fileSystem: options.fileSystem,
           path: options.path,
+          cwd,
           allowedRoots: antigravityClientFileRoots(cwd),
           request,
         }),
@@ -382,43 +392,58 @@ export function makeAntigravityAcpAdapterFlavor(
     ...(profileDirectory === undefined && options.onTurnOutcome === undefined
       ? {}
       : {
-          watchPromptOutcome: (sessionId: string) =>
+          watchPromptOutcome: (sessionId, turnStart) =>
             (profileDirectory === undefined
               ? Effect.succeed(antigravityRefusalOutcome)
-              : watchAntigravityPromptOutcome(profileDirectory, sessionId)
+              : watchAntigravityPromptOutcome(profileDirectory, sessionId, turnStart)
             ).pipe(
-              Effect.map(
-                (check) =>
-                  (
-                    result: EffectAcpSchema.PromptResponse,
-                    checkOptions?: { readonly retired?: boolean },
-                  ) =>
-                    check(result, checkOptions).pipe(
-                      Effect.tap((outcome) =>
-                        options.onTurnOutcome
-                          ? options.onTurnOutcome({
-                              model: sessionModels.get(sessionId),
-                              failure: outcome?.failure,
-                              generated:
-                                outcome === undefined &&
-                                result.stopReason !== "cancelled" &&
-                                result.stopReason !== "refusal" &&
-                                result.stopReason !== "error",
-                            })
-                          : Effect.void,
-                      ),
-                    ),
+              Effect.map((check) =>
+                observeAntigravityPromptOutcome(check, (result, outcome) =>
+                  options.onTurnOutcome
+                    ? options.onTurnOutcome({
+                        model: sessionModels.get(sessionId),
+                        failure: outcome === "completed" ? undefined : outcome?.failure,
+                        generated:
+                          outcome === "completed" ||
+                          (outcome === undefined &&
+                            result.stopReason !== "cancelled" &&
+                            result.stopReason !== "refusal" &&
+                            result.stopReason !== "error"),
+                      })
+                    : Effect.void,
+                ),
               ),
             ),
         }),
     ...(profileDirectory === undefined
       ? {}
       : {
-          subagentsOutlivingPrompt: ({ sessionId, nativeTaskIds }) =>
+          subagentsOutlivingPrompt: ({ sessionId, nativeTaskIds, childSessionIds }) =>
             readAntigravityChildrenAtWork({
               profileDirectory,
               rootSessionId: sessionId,
               toolCallIds: nativeTaskIds,
+              ...(childSessionIds === undefined ? {} : { childSessionIds }),
+            }),
+          toolMayChangeOutlivingSubagents: antigravityToolMayChangeOutlivingSubagents,
+          outlivingSubagentsAtWork: ({ sessionId }) =>
+            readAntigravityDetachedChildrenAtWork({ profileDirectory, rootSessionId: sessionId }),
+          readSubagentTranscript: ({
+            sessionId,
+            nativeTaskId,
+            childSessionId,
+            launch,
+            siblings,
+            finalize,
+          }) =>
+            readAntigravitySubagentTranscript({
+              profileDirectory,
+              rootSessionId: sessionId,
+              nativeTaskId,
+              childSessionId,
+              launch,
+              siblings,
+              finalize,
             }),
           hasPendingReply: (sessionId: string) =>
             readAntigravityPendingReply({

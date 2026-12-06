@@ -9691,7 +9691,6 @@
   "c424bee294b9f778": "Este entorno lo gestiona {organization}. Algunos ajustes y funciones siguen su política.",
   "82d9538af590f58c": "Consulta tus agentes, importa proyectos y configura tu teléfono.",
   "6a48fd0a37e725a1": "Legal",
-  "a4c62f9830ae17c9": "How we handle your data.",
   "49cde34e7b4cb880": "Avisos de las dependencias, recursos y herramientas opcionales que usa Tess.",
   "e39a57514be028e9": "Revisar",
   "7c0512387c3a42ea": "Estable",
@@ -9720,7 +9719,6 @@
   "5fe5a45199fa9c07": "No hay proveedores de generación de texto disponibles.",
   "99ceba64591c9257": "Ver diagnóstico",
   "eb576a5feda7b535": "Abrir",
-  "66647e8c8123a51f": "Ver política",
   "6d59e1e516e53d17": "Ver licencias",
   "941d08db15f62d17": "Archivado",
   "e122b2428c0d03a5": "Abrir todos los entornos",
@@ -11709,8 +11707,6 @@
   "dc2a999ca67ccf31": "teléfono tableta iPhone iPad iOS Android App Store Google Play QR",
   "6310b97b04ef239f": "Página de bienvenida",
   "df9fa3a9cb004b9b": "bienvenida configuración primer inicio primeros pasos agentes importar proyectos",
-  "3188bc3b3c4508bc": "Política de privacidad",
-  "901a823214edc8c4": "telemetría analítica datos de uso seguimiento legal desactivar",
   "82136480255a5106": "OTel OTLP telemetría exportar endpoints registros trazas métricas Grafana",
   "659d081051faf7ff": "registros trazas procesos historial de recursos fallos spans cpu memoria",
   "f537f91e1ee41d47": "atajos de teclado teclas rápidas comandos combinaciones json",
@@ -12039,7 +12035,7 @@
   "8bcab2ef61de6518": "Límite de 0 $",
   "a16b48709357a5a7": "Gestionar uso",
   "a00e74aaa421c524": "restante",
-  "0e34c3076c08feb2": [
+  "e553d66fd18305e7": [
     {
       "t": "span",
       "i": 1,
@@ -12054,10 +12050,18 @@
       ]
     },
     " ",
-    "en ",
+    "for",
+    " ",
     {
       "i": 3,
       "k": "_gt_value_3",
+      "v": "v"
+    },
+    " ",
+    "in ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
       "v": "v"
     }
   ],

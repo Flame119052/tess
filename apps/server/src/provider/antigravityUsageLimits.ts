@@ -288,6 +288,23 @@ function buildQuotaProbeEnvironment(input: {
   return env;
 }
 
+/** Decode the macOS keyring item written by agy's Go keyring library, without retaining wrappers. */
+export function antigravityKeychainTokenFileContents(item: string): string | undefined {
+  const text = item.startsWith("go-keyring-base64:")
+    ? Buffer.from(item.slice("go-keyring-base64:".length), "base64").toString("utf8")
+    : item;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+    const token = (parsed as { readonly token?: unknown }).token;
+    if (typeof token !== "object" || token === null || Array.isArray(token)) return undefined;
+    const accessToken = (token as { readonly access_token?: unknown }).access_token;
+    return typeof accessToken === "string" && accessToken.length > 0 ? text : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface AntigravityUsageProbeInput {
   readonly profileDirectory: string;
   readonly authMethod: AntigravitySettings["authMethod"];
@@ -300,6 +317,7 @@ export interface AntigravityUsageProbeInput {
   readonly userHome?: string;
   readonly tempDirectory?: string;
   readonly timeout?: Duration.Input;
+  readonly readKeychainTokenFile?: Effect.Effect<string | undefined>;
 }
 
 export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(function* (
@@ -317,6 +335,26 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   const readOptionalFile = (filePath: string) =>
     fs.readFileString(filePath).pipe(Effect.orElseSucceed((): string | undefined => undefined));
 
+  const readMacKeychainTokenFile = Effect.fnUntraced(function* () {
+    const child = yield* spawner.spawn(
+      ChildProcess.make(
+        "/usr/bin/security",
+        ["find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"],
+        { extendEnv: false },
+      ),
+    );
+    const [stdout, , exitCode] = yield* Effect.all(
+      [
+        collectUint8StreamText({ stream: child.stdout, maxBytes: 65_536 }),
+        collectUint8StreamText({ stream: child.stderr, maxBytes: 4_096 }),
+        child.exitCode,
+      ],
+      { concurrency: "unbounded" },
+    );
+    if (Number(exitCode) !== 0) return undefined;
+    return antigravityKeychainTokenFileContents(stdout.text.trim());
+  });
+
   const read: Effect.Effect<ServerProviderUsageLimits> = Effect.gen(function* () {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business") {
@@ -326,7 +364,22 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       readOptionalFile(cliTokenPath),
       readOptionalFile(acpTokenPath),
     ]);
-    const hasProfileToken = cliTokenContent !== undefined || acpTokenContent !== undefined;
+    const keychainTokenContent =
+      input.authMethod === "oauth-personal" &&
+      cliTokenContent === undefined &&
+      acpTokenContent === undefined &&
+      platform === "darwin"
+        ? yield* (
+            input.readKeychainTokenFile ??
+            Effect.scoped(readMacKeychainTokenFile()).pipe(
+              Effect.orElseSucceed((): string | undefined => undefined),
+            )
+          )
+        : undefined;
+    const hasProfileToken =
+      cliTokenContent !== undefined ||
+      acpTokenContent !== undefined ||
+      keychainTokenContent !== undefined;
     if (input.authMethod === "oauth-personal" && !hasProfileToken) {
       return makeUnavailableUsageLimits({
         checkedAt,
@@ -335,7 +388,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       });
     }
     const credentialFingerprint = yield* sha256(
-      `antigravity-quota\0${input.authMethod}\0${resolvedProfileDir}\0${cliTokenContent ?? ""}\0${acpTokenContent ?? ""}`,
+      `antigravity-quota\0${input.authMethod}\0${resolvedProfileDir}\0${cliTokenContent ?? keychainTokenContent ?? ""}\0${acpTokenContent ?? ""}`,
     );
 
     const runCliProbe = Effect.scoped(
@@ -376,15 +429,24 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
           const geminiDir = path.join(scopedHome, ".gemini");
           yield* fs.makeDirectory(geminiDir, { recursive: true, mode: 0o700 });
           const linkPath = path.join(geminiDir, "antigravity-cli");
-          yield* Effect.tryPromise({
-            try: () =>
-              NodeFSP.symlink(acpDirectory, linkPath, platform === "win32" ? "junction" : "dir"),
-            catch: (cause) =>
-              new AntigravityQuotaProbeError({
-                detail: "Could not link Antigravity profile for quota probe.",
-                cause,
-              }),
-          });
+          if (cliTokenContent !== undefined || acpTokenContent !== undefined) {
+            yield* Effect.tryPromise({
+              try: () =>
+                NodeFSP.symlink(acpDirectory, linkPath, platform === "win32" ? "junction" : "dir"),
+              catch: (cause) =>
+                new AntigravityQuotaProbeError({
+                  detail: "Could not link Antigravity profile for quota probe.",
+                  cause,
+                }),
+            });
+          } else if (keychainTokenContent !== undefined) {
+            yield* fs.makeDirectory(linkPath, { recursive: true, mode: 0o700 });
+            yield* fs.writeFileString(
+              path.join(linkPath, "antigravity-oauth-token"),
+              keychainTokenContent,
+              { mode: 0o600 },
+            );
+          }
         }
         const env = buildQuotaProbeEnvironment({
           baseEnv: input.baseEnv ?? process.env,

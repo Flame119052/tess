@@ -9693,7 +9693,6 @@
   "c424bee294b9f778": "Cet environnement est géré par {organization}. Certains paramètres et fonctionnalités suivent sa politique.",
   "82d9538af590f58c": "Voyez vos agents, importez des projets et configurez votre téléphone.",
   "6a48fd0a37e725a1": "Mentions légales",
-  "a4c62f9830ae17c9": "How we handle your data.",
   "49cde34e7b4cb880": "Mentions relatives aux dépendances, ressources et outils facultatifs utilisés par Tess.",
   "e39a57514be028e9": "Consulter",
   "7c0512387c3a42ea": "Stable",
@@ -9722,7 +9721,6 @@
   "5fe5a45199fa9c07": "Aucun fournisseur de génération de texte disponible.",
   "99ceba64591c9257": "Voir les diagnostics",
   "eb576a5feda7b535": "Ouvrir",
-  "66647e8c8123a51f": "Voir la politique",
   "6d59e1e516e53d17": "Voir les licences",
   "941d08db15f62d17": "Archivé",
   "e122b2428c0d03a5": "Ouvrir tous les environnements",
@@ -11714,8 +11712,6 @@
   "dc2a999ca67ccf31": "téléphone tablette iPhone iPad iOS Android App Store Google Play QR",
   "6310b97b04ef239f": "Page d’accueil",
   "df9fa3a9cb004b9b": "prise en main configuration premier lancement démarrer agents importer projets",
-  "3188bc3b3c4508bc": "Politique de confidentialité",
-  "901a823214edc8c4": "télémétrie analytique données d’utilisation suivi mentions légales refuser",
   "82136480255a5106": "OTel OTLP télémétrie export points de terminaison journaux traces métriques Grafana",
   "659d081051faf7ff": "journaux traces processus historique des ressources échecs spans cpu mémoire",
   "f537f91e1ee41d47": "raccourcis clavier touches commandes associations json",
@@ -12044,7 +12040,7 @@
   "8bcab2ef61de6518": "Plafond de 0 $",
   "a16b48709357a5a7": "Gérer l’utilisation",
   "a00e74aaa421c524": "restant",
-  "0e34c3076c08feb2": [
+  "e553d66fd18305e7": [
     {
       "t": "span",
       "i": 1,
@@ -12059,10 +12055,18 @@
       ]
     },
     " ",
-    "dans ",
+    "for",
+    " ",
     {
       "i": 3,
       "k": "_gt_value_3",
+      "v": "v"
+    },
+    " ",
+    "in ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
       "v": "v"
     }
   ],

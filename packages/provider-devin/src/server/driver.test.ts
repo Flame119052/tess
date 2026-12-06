@@ -13,6 +13,7 @@ import { DevinDriver } from "./driver.ts";
 import { devinUsageReader } from "./devinUsageScan.ts";
 import { devinQuotaWindows } from "./devinUsageLimits.ts";
 import {
+  decodeDevinNativeCatalog,
   emptyDevinModelCatalogState,
   makeDevinModelCatalogStore,
   normalizeDevinLiveConfiguration,
@@ -54,7 +55,7 @@ const configOptions = [
       { value: "lightning", name: "Lightning" },
     ],
   },
-] satisfies ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
+] as const satisfies ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
 
 const modeState = {
   currentModeId: "accept-edits",
@@ -130,6 +131,43 @@ describe("Devin driver", () => {
       assert.equal(live.currentModelId, "swe-2-1");
       assert.deepEqual(live.modelOptionIds, ["thought_level", "speed"]);
       yield* store.learn(live);
+      const nativeCatalog = yield* decodeDevinNativeCatalog(
+        JSON.stringify({
+          families: [
+            {
+              family_uid: "swe-2-1",
+              variants: [
+                { model_uid: "swe-2-1", label: "SWE-2.1" },
+                { model_uid: "swe-2-1-medium", label: "SWE-2.1 Medium" },
+                { model_uid: "swe-2-1-low", label: "SWE-2.1 Low", description: null },
+                { model_uid: "swe-2-1-max", label: "SWE-2.1 Max" },
+                { model_uid: "swe-2-1-medium-lightning", label: "SWE-2.1 Ultrafast Medium" },
+              ],
+            },
+            {
+              family_uid: "claude-opus-5-5",
+              variants: [{ model_uid: "claude-opus-5-5-high", label: "Claude Opus 5.5 High" }],
+            },
+          ],
+        }),
+      );
+      yield* store.refreshNative(nativeCatalog);
+      yield* store.learn(
+        normalizeDevinLiveConfiguration(
+          [
+            {
+              ...configOptions[0],
+              currentValue: "swe-2-flash-medium",
+              options: [
+                { value: "swe-2-flash-medium", name: "SWE-2 Flash Medium" },
+                { value: "swe-1-6-slow", name: "SWE-1.6 Slow" },
+              ],
+            },
+          ],
+          modeState,
+        ),
+      );
+      yield* store.refreshNative({ families: [] });
 
       const restarted = yield* makeDevinModelCatalogStore({ cacheDir, instanceId, settings });
       const persisted = yield* restarted.get;
@@ -150,7 +188,22 @@ describe("Devin driver", () => {
       );
       const swe = enriched.models.find((model) => model.slug === "swe-2-1");
       const opus = enriched.models.find((model) => model.slug === "claude-opus-5-5-high");
-      assert.equal(swe?.isDefault, true);
+      const sweMedium = enriched.models.find((model) => model.slug === "swe-2-1-medium");
+      assert.deepEqual(
+        sweMedium?.capabilities?.optionDescriptors?.flatMap((option) =>
+          option.type === "select" && option.id !== "_t3/session-mode"
+            ? [[option.id, option.options.map((choice) => choice.id)]]
+            : [],
+        ),
+        [
+          ["thought_level", ["low", "medium", "max"]],
+          ["speed", ["standard", "ultrafast"]],
+        ],
+      );
+      assert.equal(
+        enriched.models.find((model) => model.slug === "swe-2-flash-medium")?.isDefault,
+        true,
+      );
       assert.deepEqual(
         swe?.capabilities?.optionDescriptors?.map((descriptor) => descriptor.id),
         ["_t3/session-mode", "thought_level", "speed"],
@@ -172,5 +225,72 @@ describe("Devin driver", () => {
         ["_t3/session-mode"],
       );
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "upgrades a legacy collapsed cache on native refresh without dropping shared modes",
+    () =>
+      Effect.gen(function* () {
+        const cacheDir = yield* Effect.acquireRelease(
+          Effect.promise(() => NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "devin-legacy-"))),
+          (dir) => Effect.promise(() => NodeFSP.rm(dir, { recursive: true, force: true })),
+        );
+        const instanceId = ProviderInstanceId.make("devin-legacy");
+        const settings = DevinDriver.defaultConfig();
+        const seed = yield* makeDevinModelCatalogStore({ cacheDir, instanceId, settings });
+        yield* seed.learn(
+          normalizeDevinLiveConfiguration(
+            [
+              {
+                ...configOptions[0],
+                currentValue: "swe-2-flash-medium",
+                options: [
+                  { value: "swe-2-flash-medium", name: "SWE-2 Flash Medium" },
+                  { value: "swe-1-6-slow", name: "SWE-1.6 Slow" },
+                ],
+              },
+            ],
+            modeState,
+          ),
+        );
+        const existing = JSON.parse(
+          yield* Effect.promise(() => NodeFSP.readFile(seed.filePath, "utf8")),
+        );
+        delete existing.state.nativeOptions;
+        existing.state.modelsFromModelSelect = true;
+        yield* Effect.promise(() => NodeFSP.writeFile(seed.filePath, JSON.stringify(existing)));
+
+        const upgraded = yield* makeDevinModelCatalogStore({ cacheDir, instanceId, settings });
+        const catalog = yield* decodeDevinNativeCatalog(
+          JSON.stringify({
+            families: [
+              {
+                family_uid: "swe-2-1",
+                variants: [
+                  { model_uid: "swe-2-1-medium", label: "SWE-2.1 Medium" },
+                  { model_uid: "swe-2-1-low", label: "SWE-2.1 Low", description: null },
+                  { model_uid: "swe-2-1-max", label: "SWE-2.1 Max" },
+                ],
+              },
+            ],
+          }),
+        );
+        yield* upgraded.refreshNative(catalog);
+        const state = yield* upgraded.get;
+        assert.deepEqual(
+          state.models.map((model) => model.id),
+          ["swe-2-1-medium", "swe-2-1-low", "swe-2-1-max"],
+        );
+        assert.deepEqual(
+          state.sharedOptions.map((option) => option.id),
+          ["_t3/session-mode"],
+        );
+        assert.deepEqual(
+          state.nativeOptions?.["swe-2-1-medium"]?.flatMap((option) =>
+            option.type === "select" ? [option.options.map((choice) => choice.id)] : [],
+          ),
+          [["low", "medium", "max"]],
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

@@ -305,11 +305,19 @@ function identicalWindowsKey(report: AccountReport): string | null {
 function accountKeyResolver(reports: Iterable<AccountReport>) {
   const reportList = [...reports];
   const workspaces = new Map<string, Set<string>>();
+  const codexWorkspaceEmails = new Map<string, Set<string>>();
   const identicalCounts = new Map<string, number>();
   for (const report of reportList) {
     const key = accountKey(report.driver, report.email, report.usageLimits);
     if (key && report.workspaceId) {
       workspaces.set(key, (workspaces.get(key) ?? new Set()).add(report.workspaceId));
+    }
+    const email = report.email?.trim().toLowerCase();
+    if (report.driver === "codex" && report.workspaceId && email) {
+      codexWorkspaceEmails.set(
+        report.workspaceId,
+        (codexWorkspaceEmails.get(report.workspaceId) ?? new Set()).add(email),
+      );
     }
     const identicalKey = identicalWindowsKey(report);
     if (identicalKey) {
@@ -319,6 +327,16 @@ function accountKeyResolver(reports: Iterable<AccountReport>) {
   return (report: AccountReport): string | null => {
     const identicalKey = identicalWindowsKey(report);
     if (identicalKey && (identicalCounts.get(identicalKey) ?? 0) > 1) return identicalKey;
+    // Codex's workspace id is the ChatGPT account id from auth.json. An unauthenticated
+    // machine can lack the email, so join it only to the unambiguous owner of that account id.
+    if (report.driver === "codex" && report.workspaceId && !report.email?.trim()) {
+      const owners = [...(codexWorkspaceEmails.get(report.workspaceId) ?? [])];
+      return owners.length === 1
+        ? `codex:${owners[0]}:${report.workspaceId}`
+        : owners.length === 0
+          ? `codex:account:${report.workspaceId}`
+          : null;
+    }
     const key = accountKey(report.driver, report.email, report.usageLimits);
     if (!key) return null;
     if (report.workspaceId) return `${key}:${report.workspaceId}`;
@@ -414,6 +432,29 @@ function qualifyRepeatedDefaultAccountNames(
     const providerName = PROVIDER_DISPLAY_NAMES[account.driver] ?? String(account.driver);
     return { ...account, displayName: `${providerName} · ${place}` };
   });
+}
+
+export function newestNativeUsageLimitReading(
+  provider: ServerProvider,
+  presentations: LimitPresentations,
+): ServerProviderUsageLimits | undefined {
+  const resolveKey = limitAccountKeyResolver(presentations);
+  const key = resolveKey(nativeReport(provider));
+  if (key === null) return undefined;
+  let newest: ServerProviderUsageLimits | undefined;
+  for (const presentation of presentations.values()) {
+    for (const candidate of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
+      if (!candidate.usageLimits || limitsNotice(candidate.usageLimits) !== null) continue;
+      if (resolveKey(nativeReport(candidate)) !== key) continue;
+      if (
+        newest === undefined ||
+        Date.parse(candidate.usageLimits.checkedAt) > Date.parse(newest.checkedAt)
+      ) {
+        newest = candidate.usageLimits;
+      }
+    }
+  }
+  return newest;
 }
 
 export function collectHttpQuotaSources(presentations: Parameters<typeof collectLimitAccounts>[0]) {
