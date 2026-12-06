@@ -115,8 +115,7 @@ it.effect.each(["directory", "symlink"])("leaves a live state %s in place", (kin
       yield* fs.symlink(path.join(home, "linked-state"), userdata);
     }
     yield* holdServerOwnershipLock(path.join(userdata, "server-runtime.json"));
-    const failure = yield* migrateDefaultHome(home).pipe(Effect.flip);
-    assert.equal(failure._tag, "ServerAlreadyRunningError");
+    assert.equal(yield* migrateDefaultHome(home), "busy");
     assert.isFalse(yield* fs.exists(path.join(home, ".tess")));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

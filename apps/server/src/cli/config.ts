@@ -331,10 +331,12 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     explicitBaseDir,
     bootstrap?.t3HomeIsDefault === true ? Option.none() : Option.fromUndefinedOr(bootstrap?.t3Home),
   );
-  if (Option.isNone(configuredBaseDir)) {
-    yield* migrateDefaultHome(yield* HostProcess.HomeDirectory);
-  }
-  const baseDir = yield* resolveBaseDir(Option.getOrUndefined(configuredBaseDir));
+  const migration = Option.isNone(configuredBaseDir)
+    ? yield* migrateDefaultHome(yield* HostProcess.HomeDirectory)
+    : undefined;
+  const baseDir = yield* resolveBaseDir(
+    migration === "busy" ? "~/.t3" : Option.getOrUndefined(configuredBaseDir),
+  );
   const rawCwd = Option.getOrElse(normalizedFlags.cwd, () => process.cwd());
   const cwd = path.resolve(yield* expandHomePath(rawCwd.trim()));
   const derivedPaths = yield* ServerConfig.deriveServerPaths(baseDir, devUrl, {
