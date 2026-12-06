@@ -24,8 +24,6 @@
       // release-desktop.yml runs the desktop launch check through xvfb-run, which knip
       // does not trace.
       "entry": [
-        // These fixture scripts are injected into a browser page by path.
-        "fixtures/*/*.js",
         "knip-schemas.ts",
         "linux-after-pack.ts",
         "mobile-behavior/fake-fx.ts",
@@ -106,9 +104,8 @@
       "ignoreDependencies": ["playwright-core", "electron-builder"],
     },
     "apps/web": {
-      // Worktree setup (scripts/setup-worktree.ts) runs this directly, and evidence
-      // fixtures run under node.
-      "entry": ["src/epubPreviewMain.tsx!", "scripts/warm-dep-cache.ts", "test/fixtures/**/*.mjs"],
+      // Worktree setup (scripts/setup-worktree.ts) runs this directly.
+      "entry": ["src/epubPreviewMain.tsx!", "scripts/warm-dep-cache.ts"],
       // UI component modules are copied and adapted as cohesive sets. Keep their
       // named subcomponents even before they have callers; the file audit still
       // reports an entire component module when nothing imports it.
