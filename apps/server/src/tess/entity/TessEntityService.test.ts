@@ -12,6 +12,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 
@@ -1006,4 +1007,27 @@ describe("TessEntityService", () => {
       { resources, activeReply },
     );
   });
+
+  it.effect("reading getStatus does not publish follow or status events to subscribers", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const received = yield* Ref.make<ReadonlyArray<string>>([]);
+        const subscriberReady = yield* Deferred.make<void>();
+        const fiber = yield* Effect.forkChild(
+          Stream.runForEach(imac.service.events, (event) =>
+            Ref.update(received, (items) => [...items, event.type]),
+          ),
+        );
+        // Yield so the PubSub subscription attaches before reading status.
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(subscriberReady, undefined);
+        yield* imac.service.getStatus;
+        yield* imac.service.getStatus;
+        yield* Effect.yieldNow;
+        yield* Fiber.interrupt(fiber);
+        expect(yield* Ref.get(received)).toEqual([]);
+      }),
+    ),
+  );
 });

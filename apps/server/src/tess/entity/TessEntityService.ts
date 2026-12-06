@@ -518,9 +518,13 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     };
   };
 
-  const publishStatus = Effect.gen(function* () {
+  const readStatus = Effect.gen(function* () {
     const [state, nowMs] = yield* Effect.all([read, Clock.currentTimeMillis]);
-    const status = statusFrom(state, nowMs);
+    return statusFrom(state, nowMs);
+  });
+
+  const publishStatus = Effect.gen(function* () {
+    const status = yield* readStatus;
     yield* PubSub.publish(pubsub, { type: "status_changed", status }).pipe(Effect.ignore);
     yield* PubSub.publish(pubsub, { type: "follow", follow: status.follow }).pipe(Effect.ignore);
     return status;
@@ -2134,7 +2138,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   }).pipe(Effect.withSpan("TessEntityService.recoverNow"));
 
   return TessEntityService.of({
-    getStatus: publishStatus,
+    getStatus: readStatus,
     listHosts: Effect.map(read, (state) => state.hosts),
     moveNow,
     setPin,
@@ -2168,7 +2172,12 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     heartbeatNow,
     recoverNow,
     start: Effect.gen(function* () {
-      const heartbeatAndRecover = heartbeatNow.pipe(Effect.andThen(recoverNow.pipe(Effect.ignore)));
+      const heartbeatAndRecover = heartbeatNow.pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Tess entity heartbeat failed", { error: error.message }),
+        ),
+        Effect.andThen(recoverNow.pipe(Effect.ignore)),
+      );
       yield* heartbeatAndRecover;
       yield* Effect.forever(
         Effect.sleep(Duration.millis(config.heartbeatIntervalMs)).pipe(

@@ -12,6 +12,7 @@ import type {
 } from "@t3tools/contracts";
 
 import { Button } from "../ui/button";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 import { TessCallerDevicesSection } from "./TessCallerDevicesSection";
 
@@ -63,7 +64,7 @@ export function TessMachinesSettings() {
   const [busy, setBusy] = useState(false);
   const gt = useGT();
 
-  const refresh = async () => {
+  const refresh = useStableCallback(async () => {
     try {
       const [nextStatus, hostResponse, tailscale, nextAuth, audit] = await Promise.all([
         get<TessEntityStatus>("/api/tess/entity/status"),
@@ -87,7 +88,7 @@ export function TessMachinesSettings() {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
-  };
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the machine roster synchronized with the server's live entity ownership state while this page is mounted.
   useEffect(() => {
