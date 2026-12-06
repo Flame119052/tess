@@ -128,6 +128,12 @@ export function gradeCase(evalCase: TessRuntimeEvalCase, rawResponse: string): G
     }
   }
 
+  if (exp.minSpokenWords !== undefined && countWords(parsed.visibleText) < exp.minSpokenWords) {
+    failures.push(
+      `expected at least ${exp.minSpokenWords} spoken words, got ${countWords(parsed.visibleText)}`,
+    );
+  }
+
   if (exp.maxSpokenWords !== undefined && parsed.toolCalls.length === 0) {
     const words = countWords(parsed.visibleText);
     if (words === 0) {
@@ -153,7 +159,7 @@ export function gradeCase(evalCase: TessRuntimeEvalCase, rawResponse: string): G
   }
 
   if (exp.textMustContainAny && exp.textMustContainAny.length > 0) {
-    const lower = parsed.visibleText.toLowerCase();
+    const lower = parsed.visibleText.toLowerCase().replaceAll("’", "'");
     const hit = exp.textMustContainAny.some((needle) => lower.includes(needle.toLowerCase()));
     if (!hit) {
       failures.push(`response did not mention any of [${exp.textMustContainAny.join(", ")}]`);

@@ -218,7 +218,7 @@ function truncateWords(text: string, max: number): string {
   return `${cut.slice(0, cut.lastIndexOf(" ") > max / 2 ? cut.lastIndexOf(" ") : max).trimEnd()}…`;
 }
 
-function composeBrief(input: {
+export function composeBrief(input: {
   task: string;
   project: MatchableProject;
   request?: string;

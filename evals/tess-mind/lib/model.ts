@@ -21,6 +21,8 @@ export interface ModelEndpoint {
   /** How it is called: an OpenAI-compatible URL, `codex exec`, or Devin's ACP server. */
   readonly kind?: "openai" | "codex" | "devin-acp" | "agy" | "claude" | "opencode";
   readonly thought?: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly reasoningEffort?: "minimal";
 }
 
 export const LOCAL_ANSWERER: ModelEndpoint = {
@@ -131,12 +133,16 @@ export async function chat(
   const body = {
     model: endpoint.model,
     messages,
-    max_tokens: options.maxTokens ?? 256,
-    temperature: options.temperature ?? 0,
+    ...(endpoint.reasoningEffort
+      ? {
+          max_completion_tokens: options.maxTokens ?? 256,
+          reasoning_effort: endpoint.reasoningEffort,
+        }
+      : { max_tokens: options.maxTokens ?? 256, temperature: options.temperature ?? 0 }),
     stream: false,
   };
   const key = NodeCrypto.createHash("sha256")
-    .update(JSON.stringify([endpoint.model, body, options.cacheTag ?? ""]))
+    .update(JSON.stringify([endpoint.baseUrl, body, options.cacheTag ?? ""]))
     .digest("hex");
   const dir = NodePath.join(CACHE_DIR, key.slice(0, 2));
   const file = NodePath.join(dir, `${key}.json`);
@@ -204,11 +210,15 @@ export async function chat(
     try {
       const response = await fetch(`${endpoint.baseUrl}/chat/completions`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...endpoint.headers },
+        redirect: "error",
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(300_000),
       });
-      if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);
+      if (!response.ok) {
+        if (endpoint.headers) throw new Error(`Model API returned HTTP ${response.status}.`);
+        throw new Error(`${response.status} ${await response.text()}`);
+      }
       const json = (await response.json()) as {
         choices: { message: { content: string } }[];
         usage?: { prompt_tokens?: number; completion_tokens?: number };
