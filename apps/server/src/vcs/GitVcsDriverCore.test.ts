@@ -192,23 +192,20 @@ it.effect("runs background Git in its own lane so user commands never queue behi
         concurrency: "unbounded",
       },
     ).pipe(Effect.provideService(GitVcsDriver.BackgroundGitWork, true), Effect.forkChild);
-    const foreground = yield* Effect.forEach(Array.from({ length: 4 }), () => run(["foreground"]), {
+    assert.deepStrictEqual(yield* Queue.takeN(starts, 2), ["background", "background"]);
+
+    // Fill the entire foreground lane while both background slots are held.
+    const foregroundCommands = Array.from({ length: 8 }, () => "foreground");
+    const foreground = yield* Effect.forEach(foregroundCommands, (command) => run([command]), {
       concurrency: "unbounded",
     }).pipe(Effect.forkChild);
-
-    yield* TestClock.adjust("2 seconds");
-    const started = yield* Queue.takeAll(starts);
-    assert.deepStrictEqual([...started].toSorted(), [
-      "background",
-      "background",
-      "foreground",
-      "foreground",
-      "foreground",
-      "foreground",
-    ]);
+    assert.deepStrictEqual(
+      yield* Queue.takeN(starts, foregroundCommands.length),
+      foregroundCommands,
+    );
     yield* Deferred.succeed(gate, undefined);
     assert.equal((yield* Fiber.join(background)).length, 12);
-    assert.equal((yield* Fiber.join(foreground)).length, 4);
+    assert.equal((yield* Fiber.join(foreground)).length, foregroundCommands.length);
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 

@@ -245,7 +245,7 @@ const makeCheckpointFixture = Effect.fn("makeCheckpointFixture")(function* (
   return { git, checkpointRef };
 });
 
-it.effect.each(["interrupt", "timeout", "success"] as const)(
+it.effect.each(["interrupt", "failure", "timeout", "success"] as const)(
   "checkpoint bulk staging cleans operation-owned packs after $0 and can retry",
   (stop) =>
     Effect.gen(function* () {
@@ -271,13 +271,14 @@ it.effect.each(["interrupt", "timeout", "success"] as const)(
       const connected = Promise.withResolvers<NodeNet.Socket>();
       const sockets = new Set<NodeNet.Socket>();
       let released = false;
+      const filterResponse = stop === "failure" ? "fail" : "";
       const server = yield* Effect.acquireRelease(
         Effect.sync(() =>
           NodeNet.createServer((socket) => {
             sockets.add(socket);
             connected.resolve(socket);
             // Git can run the filter again while refreshing the staged entry.
-            if (released) socket.end();
+            if (released) socket.end(filterResponse);
           }),
         ),
         (server) =>
@@ -299,7 +300,7 @@ it.effect.each(["interrupt", "timeout", "success"] as const)(
       const filter = path.join(sandbox, "filter.cjs");
       yield* fs.writeFileString(
         filter,
-        `const s = require('node:net').connect(${address.port}, '127.0.0.1'); s.resume(); process.stdin.resume(); s.on('end', () => process.exit(0));`,
+        `const s = require('node:net').connect(${address.port}, '127.0.0.1'); process.stdin.resume(); s.on('data', () => process.exit(1)); s.on('end', () => process.exit(0));`,
       );
       yield* git(["config", "filter.barrier.clean", `"${process.execPath}" "${filter}"`]);
       yield* git(["config", "filter.barrier.required", "true"]);
@@ -357,17 +358,20 @@ it.effect.each(["interrupt", "timeout", "success"] as const)(
       if (stop === "interrupt") yield* Fiber.interrupt(fiber);
       else if (stop === "timeout") yield* TestClock.adjust("30 seconds");
       released = true;
-      socket.end();
+      socket.end(filterResponse);
       const result = yield* Fiber.await(fiber);
       if (stop === "interrupt")
         assert.isTrue(Exit.isFailure(result) && Cause.hasInterruptsOnly(result.cause));
-      else if (stop === "timeout") {
+      else if (stop === "timeout" || stop === "failure") {
         assert.isTrue(Exit.isSuccess(result));
         if (Exit.isSuccess(result)) {
           assert.isTrue(Exit.isFailure(result.value));
           if (Exit.isFailure(result.value)) {
             const error = Cause.findErrorOption(result.value.cause);
-            assert.isTrue(Option.isSome(error) && error.value._tag === "VcsProcessTimeoutError");
+            assert.strictEqual(
+              Option.getOrUndefined(error)?._tag,
+              stop === "timeout" ? "VcsProcessTimeoutError" : "VcsProcessExitError",
+            );
           }
         }
       } else assert.isTrue(Exit.isSuccess(result) && Exit.isSuccess(result.value));
