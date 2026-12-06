@@ -133,8 +133,11 @@ export function makeDevelopmentLauncherScript({
   desktopRoot,
   environmentFilePath,
 }) {
+  // A Dock or Finder launch arrives without the runner's env; an optional local hook can start the runner instead.
+  const dockLaunchHookPath = NodePath.join(NodePath.dirname(environmentFilePath), "dock-launch");
   return [
     "#!/bin/sh",
+    `if [ -z "\${TESS_PORT:-\${T3CODE_PORT:-}}" ] && [ -x ${shellSingleQuote(dockLaunchHookPath)} ]; then exec ${shellSingleQuote(dockLaunchHookPath)}; fi`,
     `if [ -f ${shellSingleQuote(environmentFilePath)} ]; then . ${shellSingleQuote(environmentFilePath)}; fi`,
     `exec ${shellSingleQuote(electronBinaryPath)} --t3code-dev-root=${shellSingleQuote(desktopRoot)} ${shellSingleQuote(mainEntryPath)} "$@"`,
     "",
