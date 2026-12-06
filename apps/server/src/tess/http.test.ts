@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodePath from "@effect/platform-node/NodePath";
@@ -86,18 +87,24 @@ import {
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Context from "effect/Context";
+import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as PlatformError from "effect/PlatformError";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 import * as HttpRouter from "effect/http/HttpRouter";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as IdentityVerification from "../identity/IdentityVerificationService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as DirectEndpoints from "../environment/DirectEndpoints.ts";
@@ -436,6 +443,7 @@ const withServer = <A, E>(
   input: {
     readonly replies: ReadonlyArray<Reply>;
     readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
+    readonly auth?: EnvironmentAuth.EnvironmentAuth["Service"];
     readonly enabled?: boolean;
     readonly unauthenticated?: boolean;
     readonly peerAccess?: AuthMcpClientAccess;
@@ -605,17 +613,19 @@ const withServer = <A, E>(
       Layer.provideMerge(layerNotifications),
       Layer.provideMerge(layerPrivacy),
       Layer.provideMerge(
-        input.unauthenticated === true
-          ? layerUnauthenticated
-          : layerAuth(
-              input.scopes ?? [
-                AuthOrchestrationOperateScope,
-                AuthSettingsWriteScope,
-                AuthAccessWriteScope,
-              ],
-              input.peerAccess,
-              input.peerEnvironmentId,
-            ),
+        input.auth
+          ? Layer.succeed(EnvironmentAuth.EnvironmentAuth, input.auth)
+          : input.unauthenticated === true
+            ? layerUnauthenticated
+            : layerAuth(
+                input.scopes ?? [
+                  AuthOrchestrationOperateScope,
+                  AuthSettingsWriteScope,
+                  AuthAccessWriteScope,
+                ],
+                input.peerAccess,
+                input.peerEnvironmentId,
+              ),
       ),
       Layer.provideMerge(layerProvider(input.replies)),
       // Entity routes capture host services at layer build; the peer/pair/tailscale paths
@@ -687,6 +697,75 @@ describe("Tailscale Tess discovery", () => {
 });
 
 describe("Tess runtime routes", () => {
+  it.effect(
+    "accepts turns after a day of engine uptime and refuses the token as soon as it exits",
+    () =>
+      Effect.gen(function* () {
+        const auth = yield* EnvironmentAuth.EnvironmentAuth;
+        const clock = yield* Clock.Clock;
+        let running = true;
+        const issue = {
+          subject: "tess-voice-sidecar",
+          scopes: [AuthTessVoiceScope],
+          ttl: Duration.hours(24),
+          voiceProcessRunning: () => running,
+        };
+        const { token } = yield* auth.issueSession(issue);
+        yield* withServer(
+          {
+            auth: {
+              ...auth,
+              authenticateHttpRequest: (request) =>
+                auth
+                  .authenticateHttpRequest(request)
+                  .pipe(Effect.provideService(Clock.Clock, clock)),
+            },
+            replies: [
+              { frames: [delta("First reply."), finished] },
+              { frames: [delta("Still listening."), finished] },
+            ],
+          },
+          ({ call }) =>
+            Effect.gen(function* () {
+              const turn = () =>
+                call(TESS_RUNTIME_TURN_PATH, {
+                  method: "POST",
+                  headers: {
+                    authorization: `Bearer ${token}`,
+                    "content-type": "application/json",
+                  },
+                  body: JSON.stringify({ input: "Hello Tess", channel: "voice" }),
+                });
+              const initial = yield* Effect.promise(turn);
+              expect(initial.status).toBe(200);
+              yield* Effect.promise(() => readAll(initial));
+
+              yield* TestClock.adjust("25 hours");
+              const later = yield* Effect.promise(turn);
+              expect(later.status).toBe(200);
+              yield* Effect.promise(() => readAll(later));
+
+              running = false;
+              const afterExit = yield* Effect.promise(turn);
+              expect(afterExit.status).toBe(401);
+            }),
+        );
+      }).pipe(
+        Effect.provide(
+          EnvironmentAuth.layer.pipe(
+            Layer.provide(ManagedPolicy.layerTest()),
+            Layer.provide(Sqlite.layerMemory),
+            Layer.provide(ServerSecretStore.layer),
+            Layer.provide(ServerEnvironment.layerIdentity),
+            Layer.provide(
+              ServerConfig.layerTest(process.cwd(), { prefix: "tess-voice-auth-test-" }),
+            ),
+            Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ),
+      ),
+  );
+
   it.effect("reports the runtime's status to an authenticated client", () =>
     withServer({ replies: [] }, ({ call }) =>
       Effect.gen(function* () {

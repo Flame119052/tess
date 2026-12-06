@@ -3,6 +3,7 @@ import {
   AuthAdministrativeClientScopes,
   AuthStandardClientScopes,
   AuthEnvironmentScopes,
+  AuthTessVoiceScope,
   type AuthClientMetadata,
   type AuthClientSession,
   type AuthEnvironmentScope,
@@ -419,6 +420,7 @@ export class SessionStore extends Context.Service<
       readonly replaceSessionId?: AuthSessionId;
       /** Keeps the session alive this long past each renewal; `ttl` then bounds only the token. */
       readonly renewalWindow?: Duration.Duration;
+      readonly voiceProcessRunning?: () => boolean;
     }) => Effect.Effect<IssuedSession, SessionCredentialInternalError>;
     /** Trades a renewable token, even an expired one, for a fresh token on the same session. */
     readonly renew: (
@@ -494,6 +496,9 @@ export class SessionStore extends Context.Service<
 const SIGNING_SECRET_NAME = "server-signing-key";
 const DEFAULT_SESSION_TTL = Duration.days(30);
 const DEFAULT_WEBSOCKET_TOKEN_TTL = Duration.minutes(5);
+export const VOICE_ENGINE_SESSION_SUBJECT = "tess-voice-sidecar";
+// The persisted row needs an expiry for session lists. Voice credentials are checked against the child instead.
+const VOICE_PROCESS_SESSION_DEADLINE = DateTime.makeUnsafe("9999-12-31T23:59:59.999Z");
 
 const SessionClaims = Schema.Struct({
   v: Schema.Literals([1, 2]),
@@ -569,6 +574,7 @@ const make = Effect.gen(function* () {
     yield* secretStore.getOrCreateRandom(SIGNING_SECRET_NAME, 32),
   );
   const connectedSessionsRef = yield* Ref.make(new Map<AuthSessionId, number>());
+  const voiceProcesses = new Map<AuthSessionId, () => boolean>();
   const changesPubSub = yield* PubSub.unbounded<SessionCredentialChange>();
   // Newest session per DPoP key. A live socket moves to it at expiry, so a
   // client that renews its short-lived token keeps its socket.
@@ -736,19 +742,27 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError((cause) => new SessionCredentialIssueError({ cause }))),
       );
       const issuedAt = yield* DateTime.now;
-      const expiresAt = DateTime.add(issuedAt, {
-        milliseconds: Duration.toMillis(input?.ttl ?? DEFAULT_SESSION_TTL),
-      });
-      const sessionExpiresAt = input?.renewalWindow
-        ? DateTime.add(issuedAt, { milliseconds: Duration.toMillis(input.renewalWindow) })
-        : expiresAt;
+      const voiceProcessRunning = input?.voiceProcessRunning;
+      const expiresAt = voiceProcessRunning
+        ? VOICE_PROCESS_SESSION_DEADLINE
+        : DateTime.add(issuedAt, {
+            milliseconds: Duration.toMillis(input?.ttl ?? DEFAULT_SESSION_TTL),
+          });
+      const sessionExpiresAt =
+        !voiceProcessRunning && input?.renewalWindow
+          ? DateTime.add(issuedAt, { milliseconds: Duration.toMillis(input.renewalWindow) })
+          : expiresAt;
       const claims: SessionClaims = {
         v: 1,
         kind: "session",
         sid: sessionId,
-        sub: input?.subject ?? "browser",
-        scopes: input?.scopes ?? AuthStandardClientScopes,
-        method: input?.method ?? "browser-session-cookie",
+        sub: voiceProcessRunning ? VOICE_ENGINE_SESSION_SUBJECT : (input?.subject ?? "browser"),
+        scopes: voiceProcessRunning
+          ? [AuthTessVoiceScope]
+          : (input?.scopes ?? AuthStandardClientScopes),
+        method: voiceProcessRunning
+          ? "bearer-access-token"
+          : (input?.method ?? "browser-session-cookie"),
         ...(input?.proofKeyThumbprint ? { jkt: input.proofKeyThumbprint } : {}),
         ...(input?.runtimeModeCeiling ? { rtc: input.runtimeModeCeiling } : {}),
         ...(input?.peerLink === true ? { plk: 1 as const } : {}),
@@ -790,6 +804,7 @@ const make = Effect.gen(function* () {
             })
           : authSessions.create(sessionRecord).pipe(Effect.as([] as ReadonlyArray<AuthSessionId>))
       ).pipe(Effect.mapError((cause) => new SessionCredentialIssueError({ sessionId, cause })));
+      if (voiceProcessRunning) voiceProcesses.set(sessionId, voiceProcessRunning);
       if (claims.jkt) latestSessionByProofKey.set(claims.jkt, sessionId);
       if (replacedSessionIds.length > 0) {
         yield* Ref.update(connectedSessionsRef, (current) => {
@@ -892,7 +907,8 @@ const make = Effect.gen(function* () {
       // A peer link's session renews while it is used and its token is never
       // reissued, so the session row holds its deadline, not the token.
       const rowHoldsDeadline = claims.plk === 1;
-      if (!rowHoldsDeadline && claims.exp <= observedAt.epochMilliseconds) {
+      const voiceProcessBound = claims.sub === VOICE_ENGINE_SESSION_SUBJECT;
+      if (!voiceProcessBound && !rowHoldsDeadline && claims.exp <= observedAt.epochMilliseconds) {
         return yield* new SessionTokenExpiredError({
           sessionId: claims.sid,
           expiresAt: expiresAt.value,
@@ -916,6 +932,9 @@ const make = Effect.gen(function* () {
           revokedAt: row.value.revokedAt,
         });
       }
+      if (voiceProcessBound && !voiceProcesses.get(claims.sid)?.()) {
+        return yield* new UnknownSessionTokenError({ sessionId: claims.sid });
+      }
       if (
         rowHoldsDeadline &&
         row.value.expiresAt.epochMilliseconds <= observedAt.epochMilliseconds
@@ -932,7 +951,9 @@ const make = Effect.gen(function* () {
         token,
         method: claims.method,
         client: toClientMetadata(row.value.client),
-        expiresAt: rowHoldsDeadline ? row.value.expiresAt : expiresAt.value,
+        ...(voiceProcessBound
+          ? {}
+          : { expiresAt: rowHoldsDeadline ? row.value.expiresAt : expiresAt.value }),
         subject: claims.sub,
         scopes: row.value.scopes,
         ...(claims.jkt ? { proofKeyThumbprint: claims.jkt } : {}),
@@ -1135,7 +1156,7 @@ const make = Effect.gen(function* () {
           (cause) => new WebSocketTokenVerificationError({ sessionId: claims.sid, cause }),
         ),
       );
-    if (Option.isNone(row)) {
+    if (Option.isNone(row) || row.value.subject === VOICE_ENGINE_SESSION_SUBJECT) {
       return yield* new UnknownWebSocketSessionError({ sessionId: claims.sid });
     }
     if (row.value.expiresAt.epochMilliseconds <= observedAt.epochMilliseconds) {
@@ -1193,6 +1214,7 @@ const make = Effect.gen(function* () {
 
   const revoke: SessionStore["Service"]["revoke"] = Effect.fn("SessionStore.revoke")(
     function* (sessionId) {
+      voiceProcesses.delete(sessionId);
       const revokedAt = yield* DateTime.now;
       const revoked = yield* authSessions
         .revoke({

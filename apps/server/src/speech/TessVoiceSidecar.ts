@@ -14,7 +14,6 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Redacted from "effect/Redacted";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import * as Duration from "effect/Duration";
 import * as Path from "effect/Path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -29,6 +28,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HttpServer from "effect/http/HttpServer";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import { VOICE_ENGINE_SESSION_SUBJECT } from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import { ServerActivation } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -37,8 +37,6 @@ import * as VoiceMemoryCoordinator from "./VoiceMemoryCoordinator.ts";
 const HEARTBEAT_TIMEOUT_MS = 30_000;
 const MAX_RESTARTS = 5;
 const VOICE_SESSION_LABEL = "Tess voice engine";
-const VOICE_SESSION_SUBJECT = "tess-voice-sidecar";
-const VOICE_SESSION_TTL = Duration.hours(24);
 
 type Launch = {
   readonly entrypoint: string;
@@ -51,6 +49,7 @@ type Launch = {
 type Child = {
   readonly pid: number | undefined;
   readonly exited: Effect.Effect<string>;
+  readonly isRunning: () => boolean;
   readonly signal: (signal: "SIGTERM" | "SIGKILL") => void;
 };
 
@@ -91,6 +90,7 @@ const spawnChild = ({ entrypoint, args, env, onLine, ownProcessGroup }: Launch):
   return {
     pid: child.pid,
     exited: Effect.promise(() => done),
+    isRunning: () => child.pid !== undefined && !closed,
     signal: (signal) => {
       if (child.pid === undefined) return;
       if (ownProcessGroup) {
@@ -219,7 +219,8 @@ const make = Effect.gen(function* () {
     yield* Effect.forEach(
       sessions.filter(
         (session) =>
-          session.subject === VOICE_SESSION_SUBJECT || session.client.label === VOICE_SESSION_LABEL,
+          session.subject === VOICE_ENGINE_SESSION_SUBJECT ||
+          session.client.label === VOICE_SESSION_LABEL,
       ),
       (session) => auth.revokeSession(session.sessionId),
       { discard: true },
@@ -326,14 +327,15 @@ const make = Effect.gen(function* () {
       const result = yield* Effect.scoped(
         Effect.gen(function* () {
           yield* fs.makeDirectory(stateDir, { recursive: true, mode: 0o700 });
+          let engineChild: Child | undefined;
           const session =
             role === "engine"
               ? yield* Effect.acquireRelease(
                   auth.issueSession({
                     label: VOICE_SESSION_LABEL,
-                    subject: VOICE_SESSION_SUBJECT,
+                    subject: VOICE_ENGINE_SESSION_SUBJECT,
                     scopes: [AuthTessVoiceScope],
-                    ttl: VOICE_SESSION_TTL,
+                    voiceProcessRunning: () => engineChild?.isRunning() === true,
                   }),
                   ({ sessionId }) =>
                     auth
@@ -395,6 +397,7 @@ const make = Effect.gen(function* () {
             ),
             stopChild,
           );
+          if (role === "engine") engineChild = child;
           const startedAt = yield* DateTime.now;
           if (child.pid !== undefined) {
             process.status = {

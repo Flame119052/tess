@@ -42,6 +42,7 @@ it.effect("retries five times with backoff and revokes every session", () =>
       return {
         pid: nextPid++,
         exited: Deferred.await(exit),
+        isRunning: () => !Deferred.isDoneUnsafe(exit),
         signal: () => {
           Deferred.doneUnsafe(exit, Effect.succeed("fixture stopped"));
         },
@@ -90,6 +91,7 @@ const fixture = (input: {
   readonly externalGrader?: boolean;
   readonly processTable?: () => string;
   readonly revoke?: (id: AuthSessionId) => void;
+  readonly processCredentials?: Array<() => boolean>;
 }) => {
   const settings = Layer.effect(
     ServerSettings.ServerSettingsService,
@@ -129,6 +131,9 @@ const fixture = (input: {
       issueSession: (request) =>
         Effect.sync(() => {
           expect(request?.scopes).toEqual([AuthTessVoiceScope]);
+          expect(request?.ttl).toBeUndefined();
+          if (request?.voiceProcessRunning)
+            input.processCredentials?.push(request.voiceProcessRunning);
           return {
             sessionId: decodeSessionId("fixture-session"),
             token: "fake-test-token",
@@ -153,9 +158,11 @@ it.effect("keeps a healthy voice engine running beyond its former token rotation
     const engineStarted = yield* Deferred.make<(line: string) => void>();
     const exited = yield* Deferred.make<string>();
     const stopped: string[] = [];
+    const processCredentials: Array<() => boolean> = [];
     let launches = 0;
     const handle = fixture({
       externalGrader: true,
+      processCredentials,
       launch: (input) => {
         launches++;
         input.onLine("tess-voice-engine ready");
@@ -163,6 +170,7 @@ it.effect("keeps a healthy voice engine running beyond its former token rotation
         return {
           pid: 31,
           exited: Deferred.await(exited),
+          isRunning: () => !Deferred.isDoneUnsafe(exited),
           signal: (signal) => {
             stopped.push(signal);
             Deferred.doneUnsafe(exited, Effect.succeed("fixture stopped"));
@@ -181,7 +189,10 @@ it.effect("keeps a healthy voice engine running beyond its former token rotation
       yield* TestClock.adjust("15 minutes");
       expect(launches).toBe(1);
       expect(stopped).toEqual([]);
+      expect(processCredentials.map((isRunning) => isRunning())).toEqual([true]);
       expect((yield* sidecar.status).processes[0]).toMatchObject({ pid: 31, state: "running" });
+      yield* Deferred.succeed(exited, "fixture exit");
+      expect(processCredentials.map((isRunning) => isRunning())).toEqual([false]);
     }).pipe(Effect.provide(TessVoiceSidecar.layer.pipe(Layer.provide(handle))));
   }),
 );
@@ -212,6 +223,7 @@ it.effect("accounts for both process trees and stops both children at the cap", 
         return {
           pid,
           exited: Deferred.await(exit),
+          isRunning: () => !Deferred.isDoneUnsafe(exit),
           signal: (signal) => {
             signals.push([pid, signal]);
             Deferred.doneUnsafe(exit, Effect.succeed("fixture stopped"));
@@ -273,6 +285,7 @@ it.effect("observes the toggle and escalates a stuck child before revoking its s
         return {
           pid: 100,
           exited: Deferred.await(exit),
+          isRunning: () => !Deferred.isDoneUnsafe(exit),
           signal: (signal) => {
             Queue.offerUnsafe(actions, signal);
             if (signal === "SIGKILL" || !ignoresTerm)

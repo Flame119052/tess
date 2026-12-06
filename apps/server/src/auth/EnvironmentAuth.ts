@@ -456,6 +456,7 @@ export class EnvironmentAuth extends Context.Service<
       readonly subject?: string;
       readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
       readonly label?: string;
+      readonly voiceProcessRunning?: () => boolean;
     }) => Effect.Effect<IssuedBearerSession, ServerAuthInternalError>;
     readonly listSessions: () => Effect.Effect<
       ReadonlyArray<AuthClientSession>,
@@ -1114,10 +1115,13 @@ export const make = Effect.gen(function* () {
       Effect.withSpan("EnvironmentAuth.revokePairingLink"),
     );
 
-  const issueSession: EnvironmentAuth["Service"]["issueSession"] = (input) =>
-    sessions
+  const issueSession: EnvironmentAuth["Service"]["issueSession"] = (input) => {
+    const subject = input?.voiceProcessRunning
+      ? SessionStore.VOICE_ENGINE_SESSION_SUBJECT
+      : (input?.subject ?? DEFAULT_SESSION_SUBJECT);
+    return sessions
       .issue({
-        subject: input?.subject ?? DEFAULT_SESSION_SUBJECT,
+        subject,
         method: "bearer-access-token",
         scopes: input?.scopes ?? AuthStandardClientScopes,
         client: {
@@ -1125,6 +1129,7 @@ export const make = Effect.gen(function* () {
           deviceType: "bot",
         },
         ...(input?.ttl ? { ttl: input.ttl } : {}),
+        ...(input?.voiceProcessRunning ? { voiceProcessRunning: input.voiceProcessRunning } : {}),
       })
       .pipe(
         Effect.map(
@@ -1134,7 +1139,7 @@ export const make = Effect.gen(function* () {
               token: issued.token,
               method: "bearer-access-token",
               scopes: issued.scopes,
-              subject: input?.subject ?? DEFAULT_SESSION_SUBJECT,
+              subject,
               client: issued.client,
               expiresAt: DateTime.toUtc(issued.expiresAt),
             }) satisfies IssuedBearerSession,
@@ -1142,6 +1147,7 @@ export const make = Effect.gen(function* () {
         Effect.mapError((cause) => new ServerAuthSessionTokenIssueError({ cause })),
         Effect.withSpan("EnvironmentAuth.issueSession"),
       );
+  };
 
   const listSessions: EnvironmentAuth["Service"]["listSessions"] = () =>
     sessions.listActive().pipe(
@@ -1364,7 +1370,13 @@ export const make = Effect.gen(function* () {
         }
       }
 
-      return yield* authenticateRequest(request);
+      const session = yield* authenticateRequest(request);
+      if (session.subject === SessionStore.VOICE_ENGINE_SESSION_SUBJECT) {
+        return yield* new ServerAuthInvalidCredentialError({
+          diagnostic: "Voice engine sessions require HTTP.",
+        });
+      }
+      return session;
     });
 
   /** The expiry of a verified peer link session, moved out when this use finds it a step short. */
