@@ -1,54 +1,54 @@
 # Devices
 
-Stream and interact with live iOS Simulators, Android Emulators, and physical Android devices right beside a thread, and let agents inspect and drive them via `device_*` tools and the `agent-device` CLI.
+Open a device beside your thread to watch or control an iOS simulator, Android emulator, or physical Android device. Agents can use `device_*` and `agent-device`.
 
 ## Open a device
 
-Open the right panel in a project thread and choose **Device** (first-time setup starts the device hub, checks iOS/Android tools, and asks whether agents may control devices).
+Choose **Device** in a project thread's right panel. First-time setup starts the hub, checks iOS and Android tools, and asks whether agents may use devices.
 
-- Start a stopped device or attach to a running one; open additional devices via **+ → Device**.
-- Click, drag, and type directly on the live screen; use the toolbar for Home, Back, Recents, rotate, power off, **3D view** (and fold/unfold on foldables), **Tools**, or **Float device over chat**.
-- **Tools drawer**: Inspect the foreground app, toggle dark mode, text size, accessibility overlays, mock location, app permissions, iOS VoiceOver / test push notifications, and Android orientation / network toggles.
-- Closing a tab stops streaming without powering off the device. Turn off **Settings → Devices → Use devices** to stop helper processes.
+- Start a stopped device or attach to one already running. Use **+ → Device** to add another.
+- Use the stream to click, drag, or type. The toolbar has Home, Back, Recents, rotate, power, **3D view**, folding controls on foldables, **Tools**, and **Float device over chat**.
+- **Tools drawer.** Inspect the foreground app or change dark mode, text size, accessibility overlays, permissions, and mock location. On iOS you can test notifications or VoiceOver. Android offers orientation and network toggles.
+- Close the tab to end streaming while leaving the device running. Disable **Settings → Devices → Use devices** to stop helpers.
 
 ## Host prerequisites
 
-Devices run on the environment's server machine (or an SSH/Simlock device host):
+Install the tools on the environment or the separate SSH or Simlock host where devices actually run.
 
 - **iOS Simulators**: macOS with Xcode.
 - **Android Emulators**: Android SDK Platform-Tools, Android Emulator, Command-line Tools (latest), an AVD created in Android Studio, and `ffmpeg` with `libx264` on `PATH` (or `SERVE_EMU_FFMPEG`). Set `ANDROID_HOME` for custom SDK paths.
 - **Physical Android devices**: SDK Platform-Tools only (no `ffmpeg`). Enable **USB debugging** (and **USB debugging (Security settings)** on Xiaomi devices), or pair wirelessly via `adb pair <addr>:<pairing-port>` then `adb connect <addr>:<port>`.
 
-Restart the environment server after installing SDK tools or changing `PATH` / `SERVE_EMU_FFMPEG`.
+After installing the SDK or editing `PATH` or `SERVE_EMU_FFMPEG`, restart the environment server.
 
 ## Agents and devices
 
-Enable **Settings → Devices → Agents can use devices** so agents can drive devices through `agent-device` (restart existing agent sessions after enabling). First iOS tap builds a small test runner once per server (~2 minutes).
+Turn on **Settings → Devices → Agents can use devices** and restart active agent sessions. The first iOS tap builds a test runner once on that host, which takes about two minutes.
 
-When an agent opens a device, it floats over chat by default (disable **Settings → Browser → Auto-show floating preview** to open in the right panel instead). On mobile, tap the device button above the composer to watch and interact.
+On desktop and web, agent-opened devices float over chat by default. Turn off **Settings → Browser → Auto-show floating preview** to use the right panel. On mobile, use the device button above the composer to watch or interact.
 
 ## Remote connections
 
-Device video streams through the environment server (works over LAN, Tailscale, and remote HTTPS routes). Live video requires HTTPS or `localhost`—plain HTTP remote origins fall back to still images on iOS and disable video on Android (except Expo Simulators).
+Live video reaches you through the environment server over LAN, Tailscale, or HTTPS. The client needs HTTPS or `localhost` for video. Plain remote HTTP uses still images on iOS and disables Android video except for Expo Simulators.
 
 ## SSH device hosts
 
-Use simulators/emulators on another macOS or Linux machine (e.g., a Mac build host from Linux/Windows):
+To use a device on a separate macOS or Linux machine, configure it as an SSH source.
 
-1. Open **Settings → Devices → Add source → Machine over SSH** and enter an SSH alias or `user@host` (uses the environment server's SSH config/keys; no password prompts).
-2. Run **Test connection** to verify SSH, Node.js 22.12+, npm, and SDK tools (Android on SSH hosts requires full SDK tools + `ffmpeg` for emulators).
-3. First listing installs pinned device helpers on the SSH host.
+1. Choose **Machine over SSH** in **Settings → Devices → Add source** and enter an alias or `user@host`. Tess uses the server's SSH config and keys, so it cannot prompt for a password.
+2. Use **Test connection** to check SSH, Node.js 22.12 or later, npm, and SDK tools. Android emulators on an SSH host need the full SDK tools and `ffmpeg`.
+3. List devices to install the pinned helpers on the SSH host.
 
-> Note: Remote simulators cannot reach `localhost` dev servers (like Metro) on your main host without port forwarding or a reachable network address.
+A simulator's `localhost` is its own host. Forward the port or use a reachable address to open a dev server such as Metro.
 
 ## Simlock hosts (alpha)
 
-Connect to a [Simlock](https://incubator.callstack.com/simlock/) device pool (requires Simlock `main` at commit `6316e10`+ with `capabilities.stream.enabled` and `capabilities.input.enabled`):
+For a [Simlock](https://incubator.callstack.com/simlock/) pool, use commit `6316e10` or later from `main` with `capabilities.stream.enabled` and `capabilities.input.enabled`.
 
 1. Enable **Settings → Labs → Simlock device hosts (alpha)** and **Settings → Devices → Use devices**.
-2. Choose **Add source → Simlock pool** with an agent token (`simlock --gateway token create --role agent`) over HTTPS or Tailscale (give each T3 server its own token; treat it like worker shell access).
-3. Closing a device with **Return device to the pool** wipes and releases the lease. Toolbar tools/rotation/screenshots are unavailable in the UI (agents can still invoke them via `device_open`).
+2. Select **Add source → Simlock pool** over HTTPS or Tailscale. Create an agent token with `simlock --gateway token create --role agent` and give each Tess server a separate token. Treat it as worker shell access.
+3. Choose **Return device to the pool** when closing to wipe the device and release its lease. The UI has no toolbar tools, rotation, or screenshots for these devices. An agent can access them through `device_open`.
 
 ## Device tool updates
 
-The T3 server manages device hub and `agent-device` versions automatically on itself and SSH hosts. Check versions in **Settings → Devices → Check versions**; update the remote T3 server to receive newer device tools.
+Tess manages device hub and `agent-device` versions on the server and SSH hosts. See **Settings → Devices → Check versions**, then update the remote Tess server to get newer tools.

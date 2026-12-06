@@ -1,38 +1,38 @@
 # Activity log
 
-The activity log shows what an agent is doing during a turn—shell commands, file edits, searches, and tool calls—as expandable summaries in the conversation.
+Expand a conversation summary to see the agent's commands, edits, searches, and tool calls.
 
 ## Inspect tool calls
 
-- Expand a summary group on web and desktop to inspect commands, tool inputs, status, and exit codes.
-- Expand an individual tool call to view its output. Running commands stream live, showing the most recent output for long logs.
-- Select **Open diff** on a file change to review the edit.
+- On web and desktop, open a summary group to check command input, status, and exit codes.
+- Open an individual call for output. Running commands stream, and long logs show the newest output.
+- To inspect an edit, choose **Open diff** beside the file.
 
 ## Hide tool calls
 
-Configure **Settings → Chat → Tool calls in chat** (web and desktop) or **Settings → Appearance → Tool calls in chat** (mobile) to reduce noise in the conversation. This setting applies per device or browser.
+Choose **Settings → Chat → Tool calls in chat** on web or desktop, or **Settings → Appearance → Tool calls in chat** on mobile. Each device or browser keeps its own choice.
 
-| Mode                   | Behavior                                                                                                                                                  |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Show all** (default) | Shows all tool calls and summaries.                                                                                                                       |
-| **Hide successful**    | Shows a call while it runs and keeps it only if it fails.                                                                                                 |
-| **Hide all**           | Hides every tool call and shows **Thinking** while the agent works.                                                                                       |
-| **Zen**                | Also hides intermediate agent messages, showing only your prompt and the agent's final reply once the turn ends (plus any reply finished before a steer). |
+| Mode                   | Behavior                                                                                  |
+| ---------------------- | ----------------------------------------------------------------------------------------- |
+| **Show all** (default) | Display each call and its summary.                                                        |
+| **Hide successful**    | Show active calls and keep failures visible.                                              |
+| **Hide all**           | Show **Thinking** during the turn in place of the calls.                                  |
+| **Zen**                | Show your prompt and the final reply. A reply completed before a steer stays visible too. |
 
-Approvals, questions, and errors are always shown. On web and desktop, opening Find temporarily reveals hidden intermediate messages.
+Questions, approvals, and errors stay visible. Find reveals hidden intermediate messages temporarily on web and desktop.
 
 ## Screen reader announcements
 
-On web and desktop, configure **Settings → Chat → Screen reader announcements** to hear turn progress for the open thread (per device/browser):
+To hear progress in the open thread, use **Settings → Chat → Screen reader announcements** on web or desktop. This setting is per device or browser.
 
-- **Status only**: Announces when a turn starts, needs approval or input, and finishes.
-- **Status and messages**: Also reads intermediate agent messages once complete (long messages are truncated). The final reply is not read automatically so you can read it yourself after hearing **Done**.
-- **Everything**: Adds the current step (such as the command running); rapid steps may be skipped for newer ones.
+- **Status only.** Hear when a turn begins, needs approval or an answer, or ends.
+- **Status and messages.** Also hear completed intermediate replies. Long replies are shortened. After **Done**, read the final reply yourself.
+- **Everything.** Hear the current step too. When steps change rapidly, the reader may skip to a newer one.
 
-Agent reasoning text is never read. Announcements follow actual agent activity regardless of **Tool calls in chat**.
+Announcements follow the turn even when tool calls are hidden. They omit agent reasoning.
 
 ### Screen reader window title
 
-Turn on **Settings → Chat → Screen reader window title** to prefix the window title with the open thread's status (**Working**, **Needs approval**, or **Needs your input**), thread title, and project name. The status prefix clears when the turn ends.
+Enable **Settings → Chat → Screen reader window title** to put the status, thread title, and project in the title. **Working**, **Needs approval**, or **Needs your input** clears when the turn ends.
 
-> Note: This title is visible in your taskbar, window switcher, and shared screens, and time trackers that group by window title will count each status separately.
+Taskbars, window switchers, and screen shares can show this title. Time trackers that group by title may count each status on its own.

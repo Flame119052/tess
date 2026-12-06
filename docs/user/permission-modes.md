@@ -1,29 +1,29 @@
 # Permission modes
 
-Permission modes control when an agent must ask for your approval before running commands or editing files. Set the mode per thread from the composer (`mod+shift+a` or the model picker's **Permissions** menu).
+Choose a mode in the thread's **Permissions** menu or with `mod+shift+a`. The selected mode affects when the provider asks to run a command or edit a file.
 
-Configure the default for new threads in **Settings → Threads → New threads → Permissions** (default: **Full access**; projects can override). Administrators can cap available modes with a [managed policy](./managed-policy.md#permission-modes).
+**Settings → Threads → New threads → Permissions** defaults to **Full access**. A project can override the default and a [managed policy](./managed-policy.md#permission-modes) can cap allowed modes.
 
-| Mode                  | Behavior                                                                                  |
-| --------------------- | ----------------------------------------------------------------------------------------- |
-| **Supervised**        | Requests approval for commands and file changes.                                          |
-| **Auto-accept edits** | Approves file edits automatically; commands and other actions may still ask.              |
-| **Auto**              | Uses the provider's automatic review to approve routine actions and ask about risky ones. |
-| **Full access**       | Runs commands and edits without approval prompts.                                         |
+| Mode                  | Behavior                                                                   |
+| --------------------- | -------------------------------------------------------------------------- |
+| **Supervised**        | Ask before commands and file edits.                                        |
+| **Auto-accept edits** | Allow edits automatically and prompt for other actions when needed.        |
+| **Auto**              | Let the provider review routine work and forward approvals it still needs. |
+| **Full access**       | Allow commands and edits without routine prompts.                          |
 
-Permission modes never stop an agent from asking clarifying questions. Subagent approval requests appear in the parent conversation with the subagent's name so you can approve without switching threads.
+Agents can ask questions in any mode. Subagent approvals appear with the child's name in the parent conversation so you can respond there.
 
 ## Git push hooks below Full access
 
-When an agent below **Full access** opens a PR using T3 Code's built-in pull request tool and the push would execute local Git hooks (`pre-push`, `reference-transaction`, or `hook.<name>.command`), T3 Code prompts you every time—naming the branch and hook files/commands—before pushing.
+An agent opening a PR below **Full access** must confirm a push that would run local hooks, including `pre-push`, `reference-transaction`, and `hook.<name>.command`. The built-in PR tool shows the branch and the hook files or commands.
 
-- Declining cancels the push. There is no "always allow" option, and Plan mode prompts too.
-- Providers that can't show this prompt push without running hooks and inform the agent.
-- Direct shell commands (`git push`, `gh pr create`) follow the provider's normal command approval rules instead.
+- Decline to cancel the push. The prompt applies in Plan mode and has no persistent allow option.
+- If a provider cannot display the prompt, its push skips the hooks and informs the agent.
+- Direct `git push` and `gh pr create` commands follow the provider's shell approval policy.
 
 ## Provider differences
 
-Providers enforce permissions differently, and some read-only actions proceed even in **Supervised**:
+Providers control the details of their permission modes, and some reads can go through in **Supervised**.
 
 - **Auto mode**: Supported by Codex, Claude, Cursor, Grok, Antigravity (account-dependent; falls back to Supervised if unavailable), and fx. Providers without an equivalent (including OpenCode) fall back to asking.
 - **Claude**: In **Auto**, asks about actions its review leaves open (unavailable if disabled in Claude settings or by the model). In **Full access**, Claude's own settings can still require approval or block dangerous removals. While an approval is pending, typing a reply declines it with feedback directly to that agent or subagent.
@@ -32,6 +32,6 @@ Providers enforce permissions differently, and some read-only actions proceed ev
 - **fx**: No **Auto-accept edits**; **Full access** requires fx 0.0.14+ (otherwise falls back to Supervised).
 - **Muse Code & Kiro**: Only **Supervised** and **Full access** (other modes fall back to Supervised). In Supervised, Kiro also asks you to review turn file changes; see [Kiro](./providers-kiro.md#permission-modes).
 - **Antigravity**: May still send native approval prompts in **Full access**.
-- **ACP Registry agents**: T3 Code answers their approval requests according to the selected mode; see [ACP Registry permissions](./providers-acp.md#permissions-and-terminals).
+- Tess answers approval requests from registry agents according to the selected mode. [ACP permissions](./providers-acp.md#permissions-and-terminals)
 
 See the [provider guides](./install.md#providers) for provider-specific setup and limits.

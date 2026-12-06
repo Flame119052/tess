@@ -1,14 +1,14 @@
 # Managed policy
 
-A managed policy lets an administrator set defaults, lock settings, and restrict capabilities (such as maximum permission mode, allowed providers, or remote access) for every user on a machine. The T3 Code server enforces the policy for all connected clients (desktop, web, and mobile).
+Administrators can use a managed policy to set defaults, lock preferences, and cap permissions, providers, and remote access. The Tess server applies it to every connected client.
 
 ## Roll out a policy
 
-1. Author a JSON policy (see [Write a policy](#write-a-policy)). Do **not** include secrets—all local users can read the policy.
-2. Validate it: `tess policy check policy.json`.
-3. Deploy via MDM/GPO or a file to [one supported location](#where-the-policy-goes).
-4. Restart T3 Code on the machine (policies load at startup only).
-5. Verify with `tess policy show`.
+1. [Write a JSON policy](#write-a-policy). Local users can read it, so keep credentials in their usual secret store.
+2. Run `tess policy check policy.json`.
+3. Install through MDM, GPO, or [one supported file location](#where-the-policy-goes).
+4. Restart the Tess server to load the new policy.
+5. Confirm the loaded policy with `tess policy show`.
 
 ## Write a policy
 
@@ -23,17 +23,16 @@ A managed policy lets an administrator set defaults, lock settings, and restrict
   },
   "limits": {
     "maxRuntimeMode": "auto-accept-edits",
-    "clients": ["desktop", "local-browser"],
-    "telemetry": false
+    "clients": ["desktop", "local-browser"]
   }
 }
 ```
 
-`schemaVersion` and `organization` are required. Locked controls display your organization name and optional `supportUrl` in Settings.
+Provide `schemaVersion` and `organization`. Settings shows the organization's name and optional `supportUrl` near locked controls.
 
 ## Where the policy goes
 
-Use **one** source per machine (having both a native policy and a policy file prevents T3 Code from starting):
+Configure one policy source per host. Tess refuses to start with both native and file configuration.
 
 | OS          | Native policy                                                                     | Policy file (admin-writable only)                 |
 | ----------- | --------------------------------------------------------------------------------- | ------------------------------------------------- |
@@ -41,24 +40,24 @@ Use **one** source per machine (having both a native policy and a policy file pr
 | **Windows** | GPO template or `Policy` (`REG_SZ`) under `HKLM\SOFTWARE\Policies\T3Tools\T3Code` | `C:\Program Files\T3Code\policy.json`             |
 | **Linux**   | —                                                                                 | `/etc/t3code/policy.json`                         |
 
-- **macOS profile**: Generate `macos/t3code.mobileconfig` with `tess policy templates <dir> --policy policy.json` (or `plutil -convert xml1 -o com.t3tools.t3code.plist policy.json`). Deploy as a single device profile (profiles cannot represent `null`; use a policy file if needed).
-- **Windows GPO**: Generate `windows/t3code.admx` and `windows/en-US/t3code.adml` with `tess policy templates <dir>`, import into `PolicyDefinitions`/Intune under **Computer Configuration → Administrative Templates → T3 Code**, set **Organization**, run `gpupdate /target:computer /force`, and restart T3 Code.
-- **Windows registry**: Set `Policy` (`REG_SZ`) to single-line JSON (do not mix with GPO template values).
+- Create `macos/t3code.mobileconfig` with `tess policy templates <dir> --policy policy.json`, or use `plutil -convert xml1 -o com.t3tools.t3code.plist policy.json`. Deploy a single device profile. Use a policy file if the settings need `null`.
+- Run `tess policy templates <dir>` to generate `windows/t3code.admx` and `windows/en-US/t3code.adml`. Import into PolicyDefinitions or Intune, find the generated template under **Computer Configuration → Administrative Templates**, and set **Organization**. Run `gpupdate /target:computer /force`, then restart Tess.
+- Set registry `Policy` (`REG_SZ`) to JSON on one line. Use this or GPO template values as the policy source.
 
 ## Check what the server loaded
 
-Run `tess policy show` as the user running T3 Code to inspect the installed policy, fingerprint, and whether the running server has loaded it. After any policy change or removal, restart the desktop app or run `tess service restart`. Removing a policy restores the user's own saved settings.
+Run `tess policy show` as the Tess server user to see the policy, fingerprint, and whether the server loaded it. After a change or removal, restart the app or use `tess service restart`. Removing the policy restores per-user values.
 
-> Note: T3 Code **refuses to start** if a policy is unreadable, invalid, uses unknown keys from a newer version, or conflicts with another policy source. Always validate with `tess policy check` and upgrade T3 Code before deploying newer keys.
+If Tess cannot read or parse the policy, sees an unknown key, or finds conflicting sources, it refuses startup. Run `tess policy check` before rollout and upgrade servers before using newer keys.
 
 ## Settings
 
-Run `tess policy settings` to list every manageable path from `settings.json` and its default.
+List supported `settings.json` paths and defaults with `tess policy settings`.
 
-- `"locked": false` sets a default (users can override).
-- `"locked": true` enforces the value across Settings and project overrides.
+- Set `"locked": false` to supply a user-overridable default.
+- Set `"locked": true` to enforce a value across Settings and project overrides.
 
-Key constraints:
+Observe these constraints when selecting fields.
 
 - Lock `worktreeCleanup` together with `storageCleanup` worktree rules.
 - `observability` (OTLP endpoints) cannot be managed by policy.
@@ -74,12 +73,10 @@ Key constraints:
   "limits": {
     "maxRuntimeMode": "auto-accept-edits",
     "clients": ["desktop"],
-    "connect": false,
     "webhookTasks": false,
     "browserCookieImport": false,
     "previewTunnel": false,
     "worktreeLayoutCommands": false,
-    "telemetry": false,
     "providers": {
       "allowedDrivers": ["claudeAgent", "codex"],
       "instances": {
@@ -96,15 +93,15 @@ Key constraints:
 
 ### Permission modes
 
-`maxRuntimeMode` caps all threads (`approval-required`, `auto-accept-edits`, `auto`, or `full-access`). Threads above the cap cannot run until lowered.
+Set `maxRuntimeMode` to `approval-required`, `auto-accept-edits`, `auto`, or `full-access`. Lower any threads above the cap before running them.
 
-When `maxRuntimeMode` is set, users cannot modify provider launch settings (`binaryPath`, `launchArgs`, config home, or env vars)—pin required values (including absolute `binaryPath`s so user `PATH` entries can't shadow them) in `providers.instances`. Leave `acpRegistry` out of `allowedDrivers` if you don't want users adding arbitrary ACP Registry agents.
+The cap also prevents changing `binaryPath`, `launchArgs`, config home, and environment variables. Set required values under `providers.instances`, with absolute executable paths where users can change `PATH`. Omit `acpRegistry` from `allowedDrivers` to prevent arbitrary registry additions.
 
 ### Remote clients
 
-`clients` allows any subset of `desktop`, `local-browser`, and `remote` (keep `desktop` on desktop machines).
+Choose the permitted `clients` among `desktop`, `local-browser`, and `remote`. Keep `desktop` on desktop machines.
 
-- Omitting `remote` restricts the server to loopback, revokes paired devices, disables LAN/Tailscale Serve, and refuses startup if a Tailscale Serve route still forwards to T3 Code (or if a legacy service has LAN enabled—run `tess up --no-lan`).
+- To revoke remote access, omit `remote`. The server then binds to loopback, revokes paired sessions, and disables LAN and Tailscale Serve. Clear any existing Tailscale route and disable legacy LAN with `tess up --no-lan` before restarting.
 
 ### Other capabilities
 
@@ -112,21 +109,21 @@ When `maxRuntimeMode` is set, users cannot modify provider launch settings (`bin
 - `browserCookieImport: false`: Disables importing cookies from other browsers.
 - `previewTunnel: false`: Disables remote `localhost` tunneling and port forwarding (streams tabs instead).
 - `worktreeLayoutCommands: false`: Disables `t3.json` `worktreeLayout` `create`/`remove` commands.
-- `telemetry: false`: Kept so older policy files still load. This build sends no product usage data or connection traces, so it switches nothing off; see [Data and privacy](../fork/data-and-privacy.md).
+- Legacy `telemetry` and `connect` values still parse for compatibility. Tess has no upstream telemetry client or hosted tunnel. [Data and privacy](../fork/data-and-privacy.md)
 
 ### Providers
 
-- `providers.allowedDrivers`: Whitelist of driver IDs (`codex`, `claudeAgent`, `cursor`, `grok`, `opencode`, `antigravity`, `fx`, `kiro`, `pi`, `muse`, `acpRegistry`).
-- `providers.instances`: Sets or locks (`"locked": true`) fields across all instances of a driver (e.g., Bedrock/gateway env vars, `binaryPath`, `launchArgs`). Locking `codex` (or using `maxRuntimeMode`) disables ChatGPT-managed Codex; locking `opencode` disables external `serverUrl`.
+- Set `providers.allowedDrivers` to the allowed driver IDs. The list includes `codex`, `claudeAgent`, `cursor`, `grok`, `opencode`, `antigravity`, `fx`, `kiro`, `pi`, `muse`, and `acpRegistry`.
+- Set or lock launch options for each driver with `providers.instances`, such as Bedrock variables, `binaryPath`, and `launchArgs`. Locking `codex` or setting a mode cap disables ChatGPT-managed Codex. Locking `opencode` disables an external `serverUrl`.
 
 ### Updates
 
-- `mode`: `"auto"` or `"off"` (when updates are managed externally).
-- `feedUrl`: Custom update mirror matching GitHub Release layout (`latest*.yml` and installers at root; `t3-*` archives and `SHA256SUMS` under `v<version>/`).
-- `allowNightly: false`: Disables the nightly channel.
+- Use `mode: "auto"` for Tess to manage updates or `mode: "off"` when updates are handled externally.
+- `feedUrl` points to a custom mirror. Match the GitHub Releases layout: updater manifests such as `latest*.yml` and installers at root, and `t3-*` archives and `SHA256SUMS` under `v<version>/`.
+- Set `allowNightly: false` to block the Nightly channel.
 
 ## What a policy does not cover
 
-- **Provider CLIs**: Restrict underlying CLIs with their own managed settings (e.g., Claude Code managed settings).
-- **WSL**: Managed Windows desktop disables its WSL environment; a server started manually inside WSL reads `/etc/t3code/policy.json` in that distro.
-- **Local admins / port forwarding**: Administrators can modify policies or T3 Code binaries, and users can still port-forward loopback sockets with external tools. Use OS/MDM controls for binary integrity and network isolation.
+- Use each provider's own managed settings to restrict its CLI.
+- Managed Windows desktop disables its built-in WSL environment. A server started inside WSL reads that distro's `/etc/t3code/policy.json`.
+- Local administrators can replace policy or app files, and users can use other tools for loopback port forwarding. Use OS or MDM controls for binary integrity and network isolation.

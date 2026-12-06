@@ -1,10 +1,10 @@
 # Source control
 
-T3 Code integrates with GitHub, GitLab, Forgejo, Gitea, Bitbucket, Azure DevOps, GitCafe, Cursor Origin, and Linear to clone/publish repos, review and merge pull requests, manage issues, and watch CI.
+Connect GitHub, GitLab, Forgejo, Gitea, Bitbucket, Azure DevOps, GitCafe, Cursor Origin, or Linear to work with repos, pull requests, issues, and CI in the same workspace.
 
 ## Connect an account
 
-Install Git and authenticate on the machine running your T3 Code server (for remote environments, do this on the remote machine), then click **Rescan** in **Settings → Source control & issues**.
+Install Git and authenticate on the machine that owns the project. Click **Rescan** under **Settings → Source control & issues** once the credentials are ready.
 
 | Host                               | Setup                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -17,29 +17,29 @@ Install Git and authenticate on the machine running your T3 Code server (for rem
 | **Cursor Origin**                  | Install [Origin CLI](https://cursor.com/docs/origin/cli) and run `origin auth login` (`origin auth setup-git` if push prompts for credentials). Uses private HTTPS repos; GitHub-mirrored PRs stay on GitHub.                                                                                                                                                                                                             |
 | **TanStack Source** (private beta) | Set `T3CODE_FEATURE_FLAGS=tanstack_source` and restart the server. Save a token in Settings, set `SRC_TOKEN`, or run `src auth login --web`. Supports live CI logs, private PRs on public repos, and issues.                                                                                                                                                                                                              |
 
-> Note: Git `push` and `clone` still require Git SSH/HTTPS credentials on the server, separate from API tokens.
+Git clone and push still need SSH or HTTPS credentials on the host. The API token is separate.
 
 ## Start, clone, or publish a project
 
-- **New project**: Run **New project** from the command palette (`Cmd/Ctrl+K`) or **Add Project** to initialize a new Git repo in `~/.t3/projects/<slug>` with a README, icon, and first commit (optionally creating a private GitHub repo).
-- **Clone**: Use **Add Project** to pick a host (enable non-GitHub hosts in **Settings → Source control & issues**) or paste a Git URL or web page URL. Cloning runs in the background so you can draft your first prompt immediately; falls back to HTTPS if SSH auth fails. Enable **Clone into host folders** (**Settings → Threads**, or **Source control** on mobile) for `ghq`-style `<host>/<owner>/<repo>` paths.
-- **Publish**: For a local repo without a remote, **Publish Repository** creates the remote, adds `origin`, and pushes commits.
+- From the command palette (`Cmd/Ctrl+K`) or **Add Project**, choose **New project**. Tess initializes `~/.t3/projects/<slug>` with a README, icon, and initial commit. You can also create a private GitHub remote.
+- In **Add Project**, select a host or paste a Git or web URL. Enable additional hosts in **Settings → Source control & issues**. You can draft while cloning runs. If SSH authentication fails, Tess tries HTTPS. Turn on **Clone into host folders** in **Settings → Threads**, or **Source control** on mobile, for `ghq`-style `<host>/<owner>/<repo>` paths.
+- For a local repository, **Publish Repository** creates the remote, sets `origin`, and pushes commits.
 
 ## Review turn changes
 
-A turn's diff shows only that turn's own edits, commits, and conflict fixes—excluding unrelated files brought in by a pull, merge, or rebase. Use the branch comparison to view everything changed against your base branch.
+**Turn changes** shows that turn's edits, commits, and conflict resolutions. For changes brought in by a pull, merge, or rebase, use a branch comparison against the base.
 
-- **Commits view** (web/desktop): Switch the Diff pane source picker to **Commits** to inspect the latest 100 local commits one by one.
-- **Commit links**: Links to local commits open in the Diff pane (follows **Settings → Diffs → Open pull requests in T3 Code**; `Cmd/Ctrl+Click` opens in browser).
-- **Multi-repo projects**: Use the repository picker in the Diff pane and expand per-repo rows in thread details. See [Projects with several repositories](./multi-repo-projects.md).
+- In the Diff pane on desktop or web, choose **Commits** to inspect up to 100 recent local commits individually.
+- Local commit links follow the pull request opening preference in **Settings → Diffs**. Hold `Cmd` or `Ctrl` while clicking to open the external browser.
+- In a multi-repo thread, pick a repo in the Diff pane or expand its row in thread details. [Projects with several repositories](./multi-repo-projects.md)
 
 ## Create, review, and merge pull requests
 
-- **Create**: Commit, push, and open PRs from a thread's Git actions. Configure AI-generated commit/PR writing style in **Settings → Source control & issues → Commits & pull requests** (**Repository conventions** or **Custom instructions**).
-- **Review**: Open **Pull requests** to inspect diffs, comments, checks, commits, and request reviewers. Draft line comments stay local until submitted. If new commits are pushed while you review, click **Load new commits** before merging or submitting.
-- **Saved views**: Save and update filter/sort setups under **Views → Save current view** (stored per device).
-- **Mark files viewed**: Check off files in the **Code** tab to collapse them (reopens as **Changed** on new pushes). Syncs natively with GitHub; stored on your T3 Code server for other hosts.
-- **Mobile**: Open **Pull requests** across environments (cached lists, details, guides, and diffs stay readable offline). Tap **Work on PR** to start a worktree thread on the PR's branch.
+- Use the thread's Git actions to commit, push, and open a PR. In **Settings → Source control & issues → Commits & pull requests**, choose **Repository conventions** or **Custom instructions** for generated writing.
+- In **Pull requests**, inspect files, comments, checks, and commits, or request reviewers. Line comment drafts stay local until submitted. If a push arrives mid-review, choose **Load new commits** before submitting or merging.
+- Save the current filters and sorting in **Views → Save current view**. Views live on each device.
+- Mark files viewed in **Code** to collapse them. A later push can reopen them as **Changed**. GitHub syncs this natively, and for other hosts Tess stores it on its server.
+- On mobile, browse **Pull requests** across environments. Cached lists, details, guides, and diffs remain readable offline. Select **Work on PR** to start a worktree thread on that branch.
 - **Quick actions & options**:
   - Enable **Remove agent credits when merging** in **Settings → Source control & issues** to strip recognized agent co-author/generated-by trailers on GitHub merge/squash commits (keeps human co-authors).
   - Hold `Shift` in the GitHub PR list (web/desktop) to drag-close multiple PRs (`Esc` cancels).
@@ -48,43 +48,43 @@ A turn's diff shows only that turn's own edits, commits, and conflict fixes—ex
 
 ### Review guides (beta)
 
-Turn on **Settings → Source control & issues → Review guides** to add a **Guide** tab to pull requests. Click **Write guide** to have Claude or Codex read the PR in a temporary read-only checkout and produce an ordered tour of the change (highlighting **Look closely** spots and grouping mechanical changes at the end).
+Enable **Settings → Source control & issues → Review guides** to show the **Guide** tab. **Write guide** runs Codex or Claude in a temporary read-only checkout. The guide orders its stops, flags **Look closely** sections, and groups mechanical changes at the end.
 
-- Customize emphasis/ordering via **Review guide instructions** in **Settings → Source control & issues** (project-overridable).
-- On web, select lines in any stop to add review comments or ask an agent about that stop.
-- Agents can also generate guides for multiple PRs when asked. Choose **Rewrite guide** from the PR's **⋯** menu after new pushes.
+- Use **Review guide instructions** under **Settings → Source control & issues** to change ordering or emphasis. A project can override it.
+- On web, select lines at a stop to comment or ask the agent about them.
+- Ask an agent to write guides for several PRs. After a new push, use **Rewrite guide** from the PR's **⋯** menu.
 
 ### Pull request sharing across environments
 
-Disabled by default. In **Settings → Environments → Pull request sharing** (**Pull request routing** on mobile), opt in trusted environments to **Read PRs** or **Read and act** so review reads/actions can route through another connected environment signed into the same account on the same host (credentials never leave their machines). Enable on both source and target environments; only grant **Read and act** to environments you control.
+Pull request sharing starts disabled. Under **Settings → Environments → Pull request sharing**, or **Pull request routing** on mobile, enable **Read PRs** or **Read and act** on both participating hosts. A connected environment can handle a read or action when signed into the same account on the same forge. Credentials remain on their hosts. Grant **Read and act** only to environments you control.
 
 ## Linked pull requests and watching
 
-Threads can link multiple PRs (even across repos on the same host). Creating a PR via Git actions, `gh pr create`, `glab mr create`, or an agent's `link_pull_request` links it automatically; manage links from **Linked items** or the command palette.
+A thread can link several PRs, including different repositories on the same host. Creating one through Git actions, `gh pr create`, `glab mr create`, or `link_pull_request` links it. Edit links in **Linked items** or the command palette.
 
-- **Agent PR tools**: Agents can read, open, update, comment on, and merge PRs in the thread's repo using your configured sign-in (refusing merges if the head moved since last read).
-- **Watch / babysit a PR**: Ask an agent to watch or babysit a PR (or toggle it in **Linked items** / click the eye icon in thread details). The server polls every 2 minutes and wakes the agent on failed checks, passed required checks, new comments/reviews from others, conflicts, merge-queue drops, or merge/close.
-  - Watched threads stay in the **Working** section while checks run (or until merge/close if the agent is waiting to act) and never auto-settle.
-  - Watching stops automatically on merge/close, Stop, settle/archive, 10 comment-only wakes in a row, or 8 consecutive read failures. Subagents cannot watch PRs—the parent thread watches instead.
+- The agent uses your configured account to read, open, update, comment on, or merge a PR in the repo. If the head moved since the last read, the tool refuses the merge.
+- Ask the agent to watch a PR, use **Linked items**, or select the eye icon in thread details. The server checks every two minutes and wakes the agent for failed checks, passing required checks, comments or reviews from other people, conflicts, merge-queue drops, and merge or closure.
+  - The thread stays in **Working** while checks run or while it waits to act before merge or closure. Auto-settlement skips it.
+  - Merge, closure, Stop, settle, archive, ten consecutive comment-only wakes, or eight consecutive read failures stop the watch. The parent, rather than its subagent, owns a watch.
 
 ## GitHub stacks
 
-The Pull requests page displays stack layer positions and navigation:
+Use the stack positions in **Pull requests** to navigate related GitHub PRs.
 
-- **Merge stack**: Merges the selected PR and every open layer below it together, respecting branch rules and merge queues.
-- **Rebase stack**: Updates remote branches bottom-to-top without modifying your local checkout (may rewrite history and restart checks).
+- **Merge stack** merges the current PR and open layers below it under branch rules and merge queues.
+- **Rebase stack** updates remote branches bottom to top. It keeps the local checkout untouched, and it can rewrite remote history or restart checks.
 
 ## Issues
 
-Open **Issues** from the sidebar utility row or **Open issues** in the command palette to browse, filter, search, save views, comment, edit, and transition issues across GitHub, GitLab, Azure DevOps, Forgejo, and Linear.
+Use **Issues** in the sidebar or **Open issues** in the palette to browse, search, filter, save views, edit, comment, or transition issues for GitHub, GitLab, Azure DevOps, Forgejo, and Linear.
 
-- **Linear**: Connect an API key in **Settings → Source control & issues** and bind one or more teams per project (supports multiple Linear accounts). Agents file new issues in the first bound team unless another is named.
-- **Link to threads**: Click **Link to this thread** on an issue beside a thread (or let agents call `link_issue`) to track it in **Linked items**.
-- Remote issue writes require the `source-control:write` scope.
+- Under **Settings → Source control & issues**, add a Linear key and bind teams per project. Multiple accounts are supported. The first bound team is the default for new issues created by agents.
+- From an issue beside a thread, use **Link to this thread**, or ask the agent to use `link_issue`. The issue appears under **Linked items**.
+- A remote client needs `source-control:write` to change issues.
 
 ## Troubleshooting
 
-- **Not authenticated**: Run the host's CLI login on the server and click **Rescan** (for Bitbucket/tokens, verify Settings or server env vars).
-- **GitHub verification fails**: Upgrade `gh` to 2.81.0+ or save a token in Settings.
-- **Push fails**: Check Git SSH/HTTPS credentials separately from API auth.
-- **Fork PR badge missing**: Set upstream with `git branch --set-upstream-to=<remote>/<branch>`.
+- For sign-in errors, authenticate with the forge's CLI on the host and select **Rescan**. For Bitbucket and token setups, check the stored values or server environment.
+- If GitHub verification fails, install `gh` 2.81.0 or newer or enter a token in Settings.
+- For Git push errors, check the host's SSH or HTTPS credentials separately from API settings.
+- If a fork PR badge is missing, set branch tracking with `git branch --set-upstream-to=<remote>/<branch>`.

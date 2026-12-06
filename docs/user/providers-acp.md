@@ -1,45 +1,45 @@
 # ACP providers
 
-T3 Code can run any coding agent from the official [ACP Registry](https://agentclientprotocol.com/get-started/registry) or any local ACP-compatible command. Built-in providers (Codex, Claude, Cursor, Grok, OpenCode, Pi, Antigravity) are enabled directly in **Settings → Providers** instead.
+Enable built-in providers such as Codex, Claude, Cursor, Grok, OpenCode, Pi, and Antigravity in **Settings → Providers**. For other ACP agents, select one from the [ACP Registry](https://agentclientprotocol.com/get-started/registry) or add a local ACP command.
 
-T3 Code negotiates ACP v2 preview when supported and falls back to ACP v1 automatically. For `claude-agent-acp`, set `CLAUDE_AGENT_ACP_EXPERIMENTAL_V2=0` in the instance's environment overrides if you need ACP v1.
+Tess uses ACP v2 preview with agents that support it and uses v1 otherwise. Set `CLAUDE_AGENT_ACP_EXPERIMENTAL_V2=0` on a `claude-agent-acp` instance to use v1.
 
 ## Add an agent
 
-- **From the ACP Registry**: Open **Settings → Providers → Add provider → Show more**, search for an agent compatible with your server, click **Add**, and complete sign-in. Registry agents are third-party code—review an agent's source and license before adding it.
-- **Local ACP command**: Under **Show more → Local ACP command**, enter the executable path/name, literal arguments (one per row—no shell expansion; e.g., `dsh` with `--profile` and `acp`), and a display name.
+- Under **Settings → Providers → Add provider → Show more**, find a compatible registry agent, review its third-party source and license, choose **Add**, and sign in.
+- Under **Show more → Local ACP command**, enter an executable, display name, and literal arguments, one per row. The shell does not expand arguments. For `dsh`, enter `--profile` and `acp` separately.
 
 ## Installation and updates
 
-Registry agents run on your T3 Code server (including when accessed remotely) and install under `<t3-home>/tools/<agent-id>/<version>/` with SHA-256 verification when provided. T3 Code checks for Registry updates in the background and installs them on the next provider refresh. Set **Executable override** to use your own local binary instead.
+Tess installs the agent on its host under `<t3-home>/tools/<agent-id>/<version>/`, checking SHA-256 if supplied. It checks for updates in the background and installs them at the next provider refresh. Set **Executable override** to use a local binary.
 
 ## Sign in
 
-Open the agent's account section in **Settings → Providers** and click **Sign in** (choose an auth method if multiple are offered).
+Choose **Sign in** in the agent's account section and select a method if it offers more than one.
 
-- **Browser sign-in**: Opens the auth URL on your device while the agent runs on the server.
-- **Terminal sign-in**: Runs in an in-app terminal on the server (or uses a response field on mobile).
-- **API keys**: Add required variables in the instance's **Environment** settings.
+- Browser sign-in opens the authorization URL on your device. The agent stays on the host.
+- Terminal sign-in opens a host terminal or shows a response field on mobile.
+- Configure API variables under the instance's **Environment** settings.
 
-Credentials stay in the agent's own store; changing a shared login stops running threads for that agent on the server while keeping history.
+The agent stores its credentials. Changing a shared login stops its active threads and keeps their history.
 
 ## Models, commands, and native sessions
 
-- **Models & options**: Reported automatically by the agent in the model picker. Add unlisted model IDs under **Custom models**.
+- The model picker shows the agent's reported catalog and options. Put additional model IDs under **Custom models**.
 - **Commands & skills**: Agent slash commands appear under **Provider** in `/`; `$`-prefixed commands appear in the `$` skill menu.
-- **Native sessions**: When supported by the agent, expand its provider card, choose a project, and select **List sessions** to import existing sessions into T3 Code threads.
-- **Text generation**: Select an ACP model in **Settings → Threads → Text generation model** to generate titles, commit messages, and PR descriptions.
+- To import existing sessions with a compatible agent, expand the provider card, pick a project, and choose **List sessions**.
+- Select an ACP model under **Settings → Threads → Text generation model** to use it for titles, commits, and PR descriptions.
 
 ## Permissions and terminals
 
-Registry agents enforce their own sandbox and approval rules (switchable via their mode picker in model options). When an agent asks for approval, T3 Code answers according to the thread's [permission mode](./permission-modes.md):
+The agent's mode picker controls its own sandbox and approval rules. For approval requests it sends to Tess, the [thread permission mode](./permission-modes.md) controls the response.
 
 - **Supervised**: Shows approval requests in chat.
 - **Auto-accept edits**: Auto-approves edits inside the thread's folders; asks for everything else.
 - **Auto** and **Full access**: Approves automatically.
 
-File reads and searches never wait for approval. Devin runs commands in T3 Code terminals; other agents run their own terminals and report output/exit status.
+Reads and searches proceed without approval. Devin uses Tess terminals. Other agents use their own terminals and return output and exit status.
 
 ## Checkpoints
 
-Checkpoint rollback restores workspace files as usual. Because ACP agents cannot rewind their own conversation, the next turn starts a fresh session with the kept conversation history.
+A rollback restores workspace files. ACP agents cannot rewind their conversation, so the next turn starts a new session with the retained history.
