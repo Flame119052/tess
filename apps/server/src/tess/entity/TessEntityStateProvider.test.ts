@@ -266,7 +266,49 @@ describe("prepareRestoredTessHome", () => {
         entry.startsWith("tess-home.pre-migration"),
       );
       expect(backups).toHaveLength(1);
+      // A fresh backup replaces the old one, so it holds the latest pre-restore content.
+      expect(NodeFS.readFileSync(NodePath.join(root, backups[0]!, "README.md"), "utf8")).toBe(
+        "replicated-2\n",
+      );
       expect(NodeFS.existsSync(NodePath.join(homeRoot, "scratch"))).toBe(true);
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps scratch content local-only across restores", () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "tess-home-scratch-"));
+    try {
+      const homeRoot = NodePath.join(root, "tess-home");
+      NodeFS.mkdirSync(NodePath.join(homeRoot, "scratch"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(homeRoot, "scratch", "pad.txt"), "local work\n");
+
+      prepareRestoredTessHome(homeRoot, new Set());
+
+      expect(NodeFS.readFileSync(NodePath.join(homeRoot, "scratch", "pad.txt"), "utf8")).toBe(
+        "local work\n",
+      );
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("caps the pre-migration backup at the 24 MiB migration snapshot limit", () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "tess-home-backup-cap-"));
+    try {
+      const homeRoot = NodePath.join(root, "tess-home");
+      NodeFS.mkdirSync(homeRoot, { recursive: true });
+      const chunk = Buffer.alloc(7 * 1024 * 1024, 1);
+      for (const name of ["a.bin", "b.bin", "c.bin", "d.bin"]) {
+        NodeFS.writeFileSync(NodePath.join(homeRoot, name), chunk);
+      }
+
+      prepareRestoredTessHome(homeRoot, new Set());
+
+      const backup = `${homeRoot}.pre-migration`;
+      expect(NodeFS.existsSync(NodePath.join(backup, "a.bin"))).toBe(true);
+      expect(NodeFS.existsSync(NodePath.join(backup, "c.bin"))).toBe(true);
+      expect(NodeFS.existsSync(NodePath.join(backup, "d.bin"))).toBe(false);
     } finally {
       NodeFS.rmSync(root, { recursive: true, force: true });
     }

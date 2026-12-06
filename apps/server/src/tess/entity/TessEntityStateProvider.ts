@@ -66,6 +66,7 @@ const HOME_FILE_LIMIT_BYTES = 8 * 1024 * 1024;
 const HOME_TOTAL_LIMIT_BYTES = 24 * 1024 * 1024;
 
 const localOnlyHomeEntry = (name: string) =>
+  name === "scratch" ||
   name === "node_modules" ||
   name === ".cache" ||
   name === ".DS_Store" ||
@@ -151,18 +152,20 @@ export const prepareRestoredTessHome = (homeRoot: string, incoming: ReadonlySet<
     assertManagedDestination(homeRoot, relative, managed);
   }
   const backup = `${homeRoot}.pre-migration`;
-  if (home !== undefined && !NodeFS.existsSync(backup)) {
+  if (home !== undefined) {
     const staged = NodeFS.mkdtempSync(`${backup}.tmp-`);
     try {
+      let backedUpBytes = 0;
       for (const relative of managed) {
+        const source = NodePath.join(homeRoot, relative);
+        const size = NodeFS.lstatSync(source).size;
+        if (backedUpBytes + size > HOME_TOTAL_LIMIT_BYTES) break;
         const destination = NodePath.join(staged, relative);
         NodeFS.mkdirSync(NodePath.dirname(destination), { recursive: true });
-        NodeFS.copyFileSync(
-          NodePath.join(homeRoot, relative),
-          destination,
-          NodeFS.constants.COPYFILE_FICLONE,
-        );
+        NodeFS.copyFileSync(source, destination, NodeFS.constants.COPYFILE_FICLONE);
+        backedUpBytes += size;
       }
+      NodeFS.rmSync(backup, { recursive: true, force: true });
       NodeFS.renameSync(staged, backup);
     } finally {
       NodeFS.rmSync(staged, { recursive: true, force: true });
