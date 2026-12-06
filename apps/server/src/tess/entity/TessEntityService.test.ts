@@ -174,6 +174,7 @@ interface Network {
   readonly services: Map<string, TessEntityServiceModule.TessEntityService["Service"]>;
   readonly blocked: Set<string>;
   countOfflineMerges?: () => void;
+  authenticateHeartbeats?: boolean;
   afterLeaseVote?: (
     hostId: string,
     leaseOwnerId: string,
@@ -224,7 +225,12 @@ const networkTransport = (network: Network): TessEntityTransportShape => {
     });
   return {
     heartbeat: (target, heartbeat) =>
-      call(target, "heartbeat", (service) => service.peerHeartbeat(heartbeat)),
+      call(target, "heartbeat", (service) =>
+        service.peerHeartbeat(
+          heartbeat,
+          network.authenticateHeartbeats ? heartbeat.host.hostId : undefined,
+        ),
+      ),
     writeLease: (target, lease) =>
       call(target, "writeLease", (service) =>
         service
@@ -477,6 +483,56 @@ describe("TessEntityService", () => {
         expect(conversationText(yield* Ref.get(cluster.byId("dell").provider.state))).toContain(
           "remember the migration",
         );
+      }),
+    ),
+  );
+
+  it.effect("reports the completed move immediately despite historical catch-up records", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        yield* activateImac(cluster);
+        yield* replicate(imac, "remember the completed move");
+        cluster.network.authenticateHeartbeats = true;
+
+        const before = yield* imac.service.getStatus;
+        const stale = {
+          migrationId: "interrupted-before-this-move",
+          sourceHostId: "imac",
+          targetHostId: "vps",
+          reason: "previous attempt",
+          phase: "catching_up" as const,
+          generation: null,
+          sourceVersion: 1,
+          targetVersion: 0,
+          startedAt: "1970-01-01T00:00:00.000Z",
+          updatedAt: "1970-01-01T00:00:00.000Z",
+          completedAt: null,
+          error: null,
+        };
+        yield* vps.service.peerHeartbeat(
+          { host: host("imac"), lease: before.lease, pin: before.pin, migration: stale },
+          "imac",
+        );
+        expect((yield* vps.service.getStatus).migration?.phase).toBe("catching_up");
+
+        yield* TestClock.adjust("1 millis");
+        const moved = yield* imac.service.moveNow({ targetHostId: "vps" });
+        expect(moved.status.migration).toEqual(moved.migration);
+        const targetStatus = yield* vps.service.getStatus;
+        expect(targetStatus.activeHostId).toBe("vps");
+        expect(targetStatus.migration).toMatchObject({
+          migrationId: moved.migration.migrationId,
+          phase: "completed",
+          generation: moved.migration.generation,
+        });
+
+        yield* imac.service.peerHeartbeat(
+          { host: host("vps"), lease: targetStatus.lease, pin: targetStatus.pin, migration: stale },
+          "vps",
+        );
+        expect((yield* imac.service.getStatus).migration).toEqual(moved.migration);
       }),
     ),
   );

@@ -1523,6 +1523,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
                 lease,
                 expectedStateVersion: finalChange.sequence,
                 migrationId: migration.migrationId,
+                migration,
               })
               .pipe(
                 Effect.mapError((error) =>
@@ -1817,7 +1818,8 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     if (!policy.autoMoveEnabled) return;
     if (!localLeaseLive(state, nowMs)) return;
     if (state.pin.hostId !== null) return;
-    if (state.migrations.some((migration) => !migrationTerminal(migration))) return;
+    const migration = latestMigration(state.migrations);
+    if (migration !== null && !migrationTerminal(migration)) return;
     const replyActive =
       config.hasActiveReply === undefined
         ? false
@@ -2384,7 +2386,8 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         const acceptMigration =
           heartbeat.migration !== null &&
           (existingMigration === undefined ||
-            millis(heartbeat.migration.updatedAt) >= millis(existingMigration.updatedAt));
+            ((!migrationTerminal(existingMigration) || migrationTerminal(heartbeat.migration)) &&
+              millis(heartbeat.migration.updatedAt) >= millis(existingMigration.updatedAt)));
         return {
           ...state,
           pin:
@@ -2471,13 +2474,40 @@ export const make = Effect.fn("TessEntityService.make")(function* (
           `This host has version ${stateVersion(current)}, not required version ${request.expectedStateVersion}.`,
         );
       }
+      const migration = request.migration;
+      if (
+        migration !== undefined &&
+        (migration.migrationId !== request.migrationId ||
+          migration.phase !== "activating" ||
+          migration.generation !== request.lease.generation ||
+          migration.sourceHostId !== current.pendingActivation?.sourceHostId ||
+          migration.targetHostId !== config.localHost.hostId ||
+          migration.sourceVersion !== request.expectedStateVersion)
+      ) {
+        return yield* entityError("invalid_state", "The migration does not match the activation.");
+      }
       yield* provider.activate;
       yield* Ref.set(activationRepairNeededRef, false);
-      yield* update((state) =>
+      const completedAt = yield* nowIso;
+      const completed =
+        migration === undefined
+          ? null
+          : { ...migration, phase: "completed" as const, updatedAt: completedAt, completedAt };
+      const updated = yield* update((state) =>
         state.pendingActivation?.generation === request.lease.generation
-          ? { ...state, pendingActivation: null }
+          ? {
+              ...state,
+              pendingActivation: null,
+              migrations:
+                completed === null
+                  ? state.migrations
+                  : upsertMigration(state.migrations, completed),
+            }
           : state,
       );
+      if (completed !== null && updated.migrations.includes(completed)) {
+        yield* publishMigration(completed);
+      }
       yield* publishStatus;
     }),
     peerDeactivate: Effect.fn("TessEntityService.peerDeactivate")(function* (request) {

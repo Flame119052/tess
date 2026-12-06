@@ -196,9 +196,11 @@ export const hostById = (
 export const latestMigration = (
   migrations: ReadonlyArray<TessMigrationRecord>,
 ): TessMigrationRecord | null =>
-  migrations.find((migration) => migration.phase !== "completed" && migration.phase !== "failed") ??
-  migrations[0] ??
-  null;
+  migrations.reduce<TessMigrationRecord | null>(
+    (latest, migration) =>
+      latest === null || migration.startedAt > latest.startedAt ? migration : latest,
+    null,
+  );
 
 export const majorityOf = (clusterSize: number): number => Math.floor(clusterSize / 2) + 1;
 

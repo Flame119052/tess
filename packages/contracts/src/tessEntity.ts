@@ -1124,6 +1124,7 @@ export const TessEntityActivateRequest = Schema.Struct({
   lease: TessEntityLease,
   expectedStateVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   migrationId: TrimmedNonEmptyString,
+  migration: Schema.optionalKey(TessMigrationRecord),
 });
 export type TessEntityActivateRequest = typeof TessEntityActivateRequest.Type;
 
