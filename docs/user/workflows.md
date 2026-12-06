@@ -1,90 +1,24 @@
 # Workflows
 
-Workflows (Labs) are durable TypeScript scripts that chain agents, code steps, schedules, webhooks, issue/PR triggers, and human approvals into multi-stage runs that survive server restarts. Each completed step is checkpointed so restarts resume where they left off.
-
-Use a **scheduled task** for a single prompt on a timer or webhook; use a **workflow** for multi-stage pipelines (e.g., triage → fix → approval → release).
-
-## Enable workflows
-
-Turn on **Settings → Labs → Workflows** on the server that will run them (or set `"workflowsEnabled": true` in `~/.t3/userdata/settings.json` on headless servers). Existing runs pause while disabled and resume when re-enabled.
+Use a workflow to run several steps that need to survive a server restart. Tess checkpoints completed steps so a resumed run can pick up from the work it saved. For one prompt on a timer, use a scheduled task.
 
 ## Create a workflow
 
-Place `.ts` files in `~/.t3/workflows/` (or the path in `T3CODE_WORKFLOWS`). The server watches the folder and hot-reloads valid edits.
+1. Enable **Settings → Labs → Workflows** on the host that will run it.
+2. Put a TypeScript definition in `~/.t3/workflows/` or in the directory set by `T3CODE_WORKFLOWS`. The server reloads valid definitions as you edit them. [Workflow API and examples](../../skills/t3-workflows/SKILL.md)
+3. Open **Workflows** from the command palette to inspect definitions and runs.
 
-- **With an agent (recommended)**: Copy the [`t3-workflows` skill](https://github.com/pingdotgg/t3code/blob/main/skills/t3-workflows/SKILL.md) into your agent's skills folder (e.g. `~/.claude/skills/` or `~/.agents/skills/`) and describe what you want.
-- **Directly**: Edit files in `~/.t3/workflows/` or use **Definitions** on the Workflows page (**Open workflows** in the command palette; saving/deleting in the app requires terminal access).
+Keep older versions of a definition while runs still use them. Increase its version when deploying changed steps alongside active runs.
 
-Example (`~/.t3/workflows/release.ts`):
-
-```ts
-const { workflow, step, ask, stop, title } = T3;
-
-export default workflow(
-  "release",
-  { version: 1, payload: Schema.Struct({ name: Schema.String }) },
-  Effect.fn(function* (payload) {
-    yield* title(`Release ${payload.name}`);
-    const notes = yield* step("notes", { returns: Schema.String }, Effect.succeed("3 fixes"));
-    const answer = yield* ask("ship", {
-      title: `Ship ${payload.name}? ${notes}`,
-      choices: ["Ship", "Hold"],
-    });
-    if (Option.isNone(answer) || answer.value.choice !== "Ship") return yield* stop("held back");
-    return { shipped: payload.name };
-  }),
-);
-```
-
-- `T3`, `Effect`, `Schema`, and `Option` are globals—no imports needed.
-- Filenames may use letters, digits, `-`, `_`, and `.`. Dot-files and subfolders are ignored (put shared helpers in a subfolder; restart the server after editing imported helpers).
-- **Versioning**: Keep older workflow versions defined while they have unfinished runs; bump `version` to deploy new steps alongside active runs.
-
-## CLI commands
+## Start and inspect runs
 
 ```sh
 tess workflow start <name> --input '<json>' --key <key>
-tess workflow list [--status paused] [--tag <tag>] [--subject <url or id>]
+tess workflow list
 tess workflow show <run>
 tess workflow resume <run>
-tess workflow cancel <run> [--reason '<why>']
-tess workflow questions [--kind <kind>]
-tess workflow signal '{"choice":"yes"}' --run <run> --wait <name>
-tess workflow signal '<json>' --workflow <name> --channel <channel>
-tess workflow withdraw --run <run> --wait <name> [--reason '<why>']
-tess workflow hooks
-tess workflow store list
-tess workflow store set <key> '<json>'
 ```
 
-- `--key` deduplicates starts across retries and version bumps.
-- `signal` answers an open question or wakes a channel wait (signals sent before a channel wait are buffered for 7 days by default).
-- `withdraw` cancels an open question so `ask` returns `None`.
-- `store` reads/writes shared state persisted between runs.
+Use a stable key to avoid starting the same run twice on retry. The run view shows open questions and its agent threads. Answer, resume, or cancel there. Runs need the environment online to advance.
 
-## Questions, tags, and subjects
-
-- **Question kinds & tags**: Declare `asks: { kindKey: "Label" }` in workflow options and pass `kind` to `ask(...)` to filter open questions under **Needs you** (and `tess workflow questions --kind <kind>`). Use `tags([...])` to label runs for filtering.
-- **Rich choices & links**: Pass `links: [{ label, url }]` and choice objects `{ value, description, requireReason }` to require an explanation before answering. Answers record `answeredAt` and `answeredBy`.
-- **Subjects**: Call `subject(issueOrPrOrThreadOrUrl)` (or pass `{ subject }` to `start(...)`) to display and link the target item in run lists, issue/PR views, and `tess workflow list --subject <url>`.
-
-## Concurrency limits
-
-- **Whole-workflow cap**: Set `concurrency: 4` in workflow options.
-- **Step pools**: Wrap a section in `within("builders", { limit: 4 }, ...)` (`limit: 1` acts as a lock). Waiting runs show as **Queued** in FIFO order; resumed runs re-acquire their pools first.
-- Avoid nesting `within` on the same pool name (or a workflow's own concurrency pool), and avoid holding a lock across `invoke` if the child needs the same pool. Step names starting with `@pool:` are reserved.
-
-## Triggers
-
-- **Schedules**: `every` runs on an interval; `daily` runs at a local time of day (skipped if missed by >10 minutes while offline).
-- **Webhooks**: Run `tess workflow hooks` to get each hook's secret path (prepend your server URL). Deduplicates retries by delivery header (e.g. `X-GitHub-Delivery`), rejects bodies >1 MiB, and rate-limits to 60 runs/min (`429`). Blocked if managed policy disables webhooks.
-- **Issues & PRs**: Triggers automatically on new issues or PRs via **Settings → Source control & issues** (polled ~every minute; only items opened after the workflow first loads).
-
-## Follow runs, agent threads, and failures
-
-Open **Open workflows** from the command palette (web/desktop) to filter **Needs you**, **Running**, or **All**, inspect agent threads, answer questions, resume, or cancel runs.
-
-- **Agent steps**: Each `agent` step runs in a regular thread (hidden from sidebar lists) that you can open live from the run. Supports custom `workspace`, `runtimeMode`, `interactionMode`, `title`, typed `returns`, and [linked environments](./remote-access.md#link-another-environment).
-- **Retries & pausing**: Failed code steps auto-retry after 5, 20, and 80 minutes (or immediately on **Resume**). Failed or timed-out agent steps pause for manual resume (offline-start failures auto-retry). Cancelling stops active agent turns and child runs permanently.
-- **Skipped runs**: Up to 500 skipped top-level runs are kept per workflow (configurable via **Settings → Labs → Skipped runs kept** or `"workflowSkippedRunsKept"` in `settings.json`).
-- **Always-on requirement**: Runs only advance while the server that started them is online.
+Workflows can also start on schedules, webhooks, or changes reported by a configured issue or pull request host. Run `tess workflow hooks` on the host to inspect webhook paths. Keep those paths private.

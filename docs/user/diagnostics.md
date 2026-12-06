@@ -1,36 +1,17 @@
 # Maintenance, power, and diagnostics
 
-Control how aggressively T3 Code runs background checks, keep your computer awake while agents work, inspect server health, and analyze local trace files.
+In **Settings → Maintenance**, select the host whose settings you want to change. Choose a background activity profile to adjust how often Tess checks Git and providers. Enable **Keep awake while agents work** if the host should stay awake for active turns. For cleanup and restart behavior, see [Storage cleanup](./project-settings.md#storage-cleanup) and [Continue threads after restarts](./updating.md#continue-threads-after-restarts).
 
-## Background activity and power
+## Inspect a host
 
-Configure under **Settings → Maintenance** (per environment):
+Open **Settings → Maintenance → Diagnostics** and select an environment to check its logs, trace spans, resource usage, and child processes. On mobile, **Settings → Diagnostics** can show recent startup crash reports.
 
-- **Background activity**: Choose **Balanced**, **Performance**, or **Battery saver**—or expand **Advanced** to customize pausing on host lock / low-power / battery, **Git fetch interval**, and provider health check intervals.
-- **Keep awake while agents work**: Prevents the host OS from sleeping while an agent turn is running.
-- **Continue threads after restarts**: Automatically resumes supported active threads after an update, crash, or reboot ([details](./updating.md#continue-threads-after-restarts)).
-- **Provider update checks**: Enables checking for newer provider CLIs and updated model catalogs.
-- **Artifacts and logs / Delete now**: Manage disk cleanup ([Storage cleanup](./project-settings.md#storage-cleanup)) and database compaction ([Reclaim database space](./background-service.md#reclaim-database-space)).
+## Export diagnostics to your own OpenTelemetry receiver
 
-## Diagnostics view
+In **Diagnostics**, enter the OTLP HTTP endpoint for your receiver, such as `http://localhost:4318/v1/traces`. Use **Test** to check the endpoint, save the settings, and restart the server. The export goes to the receiver you configure.
 
-Open **Settings → Maintenance → Diagnostics** (select an environment) to inspect:
+`T3CODE_OTLP_*_URL` and standard `OTEL_EXPORTER_OTLP_*` endpoint variables override saved settings. Use the header and protocol variables that match your endpoint configuration. [Endpoint precedence](../operations/04_observability.md)
 
-- Live server logs and recent failures
-- Trace spans and CPU/memory resource history
-- Running child processes (with controls to signal or stop them)
-- **OpenTelemetry export** (OTLP HTTP endpoints; see [Export diagnostics](./telemetry.md#export-diagnostics-to-your-own-opentelemetry-receiver))
+## Inspect local trace files
 
-On mobile, startup crashes from the last 7 days are recorded under **Settings → Diagnostics** for bug reports.
-
-## Inspect local trace files (`tess trace`)
-
-Summarize latency, rates, interrupts, and failures from the server's rotated trace files directly from the host terminal:
-
-```sh
-tess trace summary                    # Top 25 busiest spans
-tess trace summary --since 30m        # Spans ended in the last 30 minutes
-tess trace summary --since 2h --limit 50
-```
-
-Pass `--base-dir <path>` (or set `T3CODE_HOME`) for a non-default data directory.
+Run `tess trace summary --since 30m` on the host to summarize recent spans. Pass `--base-dir <path>` or set `T3CODE_HOME` if the server uses a custom data directory.
