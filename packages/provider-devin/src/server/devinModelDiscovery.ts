@@ -45,7 +45,7 @@ export interface DevinModelCatalogState {
   readonly currentModelId: string | null;
   readonly sharedOptions: ReadonlyArray<ProviderOptionDescriptor>;
   readonly modelOptions: Readonly<Record<string, ReadonlyArray<ProviderOptionDescriptor>>>;
-  readonly nativeOptions?: Readonly<Record<string, ReadonlyArray<ProviderOptionDescriptor>>>;
+  readonly selectableModelIds?: ReadonlyArray<string>;
 }
 
 export const emptyDevinModelCatalogState: DevinModelCatalogState = {
@@ -60,7 +60,19 @@ const MAX_ID_LENGTH = 128;
 const MAX_NAME_LENGTH = 160;
 const MAX_DESCRIPTION_LENGTH = 1_024;
 const THOUGHT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
-const SPEEDS = ["standard", "ultrafast"] as const;
+const SPEEDS = ["standard", "ultrafast", "lightning"] as const;
+
+function orderDevinOptions(option: ProviderOptionDescriptor): ProviderOptionDescriptor {
+  if (option.type !== "select") return option;
+  const order: ReadonlyArray<string> | undefined =
+    option.id === "thought_level" ? THOUGHT_LEVELS : option.id === "speed" ? SPEEDS : undefined;
+  if (order === undefined) return option;
+  const rank = (id: string) => {
+    const index = order.indexOf(id);
+    return index === -1 ? order.length : index;
+  };
+  return { ...option, options: option.options.toSorted((a, b) => rank(a.id) - rank(b.id)) };
+}
 
 const boundedText = (value: string | null | undefined, maximumLength: number): string =>
   (value ?? "").trim().slice(0, maximumLength);
@@ -104,7 +116,9 @@ export function normalizeDevinLiveConfiguration(
       ? null
       : (boundedOpaqueValue(currentModelId, MAX_ID_LENGTH) ?? null);
   const models = normalizeModels(candidates);
-  const descriptors = acpProviderOptionDescriptors({ configOptions, modeState });
+  const descriptors = acpProviderOptionDescriptors({ configOptions, modeState }).map(
+    orderDevinOptions,
+  );
   const modelOptionIds = new Set(
     configOptions.filter(isDevinModelSpecificOption).map((option) => option.id),
   );
@@ -155,55 +169,6 @@ const NativeModels = Schema.fromJsonString(
 export const decodeDevinNativeCatalog = Schema.decodeUnknownEffect(NativeModels);
 type DevinNativeCatalog = typeof NativeModels.Type;
 
-// The native list encodes SWE-2.1's Thinking and Speed choices as variant IDs.
-function sweOptions(family: DevinNativeCatalog["families"][number]) {
-  const variants = family.variants.flatMap(({ model_uid }) => {
-    const match = /^swe-2-1(?:-(low|medium|high|xhigh|max))?(-lightning)?$/.exec(model_uid);
-    return match
-      ? [
-          {
-            id: model_uid,
-            thought: match[1] ?? "medium",
-            speed: match[2] ? "ultrafast" : "standard",
-          },
-        ]
-      : [];
-  });
-  const choice = (id: string) => ({
-    id,
-    label: id === "xhigh" ? "XHigh" : id.slice(0, 1).toUpperCase() + id.slice(1),
-  });
-  return variants.map(({ id, thought, speed }) => {
-    const thoughts = new Set(
-      variants.filter((variant) => variant.speed === speed).map((v) => v.thought),
-    );
-    const speeds = new Set(
-      variants.filter((variant) => variant.thought === thought).map((v) => v.speed),
-    );
-    const options: ProviderOptionDescriptor[] = [];
-    if (thoughts.size > 1) {
-      options.push({
-        id: "thought_level",
-        label: "Thinking",
-        type: "select",
-        role: "reasoning",
-        currentValue: thought,
-        options: THOUGHT_LEVELS.filter((level) => thoughts.has(level)).map(choice),
-      });
-    }
-    if (speeds.size > 1) {
-      options.push({
-        id: "speed",
-        label: "Speed",
-        type: "select",
-        currentValue: speed,
-        options: SPEEDS.filter((value) => speeds.has(value)).map(choice),
-      });
-    }
-    return [id, options] as const;
-  });
-}
-
 function mergeOptions(
   ...groups: ReadonlyArray<ReadonlyArray<ProviderOptionDescriptor> | undefined>
 ): ReadonlyArray<ProviderOptionDescriptor> {
@@ -220,19 +185,18 @@ function devinModelsFromCatalog(
   state: DevinModelCatalogState,
   customModels: DevinSettings["customModels"],
 ): ReadonlyArray<ServerProviderModel> {
-  const builtIn = state.models.map((model): ServerProviderModel => ({
-    slug: model.id,
-    name: model.name,
-    isCustom: false,
-    ...(model.id === state.currentModelId ? { isDefault: true } : {}),
-    capabilities: createModelCapabilities({
-      optionDescriptors: mergeOptions(
-        state.sharedOptions,
-        state.nativeOptions?.[model.id],
-        state.modelOptions[model.id],
-      ),
-    }),
-  }));
+  const selectable = new Set(state.selectableModelIds);
+  const builtIn = state.models
+    .filter((model) => selectable.has(model.id))
+    .map((model): ServerProviderModel => ({
+      slug: model.id,
+      name: model.name,
+      isCustom: false,
+      ...(model.id === state.currentModelId ? { isDefault: true } : {}),
+      capabilities: createModelCapabilities({
+        optionDescriptors: mergeOptions(state.sharedOptions, state.modelOptions[model.id]),
+      }),
+    }));
   return providerModelsFromSettings(
     builtIn,
     customModels,
@@ -246,7 +210,7 @@ export function withDevinModelCatalog(
   state: DevinModelCatalogState,
   customModels: DevinSettings["customModels"],
 ): ServerProvider {
-  if (state.models.length === 0) return provider;
+  if (!state.selectableModelIds?.length) return provider;
   return { ...provider, models: devinModelsFromCatalog(state, customModels) };
 }
 
@@ -261,9 +225,7 @@ const StoredState = Schema.Struct({
   currentModelId: Schema.NullOr(Schema.String),
   sharedOptions: Schema.Array(ProviderOptionDescriptor),
   modelOptions: Schema.Record(Schema.String, Schema.Array(ProviderOptionDescriptor)),
-  nativeOptions: Schema.optionalKey(
-    Schema.Record(Schema.String, Schema.Array(ProviderOptionDescriptor)),
-  ),
+  selectableModelIds: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 const StoredFile = Schema.fromJsonString(
   Schema.Struct({ binding: Schema.String, state: StoredState }),
@@ -331,19 +293,23 @@ export const makeDevinModelCatalogStore = Effect.fn("makeDevinModelCatalogStore"
             ),
           );
           if (models.length === 0) return current;
+          const known = new Set(models.map((model) => model.id));
+          const selectable = new Set(current.selectableModelIds);
           return {
             ...current,
-            models,
-            nativeOptions: Object.fromEntries(
-              catalog.families
-                .filter((family) => family.family_uid === "swe-2-1")
-                .flatMap(sweOptions),
-            ),
+            models: [
+              ...models,
+              ...current.models.filter((model) => selectable.has(model.id) && !known.has(model.id)),
+            ],
           };
         }),
       learn: (configuration: DevinLiveConfiguration) =>
         update((current) => {
-          // ACP can advertise a quota-filtered subset of the CLI catalog.
+          if (configuration.models.length === 0 && configuration.configOptions.length === 0) {
+            return current;
+          }
+          // CLI inventory can include models the ACP account cannot select.
+          const hasAdvertisedModels = configuration.models.length > 0;
           const seen = new Set(current.models.map((model) => model.id));
           const additions = configuration.models.filter((model) => !seen.has(model.id));
           const currentModelId = configuration.currentModelId ?? current.currentModelId;
@@ -355,14 +321,20 @@ export const makeDevinModelCatalogStore = Effect.fn("makeDevinModelCatalogStore"
             modelOptionIds.has(option.id),
           );
           const modelOptions =
-            configuration.currentModelId !== null && ownOptions.length > 0
+            configuration.currentModelId !== null
               ? { ...current.modelOptions, [configuration.currentModelId]: ownOptions }
               : current.modelOptions;
           return {
             ...current,
             models: additions.length > 0 ? [...current.models, ...additions] : current.models,
             currentModelId,
-            sharedOptions: sharedOptions.length > 0 ? sharedOptions : current.sharedOptions,
+            ...(hasAdvertisedModels
+              ? { selectableModelIds: configuration.models.map((model) => model.id) }
+              : {}),
+            sharedOptions:
+              hasAdvertisedModels || sharedOptions.length > 0
+                ? sharedOptions
+                : current.sharedOptions,
             modelOptions,
           };
         }),
