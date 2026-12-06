@@ -55,9 +55,12 @@ export const emptyDevinModelCatalogState: DevinModelCatalogState = {
   modelOptions: {},
 };
 
+const MAX_MODELS = 2_048;
 const MAX_ID_LENGTH = 128;
 const MAX_NAME_LENGTH = 160;
 const MAX_DESCRIPTION_LENGTH = 1_024;
+const THOUGHT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+const SPEEDS = ["standard", "ultrafast"] as const;
 
 const boundedText = (value: string | null | undefined, maximumLength: number): string =>
   (value ?? "").trim().slice(0, maximumLength);
@@ -120,6 +123,7 @@ export function normalizeDevinLiveConfiguration(
 function normalizeModels(candidates: ReadonlyArray<DevinDiscoveredModel>) {
   const models = new Map<string, DevinDiscoveredModel>();
   for (const candidate of candidates) {
+    if (models.size >= MAX_MODELS) break;
     const id = boundedOpaqueValue(candidate.id, MAX_ID_LENGTH);
     if (id === undefined || models.has(id)) continue;
     models.set(id, {
@@ -140,7 +144,7 @@ const NativeModels = Schema.fromJsonString(
           Schema.Struct({
             model_uid: Schema.String,
             label: Schema.String,
-            description: Schema.optionalKey(Schema.String),
+            description: Schema.optionalKey(Schema.NullOr(Schema.String)),
           }),
         ),
       }),
@@ -184,7 +188,7 @@ function sweOptions(family: DevinNativeCatalog["families"][number]) {
         type: "select",
         role: "reasoning",
         currentValue: thought,
-        options: [...thoughts].map(choice),
+        options: THOUGHT_LEVELS.filter((level) => thoughts.has(level)).map(choice),
       });
     }
     if (speeds.size > 1) {
@@ -193,7 +197,7 @@ function sweOptions(family: DevinNativeCatalog["families"][number]) {
         label: "Speed",
         type: "select",
         currentValue: speed,
-        options: [...speeds].map(choice),
+        options: SPEEDS.filter((value) => speeds.has(value)).map(choice),
       });
     }
     return [id, options] as const;
