@@ -173,6 +173,7 @@ export const make = Effect.gen(function* () {
             }).displayName,
             execTarget,
             scheme: ElectronProtocol.getDesktopScheme(linux.isDevelopment),
+            additionalSchemes: [linux.isDevelopment ? "tess-dev" : "tess"],
             ...(iconPath === undefined ? {} : { iconPath }),
           }),
           "utf8",
