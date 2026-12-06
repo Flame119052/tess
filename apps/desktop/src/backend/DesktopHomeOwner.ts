@@ -96,7 +96,7 @@ export const homeOwnedMessage = (owner: Option.Option<HomeOwner>): string =>
     onNone: () =>
       m(
         msg(
-          "Another Tess server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `tess update`. If the older launcher cannot update, run `tess service uninstall` and optionally reinstall with `tess service install` from a current CLI. Use the Tess installer if the CLI is missing, and pass `--base-dir` with the service's T3 home to each command. Then reopen Tess. You can also set a separate T3CODE_HOME and pair with the running server.",
+          "Another Tess server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `tess update`. If the older launcher cannot update, run `tess service uninstall` and optionally reinstall with `tess service install` from a current CLI. Use the Tess installer if the CLI is missing, and pass `--base-dir` with the service's Tess data directory to each command. Then reopen Tess. You can also set a separate T3CODE_HOME and pair with the running server.",
         ),
       ),
     onSome: (owner) => {
@@ -109,13 +109,13 @@ export const homeOwnedMessage = (owner: Option.Option<HomeOwner>): string =>
         return owner.serverVersion
           ? m(
               msg(
-                "The Tess background service is using this T3 home (PID {pid}, port {port}, version {version}). Stop it with `tess service uninstall`, passing `--base-dir` with this T3 home, and reopen Tess. You can also set a separate T3CODE_HOME and pair with the running server.",
+                "The Tess background service is using this Tess data directory (PID {pid}, port {port}, version {version}). Stop it with `tess service uninstall`, passing `--base-dir` with this Tess data directory, and reopen Tess. You can also set a separate T3CODE_HOME and pair with the running server.",
               ),
               variables,
             )
           : m(
               msg(
-                "The Tess background service is using this T3 home (PID {pid}, port {port}). Stop it with `tess service uninstall`, passing `--base-dir` with this T3 home, and reopen Tess. You can also set a separate T3CODE_HOME and pair with the running server.",
+                "The Tess background service is using this Tess data directory (PID {pid}, port {port}). Stop it with `tess service uninstall`, passing `--base-dir` with this Tess data directory, and reopen Tess. You can also set a separate T3CODE_HOME and pair with the running server.",
               ),
               variables,
             );
@@ -123,13 +123,13 @@ export const homeOwnedMessage = (owner: Option.Option<HomeOwner>): string =>
       return owner.serverVersion
         ? m(
             msg(
-              "Another Tess server (for example `tess serve`, or one started over SSH) is using this T3 home (PID {pid}, port {port}, version {version}). If a Tess app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Tess. You can also set a separate T3CODE_HOME and pair with the running server.",
+              "Another Tess server (for example `tess serve`, or one started over SSH) is using this Tess data directory (PID {pid}, port {port}, version {version}). If a Tess app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Tess. You can also set a separate T3CODE_HOME and pair with the running server.",
             ),
             variables,
           )
         : m(
             msg(
-              "Another Tess server (for example `tess serve`, or one started over SSH) is using this T3 home (PID {pid}, port {port}). If a Tess app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Tess. You can also set a separate T3CODE_HOME and pair with the running server.",
+              "Another Tess server (for example `tess serve`, or one started over SSH) is using this Tess data directory (PID {pid}, port {port}). If a Tess app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Tess. You can also set a separate T3CODE_HOME and pair with the running server.",
             ),
             variables,
           );

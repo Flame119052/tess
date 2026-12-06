@@ -161,7 +161,7 @@ describe("SidebarUpdatePill update everything", () => {
 
     const table = page.getByRole("table");
     await expect.element(table.getByRole("columnheader", { name: "Machine" })).toBeVisible();
-    await expect.element(table.getByRole("columnheader", { name: "T3 Code" })).toBeVisible();
+    await expect.element(table.getByRole("columnheader", { name: "Tess" })).toBeVisible();
     await expect.element(table.getByRole("columnheader", { name: "Providers" })).toBeVisible();
     const row = table.getByRole("row", { name: new RegExp(label) });
     await expect.element(row.getByRole("cell", { name: label, exact: true })).toBeVisible();
@@ -184,7 +184,7 @@ describe("SidebarUpdatePill update everything", () => {
           environmentId: "omarchy" as never,
           label: "omarchy",
           app: null,
-          skipped: "update T3 Code on that machine",
+          skipped: "update Tess on that machine",
           providers: [],
         },
       ],
@@ -193,7 +193,7 @@ describe("SidebarUpdatePill update everything", () => {
     await userEvent.click(screen.getByRole("button", { name: "Update everything" }));
 
     await expect.element(page.getByText("omarchy", { exact: true })).toBeVisible();
-    await expect.element(page.getByText("update T3 Code on that machine")).toBeVisible();
+    await expect.element(page.getByText("update Tess on that machine")).toBeVisible();
     await expect.element(page.getByText("OpenCode needs a manual update")).toBeVisible();
   });
 });
