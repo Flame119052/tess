@@ -19,6 +19,17 @@ export type ProviderDriverKind = typeof ProviderDriverKind.Type;
 
 export const isProviderDriverKind = Schema.is(ProviderDriverKind);
 
+export function nativeDriverForAcpRegistryAgent(agentId: unknown): "devin" | "mistral" | undefined {
+  if (agentId === "devin") return "devin";
+  if (agentId === "mistral" || agentId === "mistral-vibe") return "mistral";
+  return undefined;
+}
+
+export const isRetiredAcpRegistryAgent = (agentId: unknown): boolean =>
+  agentId === "zcode" ||
+  agentId === "zcode-acp" ||
+  nativeDriverForAcpRegistryAgent(agentId) !== undefined;
+
 export const ProviderInstanceId = slugSchema.pipe(Schema.brand("ProviderInstanceId"));
 export type ProviderInstanceId = typeof ProviderInstanceId.Type;
 
@@ -92,6 +103,7 @@ export const ProviderInstanceMutation = Schema.Union([
     operation: Schema.Literal("upsert"),
     instanceId: ProviderInstanceId,
     instance: ProviderInstanceConfig,
+    fromSync: Schema.optionalKey(Schema.Literal(true)),
   }),
   Schema.Struct({
     operation: Schema.Literal("remove"),

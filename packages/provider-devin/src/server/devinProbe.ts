@@ -10,7 +10,10 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
-import { parseSessionModeState } from "@t3tools/provider-acp/server/runtimeModel";
+import {
+  findModelConfigOption,
+  parseSessionModeState,
+} from "@t3tools/provider-acp/server/runtimeModel";
 import {
   providerProbeEnvironment,
   resolveProviderProbeTimeoutMs,
@@ -28,6 +31,7 @@ const NATIVE_CATALOG_TIMEOUT_MS = 15_000;
 const PROBE_TIMEOUT_MS = 45_000;
 const MODEL_ADVERTISEMENT_GRACE = "5 seconds";
 const PROBE_SESSION_DELETE_TIMEOUT = "5 seconds";
+const SWE_MODEL_FOR_OPTIONS = "swe-2-1-medium";
 
 class DevinProbeTimeoutError extends Schema.TaggedError<
   DevinProbeTimeoutError,
@@ -133,11 +137,27 @@ export const probeDevinLiveConfiguration = Effect.fn("probeDevinLiveConfiguratio
       (yield* runtime.getConfigOptions);
     const modeState =
       (yield* runtime.getModeState) ?? parseSessionModeState(started.sessionSetupResult);
-    return normalizeDevinLiveConfiguration(
+    const initial = normalizeDevinLiveConfiguration(
       configOptions,
       modeState,
       started.sessionSetupResult.models,
     );
+    const modelOption = findModelConfigOption(configOptions);
+    // Devin advertises SWE-2.1's Thinking and Speed only after selecting the model.
+    if (
+      modelOption === undefined ||
+      initial.currentModelId === SWE_MODEL_FOR_OPTIONS ||
+      !initial.models.some((model) => model.id === SWE_MODEL_FOR_OPTIONS)
+    ) {
+      return [initial];
+    }
+    const selected = yield* runtime
+      .setConfigOption(modelOption.id, SWE_MODEL_FOR_OPTIONS)
+      .pipe(Effect.option);
+    if (selected._tag === "None") return [initial];
+    const swe = normalizeDevinLiveConfiguration(yield* runtime.getConfigOptions, modeState);
+    // Learn the initial selection last so the probe leaves Devin's default unchanged in the picker.
+    return swe.currentModelId === SWE_MODEL_FOR_OPTIONS ? [swe, initial] : [initial];
   },
   Effect.scoped,
   (effect, input) =>

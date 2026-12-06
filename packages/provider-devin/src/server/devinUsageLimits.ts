@@ -28,7 +28,6 @@ import * as Semaphore from "effect/Semaphore";
 import {
   DEVIN_API_KEY_ENV,
   DEVIN_ORIGIN,
-  devinAccountsDirectory,
   devinDataDirectory,
   devinHome,
   listDevinPoolAccountFiles,
@@ -168,7 +167,7 @@ export const makeDevinUsageLimitsReader = Effect.fn("makeDevinUsageLimitsReader"
   const path = yield* Path.Path;
   const http = yield* HttpClient.HttpClient;
   const home = devinHome(environment, yield* HostProcess.HomeDirectory);
-  const accountsDirectory = devinAccountsDirectory(options?.accountsDirectory, home, path);
+  const accountsDirectory = options?.accountsDirectory;
   const poolConfig = environment[DEVIN_POOL_ACCOUNTS_ENV];
 
   /** Undefined when the saved login could not be read and nothing else signs in. */
@@ -176,7 +175,9 @@ export const makeDevinUsageLimitsReader = Effect.fn("makeDevinUsageLimitsReader"
     function* () {
       const files =
         poolConfig === undefined
-          ? yield* listDevinPoolAccountFiles(accountsDirectory)
+          ? accountsDirectory
+            ? yield* listDevinPoolAccountFiles(accountsDirectory)
+            : []
           : Option.match(decodeAccountPaths(poolConfig), {
               onNone: () => [],
               onSome: (paths) => [...new Set(paths.filter(path.isAbsolute).map(path.normalize))],

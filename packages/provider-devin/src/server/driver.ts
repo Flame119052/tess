@@ -32,6 +32,8 @@ import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textG
 import { DevinSettings } from "../settings.ts";
 import { type DevinAdapterV2DriverEnv, makeDevinAdapterV2Driver } from "./adapter.ts";
 import { DEVIN_POOL_ACCOUNTS_ENV, makeDevinUsageLimitsReader } from "./devinUsageLimits.ts";
+import { devinAccountsDirectory, devinHome } from "./credentials.ts";
+import { isDevinPoolExecutable, resolveDevinExecutable } from "./executable.ts";
 import { devinUsageReader } from "./devinUsageScan.ts";
 import { makeDevinModelCatalogStore, withDevinModelCatalog } from "./devinModelDiscovery.ts";
 import { probeDevinLiveConfiguration, probeDevinNativeCatalog } from "./devinProbe.ts";
@@ -116,6 +118,13 @@ export const DevinDriver: ProviderDriver<DevinSettings, DevinDriverEnv> = {
       accountsDirectory: expandHomePath(config.accountsDirectory, home),
     } satisfies DevinSettings;
 
+    const runtimeHome = devinHome(processEnv, home);
+    const executable = yield* resolveDevinExecutable(effectiveConfig, runtimeHome);
+    const accountsDirectory =
+      effectiveConfig.accountsDirectory ||
+      (isDevinPoolExecutable(executable.command)
+        ? devinAccountsDirectory(undefined, runtimeHome, path)
+        : "");
     const usageLimits = yield* makeDevinUsageLimitsReader(
       {
         ...processEnv,
@@ -126,7 +135,7 @@ export const DevinDriver: ProviderDriver<DevinSettings, DevinDriverEnv> = {
           ? processEnv[DEVIN_POOL_ACCOUNTS_ENV]
           : undefined,
       },
-      { accountsDirectory: effectiveConfig.accountsDirectory },
+      { accountsDirectory },
     ).pipe(Effect.provide(FetchHttpClient.layer));
     const checkUsageLimits = effectiveConfig.enabled ? usageLimits.read : Effect.undefined;
     const modelCatalog = yield* makeDevinModelCatalogStore({
@@ -199,7 +208,9 @@ export const DevinDriver: ProviderDriver<DevinSettings, DevinDriverEnv> = {
           snapshot.installed && snapshot.auth.status !== "unauthenticated"
             ? nativeProbe.pipe(
                 Effect.andThen(probeDevinLiveConfiguration(probeInput)),
-                Effect.tap((configuration) => modelCatalog.learn(configuration)),
+                Effect.tap((configurations) =>
+                  Effect.forEach(configurations, modelCatalog.learn, { discard: true }),
+                ),
                 Effect.andThen(publishCurrent),
                 Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                 Effect.provideService(SecureRandom.SecureRandom, random),

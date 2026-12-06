@@ -130,7 +130,6 @@ const PROPER_NOUNS = [
   "Muse Code",
   "Devin",
   "Mistral",
-  "ZCode",
   "OpenAI",
   "OpenRouter",
   "Anthropic",

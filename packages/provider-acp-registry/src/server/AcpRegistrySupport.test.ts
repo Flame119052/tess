@@ -1629,7 +1629,7 @@ describe("AcpRegistrySupport", () => {
     );
   });
 
-  it.effect("filters runner recipes that the environment cannot prepare", () => {
+  it.effect("filters unavailable runners and agents replaced by native drivers", () => {
     const runnerAgent = makeAgent({ npx: { package: "@example/acp@1.2.3" } });
     const binaryAgent = {
       ...makeAgent({
@@ -1662,7 +1662,17 @@ describe("AcpRegistrySupport", () => {
               HttpClientResponse.fromWeb(
                 request,
                 new Response(
-                  JSON.stringify({ version: "1.0.0", agents: [runnerAgent, binaryAgent] }),
+                  JSON.stringify({
+                    version: "1.0.0",
+                    agents: [
+                      runnerAgent,
+                      binaryAgent,
+                      ...["devin", "mistral", "mistral-vibe", "zcode"].map((id) => ({
+                        ...binaryAgent,
+                        id,
+                      })),
+                    ],
+                  }),
                 ),
               ),
             ),
