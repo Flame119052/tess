@@ -40,7 +40,7 @@ See [SECURITY.md](../../SECURITY.md) for the overall threat model.
 
 ## Non-standard principals
 
-- **Guest links are not sessions.** [GuestShareService](../../apps/server/src/guest/GuestShareService.ts)
+- **Guest links are not sessions.** `GuestShareService`
   issues HMAC tokens bound to one share in the thread projection—never `SessionStore` rows—so no
   RPC, WebSocket, or MCP route can accept one. Closing, replacing, or archiving the share revokes
   every token. In this fork no tunnel can mint a new share; the schema remains only so old
