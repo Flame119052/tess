@@ -572,8 +572,8 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                       : latestNotProvenSupported
                         ? candidateVersion === null
                           ? "Could not check the latest provider version. Try the update again when the provider version lookup works."
-                          : "The latest provider version is not confirmed compatible with this T3 Code release. Review provider settings."
-                        : "The latest provider version is incompatible with this T3 Code release. Review provider settings.",
+                          : "The latest provider version is not confirmed compatible with this Tess release. Review provider settings."
+                        : "The latest provider version is incompatible with this Tess release. Review provider settings.",
                 }),
               );
             }
@@ -691,9 +691,9 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                 startedAt,
                 finishedAt,
                 message: couldNotVerify
-                  ? "Update command completed, but T3 Code could not verify the provider version."
+                  ? "Update command completed, but Tess could not verify the provider version."
                   : stillOutdated
-                    ? "Update command completed, but T3 Code still detects an outdated provider version."
+                    ? "Update command completed, but Tess still detects an outdated provider version."
                     : needsOpenCodeServerRestart(verifiedProviders)
                       ? OPENCODE_SERVER_RESTART_MESSAGE
                       : "Provider updated.",
