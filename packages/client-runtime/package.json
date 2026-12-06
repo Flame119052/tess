@@ -215,6 +215,22 @@
       "types": "./src/state/assets.ts",
       "default": "./src/state/assets.ts"
     },
+    "./state/backgroundWorkspace": {
+      "types": "./src/state/backgroundWorkspace.ts",
+      "default": "./src/state/backgroundWorkspace.ts"
+    },
+    "./state/screenControl": {
+      "types": "./src/state/screenControl.ts",
+      "default": "./src/state/screenControl.ts"
+    },
+    "./state/browserExtension": {
+      "types": "./src/state/browserExtension.ts",
+      "default": "./src/state/browserExtension.ts"
+    },
+    "./state/computerUse": {
+      "types": "./src/state/computerUse.ts",
+      "default": "./src/state/computerUse.ts"
+    },
     "./state/attachments": {
       "types": "./src/state/attachments.ts",
       "default": "./src/state/attachments.ts"

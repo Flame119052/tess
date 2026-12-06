@@ -1,13 +1,28 @@
 import {
   DEFAULT_TESS_SESSION_ID,
+  TESS_TOOL_RISK_POLICY,
+  type IdentityVerificationFailureReason,
+  type IdentityVerificationAttestation,
+  type IdentityVerificationMethod,
+  type IdentityVerificationResult,
+  type TessConfirmationFailureReason,
+  type TessConfirmationLayer,
+  type TessConfirmationLayerTrace,
+  type TessConfirmationMethod,
+  type TessConfirmationOutcome,
+  type TessCallingDeviceCapabilities,
+  type TessVoiceConfirmationResult,
   type TessConversationSnapshot,
   type TessPendingConfirmation,
   type TessRuntimeAbortRequest,
+  TessRuntimeClientAction,
   type TessRuntimeAbortResponse,
   type TessRuntimeConfig,
   type TessRuntimeConfirmRequest,
   type TessRuntimeConfirmResponse,
   type TessRuntimeResetRequest,
+  type TessRuntimePortableState,
+  type TessRuntimeRiskPolicyResponse,
   type TessRuntimeResetResponse,
   type TessRuntimeSessionEvent,
   type TessRuntimeSessionMaintainRequest,
@@ -24,6 +39,7 @@ import {
   type TessSessionStatus,
   type TessTraceMessage,
   type TessTraceToolCall,
+  type TessTurnConfirmationTrace,
   type TessTurnOutcome,
   type TessTurnTrace,
 } from "@t3tools/contracts";
@@ -46,7 +62,11 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import { resolveCallerDeviceTrust } from "@t3tools/shared/tessCallerDevice";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
+import * as IdentityVerification from "../identity/IdentityVerificationService.ts";
+import * as TessCallerDeviceBridge from "./TessCallerDeviceBridge.ts";
+import * as TessDeviceToolRouter from "./callerDevices/TessDeviceToolRouter.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { buildTessSystemPrompt } from "./TessConstitution.ts";
 import * as TessContextService from "./TessContextService.ts";
@@ -59,12 +79,18 @@ import * as TessPrivacyService from "./TessPrivacyService.ts";
 import * as TessProactiveService from "./TessProactiveService.ts";
 import * as TessSessionArchiveService from "./TessSessionArchiveService.ts";
 import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
+import * as TessSpeakerIdentityPolicy from "./TessSpeakerIdentityPolicy.ts";
 import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
+import { policyForRisk, tessActionBinding } from "./TessToolConfirmation.ts";
+import * as TessEntityAuthServiceModule from "./entity/TessEntityAuthService.ts";
 import * as TessTraceRecorder from "./TessTraceRecorder.ts";
 import { TessMindService } from "./mind/TessMindService.ts";
 
-export class TessRuntimeError extends Schema.TaggedError<TessRuntimeError>()("TessRuntimeError", {
+export class TessRuntimeError extends Schema.TaggedError<
+  TessRuntimeError,
+  { readonly brand: unique symbol }
+>()("TessRuntimeError", {
   code: Schema.Literals([
     "not_configured",
     "disabled",
@@ -73,6 +99,7 @@ export class TessRuntimeError extends Schema.TaggedError<TessRuntimeError>()("Te
     "trace_failed",
     "cancelled",
     "quarantined",
+    "migrating",
   ]),
   detail: Schema.String,
   cause: Schema.optional(Schema.Defect()),
@@ -99,9 +126,16 @@ export class TessRuntimeService extends Context.Service<
       request?: TessRuntimeResetRequest,
     ) => Effect.Effect<TessRuntimeResetResponse>;
     readonly getConversation: (sessionId?: string) => Effect.Effect<TessConversationSnapshot>;
+    readonly exportPortableState: Effect.Effect<TessRuntimePortableState>;
+    readonly hasActiveTurn: Effect.Effect<boolean>;
+    readonly importPortableState: (state: TessRuntimePortableState) => Effect.Effect<void>;
+    readonly quiesceForMigration: Effect.Effect<TessRuntimePortableState>;
+    readonly setMigrationMode: (migrating: boolean) => Effect.Effect<void>;
     readonly listTraces: (
       limit?: number,
     ) => Effect.Effect<ReadonlyArray<TessTurnTrace>, TessRuntimeError>;
+    /** Risk classes and the concrete tools currently assigned to each one. */
+    readonly riskPolicy: Effect.Effect<TessRuntimeRiskPolicyResponse>;
     /** The idle window and any open end-of-session prompt for a session. */
     readonly sessionStatus: (sessionId?: string) => Effect.Effect<TessSessionStatus>;
     /** Pins a session open ("keep this session open") or lets it idle out again. */
@@ -122,6 +156,14 @@ export class TessRuntimeService extends Context.Service<
       request: TessTurnQueueActionRequest,
     ) => Effect.Effect<TessTurnQueueState, TessRuntimeError>;
     readonly turnQueueEvents: Stream.Stream<TessTurnQueueEvent>;
+    /**
+     * Session-bound caller device capabilities. The calling client posts these once when it
+     * connects and again whenever its devices change, so a confirmation opened later still
+     * routes to hardware that is actually present.
+     */
+    readonly noteCallingDevice: (
+      capabilities: TessCallingDeviceCapabilities,
+    ) => Effect.Effect<void>;
   }
 >()("t3/tess/TessRuntimeService") {}
 
@@ -138,6 +180,8 @@ interface ActiveSessionArchive {
 interface ActiveTurnHandle {
   readonly turnId: string;
   readonly sessionId: string;
+  readonly inputPreview: string;
+  readonly partialText: Ref.Ref<string>;
   readonly abort: Effect.Effect<void>;
 }
 
@@ -153,33 +197,33 @@ interface QueuedTurn {
   readonly gate: Deferred.Deferred<void, TessRuntimeError>;
 }
 
-interface PendingConfirmationEntry {
-  readonly details: TessPendingConfirmation;
-  readonly decision: Deferred.Deferred<{
-    readonly approved: boolean;
-    readonly reason?: string;
-  }>;
-}
-
 const parseRuntimeMemorySubject = (subject: string | undefined): MemorySubject | undefined => {
   if (subject === "owner" || subject === "unknown") return subject;
   return subject !== undefined && /^guest:[^\s:]+$/.test(subject)
     ? `guest:${subject.slice(6)}`
     : undefined;
 };
+interface TessConfirmationDecision {
+  readonly outcome: TessConfirmationOutcome;
+  readonly method: TessConfirmationMethod | null;
+  readonly verificationMethod: IdentityVerificationMethod | null;
+  readonly failureReason: TessConfirmationFailureReason | null;
+  readonly detail: string | null;
+  readonly layers: ReadonlyArray<TessConfirmationLayerTrace>;
+}
+
+type TessRuntimeConfirmationStart = TessVoiceConfirmationResult & {
+  readonly fallbackMethod?: "passkey" | "password" | "password_totp";
+};
+
+interface PendingConfirmationEntry {
+  readonly details: TessPendingConfirmation;
+  readonly voice: Deferred.Deferred<TessRuntimeConfirmationStart>;
+  readonly faceProof: Deferred.Deferred<IdentityVerificationResult>;
+  readonly touchProof: Deferred.Deferred<IdentityVerificationResult>;
+}
 
 const MAX_SESSION_MESSAGES = 60;
-const encodeToolOutput = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
-
-const modelStepError = (
-  cause: TessModelClient.TessModelClientError | TessSubscriptionAdapter.TessSubscriptionError,
-) =>
-  new TessRuntimeError({
-    code: "model_failed",
-    detail: cause.message,
-    cause,
-  });
-
 const summarizeSessionMessages = (messages: ReadonlyArray<TessTraceMessage>) => {
   const clean = (text: string) => text.replace(/\s+/g, " ").trim();
   const userLines = messages.flatMap((message) =>
@@ -205,6 +249,15 @@ const summarizeSessionMessages = (messages: ReadonlyArray<TessTraceMessage>) => 
     .slice(0, 420);
 };
 
+const modelStepError = (
+  cause: TessModelClient.TessModelClientError | TessSubscriptionAdapter.TessSubscriptionError,
+) =>
+  new TessRuntimeError({
+    code: "model_failed",
+    detail: cause.message,
+    cause,
+  });
+
 function parseToolArgs(raw: string): Readonly<Record<string, unknown>> {
   if (!raw.trim()) return {};
   try {
@@ -214,6 +267,31 @@ function parseToolArgs(raw: string): Readonly<Record<string, unknown>> {
       : {};
   } catch {
     return {};
+  }
+}
+
+const isoAt = (millis: number) => DateTime.formatIso(DateTime.makeUnsafe(millis));
+
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+/** Only these face outcomes prove that no usable owner face was present, so Touch ID may substitute. */
+const TOUCH_ID_FACE_ABSENT_REASONS: ReadonlySet<TessConfirmationFailureReason> = new Set([
+  "no_face",
+  "not_enrolled",
+  "camera_denied",
+]);
+
+const decodeClientAction = Schema.decodeUnknownOption(TessRuntimeClientAction);
+
+function parseClientAction(raw: string): TessRuntimeClientAction | undefined {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    const action = Reflect.get(parsed, "clientAction");
+    const decoded = decodeClientAction(action);
+    return Option.isSome(decoded) ? decoded.value : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -268,17 +346,31 @@ const make = Effect.gen(function* () {
     TessNotificationService.TessNotificationService,
   );
   const sessionArchives = yield* TessSessionArchiveService.TessSessionArchiveService;
+  const identityVerification = yield* IdentityVerification.IdentityVerificationService;
+  const speakerIdentity = yield* Effect.serviceOption(
+    TessSpeakerIdentityPolicy.TessSpeakerIdentityPolicy,
+  );
+  const fallbackAuth = yield* Effect.serviceOption(
+    TessEntityAuthServiceModule.TessEntityAuthService,
+  );
+  const callerDeviceBridge = yield* Effect.serviceOption(
+    TessCallerDeviceBridge.TessCallerDeviceBridge,
+  );
+  const deviceToolRouter = yield* Effect.serviceOption(TessDeviceToolRouter.TessDeviceToolRouter);
   const clock = yield* Clock.Clock;
 
   const sessionsRef = yield* Ref.make(new Map<string, SessionHistory>());
   const activeTurnsRef = yield* Ref.make(new Map<string, ActiveTurnHandle>());
   const pendingConfirmationsRef = yield* Ref.make(new Map<string, PendingConfirmationEntry>());
+  const callerAttestationsRef = yield* Ref.make(new Set<string>());
+  const sessionCallerDevicesRef = yield* Ref.make(new Map<string, TessCallingDeviceCapabilities>());
   const sessionArchiveRef = yield* Ref.make(new Map<string, ActiveSessionArchive>());
   const turnQueueRef = yield* Ref.make<ReadonlyArray<QueuedTurn & { readonly running: boolean }>>(
     [],
   );
   const activeQueueTurnRef = yield* Ref.make<string | null>(null);
   const turnQueuePubSub = yield* PubSub.unbounded<TessTurnQueueEvent>();
+  const migrationModeRef = yield* Ref.make(false);
 
   let idCounter = 0;
   const nextId = (prefix: string) => {
@@ -608,7 +700,7 @@ const make = Effect.gen(function* () {
           run_id: nextId("tess_session"),
           session_id: outcome.sessionId,
           reason: outcome.reason,
-          closed_at: DateTime.formatIso(DateTime.makeUnsafe(outcome.endedAtMs)),
+          closed_at: isoAt(outcome.endedAtMs),
           duration_ms: outcome.durationMs,
           cleared_messages: clearedMessages,
           prewarmed,
@@ -647,6 +739,109 @@ const make = Effect.gen(function* () {
         Effect.catchTags({ TessRuntimeError: () => Effect.void }),
       ),
     );
+  const noteCallingDevice = Effect.fn("TessRuntimeService.noteCallingDevice")(function* (
+    capabilities: TessCallingDeviceCapabilities,
+  ) {
+    const sessionId = capabilities.sessionId ?? DEFAULT_TESS_SESSION_ID;
+    yield* Ref.update(sessionCallerDevicesRef, (current) => {
+      const next = new Map(current);
+      next.set(sessionId, capabilities);
+      return next;
+    });
+  });
+
+  const consumeCallerAttestation = Effect.fn("TessRuntimeService.consumeCallerAttestation")(
+    function* (
+      details: TessPendingConfirmation,
+      attestation: Extract<IdentityVerificationResult, { readonly verified: true }>,
+      expectedMethod: "face" | "touchid",
+    ) {
+      if (attestation.method !== expectedMethod || attestation.action !== details.action)
+        return false;
+      const now = yield* Clock.currentTimeMillis;
+      if (Date.parse(attestation.expiresAt) <= now) return false;
+      if (now - Date.parse(attestation.verifiedAt) > 60_000) return false;
+      const enrolled = yield* identityVerification.enrolledDevices;
+      const trust = resolveCallerDeviceTrust({
+        ...(attestation.deviceId !== undefined
+          ? { attestationDeviceId: attestation.deviceId }
+          : {}),
+        ...(details.callingDevice?.environmentId !== undefined
+          ? { callingDeviceEnvironmentId: details.callingDevice.environmentId }
+          : {}),
+        enrolled,
+      });
+      if (trust === undefined) return false;
+      const signatureValid = IdentityVerification.verifyIdentityAttestationSignature(
+        attestation,
+        trust.trustedKey,
+      );
+      if (!signatureValid || attestation.devicePublicKey === undefined) return false;
+      return yield* Ref.modify(callerAttestationsRef, (current) => {
+        if (current.has(attestation.attestationId)) return [false, current] as const;
+        const next = new Set(current);
+        next.add(attestation.attestationId);
+        return [true, next] as const;
+      });
+    },
+  );
+
+  /**
+   * Runs a verification on another enrolled device over its peer link: the machine the owner
+   * paired earlier that has the capability the calling device lacks. Each candidate is tried
+   * in turn; the signed attestation comes back and is checked against the enrolled key.
+   */
+  const tryOtherEnrolledDevice = Effect.fn("TessRuntimeService.tryOtherEnrolledDevice")(function* (
+    sessionId: string,
+    details: TessPendingConfirmation,
+    operation: "face_verify" | "biometric_verify",
+    requestId: string,
+    verifyInput: {
+      readonly action: string;
+      readonly displayAction: string;
+      readonly reason: string;
+      readonly challenge: "none" | "blink" | "turn_head";
+      readonly preferTouchId?: boolean;
+      readonly allowTouchIdFallback?: boolean;
+    },
+    absentReason: IdentityVerificationFailureReason,
+  ): Effect.fn.Return<IdentityVerificationResult> {
+    const unavailable: IdentityVerificationResult = {
+      verified: false,
+      requestId,
+      reason: absentReason,
+    };
+    if (Option.isNone(callerDeviceBridge)) return unavailable;
+    const candidates = yield* callerDeviceBridge.value.candidatesFor(
+      operation,
+      details.callingDevice,
+    );
+    for (const candidate of candidates) {
+      const inputJson = encodeJson({ requestId, ...verifyInput });
+      const result = yield* callerDeviceBridge.value.executeOnDevice({
+        environmentId: candidate.environmentId,
+        request: {
+          executionId: requestId,
+          sessionId,
+          operation,
+          action: verifyInput.action,
+          inputJson,
+          timeoutMs: 60_000,
+          createdAt: isoAt(yield* Clock.currentTimeMillis),
+        },
+      });
+      if (result !== null && result.ok && result.attestation !== undefined) {
+        yield* Effect.logInfo("Tess routed owner verification to another enrolled device.", {
+          requestId,
+          operation,
+          environmentId: candidate.environmentId,
+          label: candidate.label,
+        });
+        return result.attestation;
+      }
+    }
+    return unavailable;
+  });
 
   const status: TessRuntimeService["Service"]["status"] = Effect.gen(function* () {
     const config = yield* readConfig();
@@ -723,19 +918,128 @@ const make = Effect.gen(function* () {
   const confirmAction: TessRuntimeService["Service"]["confirmAction"] = Effect.fn(
     "TessRuntimeService.confirmAction",
   )(function* (request) {
-    const entry = yield* Ref.modify(pendingConfirmationsRef, (current) => {
-      const found = current.get(request.confirmationId);
-      if (!found) return [undefined, current] as const;
-      const next = new Map(current);
-      next.delete(request.confirmationId);
-      return [found, next] as const;
-    });
-    if (!entry) return { resolved: false };
-    yield* Deferred.succeed(entry.decision, {
-      approved: request.approved,
-      ...(request.reason !== undefined ? { reason: request.reason } : {}),
-    });
-    return { resolved: true };
+    const pending = (yield* Ref.get(pendingConfirmationsRef)).get(request.confirmationId);
+    if (!pending) return { resolved: false, refusal: "not_found", method: null, voice: null };
+    if (request.callerAttestation !== undefined) {
+      const proof =
+        request.callerAttestation.method === "face" ? pending.faceProof : pending.touchProof;
+      const accepted = yield* Deferred.succeed(proof, request.callerAttestation);
+      return {
+        resolved: accepted,
+        refusal: accepted ? null : "verification_in_progress",
+        method: accepted ? request.callerAttestation.method : null,
+        voice: null,
+      };
+    }
+    if (request.fallback !== undefined) {
+      const device = pending.details.callingDevice;
+      const callerHasNoBiometrics =
+        device !== undefined &&
+        device.camera !== true &&
+        device.face !== true &&
+        device.touchId !== true &&
+        device.platformBiometric !== true;
+      // Another enrolled device that still has the hardware outranks fallback auth.
+      const enrolled = yield* identityVerification.enrolledDevices.pipe(
+        Effect.orElseSucceed(() => [] as const),
+      );
+      const otherDeviceCanVerify = enrolled.some(
+        (enrolledDevice) =>
+          enrolledDevice.environmentId !== undefined &&
+          enrolledDevice.environmentId !== device?.environmentId &&
+          (enrolledDevice.operations.includes("face_verify") ||
+            enrolledDevice.operations.includes("biometric_verify")),
+      );
+      if (!callerHasNoBiometrics || otherDeviceCanVerify || Option.isNone(fallbackAuth)) {
+        return {
+          resolved: false,
+          refusal: "fallback_rejected",
+          method: null,
+          voice: null,
+        };
+      }
+      const verification = yield* fallbackAuth.value
+        .verify({
+          challengeId: request.fallback.challengeId,
+          method: request.fallback.method,
+          ...(request.fallback.relyingPartyId !== undefined
+            ? { relyingPartyId: request.fallback.relyingPartyId }
+            : {}),
+          ...(request.fallback.password !== undefined
+            ? { password: request.fallback.password }
+            : {}),
+          ...(request.fallback.totpCode !== undefined
+            ? { totpCode: request.fallback.totpCode }
+            : {}),
+          ...(request.fallback.passkeyAssertion !== undefined
+            ? { passkeyAssertion: request.fallback.passkeyAssertion }
+            : {}),
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (
+        verification === null ||
+        !verification.approved ||
+        verification.method !== request.fallback.method ||
+        verification.action !== pending.details.action
+      ) {
+        return {
+          resolved: false,
+          refusal: "fallback_rejected",
+          method: null,
+          voice: null,
+        };
+      }
+      const accepted = yield* Deferred.succeed(pending.voice, {
+        heard: "yes",
+        speakerMatch: "unavailable",
+        fallbackMethod: request.fallback.method,
+      });
+      return {
+        resolved: accepted,
+        refusal: accepted ? null : "verification_in_progress",
+        method: accepted ? request.fallback.method : null,
+        voice: null,
+      };
+    }
+    if (pending.details.currentLayer !== "voice") {
+      return {
+        resolved: false,
+        refusal: "verification_in_progress",
+        method: null,
+        voice: null,
+      };
+    }
+
+    const heard = request.approved ? ("yes" as const) : ("no" as const);
+    const voice: TessVoiceConfirmationResult = Option.isSome(speakerIdentity)
+      ? yield* speakerIdentity.value.evaluate({
+          confirmationId: pending.details.confirmationId,
+          actionFingerprint: pending.details.actionFingerprint,
+          heard,
+        })
+      : { heard, speakerMatch: "unavailable" };
+    const accepted = yield* Deferred.succeed(pending.voice, voice);
+    if (!accepted) {
+      return {
+        resolved: false,
+        refusal: "verification_in_progress",
+        method: null,
+        voice: null,
+      };
+    }
+    return { resolved: true, refusal: null, method: "spoken", voice };
+  });
+
+  const riskPolicy: TessRuntimeService["Service"]["riskPolicy"] = Effect.gen(function* () {
+    const tools = yield* toolRegistry.descriptors;
+    return {
+      policy: TESS_TOOL_RISK_POLICY,
+      tools: tools.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        riskLevel: tool.riskLevel,
+      })),
+    };
   });
 
   const resetConversation: TessRuntimeService["Service"]["resetConversation"] = Effect.fn(
@@ -762,13 +1066,96 @@ const make = Effect.gen(function* () {
   )(function* (sessionId = DEFAULT_TESS_SESSION_ID) {
     const sessions = yield* Ref.get(sessionsRef);
     const existing = sessions.get(sessionId);
-    const nowIso = DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis));
+    const nowIso = isoAt(yield* Clock.currentTimeMillis);
     return {
       sessionId,
       messages: existing?.messages ?? [],
       updatedAt: existing?.updatedAt ?? nowIso,
     };
   });
+
+  const exportPortableState: TessRuntimeService["Service"]["exportPortableState"] = Effect.gen(
+    function* () {
+      const [sessions, activeTurns, pending] = yield* Effect.all([
+        Ref.get(sessionsRef),
+        Ref.get(activeTurnsRef),
+        Ref.get(pendingConfirmationsRef),
+      ]);
+      return {
+        conversations: [...sessions.entries()].map(
+          ([sessionId, session]): TessRuntimePortableState["conversations"][number] => ({
+            sessionId,
+            messages: [...session.messages],
+            updatedAt: session.updatedAt,
+          }),
+        ),
+        pendingConfirmations: [...pending.values()].map((entry) => entry.details),
+        activeTurns: yield* Effect.forEach(
+          [...activeTurns.values()],
+          (turn): Effect.Effect<TessRuntimePortableState["activeTurns"][number]> =>
+            Effect.map(Ref.get(turn.partialText), (partialText) => ({
+              turnId: turn.turnId,
+              sessionId: turn.sessionId,
+              inputPreview: turn.inputPreview,
+              partialText,
+            })),
+        ),
+      } satisfies TessRuntimePortableState;
+    },
+  ).pipe(Effect.withSpan("TessRuntimeService.exportPortableState"));
+
+  const importPortableState: TessRuntimeService["Service"]["importPortableState"] = Effect.fn(
+    "TessRuntimeService.importPortableState",
+  )(function* (state) {
+    const pendingEntries = yield* Effect.forEach(state.pendingConfirmations, (details) =>
+      Effect.gen(function* () {
+        const voice = yield* Deferred.make<TessVoiceConfirmationResult>();
+        const faceProof = yield* Deferred.make<IdentityVerificationResult>();
+        const touchProof = yield* Deferred.make<IdentityVerificationResult>();
+        return [details.confirmationId, { details, voice, faceProof, touchProof }] as const;
+      }),
+    );
+    yield* Ref.set(
+      sessionsRef,
+      new Map(
+        state.conversations.map((conversation) => [
+          conversation.sessionId,
+          {
+            messages: compactSessionMessages(conversation.messages),
+            updatedAt: conversation.updatedAt,
+          },
+        ]),
+      ),
+    );
+    yield* Ref.set(activeTurnsRef, new Map());
+    yield* Ref.set(pendingConfirmationsRef, new Map(pendingEntries));
+  });
+
+  const quiesceForMigration: TessRuntimeService["Service"]["quiesceForMigration"] = Effect.gen(
+    function* () {
+      yield* Ref.set(migrationModeRef, true);
+      const activeBeforeAbort = yield* Ref.get(activeTurnsRef);
+      yield* Effect.forEach(activeBeforeAbort.values(), (turn) => turn.abort, { discard: true });
+      const portable = yield* exportPortableState;
+      return {
+        ...portable,
+        activeTurns: yield* Effect.forEach(
+          [...activeBeforeAbort.values()],
+          (turn): Effect.Effect<TessRuntimePortableState["activeTurns"][number]> =>
+            Effect.map(Ref.get(turn.partialText), (partialText) => ({
+              turnId: turn.turnId,
+              sessionId: turn.sessionId,
+              inputPreview: turn.inputPreview,
+              partialText,
+            })),
+        ),
+      } satisfies TessRuntimePortableState;
+    },
+  ).pipe(Effect.withSpan("TessRuntimeService.quiesceForMigration"));
+
+  const setMigrationMode: TessRuntimeService["Service"]["setMigrationMode"] = Effect.fn(
+    "TessRuntimeService.setMigrationMode",
+  )((migrating) => Ref.set(migrationModeRef, migrating));
 
   const listTraces: TessRuntimeService["Service"]["listTraces"] = Effect.fn(
     "TessRuntimeService.listTraces",
@@ -821,22 +1208,6 @@ const make = Effect.gen(function* () {
   const runTurn: TessRuntimeService["Service"]["runTurn"] = (request) =>
     Stream.unwrap(
       Effect.gen(function* () {
-        const config = yield* readConfig();
-        if (!config.enabled) {
-          return yield* new TessRuntimeError({
-            code: "disabled",
-            detail: "Tess fast runtime is disabled in server settings.",
-          });
-        }
-        if (!isRuntimeConfigured(config)) {
-          return yield* new TessRuntimeError({
-            code: "not_configured",
-            detail:
-              config.providerMode === "subscription-cli"
-                ? "Tess subscription mode needs a connected provider instance and model in server settings."
-                : "Tess fast runtime needs a base URL and model configured in server settings.",
-          });
-        }
         const sessionId = request.sessionId ?? DEFAULT_TESS_SESSION_ID;
         if (request.quarantined === true) {
           if (Option.isSome(privacyOption)) {
@@ -852,6 +1223,35 @@ const make = Effect.gen(function* () {
             code: "quarantined",
             detail:
               "That speech was quarantined as overheard content and was not sent to the model.",
+          });
+        }
+        const config = yield* readConfig();
+        if (yield* Ref.get(migrationModeRef)) {
+          return yield* new TessRuntimeError({
+            code: "migrating",
+            detail:
+              "Tess is not active on this host, usually because she is moving; follow the active host and retry there.",
+          });
+        }
+        if (!config.enabled) {
+          return yield* new TessRuntimeError({
+            code: "disabled",
+            detail: "Tess fast runtime is disabled in server settings.",
+          });
+        }
+        if (!isRuntimeConfigured(config)) {
+          return yield* new TessRuntimeError({
+            code: "not_configured",
+            detail:
+              config.providerMode === "subscription-cli"
+                ? "Tess subscription mode needs a connected provider instance and model in server settings."
+                : "Tess fast runtime needs a base URL and model configured in server settings.",
+          });
+        }
+        if (request.callingDevice !== undefined) {
+          yield* noteCallingDevice({
+            ...request.callingDevice,
+            sessionId,
           });
         }
         const apiKey = yield* resolveApiKey(config);
@@ -886,7 +1286,7 @@ const make = Effect.gen(function* () {
         return Stream.callback<TessRuntimeStreamEvent, TessRuntimeError>((queue) =>
           Effect.gen(function* () {
             const startedMs = yield* Clock.currentTimeMillis;
-            const startedAt = DateTime.formatIso(DateTime.makeUnsafe(startedMs));
+            const startedAt = isoAt(startedMs);
             let firstTokenMs: number | null = null;
             let firstSentenceMs: number | null = null;
             // A turn ends with exactly one `done`, from the body or from its final act.
@@ -898,6 +1298,7 @@ const make = Effect.gen(function* () {
             const turnMessages: TessTraceMessage[] = [{ role: "user", content: request.input }];
             const toolsUsed = new Set<string>();
             const ownedConfirmationIds = new Set<string>();
+            const confirmationTraces: TessTurnConfirmationTrace[] = [];
 
             const markFirstToken = Effect.sync(() => {
               if (firstTokenMs === null) {
@@ -916,6 +1317,121 @@ const make = Effect.gen(function* () {
               return next;
             });
 
+            const removeConfirmation = (confirmationId: string) =>
+              Ref.modify(pendingConfirmationsRef, (current) => {
+                if (!current.has(confirmationId)) return [false, current] as const;
+                const next = new Map(current);
+                next.delete(confirmationId);
+                return [true, next] as const;
+              }).pipe(
+                Effect.tap((removed) =>
+                  removed
+                    ? Effect.sync(() => {
+                        ownedConfirmationIds.delete(confirmationId);
+                      })
+                    : Effect.void,
+                ),
+              );
+
+            const finalizeConfirmation = Effect.fn("TessRuntimeService.finalizeConfirmation")(
+              function* (details: TessPendingConfirmation, decision: TessConfirmationDecision) {
+                const removed = yield* removeConfirmation(details.confirmationId);
+                if (!removed) return decision;
+                const decidedAt = isoAt(yield* Clock.currentTimeMillis);
+                confirmationTraces.push({
+                  confirmationId: details.confirmationId,
+                  toolName: details.toolName,
+                  actionFingerprint: details.actionFingerprint,
+                  outcome: decision.outcome,
+                  method: decision.method,
+                  verificationMethod: decision.verificationMethod,
+                  failureReason: decision.failureReason,
+                  layers: decision.layers,
+                  decidedAt,
+                });
+                yield* emit({
+                  type: "confirmation_resolved",
+                  turnId,
+                  confirmationId: details.confirmationId,
+                  callId: details.callId,
+                  toolName: details.toolName,
+                  outcome: decision.outcome,
+                  method: decision.method,
+                  failureReason: decision.failureReason,
+                  layers: decision.layers,
+                  detail: decision.detail,
+                });
+                return decision;
+              },
+            );
+
+            const layerTrace = (
+              layer: TessConfirmationLayer,
+              outcome: "passed" | "failed" | "unavailable",
+              detail: {
+                readonly speakerMatch?: TessVoiceConfirmationResult["speakerMatch"];
+                readonly failureReason?: TessConfirmationFailureReason;
+                readonly detail?: string;
+              } = {},
+            ) =>
+              Effect.map(Clock.currentTimeMillis, (now) => ({
+                layer,
+                outcome,
+                ...(detail.speakerMatch !== undefined ? { speakerMatch: detail.speakerMatch } : {}),
+                ...(detail.failureReason !== undefined
+                  ? { failureReason: detail.failureReason }
+                  : {}),
+                ...(detail.detail !== undefined ? { detail: detail.detail } : {}),
+                finishedAt: isoAt(now),
+              }));
+
+            const startConfirmationLayer = Effect.fn("TessRuntimeService.startConfirmationLayer")(
+              function* (
+                details: TessPendingConfirmation,
+                layer: TessConfirmationLayer,
+                verificationRequestId: string | null,
+              ) {
+                const nextDetails: TessPendingConfirmation = {
+                  ...details,
+                  currentLayer: layer,
+                  verificationRequestId,
+                };
+                yield* Ref.update(pendingConfirmationsRef, (current) => {
+                  const existing = current.get(details.confirmationId);
+                  if (!existing) return current;
+                  return new Map(current).set(details.confirmationId, {
+                    ...existing,
+                    details: nextDetails,
+                  });
+                });
+                yield* emit({
+                  type: "confirmation_layer_started",
+                  turnId,
+                  confirmationId: details.confirmationId,
+                  callId: details.callId,
+                  toolName: details.toolName,
+                  layer,
+                  verificationRequestId,
+                  action: details.action,
+                  challenge: details.challenge,
+                  summary: details.summary,
+                });
+                return nextDetails;
+              },
+            );
+
+            const cancelledConfirmationDecision = (
+              layers: ReadonlyArray<TessConfirmationLayerTrace> = [],
+            ): TessConfirmationDecision => ({
+              outcome: "cancelled",
+              method: null,
+              verificationMethod: null,
+              failureReason: "cancelled",
+              detail: "The turn was interrupted before confirmation completed.",
+              layers,
+            });
+
+            const partialTextRef = yield* Ref.make("");
             const executeTurn = Effect.gen(function* () {
               const priorMessages = (yield* Ref.get(sessionsRef)).get(sessionId)?.messages ?? [];
               const workingMessages: TessTraceMessage[] = [
@@ -1117,12 +1633,17 @@ const make = Effect.gen(function* () {
                 }
 
                 const stepToolResults: string[] = [];
+                const turnCallingDevice =
+                  request.callingDevice ?? (yield* Ref.get(sessionCallerDevicesRef)).get(sessionId);
                 for (const call of assembledCalls) {
                   const toolName = call.function.name;
                   const argumentsJson = call.function.arguments;
                   const parsedArgs = parseToolArgs(argumentsJson);
                   const maybeTool = yield* toolRegistry.get(toolName);
                   const riskLevel = Option.isSome(maybeTool) ? maybeTool.value.riskLevel : "read";
+                  const riskPolicyEntry = Option.isSome(maybeTool)
+                    ? policyForRisk(maybeTool.value.riskLevel)
+                    : undefined;
                   toolsUsed.add(toolName);
 
                   yield* emit({
@@ -1134,37 +1655,99 @@ const make = Effect.gen(function* () {
                     riskLevel,
                   });
 
+                  const toolContext = {
+                    sessionId,
+                    turnId,
+                    callId: call.id,
+                    ...(speakerSubject !== undefined ? { speakerSubject } : {}),
+                    ...(turnCallingDevice !== undefined
+                      ? { callingDevice: turnCallingDevice }
+                      : {}),
+                  };
+                  const tool = Option.getOrUndefined(maybeTool);
+                  const device = tool?.device;
+                  const routedTool =
+                    tool !== undefined && device !== undefined && Option.isSome(deviceToolRouter)
+                      ? yield* deviceToolRouter.value.prepare(
+                          { ...tool, device },
+                          parsedArgs,
+                          toolContext,
+                        )
+                      : undefined;
+                  if (routedTool !== undefined) {
+                    yield* emit({
+                      type: "device_route",
+                      turnId,
+                      callId: call.id,
+                      toolName,
+                      decision: routedTool.decision,
+                    });
+                  }
+                  const runTool = (
+                    tool: TessToolRegistry.TessToolDefinition,
+                    confirmation?: {
+                      readonly fingerprint: string;
+                      readonly ownerProof?: IdentityVerificationAttestation;
+                    },
+                  ) =>
+                    routedTool === undefined
+                      ? tool.execute(parsedArgs, toolContext)
+                      : routedTool.execute(confirmation);
+
                   let toolOutput: string;
                   let isError = false;
 
                   if (Option.isNone(maybeTool)) {
-                    toolOutput = encodeToolOutput({ error: `Unknown tool: ${toolName}` });
+                    toolOutput = encodeJson({ error: `Unknown tool: ${toolName}` });
                     isError = true;
-                  } else if (maybeTool.value.riskLevel === "destructive") {
+                  } else if (routedTool?.refusal !== undefined) {
+                    toolOutput = routedTool.refusal.output;
+                    isError = true;
+                  } else if (
+                    riskPolicyEntry !== undefined &&
+                    riskPolicyEntry.confirmation === "owner_presence"
+                  ) {
                     const confirmationId = nextId("confirm");
-                    const decisionDeferred = yield* Deferred.make<{
-                      readonly approved: boolean;
-                      readonly reason?: string;
-                    }>();
+                    const voiceDeferred = yield* Deferred.make<TessRuntimeConfirmationStart>();
+                    const faceProofDeferred = yield* Deferred.make<IdentityVerificationResult>();
+                    const touchProofDeferred = yield* Deferred.make<IdentityVerificationResult>();
                     const summary =
                       maybeTool.value.describeConfirmation?.(parsedArgs) ??
-                      `Allow Tess to run destructive action ${toolName}?`;
+                      `Allow Tess to run ${maybeTool.value.riskLevel} action ${toolName}?`;
+                    const binding = tessActionBinding(sessionId, toolName, parsedArgs);
+                    const sessionCallingDevice = (yield* Ref.get(sessionCallerDevicesRef)).get(
+                      sessionId,
+                    );
                     const details: TessPendingConfirmation = {
                       confirmationId,
                       turnId,
                       callId: call.id,
                       toolName,
                       argumentsJson,
+                      action: binding.action,
+                      actionFingerprint: binding.fingerprint,
+                      currentLayer: "voice",
+                      layers: riskPolicyEntry.confirmationLayers,
+                      challenge: riskPolicyEntry.challenge,
+                      verificationRequestId: null,
                       summary,
-                      createdAt: DateTime.formatIso(
-                        DateTime.makeUnsafe(yield* Clock.currentTimeMillis),
-                      ),
+                      ...(request.callingDevice !== undefined
+                        ? { callingDevice: request.callingDevice }
+                        : sessionCallingDevice !== undefined
+                          ? { callingDevice: sessionCallingDevice }
+                          : {}),
+                      ...(maybeTool.value.confirmationAssurance === undefined
+                        ? {}
+                        : { assurance: maybeTool.value.confirmationAssurance }),
+                      createdAt: isoAt(yield* Clock.currentTimeMillis),
                     };
                     ownedConfirmationIds.add(confirmationId);
                     yield* Ref.update(pendingConfirmationsRef, (current) =>
                       new Map(current).set(confirmationId, {
                         details,
-                        decision: decisionDeferred,
+                        voice: voiceDeferred,
+                        faceProof: faceProofDeferred,
+                        touchProof: touchProofDeferred,
                       }),
                     );
                     yield* emit({
@@ -1174,72 +1757,427 @@ const make = Effect.gen(function* () {
                       callId: call.id,
                       toolName,
                       argumentsJson,
+                      action: binding.action,
+                      actionFingerprint: binding.fingerprint,
+                      currentLayer: "voice",
+                      layers: riskPolicyEntry.confirmationLayers,
+                      challenge: details.challenge,
+                      verificationRequestId: null,
                       summary,
+                      ...(maybeTool.value.confirmationAssurance === undefined
+                        ? {}
+                        : { assurance: maybeTool.value.confirmationAssurance }),
                     });
 
-                    const decision = yield* Deferred.await(decisionDeferred).pipe(
-                      Effect.ensuring(
-                        Effect.sync(() => {
-                          ownedConfirmationIds.delete(confirmationId);
-                        }).pipe(
-                          Effect.andThen(
-                            Ref.update(pendingConfirmationsRef, (current) => {
-                              if (!current.has(confirmationId)) return current;
-                              const next = new Map(current);
-                              next.delete(confirmationId);
-                              return next;
-                            }),
-                          ),
-                        ),
+                    const layerResults: TessConfirmationLayerTrace[] = [];
+                    let decision: TessConfirmationDecision;
+                    let ownerProof: IdentityVerificationAttestation | undefined;
+                    const voice = yield* Deferred.await(voiceDeferred).pipe(
+                      Effect.onInterrupt(() =>
+                        finalizeConfirmation(details, cancelledConfirmationDecision(layerResults)),
                       ),
                     );
 
-                    if (!decision.approved) {
+                    if (voice.heard === "no") {
+                      layerResults.push(
+                        yield* layerTrace("voice", "failed", {
+                          speakerMatch: voice.speakerMatch,
+                          detail: "The spoken answer was no.",
+                        }),
+                      );
+                      decision = {
+                        outcome: "denied",
+                        method: null,
+                        verificationMethod: null,
+                        failureReason: null,
+                        detail: "The spoken answer was no.",
+                        layers: layerResults,
+                      };
+                    } else if (voice.speakerMatch === "mismatched") {
+                      layerResults.push(
+                        yield* layerTrace("voice", "failed", {
+                          speakerMatch: voice.speakerMatch,
+                          failureReason: "speaker_mismatched",
+                          detail: "The speaking voice did not match the enrolled owner.",
+                        }),
+                      );
+                      decision = {
+                        outcome: "failed",
+                        method: null,
+                        verificationMethod: null,
+                        failureReason: "speaker_mismatched",
+                        detail: "The speaking voice did not match the enrolled owner.",
+                        layers: layerResults,
+                      };
+                    } else {
+                      layerResults.push(
+                        yield* layerTrace("voice", "passed", {
+                          speakerMatch: voice.speakerMatch,
+                        }),
+                      );
+
+                      if (voice.fallbackMethod !== undefined) {
+                        decision = {
+                          outcome: "approved",
+                          method: voice.fallbackMethod,
+                          verificationMethod: null,
+                          failureReason: null,
+                          detail: null,
+                          layers: layerResults,
+                        };
+                      } else {
+                        const faceRequestId = nextId("identity_request");
+                        let currentDetails = yield* startConfirmationLayer(
+                          details,
+                          "face",
+                          faceRequestId,
+                        );
+                        const useCallerFaceBridge =
+                          details.callingDevice !== undefined &&
+                          (details.callingDevice.face === true ||
+                            details.callingDevice.camera === true);
+                        const faceVerification = useCallerFaceBridge
+                          ? yield* Deferred.await(faceProofDeferred).pipe(
+                              Effect.onInterrupt(() =>
+                                finalizeConfirmation(
+                                  currentDetails,
+                                  cancelledConfirmationDecision(layerResults),
+                                ),
+                              ),
+                            )
+                          : details.callingDevice !== undefined
+                            ? yield* tryOtherEnrolledDevice(
+                                sessionId,
+                                currentDetails,
+                                "face_verify",
+                                faceRequestId,
+                                {
+                                  action: binding.action,
+                                  displayAction: summary,
+                                  reason: summary,
+                                  challenge: riskPolicyEntry.challenge,
+                                  allowTouchIdFallback: false,
+                                },
+                                "no_face",
+                              )
+                            : yield* identityVerification
+                                .verify({
+                                  requestId: faceRequestId,
+                                  action: binding.action,
+                                  displayAction: summary,
+                                  reason: summary,
+                                  challenge: riskPolicyEntry.challenge,
+                                  requireFreshMs: 60_000,
+                                  allowTouchIdFallback: false,
+                                })
+                                .pipe(
+                                  Effect.orElseSucceed(() => ({
+                                    verified: false as const,
+                                    requestId: faceRequestId,
+                                    reason: "helper_unavailable" as const,
+                                  })),
+                                  Effect.onInterrupt(() =>
+                                    finalizeConfirmation(
+                                      currentDetails,
+                                      cancelledConfirmationDecision(layerResults),
+                                    ),
+                                  ),
+                                );
+
+                        if (faceVerification.verified) {
+                          const nowMs = yield* Clock.currentTimeMillis;
+                          const bindingFailure: TessConfirmationFailureReason | null =
+                            faceVerification.method !== "face" ||
+                            faceVerification.action !== binding.action
+                              ? "mismatch"
+                              : Date.parse(faceVerification.expiresAt) <= nowMs
+                                ? "timeout"
+                                : null;
+                          const consumed =
+                            bindingFailure === null &&
+                            (details.callingDevice !== undefined
+                              ? yield* consumeCallerAttestation(
+                                  currentDetails,
+                                  faceVerification,
+                                  "face",
+                                )
+                              : yield* identityVerification.consumeAttestation(faceVerification, {
+                                  action: binding.action,
+                                  requireFreshMs: 60_000,
+                                }));
+                          if (consumed) {
+                            ownerProof = faceVerification;
+                            layerResults.push(yield* layerTrace("face", "passed"));
+                            decision = {
+                              outcome: "approved",
+                              method: "face",
+                              verificationMethod: "face",
+                              failureReason: null,
+                              detail: null,
+                              layers: layerResults,
+                            };
+                          } else {
+                            const failureReason = bindingFailure ?? "replay_detected";
+                            const detail =
+                              failureReason === "timeout"
+                                ? "Face verification expired before the action ran."
+                                : failureReason === "mismatch"
+                                  ? "Face verification did not belong to this exact action and layer."
+                                  : "Face verification was missing, reused, or invalid.";
+                            layerResults.push(
+                              yield* layerTrace("face", "failed", { failureReason, detail }),
+                            );
+                            decision = {
+                              outcome: "failed",
+                              method: null,
+                              verificationMethod: faceVerification.method,
+                              failureReason,
+                              detail,
+                              layers: layerResults,
+                            };
+                          }
+                        } else if (TOUCH_ID_FACE_ABSENT_REASONS.has(faceVerification.reason)) {
+                          const absentDetail =
+                            faceVerification.reason === "not_enrolled"
+                              ? "No owner face is enrolled."
+                              : faceVerification.reason === "camera_denied"
+                                ? "The camera is unavailable to T3 Code."
+                                : "No face was present in the camera frame.";
+                          layerResults.push(
+                            yield* layerTrace("face", "unavailable", {
+                              failureReason: faceVerification.reason,
+                              detail: absentDetail,
+                            }),
+                          );
+
+                          const touchIdRequestId = nextId("identity_request");
+                          currentDetails = yield* startConfirmationLayer(
+                            currentDetails,
+                            "touchid",
+                            touchIdRequestId,
+                          );
+                          const touchIdStatus = yield* identityVerification.status.pipe(
+                            Effect.option,
+                          );
+                          const touchIdAvailable =
+                            details.callingDevice !== undefined
+                              ? details.callingDevice.touchId === true ||
+                                details.callingDevice.platformBiometric === true
+                              : Option.isSome(touchIdStatus) &&
+                                touchIdStatus.value.touchIdAvailable &&
+                                touchIdStatus.value.settings.touchIdFallbackEnabled;
+                          if (!touchIdAvailable) {
+                            const detail = "Touch ID is unavailable or disabled on this Mac.";
+                            layerResults.push(
+                              yield* layerTrace("touchid", "failed", {
+                                failureReason: "touchid_unavailable",
+                                detail,
+                              }),
+                            );
+                            decision = {
+                              outcome: "failed",
+                              method: null,
+                              verificationMethod: null,
+                              failureReason: "touchid_unavailable",
+                              detail,
+                              layers: layerResults,
+                            };
+                          } else {
+                            const useCallerTouchBridge =
+                              details.callingDevice !== undefined &&
+                              (details.callingDevice.touchId === true ||
+                                details.callingDevice.platformBiometric === true);
+                            const touchIdVerification = useCallerTouchBridge
+                              ? yield* Deferred.await(touchProofDeferred).pipe(
+                                  Effect.onInterrupt(() =>
+                                    finalizeConfirmation(
+                                      currentDetails,
+                                      cancelledConfirmationDecision(layerResults),
+                                    ),
+                                  ),
+                                )
+                              : details.callingDevice !== undefined
+                                ? yield* tryOtherEnrolledDevice(
+                                    sessionId,
+                                    currentDetails,
+                                    "biometric_verify",
+                                    touchIdRequestId,
+                                    {
+                                      action: binding.action,
+                                      displayAction: summary,
+                                      reason: summary,
+                                      challenge: "none",
+                                      preferTouchId: true,
+                                    },
+                                    "helper_unavailable",
+                                  )
+                                : yield* identityVerification
+                                    .verify({
+                                      requestId: touchIdRequestId,
+                                      action: binding.action,
+                                      displayAction: summary,
+                                      reason: summary,
+                                      challenge: "none",
+                                      requireFreshMs: 60_000,
+                                      preferTouchId: true,
+                                    })
+                                    .pipe(
+                                      Effect.orElseSucceed(() => ({
+                                        verified: false as const,
+                                        requestId: touchIdRequestId,
+                                        reason: "helper_unavailable" as const,
+                                      })),
+                                      Effect.onInterrupt(() =>
+                                        finalizeConfirmation(
+                                          currentDetails,
+                                          cancelledConfirmationDecision(layerResults),
+                                        ),
+                                      ),
+                                    );
+
+                            if (touchIdVerification.verified) {
+                              const nowMs = yield* Clock.currentTimeMillis;
+                              const bindingFailure: TessConfirmationFailureReason | null =
+                                touchIdVerification.method !== "touchid" ||
+                                touchIdVerification.action !== binding.action
+                                  ? "mismatch"
+                                  : Date.parse(touchIdVerification.expiresAt) <= nowMs
+                                    ? "timeout"
+                                    : null;
+                              const consumed =
+                                bindingFailure === null &&
+                                (details.callingDevice !== undefined
+                                  ? yield* consumeCallerAttestation(
+                                      currentDetails,
+                                      touchIdVerification,
+                                      "touchid",
+                                    )
+                                  : yield* identityVerification.consumeAttestation(
+                                      touchIdVerification,
+                                      {
+                                        action: binding.action,
+                                        requireFreshMs: 60_000,
+                                      },
+                                    ));
+                              if (consumed) {
+                                ownerProof = touchIdVerification;
+                                layerResults.push(yield* layerTrace("touchid", "passed"));
+                                decision = {
+                                  outcome: "approved",
+                                  method: "touchid",
+                                  verificationMethod: "touchid",
+                                  failureReason: null,
+                                  detail: null,
+                                  layers: layerResults,
+                                };
+                              } else {
+                                const failureReason = bindingFailure ?? "replay_detected";
+                                const detail =
+                                  failureReason === "timeout"
+                                    ? "Touch ID verification expired before the action ran."
+                                    : failureReason === "mismatch"
+                                      ? "Touch ID verification did not belong to this exact action and layer."
+                                      : "Touch ID verification was missing, reused, or invalid.";
+                                layerResults.push(
+                                  yield* layerTrace("touchid", "failed", { failureReason, detail }),
+                                );
+                                decision = {
+                                  outcome: "failed",
+                                  method: null,
+                                  verificationMethod: touchIdVerification.method,
+                                  failureReason,
+                                  detail,
+                                  layers: layerResults,
+                                };
+                              }
+                            } else {
+                              const detail = `Touch ID verification failed: ${touchIdVerification.reason}.`;
+                              layerResults.push(
+                                yield* layerTrace("touchid", "failed", {
+                                  failureReason: touchIdVerification.reason,
+                                  detail,
+                                }),
+                              );
+                              decision = {
+                                outcome: "failed",
+                                method: null,
+                                verificationMethod: null,
+                                failureReason: touchIdVerification.reason,
+                                detail,
+                                layers: layerResults,
+                              };
+                            }
+                          }
+                        } else {
+                          const detail = `Face verification failed: ${faceVerification.reason}.`;
+                          layerResults.push(
+                            yield* layerTrace("face", "failed", {
+                              failureReason: faceVerification.reason,
+                              detail,
+                            }),
+                          );
+                          decision = {
+                            outcome: "failed",
+                            method: null,
+                            verificationMethod: null,
+                            failureReason: faceVerification.reason,
+                            detail,
+                            layers: layerResults,
+                          };
+                        }
+                      }
+                    }
+
+                    decision = yield* finalizeConfirmation(details, decision);
+
+                    if (decision.outcome !== "approved") {
                       hadDenial = true;
                       isError = true;
-                      toolOutput = encodeToolOutput({
+                      const denialDetail =
+                        decision.outcome === "failed"
+                          ? (decision.detail ?? "Identity verification failed.")
+                          : decision.detail
+                            ? `Action denied by user: ${decision.detail}`
+                            : "Action denied by user.";
+                      toolOutput = encodeJson({
                         denied: true,
-                        message: decision.reason
-                          ? `Action denied by user: ${decision.reason}`
-                          : "Action denied by user. Do not execute it and acknowledge briefly.",
+                        confirmationOutcome: decision.outcome,
+                        confirmationMethod: decision.method,
+                        verificationMethod: decision.verificationMethod,
+                        failureReason: decision.failureReason,
+                        message: `${denialDetail} Do not execute it and acknowledge briefly.`,
                       });
                     } else {
-                      const result = yield* maybeTool.value
-                        .execute(parsedArgs, {
-                          sessionId,
-                          turnId,
-                          callId: call.id,
-                          ...(speakerSubject !== undefined ? { speakerSubject } : {}),
-                        })
-                        .pipe(
-                          Effect.catch((error) =>
-                            Effect.succeed({
-                              output: encodeToolOutput({ error: error.message }),
-                              isError: true,
-                            }),
-                          ),
-                        );
-                      toolOutput = result.output;
-                      isError = result.isError === true;
-                    }
-                  } else {
-                    const result = yield* maybeTool.value
-                      .execute(parsedArgs, {
-                        sessionId,
-                        turnId,
-                        callId: call.id,
-                        ...(speakerSubject !== undefined ? { speakerSubject } : {}),
-                      })
-                      .pipe(
+                      const result = yield* runTool(maybeTool.value, {
+                        fingerprint: binding.fingerprint,
+                        ...(ownerProof !== undefined ? { ownerProof } : {}),
+                      }).pipe(
                         Effect.catch((error) =>
                           Effect.succeed({
-                            output: encodeToolOutput({ error: error.message }),
+                            output: encodeJson({ error: error.message }),
                             isError: true,
                           }),
                         ),
                       );
+                      toolOutput = result.output;
+                      isError = result.isError === true;
+                    }
+                  } else {
+                    const result = yield* runTool(maybeTool.value).pipe(
+                      Effect.catch((error) =>
+                        Effect.succeed({
+                          output: encodeJson({ error: error.message }),
+                          isError: true,
+                        }),
+                      ),
+                    );
                     toolOutput = result.output;
                     isError = result.isError === true;
+                  }
+
+                  const clientAction = parseClientAction(toolOutput);
+                  if (clientAction !== undefined) {
+                    yield* emit({ type: "client_action", turnId, action: clientAction });
                   }
 
                   yield* emit({
@@ -1312,8 +2250,14 @@ const make = Effect.gen(function* () {
                   yield* emit({
                     type: "error",
                     turnId,
-                    code: error._tag,
-                    message: error.message,
+                    code:
+                      typeof error === "object" &&
+                      error !== null &&
+                      "_tag" in error &&
+                      typeof error._tag === "string"
+                        ? error._tag
+                        : "error",
+                    message: error instanceof Error ? error.message : String(error),
                   });
                 }),
               ),
@@ -1345,6 +2289,7 @@ const make = Effect.gen(function* () {
                     }
                     const trace: TessTurnTrace = {
                       messages: turnMessages,
+                      confirmations: confirmationTraces,
                       tools: [...toolsUsed]
                         .toSorted()
                         .map((name) => ({ type: "function" as const, function: { name } })),
@@ -1445,6 +2390,8 @@ const make = Effect.gen(function* () {
               new Map(current).set(sessionId, {
                 turnId,
                 sessionId,
+                inputPreview: request.input.slice(0, 500),
+                partialText: partialTextRef,
                 abort: abortEffect,
               }),
             );
@@ -1459,12 +2406,19 @@ const make = Effect.gen(function* () {
     runTurn,
     confirmAction,
     abortTurn,
+    hasActiveTurn: Effect.map(Ref.get(activeTurnsRef), (turns) => turns.size > 0),
     resetConversation,
     getConversation,
+    exportPortableState,
+    importPortableState,
+    quiesceForMigration,
+    setMigrationMode,
     listTraces,
+    riskPolicy,
     sessionStatus,
     maintainSession,
     respondToSession,
+    noteCallingDevice,
     get sessionEvents() {
       return lifecycle.events;
     },

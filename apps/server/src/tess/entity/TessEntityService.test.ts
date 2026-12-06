@@ -1,0 +1,719 @@
+import { describe, expect, it } from "@effect/vitest";
+import {
+  emptyTessEntityPortableState,
+  type TessEntityHost,
+  type TessEntityPortableState,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
+import * as TestClock from "effect/testing/TestClock";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+
+import * as TessEntityServiceModule from "./TessEntityService.ts";
+import {
+  TessEntityTransport,
+  TessEntityTransportError,
+  type TessEntityTransportShape,
+} from "./TessEntityTransport.ts";
+
+const capabilities = {
+  microphone: true,
+  camera: true,
+  screen: true,
+  touchId: true,
+  localModels: false,
+  foregroundComputerControl: true,
+  backgroundWorkspace: true,
+  visibleBrowser: true,
+  headlessBrowser: true,
+  workers: true,
+};
+
+const host = (hostId: string): TessEntityHost => ({
+  hostId,
+  environmentId: null,
+  kind: hostId === "vps" ? "vps" : hostId === "dell" ? "dell" : "imac",
+  label: hostId,
+  urls: [`memory://${hostId}`],
+  capabilities,
+  lastSeenAt: "1970-01-01T00:00:00.000Z",
+  stateVersion: 0,
+  reachable: true,
+});
+
+const portable = (text: string): TessEntityPortableState => ({
+  ...emptyTessEntityPortableState,
+  conversations: [
+    {
+      sessionId: "default",
+      messages: [
+        { role: "user", content: text },
+        { role: "assistant", content: `answer: ${text}` },
+      ],
+      updatedAt: "1970-01-01T00:00:00.000Z",
+    },
+  ],
+});
+
+const conversationText = (state: TessEntityPortableState) =>
+  state.conversations[0]?.messages.map((message) => message.content).join("|") ?? "";
+
+interface MemoryProvider {
+  readonly layer: Layer.Layer<TessEntityServiceModule.TessEntityStateProvider>;
+  readonly state: Ref.Ref<TessEntityPortableState>;
+  readonly mode: Ref.Ref<"active" | "standby" | "quiesced">;
+  readonly quiesceGate: Deferred.Deferred<void> | null;
+}
+
+const makeMemoryProvider = (options?: { readonly holdQuiesce?: boolean }) =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyTessEntityPortableState);
+    const mode = yield* Ref.make<"active" | "standby" | "quiesced">("standby");
+    const quiesceGate = options?.holdQuiesce === true ? yield* Deferred.make<void>() : null;
+    const layer = Layer.succeed(
+      TessEntityServiceModule.TessEntityStateProvider,
+      TessEntityServiceModule.TessEntityStateProvider.of({
+        capture: Ref.get(state),
+        restore: (next) => Ref.set(state, next),
+        quiesce:
+          quiesceGate === null
+            ? Ref.set(mode, "quiesced")
+            : Deferred.await(quiesceGate).pipe(Effect.andThen(Ref.set(mode, "quiesced"))),
+        activate: Ref.set(mode, "active"),
+        deactivate: Ref.set(mode, "standby"),
+      }),
+    );
+    return { layer, state, mode, quiesceGate } satisfies MemoryProvider;
+  });
+
+interface Network {
+  readonly services: Map<string, TessEntityServiceModule.TessEntityService["Service"]>;
+  readonly blocked: Set<string>;
+}
+
+const networkTransport = (network: Network): TessEntityTransportShape => {
+  const call = <A>(
+    target: TessEntityHost,
+    operation: string,
+    use: (
+      service: TessEntityServiceModule.TessEntityService["Service"],
+    ) => Effect.Effect<
+      A,
+      TessEntityServiceModule.TessEntityError | TessEntityServiceModule.TessEntityStateProviderError
+    >,
+  ): Effect.Effect<A, TessEntityTransportError> =>
+    Effect.gen(function* () {
+      const key = `${target.hostId}`;
+      if (network.blocked.has(key) || !network.services.has(target.hostId)) {
+        return yield* new TessEntityTransportError({
+          hostId: target.hostId,
+          operation,
+          detail: "The in-memory network cannot reach the host.",
+        });
+      }
+      const service = network.services.get(target.hostId);
+      if (service === undefined) {
+        return yield* new TessEntityTransportError({
+          hostId: target.hostId,
+          operation,
+          detail: "The in-memory network cannot reach the host.",
+        });
+      }
+      return yield* use(service).pipe(
+        Effect.mapError(
+          (error) =>
+            new TessEntityTransportError({
+              hostId: target.hostId,
+              operation,
+              detail: error instanceof Error ? error.message : String(error),
+            }),
+        ),
+      );
+    });
+  return {
+    heartbeat: (target, heartbeat) =>
+      call(target, "heartbeat", (service) => service.peerHeartbeat(heartbeat)),
+    writeLease: (target, lease) =>
+      call(target, "writeLease", (service) => service.peerWriteLease(lease)),
+    writePin: (target, pin) => call(target, "writePin", (service) => service.peerWritePin(pin)),
+    writeMembership: (target, membership) =>
+      call(target, "writeMembership", (service) => service.peerWriteMembership(membership)),
+    installSnapshot: (target, snapshot) =>
+      call(target, "installSnapshot", (service) => service.peerInstallSnapshot(snapshot)),
+    appendChanges: (target, changes) =>
+      call(target, "appendChanges", (service) => service.peerAppendChanges(changes)),
+    changesSince: (target, sequence) =>
+      call(target, "changesSince", (service) => service.peerChangesSince(sequence)),
+    activate: (target, request) =>
+      call(target, "activate", (service) => service.peerActivate(request)),
+    deactivate: (target, request) =>
+      call(target, "deactivate", (service) => service.peerDeactivate(request)),
+  };
+};
+
+interface HostFixture {
+  readonly id: string;
+  readonly stateDir: string;
+  readonly service: TessEntityServiceModule.TessEntityService["Service"];
+  readonly provider: MemoryProvider;
+}
+
+interface Cluster {
+  readonly hosts: ReadonlyArray<HostFixture>;
+  readonly network: Network;
+  readonly transportLayer: Layer.Layer<TessEntityTransport>;
+  readonly byId: (id: string) => HostFixture;
+}
+
+const serviceConfig = (
+  id: string,
+  stateDir: string,
+  options?: {
+    readonly resources?: Record<string, import("@t3tools/contracts").TessEntityResourceUsage>;
+    readonly activeReply?: { value: boolean };
+  },
+) => ({
+  stateDir,
+  localHost: {
+    hostId: id,
+    environmentId: null,
+    kind: id === "vps" ? ("vps" as const) : id === "dell" ? ("dell" as const) : ("imac" as const),
+    label: id,
+    urls: [`memory://${id}`],
+    capabilities,
+  },
+  leaseDurationMs: 1_000,
+  heartbeatIntervalMs: 100,
+  ...(options?.resources === undefined ? {} : { sampleResources: () => options.resources![id]! }),
+  ...(options?.activeReply === undefined
+    ? {}
+    : { hasActiveReply: Effect.sync(() => options.activeReply!.value) }),
+});
+
+const makeCluster = (options?: {
+  readonly holdQuiesceOn?: string;
+  readonly resources?: Record<string, import("@t3tools/contracts").TessEntityResourceUsage>;
+  readonly activeReply?: { value: boolean };
+}) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const network: Network = { services: new Map(), blocked: new Set() };
+    const transportLayer = Layer.succeed(TessEntityTransport, networkTransport(network));
+    const fixtures: HostFixture[] = [];
+    for (const id of ["imac", "vps", "dell"]) {
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: `tess-entity-${id}-` });
+      const provider = yield* makeMemoryProvider({ holdQuiesce: options?.holdQuiesceOn === id });
+      const layer = TessEntityServiceModule.layerWithConfig(
+        serviceConfig(id, stateDir, options),
+      ).pipe(Layer.provide(transportLayer), Layer.provide(provider.layer));
+      const context = yield* Layer.build(layer);
+      const service = Context.get(context, TessEntityServiceModule.TessEntityService);
+      fixtures.push({ id, stateDir, service, provider });
+      network.services.set(id, service);
+    }
+    for (const fixture of fixtures) {
+      for (const id of ["imac", "vps", "dell"]) {
+        if (id !== fixture.id) yield* fixture.service.registerHost(host(id));
+      }
+    }
+    return {
+      hosts: fixtures,
+      network,
+      transportLayer,
+      byId: (id: string) => {
+        const found = fixtures.find((fixture) => fixture.id === id);
+        if (found === undefined) throw new Error(`missing host ${id}`);
+        return found;
+      },
+    } satisfies Cluster;
+  });
+
+const withCluster = <A, E, R>(
+  body: (cluster: Cluster) => Effect.Effect<A, E, R>,
+  options?: {
+    readonly holdQuiesceOn?: string;
+    readonly resources?: Record<string, import("@t3tools/contracts").TessEntityResourceUsage>;
+    readonly activeReply?: { value: boolean };
+  },
+) =>
+  Effect.gen(function* () {
+    const cluster = yield* makeCluster(options);
+    return yield* body(cluster);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+
+const activateImac = (cluster: Cluster) =>
+  Effect.gen(function* () {
+    const service = cluster.byId("imac").service;
+    yield* service.recoverNow;
+    return yield* service.setMembership({
+      voters: ["imac", "vps", "dell"],
+      reason: "Form the three-host test cluster.",
+    });
+  });
+
+const replicate = (fixture: HostFixture, text: string) =>
+  Effect.gen(function* () {
+    yield* Ref.set(fixture.provider.state, portable(text));
+    return yield* fixture.service.publishLocalState({ waitForReplication: true });
+  });
+
+describe("TessEntityService", () => {
+  it.effect("activates immediately on a single-machine install", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const status = yield* imac.service.recoverNow;
+        expect(status).toMatchObject({ activeHostId: "imac", localRole: "active" });
+        expect(status.membership?.voters).toEqual(["imac"]);
+        expect(status.lease?.generation).toBe(1);
+      }),
+    ),
+  );
+  it.effect("moves the only active Tess with snapshot and change-stream continuity", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        yield* activateImac(cluster);
+        const change = yield* replicate(imac, "remember the migration");
+        expect(change.sequence).toBe(1);
+        expect(conversationText(yield* Ref.get(vps.provider.state))).toContain(
+          "remember the migration",
+        );
+
+        const moved = yield* imac.service.moveNow({ targetHostId: "vps", reason: "test move" });
+        expect(moved.migration).toMatchObject({
+          sourceHostId: "imac",
+          targetHostId: "vps",
+          phase: "completed",
+          generation: 2,
+        });
+        expect(moved.status.activeHostId).toBe("vps");
+        expect(yield* vps.service.getStatus).toMatchObject({
+          activeHostId: "vps",
+          localRole: "active",
+        });
+        expect(yield* imac.service.getStatus).toMatchObject({ localRole: "standby" });
+        expect(yield* Ref.get(vps.provider.mode)).toBe("active");
+        expect(yield* Ref.get(imac.provider.mode)).toBe("standby");
+
+        const log = yield* vps.service.getLog;
+        expect(log.changes.map((entry) => entry.sequence)).toEqual([1, 2, 3]);
+
+        const targetLog = yield* vps.service.getLog;
+        expect(targetLog.migrations[0]).toMatchObject({
+          sourceHostId: "imac",
+          targetHostId: "vps",
+          phase: "completed",
+          generation: 2,
+        });
+
+        yield* vps.service.heartbeatNow;
+        const dellLog = yield* cluster.byId("dell").service.getLog;
+        expect(dellLog.changes.map((entry) => entry.sequence)).toEqual([1, 2, 3, 4]);
+        expect(conversationText(yield* Ref.get(cluster.byId("dell").provider.state))).toContain(
+          "remember the migration",
+        );
+      }),
+    ),
+  );
+
+  it.effect("quiesces a mid-turn migration before fencing and activation", () =>
+    withCluster(
+      (cluster) =>
+        Effect.gen(function* () {
+          const imac = cluster.byId("imac");
+          const vps = cluster.byId("vps");
+          yield* activateImac(cluster);
+          yield* replicate(imac, "half a sentence");
+          const fiber = yield* imac.service.moveNow({ targetHostId: "vps" }).pipe(Effect.forkChild);
+          yield* Effect.forEach(Array.from({ length: 12 }), () => Effect.yieldNow, {
+            discard: true,
+          });
+          const during = yield* imac.service.getStatus;
+          expect(during.migration?.phase).toBe("quiescing");
+          expect(during.activeHostId).toBe("imac");
+          expect(yield* Ref.get(vps.provider.mode)).toBe("standby");
+          if (imac.provider.quiesceGate === null) throw new Error("missing quiesce gate");
+          yield* Deferred.complete(imac.provider.quiesceGate, Effect.void);
+          yield* Fiber.join(fiber);
+          expect(yield* Ref.get(imac.provider.mode)).toBe("standby");
+          expect(yield* Ref.get(vps.provider.mode)).toBe("active");
+          expect(yield* vps.service.getStatus).toMatchObject({ activeHostId: "vps" });
+        }),
+      { holdQuiesceOn: "imac" },
+    ),
+  );
+
+  it.effect("resumes the source when migration fails before a new lease is attempted", () =>
+    withCluster(
+      (cluster) =>
+        Effect.gen(function* () {
+          const imac = cluster.byId("imac");
+          yield* activateImac(cluster);
+          yield* replicate(imac, "state that stays home");
+          const fiber = yield* imac.service
+            .moveNow({ targetHostId: "vps" })
+            .pipe(Effect.flip, Effect.forkChild);
+          yield* Effect.forEach(Array.from({ length: 12 }), () => Effect.yieldNow, {
+            discard: true,
+          });
+          expect((yield* imac.service.getStatus).migration?.phase).toBe("quiescing");
+          cluster.network.blocked.add("vps");
+          if (imac.provider.quiesceGate === null) throw new Error("missing quiesce gate");
+          yield* Deferred.complete(imac.provider.quiesceGate, Effect.void);
+          const error = yield* Fiber.join(fiber);
+          expect(error).toMatchObject({ code: "host_unreachable" });
+          expect(yield* Ref.get(imac.provider.mode)).toBe("active");
+          expect((yield* imac.service.getStatus).migration?.phase).toBe("failed");
+        }),
+      { holdQuiesceOn: "imac" },
+    ),
+  );
+
+  it.effect("resumes the source when the migration lease cannot earn quorum", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        yield* activateImac(cluster);
+        yield* replicate(imac, "state that survives a failed lease");
+        const wedge = yield* vps.service.peerWritePin({
+          hostId: "dell",
+          reason: "test wedge",
+          revision: 1,
+          updatedAt: "1970-01-01T00:00:01.000Z",
+        });
+        expect(wedge.accepted).toBe(true);
+
+        const error = yield* imac.service.moveNow({ targetHostId: "vps" }).pipe(Effect.flip);
+        expect(error).toMatchObject({ code: "quorum_unavailable" });
+        expect(yield* Ref.get(imac.provider.mode)).toBe("active");
+        expect(yield* Ref.get(vps.provider.mode)).toBe("standby");
+        expect((yield* imac.service.getStatus).activeHostId).toBe("imac");
+        expect((yield* imac.service.getStatus).migration?.phase).toBe("failed");
+      }),
+    ),
+  );
+
+  it.effect("restores durable state and ownership after a process restart", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const original = cluster.byId("imac");
+        yield* activateImac(cluster);
+        yield* replicate(original, "state before restart");
+        const before = yield* original.service.getStatus;
+        cluster.network.services.delete("imac");
+
+        const provider = yield* makeMemoryProvider();
+        const layer = TessEntityServiceModule.layerWithConfig(
+          serviceConfig("imac", original.stateDir),
+        ).pipe(Layer.provide(cluster.transportLayer), Layer.provide(provider.layer));
+        const context = yield* Layer.build(layer);
+        const restarted = Context.get(context, TessEntityServiceModule.TessEntityService);
+        cluster.network.services.set("imac", restarted);
+
+        const status = yield* restarted.recoverNow;
+        expect(status).toMatchObject({ activeHostId: "imac", localRole: "active" });
+        expect(status.lease?.generation).toBe(before.lease?.generation);
+        expect(yield* Ref.get(provider.mode)).toBe("active");
+        expect(conversationText(yield* Ref.get(provider.state))).toContain("state before restart");
+        yield* restarted.heartbeatNow;
+        expect((yield* restarted.getLog).changes.map((change) => change.sequence)).toEqual([1]);
+      }),
+    ),
+  );
+
+  it.effect("fails over after lease expiry and fences the crashed host's old generation", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        const dell = cluster.byId("dell");
+        yield* activateImac(cluster);
+        const original = yield* replicate(imac, "state before crash");
+        yield* TestClock.adjust("500 millis");
+        yield* vps.service.heartbeatNow;
+        yield* dell.service.heartbeatNow;
+        cluster.network.services.delete("imac");
+        yield* TestClock.adjust("600 millis");
+
+        const recovered = yield* vps.service.recoverNow;
+        expect(recovered).toMatchObject({ activeHostId: "vps", localRole: "active" });
+        expect(recovered.lease?.generation).toBe(2);
+        expect(conversationText(yield* Ref.get(vps.provider.state))).toContain(
+          "state before crash",
+        );
+        const recoveryLog = yield* vps.service.getLog;
+        expect(recoveryLog.migrations[0]).toMatchObject({
+          sourceHostId: "imac",
+          targetHostId: "vps",
+          phase: "completed",
+          generation: 2,
+        });
+
+        cluster.network.services.set("imac", imac.service);
+        yield* vps.service.heartbeatNow;
+        expect(yield* imac.service.getStatus).toMatchObject({
+          activeHostId: "vps",
+          localRole: "standby",
+        });
+        expect(yield* Ref.get(imac.provider.mode)).toBe("standby");
+
+        const staleResult = yield* vps.service
+          .peerAppendChanges([{ ...original, sequence: 99, state: portable("stale write") }])
+          .pipe(Effect.flip);
+        expect(staleResult).toMatchObject({ code: "stale_generation" });
+        expect(conversationText(yield* Ref.get(vps.provider.state))).not.toContain("stale write");
+      }),
+    ),
+  );
+
+  it.effect("a minority partition cannot activate or keep writing", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        yield* activateImac(cluster);
+        yield* replicate(imac, "before partition");
+        for (const lost of ["vps", "dell"]) cluster.network.blocked.add(lost);
+        yield* imac.service.heartbeatNow;
+        yield* TestClock.adjust("1.1 seconds");
+
+        const minority = yield* imac.service.recoverNow.pipe(Effect.flip);
+        expect(minority).toMatchObject({ code: "quorum_unavailable" });
+        const write = yield* imac.service.publishLocalState().pipe(Effect.flip);
+        expect(write).toMatchObject({ code: "not_active" });
+        expect(yield* vps.service.getStatus).toMatchObject({ activeHostId: null });
+      }),
+    ),
+  );
+
+  it.effect("fences the local runtime when quorum renewal fails", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        yield* activateImac(cluster);
+        expect(yield* Ref.get(imac.provider.mode)).toBe("active");
+        for (const lost of ["vps", "dell"]) cluster.network.blocked.add(lost);
+        yield* TestClock.adjust("600 millis");
+        yield* imac.service.heartbeatNow;
+        expect(yield* Ref.get(imac.provider.mode)).toBe("standby");
+        yield* TestClock.adjust("500 millis");
+        const write = yield* imac.service.publishLocalState().pipe(Effect.flip);
+        expect(write).toMatchObject({ code: "not_active" });
+      }),
+    ),
+  );
+
+  it.effect("rolls back unreplicated divergent state when a newer generation fences it", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        yield* activateImac(cluster);
+        yield* replicate(imac, "committed before the crash");
+        yield* Ref.set(imac.provider.state, portable("uncommitted local write"));
+        yield* imac.service.publishLocalState();
+        expect((yield* imac.service.getLog).changes.map((change) => change.sequence)).toEqual([
+          1, 2,
+        ]);
+        yield* TestClock.adjust("500 millis");
+        yield* vps.service.heartbeatNow;
+        yield* cluster.byId("dell").service.heartbeatNow;
+        yield* TestClock.adjust("600 millis");
+
+        const recovered = yield* vps.service.recoverNow;
+        expect(recovered.lease?.generation).toBe(2);
+        yield* Ref.set(vps.provider.state, portable("recovered committed write"));
+        const recoveredChange = yield* vps.service.publishLocalState();
+        expect(recoveredChange).toMatchObject({ sequence: 2, generation: 2 });
+        yield* imac.service.peerAppendChanges([recoveredChange]);
+        expect((yield* imac.service.getLog).changes.map((change) => change.generation)).toEqual([
+          1, 2,
+        ]);
+        expect(conversationText(yield* Ref.get(imac.provider.state))).toContain(
+          "recovered committed write",
+        );
+
+        if (recovered.lease === null) throw new Error("missing recovery lease");
+        const accepted = yield* imac.service.peerWriteLease(recovered.lease);
+        expect(accepted.accepted).toBe(true);
+        expect((yield* imac.service.getLog).changes.map((change) => change.sequence)).toEqual([
+          1, 2,
+        ]);
+        expect(conversationText(yield* Ref.get(imac.provider.state))).not.toContain(
+          "uncommitted local write",
+        );
+      }),
+    ),
+  );
+
+  it.effect("ships active state changes during heartbeat replication", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        yield* activateImac(cluster);
+        yield* Ref.set(imac.provider.state, portable("heartbeat memory"));
+        yield* imac.service.heartbeatNow;
+        expect(conversationText(yield* Ref.get(vps.provider.state))).toContain("heartbeat memory");
+        const log = yield* imac.service.getLog;
+        expect(log.changes.some((change) => change.sequence === 1 && change.generation === 1)).toBe(
+          true,
+        );
+      }),
+    ),
+  );
+
+  it.effect("renews a live lease through quorum instead of letting ownership expire", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        yield* activateImac(cluster);
+        const original = yield* imac.service.getStatus;
+        expect(original.lease?.generation).toBe(1);
+        yield* TestClock.adjust("600 millis");
+        yield* imac.service.heartbeatNow;
+        const renewed = yield* imac.service.getStatus;
+        expect(renewed.lease?.generation).toBe(1);
+        expect(renewed.lease?.expiresAt).not.toBe(original.lease?.expiresAt);
+        yield* TestClock.adjust("500 millis");
+        const change = yield* imac.service.publishLocalState();
+        expect(change.generation).toBe(1);
+      }),
+    ),
+  );
+
+  it.effect("replicates a pin through quorum and keeps failover pinned until unpinning", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        const dell = cluster.byId("dell");
+        yield* activateImac(cluster);
+        yield* imac.service.setPin({ hostId: "imac", reason: "stay home" });
+        expect((yield* vps.service.getStatus).pin).toMatchObject({ hostId: "imac", revision: 1 });
+        yield* TestClock.adjust("500 millis");
+        yield* vps.service.heartbeatNow;
+        yield* dell.service.heartbeatNow;
+
+        cluster.network.services.delete("imac");
+        yield* TestClock.adjust("600 millis");
+        const pinned = yield* vps.service.recoverNow.pipe(Effect.flip);
+        expect(pinned).toMatchObject({ code: "pinned" });
+
+        yield* vps.service.setPin({ hostId: null, reason: "the iMac is gone" });
+        const recovered = yield* vps.service.recoverNow;
+        expect(recovered).toMatchObject({ activeHostId: "vps", localRole: "active" });
+        expect(recovered.pin).toMatchObject({ hostId: null, revision: 2 });
+      }),
+    ),
+  );
+
+  it.effect("rejects a conflicting same-generation owner at a shared voter", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        yield* activateImac(cluster);
+        const status = yield* imac.service.getStatus;
+        if (status.lease === null) throw new Error("missing active lease");
+        const conflict = {
+          ...status.lease,
+          hostId: "dell",
+          voters: ["dell", "vps"],
+        };
+        const response = yield* vps.service.peerWriteLease(conflict);
+        expect(response.accepted).toBe(false);
+        expect(response.reason).toContain("conflicting generation");
+        expect(yield* vps.service.getStatus).toMatchObject({ activeHostId: "imac" });
+      }),
+    ),
+  );
+
+  it.effect("pinning blocks another target and unpinning restores movement", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        yield* activateImac(cluster);
+        yield* imac.service.setPin({ hostId: "imac", reason: "stay home" });
+        const refused = yield* imac.service.moveNow({ targetHostId: "vps" }).pipe(Effect.flip);
+        expect(refused).toMatchObject({ code: "pinned" });
+        yield* imac.service.setPin({ hostId: null });
+        const moved = yield* imac.service.moveNow({ targetHostId: "vps" });
+        expect(moved.status.activeHostId).toBe("vps");
+      }),
+    ),
+  );
+
+  it.effect("changes voter membership through overlapping old and new quorums", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        yield* activateImac(cluster);
+        const changed = yield* imac.service.setMembership({
+          voters: ["imac", "vps"],
+          reason: "retire the Dell from voting",
+        });
+        expect(changed.membership).toMatchObject({ epoch: 2, voters: ["imac", "vps"] });
+        expect((yield* vps.service.getStatus).membership).toMatchObject({
+          epoch: 2,
+          voters: ["imac", "vps"],
+        });
+        const staleLease = (yield* imac.service.getStatus).lease;
+        if (staleLease === null) throw new Error("missing lease");
+        const rejected = yield* vps.service.peerWriteLease({
+          ...staleLease,
+          membershipEpoch: 0,
+        });
+        expect(rejected.accepted).toBe(false);
+        expect(rejected.reason).toContain("stale membership epoch");
+      }),
+    ),
+  );
+
+  it.effect("moves off sustained load only when no reply is active", () => {
+    const resources = Object.fromEntries(
+      ["imac", "vps", "dell"].map((id) => [
+        id,
+        {
+          cpuPercent: id === "imac" ? 96 : 8,
+          memoryPercent: 20,
+          load1: id === "imac" ? 12 : 0.4,
+          load5: 1,
+          load15: 1,
+          cpuCount: 4,
+          sampledAt: "2026-01-01T00:00:00.000Z",
+        },
+      ]),
+    ) as Record<string, import("@t3tools/contracts").TessEntityResourceUsage>;
+    const activeReply = { value: true };
+    return withCluster(
+      (cluster) =>
+        Effect.gen(function* () {
+          const imac = cluster.byId("imac");
+          yield* activateImac(cluster);
+          yield* cluster.byId("vps").service.heartbeatNow;
+          yield* cluster.byId("dell").service.heartbeatNow;
+          yield* imac.service.heartbeatNow;
+          yield* TestClock.adjust("400 millis");
+          yield* imac.service.heartbeatNow;
+          expect((yield* imac.service.getStatus).activeHostId).toBe("imac");
+
+          activeReply.value = false;
+          yield* imac.service.heartbeatNow;
+          yield* TestClock.adjust("400 millis");
+          yield* imac.service.heartbeatNow;
+          expect((yield* imac.service.getStatus).activeHostId).not.toBe("imac");
+        }),
+      { resources, activeReply },
+    );
+  });
+});

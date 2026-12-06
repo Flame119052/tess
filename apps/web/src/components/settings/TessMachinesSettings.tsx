@@ -1,0 +1,615 @@
+import { useEffect, useState } from "react";
+import { T, useGT } from "gt-react";
+import { RefreshCwIcon } from "lucide-react";
+
+import type {
+  TessEntityAuditEntry,
+  TessEntityAuthStatus,
+  TessEntityHost,
+  TessEntityStatus,
+  TessEntityTailscaleNode,
+} from "@t3tools/contracts";
+
+import { Button } from "../ui/button";
+import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
+import { TessCallerDevicesSection } from "./TessCallerDevicesSection";
+
+const jsonHeaders = { "content-type": "application/json" };
+const post = async (path: string, body: unknown) => {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: jsonHeaders,
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as {
+      error?: string;
+      message?: string;
+      install?: { message?: string; downloadUrl?: string };
+    } | null;
+    const error = new Error(payload?.message ?? payload?.error ?? response.statusText) as Error & {
+      status?: number;
+      payload?: typeof payload;
+    };
+    error.status = response.status;
+    error.payload = payload;
+    throw error;
+  }
+  return response.json();
+};
+const get = async <A,>(path: string): Promise<A> => {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error(response.statusText);
+  return response.json();
+};
+const base64 = (buffer: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(buffer)));
+
+export function TessMachinesSettings() {
+  const [status, setStatus] = useState<TessEntityStatus | null>(null);
+  const [hosts, setHosts] = useState<TessEntityHost[]>([]);
+  const [nodes, setNodes] = useState<TessEntityTailscaleNode[]>([]);
+  const [tailscaleConnected, setTailscaleConnected] = useState<boolean | null>(null);
+  const [auth, setAuth] = useState<TessEntityAuthStatus | null>(null);
+  const [auditEntries, setAuditEntries] = useState<TessEntityAuditEntry[]>([]);
+  const [pairingCodes, setPairingCodes] = useState<Record<string, string>>({});
+  const [pairingNotices, setPairingNotices] = useState<
+    Record<string, { kind: "code" | "install"; message: string; downloadUrl?: string }>
+  >({});
+  const [password, setPassword] = useState("");
+  const [totpSecret, setTotpSecret] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const gt = useGT();
+
+  const refresh = async () => {
+    try {
+      const [nextStatus, hostResponse, tailscale, nextAuth, audit] = await Promise.all([
+        get<TessEntityStatus>("/api/tess/entity/status"),
+        get<{ hosts: TessEntityHost[] }>("/api/tess/entity/hosts"),
+        // Tailscale not installed is a routine state, not an error worth a banner.
+        get<{ available: boolean; nodes: TessEntityTailscaleNode[] }>(
+          "/api/tess/entity/tailscale",
+        ).catch(() => ({ available: false, nodes: [] as TessEntityTailscaleNode[] })),
+        get<TessEntityAuthStatus>("/api/tess/entity/auth/status"),
+        get<{ entries: TessEntityAuditEntry[] }>("/api/tess/entity/audit").catch(() => ({
+          entries: [] as TessEntityAuditEntry[],
+        })),
+      ]);
+      setStatus(nextStatus);
+      setHosts(hostResponse.hosts);
+      setNodes(tailscale.nodes);
+      setTailscaleConnected(tailscale.available);
+      setAuth(nextAuth);
+      setAuditEntries(audit.entries);
+      setError(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the machine roster synchronized with the server's live entity ownership state while this page is mounted.
+  useEffect(() => {
+    const initial = window.setTimeout(() => void refresh(), 0);
+    const interval = window.setInterval(() => void refresh(), 5_000);
+    return () => {
+      window.clearTimeout(initial);
+      window.clearInterval(interval);
+    };
+  }, [refresh]);
+
+  const act = async (operation: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      await operation();
+      await refresh();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+    setBusy(false);
+  };
+
+  const setupPassword = () =>
+    act(async () => {
+      const challenge = await post("/api/tess/entity/auth/challenge", {
+        action: "tess-entity-auth-register",
+      });
+      await post("/api/tess/entity/auth/register", {
+        challengeId: challenge.challengeId,
+        method: totpSecret.trim() ? "password_totp" : "password",
+        relyingPartyId: window.location.hostname,
+        password,
+        ...(totpSecret.trim() ? { totpSecret: totpSecret.trim() } : {}),
+      });
+      setPassword("");
+      setTotpSecret("");
+    });
+
+  const setupPasskey = () =>
+    act(async () => {
+      if (!window.PublicKeyCredential) throw new Error("This browser does not support passkeys.");
+      const challenge = await post("/api/tess/entity/auth/challenge", {
+        action: "tess-entity-auth-register",
+      });
+      const challengeBytes = new TextEncoder().encode(challenge.nonce);
+      const credential = (await navigator.credentials.create({
+        publicKey: {
+          challenge: challengeBytes,
+          rp: { name: "T3 Code" },
+          user: {
+            id: crypto.getRandomValues(new Uint8Array(32)),
+            name: "tess-owner",
+            displayName: "Tess owner",
+          },
+          pubKeyCredParams: [
+            { type: "public-key", alg: -7 },
+            { type: "public-key", alg: -8 },
+          ],
+          authenticatorSelection: { userVerification: "required" },
+          attestation: "none",
+        },
+      })) as PublicKeyCredential | null;
+      if (credential === null) throw new Error("Passkey registration was cancelled.");
+      const response = credential.response as AuthenticatorAttestationResponse;
+      await post("/api/tess/entity/auth/register", {
+        challengeId: challenge.challengeId,
+        method: "passkey",
+        relyingPartyId: window.location.hostname,
+        passkeyAttestation: {
+          credentialId: credential.id,
+          clientDataJSON: base64(response.clientDataJSON),
+          attestationObject: base64(response.attestationObject),
+        },
+      });
+    });
+
+  const testPasskey = () =>
+    act(async () => {
+      if (!window.PublicKeyCredential) throw new Error("This browser does not support passkeys.");
+      const challenge = await post("/api/tess/entity/auth/challenge", {
+        action: "tess-entity-auth-test",
+      });
+      const credential = (await navigator.credentials.get({
+        publicKey: {
+          challenge: new TextEncoder().encode(challenge.nonce),
+          userVerification: "required",
+        },
+      })) as PublicKeyCredential | null;
+      if (credential === null) throw new Error("Passkey verification was cancelled.");
+      const response = credential.response as AuthenticatorAssertionResponse;
+      await post("/api/tess/entity/auth/verify", {
+        challengeId: challenge.challengeId,
+        method: "passkey",
+        relyingPartyId: window.location.hostname,
+        passkeyAssertion: {
+          credentialId: credential.id,
+          clientDataJSON: base64(response.clientDataJSON),
+          authenticatorData: base64(response.authenticatorData),
+          signature: base64(response.signature),
+        },
+      });
+    });
+
+  const pairNode = (node: TessEntityTailscaleNode) =>
+    act(async () => {
+      const pairingCode = pairingCodes[node.nodeId]?.trim();
+      try {
+        await post("/api/tess/entity/tailscale/pair", {
+          nodeId: node.nodeId,
+          consent: true,
+          ...(pairingCode ? { pairingCode } : {}),
+        });
+        setPairingCodes((current) => ({ ...current, [node.nodeId]: "" }));
+        setPairingNotices((current) => {
+          const next = { ...current };
+          delete next[node.nodeId];
+          return next;
+        });
+      } catch (cause) {
+        const payload = (
+          cause as {
+            payload?: {
+              error?: string;
+              message?: string;
+              install?: { message?: string; downloadUrl?: string };
+            };
+          }
+        ).payload;
+        if (payload?.error === "pairing_code_required") {
+          setPairingNotices((current) => ({
+            ...current,
+            [node.nodeId]: {
+              kind: "code",
+              message:
+                payload.message ??
+                gt(
+                  "Open Connections on the other computer, copy its pairing code, and enter it here.",
+                ),
+            },
+          }));
+          return;
+        }
+        if (payload?.error === "tess_not_running") {
+          setPairingNotices((current) => ({
+            ...current,
+            [node.nodeId]: {
+              kind: "install",
+              message:
+                payload.install?.message ??
+                gt(
+                  "Tess is not answering on that computer. Install and start T3 Code there, then pair again.",
+                ),
+              ...(payload.install?.downloadUrl !== undefined
+                ? { downloadUrl: payload.install.downloadUrl }
+                : {}),
+            },
+          }));
+          return;
+        }
+        throw cause;
+      }
+    });
+
+  const knownNodeIds = new Set(hosts.map((host) => host.tailscaleNodeId).filter(Boolean));
+  const capabilityNames = (host: TessEntityHost) =>
+    Object.entries(host.capabilities)
+      .filter(([, enabled]) => enabled)
+      .map(([name]) => name)
+      .join(", ");
+
+  return (
+    <SettingsPageContainer>
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <h1 className="text-lg font-semibold">
+            <T>Tess machines</T>
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            <T>Tailnet ownership, pairing, load-aware movement, and fallback authentication.</T>
+          </p>
+        </div>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => void act(refresh)}>
+          <RefreshCwIcon className="size-3.5" /> <T>Refresh</T>
+        </Button>
+      </div>
+      {error ? (
+        <div className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm">
+          {error}
+        </div>
+      ) : null}
+
+      <SettingsSection title={gt("Automatic behavior")}>
+        <div className="flex flex-wrap gap-3">
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={status?.policy?.autoMoveEnabled ?? true}
+              disabled={busy || status === null}
+              onChange={(event) =>
+                void act(() =>
+                  post("/api/tess/entity/policy", { autoMoveEnabled: event.target.checked }),
+                )
+              }
+            />
+            <T>Move away from heavily loaded machines automatically</T>
+          </label>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={status?.policy?.shutdownGuardEnabled ?? true}
+              disabled={busy || status === null}
+              onChange={(event) =>
+                void act(() =>
+                  post("/api/tess/entity/policy", { shutdownGuardEnabled: event.target.checked }),
+                )
+              }
+            />
+            <T>Delay shutdown while Tess is active</T>
+          </label>
+        </div>
+        <p className="mt-2 text-xs text-muted-foreground">
+          <T>Automatic moves never start while Tess is actively replying. Pins always win.</T>
+        </p>
+        <p className="mt-1 text-xs text-muted-foreground">
+          <T>
+            Shutdown guarantees: macOS can delay termination and show the Tess handoff prompt, but
+            the user or OS can still force quit. Windows can be asked to wait at query-session-end
+            and shows T3 Code as the blocking app; Electron cannot provide Tess's custom block
+            reason, and Windows may force the session closed. Linux uses a best-effort inhibitor
+            where the desktop honors it. No operating system guarantees a graceful handoff.
+          </T>
+        </p>
+      </SettingsSection>
+
+      <SettingsSection title={gt("Tailscale")}>
+        <div className="mb-3 flex items-center gap-3 text-sm">
+          <span>{tailscaleConnected ? <T>Connected</T> : <T>Unavailable</T>}</span>
+          {tailscaleConnected === false ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() =>
+                void act(async () => {
+                  const result = await post("/api/tess/entity/tailscale/connect", {});
+                  setTailscaleConnected(result.connected);
+                  setNodes(result.nodes);
+                })
+              }
+            >
+              <T>Connect to Tailscale</T>
+            </Button>
+          ) : null}
+        </div>
+        <div className="space-y-2">
+          {nodes.map((node) => {
+            const paired = knownNodeIds.has(node.nodeId);
+            const notice = pairingNotices[node.nodeId];
+            return (
+              <div key={node.nodeId} className="rounded-md border p-3 text-sm">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-medium">{node.hostName}</div>
+                    <div className="text-xs text-muted-foreground">
+                      {node.platform} · {node.online ? gt("online") : gt("offline")} ·{" "}
+                      {node.addresses[0] ?? gt("no tailnet address")}
+                    </div>
+                  </div>
+                  {paired ? (
+                    <span className="text-xs text-muted-foreground">
+                      <T>Paired</T>
+                    </span>
+                  ) : node.online ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => void pairNode(node)}
+                    >
+                      <T>Pair this machine</T>
+                    </Button>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">
+                      <T>Offline</T>
+                    </span>
+                  )}
+                </div>
+                {!paired ? (
+                  <div className="mt-3 rounded-md bg-muted/50 p-3 text-xs text-muted-foreground">
+                    {!node.online ? (
+                      <div className="mb-3 rounded-md border bg-background p-2">
+                        <p>
+                          {gt(
+                            "Install Tess on {hostName}: download T3 Code on that machine, install and start it there, then return here. Tess is never installed remotely.",
+                            { hostName: node.hostName },
+                          )}
+                        </p>
+                        <a
+                          className="underline"
+                          href="https://github.com/pingdotgg/t3code/releases"
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          <T>Download T3 Code for that machine</T>
+                        </a>
+                      </div>
+                    ) : null}
+                    <p>
+                      <T>
+                        Pairing is confirmed on both machines. On the other computer, open T3 Code's
+                        Connections settings or run `t3 pair`, copy the pairing code, and enter it
+                        here. Tess is never installed remotely.
+                      </T>
+                    </p>
+                    {node.online ? (
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <input
+                          className="min-w-52 flex-1 rounded-md border bg-background px-2 py-1.5 text-sm text-foreground"
+                          value={pairingCodes[node.nodeId] ?? ""}
+                          onChange={(event) =>
+                            setPairingCodes((current) => ({
+                              ...current,
+                              [node.nodeId]: event.target.value,
+                            }))
+                          }
+                          placeholder={gt("Pairing code from the other machine")}
+                          aria-label={gt("Pairing code from the other machine")}
+                        />
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={busy || !(pairingCodes[node.nodeId] ?? "").trim()}
+                          onClick={() => void pairNode(node)}
+                        >
+                          <T>Confirm both sides</T>
+                        </Button>
+                      </div>
+                    ) : null}
+                    {notice ? (
+                      <div className="mt-2 text-xs">
+                        <p>{notice.message}</p>
+                        {notice.downloadUrl ? (
+                          <a
+                            className="underline"
+                            href={notice.downloadUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            <T>Download T3 Code for that machine</T>
+                          </a>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+          {nodes.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              <T>No computers were returned by tailscale status.</T>
+            </p>
+          ) : null}
+        </div>
+      </SettingsSection>
+
+      <SettingsSection title={gt("Machines")}>
+        <div className="space-y-2">
+          {hosts.map((host) => {
+            const active = status?.activeHostId === host.hostId;
+            const pinned = status?.pin.hostId === host.hostId;
+            return (
+              <div key={host.hostId} className="rounded-md border p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium">{host.label}</span>
+                  {active ? (
+                    <span className="rounded bg-primary px-1.5 py-0.5 text-xs text-primary-foreground">
+                      <T>active</T>
+                    </span>
+                  ) : null}
+                  {pinned ? (
+                    <span className="rounded bg-secondary px-1.5 py-0.5 text-xs">
+                      <T>pinned</T>
+                    </span>
+                  ) : null}
+                  <span className="text-xs text-muted-foreground">
+                    {host.kind} · {host.reachable ? "reachable" : "unreachable"} · v
+                    {host.stateVersion}
+                  </span>
+                  <span className="ms-auto flex gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy || active || !host.reachable}
+                      onClick={() =>
+                        void act(() => post("/api/tess/entity/move", { targetHostId: host.hostId }))
+                      }
+                    >
+                      <T>Move here</T>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() =>
+                        void act(() =>
+                          post("/api/tess/entity/pin", { hostId: pinned ? null : host.hostId }),
+                        )
+                      }
+                    >
+                      {pinned ? <T>Unpin</T> : <T>Pin</T>}
+                    </Button>
+                  </span>
+                </div>
+                <div className="mt-2 grid gap-1 text-xs text-muted-foreground md:grid-cols-3">
+                  <span>
+                    <T>CPU</T>:{" "}
+                    {host.resources ? `${host.resources.cpuPercent.toFixed(0)}%` : gt("unknown")}
+                  </span>
+                  <span>
+                    <T>Memory</T>:{" "}
+                    {host.resources ? `${host.resources.memoryPercent.toFixed(0)}%` : gt("unknown")}
+                  </span>
+                  <span>
+                    <T>Load</T>: {host.resources ? host.resources.load1.toFixed(2) : gt("unknown")}
+                  </span>
+                </div>
+                <div className="mt-1 text-xs text-muted-foreground">
+                  {host.installState ?? gt("paired")} · {gt("voter")}{" "}
+                  {host.voter === false ? gt("no") : gt("yes")} ·{" "}
+                  {capabilityNames(host) || gt("no interactive devices")}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </SettingsSection>
+
+      <TessCallerDevicesSection hosts={hosts} />
+
+      <SettingsSection title={gt("Pairing audit")}>
+        <p className="mb-3 text-sm text-muted-foreground">
+          <T>
+            Both machines append pairing and device-key enrollment events locally. This is the audit
+            trail for who paired, when, and which machine keys were exchanged.
+          </T>
+        </p>
+        <div className="space-y-2">
+          {auditEntries.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              <T>No pairing events have been recorded on this machine yet.</T>
+            </p>
+          ) : (
+            auditEntries
+              .slice(-8)
+              .reverse()
+              .map((entry) => (
+                <div
+                  key={`${entry.at}-${entry.event}-${entry.detail}`}
+                  className="rounded-md border p-3 text-sm"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium">{entry.event.replaceAll("_", " ")}</span>
+                    <span className="text-xs text-muted-foreground">
+                      {new Date(entry.at).toLocaleString()}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-muted-foreground">{entry.detail}</p>
+                </div>
+              ))
+          )}
+        </div>
+      </SettingsSection>
+
+      <SettingsSection title={gt("Fallback authentication")}>
+        <p className="mb-3 text-sm text-muted-foreground">
+          {auth?.passkeyRegistered ? (
+            <T>A passkey is registered.</T>
+          ) : (
+            <T>No passkey is registered.</T>
+          )}{" "}
+          {auth?.passwordConfigured ? (
+            <T>A password is configured.</T>
+          ) : (
+            <T>No password is configured.</T>
+          )}{" "}
+          {auth?.totpEnabled ? <T>TOTP is enabled.</T> : null}
+        </p>
+        <div className="grid max-w-xl gap-2">
+          <input
+            className="rounded-md border bg-background px-3 py-2 text-sm"
+            type="password"
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            placeholder={gt("Fallback password, at least 12 characters")}
+          />
+          <input
+            className="rounded-md border bg-background px-3 py-2 text-sm"
+            value={totpSecret}
+            onChange={(event) => setTotpSecret(event.target.value)}
+            placeholder={gt("Optional TOTP base32 secret")}
+          />
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              disabled={busy || password.length < 12}
+              onClick={() => void setupPassword()}
+            >
+              <T>Save password fallback</T>
+            </Button>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void setupPasskey()}>
+              <T>Register passkey</T>
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || auth?.passkeyRegistered !== true}
+              onClick={() => void testPasskey()}
+            >
+              <T>Test passkey</T>
+            </Button>
+          </div>
+        </div>
+      </SettingsSection>
+    </SettingsPageContainer>
+  );
+}

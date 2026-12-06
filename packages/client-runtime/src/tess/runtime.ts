@@ -73,6 +73,18 @@ import {
   type TessHomeStatus,
   type TessTidyRestoreRequest,
   DEFAULT_TESS_SESSION_ID,
+  TESS_ENTITY_AUTH_CHALLENGE_PATH,
+  TESS_ENTITY_EVENTS_PATH,
+  TESS_ENTITY_HOSTS_PATH,
+  TESS_ENTITY_LOG_PATH,
+  TESS_ENTITY_MOVE_PATH,
+  TESS_ENTITY_PIN_PATH,
+  TESS_CALLER_DEVICES_EVENTS_PATH,
+  TESS_CALLER_DEVICES_GRANT_PATH,
+  TESS_CALLER_DEVICES_PATH,
+  TESS_CALLER_DEVICES_REVOKE_PATH,
+  TESS_CALLER_DEVICES_STOP_PATH,
+  TESS_ENTITY_STATUS_PATH,
   TESS_RUNTIME_ABORT_PATH,
   TESS_RUNTIME_ACTIVITY_PATH,
   TESS_RUNTIME_ACTIVITY_LIST_PATH,
@@ -105,6 +117,7 @@ import {
   TESS_RUNTIME_DREAMS_PATH,
   TESS_RUNTIME_DREAMS_EVENTS_PATH,
   TESS_RUNTIME_DREAM_SETTINGS_PATH,
+  TESS_RUNTIME_POLICY_PATH,
   TESS_RUNTIME_PROFILE_EVENTS_PATH,
   TESS_RUNTIME_PROFILE_PATH,
   TESS_RUNTIME_PROFILE_RESET_PATH,
@@ -139,6 +152,21 @@ import {
   TESS_RUNTIME_STATUS_PATH,
   TESS_RUNTIME_TURN_PATH,
   TessActivityEvent,
+  TessCallerDeviceEvent,
+  type TessCallerDeviceGrantRequest,
+  type TessCallerDeviceRevokeRequest,
+  TessCallerDeviceState,
+  TessEntityEvent,
+  type TessEntityAuthChallenge,
+  type TessEntityAuthChallengeRequest,
+  TessEntityHostsResponse,
+  TessEntityLogResponse,
+  TessEntityMoveResponse,
+  TessEntityPinResponse,
+  TessEntityStatus,
+  type TessEntityClientFollow,
+  type TessEntityMoveRequest,
+  type TessEntityPinRequest,
   TessLiveActivityEvent,
   TessMemoryEvent,
   TessPersonalMemoryEvent,
@@ -196,6 +224,7 @@ import {
   type TessRuntimeAbortResponse,
   type TessRuntimeConfirmRequest,
   type TessRuntimeConfirmResponse,
+  type TessRuntimeRiskPolicyResponse,
   type TessRuntimeSessionMaintainRequest,
   type TessRuntimeSessionMaintainResponse,
   type TessRuntimeSessionRespondRequest,
@@ -276,6 +305,44 @@ const decodeNotificationEvent = Schema.decodeUnknownOption(
 const decodeTurnQueueEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessTurnQueueEvent));
 const decodeOverheardEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessOverheardEvent));
 const decodeErasureEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessErasureEvent));
+const decodeEntityEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessEntityEvent));
+
+const decodeEntityPayload =
+  <A>(decode: (input: unknown) => A) =>
+  (value: unknown): A => {
+    try {
+      return decode(value);
+    } catch (cause) {
+      throw new TessRuntimeClientError({
+        code: "invalid_response",
+        detail: "The Tess entity route sent a response that did not match its contract.",
+        cause,
+      });
+    }
+  };
+
+const decodeEntityStatusResponse = decodeEntityPayload(Schema.decodeUnknownSync(TessEntityStatus));
+const decodeEntityHostsResponse = decodeEntityPayload(
+  Schema.decodeUnknownSync(TessEntityHostsResponse),
+);
+const decodeEntityMoveResponse = decodeEntityPayload(
+  Schema.decodeUnknownSync(TessEntityMoveResponse),
+);
+const decodeEntityPinResponse = decodeEntityPayload(
+  Schema.decodeUnknownSync(TessEntityPinResponse),
+);
+const decodeEntityLogResponse = decodeEntityPayload(
+  Schema.decodeUnknownSync(TessEntityLogResponse),
+);
+const decodeCallerDeviceState = decodeEntityPayload(
+  Schema.decodeUnknownSync(TessCallerDeviceState),
+);
+const decodeCallerDeviceStop = decodeEntityPayload(
+  Schema.decodeUnknownSync(Schema.Struct({ stopped: Schema.Boolean })),
+);
+const decodeCallerDeviceEvent = Schema.decodeUnknownOption(
+  Schema.fromJsonString(TessCallerDeviceEvent),
+);
 
 type Fetch = typeof globalThis.fetch;
 
@@ -371,6 +438,17 @@ export const getTessRuntimeStatus = (
     fetchFn,
   ) as Promise<TessRuntimeStatus>;
 
+export const getTessRuntimeRiskPolicy = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessRuntimeRiskPolicyResponse> =>
+  call(
+    prepared,
+    TESS_RUNTIME_POLICY_PATH,
+    { method: "GET" },
+    fetchFn,
+  ) as Promise<TessRuntimeRiskPolicyResponse>;
+
 export const confirmTessRuntimeAction = (
   prepared: PreparedConnection,
   request: TessRuntimeConfirmRequest,
@@ -382,6 +460,18 @@ export const confirmTessRuntimeAction = (
     request,
     fetchFn,
   ) as Promise<TessRuntimeConfirmResponse>;
+
+export const requestTessEntityAuthChallenge = (
+  prepared: PreparedConnection,
+  request: TessEntityAuthChallengeRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessEntityAuthChallenge> =>
+  postJson(
+    prepared,
+    TESS_ENTITY_AUTH_CHALLENGE_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessEntityAuthChallenge>;
 
 export const abortTessRuntimeTurn = (
   prepared: PreparedConnection,
@@ -1652,4 +1742,131 @@ export const streamTessRuntimeErasureEvents = (input: {
     path: TESS_RUNTIME_ERASE_EVENTS_PATH,
     decode: decodeErasureEvent,
     empty: emptyTypedEvents<TessErasureEvent>,
+  });
+
+export const getTessEntityStatus = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessEntityStatus> =>
+  call(prepared, TESS_ENTITY_STATUS_PATH, { method: "GET" }, fetchFn).then(
+    decodeEntityStatusResponse,
+  );
+
+export const listTessEntityHosts = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessEntityHostsResponse> =>
+  call(prepared, TESS_ENTITY_HOSTS_PATH, { method: "GET" }, fetchFn).then(
+    decodeEntityHostsResponse,
+  );
+
+export const moveTessEntityNow = (
+  prepared: PreparedConnection,
+  request: TessEntityMoveRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessEntityMoveResponse> =>
+  postJson(prepared, TESS_ENTITY_MOVE_PATH, request, fetchFn).then(decodeEntityMoveResponse);
+
+export const setTessEntityPin = (
+  prepared: PreparedConnection,
+  request: TessEntityPinRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessEntityPinResponse> =>
+  postJson(prepared, TESS_ENTITY_PIN_PATH, request, fetchFn).then(decodeEntityPinResponse);
+
+export const getTessEntityLog = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessEntityLogResponse> =>
+  call(prepared, TESS_ENTITY_LOG_PATH, { method: "GET" }, fetchFn).then(decodeEntityLogResponse);
+
+export type TessEntityEventStream = TessRuntimeEventStream<TessEntityEvent>;
+
+export const streamTessEntityEvents = (input: {
+  readonly prepared: PreparedConnection;
+  readonly signal?: AbortSignal;
+  readonly fetch?: Fetch;
+}): Promise<TessEntityEventStream> =>
+  openTessEventStream({
+    ...input,
+    path: TESS_ENTITY_EVENTS_PATH,
+    decode: decodeEntityEvent,
+    empty: emptyTypedEvents<TessEntityEvent>,
+  });
+
+const originOf = (url: string): string | null => {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Chooses the server origin a client should use next. If the client is already on one of the
+ * active host's addresses it stays put; otherwise the first advertised active-host URL wins.
+ */
+export const resolveTessEntityFollowUrl = (
+  follow: TessEntityClientFollow,
+  currentHttpBaseUrl?: string,
+): string | null => {
+  if (follow.activeHostId === null) return null;
+  const urls = follow.urls.map(originOf).filter((url): url is string => url !== null);
+  if (urls.length === 0) return null;
+  if (currentHttpBaseUrl !== undefined) {
+    const current = originOf(currentHttpBaseUrl);
+    if (current !== null && urls.includes(current)) return current;
+  }
+  return urls[0] ?? null;
+};
+
+/** This machine's lendable devices, the hosts its owner allowed, and what Tess is using now. */
+export const getTessCallerDevices = (
+  prepared: PreparedConnection,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessCallerDeviceState> =>
+  call(prepared, TESS_CALLER_DEVICES_PATH, { method: "GET" }, fetchFn).then(
+    decodeCallerDeviceState,
+  );
+
+export const grantTessCallerDevices = (
+  prepared: PreparedConnection,
+  request: TessCallerDeviceGrantRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessCallerDeviceState> =>
+  postJson(prepared, TESS_CALLER_DEVICES_GRANT_PATH, request, fetchFn).then(
+    decodeCallerDeviceState,
+  );
+
+/** The reverse of a grant; omitting `operations` revokes the host entirely. */
+export const revokeTessCallerDevices = (
+  prepared: PreparedConnection,
+  request: TessCallerDeviceRevokeRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessCallerDeviceState> =>
+  postJson(prepared, TESS_CALLER_DEVICES_REVOKE_PATH, request, fetchFn).then(
+    decodeCallerDeviceState,
+  );
+
+export const stopTessCallerDeviceUse = (
+  prepared: PreparedConnection,
+  useId: string,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<boolean> =>
+  postJson(prepared, TESS_CALLER_DEVICES_STOP_PATH, { useId }, fetchFn)
+    .then(decodeCallerDeviceStop)
+    .then((response) => response.stopped);
+
+export type TessCallerDeviceEventStream = TessRuntimeEventStream<TessCallerDeviceEvent>;
+
+export const streamTessCallerDeviceEvents = (input: {
+  readonly prepared: PreparedConnection;
+  readonly signal?: AbortSignal;
+  readonly fetch?: Fetch;
+}): Promise<TessCallerDeviceEventStream> =>
+  openTessEventStream({
+    ...input,
+    path: TESS_CALLER_DEVICES_EVENTS_PATH,
+    decode: decodeCallerDeviceEvent,
+    empty: emptyTypedEvents<TessCallerDeviceEvent>,
   });

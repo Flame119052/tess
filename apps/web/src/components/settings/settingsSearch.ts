@@ -23,6 +23,7 @@ export type SettingsPath =
   | "/settings/diagnostics"
   | "/settings/voice"
   | "/settings/tess"
+  | "/settings/tess-machines"
   | "/settings/appearance"
   | "/settings/chat"
   | "/settings/diffs"
@@ -115,6 +116,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/about": msg("About"),
   "/settings/voice": msg("Voice"),
   "/settings/tess": msg("Tess"),
+  "/settings/tess-machines": msg("Tess machines"),
   "/settings/archived": msg("Archive"),
 };
 
@@ -146,6 +148,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       "/settings/keybindings",
       "/settings/voice",
       "/settings/tess",
+      "/settings/tess-machines",
       "/settings/snap-shot",
     ],
   },
@@ -1511,6 +1514,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/general": null,
   "/settings/voice": null,
   "/settings/tess": null,
+  "/settings/tess-machines": null,
   "/settings/appearance": null,
   "/settings/chat": null,
   "/settings/diffs": null,

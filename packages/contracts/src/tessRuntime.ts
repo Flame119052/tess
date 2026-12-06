@@ -1,6 +1,13 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  IdentityDeviceKeyStorage,
+  IdentityVerificationAttestation,
+  IdentityVerificationChallenge,
+  IdentityVerificationFailureReason,
+  IdentityVerificationMethod,
+} from "./identity.ts";
 import { SettingsSecretValue } from "./settingsSecretValue.ts";
 import {
   DEFAULT_TESS_VOICE_ENGINE_ENABLED,
@@ -10,9 +17,11 @@ import {
 export const TESS_RUNTIME_STATUS_PATH = "/api/tess/runtime/status";
 export const TESS_RUNTIME_TURN_PATH = "/api/tess/runtime/turn";
 export const TESS_RUNTIME_CONFIRM_PATH = "/api/tess/runtime/confirm";
+export const TESS_RUNTIME_CALLING_DEVICE_PATH = "/api/tess/runtime/calling-device";
 export const TESS_RUNTIME_ABORT_PATH = "/api/tess/runtime/abort";
 export const TESS_RUNTIME_RESET_PATH = "/api/tess/runtime/reset";
 export const TESS_RUNTIME_TRACES_PATH = "/api/tess/runtime/traces";
+export const TESS_RUNTIME_POLICY_PATH = "/api/tess/runtime/policy";
 export const TESS_RUNTIME_SESSION_MAINTAIN_PATH = "/api/tess/runtime/session/maintain";
 export const TESS_RUNTIME_SESSION_RESPOND_PATH = "/api/tess/runtime/session/respond";
 export const TESS_RUNTIME_SESSION_EVENTS_PATH = "/api/tess/runtime/session/events";
@@ -103,8 +112,120 @@ export const TessRuntimeProviderMode = Schema.Literals([
 ]);
 export type TessRuntimeProviderMode = typeof TessRuntimeProviderMode.Type;
 
-export const TessToolRiskLevel = Schema.Literals(["read", "reversible", "destructive"]);
+export const TessToolRiskLevel = Schema.Literals([
+  "read",
+  "reversible",
+  "sensitive",
+  "destructive",
+]);
 export type TessToolRiskLevel = typeof TessToolRiskLevel.Type;
+
+/** Whether a risk class may run directly or must be attested by the device owner first. */
+export const TessRiskConfirmation = Schema.Literals(["none", "owner_presence"]);
+export type TessRiskConfirmation = typeof TessRiskConfirmation.Type;
+
+export const TessConfirmationLayer = Schema.Literals(["voice", "face", "touchid"]);
+export type TessConfirmationLayer = typeof TessConfirmationLayer.Type;
+
+export const TessConfirmationLayerRequirement = Schema.Literals(["always", "when_face_absent"]);
+export type TessConfirmationLayerRequirement = typeof TessConfirmationLayerRequirement.Type;
+
+export const TessConfirmationLayerPolicy = Schema.Struct({
+  layer: TessConfirmationLayer,
+  requirement: TessConfirmationLayerRequirement,
+  summary: Schema.String,
+});
+export type TessConfirmationLayerPolicy = typeof TessConfirmationLayerPolicy.Type;
+
+/**
+ * Owner presence is a layered decision, not a fallback chain the server can silently skip.
+ * Voice always comes first; Touch ID is only a substitute for a face that could not be present
+ * at all, never for a face that was present and failed verification.
+ */
+export const TESS_CONFIRMATION_LAYER_POLICY = [
+  {
+    layer: "voice",
+    requirement: "always",
+    summary: "The owner answers yes out loud; speaker matching is enforced when available.",
+  },
+  {
+    layer: "face",
+    requirement: "always",
+    summary: "Beyond-Glance proves the owner is present for the exact action.",
+  },
+  {
+    layer: "touchid",
+    requirement: "when_face_absent",
+    summary: "Touch ID is used only when there is no camera, no face in frame, or no enrollment.",
+  },
+] as const satisfies ReadonlyArray<{
+  readonly layer: TessConfirmationLayer;
+  readonly requirement: TessConfirmationLayerRequirement;
+  readonly summary: string;
+}>;
+
+export const TessRiskPolicyEntry = Schema.Struct({
+  riskLevel: TessToolRiskLevel,
+  confirmation: TessRiskConfirmation,
+  confirmationLayers: Schema.Array(TessConfirmationLayerPolicy),
+  challenge: IdentityVerificationChallenge,
+  summary: Schema.String,
+  examples: Schema.Array(Schema.String),
+});
+export type TessRiskPolicyEntry = typeof TessRiskPolicyEntry.Type;
+
+/**
+ * The risky-action policy is data so server, MCP, and UI render the same boundary. `sensitive`
+ * actions act for the owner outside the local workspace; `destructive` actions destroy or overwrite.
+ */
+export const TESS_TOOL_RISK_POLICY = [
+  {
+    riskLevel: "read",
+    confirmation: "none",
+    confirmationLayers: [],
+    challenge: "none",
+    summary: "Reads state or returns information without changing anything.",
+    examples: ["read a file", "inspect status", "search the workspace"],
+  },
+  {
+    riskLevel: "reversible",
+    confirmation: "none",
+    confirmationLayers: [],
+    challenge: "none",
+    summary: "Changes local state in a way Tess can undo or the owner can easily reverse.",
+    examples: ["edit a draft", "rename a local artifact"],
+  },
+  {
+    riskLevel: "sensitive",
+    confirmation: "owner_presence",
+    confirmationLayers: TESS_CONFIRMATION_LAYER_POLICY,
+    challenge: "none",
+    summary:
+      "Acts externally or submits something for the owner, so presence must be proven first.",
+    examples: [
+      "send a message",
+      "push commits",
+      "run a shell command",
+      "make a purchase",
+      "submit a form on screen",
+    ],
+  },
+  {
+    riskLevel: "destructive",
+    confirmation: "owner_presence",
+    confirmationLayers: TESS_CONFIRMATION_LAYER_POLICY,
+    challenge: "blink",
+    summary: "Deletes, overwrites, revokes, or otherwise destroys data.",
+    examples: ["delete files", "drop data", "revoke access"],
+  },
+] as const satisfies ReadonlyArray<{
+  readonly riskLevel: TessToolRiskLevel;
+  readonly confirmation: TessRiskConfirmation;
+  readonly confirmationLayers: ReadonlyArray<TessConfirmationLayerPolicy>;
+  readonly challenge: IdentityVerificationChallenge;
+  readonly summary: string;
+  readonly examples: ReadonlyArray<string>;
+}>;
 
 /** The answer Tess heard out loud. The server never treats this alone as owner presence. */
 export const TessVoiceHeard = Schema.Literals(["yes", "no"]);
@@ -119,8 +240,53 @@ export const TessVoiceConfirmationResult = Schema.Struct({
   heard: TessVoiceHeard,
   speakerMatch: TessSpeakerMatch,
   speakerProfileId: Schema.optionalKey(Schema.String),
+  fallbackMethod: Schema.optionalKey(Schema.Literals(["passkey", "password", "password_totp"])),
 });
 export type TessVoiceConfirmationResult = typeof TessVoiceConfirmationResult.Type;
+
+export const TessConfirmationMethod = Schema.Literals([
+  "face",
+  "touchid",
+  "spoken",
+  "passkey",
+  "password",
+  "password_totp",
+]);
+export type TessConfirmationMethod = typeof TessConfirmationMethod.Type;
+
+export const TessConfirmationOutcome = Schema.Literals([
+  "approved",
+  "denied",
+  "cancelled",
+  "failed",
+]);
+export type TessConfirmationOutcome = typeof TessConfirmationOutcome.Type;
+
+export const TessConfirmationFailureReason = Schema.Union([
+  IdentityVerificationFailureReason,
+  Schema.Literals(["speaker_mismatched", "touchid_unavailable"]),
+]);
+export type TessConfirmationFailureReason = typeof TessConfirmationFailureReason.Type;
+
+export const TessConfirmationLayerTrace = Schema.Struct({
+  layer: TessConfirmationLayer,
+  outcome: Schema.Literals(["passed", "failed", "unavailable"]),
+  speakerMatch: Schema.optionalKey(TessSpeakerMatch),
+  failureReason: Schema.optionalKey(TessConfirmationFailureReason),
+  detail: Schema.optionalKey(Schema.String),
+  finishedAt: Schema.String,
+});
+export type TessConfirmationLayerTrace = typeof TessConfirmationLayerTrace.Type;
+
+export const TessConfirmationRefusal = Schema.Literals([
+  "not_found",
+  "verification_in_progress",
+  "fallback_rejected",
+  "verification_locked",
+]);
+export type TessConfirmationRefusal = typeof TessConfirmationRefusal.Type;
+export const TessConfirmationAssurance = Schema.Literals(["voiceFaceTouchId"]);
+export type TessConfirmationAssurance = typeof TessConfirmationAssurance.Type;
 
 export const TessTurnOutcome = Schema.Literals(["completed", "aborted", "denied", "error"]);
 export type TessTurnOutcome = typeof TessTurnOutcome.Type;
@@ -326,13 +492,118 @@ export const TessTurnTimingMetrics = Schema.Struct({
 });
 export type TessTurnTimingMetrics = typeof TessTurnTimingMetrics.Type;
 
+export const TessCallerOwnerAuthenticationMethod = Schema.Literals([
+  "face",
+  "touchid",
+  "platform_biometric",
+  "device_passcode",
+]);
+export type TessCallerOwnerAuthenticationMethod = typeof TessCallerOwnerAuthenticationMethod.Type;
+
+export const TessCallingDeviceCapabilities = Schema.Struct({
+  microphone: Schema.Boolean,
+  camera: Schema.Boolean,
+  touchId: Schema.Boolean,
+  platformPasskey: Schema.Boolean,
+  hardwarePasskey: Schema.Boolean,
+  speakers: Schema.optionalKey(Schema.Boolean),
+  face: Schema.optionalKey(Schema.Boolean),
+  platformBiometric: Schema.optionalKey(Schema.Boolean),
+  screen: Schema.optionalKey(Schema.Boolean),
+  computerUse: Schema.optionalKey(Schema.Boolean),
+  pairedBrowser: Schema.optionalKey(Schema.Boolean),
+  ownerAuthenticationMethods: Schema.optionalKey(Schema.Array(TessCallerOwnerAuthenticationMethod)),
+  platform: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(80))),
+  sessionId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(120))),
+  environmentId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
+  deviceId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128))),
+  devicePublicKey: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+  deviceKeyStorage: Schema.optionalKey(IdentityDeviceKeyStorage),
+  updatedAt: Schema.optionalKey(Schema.String),
+  label: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
+});
+export type TessCallingDeviceCapabilities = typeof TessCallingDeviceCapabilities.Type;
+
+export const TessCallerDeviceOperation = Schema.Literals([
+  "voice_input",
+  "tts_output",
+  "face_verify",
+  "biometric_verify",
+  "screen_observe",
+  "computer_use",
+  "browser_use",
+]);
+export type TessCallerDeviceOperation = typeof TessCallerDeviceOperation.Type;
+
+export const TessCallerDeviceExecutionRequest = Schema.Struct({
+  executionId: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+  sessionId: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
+  operation: TessCallerDeviceOperation,
+  action: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
+  inputJson: Schema.String.check(Schema.isMaxLength(64_000)),
+  timeoutMs: Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 120_000 })),
+  createdAt: Schema.String,
+});
+export type TessCallerDeviceExecutionRequest = typeof TessCallerDeviceExecutionRequest.Type;
+
+export const TessCallerDeviceExecutionResult = Schema.Struct({
+  executionId: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+  ok: Schema.Boolean,
+  outputJson: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64_000))),
+  attestation: Schema.optionalKey(IdentityVerificationAttestation),
+  failure: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
+});
+export type TessCallerDeviceExecutionResult = typeof TessCallerDeviceExecutionResult.Type;
+
+export const TessCallerDeviceRoute = Schema.Literals([
+  "caller",
+  "other_enrolled_device",
+  "fallback_auth",
+  "unavailable",
+]);
+export type TessCallerDeviceRoute = typeof TessCallerDeviceRoute.Type;
+
+export const TessDeviceTarget = Schema.Literals(["host", "caller", "unavailable"]);
+export type TessDeviceTarget = typeof TessDeviceTarget.Type;
+
+/** Where the host ran a device-bound tool call, and why. Streamed on the turn as `device_route`. */
+export const TessDeviceRouteReason = Schema.Literals([
+  /** The tool acts on the owner's own screen or browser, so it runs where the owner is. */
+  "user_surface",
+  /** The host lacks the device and the caller has it. */
+  "host_lacks_device",
+  /** The host has the device and the tool is not about the owner's own surface. */
+  "host_has_device",
+  /** The caller is this host. */
+  "caller_is_host",
+  /** Neither side can run it; the tool reports a typed error instead of borrowing the host. */
+  "no_device",
+]);
+export type TessDeviceRouteReason = typeof TessDeviceRouteReason.Type;
+
+export const TessDeviceRouteDecision = Schema.Struct({
+  operation: TessCallerDeviceOperation,
+  target: TessDeviceTarget,
+  reason: TessDeviceRouteReason,
+  callerEnvironmentId: Schema.optionalKey(Schema.String),
+});
+export type TessDeviceRouteDecision = typeof TessDeviceRouteDecision.Type;
+
 export const TessPendingConfirmation = Schema.Struct({
   confirmationId: TrimmedNonEmptyString,
   turnId: TrimmedNonEmptyString,
   callId: TrimmedNonEmptyString,
   toolName: TrimmedNonEmptyString,
   argumentsJson: Schema.String,
+  action: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
+  actionFingerprint: TrimmedNonEmptyString,
+  currentLayer: TessConfirmationLayer,
+  layers: Schema.Array(TessConfirmationLayerPolicy),
+  challenge: IdentityVerificationChallenge,
+  verificationRequestId: Schema.NullOr(TrimmedNonEmptyString),
   summary: Schema.String,
+  callingDevice: Schema.optionalKey(TessCallingDeviceCapabilities),
+  assurance: Schema.optionalKey(TessConfirmationAssurance),
   createdAt: Schema.String,
 });
 export type TessPendingConfirmation = typeof TessPendingConfirmation.Type;
@@ -368,18 +639,41 @@ export const TessRuntimeTurnRequest = Schema.Struct({
   stashed: Schema.optionalKey(Schema.Boolean),
   /** Per-case operator override: run this queued item before normal priority order. */
   sendNow: Schema.optionalKey(Schema.Boolean),
+  callingDevice: Schema.optionalKey(TessCallingDeviceCapabilities),
 });
 export type TessRuntimeTurnRequest = typeof TessRuntimeTurnRequest.Type;
+
+const TessRuntimeFallbackPasskeyAssertion = Schema.Struct({
+  credentialId: TrimmedNonEmptyString,
+  clientDataJSON: TrimmedNonEmptyString,
+  authenticatorData: TrimmedNonEmptyString,
+  signature: TrimmedNonEmptyString,
+});
+
+export const TessRuntimeFallbackConfirmation = Schema.Struct({
+  challengeId: TrimmedNonEmptyString,
+  method: Schema.Literals(["passkey", "password", "password_totp"]),
+  relyingPartyId: Schema.optionalKey(TrimmedNonEmptyString),
+  password: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
+  totpCode: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(16))),
+  passkeyAssertion: Schema.optionalKey(TessRuntimeFallbackPasskeyAssertion),
+});
+export type TessRuntimeFallbackConfirmation = typeof TessRuntimeFallbackConfirmation.Type;
 
 export const TessRuntimeConfirmRequest = Schema.Struct({
   confirmationId: TrimmedNonEmptyString,
   approved: Schema.Boolean,
   reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
+  callerAttestation: Schema.optionalKey(IdentityVerificationAttestation),
+  fallback: Schema.optionalKey(TessRuntimeFallbackConfirmation),
 });
 export type TessRuntimeConfirmRequest = typeof TessRuntimeConfirmRequest.Type;
 
 export const TessRuntimeConfirmResponse = Schema.Struct({
   resolved: Schema.Boolean,
+  refusal: Schema.NullOr(TessConfirmationRefusal),
+  method: Schema.NullOr(TessConfirmationMethod),
+  voice: Schema.NullOr(TessVoiceConfirmationResult),
 });
 export type TessRuntimeConfirmResponse = typeof TessRuntimeConfirmResponse.Type;
 
@@ -404,6 +698,14 @@ export const TessRuntimeResetResponse = Schema.Struct({
 });
 export type TessRuntimeResetResponse = typeof TessRuntimeResetResponse.Type;
 
+export const TessRuntimeClientAction = Schema.Struct({
+  type: Schema.Literal("open_thread"),
+  threadId: Schema.String,
+  projectId: Schema.String,
+  title: Schema.String,
+});
+export type TessRuntimeClientAction = typeof TessRuntimeClientAction.Type;
+
 export const TessRuntimeStreamEvent = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("delta"),
@@ -418,6 +720,13 @@ export const TessRuntimeStreamEvent = Schema.Union([
     text: Schema.String,
   }),
   Schema.Struct({
+    type: Schema.Literal("device_route"),
+    turnId: Schema.String,
+    callId: Schema.String,
+    toolName: Schema.String,
+    decision: TessDeviceRouteDecision,
+  }),
+  Schema.Struct({
     type: Schema.Literal("speech_direction"),
     turnId: Schema.String,
     direction: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(280)),
@@ -429,6 +738,11 @@ export const TessRuntimeStreamEvent = Schema.Union([
     name: Schema.String,
     argumentsJson: Schema.String,
     riskLevel: TessToolRiskLevel,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("client_action"),
+    turnId: Schema.String,
+    action: TessRuntimeClientAction,
   }),
   Schema.Struct({
     type: Schema.Literal("tool_result"),
@@ -445,7 +759,38 @@ export const TessRuntimeStreamEvent = Schema.Union([
     callId: Schema.String,
     toolName: Schema.String,
     argumentsJson: Schema.String,
+    action: Schema.String,
+    actionFingerprint: Schema.String,
+    currentLayer: TessConfirmationLayer,
+    layers: Schema.Array(TessConfirmationLayerPolicy),
+    challenge: IdentityVerificationChallenge,
+    verificationRequestId: Schema.NullOr(Schema.String),
     summary: Schema.String,
+    assurance: Schema.optionalKey(TessConfirmationAssurance),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("confirmation_layer_started"),
+    turnId: Schema.String,
+    confirmationId: Schema.String,
+    callId: Schema.String,
+    toolName: Schema.String,
+    layer: TessConfirmationLayer,
+    verificationRequestId: Schema.NullOr(Schema.String),
+    action: Schema.String,
+    challenge: IdentityVerificationChallenge,
+    summary: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("confirmation_resolved"),
+    turnId: Schema.String,
+    confirmationId: Schema.String,
+    callId: Schema.String,
+    toolName: Schema.String,
+    outcome: TessConfirmationOutcome,
+    method: Schema.NullOr(TessConfirmationMethod),
+    failureReason: Schema.NullOr(TessConfirmationFailureReason),
+    layers: Schema.Array(TessConfirmationLayerTrace),
+    detail: Schema.NullOr(Schema.String),
   }),
   Schema.Struct({
     type: Schema.Literal("done"),
@@ -496,6 +841,28 @@ export const TessTraceMessage = Schema.Union([
 ]);
 export type TessTraceMessage = typeof TessTraceMessage.Type;
 
+export const TessRuntimePortableActiveTurn = Schema.Struct({
+  turnId: Schema.String,
+  sessionId: Schema.String,
+  inputPreview: Schema.String,
+  partialText: Schema.optionalKey(Schema.String),
+});
+export type TessRuntimePortableActiveTurn = typeof TessRuntimePortableActiveTurn.Type;
+
+export const TessRuntimePortableConversation = Schema.Struct({
+  sessionId: Schema.String,
+  messages: Schema.Array(TessTraceMessage),
+  updatedAt: Schema.String,
+});
+export type TessRuntimePortableConversation = typeof TessRuntimePortableConversation.Type;
+
+export const TessRuntimePortableState = Schema.Struct({
+  conversations: Schema.Array(TessRuntimePortableConversation),
+  pendingConfirmations: Schema.Array(TessPendingConfirmation),
+  activeTurns: Schema.Array(TessRuntimePortableActiveTurn),
+});
+export type TessRuntimePortableState = typeof TessRuntimePortableState.Type;
+
 export const TessTraceToolDefinition = Schema.Struct({
   type: Schema.Literal("function"),
   function: Schema.Struct({
@@ -521,9 +888,27 @@ export const TessTurnTraceMeta = Schema.Struct({
 });
 export type TessTurnTraceMeta = typeof TessTurnTraceMeta.Type;
 
+export const TessTurnConfirmationTrace = Schema.Struct({
+  confirmationId: Schema.String,
+  toolName: Schema.String,
+  actionFingerprint: Schema.String,
+  outcome: TessConfirmationOutcome,
+  method: Schema.NullOr(TessConfirmationMethod),
+  verificationMethod: Schema.NullOr(IdentityVerificationMethod),
+  failureReason: Schema.NullOr(TessConfirmationFailureReason),
+  layers: Schema.Array(TessConfirmationLayerTrace).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  decidedAt: Schema.String,
+});
+export type TessTurnConfirmationTrace = typeof TessTurnConfirmationTrace.Type;
+
 export const TessTurnTrace = Schema.Struct({
   messages: Schema.Array(TessTraceMessage),
   tools: Schema.Array(TessTraceToolDefinition),
+  confirmations: Schema.Array(TessTurnConfirmationTrace).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   meta: TessTurnTraceMeta,
 });
 export type TessTurnTrace = typeof TessTurnTrace.Type;
@@ -575,6 +960,19 @@ export const TessSessionCloseTrace = Schema.Struct({
   prewarmed: Schema.Boolean,
 });
 export type TessSessionCloseTrace = typeof TessSessionCloseTrace.Type;
+
+export const TessRuntimeToolPolicy = Schema.Struct({
+  name: Schema.String,
+  description: Schema.String,
+  riskLevel: TessToolRiskLevel,
+});
+export type TessRuntimeToolPolicy = typeof TessRuntimeToolPolicy.Type;
+
+export const TessRuntimeRiskPolicyResponse = Schema.Struct({
+  policy: Schema.Array(TessRiskPolicyEntry),
+  tools: Schema.Array(TessRuntimeToolPolicy),
+});
+export type TessRuntimeRiskPolicyResponse = typeof TessRuntimeRiskPolicyResponse.Type;
 
 export const TessRuntimeTracesResponse = Schema.Struct({
   traces: Schema.Array(TessTurnTrace),

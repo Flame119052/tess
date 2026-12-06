@@ -1,0 +1,505 @@
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Chromium process and CDP callbacks are the promise-based browser boundary outside the Effect runtime.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeTimersPromises from "node:timers/promises";
+import { CdpClient } from "./CdpClient.ts";
+
+export type BrowserOptions = {
+  mode: "visible" | "headless";
+  stateRoot?: string;
+  executable?: string;
+};
+type Target = { targetId: string; type: string; url: string; title: string };
+type AxNode = {
+  nodeId: string;
+  childIds?: string[];
+  ignored: boolean;
+  role?: { value: string };
+  name?: { value: string };
+  value?: { value: unknown };
+  backendDOMNodeId?: number;
+  properties?: { name: string; value: { value: unknown } }[];
+};
+const interactive = new Set(
+  "button link textbox searchbox combobox checkbox radio switch slider spinbutton tab menuitem menuitemcheckbox menuitemradio option treeitem listbox".split(
+    " ",
+  ),
+);
+const message = (s: unknown) =>
+  String(s ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 320);
+
+async function executable(override?: string) {
+  const paths = override
+    ? [override]
+    : [
+        process.env.TESS_CHROMIUM,
+        "/Volumes/DellSSD/ms-playwright/chromium_headless_shell-1148/chrome-mac/headless_shell",
+        "/Volumes/DellSSD/ms-playwright/chromium-1148/chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+        "/usr/bin/google-chrome",
+        "/snap/bin/chromium",
+      ];
+  for (const p of paths)
+    if (p) {
+      try {
+        await NodeFSP.access(p, NodeFS.constants.X_OK);
+        return p;
+      } catch {
+        /* next */
+      }
+    }
+  throw new Error("Set TESS_CHROMIUM to a Chrome or Chromium executable");
+}
+
+function allowedUrl(value: string) {
+  const u = new URL(value);
+  if (!(["http:", "https:"].includes(u.protocol) || u.href === "about:blank"))
+    throw new Error("Expected an HTTP(S) URL");
+  return u.href;
+}
+
+export class TessBrowserManager {
+  readonly options: BrowserOptions;
+  #child: NodeChildProcess.ChildProcess | undefined;
+  #exited: Promise<void> | undefined;
+  #client: CdpClient | undefined;
+  #target: string | undefined;
+  #session: string | undefined;
+  #clearRefs: (() => void) | undefined;
+  #refs = new Map<string, number>();
+  #contexts = new Map<string, string>();
+  #launch: Promise<void> | undefined;
+  #refSeq = 0;
+  constructor(options: BrowserOptions) {
+    this.options = options;
+  }
+  get pid() {
+    return this.#child?.pid;
+  }
+  get activeTab() {
+    return this.#target;
+  }
+  get profileDir() {
+    return NodePath.join(
+      this.options.stateRoot ?? NodePath.join(NodeOS.homedir(), ".tess"),
+      "browser-profile",
+    );
+  }
+  #cdp() {
+    if (!this.#client) throw new Error("Start Tess's browser first");
+    return this.#client;
+  }
+  #page<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}) {
+    if (!this.#session) throw new Error("No active tab");
+    return this.#cdp().send<T>(method, params, this.#session);
+  }
+  async start() {
+    if (this.#launch) return this.#launch;
+    if (this.#client && this.#child?.exitCode === null && this.#child.signalCode === null) return;
+    if (this.#child) await this.close();
+    this.#launch = this.#start();
+    try {
+      await this.#launch;
+    } finally {
+      this.#launch = undefined;
+    }
+  }
+  async #start() {
+    const bin = await executable(this.options.executable);
+    const tmp = NodePath.join(this.profileDir, "TessTemp");
+    await NodeFSP.mkdir(tmp, { recursive: true, mode: 0o700 });
+    await NodeFSP.rm(this.#portFile, { force: true });
+    const child = NodeChildProcess.spawn(
+      bin,
+      [
+        `--user-data-dir=${this.profileDir}`,
+        "--remote-debugging-address=127.0.0.1",
+        "--remote-debugging-port=0",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-background-networking",
+        "--disable-sync",
+        "--disable-breakpad",
+        "--disable-crashpad-for-testing",
+        "--use-mock-keychain",
+        "--password-store=basic",
+        "--window-size=1440,960",
+        "--disable-component-update",
+        "--disable-extensions",
+        ...(this.options.mode === "headless"
+          ? ["--headless=new", "--hide-scrollbars", "--disable-gpu"]
+          : []),
+        "about:blank",
+      ],
+      {
+        env: { ...process.env, TMPDIR: tmp },
+        stdio: ["ignore", "ignore", "pipe"],
+      },
+    );
+    this.#child = child;
+    this.#exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
+    try {
+      const url = await this.#endpoint(child, bin);
+      this.#client = await CdpClient.connect(url, 45000);
+      const [tab] = await this.listTabs();
+      if (tab) await this.switchTab(tab.id);
+      else await this.newTab();
+    } catch (e) {
+      await this.close();
+      throw e;
+    }
+  }
+  get #portFile() {
+    return NodePath.join(this.profileDir, "DevToolsActivePort");
+  }
+  // Chromium announces its debugging socket on stderr and writes the same
+  // port and browser path to DevToolsActivePort. Read either, so a slow or
+  // swallowed log line cannot turn a healthy launch into a timeout.
+  async #endpoint(child: NodeChildProcess.ChildProcess, bin: string) {
+    const timeout = 120000;
+    const deadline = performance.now() + timeout;
+    let log = "";
+    const collect = (b: Buffer) => {
+      log = (log + b.toString()).slice(-8192);
+    };
+    child.stderr!.on("data", collect);
+    try {
+      while (performance.now() < deadline) {
+        if (child.exitCode !== null || child.signalCode !== null)
+          throw new Error(`Chromium exited at startup (${bin}): ${log.slice(-600)}`);
+        const announced = log.match(
+          /DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[\w-]+)/,
+        );
+        if (announced?.[1]) return announced[1];
+        const file = await NodeFSP.readFile(this.#portFile, "utf8").catch(() => "");
+        const [port, path] = file.split("\n").map((line) => line.trim());
+        if (port && path) return `ws://127.0.0.1:${port}${path}`;
+        await NodeTimersPromises.setTimeout(10);
+      }
+      throw new Error(
+        `Chromium startup timed out after ${timeout} ms (${bin}; no DevToolsActivePort in ${this.profileDir}): ${log.slice(-1200)}`,
+      );
+    } finally {
+      child.stderr!.off("data", collect);
+      child.stderr!.resume();
+    }
+  }
+  async close() {
+    const child = this.#child;
+    if (!child) return;
+    try {
+      await this.#client?.send("Browser.close", {}, undefined, 1000);
+    } catch {
+      /* already closed */
+    }
+    this.#client?.close();
+    this.#client = undefined;
+    const waitExit = async (ms: number) => {
+      const timer = AbortSignal.timeout(ms);
+      return Promise.race([
+        this.#exited!.then(() => true),
+        new Promise<false>((r) => timer.addEventListener("abort", () => r(false), { once: true })),
+      ]);
+    };
+    if (!(await waitExit(2000))) {
+      child.kill("SIGTERM");
+      if (!(await waitExit(2000))) child.kill("SIGKILL");
+    }
+    await this.#exited;
+    this.#clearRefs?.();
+    this.#refs.clear();
+    this.#contexts.clear();
+    this.#target = this.#session = this.#child = undefined;
+  }
+  async listTabs() {
+    const { targetInfos } = await this.#cdp().send<{ targetInfos: Target[] }>("Target.getTargets");
+    return targetInfos
+      .filter((t) => t.type === "page")
+      .map((t) => ({
+        id: t.targetId,
+        url: t.url,
+        title: t.title,
+        active: t.targetId === this.#target,
+      }));
+  }
+  async switchTab(id: string) {
+    if (id === this.#target && this.#session) return;
+    const c = this.#cdp();
+    const { sessionId } = await c.send<{ sessionId: string }>("Target.attachToTarget", {
+      targetId: id,
+      flatten: true,
+    });
+    const old = this.#session;
+    this.#clearRefs?.();
+    this.#refs.clear();
+    this.#target = id;
+    this.#session = sessionId;
+    this.#clearRefs = c.on("Page.frameNavigated", sessionId, (p) => {
+      if (!(p.frame as { parentId?: string }).parentId) this.#refs.clear();
+    });
+    await Promise.all([
+      c.send("Page.enable", {}, sessionId),
+      c.send("Page.setLifecycleEventsEnabled", { enabled: true }, sessionId),
+      c.send("Target.activateTarget", { targetId: id }),
+      ...(old ? [c.send("Target.detachFromTarget", { sessionId: old }).catch(() => {})] : []),
+    ]);
+  }
+  async newTab(url = "about:blank", { privateContext = false } = {}) {
+    allowedUrl(url);
+    const browserContextId = privateContext
+      ? (
+          await this.#cdp().send<{ browserContextId: string }>("Target.createBrowserContext", {
+            disposeOnDetach: true,
+          })
+        ).browserContextId
+      : undefined;
+    let id: string | undefined;
+    try {
+      const { targetId } = await this.#cdp().send<{ targetId: string }>("Target.createTarget", {
+        url: "about:blank",
+        browserContextId,
+      });
+      id = targetId;
+      if (browserContextId) this.#contexts.set(id, browserContextId);
+      await this.switchTab(id);
+      if (url !== "about:blank") await this.open(url);
+      return id;
+    } catch (e) {
+      if (id) await this.closeTab(id).catch(() => {});
+      else if (browserContextId)
+        await this.#cdp()
+          .send("Target.disposeBrowserContext", { browserContextId })
+          .catch(() => {});
+      throw e;
+    }
+  }
+  async closeTab(id = this.#target) {
+    if (!id || !(await this.listTabs()).some((t) => t.id === id)) throw new Error("Unknown tab");
+    if (id === this.#target) {
+      const other = (await this.listTabs()).find((t) => t.id !== id);
+      if (other) await this.switchTab(other.id);
+      else await this.newTab();
+    }
+    const browserContextId = this.#contexts.get(id);
+    if (browserContextId) {
+      await this.#cdp().send("Target.disposeBrowserContext", {
+        browserContextId,
+      });
+      this.#contexts.delete(id);
+    } else await this.#cdp().send("Target.closeTarget", { targetId: id });
+    // Chromium drops the target from Target.getTargets a beat after it
+    // acknowledges the close, so wait for the tab to actually go away.
+    const deadline = performance.now() + 5000;
+    while ((await this.listTabs()).some((t) => t.id === id)) {
+      if (performance.now() > deadline) throw new Error("Tab did not close");
+      await NodeTimersPromises.setTimeout(10);
+    }
+  }
+  async open(url: string) {
+    const start = performance.now();
+    const seen = new Set<string>();
+    let expected: string | undefined;
+    let ready!: () => void;
+    const event = new Promise<void>((r) => {
+      ready = r;
+    });
+    const off = this.#cdp().on("Page.lifecycleEvent", this.#session, (p) => {
+      if (p.name !== "DOMContentLoaded") return;
+      const key = `${p.frameId}:${p.loaderId}`;
+      seen.add(key);
+      if (key === expected) ready();
+    });
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      this.#refs.clear();
+      const nav = await this.#page<{
+        loaderId?: string;
+        frameId: string;
+        errorText?: string;
+      }>("Page.navigate", { url: allowedUrl(url) });
+      if (nav.errorText) throw new Error(`Navigation failed: ${nav.errorText}`);
+      expected = `${nav.frameId}:${nav.loaderId}`;
+      if (nav.loaderId && !seen.has(expected))
+        await Promise.race([
+          event,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error("DOMContentLoaded timed out")), 12000);
+          }),
+        ]);
+      await NodeTimersPromises.setTimeout(20);
+      return {
+        ...(await this.evaluate<{ title: string; url: string }>(
+          "({title:document.title,url:location.href})",
+        )),
+        latencyMs: performance.now() - start,
+      };
+    } finally {
+      off();
+      clearTimeout(timer);
+    }
+  }
+  async evaluate<T = unknown>(expression: string): Promise<T> {
+    if (!this.#session) throw new Error("No active tab");
+    return this.#evaluate<T>(expression, this.#session);
+  }
+  async evaluateInTab<T = unknown>(id: string, expression: string): Promise<T> {
+    if (id === this.#target) return this.evaluate<T>(expression);
+    const c = this.#cdp(),
+      { sessionId } = await c.send<{ sessionId: string }>("Target.attachToTarget", {
+        targetId: id,
+        flatten: true,
+      });
+    try {
+      return await this.#evaluate<T>(expression, sessionId);
+    } finally {
+      await c.send("Target.detachFromTarget", { sessionId }).catch(() => {});
+    }
+  }
+  async #evaluate<T>(expression: string, session: string): Promise<T> {
+    const r = await this.#cdp().send<{
+      result: { value: T };
+      exceptionDetails?: { exception?: { description?: string }; text: string };
+    }>("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, session);
+    if (r.exceptionDetails)
+      throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+    return r.result.value;
+  }
+  async read() {
+    const [doc, { nodes }] = await Promise.all([
+      this.evaluate<{ title: string; url: string }>("({title:document.title,url:location.href})"),
+      this.#page<{ nodes: AxNode[] }>("Accessibility.getFullAXTree"),
+    ]);
+    this.#refs.clear();
+    const byId = new Map(nodes.map((n) => [n.nodeId, n]));
+    const lines: string[] = [];
+    const walk = (node: AxNode, depth: number, parentName = "") => {
+      if (lines.length >= 350) return;
+      const role = node.role?.value ?? "",
+        name = message(node.name?.value);
+      const value = message(node.value?.value);
+      const disabled = node.properties?.some(
+        (p) => p.name === "disabled" && p.value.value === true,
+      );
+      const action =
+        interactive.has(role) ||
+        node.properties?.some(
+          (p) => p.name === "focusable" && p.value.value === true && role !== "RootWebArea",
+        );
+      const omit =
+        node.ignored ||
+        ["RootWebArea", "InlineTextBox", "none"].includes(role) ||
+        (!action && (!name || (role === "StaticText" && name === parentName)));
+      if (!omit) {
+        const ref = action && !disabled && node.backendDOMNodeId ? `b${++this.#refSeq}` : "";
+        if (ref) this.#refs.set(ref, node.backendDOMNodeId!);
+        lines.push(
+          `${"  ".repeat(Math.min(depth, 6))}${ref ? `[${ref}] ` : ""}${role} ${name}${value ? ` = ${value}` : ""}${disabled ? " (disabled)" : ""}`.trimEnd(),
+        );
+      }
+      for (const id of node.childIds ?? []) {
+        const child = byId.get(id);
+        if (child) walk(child, depth + Number(!omit), !omit && name ? name : parentName);
+      }
+    };
+    if (nodes[0]) walk(nodes[0], 0);
+    return { ...doc, tree: lines.join("\n"), truncated: lines.length >= 350 };
+  }
+  #backend(ref: string) {
+    const id = this.#refs.get(ref);
+    if (!id) throw new Error(`Stale or unknown ref ${ref}; read the current tab again`);
+    return id;
+  }
+  async click(ref: string) {
+    const backendNodeId = this.#backend(ref);
+    await this.#page("DOM.scrollIntoViewIfNeeded", { backendNodeId });
+    const { object } = await this.#page<{ object: { objectId: string } }>("DOM.resolveNode", {
+      backendNodeId,
+    });
+    try {
+      const { model } = await this.#page<{ model: { border: number[] } }>("DOM.getBoxModel", {
+        backendNodeId,
+      });
+      const q = model.border;
+      if (q.length < 8) throw new Error("Control has no clickable box");
+      const x = (q[0]! + q[2]! + q[4]! + q[6]!) / 4,
+        y = (q[1]! + q[3]! + q[5]! + q[7]!) / 4;
+      const { result } = await this.#page<{ result: { value: boolean } }>(
+        "Runtime.callFunctionOn",
+        {
+          objectId: object.objectId,
+          functionDeclaration:
+            "function(x,y){const hit=this.getRootNode().elementFromPoint(x,y);return this===hit||this.contains(hit)}",
+          arguments: [{ value: x }, { value: y }],
+          returnByValue: true,
+        },
+      );
+      if (!result.value) throw new Error("Control is obscured; refusing to click another element");
+      for (const type of ["mousePressed", "mouseReleased"])
+        await this.#page("Input.dispatchMouseEvent", {
+          type,
+          x,
+          y,
+          button: "left",
+          clickCount: 1,
+        });
+    } finally {
+      await this.#page("Runtime.releaseObject", {
+        objectId: object.objectId,
+      }).catch(() => {});
+    }
+  }
+  async type(ref: string, text: string, { submit = false } = {}) {
+    const backendNodeId = this.#backend(ref);
+    await this.#page("DOM.focus", { backendNodeId });
+    const editable = await this.evaluate<boolean>(
+      "(()=>{let e=document.activeElement;while(e?.shadowRoot?.activeElement)e=e.shadowRoot.activeElement;return !!e&&(e.isContentEditable||e.matches('textarea:not(:read-only),input:not(:read-only)'))})()",
+    );
+    if (!editable) throw new Error("Ref is not an editable field");
+    await this.#page("Input.insertText", { text });
+    if (submit)
+      for (const type of ["keyDown", "keyUp"])
+        await this.#page("Input.dispatchKeyEvent", {
+          type,
+          key: "Enter",
+          code: "Enter",
+          windowsVirtualKeyCode: 13,
+          ...(type === "keyDown" ? { text: "\r" } : {}),
+        });
+  }
+  async scroll(direction: "up" | "down" | "left" | "right", amount = 550) {
+    if (
+      !["up", "down", "left", "right"].includes(direction) ||
+      !Number.isFinite(amount) ||
+      amount < 0
+    )
+      throw new Error("Invalid scroll");
+    const n = Math.min(amount, 10000) * (["up", "left"].includes(direction) ? -1 : 1);
+    return this.evaluate(
+      `(()=>{window.scrollBy({${["up", "down"].includes(direction) ? "top" : "left"}:${n},behavior:"instant"});return {x:scrollX,y:scrollY}})()`,
+    );
+  }
+  async screenshot({ fullPage = false } = {}) {
+    const metrics = fullPage
+      ? await this.#page<{ cssContentSize: { width: number; height: number } }>(
+          "Page.getLayoutMetrics",
+        )
+      : null;
+    if (metrics && metrics.cssContentSize.width * metrics.cssContentSize.height > 40000000)
+      throw new Error("Full page exceeds 40 megapixels");
+    const { data } = await this.#page<{ data: string }>("Page.captureScreenshot", {
+      format: "png",
+      captureBeyondViewport: fullPage,
+      ...(metrics ? { clip: { x: 0, y: 0, ...metrics.cssContentSize, scale: 1 } } : {}),
+    });
+    return Buffer.from(data, "base64");
+  }
+}

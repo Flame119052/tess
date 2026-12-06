@@ -496,27 +496,6 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
           yield* guard(args.endpoint.name, AuthSettingsWriteScope);
           return yield* voiceProfiles.clearAll;
         }),
-      )
-      .handle(
-        "failoverStatus",
-        Effect.fn("environment.voice.failoverStatus")(function* (args) {
-          yield* guard(args.endpoint.name);
-          return yield* voiceModules.failoverStatus;
-        }),
-      )
-      .handle(
-        "failoverHeartbeat",
-        Effect.fn("environment.voice.failoverHeartbeat")(function* (args) {
-          yield* guard(args.endpoint.name);
-          return yield* voiceModules.recordFailoverHeartbeat(args.payload);
-        }),
-      )
-      .handle(
-        "resetFailover",
-        Effect.fn("environment.voice.resetFailover")(function* (args) {
-          yield* guard(args.endpoint.name);
-          return yield* voiceModules.resetFailover;
-        }),
       );
   }),
 ).pipe(Layer.provide(bodyLimit), Layer.provide(SpeechPostProcessing.layer));

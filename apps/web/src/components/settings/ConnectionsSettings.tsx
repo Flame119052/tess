@@ -10,6 +10,7 @@ import { T, useGT, useMessages, Var } from "gt-react";
 import {
   AuthAccessReadScope,
   AuthAccessWriteScope,
+  AuthOrchestrationOperateScope,
   AuthEnvironmentMaintainScope,
   allowsPreviewTunnel,
   isManagedSettingPath,
@@ -43,6 +44,7 @@ import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsL
 import { ManagedByOrganization } from "../ManagedPolicy";
 import { LocalEnvironmentSetting } from "./LocalEnvironmentSetting";
 import { useSearchableSetting } from "./settingsSearch";
+import { IdentityVerificationSettings } from "./IdentityVerificationSettings";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { EnvironmentsMap } from "./EnvironmentsMap";
@@ -417,6 +419,10 @@ function ConnectionsSettingsContent({
   );
   const canReadAccess = useEnvironmentScope(accessEnvironmentId, AuthAccessReadScope);
   const canWriteAccess = useEnvironmentScope(accessEnvironmentId, AuthAccessWriteScope);
+  const canOperateIdentity = useEnvironmentScope(
+    accessEnvironmentId,
+    AuthOrchestrationOperateScope,
+  );
   const canMaintain = useEnvironmentScope(accessEnvironmentId, AuthEnvironmentMaintainScope);
   const canManageLocalBackend = isPrimaryAccess && !isLocalEnvironmentDisabled() && canMaintain;
   const showsAccess = view === "access";
@@ -1362,6 +1368,13 @@ function ConnectionsSettingsContent({
               </details>
             ) : null}
           </SettingsSection>
+
+          <IdentityVerificationSettings
+            environmentId={accessEnvironmentId}
+            canManage={canWriteAccess}
+            canVerify={canOperateIdentity}
+            updateSettings={updateAccessSettings}
+          />
 
           {canReadAccess || canWriteAccess ? (
             <FoldedSettingsSection

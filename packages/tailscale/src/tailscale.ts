@@ -148,9 +148,20 @@ const TailscaleStatusSelf = Schema.Struct({
   CapMap: Schema.optional(Schema.Unknown),
 });
 
+const TailscalePeerJson = Schema.Struct({
+  ID: Schema.optional(Schema.Unknown),
+  HostName: Schema.optional(Schema.Unknown),
+  DNSName: Schema.optional(Schema.Unknown),
+  OS: Schema.optional(Schema.Unknown),
+  TailscaleIPs: Schema.optional(Schema.Unknown),
+  Online: Schema.optional(Schema.Unknown),
+  Tags: Schema.optional(Schema.Unknown),
+});
+
 const TailscaleStatusJson = Schema.Struct({
   BackendState: Schema.optional(Schema.Unknown),
   Self: Schema.optional(TailscaleStatusSelf),
+  Peer: Schema.optional(Schema.Unknown),
 });
 
 export type TailscaleStatusJson = typeof TailscaleStatusJson.Type;
@@ -241,6 +252,84 @@ export const parseTailscaleStatus = (
     }),
   );
 
+export type TailscaleNodePlatform =
+  | "macos"
+  | "windows"
+  | "linux"
+  | "server"
+  | "box"
+  | "phone_or_tablet"
+  | "unknown";
+
+export interface TailscalePeerNode {
+  readonly nodeId: string;
+  readonly hostName: string;
+  readonly tailscaleName: string;
+  readonly os: string;
+  readonly platform: TailscaleNodePlatform;
+  readonly addresses: readonly string[];
+  readonly online: boolean;
+  readonly isSelf: boolean;
+  readonly tags: readonly string[];
+}
+
+export function tailscaleNodePlatform(
+  os: string,
+  tags: readonly string[] = [],
+): TailscaleNodePlatform {
+  const value = os.toLowerCase();
+  if (value.includes("ios") || value.includes("android")) return "phone_or_tablet";
+  if (value.includes("macos") || value.includes("darwin")) return "macos";
+  if (value.includes("windows")) return "windows";
+  if (value.includes("linux"))
+    return tags.some((tag) => tag.includes("server")) ? "server" : "linux";
+  if (value.length === 0) return "unknown";
+  return "box";
+}
+
+const decodeTailscalePeer = Schema.decodeUnknownSync(TailscalePeerJson);
+
+const peerNodesFromStatus = (parsed: TailscaleStatusJson): readonly TailscalePeerNode[] => {
+  const rawPeers = parsed.Peer;
+  if (typeof rawPeers !== "object" || rawPeers === null || Array.isArray(rawPeers)) return [];
+  const nodes: TailscalePeerNode[] = [];
+  for (const value of Object.values(rawPeers)) {
+    const peer = decodeTailscalePeer(value);
+    const strings = (input: unknown) =>
+      Array.isArray(input) ? input.filter((x): x is string => typeof x === "string") : [];
+    const hostName =
+      typeof peer.HostName === "string" && peer.HostName.trim().length > 0
+        ? peer.HostName.trim()
+        : "unknown";
+    const dnsName =
+      typeof peer.DNSName === "string" ? peer.DNSName.trim().replace(/\.$/u, "") : hostName;
+    const tags = strings(peer.Tags);
+    const os = typeof peer.OS === "string" ? peer.OS : "";
+    nodes.push({
+      nodeId: typeof peer.ID === "string" && peer.ID.length > 0 ? peer.ID : dnsName,
+      hostName,
+      tailscaleName: dnsName,
+      os,
+      platform: tailscaleNodePlatform(os, tags),
+      addresses: strings(peer.TailscaleIPs),
+      online: peer.Online === true,
+      isSelf: false,
+      tags,
+    });
+  }
+  return nodes;
+};
+
+export const parseTailscalePeers = (
+  rawStatusJson: string,
+): Effect.Effect<readonly TailscalePeerNode[], TailscaleStatusParseError> =>
+  decodeTailscaleStatusJson(rawStatusJson).pipe(
+    Effect.mapError((cause) => new TailscaleStatusParseError({ cause })),
+    Effect.map((parsed) =>
+      peerNodesFromStatus(parsed).filter((node) => node.platform !== "phone_or_tablet"),
+    ),
+  );
+
 const readTailscaleOutput = Effect.fn("tailscale.readTailscaleOutput")(function* (
   subcommand: "status" | "serve" | "debug",
   args: readonly string[],
@@ -306,6 +395,11 @@ const readTailscaleOutput = Effect.fn("tailscale.readTailscaleOutput")(function*
 
 export const readTailscaleStatus = readTailscaleOutput("status", ["status", "--json"]).pipe(
   Effect.flatMap(parseTailscaleStatus),
+);
+
+/** Read-only tailnet peer discovery. This only runs `tailscale status --json`; it never mutates Tailscale state. */
+export const readTailscalePeers = readTailscaleOutput("status", ["status", "--json"]).pipe(
+  Effect.flatMap(parseTailscalePeers),
 );
 
 const TailscaleExitNodeJson = Schema.Struct({

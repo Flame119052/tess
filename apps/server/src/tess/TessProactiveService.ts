@@ -1,4 +1,5 @@
 import {
+  type TessEntityProactiveState,
   type TessProactiveEvaluateRequest,
   type TessProactiveEvaluateResponse,
   type TessProactiveEvent,
@@ -66,6 +67,8 @@ export class TessProactiveService extends Context.Service<
     readonly restore: (
       suggestionId: string,
     ) => Effect.Effect<TessProactiveSuggestion, TessProactiveError>;
+    readonly exportState: Effect.Effect<TessEntityProactiveState>;
+    readonly importState: (state: TessEntityProactiveState) => Effect.Effect<void>;
     readonly events: Stream.Stream<TessProactiveEvent>;
   }
 >()("t3/tess/TessProactiveService") {}
@@ -106,6 +109,18 @@ export const layer = Layer.effect(
           rateLimitedUntil,
         };
       },
+    );
+
+    const exportState: TessProactiveService["Service"]["exportState"] = Ref.get(stateRef);
+
+    const importState: TessProactiveService["Service"]["importState"] = Effect.fn(
+      "TessProactiveService.importState",
+    )((next) =>
+      Ref.set(stateRef, {
+        suggestions: [...next.suggestions],
+        lastCreatedMs: next.lastCreatedMs,
+        nextId: next.nextId,
+      }),
     );
 
     const evaluate: TessProactiveService["Service"]["evaluate"] = Effect.fn(
@@ -188,6 +203,8 @@ export const layer = Layer.effect(
 
     return TessProactiveService.of({
       list,
+      exportState,
+      importState,
       evaluate,
       dismiss: Effect.fn("TessProactiveService.dismiss")((suggestionId: string) =>
         update(suggestionId, true),

@@ -27,6 +27,7 @@ import { Route as ChatSettingsWorktreesRouteImport } from './routes/_chat.settin
 import { Route as ChatSettingsVoiceRouteImport } from './routes/_chat.settings.voice'
 import { Route as ChatSettingsThreadsRouteImport } from './routes/_chat.settings.threads'
 import { Route as ChatSettingsTessRouteImport } from './routes/_chat.settings.tess'
+import { Route as ChatSettingsTessMachinesRouteImport } from './routes/_chat.settings.tess-machines'
 import { Route as ChatSettingsStorageRouteImport } from './routes/_chat.settings.storage'
 import { Route as ChatSettingsSourceControlRouteImport } from './routes/_chat.settings.source-control'
 import { Route as ChatSettingsSnapShotRouteImport } from './routes/_chat.settings.snap-shot'
@@ -145,6 +146,12 @@ const ChatSettingsTessRoute = ChatSettingsTessRouteImport.update({
   path: '/tess',
   getParentRoute: () => ChatSettingsRoute,
 } as any)
+const ChatSettingsTessMachinesRoute =
+  ChatSettingsTessMachinesRouteImport.update({
+    id: '/tess-machines',
+    path: '/tess-machines',
+    getParentRoute: () => ChatSettingsRoute,
+  } as any)
 const ChatSettingsStorageRoute = ChatSettingsStorageRouteImport.update({
   id: '/storage',
   path: '/storage',
@@ -329,6 +336,7 @@ export interface FileRoutesByFullPath {
   '/settings/source-control': typeof ChatSettingsSourceControlRoute
   '/settings/storage': typeof ChatSettingsStorageRoute
   '/settings/tess': typeof ChatSettingsTessRoute
+  '/settings/tess-machines': typeof ChatSettingsTessMachinesRoute
   '/settings/threads': typeof ChatSettingsThreadsRoute
   '/settings/voice': typeof ChatSettingsVoiceRoute
   '/settings/worktrees': typeof ChatSettingsWorktreesRoute
@@ -375,6 +383,7 @@ export interface FileRoutesByTo {
   '/settings/source-control': typeof ChatSettingsSourceControlRoute
   '/settings/storage': typeof ChatSettingsStorageRoute
   '/settings/tess': typeof ChatSettingsTessRoute
+  '/settings/tess-machines': typeof ChatSettingsTessMachinesRoute
   '/settings/threads': typeof ChatSettingsThreadsRoute
   '/settings/voice': typeof ChatSettingsVoiceRoute
   '/settings/worktrees': typeof ChatSettingsWorktreesRoute
@@ -423,6 +432,7 @@ export interface FileRoutesById {
   '/_chat/settings/source-control': typeof ChatSettingsSourceControlRoute
   '/_chat/settings/storage': typeof ChatSettingsStorageRoute
   '/_chat/settings/tess': typeof ChatSettingsTessRoute
+  '/_chat/settings/tess-machines': typeof ChatSettingsTessMachinesRoute
   '/_chat/settings/threads': typeof ChatSettingsThreadsRoute
   '/_chat/settings/voice': typeof ChatSettingsVoiceRoute
   '/_chat/settings/worktrees': typeof ChatSettingsWorktreesRoute
@@ -471,6 +481,7 @@ export interface FileRouteTypes {
     | '/settings/source-control'
     | '/settings/storage'
     | '/settings/tess'
+    | '/settings/tess-machines'
     | '/settings/threads'
     | '/settings/voice'
     | '/settings/worktrees'
@@ -517,6 +528,7 @@ export interface FileRouteTypes {
     | '/settings/source-control'
     | '/settings/storage'
     | '/settings/tess'
+    | '/settings/tess-machines'
     | '/settings/threads'
     | '/settings/voice'
     | '/settings/worktrees'
@@ -564,6 +576,7 @@ export interface FileRouteTypes {
     | '/_chat/settings/source-control'
     | '/_chat/settings/storage'
     | '/_chat/settings/tess'
+    | '/_chat/settings/tess-machines'
     | '/_chat/settings/threads'
     | '/_chat/settings/voice'
     | '/_chat/settings/worktrees'
@@ -707,6 +720,13 @@ declare module '@tanstack/react-router' {
       path: '/tess'
       fullPath: '/settings/tess'
       preLoaderRoute: typeof ChatSettingsTessRouteImport
+      parentRoute: typeof ChatSettingsRoute
+    }
+    '/_chat/settings/tess-machines': {
+      id: '/_chat/settings/tess-machines'
+      path: '/tess-machines'
+      fullPath: '/settings/tess-machines'
+      preLoaderRoute: typeof ChatSettingsTessMachinesRouteImport
       parentRoute: typeof ChatSettingsRoute
     }
     '/_chat/settings/storage': {
@@ -927,6 +947,7 @@ interface ChatSettingsRouteChildren {
   ChatSettingsSourceControlRoute: typeof ChatSettingsSourceControlRoute
   ChatSettingsStorageRoute: typeof ChatSettingsStorageRoute
   ChatSettingsTessRoute: typeof ChatSettingsTessRoute
+  ChatSettingsTessMachinesRoute: typeof ChatSettingsTessMachinesRoute
   ChatSettingsThreadsRoute: typeof ChatSettingsThreadsRoute
   ChatSettingsVoiceRoute: typeof ChatSettingsVoiceRoute
   ChatSettingsWorktreesRoute: typeof ChatSettingsWorktreesRoute
@@ -958,6 +979,7 @@ const ChatSettingsRouteChildren: ChatSettingsRouteChildren = {
   ChatSettingsSourceControlRoute: ChatSettingsSourceControlRoute,
   ChatSettingsStorageRoute: ChatSettingsStorageRoute,
   ChatSettingsTessRoute: ChatSettingsTessRoute,
+  ChatSettingsTessMachinesRoute: ChatSettingsTessMachinesRoute,
   ChatSettingsThreadsRoute: ChatSettingsThreadsRoute,
   ChatSettingsVoiceRoute: ChatSettingsVoiceRoute,
   ChatSettingsWorktreesRoute: ChatSettingsWorktreesRoute,

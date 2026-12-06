@@ -65,6 +65,23 @@ import { ttsEventsRouteLayer } from "./speech/ttsEvents.ts";
 import { voiceProfileEventsRouteLayer } from "./speech/voiceProfileEvents.ts";
 // tess: Tess's fast server-side agent runtime
 import * as TessHttp from "./tess/http.ts";
+import * as TessCallerDeviceBridge from "./tess/TessCallerDeviceBridge.ts";
+import * as TessCallerDeviceGrants from "./tess/callerDevices/TessCallerDeviceGrants.ts";
+import * as TessCallerDeviceRemote from "./tess/callerDevices/TessCallerDeviceRemote.ts";
+import * as TessCallerDevicesHttp from "./tess/callerDevices/http.ts";
+import * as TessDeviceToolRouter from "./tess/callerDevices/TessDeviceToolRouter.ts";
+import * as TessLocalDevices from "./tess/callerDevices/TessLocalDevices.ts";
+import * as TessBrowserHttp from "./tess/browserHttp.ts";
+import { layerTessBrowserToolRegistration } from "./tess/TessBrowserTools.ts";
+import { layerTessScreenToolRegistration } from "./tess/TessScreenTools.ts";
+import { layerTessExtensionToolRegistration } from "./tess/TessExtensionTools.ts";
+import { layerTessComputerUseToolRegistration } from "./tess/TessComputerUseTools.ts";
+import * as ComputerUseService from "./computerUse/ComputerUseService.ts";
+import * as BrowserExtensionService from "./browserExtension/BrowserExtensionService.ts";
+import * as TessBrowserService from "./tess/TessBrowserService.ts";
+import { layerTessWorkerToolRegistration } from "./tess/TessWorkerTools.ts";
+import * as TessWorkerService from "./tess/TessWorkerService.ts";
+import * as TessWorkersHttp from "./tess/workersHttp.ts";
 import * as TessModelClient from "./tess/TessModelClient.ts";
 import * as TessContextService from "./tess/TessContextService.ts";
 import * as TessIntentDecisionService from "./tess/TessIntentDecisionService.ts";
@@ -92,6 +109,10 @@ import * as TessHomeHttp from "./tess/home/http.ts";
 import * as TessMindService from "./tess/mind/TessMindService.ts";
 import * as TessNotificationService from "./tess/TessNotificationService.ts";
 import * as TessPrivacyService from "./tess/TessPrivacyService.ts";
+import * as TessEntityAuthService from "./tess/entity/TessEntityAuthService.ts";
+import * as TessEntityRuntime from "./tess/entity/TessEntityRuntime.ts";
+import * as TessEntityStateProvider from "./tess/entity/TessEntityStateProvider.ts";
+import * as TessEntityTransport from "./tess/entity/TessEntityTransport.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
@@ -130,6 +151,7 @@ import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrid
 import * as TerminalManager from "./terminal/Manager.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
 import * as TessKernel from "./tess/TessKernelService.ts";
+import * as OrchestratorMcpService from "./mcp/OrchestratorMcpService.ts";
 import * as PeerForwarding from "./peer/PeerForwarding.ts";
 import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
@@ -154,6 +176,7 @@ import * as ProcessRunner from "./processRunner.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as Keybindings from "./keybindings.ts";
+import * as IdentityVerification from "./identity/IdentityVerificationService.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
 import * as ServerSettings from "./serverSettings.ts";
@@ -175,6 +198,9 @@ import * as T3ProjectFileLoader from "./project/T3ProjectFileLoader.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as WorkspaceFolders from "./workspace/WorkspaceFolders.ts";
+import * as BackgroundWorkspaceService from "./workspace/background/BackgroundWorkspaceService.ts";
+import * as ScreenControlService from "./screen/ScreenControlService.ts";
+import * as TessWorkspaceNative from "./workspace/background/TessWorkspaceNative.ts";
 import * as LayoutCommandApprovals from "./workspace/LayoutCommandApprovals.ts";
 import * as LayoutCommandApprovalWrites from "./workspace/LayoutCommandApprovalWrites.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
@@ -552,6 +578,10 @@ const layerWorkspace = Layer.mergeAll(
   WorkspaceFolders.layer.pipe(
     Layer.provide(Layer.merge(ProjectStore.layer, TaskFolderStore.layer)),
   ),
+  BackgroundWorkspaceService.layer.pipe(
+    Layer.provide(Layer.merge(TessWorkspaceNative.layer, PreviewAutomationBroker.layer)),
+  ),
+  ScreenControlService.layer.pipe(Layer.provide(TessWorkspaceNative.layer)),
 );
 
 const layerProjectFaviconResolver = ProjectFaviconResolver.layer.pipe(
@@ -676,6 +706,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ),
   layerThreadPullRequestWorker,
   KeepAwake.layer,
+  IdentityVerification.layer,
   Layer.effectDiscard(
     Effect.gen(function* () {
       const service = yield* PullRequestSyncReactor.PullRequestSyncReactor;
@@ -777,6 +808,7 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
       ),
     ),
   ),
+  Layer.provideMerge(PreviewAutomationBroker.layer),
   Layer.provideMerge(layerWorkspace),
   Layer.provideMerge(ProjectEnrichmentService.layer),
   Layer.provideMerge(Layer.mergeAll(NativeAppIconResolver.layer, layerProjectFaviconResolver)),
@@ -813,8 +845,44 @@ const layerCommandReadiness = HttpRouter.middleware(
   { global: true },
 );
 
-// tess: the fast runtime with its model client, tools, trace log, idle-session lifecycle, and the
-// subscription adapter that runs turns through an already-connected provider CLI.
+const layerTessPeerServices = Layer.mergeAll(
+  PeerForwarding.layer,
+  PeerThreadRelay.layer,
+  PeerClientPairing.layer,
+).pipe(
+  Layer.provideMerge(PeerMcpClient.layer),
+  Layer.provideMerge(PeerLinks.layer),
+  Layer.provide(layerRuntimeCoreDependencies),
+);
+
+const layerTessOrchestrator = OrchestratorMcpService.layer.pipe(
+  Layer.provide(layerRuntimeCoreDependencies),
+  Layer.provide(
+    ProviderAdapterRegistry.layerFromProviderInstanceRegistry.pipe(
+      Layer.provide(layerRuntimeCoreDependencies),
+    ),
+  ),
+  Layer.provide(
+    RemoteDelegation.layer.pipe(
+      Layer.provide(ProjectionStoreV2.layer),
+      Layer.provide(layerTessPeerServices),
+    ),
+  ),
+);
+
+const layerTessWorker = TessWorkerService.layer.pipe(
+  Layer.provide(layerTessOrchestrator),
+  Layer.provide(layerTessPeerServices),
+  Layer.provide(layerRuntimeCoreDependencies),
+);
+
+const layerTessComputerUse = ComputerUseService.layer.pipe(
+  Layer.provide(TessBrowserService.layer),
+  Layer.provideMerge(BrowserExtensionService.layer),
+  Layer.provideMerge(layerWorkspace),
+  Layer.provideMerge(layerTessWorker),
+);
+
 const layerTessMemory = TessMemoryService.layer.pipe(Layer.provide(TessKernel.layer));
 const layerTessPersonalMemory = TessPersonalMemoryService.layer.pipe(
   Layer.provide(TessKernel.layer),
@@ -871,14 +939,53 @@ const layerTessContext = TessContextService.layer.pipe(
   Layer.provide(layerTessActivityAwareness),
   Layer.provide(layerTessMind),
 );
-const layerTessTools = TessToolRegistry.layer.pipe(
+const layerTessToolRegistry = TessToolRegistry.layer.pipe(
+  Layer.provide(layerPullRequestService.pipe(Layer.provide(RuntimeLayer.layerProjectService))),
+  Layer.provide(layerRuntimeCoreDependencies),
   Layer.provide(TessKernel.layer),
   Layer.provide(layerTessActivityAwareness),
   Layer.provide(layerTessMind),
 );
-const layerTessRuntimeCore = TessRuntimeService.layer.pipe(
+
+// tess: the caller-device bridge. A host borrows the calling computer's devices over its peer
+// link; the caller's own grant service decides every use.
+const layerTessLocalDevices = TessLocalDevices.layer.pipe(
+  Layer.provide(BrowserExtensionService.layer),
+);
+const layerTessCallerDeviceRemote = TessCallerDeviceRemote.layer.pipe(
+  Layer.provide(PeerLinks.layer),
+);
+const layerTessDeviceToolRouter = TessDeviceToolRouter.layer.pipe(
+  Layer.provide(layerTessLocalDevices),
+  Layer.provide(layerTessCallerDeviceRemote),
+);
+const layerTessCallerDeviceGrants = TessCallerDeviceGrants.layer.pipe(
+  Layer.provide(layerTessLocalDevices),
+);
+const layerTessCallerDeviceBridge = TessCallerDeviceBridge.layer.pipe(
+  Layer.provide(layerTessCallerDeviceRemote),
+);
+
+// tess: speaker evidence for spoken confirmations, shared by the runtime and the speech routes.
+const layerTessSpeakerIdentity = TessSpeakerIdentityPolicy.layerFromVoiceProfiles.pipe(
+  Layer.provideMerge(VoiceProfileService.layer.pipe(Layer.provide(layerServerSettings))),
+);
+
+// tess: the fast runtime with its model client, tools, trace log, idle-session lifecycle, and the
+// subscription adapter that runs turns through an already-connected provider CLI.
+const layerTessRuntimeCore = Layer.mergeAll(
+  TessRuntimeService.layer,
+  layerTessWorkerToolRegistration,
+  layerTessBrowserToolRegistration,
+  layerTessScreenToolRegistration,
+  layerTessExtensionToolRegistration,
+  layerTessComputerUseToolRegistration,
+).pipe(
   Layer.provide(TessModelClient.layer),
-  Layer.provide(layerTessTools),
+  Layer.provideMerge(layerTessWorker),
+  Layer.provideMerge(TessBrowserService.layer),
+  Layer.provideMerge(BrowserExtensionService.layer),
+  Layer.provide(layerTessToolRegistry),
   Layer.provide(TessTraceRecorder.layer),
   Layer.provide(TessSessionLifecycle.layer),
   Layer.provide(TessSubscriptionAdapter.layerFromProviderInstanceRegistry),
@@ -889,6 +996,11 @@ const layerTessRuntimeCore = TessRuntimeService.layer.pipe(
   Layer.provide(layerTessSessionArchives),
   Layer.provide(layerTessMind),
   Layer.provide(layerTessPrivacy),
+  Layer.provide(layerTessSpeakerIdentity),
+  Layer.provide(layerTessDeviceToolRouter),
+  Layer.provide(layerTessCallerDeviceBridge),
+  Layer.provide(TessEntityAuthService.layer),
+  Layer.provideMerge(layerTessComputerUse),
 );
 const layerTessIntentModel = TessIntentDecisionService.layerTessIntentModel.pipe(
   Layer.provide(TessModelClient.layer),
@@ -918,13 +1030,13 @@ const layerTessMindIdle = TessMindIdleScheduler.layer.pipe(
   Layer.provide(layerHostPowerMonitor),
   Layer.provide(layerBackground),
 );
-const layerTessSpeakerIdentity = TessSpeakerIdentityPolicy.layerFromVoiceProfiles.pipe(
-  Layer.provideMerge(VoiceProfileService.layer.pipe(Layer.provide(layerServerSettings))),
-);
-
 const layerTessRuntime = Layer.mergeAll(
+  TessKernel.layer,
   layerTessRuntimeCore,
   layerTessMind,
+  layerTessCallerDeviceBridge,
+  layerTessCallerDeviceGrants,
+  layerTessToolRegistry,
   layerTessMemory,
   layerTessPersonalMemory,
   layerTessDream,
@@ -942,6 +1054,20 @@ const layerTessRuntime = Layer.mergeAll(
   layerTessMindPrivacy,
   layerTessHome,
   layerTessHomePrivacy,
+).pipe(
+  // Tess's tools and live awareness borrow the server's thread/project/provider services. Feed
+  // those dependencies into the Tess graph itself; sibling route providers are not visible to it.
+  Layer.provide(layerRuntimeDependencies),
+);
+
+// The entity layer is the ownership spine around the runtime. Its state provider borrows the
+// same memoized runtime services supplied to the routes below; it does not create a second Tess.
+const layerTessEntity = TessEntityRuntime.layerProduction.pipe(
+  Layer.provide(TessEntityStateProvider.layerRuntimeStateProvider),
+  Layer.provide(TessEntityTransport.layerHttp),
+  Layer.provide(layerTessRuntime),
+  Layer.provide(PeerLinks.layer),
+  Layer.provide(layerRuntimeDependencies),
 );
 
 const layerSpeechServices = Layer.mergeAll(
@@ -992,7 +1118,11 @@ const layerMakeRoutes = Layer.mergeAll(
     TessHttp.layer,
     TessMindHttp.layer,
     TessHomeHttp.layer,
+    TessWorkersHttp.layer,
+    TessBrowserHttp.layer,
+    TessCallerDevicesHttp.layer,
   ),
+  ProviderAutoUpdater.layer,
   McpHttpServer.layer.pipe(
     Layer.provide(TessKernel.layer), // tess: database lifetime belongs to this server.
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
@@ -1003,43 +1133,51 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.effectDiscard(
     RemoteDelegation.RemoteDelegation.pipe(Effect.flatMap((remote) => remote.start())),
   ),
-  ProviderAutoUpdater.layer,
-).pipe(
-  Layer.provide(
-    PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
-  ),
-  // delegate_task to a linked environment, from /mcp and the follower above.
-  Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
-  // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
-  Layer.provide(PeerLinkRequests.layer),
-  // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
-  Layer.provide(layerPullRequestService),
-  Layer.provide(layerThreadIssueService),
-  Layer.provide(layerIssueService),
-  // The same activity instance RunExecutionService reports to, by layer memoization.
-  Layer.provide(
-    ServerBrowser.layer.pipe(
-      Layer.provide(Layer.merge(DesktopBrowserChannel.layer, PreviewAgentActivity.layer)),
+)
+  .pipe(
+    Layer.provide(
+      PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
     ),
-  ),
-  Layer.provide(PreviewBrowser.layer),
-  // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
-  Layer.provide(
-    Layer.mergeAll(PeerForwarding.layer, PeerThreadRelay.layer, PeerClientPairing.layer).pipe(
-      Layer.provideMerge(PeerMcpClient.layer),
-      Layer.provideMerge(PeerLinks.layer),
+    // delegate_task to a linked environment, from /mcp and the follower above.
+    Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
+    // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
+    Layer.provide(PeerLinkRequests.layer),
+    // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
+    Layer.provide(layerPullRequestService),
+    Layer.provide(layerThreadIssueService),
+    Layer.provide(layerIssueService),
+    // The same activity instance RunExecutionService reports to, by layer memoization.
+    Layer.provide(
+      ServerBrowser.layer.pipe(
+        Layer.provide(Layer.merge(DesktopBrowserChannel.layer, PreviewAgentActivity.layer)),
+      ),
     ),
-  ),
-  Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
-  Layer.provideMerge(layerTessRuntime),
-  Layer.provide(layerServerSettings),
-  Layer.provide(PreviewAutomationBroker.layer),
-  Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
-  Layer.provide(ProviderMaintenanceRunner.layer),
-  Layer.provide(layerCommandReadiness),
-  Layer.provide(ServerHttp.layerBrowserApiCors),
-  Layer.provide(ServerHttp.layerHttpCompression),
-);
+    Layer.provide(PreviewBrowser.layer),
+    // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
+    Layer.provide(
+      Layer.mergeAll(PeerForwarding.layer, PeerThreadRelay.layer, PeerClientPairing.layer).pipe(
+        Layer.provideMerge(PeerMcpClient.layer),
+        Layer.provideMerge(PeerLinks.layer),
+      ),
+    ),
+    Layer.provideMerge(layerSpeechServices),
+    Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
+    // Tess services are part of the router context: request handlers and optional MCP tools read
+    // them while HttpRouter.serve builds the application. The same memoized layers are also exposed
+    // to sibling server services below.
+    Layer.provideMerge(layerTessRuntime),
+    Layer.provideMerge(layerTessEntity),
+    Layer.provideMerge(TessEntityAuthService.layer),
+  )
+  .pipe(
+    Layer.provide(layerServerSettings),
+    Layer.provide(PreviewAutomationBroker.layer),
+    Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
+    Layer.provide(ProviderMaintenanceRunner.layer),
+    Layer.provide(layerCommandReadiness),
+    Layer.provide(ServerHttp.layerBrowserApiCors),
+    Layer.provide(ServerHttp.layerHttpCompression),
+  );
 
 const layerMakeServer = Layer.unwrap(
   Effect.gen(function* () {
@@ -1291,6 +1429,7 @@ const layerMakeServer = Layer.unwrap(
           Layer.provide(ServerEnvironment.layer.pipe(Layer.provide(ServerSecretStore.layer))),
         ),
       ),
+      Layer.provide(layerLauncher),
       Layer.provide(layerActivation),
       Layer.provideMerge(layerHttpServer),
       Layer.provide(DatabaseMigrationProgress.layer),

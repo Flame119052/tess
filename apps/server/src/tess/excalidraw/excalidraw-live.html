@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Tess / Live drawing</title>
+  <style>
+    :root {
+      --paper: #fcfaf3;
+      --ink: #1c3335;
+      --muted: #52695e;
+      --rule: #c2cebd;
+      --accent: #ad562d;
+      color-scheme: light;
+    }
+    :root[data-theme="dark"] {
+      --paper: #142125;
+      --ink: #e9f2eb;
+      --muted: #bbd0c2;
+      --rule: #456457;
+      --accent: #ecc091;
+      color-scheme: dark;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(circle, var(--rule) 0.6px, transparent 0.8px) 0 0/17px 17px,
+        var(--paper);
+      color: var(--ink);
+      font:
+        15px Georgia,
+        serif;
+    }
+    main {
+      max-width: 1600px;
+      margin: auto;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      padding: clamp(18px, 4vw, 64px);
+    }
+    header,
+    footer {
+      border-block: 1px solid var(--rule);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 13px 0;
+    }
+    .small {
+      font:
+        600 12px/1.5 Menlo,
+        Consolas,
+        monospace;
+      letter-spacing: 0.11em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    header b {
+      color: var(--accent);
+    }
+    h1 {
+      margin: 29px 0 12px;
+      font:
+        normal clamp(30px, 4.5vw, 72px)/1.07 Georgia,
+        serif;
+      letter-spacing: -0.045em;
+      overflow-wrap: anywhere;
+    }
+    #drawing {
+      flex: 1;
+      display: grid;
+      align-items: center;
+      min-height: 300px;
+      padding: 20px 0;
+      overflow: auto;
+    }
+    #drawing svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      max-height: 67vh;
+      margin: auto;
+    }
+    footer {
+      border-bottom: 0;
+    }
+    .live:before {
+      content: "";
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      background: #498162;
+      border-radius: 50%;
+      margin-right: 8px;
+    }
+    @media (max-width: 650px) {
+      #drawing {
+        display: block;
+      }
+      #drawing svg {
+        min-width: 680px;
+      }
+      .small {
+        font-size: 10px;
+      }
+      header,
+      footer {
+        gap: 16px;
+      }
+    }
+  </style>
+  <main>
+    <header class="small">
+      <span><b>Tess</b> &nbsp;/&nbsp; Field notes</span><span class="live">Live board</span>
+    </header>
+    <h1 id="title"></h1>
+    <div id="drawing"></div>
+    <footer class="small"><span>Working diagram</span><span id="count"></span></footer>
+  </main>
+  <script>
+    function render({ title, theme, svg, nodes, links, revision }) {
+      document.documentElement.dataset.theme = theme;
+      document.title = title + " / Tess";
+      document.querySelector("#title").textContent = title;
+      const doc = new DOMParser().parseFromString(svg, "image/svg+xml");
+      if (doc.querySelector("parsererror")) throw Error("Invalid diagram SVG");
+      document
+        .querySelector("#drawing")
+        .replaceChildren(document.importNode(doc.documentElement, true));
+      document.querySelector("#count").textContent = `${nodes} ideas   /   ${links} links`;
+      document.documentElement.dataset.revision = String(revision);
+      return revision;
+    }
+    window.tessRender = render;
+    fetch("state", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((s) => {
+        if (!document.documentElement.dataset.revision) render(s);
+      });
+  </script>
+</html>

@@ -48,6 +48,10 @@
       // knip run beside it in check:changed must not report.
       "ignore": [".knip-test-*/**"],
     },
+    "apps/browser-extension": {
+      // Chrome loads the service worker and popup through manifest.json/popup.html.
+      "entry": ["background.js!", "popup.js"],
+    },
     "apps/server": {
       // Vite+ pack entries and the launcher used by installed background services.
       "entry": [

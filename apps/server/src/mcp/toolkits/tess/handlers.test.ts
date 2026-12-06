@@ -151,6 +151,7 @@ it.effect(
         trace: {
           messages: [{ role: "user", content: "What were we doing?" }],
           tools: [],
+          confirmations: [],
           meta: {
             thread_id: "tess-runtime:default",
             title: "Tess",

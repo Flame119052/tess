@@ -1,12 +1,27 @@
 import { describe, expect, it } from "@effect/vitest";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- caller-attestation tests need real P-256 keys.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodePath from "@effect/platform-node/NodePath";
 import {
+  AuthOrchestrationOperateScope,
+  EnvironmentId,
+  type ExecutionEnvironmentDescriptor,
+  type IdentityEnrolledDevice,
+  type IdentityVerificationResult,
+  type IdentityVerificationStatus,
   type OrchestrationV2ThreadShellSnapshot,
   ProjectId,
   ThreadId,
   type TessRuntimeSessionEvent,
   type TessNotificationEvent,
+  TESS_CALLER_DEVICES_GRANT_PATH,
+  TESS_CALLER_DEVICES_PATH,
+  TESS_CALLER_DEVICES_REVOKE_PATH,
+  TessCallerDeviceState,
+  type TessCallingDeviceCapabilities,
   type TessRuntimeStreamEvent,
   type TessTraceMessage,
   type ServerSettingsError,
@@ -22,25 +37,52 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as PubSub from "effect/PubSub";
+import * as Schema from "effect/Schema";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientRequest,
+  HttpRouter,
+  HttpServer,
+} from "effect/http";
 
+import {
+  callerDeviceHasOperation,
+  chooseTessCallerDeviceRoute,
+} from "@t3tools/shared/tessCallerDevice";
+
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as IdentityVerification from "../identity/IdentityVerificationService.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
 import type { ActiveThreadListEntry } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TessMindService from "./mind/TessMindService.ts";
 import * as TessContextService from "./TessContextService.ts";
+import * as TessEntityAuthService from "./entity/TessEntityAuthService.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessNotificationService from "./TessNotificationService.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
 import { layerTessRuntimeTestSupport, makeTessRuntimeTestSupport } from "./testSupport.ts";
 import * as TessSessionArchiveService from "./TessSessionArchiveService.ts";
 import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
+import * as TessSpeakerIdentityPolicy from "./TessSpeakerIdentityPolicy.ts";
 import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
 import * as TessTraceRecorder from "./TessTraceRecorder.ts";
+import * as TessCallerDeviceBridge from "./TessCallerDeviceBridge.ts";
+import * as TessCallerDevicesHttp from "./callerDevices/http.ts";
+import * as TessCallerDeviceGrants from "./callerDevices/TessCallerDeviceGrants.ts";
+import * as TessCallerDeviceRemote from "./callerDevices/TessCallerDeviceRemote.ts";
+import * as TessDeviceToolRouter from "./callerDevices/TessDeviceToolRouter.ts";
+import * as TessLocalDevices from "./callerDevices/TessLocalDevices.ts";
 
 type Chunk = TessModelClient.TessModelStreamChunk;
 type Step = Stream.Stream<Chunk>;
@@ -127,6 +169,186 @@ const makeFakeCli = (options?: {
     return { driver, opened, spoken, closed };
   });
 
+const unavailableIdentityStatus: IdentityVerificationStatus = {
+  supported: false,
+  platform: "darwin",
+  helperAvailable: false,
+  enrolled: false,
+  cameraPermission: "unknown",
+  cameraAvailable: false,
+  touchIdAvailable: false,
+  modelAvailable: false,
+  settings: { similarityThreshold: 0.68, touchIdFallbackEnabled: true },
+  lockedUntil: null,
+};
+
+const unavailableIdentity = IdentityVerification.IdentityVerificationService.of({
+  deviceIdentity: Effect.succeed({
+    deviceId: "unavailable-device",
+    algorithm: "ES256",
+    publicKey: "unavailable-public-key",
+    keyStorage: "software_file",
+  }),
+  status: Effect.succeed(unavailableIdentityStatus),
+  enroll: () => Effect.succeed({ status: unavailableIdentityStatus, enrolled: false }),
+  verify: (input) =>
+    Effect.succeed({
+      verified: false,
+      requestId: input.requestId ?? "identity-request-unavailable",
+      reason: "helper_unavailable",
+    }),
+  reset: Effect.succeed({ status: unavailableIdentityStatus, reset: false }),
+  cancel: (input) => Effect.succeed({ requestId: input.requestId, cancelled: false }),
+  subscribe: Effect.succeed(Stream.empty),
+  subscribeEvents: Effect.succeed(Stream.empty),
+  consumeAttestation: () => Effect.succeed(false),
+  enrolledDevices: Effect.succeed([]),
+  enrollDevice: (input) =>
+    Effect.succeed({
+      deviceId: input.deviceId,
+      ...(input.environmentId !== undefined ? { environmentId: input.environmentId } : {}),
+      label: input.label,
+      algorithm: "ES256" as const,
+      publicKey: input.publicKey,
+      keyStorage: input.keyStorage,
+      enrolledAt: "2026-12-03T00:00:00.000Z",
+      source: input.source,
+      operations: [...input.operations],
+    }),
+  removeEnrolledDevice: () => Effect.succeed(false),
+  signDevicePayload: () =>
+    Effect.succeed({ deviceId: "fake-device", publicKey: "fake-key", signature: "fake-signature" }),
+});
+
+const readyIdentityStatus: IdentityVerificationStatus = {
+  ...unavailableIdentityStatus,
+  supported: true,
+  helperAvailable: true,
+  enrolled: true,
+  cameraPermission: "authorized",
+  cameraAvailable: true,
+  touchIdAvailable: true,
+  modelAvailable: true,
+};
+
+interface FakeIdentityOptions {
+  readonly failureReason?: Extract<
+    IdentityVerificationResult,
+    { readonly verified: false }
+  >["reason"];
+  readonly touchIdFailureReason?: Extract<
+    IdentityVerificationResult,
+    { readonly verified: false }
+  >["reason"];
+  readonly touchIdAvailable?: boolean;
+  readonly consumeResult?: boolean;
+  readonly expired?: boolean;
+  readonly holdVerification?: Deferred.Deferred<void>;
+  readonly enrolledDevicesRef?: Ref.Ref<ReadonlyArray<IdentityEnrolledDevice>>;
+}
+
+/** A ready identity capability whose verification and consumption are deterministic test fixtures. */
+const makeFakeIdentity = (options: FakeIdentityOptions = {}) =>
+  Effect.gen(function* () {
+    const verifyInputs = yield* Ref.make<
+      ReadonlyArray<{
+        readonly requestId?: string;
+        readonly action: string;
+        readonly challenge?: "none" | "blink" | "turn_head";
+        readonly preferTouchId?: boolean;
+        readonly allowTouchIdFallback?: boolean;
+      }>
+    >([]);
+    const consumedActions = yield* Ref.make<ReadonlyArray<string>>([]);
+    const enrolledDevicesRef =
+      options.enrolledDevicesRef ?? (yield* Ref.make<ReadonlyArray<IdentityEnrolledDevice>>([]));
+    const service = IdentityVerification.IdentityVerificationService.of({
+      deviceIdentity: Effect.succeed({
+        deviceId: "fake-identity-device",
+        algorithm: "ES256",
+        publicKey: "fake-identity-public-key",
+        keyStorage: "software_file",
+      }),
+      status: Effect.succeed({
+        ...readyIdentityStatus,
+        touchIdAvailable: options.touchIdAvailable ?? readyIdentityStatus.touchIdAvailable,
+      }),
+      enroll: () => Effect.succeed({ status: readyIdentityStatus, enrolled: true }),
+      verify: (input) =>
+        Effect.gen(function* () {
+          yield* Ref.update(verifyInputs, (seen) => [
+            ...seen,
+            {
+              ...(input.requestId !== undefined ? { requestId: input.requestId } : {}),
+              action: input.action,
+              ...(input.challenge !== undefined ? { challenge: input.challenge } : {}),
+              ...(input.preferTouchId !== undefined ? { preferTouchId: input.preferTouchId } : {}),
+              ...(input.allowTouchIdFallback !== undefined
+                ? { allowTouchIdFallback: input.allowTouchIdFallback }
+                : {}),
+            },
+          ]);
+          if (options.holdVerification !== undefined) {
+            yield* Deferred.await(options.holdVerification);
+          }
+          const requestId = input.requestId ?? "identity-request-test";
+          const touchIdRequested = input.preferTouchId === true;
+          const failureReason = touchIdRequested
+            ? options.touchIdFailureReason
+            : options.failureReason;
+          if (failureReason !== undefined) {
+            return {
+              verified: false as const,
+              requestId,
+              reason: failureReason,
+            };
+          }
+          return {
+            verified: true as const,
+            requestId,
+            attestationId: `attestation-${requestId}`,
+            method: touchIdRequested ? ("touchid" as const) : ("face" as const),
+            action: input.action,
+            nonce: "nonce-test",
+            confidence: 0.91,
+            verifiedAt: "2026-12-03T00:00:00.000Z",
+            expiresAt:
+              options.expired === true ? "1970-01-01T00:00:00.000Z" : "2099-01-01T00:00:00.000Z",
+            signature: "signature-test",
+          };
+        }),
+      reset: Effect.succeed({ status: readyIdentityStatus, reset: true }),
+      cancel: (input) => Effect.succeed({ requestId: input.requestId, cancelled: true }),
+      subscribe: Effect.succeed(Stream.empty),
+      subscribeEvents: Effect.succeed(Stream.empty),
+      consumeAttestation: (_attestation, expected) =>
+        Ref.update(consumedActions, (seen) => [...seen, expected.action]).pipe(
+          Effect.as(options.consumeResult ?? true),
+        ),
+      enrolledDevices: Ref.get(enrolledDevicesRef),
+      enrollDevice: (input) =>
+        Effect.succeed({
+          deviceId: input.deviceId,
+          ...(input.environmentId !== undefined ? { environmentId: input.environmentId } : {}),
+          label: input.label,
+          algorithm: "ES256" as const,
+          publicKey: input.publicKey,
+          keyStorage: input.keyStorage,
+          enrolledAt: "2026-12-03T00:00:00.000Z",
+          source: input.source,
+          operations: [...input.operations],
+        }),
+      removeEnrolledDevice: () => Effect.succeed(false),
+      signDevicePayload: () =>
+        Effect.succeed({
+          deviceId: "fake-device",
+          publicKey: "fake-key",
+          signature: "fake-signature",
+        }),
+    });
+    return { service, verifyInputs, consumedActions };
+  });
+
 const subscriptionSettings = {
   providerMode: "subscription-cli",
   subscriptionProviderInstanceId: "claude-main",
@@ -143,6 +365,7 @@ const destructiveTool: TessToolRegistry.TessToolDefinition = {
     additionalProperties: false,
   },
   riskLevel: "destructive",
+  confirmationAssurance: "voiceFaceTouchId",
   describeConfirmation: (args) => `Delete thread ${String(args.threadId)} permanently?`,
   execute: (args) =>
     Effect.succeed({ output: JSON.stringify({ deleted: true, threadId: args.threadId }) }),
@@ -187,6 +410,7 @@ const layerThreadTools = TessToolRegistry.layer.pipe(
         ] as unknown as ReadonlyArray<never>),
     }),
   ),
+  Layer.provide(Layer.mock(PullRequestService.PullRequestService)({})),
 );
 
 const FIFTEEN_MINUTES = 900_000;
@@ -210,6 +434,16 @@ interface RuntimeOptions {
   readonly driver?: TessSubscriptionAdapter.TessSubscriptionDriver;
   readonly supportLayer?: typeof layerTessRuntimeTestSupport;
   readonly mind?: Partial<TessMindService.TessMindService["Service"]>;
+  /** Identity capability; unavailable by default, so biometric layers fail closed in tests. */
+  readonly identity?: IdentityVerification.IdentityVerificationService["Service"];
+  /** Entity fallback-auth capability; absent unless a test provides its isolated service. */
+  readonly fallbackAuth?: TessEntityAuthService.TessEntityAuthService["Service"];
+  /** Owner-speaker result returned by the small plug-in boundary; unavailable unless named. */
+  readonly speakerMatch?: "matched" | "mismatched" | "unavailable";
+  /** Caller-device routing (router and bridge); absent unless a test wires a calling computer. */
+  readonly deviceLayer?: Layer.Layer<
+    TessDeviceToolRouter.TessDeviceToolRouter | TessCallerDeviceBridge.TessCallerDeviceBridge
+  >;
 }
 
 /** A driver that would reach a real CLI; tests that do not name one must never call it. */
@@ -243,6 +477,27 @@ const layerRuntime = (options: RuntimeOptions, requests: Requests) =>
     Layer.provideMerge(TessSessionArchiveService.layerWithDirectory(options.archiveDirectory)),
     Layer.provide(TessSessionLifecycle.layerWithConfig(Effect.succeed(lifecycleConfig))),
     Layer.provide(TessSubscriptionAdapter.layerWithDriver(options.driver ?? unavailableDriver)),
+    Layer.provide(
+      Layer.succeed(TessSpeakerIdentityPolicy.TessSpeakerIdentityPolicy, {
+        evaluate: (input) =>
+          Effect.succeed({
+            heard: input.heard,
+            speakerMatch: options.speakerMatch ?? "unavailable",
+          }),
+      }),
+    ),
+    Layer.provide(
+      Layer.succeed(
+        IdentityVerification.IdentityVerificationService,
+        options.identity ?? unavailableIdentity,
+      ),
+    ),
+    Layer.provide(options.deviceLayer ?? Layer.empty),
+    Layer.provide(
+      options.fallbackAuth === undefined
+        ? Layer.empty
+        : Layer.succeed(TessEntityAuthService.TessEntityAuthService, options.fallbackAuth),
+    ),
     Layer.provide(
       ServerSettings.layerTest({
         tessRuntime: {
@@ -339,6 +594,213 @@ const collect = (events: TessRuntimeStreamEvent[]) => (event: TessRuntimeStreamE
     events.push(event);
   });
 
+interface TestCallerKey {
+  readonly deviceId: string;
+  readonly publicKey: string;
+  readonly enrolledDevice: IdentityEnrolledDevice;
+  /** Signs a device payload the way `IdentityVerificationService.signDevicePayload` does. */
+  readonly sign: (payload: string) => IdentityVerification.IdentityDevicePayloadSignature;
+  readonly attest: (input: {
+    readonly action: string;
+    readonly requestId: string;
+    readonly method: "face" | "touchid";
+  }) => Extract<IdentityVerificationResult, { readonly verified: true }>;
+}
+
+const testAttestationPayload = (
+  attestation: Omit<Extract<IdentityVerificationResult, { readonly verified: true }>, "signature">,
+) =>
+  JSON.stringify([
+    attestation.verified,
+    attestation.attestationId,
+    attestation.requestId,
+    attestation.action,
+    attestation.nonce,
+    attestation.method,
+    attestation.confidence,
+    attestation.verifiedAt,
+    attestation.expiresAt,
+    attestation.deviceId ?? null,
+    attestation.devicePublicKey ?? null,
+    attestation.deviceKeyStorage ?? null,
+  ]);
+
+/** A real P-256 caller key, so runtime tests verify the same signatures production verifies. */
+const makeTestCallerKey = (environmentId = "env-imac", label = "Krish's iMac"): TestCallerKey => {
+  const pair = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const publicJwk = pair.publicKey.export({ format: "jwk" }) as { x: string; y: string };
+  const privateJwk = pair.privateKey.export({ format: "jwk" }) as {
+    x: string;
+    y: string;
+    d: string;
+  };
+  const publicKey = Buffer.concat([
+    Buffer.from([4]),
+    Buffer.from(publicJwk.x, "base64url"),
+    Buffer.from(publicJwk.y, "base64url"),
+  ]).toString("base64url");
+  const deviceId = NodeCrypto.createHash("sha256")
+    .update(Buffer.from(publicKey, "base64url"))
+    .digest("base64url");
+  return {
+    deviceId,
+    publicKey,
+    enrolledDevice: {
+      deviceId,
+      environmentId,
+      label,
+      algorithm: "ES256",
+      publicKey,
+      keyStorage: "keychain",
+      enrolledAt: "2026-12-03T00:00:00.000Z",
+      source: "pairing",
+      operations: ["face_verify", "biometric_verify"],
+    },
+    sign: (payload) => ({
+      deviceId,
+      publicKey,
+      signature: NodeCrypto.sign(
+        "sha256",
+        Buffer.from(payload),
+        NodeCrypto.createPrivateKey({ key: privateJwk, format: "jwk" }),
+      ).toString("base64url"),
+    }),
+    attest: ({ action, requestId, method }) => {
+      const unsigned = {
+        verified: true as const,
+        requestId,
+        attestationId: `caller-attestation-${requestId}`,
+        method,
+        action,
+        nonce: `nonce-${requestId}`,
+        confidence: 0.93,
+        verifiedAt: "2026-12-03T00:00:00.000Z",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+        deviceId,
+        devicePublicKey: publicKey,
+        deviceKeyStorage: "keychain" as const,
+      };
+      const signature = NodeCrypto.sign(
+        "sha256",
+        Buffer.from(testAttestationPayload(unsigned)),
+        NodeCrypto.createPrivateKey({ key: privateJwk, format: "jwk" }),
+      ).toString("base64url");
+      return { ...unsigned, signature };
+    },
+  };
+};
+
+interface TestPasskey {
+  readonly credentialId: string;
+  readonly publicJwk: { readonly x: string; readonly y: string };
+  readonly signAssertion: (nonce: string) => {
+    readonly credentialId: string;
+    readonly clientDataJSON: string;
+    readonly authenticatorData: string;
+    readonly signature: string;
+  };
+}
+
+/** A real ES256 WebAuthn credential fixture; the server verifies its exact signature bytes. */
+const makeTestPasskey = (): TestPasskey => {
+  const pair = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const publicJwk = pair.publicKey.export({ format: "jwk" }) as { x: string; y: string };
+  const privateKey = pair.privateKey;
+  const credentialId = NodeCrypto.randomBytes(24).toString("base64url");
+  return {
+    credentialId,
+    publicJwk,
+    signAssertion: (nonce) => {
+      const clientDataBytes = Buffer.from(
+        JSON.stringify({
+          type: "webauthn.get",
+          challenge: Buffer.from(nonce, "utf8").toString("base64url"),
+          origin: "http://localhost",
+          crossOrigin: false,
+        }),
+      );
+      const authenticatorBytes = Buffer.concat([
+        NodeCrypto.createHash("sha256").update("localhost").digest(),
+        Buffer.from([0x05]),
+        Buffer.from([0, 0, 0, 1]),
+      ]);
+      const message = Buffer.concat([
+        authenticatorBytes,
+        NodeCrypto.createHash("sha256").update(clientDataBytes).digest(),
+      ]);
+      return {
+        credentialId,
+        clientDataJSON: clientDataBytes.toString("base64"),
+        authenticatorData: authenticatorBytes.toString("base64"),
+        signature: NodeCrypto.sign("sha256", message, privateKey).toString("base64"),
+      };
+    },
+  };
+};
+
+/** Runs the same challenge/assertion/confirm sequence the browser passkey fallback runs. */
+const collectAnsweringPasskey =
+  (
+    runtime: TessRuntimeService.TessRuntimeService["Service"],
+    events: TessRuntimeStreamEvent[],
+    auth: TessEntityAuthService.TessEntityAuthService["Service"],
+    passkey: TestPasskey,
+  ) =>
+  (event: TessRuntimeStreamEvent) =>
+    Effect.gen(function* () {
+      events.push(event);
+      if (event.type !== "confirmation_required") return;
+      const challenge = yield* auth.challenge({ action: event.action, method: "passkey" });
+      yield* runtime.confirmAction({
+        confirmationId: event.confirmationId,
+        approved: true,
+        fallback: {
+          challengeId: challenge.challengeId,
+          method: "passkey",
+          relyingPartyId: "localhost",
+          passkeyAssertion: passkey.signAssertion(challenge.nonce),
+        },
+      });
+    });
+
+/** Answers the spoken layer, then supplies the caller machine's signed biometric proof. */
+const collectAnsweringCaller =
+  (
+    runtime: TessRuntimeService.TessRuntimeService["Service"],
+    events: TessRuntimeStreamEvent[],
+    callerKey: TestCallerKey,
+    method: "face" | "touchid",
+  ) =>
+  (event: TessRuntimeStreamEvent) =>
+    Effect.gen(function* () {
+      events.push(event);
+      if (event.type !== "confirmation_required") return;
+      yield* runtime.confirmAction({ confirmationId: event.confirmationId, approved: true });
+      yield* runtime.confirmAction({
+        confirmationId: event.confirmationId,
+        approved: true,
+        callerAttestation: callerKey.attest({
+          action: event.action,
+          requestId: `caller-proof-${event.confirmationId}`,
+          method,
+        }),
+      });
+    });
+
+/** Answers the mandatory spoken layer as soon as Tess asks, while recording every stream event. */
+const collectAnsweringVoice =
+  (
+    runtime: TessRuntimeService.TessRuntimeService["Service"],
+    events: TessRuntimeStreamEvent[],
+    approved = true,
+  ) =>
+  (event: TessRuntimeStreamEvent) =>
+    Effect.gen(function* () {
+      events.push(event);
+      if (event.type !== "confirmation_required") return;
+      yield* runtime.confirmAction({ confirmationId: event.confirmationId, approved });
+    });
+
 describe("TessRuntimeService", () => {
   it.effect("does not stream or speak forbidden phrases split across model chunks", () =>
     withRuntime(
@@ -362,6 +824,196 @@ describe("TessRuntimeService", () => {
         }),
     ),
   );
+  it.effect("keeps mic, TTS, Glance, and Touch ID on an enrolled iMac caller", () =>
+    Effect.gen(function* () {
+      for (const method of ["face", "touchid"] as const) {
+        const callerKey = makeTestCallerKey();
+        const enrolledDevicesRef = yield* Ref.make<ReadonlyArray<IdentityEnrolledDevice>>([
+          callerKey.enrolledDevice,
+        ]);
+        const identity = yield* makeFakeIdentity({ enrolledDevicesRef });
+        const callingDevice = {
+          microphone: true,
+          camera: method === "face",
+          touchId: method === "touchid",
+          platformPasskey: true,
+          hardwarePasskey: false,
+          speakers: true,
+          face: method === "face",
+          platformBiometric: method === "touchid",
+          screen: false,
+          computerUse: false,
+          pairedBrowser: false,
+          environmentId: "env-imac",
+          deviceId: callerKey.deviceId,
+          devicePublicKey: callerKey.publicKey,
+          deviceKeyStorage: "keychain" as const,
+          label: "Krish's iMac",
+        };
+        for (const operation of [
+          "voice_input",
+          "tts_output",
+          method === "face" ? "face_verify" : "biometric_verify",
+        ] as const) {
+          expect(callerDeviceHasOperation(callingDevice, operation)).toBe(true);
+          expect(chooseTessCallerDeviceRoute({ operation, callingDevice })).toBe("caller");
+        }
+
+        yield* withRuntime(
+          {
+            identity: identity.service,
+            tools: [destructiveTool],
+            steps: [
+              step(
+                toolCall({ id: "call-1", name: "delete_thread", args: '{"threadId":"thread-1"}' }),
+                finish,
+              ),
+              step(text("Done."), finish),
+            ],
+          },
+          ({ runtime }) =>
+            Effect.gen(function* () {
+              const events: TessRuntimeStreamEvent[] = [];
+              yield* runtime
+                .runTurn({ input: "Delete thread one", callingDevice })
+                .pipe(
+                  Stream.runForEach(collectAnsweringCaller(runtime, events, callerKey, method)),
+                );
+
+              const [resolved] = eventsOfType(events, "confirmation_resolved");
+              expect(resolved).toMatchObject({ outcome: "approved", method });
+              const [result] = eventsOfType(events, "tool_result");
+              expect(result?.isError).toBe(false);
+              expect(yield* Ref.get(identity.verifyInputs)).toEqual([]);
+            }),
+        );
+      }
+    }),
+  );
+
+  it.effect("rejects an unpaired caller key even when the attestation signature is valid", () =>
+    Effect.gen(function* () {
+      const callerKey = makeTestCallerKey();
+      const identity = yield* makeFakeIdentity();
+      const callingDevice = {
+        microphone: true,
+        camera: true,
+        touchId: false,
+        platformPasskey: true,
+        hardwarePasskey: false,
+        speakers: true,
+        face: true,
+        platformBiometric: false,
+        screen: false,
+        computerUse: false,
+        pairedBrowser: false,
+        environmentId: "env-imac",
+        deviceId: callerKey.deviceId,
+        devicePublicKey: callerKey.publicKey,
+        deviceKeyStorage: "keychain" as const,
+        label: "Unpaired iMac",
+      };
+      yield* withRuntime(
+        {
+          identity: identity.service,
+          tools: [destructiveTool],
+          steps: [
+            step(
+              toolCall({ id: "call-1", name: "delete_thread", args: '{"threadId":"thread-1"}' }),
+              finish,
+            ),
+            step(text("I did not delete it."), finish),
+          ],
+        },
+        ({ runtime }) =>
+          Effect.gen(function* () {
+            const events: TessRuntimeStreamEvent[] = [];
+            yield* runtime
+              .runTurn({ input: "Delete thread one", callingDevice })
+              .pipe(Stream.runForEach(collectAnsweringCaller(runtime, events, callerKey, "face")));
+
+            const [resolved] = eventsOfType(events, "confirmation_resolved");
+            expect(resolved).toMatchObject({ outcome: "failed", failureReason: "replay_detected" });
+            const [result] = eventsOfType(events, "tool_result");
+            expect(result?.isError).toBe(true);
+            expect(yield* Ref.get(identity.verifyInputs)).toEqual([]);
+          }),
+      );
+    }),
+  );
+
+  it.effect("approves through a real passkey assertion inside the confirmation flow", () =>
+    Effect.gen(function* () {
+      const passkey = makeTestPasskey();
+      const auth = yield* Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "tess-passkey-auth-" });
+        yield* fs.makeDirectory(`${stateDir}/tess/entity`, { recursive: true });
+        yield* fs.writeFileString(
+          `${stateDir}/tess/entity/fallback-auth.json`,
+          `${JSON.stringify({
+            passwordHash: null,
+            totpSecret: null,
+            passkeys: [
+              {
+                credentialId: passkey.credentialId,
+                algorithm: -7,
+                ec2X: Buffer.from(passkey.publicJwk.x, "base64url").toString("hex"),
+                ec2Y: Buffer.from(passkey.publicJwk.y, "base64url").toString("hex"),
+                signatureCounter: 0,
+              },
+            ],
+            challenges: [],
+            failures: [],
+            lockedUntilMs: null,
+          })}\n`,
+        );
+        const context = yield* Layer.build(TessEntityAuthService.layerWithStateDir(stateDir));
+        return Context.get(context, TessEntityAuthService.TessEntityAuthService);
+      }).pipe(Effect.provide(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer)));
+      const callingDevice = {
+        microphone: true,
+        camera: false,
+        touchId: false,
+        platformPasskey: true,
+        hardwarePasskey: false,
+        speakers: true,
+        face: false,
+        platformBiometric: false,
+        screen: false,
+        computerUse: false,
+        pairedBrowser: false,
+        environmentId: "env-imac",
+        label: "Krish's iMac",
+      };
+      yield* withRuntime(
+        {
+          fallbackAuth: auth,
+          tools: [destructiveTool],
+          steps: [
+            step(
+              toolCall({ id: "call-1", name: "delete_thread", args: '{"threadId":"thread-1"}' }),
+              finish,
+            ),
+            step(text("Done."), finish),
+          ],
+        },
+        ({ runtime }) =>
+          Effect.gen(function* () {
+            const events: TessRuntimeStreamEvent[] = [];
+            yield* runtime
+              .runTurn({ input: "Delete thread one", callingDevice })
+              .pipe(Stream.runForEach(collectAnsweringPasskey(runtime, events, auth, passkey)));
+
+            const [resolved] = eventsOfType(events, "confirmation_resolved");
+            expect(resolved).toMatchObject({ outcome: "approved", method: "passkey" });
+            const [result] = eventsOfType(events, "tool_result");
+            expect(result?.isError).toBe(false);
+          }),
+      );
+    }),
+  );
+
   it.effect("answers a tool call and speaks the reply in sentences", () =>
     withRuntime(
       {
@@ -416,6 +1068,57 @@ describe("TessRuntimeService", () => {
             Effect.map((status) => status.messageCount),
           );
           expect(messageCount).toBe(4);
+        }),
+    ),
+  );
+
+  it.effect("emits a typed client action carried by a tool result", () =>
+    withRuntime(
+      {
+        tools: [
+          {
+            name: "open_thread",
+            description: "Opens a thread in the Tess UI.",
+            parameters: { type: "object", properties: {}, additionalProperties: false },
+            riskLevel: "reversible",
+            execute: () =>
+              Effect.succeed({
+                output: JSON.stringify({
+                  ok: true,
+                  clientAction: {
+                    type: "open_thread",
+                    threadId: "thread-1",
+                    projectId: "project-1",
+                    title: "Tess runtime",
+                  },
+                }),
+              }),
+          },
+        ],
+        steps: [
+          step(toolCall({ id: "call-1", name: "open_thread", args: "{}" }), finish),
+          step(text("Opening it."), finish),
+        ],
+      },
+      ({ runtime }) =>
+        Effect.gen(function* () {
+          const events: TessRuntimeStreamEvent[] = [];
+          yield* runtime
+            .runTurn({ input: "Open that thread" })
+            .pipe(Stream.runForEach(collect(events)));
+          const [action] = eventsOfType(events, "client_action");
+          expect(action).toEqual({
+            type: "client_action",
+            turnId: expect.any(String),
+            action: {
+              type: "open_thread",
+              threadId: "thread-1",
+              projectId: "project-1",
+              title: "Tess runtime",
+            },
+          });
+          const [result] = eventsOfType(events, "tool_result");
+          expect(result?.isError).toBe(false);
         }),
     ),
   );
@@ -523,89 +1226,486 @@ describe("TessRuntimeService", () => {
       ),
   );
 
-  it.effect("pauses a destructive action until the user approves it", () =>
-    withRuntime(
-      {
-        tools: [TessToolRegistry.makeGetCurrentTimeTool(), destructiveTool],
-        steps: [
-          step(
-            toolCall({ id: "call-1", name: "delete_thread", args: '{"threadId":"thread-1"}' }),
-            finish,
-          ),
-          step(text("Deleted it."), finish),
-        ],
-      },
-      ({ runtime }) =>
-        Effect.gen(function* () {
-          const events: TessRuntimeStreamEvent[] = [];
-          yield* runtime.runTurn({ input: "Delete thread one" }).pipe(
-            Stream.runForEach((event) =>
-              Effect.gen(function* () {
-                events.push(event);
-                if (event.type !== "confirmation_required") return;
-                expect(event.summary).toContain("thread-1");
-                const pending = yield* runtime.status.pipe(
-                  Effect.map((status) => status.pendingConfirmations),
-                );
-                expect(pending.map((entry) => entry.confirmationId)).toEqual([
-                  event.confirmationId,
-                ]);
-                const confirmed = yield* runtime.confirmAction({
-                  confirmationId: event.confirmationId,
-                  approved: true,
-                });
-                expect(confirmed).toEqual({ resolved: true });
-              }),
+  it.effect("requires a spoken yes before face verification, then runs the action", () =>
+    Effect.gen(function* () {
+      const identity = yield* makeFakeIdentity();
+      yield* withRuntime(
+        {
+          identity: identity.service,
+          tools: [TessToolRegistry.makeGetCurrentTimeTool(), destructiveTool],
+          steps: [
+            step(
+              toolCall({ id: "call-1", name: "delete_thread", args: '{"threadId":"thread-1"}' }),
+              finish,
             ),
-          );
+            step(text("Deleted it."), finish),
+          ],
+        },
+        ({ runtime, tracesPath, fs }) =>
+          Effect.gen(function* () {
+            const events: TessRuntimeStreamEvent[] = [];
+            yield* runtime.runTurn({ input: "Delete thread one" }).pipe(
+              Stream.runForEach((event) =>
+                Effect.gen(function* () {
+                  events.push(event);
+                  if (event.type !== "confirmation_required") return;
+                  expect(event.summary).toContain("thread-1");
+                  expect(event.currentLayer).toBe("voice");
+                  expect(event.layers.map((layer) => layer.layer)).toEqual([
+                    "voice",
+                    "face",
+                    "touchid",
+                  ]);
+                  expect(event.verificationRequestId).toBeNull();
+                  expect(event.actionFingerprint).toMatch(/^[0-9a-f]{64}$/u);
+                  const pending = yield* runtime.status.pipe(
+                    Effect.map((status) => status.pendingConfirmations),
+                  );
+                  expect(
+                    pending.map((entry) => [entry.confirmationId, entry.currentLayer]),
+                  ).toEqual([[event.confirmationId, "voice"]]);
+                  const confirmed = yield* runtime.confirmAction({
+                    confirmationId: event.confirmationId,
+                    approved: true,
+                  });
+                  expect(confirmed).toEqual({
+                    resolved: true,
+                    refusal: null,
+                    method: "spoken",
+                    voice: { heard: "yes", speakerMatch: "unavailable" },
+                  });
+                }),
+              ),
+            );
 
-          const [call] = eventsOfType(events, "tool_call");
-          expect(call?.riskLevel).toBe("destructive");
-          const [result] = eventsOfType(events, "tool_result");
-          expect(result?.isError).toBe(false);
-          expect(JSON.parse(result!.output)).toEqual({ deleted: true, threadId: "thread-1" });
-          expect(doneOf(events).outcome).toBe("completed");
-        }),
-    ),
+            const [call] = eventsOfType(events, "tool_call");
+            expect(call?.riskLevel).toBe("destructive");
+            const [result] = eventsOfType(events, "tool_result");
+            expect(result?.isError).toBe(false);
+            expect(JSON.parse(result!.output)).toEqual({ deleted: true, threadId: "thread-1" });
+
+            const [faceStarted] = eventsOfType(events, "confirmation_layer_started");
+            expect(faceStarted).toMatchObject({ layer: "face" });
+            const [verifyInput] = yield* Ref.get(identity.verifyInputs);
+            expect(verifyInput?.requestId).toBe(faceStarted?.verificationRequestId);
+            expect(verifyInput?.challenge).toBe("blink");
+            expect(verifyInput?.allowTouchIdFallback).toBe(false);
+            expect(verifyInput?.action).toContain("delete_thread");
+            expect(verifyInput?.action).toContain("default");
+            expect(verifyInput?.action).not.toContain("thread-1");
+            expect(yield* Ref.get(identity.consumedActions)).toEqual([verifyInput?.action]);
+
+            const [resolved] = eventsOfType(events, "confirmation_resolved");
+            expect(resolved).toMatchObject({ outcome: "approved", method: "face" });
+            expect(resolved?.layers.map((layer) => [layer.layer, layer.outcome])).toEqual([
+              ["voice", "passed"],
+              ["face", "passed"],
+            ]);
+            expect(resolved?.layers[0]?.speakerMatch).toBe("unavailable");
+            expect(doneOf(events).outcome).toBe("completed");
+
+            const lines = (yield* fs.readFileString(tracesPath)).split("\n").filter(Boolean);
+            const trace = JSON.parse(lines[0]!) as {
+              readonly confirmations?: ReadonlyArray<Record<string, unknown>>;
+            };
+            expect(trace.confirmations?.[0]).toMatchObject({
+              outcome: "approved",
+              method: "face",
+              verificationMethod: "face",
+            });
+          }),
+      );
+    }),
   );
 
-  it.effect("denies a destructive action the user refuses, and nothing runs", () =>
-    withRuntime(
-      {
-        tools: [TessToolRegistry.makeGetCurrentTimeTool(), destructiveTool],
-        steps: [
-          step(
-            toolCall({ id: "call-1", name: "delete_thread", args: '{"threadId":"thread-1"}' }),
-            finish,
-          ),
-          step(text("Okay, I left it alone."), finish),
-        ],
-      },
-      ({ runtime }) =>
-        Effect.gen(function* () {
-          const events: TessRuntimeStreamEvent[] = [];
-          yield* runtime.runTurn({ input: "Delete thread one" }).pipe(
-            Stream.runForEach((event) =>
-              Effect.gen(function* () {
-                events.push(event);
-                if (event.type !== "confirmation_required") return;
-                yield* runtime.confirmAction({
-                  confirmationId: event.confirmationId,
-                  approved: false,
-                });
-              }),
+  it.effect("denies the action on a spoken no before any biometric layer starts", () =>
+    Effect.gen(function* () {
+      const identity = yield* makeFakeIdentity();
+      yield* withRuntime(
+        {
+          identity: identity.service,
+          tools: [destructiveTool],
+          steps: [
+            step(
+              toolCall({ id: "call-1", name: "delete_thread", args: '{"threadId":"thread-1"}' }),
+              finish,
             ),
-          );
+            step(text("Okay, I left it alone."), finish),
+          ],
+        },
+        ({ runtime }) =>
+          Effect.gen(function* () {
+            const events: TessRuntimeStreamEvent[] = [];
+            yield* runtime
+              .runTurn({ input: "Delete thread one" })
+              .pipe(Stream.runForEach(collectAnsweringVoice(runtime, events, false)));
 
-          const [result] = eventsOfType(events, "tool_result");
-          expect(result?.isError).toBe(true);
-          expect(JSON.parse(result!.output)).toMatchObject({ denied: true });
-          expect(doneOf(events).outcome).toBe("denied");
-          const remainingConfirmations = yield* runtime.status.pipe(
-            Effect.map((status) => status.pendingConfirmations),
-          );
-          expect(remainingConfirmations).toEqual([]);
-        }),
+            const [result] = eventsOfType(events, "tool_result");
+            expect(result?.isError).toBe(true);
+            expect(JSON.parse(result!.output)).toMatchObject({ denied: true });
+            const [resolved] = eventsOfType(events, "confirmation_resolved");
+            expect(resolved).toMatchObject({ outcome: "denied", method: null });
+            expect(resolved?.layers.map((layer) => [layer.layer, layer.outcome])).toEqual([
+              ["voice", "failed"],
+            ]);
+            expect(eventsOfType(events, "confirmation_layer_started")).toEqual([]);
+            expect(yield* Ref.get(identity.verifyInputs)).toEqual([]);
+            expect(doneOf(events).outcome).toBe("denied");
+            const remainingConfirmations = yield* runtime.status.pipe(
+              Effect.map((status) => status.pendingConfirmations),
+            );
+            expect(remainingConfirmations).toEqual([]);
+          }),
+      );
+    }),
+  );
+
+  it.effect("denies a spoken yes when the speaker does not match the owner", () =>
+    Effect.gen(function* () {
+      const identity = yield* makeFakeIdentity();
+      yield* withRuntime(
+        {
+          identity: identity.service,
+          speakerMatch: "mismatched",
+          tools: [destructiveTool],
+          steps: [
+            step(
+              toolCall({ id: "call-1", name: "delete_thread", args: '{"threadId":"thread-1"}' }),
+              finish,
+            ),
+            step(text("I did not delete it."), finish),
+          ],
+        },
+        ({ runtime }) =>
+          Effect.gen(function* () {
+            const events: TessRuntimeStreamEvent[] = [];
+            yield* runtime
+              .runTurn({ input: "Delete thread one" })
+              .pipe(Stream.runForEach(collectAnsweringVoice(runtime, events)));
+
+            const [resolved] = eventsOfType(events, "confirmation_resolved");
+            expect(resolved).toMatchObject({
+              outcome: "failed",
+              failureReason: "speaker_mismatched",
+            });
+            expect(resolved?.layers[0]).toMatchObject({
+              layer: "voice",
+              outcome: "failed",
+              speakerMatch: "mismatched",
+              failureReason: "speaker_mismatched",
+            });
+            expect(yield* Ref.get(identity.verifyInputs)).toEqual([]);
+            expect(JSON.parse(eventsOfType(events, "tool_result")[0]!.output)).toMatchObject({
+              denied: true,
+              failureReason: "speaker_mismatched",
+            });
+          }),
+      );
+    }),
+  );
+
+  it.effect("denies a spoken yes followed by a failed face check without Touch ID", () =>
+    Effect.gen(function* () {
+      const identity = yield* makeFakeIdentity({ failureReason: "mismatch" });
+      yield* withRuntime(
+        {
+          identity: identity.service,
+          tools: [destructiveTool],
+          steps: [
+            step(
+              toolCall({ id: "call-1", name: "delete_thread", args: '{"threadId":"thread-1"}' }),
+              finish,
+            ),
+            step(text("I did not delete it."), finish),
+          ],
+        },
+        ({ runtime }) =>
+          Effect.gen(function* () {
+            const events: TessRuntimeStreamEvent[] = [];
+            yield* runtime
+              .runTurn({ input: "Delete thread one" })
+              .pipe(Stream.runForEach(collectAnsweringVoice(runtime, events)));
+
+            const [resolved] = eventsOfType(events, "confirmation_resolved");
+            expect(resolved).toMatchObject({
+              outcome: "failed",
+              method: null,
+              failureReason: "mismatch",
+            });
+            expect(resolved?.layers.map((layer) => [layer.layer, layer.outcome])).toEqual([
+              ["voice", "passed"],
+              ["face", "failed"],
+            ]);
+            const inputs = yield* Ref.get(identity.verifyInputs);
+            expect(inputs).toHaveLength(1);
+            expect(inputs[0]?.preferTouchId).not.toBe(true);
+            const [result] = eventsOfType(events, "tool_result");
+            expect(result?.isError).toBe(true);
+            expect(JSON.parse(result!.output)).toMatchObject({
+              denied: true,
+              confirmationOutcome: "failed",
+              failureReason: "mismatch",
+            });
+            expect(doneOf(events).outcome).toBe("denied");
+          }),
+      );
+    }),
+  );
+
+  it.effect("uses Touch ID after a spoken yes when no face is present, and runs", () =>
+    Effect.gen(function* () {
+      const identity = yield* makeFakeIdentity({ failureReason: "no_face" });
+      yield* withRuntime(
+        {
+          identity: identity.service,
+          tools: [destructiveTool],
+          steps: [
+            step(
+              toolCall({ id: "call-1", name: "delete_thread", args: '{"threadId":"thread-1"}' }),
+              finish,
+            ),
+            step(text("Deleted it."), finish),
+          ],
+        },
+        ({ runtime }) =>
+          Effect.gen(function* () {
+            const events: TessRuntimeStreamEvent[] = [];
+            yield* runtime
+              .runTurn({ input: "Delete thread one" })
+              .pipe(Stream.runForEach(collectAnsweringVoice(runtime, events)));
+
+            const inputs = yield* Ref.get(identity.verifyInputs);
+            expect(inputs).toHaveLength(2);
+            expect(inputs[0]?.allowTouchIdFallback).toBe(false);
+            expect(inputs[1]?.preferTouchId).toBe(true);
+            expect(inputs[0]?.action).toBe(inputs[1]?.action);
+            expect(
+              eventsOfType(events, "confirmation_layer_started").map((event) => event.layer),
+            ).toEqual(["face", "touchid"]);
+            const [resolved] = eventsOfType(events, "confirmation_resolved");
+            expect(resolved).toMatchObject({ outcome: "approved", method: "touchid" });
+            expect(resolved?.layers.map((layer) => [layer.layer, layer.outcome])).toEqual([
+              ["voice", "passed"],
+              ["face", "unavailable"],
+              ["touchid", "passed"],
+            ]);
+            expect(eventsOfType(events, "tool_result")[0]?.isError).toBe(false);
+          }),
+      );
+    }),
+  );
+
+  it.effect("denies when no face is present and Touch ID fails", () =>
+    Effect.gen(function* () {
+      const identity = yield* makeFakeIdentity({
+        failureReason: "no_face",
+        touchIdFailureReason: "cancelled",
+      });
+      yield* withRuntime(
+        {
+          identity: identity.service,
+          tools: [destructiveTool],
+          steps: [
+            step(
+              toolCall({ id: "call-1", name: "delete_thread", args: '{"threadId":"thread-1"}' }),
+              finish,
+            ),
+            step(text("I did not delete it."), finish),
+          ],
+        },
+        ({ runtime }) =>
+          Effect.gen(function* () {
+            const events: TessRuntimeStreamEvent[] = [];
+            yield* runtime
+              .runTurn({ input: "Delete thread one" })
+              .pipe(Stream.runForEach(collectAnsweringVoice(runtime, events)));
+
+            const [resolved] = eventsOfType(events, "confirmation_resolved");
+            expect(resolved).toMatchObject({ outcome: "failed", failureReason: "cancelled" });
+            expect(resolved?.layers.map((layer) => [layer.layer, layer.outcome])).toEqual([
+              ["voice", "passed"],
+              ["face", "unavailable"],
+              ["touchid", "failed"],
+            ]);
+            expect(JSON.parse(eventsOfType(events, "tool_result")[0]!.output)).toMatchObject({
+              denied: true,
+              failureReason: "cancelled",
+            });
+          }),
+      );
+    }),
+  );
+
+  it.effect("denies when no face is present and Touch ID is unavailable", () =>
+    Effect.gen(function* () {
+      const identity = yield* makeFakeIdentity({
+        failureReason: "not_enrolled",
+        touchIdAvailable: false,
+      });
+      yield* withRuntime(
+        {
+          identity: identity.service,
+          tools: [destructiveTool],
+          steps: [
+            step(
+              toolCall({ id: "call-1", name: "delete_thread", args: '{"threadId":"thread-1"}' }),
+              finish,
+            ),
+            step(text("I did not delete it."), finish),
+          ],
+        },
+        ({ runtime }) =>
+          Effect.gen(function* () {
+            const events: TessRuntimeStreamEvent[] = [];
+            yield* runtime
+              .runTurn({ input: "Delete thread one" })
+              .pipe(Stream.runForEach(collectAnsweringVoice(runtime, events)));
+
+            const inputs = yield* Ref.get(identity.verifyInputs);
+            expect(inputs).toHaveLength(1);
+            const [resolved] = eventsOfType(events, "confirmation_resolved");
+            expect(resolved).toMatchObject({
+              outcome: "failed",
+              failureReason: "touchid_unavailable",
+            });
+            expect(resolved?.layers.map((layer) => [layer.layer, layer.outcome])).toEqual([
+              ["voice", "passed"],
+              ["face", "unavailable"],
+              ["touchid", "failed"],
+            ]);
+          }),
+      );
+    }),
+  );
+
+  it.effect("rejects replayed and expired biometric attestations instead of executing", () =>
+    Effect.gen(function* () {
+      for (const options of [
+        { consumeResult: false },
+        { consumeResult: false, expired: true },
+      ] as const) {
+        const identity = yield* makeFakeIdentity(options);
+        yield* withRuntime(
+          {
+            identity: identity.service,
+            tools: [destructiveTool],
+            steps: [
+              step(
+                toolCall({ id: "call-1", name: "delete_thread", args: '{"threadId":"thread-1"}' }),
+                finish,
+              ),
+              step(text("I did not delete it."), finish),
+            ],
+          },
+          ({ runtime }) =>
+            Effect.gen(function* () {
+              const events: TessRuntimeStreamEvent[] = [];
+              yield* runtime
+                .runTurn({ input: "Delete thread one" })
+                .pipe(Stream.runForEach(collectAnsweringVoice(runtime, events)));
+              const [result] = eventsOfType(events, "tool_result");
+              expect(result?.isError).toBe(true);
+              expect(JSON.parse(result!.output)).toMatchObject({
+                denied: true,
+                confirmationOutcome: "failed",
+                failureReason: options.expired === true ? "timeout" : "replay_detected",
+              });
+            }),
+        );
+      }
+    }),
+  );
+
+  it.effect("does not let another spoken answer bypass biometric verification in progress", () =>
+    Effect.gen(function* () {
+      const gate = yield* Deferred.make<void>();
+      const identity = yield* makeFakeIdentity({
+        failureReason: "cancelled",
+        holdVerification: gate,
+      });
+      yield* withRuntime(
+        {
+          identity: identity.service,
+          tools: [destructiveTool],
+          steps: [
+            step(
+              toolCall({ id: "call-1", name: "delete_thread", args: '{"threadId":"thread-1"}' }),
+              finish,
+            ),
+            step(text("I did not delete it."), finish),
+          ],
+        },
+        ({ runtime }) =>
+          Effect.gen(function* () {
+            const events: TessRuntimeStreamEvent[] = [];
+            const requiredGate =
+              yield* Deferred.make<
+                Extract<TessRuntimeStreamEvent, { readonly type: "confirmation_required" }>
+              >();
+            const faceStartedGate =
+              yield* Deferred.make<
+                Extract<TessRuntimeStreamEvent, { readonly type: "confirmation_layer_started" }>
+              >();
+            const turn = yield* Effect.forkChild(
+              runtime.runTurn({ input: "Delete thread one" }).pipe(
+                Stream.runForEach((event) =>
+                  Effect.gen(function* () {
+                    events.push(event);
+                    if (event.type === "confirmation_required") {
+                      yield* Deferred.succeed(requiredGate, event);
+                    }
+                    if (event.type === "confirmation_layer_started" && event.layer === "face") {
+                      yield* Deferred.succeed(faceStartedGate, event);
+                    }
+                  }),
+                ),
+              ),
+            );
+            const required = yield* Deferred.await(requiredGate);
+            expect(required.currentLayer).toBe("voice");
+            const voiceAnswer = yield* runtime.confirmAction({
+              confirmationId: required.confirmationId,
+              approved: true,
+            });
+            expect(voiceAnswer.resolved).toBe(true);
+            yield* Deferred.await(faceStartedGate);
+            const secondSpokenAnswer = yield* runtime.confirmAction({
+              confirmationId: required.confirmationId,
+              approved: true,
+            });
+            expect(secondSpokenAnswer).toEqual({
+              resolved: false,
+              refusal: "verification_in_progress",
+              method: null,
+              voice: null,
+            });
+            yield* Deferred.succeed(gate, undefined);
+            yield* Fiber.join(turn);
+            expect(JSON.parse(eventsOfType(events, "tool_result")[0]!.output)).toMatchObject({
+              denied: true,
+              failureReason: "cancelled",
+            });
+          }),
+      );
+    }),
+  );
+
+  it.effect("exposes the shared risky-action policy and tool assignments", () =>
+    withRuntime({ steps: [] }, ({ runtime }) =>
+      Effect.gen(function* () {
+        const policy = yield* runtime.riskPolicy;
+        expect(policy.policy.map((entry) => [entry.riskLevel, entry.confirmation])).toEqual([
+          ["read", "none"],
+          ["reversible", "none"],
+          ["sensitive", "owner_presence"],
+          ["destructive", "owner_presence"],
+        ]);
+        expect(policy.tools).toContainEqual({
+          name: "get_current_time",
+          description: expect.any(String),
+          riskLevel: "read",
+        });
+      }),
     ),
   );
 
@@ -1040,7 +2140,7 @@ describe("TessRuntimeService", () => {
 
 it.effect("refuses quarantined input before model, memory, archive, or trace context paths", () =>
   withRuntime(
-    { steps: [step(text("must not run"), finish)] },
+    { enabled: false, steps: [] },
     ({ runtime, archives, requests, fs, tracesPath }) =>
       Effect.gen(function* () {
         const result = yield* runtime
@@ -1249,3 +2349,302 @@ it.effect("delivers notification batches only after a reply or a quiet gap", () 
     );
   }).pipe(Effect.scoped),
 );
+const CALLER_PEER_TOKEN = "peer-link-token";
+
+/** A screen tool tagged for the owner's own surface; `where` records which machine ran it. */
+const screenCaptureTool = (where: string, ranOn: Ref.Ref<ReadonlyArray<string>>) =>
+  TessToolRegistry.withToolDevice({ operation: "screen_observe", userSurface: true }, [
+    {
+      name: "screen_capture",
+      description: "Capture the owner's screen.",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+      riskLevel: "sensitive",
+      execute: () =>
+        Ref.update(ranOn, (seen) => [...seen, where]).pipe(
+          Effect.as({ output: JSON.stringify({ capturedOn: where }) }),
+        ),
+    },
+  ]);
+
+/** The iMac's own server: camera, screen and a pinned key, but no microphone of its own here. */
+const imacMachine = (key: TestCallerKey): TessCallingDeviceCapabilities => ({
+  microphone: true,
+  speakers: true,
+  camera: true,
+  face: true,
+  touchId: false,
+  platformBiometric: false,
+  platformPasskey: false,
+  hardwarePasskey: false,
+  screen: true,
+  computerUse: true,
+  pairedBrowser: false,
+  platform: "macos",
+  environmentId: "env-imac",
+  deviceId: key.deviceId,
+  devicePublicKey: key.publicKey,
+  deviceKeyStorage: "keychain",
+  label: "Krish's iMac",
+});
+
+/** A VPS: no camera, screen, mic, speakers or browser. */
+const sensorlessHost: TessCallingDeviceCapabilities = {
+  microphone: false,
+  speakers: false,
+  camera: false,
+  face: false,
+  touchId: false,
+  platformBiometric: false,
+  platformPasskey: false,
+  hardwarePasskey: false,
+  screen: false,
+  computerUse: false,
+  pairedBrowser: false,
+  platform: "linux",
+  environmentId: "env-vps",
+};
+
+/**
+ * The owner's browser tab on the iMac. The browser itself cannot run a face check, so the
+ * host must reach the iMac's server for it; the screen comes from that same machine.
+ */
+const imacBrowserCaller: TessCallingDeviceCapabilities = {
+  microphone: true,
+  speakers: true,
+  camera: false,
+  face: false,
+  touchId: false,
+  platformBiometric: false,
+  platformPasskey: false,
+  hardwarePasskey: false,
+  screen: true,
+  computerUse: false,
+  pairedBrowser: false,
+  environmentId: "env-imac",
+  label: "Krish's iMac",
+};
+
+const decodeCallerState = Schema.decodeUnknownEffect(TessCallerDeviceState);
+
+/**
+ * A real caller server on a local port: the caller-device routes, grant store and audit log,
+ * over an identity that signs real attestations with the iMac's pinned key.
+ */
+const makeCallerMachine = Effect.fn("test.makeCallerMachine")(function* (input: {
+  readonly callerKey: TestCallerKey;
+  readonly hostKey: TestCallerKey;
+  readonly ranOn: Ref.Ref<ReadonlyArray<string>>;
+}) {
+  const verifiedActions = yield* Ref.make<ReadonlyArray<string>>([]);
+  const identity = IdentityVerification.IdentityVerificationService.of({
+    ...unavailableIdentity,
+    deviceIdentity: Effect.succeed({
+      deviceId: input.callerKey.deviceId,
+      algorithm: "ES256",
+      publicKey: input.callerKey.publicKey,
+      keyStorage: "keychain",
+    }),
+    status: Effect.succeed(readyIdentityStatus),
+    verify: (request) =>
+      Ref.update(verifiedActions, (seen) => [...seen, request.action]).pipe(
+        Effect.as(
+          input.callerKey.attest({
+            action: request.action,
+            requestId: request.requestId ?? "caller-verify",
+            method: request.preferTouchId === true ? "touchid" : "face",
+          }),
+        ),
+      ),
+    consumeAttestation: (proof, expected) =>
+      Effect.succeed(
+        proof.action === expected.action &&
+          IdentityVerification.verifyIdentityAttestationSignature(proof, input.callerKey.publicKey),
+      ),
+    enrolledDevices: Effect.succeed([input.hostKey.enrolledDevice]),
+    signDevicePayload: (payload) => Effect.succeed(input.callerKey.sign(payload)),
+  });
+  const services = yield* Layer.build(
+    HttpRouter.serve(TessCallerDevicesHttp.layer, {
+      disableListenLog: true,
+      disableLogger: true,
+    }).pipe(
+      Layer.provideMerge(TessCallerDeviceGrants.layer),
+      Layer.provide(TessToolRegistry.layerWithTools(screenCaptureTool("caller", input.ranOn))),
+      Layer.provide(TessLocalDevices.layerFixed(imacMachine(input.callerKey))),
+      Layer.provide(Layer.succeed(IdentityVerification.IdentityVerificationService, identity)),
+      Layer.provide(
+        Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+          authenticateHttpRequest: () =>
+            Effect.succeed({
+              sessionId: "owner-session",
+              subject: "owner",
+              method: "browser-session-cookie",
+              scopes: [AuthOrchestrationOperateScope],
+            } as unknown as EnvironmentAuth.AuthenticatedSession),
+          authenticateMcpClient: () =>
+            Effect.succeed({
+              sessionId: "peer-session",
+              label: "Tess VPS",
+              access: "full-access",
+              peerLink: true,
+            } as unknown as EnvironmentAuth.McpClientSession),
+        }),
+      ),
+      Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "tess-caller-devices-" })),
+      Layer.provideMerge(NodeHttpServer.layerTest),
+    ),
+  );
+  const server = Context.get(services, HttpServer.HttpServer);
+  const client = Context.get(services, HttpClient.HttpClient);
+  const owner = (path: string, body: unknown) =>
+    client.execute(HttpClientRequest.post(path).pipe(HttpClientRequest.bodyJsonUnsafe(body))).pipe(
+      Effect.flatMap((response) => response.json),
+      Effect.flatMap(decodeCallerState),
+    );
+  const state = client.execute(HttpClientRequest.get(TESS_CALLER_DEVICES_PATH)).pipe(
+    Effect.flatMap((response) => response.json),
+    Effect.flatMap(decodeCallerState),
+  );
+  return {
+    url: HttpServer.formatAddress(server.address),
+    verifiedActions,
+    owner,
+    state,
+  };
+});
+
+/** The host's side of the bridge, reaching the caller only through its peer link. */
+const layerHostDevices = (input: {
+  readonly callerUrl: string;
+  readonly identity: IdentityVerification.IdentityVerificationService["Service"];
+}) =>
+  Layer.mergeAll(TessDeviceToolRouter.layer, TessCallerDeviceBridge.layer).pipe(
+    Layer.provide(TessCallerDeviceRemote.layer),
+    Layer.provide(TessLocalDevices.layerFixed(sensorlessHost)),
+    Layer.provide(
+      Layer.mock(PeerLinks.PeerLinks)({
+        resolve: () =>
+          Effect.succeed({
+            url: input.callerUrl,
+            token: CALLER_PEER_TOKEN,
+          } as unknown as PeerLinks.ResolvedPeerLink),
+      }),
+    ),
+    Layer.provide(
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getEnvironmentId: Effect.succeed(EnvironmentId.make("env-vps")),
+        getDescriptor: Effect.succeed({
+          environmentId: EnvironmentId.make("env-vps"),
+          label: "Tess VPS",
+        } as unknown as ExecutionEnvironmentDescriptor),
+      }),
+    ),
+    Layer.provide(Layer.succeed(IdentityVerification.IdentityVerificationService, input.identity)),
+    Layer.provide(FetchHttpClient.layer),
+  );
+
+describe("Tess on a sensorless host, using the calling computer's devices", () => {
+  it.effect(
+    "runs the screen tool and the face check on the iMac, and refuses once the owner revokes",
+    () =>
+      Effect.gen(function* () {
+        const callerKey = makeTestCallerKey("env-imac");
+        const hostKey = makeTestCallerKey("env-vps", "Tess VPS");
+        const ranOn = yield* Ref.make<ReadonlyArray<string>>([]);
+        const caller = yield* makeCallerMachine({ callerKey, hostKey, ranOn });
+        yield* caller.owner(TESS_CALLER_DEVICES_GRANT_PATH, {
+          hostEnvironmentId: "env-vps",
+          operations: ["screen_observe", "face_verify"],
+        });
+
+        const host = yield* makeFakeIdentity({
+          enrolledDevicesRef: yield* Ref.make<ReadonlyArray<IdentityEnrolledDevice>>([
+            callerKey.enrolledDevice,
+          ]),
+        });
+        const hostIdentity = IdentityVerification.IdentityVerificationService.of({
+          ...host.service,
+          signDevicePayload: (payload) => Effect.succeed(hostKey.sign(payload)),
+        });
+
+        yield* withRuntime(
+          {
+            identity: hostIdentity,
+            tools: [destructiveTool, ...screenCaptureTool("host", ranOn)],
+            deviceLayer: layerHostDevices({ callerUrl: caller.url, identity: hostIdentity }),
+            steps: [
+              step(toolCall({ id: "call-1", name: "screen_capture", args: "{}" }), finish),
+              step(text("I can see your screen."), finish),
+              step(
+                toolCall({ id: "call-2", name: "delete_thread", args: '{"threadId":"thread-1"}' }),
+                finish,
+              ),
+              step(text("Deleted."), finish),
+              step(toolCall({ id: "call-3", name: "screen_capture", args: "{}" }), finish),
+              step(text("I can no longer see it."), finish),
+            ],
+          },
+          ({ runtime }) =>
+            Effect.gen(function* () {
+              const looked: TessRuntimeStreamEvent[] = [];
+              yield* runtime
+                .runTurn({ input: "What's on my screen?", callingDevice: imacBrowserCaller })
+                .pipe(Stream.runForEach(collectAnsweringVoice(runtime, looked)));
+              const [route] = eventsOfType(looked, "device_route");
+              expect(route?.decision).toEqual({
+                operation: "screen_observe",
+                target: "caller",
+                reason: "user_surface",
+                callerEnvironmentId: "env-imac",
+              });
+              expect(eventsOfType(looked, "confirmation_required")).toHaveLength(1);
+              expect(eventsOfType(looked, "confirmation_resolved")[0]).toMatchObject({
+                outcome: "approved",
+              });
+              const [captured] = eventsOfType(looked, "tool_result");
+              expect(captured?.isError).toBe(false);
+              expect(JSON.parse(captured?.output ?? "{}")).toEqual({ capturedOn: "caller" });
+              expect(yield* Ref.get(ranOn)).toEqual(["caller"]);
+
+              const deleted: TessRuntimeStreamEvent[] = [];
+              yield* runtime
+                .runTurn({ input: "Delete thread one", callingDevice: imacBrowserCaller })
+                .pipe(Stream.runForEach(collectAnsweringVoice(runtime, deleted)));
+              const [resolved] = eventsOfType(deleted, "confirmation_resolved");
+              expect(resolved).toMatchObject({ outcome: "approved", method: "face" });
+              const [deleteResult] = eventsOfType(deleted, "tool_result");
+              expect(deleteResult?.isError).toBe(false);
+              expect(yield* Ref.get(caller.verifiedActions)).toHaveLength(2);
+              expect(yield* Ref.get(host.verifyInputs)).toEqual([]);
+
+              const revoked = yield* caller.owner(TESS_CALLER_DEVICES_REVOKE_PATH, {
+                hostEnvironmentId: "env-vps",
+              });
+              expect(revoked.grants).toEqual([]);
+
+              const refused: TessRuntimeStreamEvent[] = [];
+              yield* runtime
+                .runTurn({ input: "And now?", callingDevice: imacBrowserCaller })
+                .pipe(Stream.runForEach(collect(refused)));
+              expect(eventsOfType(refused, "confirmation_required")).toEqual([]);
+              const [refusedResult] = eventsOfType(refused, "tool_result");
+              expect(refusedResult?.isError).toBe(true);
+              expect(JSON.parse(refusedResult?.output ?? "{}")).toMatchObject({
+                refusal: "not_granted",
+              });
+              // Refused on the caller, and never quietly run on the host instead.
+              expect(yield* Ref.get(ranOn)).toEqual(["caller"]);
+
+              const audit = (yield* caller.state).recentAudit;
+              expect(audit.map((entry) => [entry.operation, entry.outcome])).toEqual([
+                ["face_verify", "completed"],
+                ["screen_observe", "completed"],
+                ["face_verify", "completed"],
+                ["screen_observe", "refused"],
+              ]);
+              expect(audit.every((entry) => entry.hostEnvironmentId === "env-vps")).toBe(true);
+            }),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+});

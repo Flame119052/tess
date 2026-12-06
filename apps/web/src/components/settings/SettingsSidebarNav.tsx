@@ -78,6 +78,7 @@ const SETTINGS_SECTION_ICONS: Readonly<
   "/settings/diagnostics": WrenchIcon,
   "/settings/voice": MicIcon,
   "/settings/tess": BrainIcon,
+  "/settings/tess-machines": BotIcon,
   "/settings/appearance": PaletteIcon,
   "/settings/chat": MessageSquareTextIcon,
   "/settings/diffs": FileDiffIcon,

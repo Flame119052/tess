@@ -15,6 +15,8 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   ensureTailscaleServe,
   parseTailscaleExitNode,
+  parseTailscalePeers,
+  tailscaleNodePlatform,
   parseTailscaleServeRootHolders,
   parseTailscaleServeRoutesTo,
   parseTailscaleSshEnabled,
@@ -495,4 +497,39 @@ describe("tailscale", () => {
       assert.deepEqual(killGraces, [500, 500, 500, 500]);
     });
   });
+});
+
+describe("tailscale peer discovery", () => {
+  it.effect("parses computers and excludes phones", () =>
+    Effect.gen(function* () {
+      const peers = yield* parseTailscalePeers(
+        JSON.stringify({
+          BackendState: "Running",
+          Peer: {
+            a: {
+              ID: "a",
+              HostName: "imac",
+              DNSName: "imac.tailnet.",
+              OS: "macOS",
+              TailscaleIPs: ["100.64.0.1"],
+              Online: true,
+            },
+            b: {
+              ID: "b",
+              HostName: "phone",
+              DNSName: "phone.tailnet.",
+              OS: "iOS",
+              TailscaleIPs: ["100.64.0.2"],
+              Online: true,
+            },
+          },
+        }),
+      );
+      assert.deepStrictEqual(
+        peers.map((peer) => peer.hostName),
+        ["imac"],
+      );
+      assert.strictEqual(tailscaleNodePlatform("windows"), "windows");
+    }),
+  );
 });

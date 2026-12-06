@@ -149,6 +149,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     destroyAll: Effect.sync(() => {
       installSteps.push("destroyAll");
     }),
+    onWindowsSessionEvent: () => Effect.void,
     syncAllAppearance: () => Effect.void,
   } satisfies ElectronWindow.ElectronWindow["Service"]);
 

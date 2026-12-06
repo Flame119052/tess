@@ -590,6 +590,9 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
               ),
             }
           : {}),
+        TESS_WORKSPACE_HELPER_PATH: environment.isPackaged
+          ? environment.path.join(environment.resourcesPath, "tess-workspace", "tess-workspace")
+          : undefined,
         [DESKTOP_HOST_SCOPE_ENV]: input.hostScope,
       },
       extendEnv: true,

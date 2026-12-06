@@ -1,5 +1,6 @@
 import {
   type ApplicationStoredEvent,
+  type TessEntityLiveState,
   type TessLiveActivityActionResponse,
   type TessLiveActivityEvent,
   type TessLiveActivityItem,
@@ -76,6 +77,8 @@ export class TessLiveAwarenessService extends Context.Service<
     readonly restore: (
       activityId: string,
     ) => Effect.Effect<TessLiveActivityActionResponse, TessLiveAwarenessError>;
+    readonly exportState: Effect.Effect<TessEntityLiveState>;
+    readonly importState: (state: TessEntityLiveState) => Effect.Effect<void>;
     readonly ingest: (event: ApplicationStoredEvent) => Effect.Effect<void>;
     readonly events: Stream.Stream<TessLiveActivityEvent>;
   }
@@ -302,6 +305,47 @@ const makeState = Effect.gen(function* () {
     Effect.map(publicState),
   );
 
+  const exportState: TessLiveAwarenessService["Service"]["exportState"] = Ref.get(stateRef).pipe(
+    Effect.map((current): TessEntityLiveState => ({
+      enabled: current.enabled,
+      focusedThreadId: current.focusedThreadId,
+      focusedProjectId: current.focusedProjectId,
+      threads: [...current.threads.entries()]
+        .map(([threadId, thread]) => ({ threadId, ...thread }))
+        .sort((left, right) => left.threadId.localeCompare(right.threadId)),
+      projects: [...current.projects.entries()]
+        .map(([projectId, title]) => ({ projectId, title }))
+        .sort((left, right) => left.projectId.localeCompare(right.projectId)),
+      running: [...current.running.entries()]
+        .map(([key, run]) => ({ key, ...run }))
+        .sort((left, right) => left.key.localeCompare(right.key)),
+      items: [...current.items],
+    })),
+  );
+
+  const importState: TessLiveAwarenessService["Service"]["importState"] = Effect.fn(
+    "TessLiveAwarenessService.importState",
+  )(function* (next) {
+    const imported: LiveState = {
+      enabled: next.enabled,
+      focusedThreadId: next.focusedThreadId,
+      focusedProjectId: next.focusedProjectId,
+      threads: new Map(
+        next.threads.map((thread) => [
+          thread.threadId,
+          { title: thread.title, projectId: thread.projectId },
+        ]),
+      ),
+      projects: new Map(next.projects.map((project) => [project.projectId, project.title])),
+      running: new Map(
+        next.running.map((run) => [run.key, { threadId: run.threadId, label: run.label }]),
+      ),
+      items: [...next.items],
+    };
+    yield* Ref.set(stateRef, imported);
+    yield* publishState(imported);
+  });
+
   const contextSummary: TessLiveAwarenessService["Service"]["contextSummary"] = Effect.fn(
     "TessLiveAwarenessService.contextSummary",
   )(function* (input) {
@@ -361,6 +405,8 @@ const makeState = Effect.gen(function* () {
 
   return TessLiveAwarenessService.of({
     state,
+    exportState,
+    importState,
     contextSummary,
     setEnabled,
     dismiss: Effect.fn("TessLiveAwarenessService.dismiss")(function* (activityId: string) {

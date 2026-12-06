@@ -3,6 +3,18 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { BearerConnectionTarget } from "../connection/model.ts";
 import type { PreparedConnection } from "../connection/model.ts";
 import {
+  getTessCallerDevices,
+  grantTessCallerDevices,
+  revokeTessCallerDevices,
+  stopTessCallerDeviceUse,
+  streamTessCallerDeviceEvents,
+  getTessEntityLog,
+  getTessEntityStatus,
+  listTessEntityHosts,
+  moveTessEntityNow,
+  resolveTessEntityFollowUrl,
+  setTessEntityPin,
+  streamTessEntityEvents,
   decideTessRuntimeIntent,
   correctTessRuntimeMemory,
   actOnTessDream,
@@ -52,6 +64,7 @@ import {
   getTessRuntimeActivity,
   getTessRuntimeLiveActivity,
   getTessRuntimeProfile,
+  getTessRuntimeRiskPolicy,
   getTessRuntimeStatus,
   getTessRuntimeCapabilities,
   getTessPersonalMemory,
@@ -503,6 +516,27 @@ describe("Tess runtime client", () => {
 
     await expect(getTessRuntimeStatus(prepared(bearer), fetchMock)).resolves.toEqual(status);
     expect(fetchMock.mock.calls[0]![0]).toBe("https://tess.example.test/api/tess/runtime/status");
+  });
+
+  it("reads the risky-action policy as JSON", async () => {
+    const policy = {
+      policy: [
+        {
+          riskLevel: "destructive",
+          confirmation: "owner_presence",
+          challenge: "blink",
+          summary: "Deletes, overwrites, revokes, or otherwise destroys data.",
+          examples: ["delete files"],
+        },
+      ],
+      tools: [{ name: "delete_file", description: "Delete a file", riskLevel: "destructive" }],
+    };
+    const fetchMock = vi.fn<Fetch>(async () => Response.json(policy));
+
+    await expect(getTessRuntimeRiskPolicy(prepared(bearer), fetchMock)).resolves.toEqual(policy);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("https://tess.example.test/api/tess/runtime/policy");
+    expect(init?.method).toBe("GET");
   });
 
   it("pins a session open through the maintain route", async () => {
@@ -1084,5 +1118,161 @@ describe("Tess runtime client", () => {
     expect(JSON.parse(String(fetchMock.mock.calls[2]![1]?.body))).toEqual({
       sessionId: summary.sessionId,
     });
+  });
+
+  it("calls Tess entity routes, reads follow events, and resolves the active host URL", async () => {
+    const follow = {
+      activeHostId: "vps",
+      urls: ["https://vps.tailnet.example", "https://vps.example.org"],
+      generation: 2,
+    };
+    const pin = {
+      hostId: "vps",
+      reason: "keep it there",
+      revision: 1,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const migration = {
+      migrationId: "migration-test",
+      reason: "test move",
+      sourceHostId: "imac",
+      targetHostId: "vps",
+      phase: "completed",
+      generation: 2,
+      sourceVersion: 3,
+      targetVersion: 3,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:01.000Z",
+      completedAt: "2026-01-01T00:00:01.000Z",
+      error: null,
+    };
+    const status = {
+      localHostId: "imac",
+      activeHostId: "vps",
+      localRole: "standby",
+      lease: null,
+      pin,
+      hosts: [],
+      localStateVersion: 3,
+      migration,
+      follow,
+    };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(Response.json(status))
+      .mockResolvedValueOnce(Response.json({ hosts: [] }))
+      .mockResolvedValueOnce(Response.json({ migration, status }))
+      .mockResolvedValueOnce(Response.json({ pin, status }))
+      .mockResolvedValueOnce(Response.json({ migrations: [], changes: [] }))
+      .mockResolvedValueOnce(sseResponse([{ type: "follow", follow }]));
+    const connection = prepared(bearer);
+
+    await expect(getTessEntityStatus(connection, fetchMock)).resolves.toMatchObject({
+      localHostId: "imac",
+    });
+    await expect(listTessEntityHosts(connection, fetchMock)).resolves.toEqual({ hosts: [] });
+    await expect(
+      moveTessEntityNow(connection, { targetHostId: "vps", reason: "test move" }, fetchMock),
+    ).resolves.toMatchObject({ status: { follow } });
+    await expect(
+      setTessEntityPin(connection, { hostId: "vps", reason: "keep it there" }, fetchMock),
+    ).resolves.toMatchObject({ pin: { hostId: "vps" } });
+    await expect(getTessEntityLog(connection, fetchMock)).resolves.toEqual({
+      migrations: [],
+      changes: [],
+    });
+    const events = await streamTessEntityEvents({ prepared: connection, fetch: fetchMock });
+    await expect(collect(events.events)).resolves.toEqual([{ type: "follow", follow }]);
+
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://tess.example.test/api/tess/entity/status",
+      "https://tess.example.test/api/tess/entity/hosts",
+      "https://tess.example.test/api/tess/entity/move",
+      "https://tess.example.test/api/tess/entity/pin",
+      "https://tess.example.test/api/tess/entity/log",
+      "https://tess.example.test/api/tess/entity/events",
+    ]);
+    expect(JSON.parse(String(fetchMock.mock.calls[2]![1]?.body))).toEqual({
+      targetHostId: "vps",
+      reason: "test move",
+    });
+    expect(JSON.parse(String(fetchMock.mock.calls[3]![1]?.body))).toEqual({
+      hostId: "vps",
+      reason: "keep it there",
+    });
+    expect(resolveTessEntityFollowUrl(follow, "https://imac.example")).toBe(
+      "https://vps.tailnet.example",
+    );
+    expect(resolveTessEntityFollowUrl(follow, "https://vps.example.org")).toBe(
+      "https://vps.example.org",
+    );
+    expect(resolveTessEntityFollowUrl({ ...follow, activeHostId: null })).toBeNull();
+    expect(resolveTessEntityFollowUrl({ ...follow, urls: [] })).toBeNull();
+  });
+
+  it("reads, grants, revokes, stops and follows this machine's caller devices", async () => {
+    const state = {
+      localDevice: {
+        microphone: true,
+        camera: true,
+        touchId: false,
+        platformPasskey: false,
+        hardwarePasskey: false,
+        screen: true,
+        environmentId: "env-imac",
+      },
+      grants: [
+        {
+          hostEnvironmentId: "env-vps",
+          hostLabel: "Tess VPS",
+          operations: ["screen_observe"],
+          grantedAt: "2026-12-04T00:00:00.000Z",
+          updatedAt: "2026-12-04T00:00:00.000Z",
+        },
+      ],
+      activeUses: [],
+      recentAudit: [],
+    };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(Response.json(state))
+      .mockResolvedValueOnce(Response.json(state))
+      .mockResolvedValueOnce(Response.json({ ...state, grants: [] }))
+      .mockResolvedValueOnce(Response.json({ stopped: true }))
+      .mockResolvedValueOnce(sseResponse([{ type: "state", reason: "snapshot", state }]))
+      .mockResolvedValueOnce(Response.json({ grants: "not a list" }));
+    const connection = prepared(bearer);
+
+    await expect(getTessCallerDevices(connection, fetchMock)).resolves.toMatchObject({
+      localDevice: { environmentId: "env-imac" },
+    });
+    await expect(
+      grantTessCallerDevices(
+        connection,
+        { hostEnvironmentId: "env-vps", operations: ["screen_observe"] },
+        fetchMock,
+      ),
+    ).resolves.toMatchObject({ grants: [{ hostEnvironmentId: "env-vps" }] });
+    await expect(
+      revokeTessCallerDevices(connection, { hostEnvironmentId: "env-vps" }, fetchMock),
+    ).resolves.toMatchObject({ grants: [] });
+    await expect(stopTessCallerDeviceUse(connection, "use-1", fetchMock)).resolves.toBe(true);
+    const events = await streamTessCallerDeviceEvents({ prepared: connection, fetch: fetchMock });
+    await expect(collect(events.events)).resolves.toEqual([
+      { type: "state", reason: "snapshot", state },
+    ]);
+    await expect(getTessCallerDevices(connection, fetchMock)).rejects.toMatchObject({
+      code: "invalid_response",
+    });
+
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://tess.example.test/api/tess/caller-devices",
+      "https://tess.example.test/api/tess/caller-devices/grant",
+      "https://tess.example.test/api/tess/caller-devices/revoke",
+      "https://tess.example.test/api/tess/caller-devices/stop",
+      "https://tess.example.test/api/tess/caller-devices/events",
+      "https://tess.example.test/api/tess/caller-devices",
+    ]);
+    expect(JSON.parse(String(fetchMock.mock.calls[3]![1]?.body))).toEqual({ useId: "use-1" });
   });
 });

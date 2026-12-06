@@ -30,6 +30,7 @@ it.effect("scrubs secret-shaped content before writing a trace", () =>
         },
       ],
       tools: [],
+      confirmations: [],
       meta: {
         thread_id: "test",
         title: "test",

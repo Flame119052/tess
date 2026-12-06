@@ -31,6 +31,7 @@ const trace = (token: string): TessTurnTrace => ({
     { role: "assistant", content: `remembered ${token}` },
   ],
   tools: [],
+  confirmations: [],
   meta: {
     thread_id: "tess-runtime:default",
     title: "Tess",

@@ -378,6 +378,7 @@ it.effect("replays only matching scrubbed session evidence into the dream model"
     const trace = {
       messages: [{ role: "user" as const, content: "I prefer tea. sk-proj-syntheticKey12345" }],
       tools: [],
+      confirmations: [],
       meta: {
         thread_id: "test",
         title: "test",

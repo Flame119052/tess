@@ -16,6 +16,7 @@ const trace = (runId: string): TessTurnTrace => ({
     { role: "assistant", content: "The Tess runtime archive." },
   ],
   tools: [],
+  confirmations: [],
   meta: {
     thread_id: "tess-runtime:default",
     title: "Tess",

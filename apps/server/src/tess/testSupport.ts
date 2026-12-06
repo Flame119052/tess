@@ -1,3 +1,4 @@
+import { emptyTessEntityPortableState } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -50,6 +51,8 @@ const tessTestProactiveService: TessProactiveService.TessProactiveService["Servi
         detail: "not found",
       }),
     ),
+  exportState: Effect.succeed(emptyTessEntityPortableState.proactive),
+  importState: () => Effect.void,
   events: Stream.empty,
 };
 const emptyStoredProfile = {
@@ -101,6 +104,8 @@ const tessTestLiveAwarenessService: TessLiveAwarenessService.TessLiveAwarenessSe
     }),
   dismiss: () => Effect.succeed({ updated: true as const, item: emptyLiveActivity }),
   restore: () => Effect.succeed({ updated: true as const, item: emptyLiveActivity }),
+  exportState: Effect.succeed(emptyTessEntityPortableState.live),
+  importState: () => Effect.void,
   ingest: () => Effect.void,
   events: Stream.empty,
 };

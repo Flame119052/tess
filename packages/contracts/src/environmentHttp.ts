@@ -71,8 +71,6 @@ import {
 } from "./speech.ts";
 import {
   EnvironmentWakeStatus,
-  FailoverHostHeartbeat,
-  FailoverStatus,
   ParsedExpressiveSpeech,
   ParseExpressiveSpeechRequest,
   SpeakerVerificationRequest,
@@ -1131,28 +1129,6 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
       headers: OptionalBearerHeaders,
       success: VoiceProfileLibraryState,
       error: [...EnvironmentScopedOperationErrors, VoiceModuleError],
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.get("failoverStatus", "/api/voice/failover/status", {
-      headers: OptionalBearerHeaders,
-      success: FailoverStatus,
-      error: EnvironmentScopedOperationErrors,
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.post("failoverHeartbeat", "/api/voice/failover/heartbeat", {
-      headers: OptionalBearerHeaders,
-      payload: FailoverHostHeartbeat,
-      success: FailoverStatus,
-      error: [...EnvironmentScopedOperationErrors, VoiceModuleError],
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.post("resetFailover", "/api/voice/failover/reset", {
-      headers: OptionalBearerHeaders,
-      success: FailoverStatus,
-      error: EnvironmentScopedOperationErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}
 

@@ -22,6 +22,8 @@ import { ServerConfig } from "../config.ts";
 import { TessVoiceSidecar, loopbackVoiceUrl } from "../speech/TessVoiceSidecar.ts";
 
 interface Stores {
+  /** Raw database access is for server-internal migrations; domain services use the stores. */
+  readonly database: TessDatabase;
   readonly memory: MemoryStore;
   readonly dreams: DreamJournal;
   readonly dreamControl: DreamControl;
@@ -30,10 +32,10 @@ interface Stores {
   readonly profile: ProfileStore;
   readonly mind: MindStores;
 }
-export class TessOperationError extends Schema.TaggedError<TessOperationError>()(
-  "TessOperationError",
-  {},
-) {}
+export class TessOperationError extends Schema.TaggedError<
+  TessOperationError,
+  { readonly brand: unique symbol }
+>()("TessOperationError", {}) {}
 export class TessKernelService extends Context.Service<
   TessKernelService,
   {
@@ -78,6 +80,7 @@ export const layer = Layer.effect(
         Effect.map((db): Stores => {
           const personal = new PersonalMemoryStore(db);
           return {
+            database: db,
             memory: new MemoryStore(db),
             dreams: new DreamJournal(db),
             dreamControl: new DreamControl(db),

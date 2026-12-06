@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - isolated ONNX TTS worker and system fallback need killable child process boundaries.
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off globalRandom:off cryptoRandomUUID:off - isolated ONNX TTS worker and system fallback need killable child process boundaries.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -6,8 +6,6 @@ import * as NodePath from "node:path";
 import type { TtsEngineKind } from "@t3tools/contracts";
 import type { KokoroRenderPlan } from "./kokoroDirection.ts";
 import { encodeWavPcm16 } from "@t3tools/shared/tts";
-
-let macOsSayTempFileCounter = 0;
 
 // Exact IPA vocabulary from onnx-community/Kokoro-82M-v1.0-ONNX tokenizer.json
 // (shared by Kokoro-82M and StyleTTS2-derived KittenTTS ONNX models).
@@ -554,10 +552,7 @@ export async function synthesizeWithMacOsSay(input: {
   readonly signal: AbortSignal;
 }): Promise<Uint8Array<ArrayBuffer>> {
   input.signal.throwIfAborted();
-  const tempFile = NodePath.join(
-    NodeOS.tmpdir(),
-    `t3-tts-${process.pid}-${macOsSayTempFileCounter++}.wav`,
-  );
+  const tempFile = NodePath.join(NodeOS.tmpdir(), `t3-tts-${crypto.randomUUID()}.wav`);
   const wpm = Math.round(Math.max(100, Math.min(360, 185 * input.rate)));
   const voiceName = input.voiceId.startsWith("system:")
     ? input.voiceId.slice("system:".length)

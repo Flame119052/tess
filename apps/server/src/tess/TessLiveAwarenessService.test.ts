@@ -99,3 +99,56 @@ it.effect("builds a local live-activity stream from orchestration events", () =>
     }),
   ),
 );
+
+it.effect("exports and imports focus, running work, and activity items", () =>
+  withLive((live) =>
+    Effect.gen(function* () {
+      yield* live.ingest(
+        orchestrationEvent(1, {
+          type: "thread.created",
+          payload: { projectId, title: "Tess runtime kernel" },
+        }),
+      );
+      yield* live.ingest(
+        orchestrationEvent(2, {
+          type: "thread.visit-recorded",
+          payload: { lastVisitedAt: occurredAt, opens: 1 },
+        }),
+      );
+      yield* live.ingest(
+        orchestrationEvent(3, {
+          type: "run.created",
+          payload: { id: "run-1", status: "running" },
+        }),
+      );
+      const exported = yield* live.exportState;
+      yield* live.importState({
+        enabled: true,
+        focusedThreadId: null,
+        focusedProjectId: null,
+        threads: [],
+        projects: [],
+        running: [],
+        items: [],
+      });
+      expect(yield* live.state).toMatchObject({
+        focusedThreadId: null,
+        runningAgents: 0,
+        items: [],
+      });
+      yield* live.importState(exported);
+      const restored = yield* live.state;
+      expect(restored.focusedThreadId).toBe(threadId);
+      expect(restored.focusedProjectId).toBe(projectId);
+      expect(restored.runningAgents).toBe(1);
+      expect(restored.items.map((item) => item.kind)).toEqual([
+        "agent_started",
+        "thread_focus",
+        "thread_updated",
+      ]);
+      expect(yield* live.contextSummary({ limit: 2 })).toContain(
+        "Focused thread: Tess runtime kernel",
+      );
+    }),
+  ),
+);

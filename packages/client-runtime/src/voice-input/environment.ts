@@ -15,7 +15,6 @@ import type {
   SpeechTranscriptionOptions,
   SpeechPostProcessingOptions,
   EnvironmentPersonalSpeechModelRequest,
-  FailoverHostHeartbeat,
   ParseExpressiveSpeechRequest,
   SpeakerVerificationRequest,
   TessVoiceProfileSettingsPatch,
@@ -698,34 +697,4 @@ export const clearEnvironmentVoiceProfiles = (prepared: PreparedConnection) =>
     method: "POST",
     path: (urls) => urls.clearVoiceProfiles(),
     run: ({ client, headers }) => client.clearVoiceProfiles({ headers }),
-  });
-
-export const getEnvironmentFailoverStatus = (prepared: PreparedConnection) =>
-  request({
-    group: "voice",
-    prepared,
-    method: "GET",
-    path: (urls) => urls.failoverStatus(),
-    run: ({ client, headers }) => client.failoverStatus({ headers }),
-  });
-
-export const sendEnvironmentFailoverHeartbeat = (
-  prepared: PreparedConnection,
-  payload: FailoverHostHeartbeat,
-) =>
-  request({
-    group: "voice",
-    prepared,
-    method: "POST",
-    path: (urls) => urls.failoverHeartbeat(),
-    run: ({ client, headers }) => client.failoverHeartbeat({ headers, payload }),
-  });
-
-export const resetEnvironmentFailover = (prepared: PreparedConnection) =>
-  request({
-    group: "voice",
-    prepared,
-    method: "POST",
-    path: (urls) => urls.resetFailover(),
-    run: ({ client, headers }) => client.resetFailover({ headers }),
   });
