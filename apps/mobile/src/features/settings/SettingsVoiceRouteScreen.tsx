@@ -32,6 +32,7 @@ import {
   voiceGrantAtom,
   hasEnvironmentVoiceCapture,
 } from "../voice-input/voiceDestination";
+import { TessVoiceEngineSection } from "./TessVoiceEngineSection";
 import { LocalModelChoice } from "./VoiceModelSection";
 import { CloudVoiceChoice } from "./CloudVoiceSection";
 import type { VoiceGrant } from "../voice-input/voiceGrantStorage";
@@ -363,6 +364,13 @@ export function SettingsVoiceRouteScreen() {
             </Text>
           </>
         ) : null}
+        {environments.map((environment) => (
+          <TessVoiceEngineSection
+            key={environment.environmentId}
+            environmentId={environment.environmentId}
+            label={environment.label}
+          />
+        ))}
         <SettingsSection title={gt("Preferred order")}>
           {entries.map((entry, index) => {
             const key = microphoneEntryKey(entry);

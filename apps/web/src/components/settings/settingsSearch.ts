@@ -731,6 +731,11 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("tts text to speech kokoro kitten voice output speaking rate")],
   },
   {
+    id: "tess-voice-engine",
+    title: msg("Voice engine"),
+    to: "/settings/voice",
+  },
+  {
     id: "tess-voice-memory",
     title: msg("Combined voice memory"),
     to: "/settings/voice",

@@ -210,7 +210,7 @@ export function TessPrivacySettingsSection({
       else setStorageCapDraft(String(current));
       return;
     }
-    updateSettings({ tessRuntime: { ...settings.tessRuntime, [key]: next } });
+    updateSettings({ tessRuntime: { [key]: next } });
   };
 
   return (
@@ -264,7 +264,7 @@ export function TessPrivacySettingsSection({
             onValueChange={(value) => {
               if (value === "typed_first" || value === "voice_first") {
                 updateSettings({
-                  tessRuntime: { ...settings.tessRuntime, turnQueuePriority: value },
+                  tessRuntime: { turnQueuePriority: value },
                 });
               }
             }}
