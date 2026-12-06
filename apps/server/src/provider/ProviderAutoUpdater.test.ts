@@ -65,25 +65,24 @@ function makeProvider(overrides: Partial<ServerProvider> = {}): ServerProvider {
 }
 
 describe("selectAutoUpdateCandidates", () => {
-  it("selects an install T3 Code replaces itself, which has no command", () => {
+  it("selects ACP self-updates and leaves Antigravity to its managed auto-updater", () => {
+    const versionAdvisory = {
+      status: "behind_latest",
+      currentVersion: "1.0.0",
+      latestVersion: "1.1.0",
+      canUpdate: true,
+      updateCommand: null,
+      checkedAt: CHECKED_AT,
+      message: null,
+    } satisfies ServerProvider["versionAdvisory"];
+    const acpRegistry = ProviderDriverKind.make("acpRegistry");
     const candidates = ProviderAutoUpdater.selectAutoUpdateCandidates([
-      makeProvider({
-        instanceId: ProviderInstanceId.make("antigravity"),
-        driver: ANTIGRAVITY_DRIVER,
-        versionAdvisory: {
-          status: "behind_latest",
-          currentVersion: "1.0.0",
-          latestVersion: "1.1.0",
-          canUpdate: true,
-          updateCommand: null,
-          checkedAt: CHECKED_AT,
-          message: null,
-        },
-      }),
+      makeProvider({ driver: ANTIGRAVITY_DRIVER, versionAdvisory }),
+      makeProvider({ driver: acpRegistry, versionAdvisory }),
     ]);
 
     expect(candidates.map((candidate) => [candidate.driver, candidate.updateCommand])).toEqual([
-      [ANTIGRAVITY_DRIVER, null],
+      [acpRegistry, null],
     ]);
   });
 
