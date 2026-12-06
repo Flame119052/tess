@@ -1,6 +1,7 @@
-import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react-native";
@@ -16,12 +17,65 @@ import { SheetHeader } from "../../components/ui/SheetHeader";
 import { useProject, useProjects, useThreadShell } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useCanMoveThreadWorkspace, type useMissingWorkspace } from "./useThreadWorkspace";
 
 type WorkspaceTarget = {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly mode: "project" | "scratch";
 };
+
+export function MissingWorkspaceCard({
+  thread,
+  workspace,
+}: {
+  readonly thread: EnvironmentThreadShell;
+  readonly workspace: NonNullable<ReturnType<typeof useMissingWorkspace>>;
+}) {
+  const gt = useGT();
+  const navigation = useNavigation();
+  const permitted = useCanMoveThreadWorkspace(thread.environmentId);
+  const canMove =
+    permitted && thread.archivedAt === null && thread.lineage.relationshipToParent !== "subagent";
+  const open = (mode: WorkspaceTarget["mode"]) =>
+    navigation.navigate("ThreadWorkspace", {
+      environmentId: thread.environmentId,
+      threadId: thread.id,
+      mode,
+    });
+
+  return (
+    <View className="mb-2 gap-2 rounded-2xl border border-warning-border bg-warning p-3">
+      <Text accessibilityRole="alert" className="font-t3-medium text-warning-foreground">
+        <T>Workspace folder missing</T>
+      </Text>
+      <Text className="font-mono text-xs text-warning-foreground">{workspace.path}</Text>
+      {canMove ? (
+        <View className="gap-2">
+          <Button
+            label={workspace.changeProject ? gt("Change project folder") : gt("Choose folder")}
+            onPress={() =>
+              navigation.dispatch(
+                StackActions.push("ThreadWorkspaceFolder", {
+                  environmentId: thread.environmentId,
+                  threadId: thread.id,
+                  mode: workspace.changeProject ? "project-directory" : "directory",
+                }),
+              )
+            }
+          />
+          <Button label={gt("Continue without project")} onPress={() => open("scratch")} />
+        </View>
+      ) : null}
+      <Button
+        label={workspace.checking ? gt("Checking…") : gt("Check again")}
+        disabled={workspace.checking}
+        tone="text"
+        onPress={workspace.check}
+      />
+    </View>
+  );
+}
 
 export function ThreadWorkspaceSheet({ route }: StaticScreenProps<WorkspaceTarget>) {
   const { environmentId, threadId, mode } = route.params;

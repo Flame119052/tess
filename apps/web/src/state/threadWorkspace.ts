@@ -1,7 +1,12 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ScopedThreadRef,
+  ThreadWorkspaceDestination,
+} from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
+import { dispatchCommandPalette, isCommandPaletteMounted } from "../commandPaletteStore";
 import { registerThreadOverlay } from "../components/chat/threadOverlayRetention";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { projectEnvironment } from "./projects";
@@ -28,7 +33,16 @@ registerThreadOverlay((threadKey) => {
   }
 });
 
-export function openThreadWorkspaceDialog(thread: ScopedThreadRef, mode: "project" | "scratch") {
+export function openThreadWorkspaceDialog(
+  thread: ScopedThreadRef,
+  mode: ThreadWorkspaceDestination["type"],
+) {
+  if (mode === "directory" || mode === "project-directory") {
+    if (isCommandPaletteMounted()) {
+      dispatchCommandPalette({ _tag: "OpenWorkspaceFolder", target: { thread, mode } });
+    }
+    return;
+  }
   appAtomRegistry.set(threadWorkspaceDialogAtom, { thread, mode });
 }
 

@@ -4,13 +4,14 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { ProjectId, ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
+import { FolderXIcon } from "lucide-react";
 import { useState } from "react";
 
 import { m } from "../../i18n/messages";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useProject, useProjects, useThreadShell } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
-import { threadWorkspaceDialogAtom } from "../../state/threadWorkspace";
+import { openThreadWorkspaceDialog, threadWorkspaceDialogAtom } from "../../state/threadWorkspace";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import {
@@ -24,6 +25,65 @@ import {
 } from "../ui/dialog";
 import { Radio, RadioGroup } from "../ui/radio-group";
 import { toastManager } from "../ui/toast";
+import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
+
+export function MissingWorkspaceWarning({
+  thread,
+  path,
+  changeProject,
+  canMove,
+  checking,
+  onCheck,
+}: {
+  readonly thread: ScopedThreadRef;
+  readonly path: string;
+  readonly changeProject: boolean;
+  readonly canMove: boolean;
+  readonly checking: boolean;
+  readonly onCheck: () => void;
+}) {
+  const gt = useGT();
+  return (
+    <div className="chat-content-lane py-3">
+      <Alert variant="warning" size="compact" controlAlignment="first-line">
+        <FolderXIcon />
+        <AlertTitle>
+          <T>Workspace folder missing</T>
+        </AlertTitle>
+        <AlertDescription>
+          <code className="break-all">{path}</code>
+          <div className="flex flex-wrap gap-1.5">
+            {canMove ? (
+              <>
+                <Button
+                  size="xs"
+                  onClick={() =>
+                    openThreadWorkspaceDialog(
+                      thread,
+                      changeProject ? "project-directory" : "directory",
+                    )
+                  }
+                >
+                  {changeProject ? <T>Change project folder</T> : <T>Choose folder</T>}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={() => openThreadWorkspaceDialog(thread, "scratch")}
+                >
+                  <T>Continue without project</T>
+                </Button>
+              </>
+            ) : null}
+            <Button size="xs" variant="ghost" disabled={checking} onClick={onCheck}>
+              {checking ? gt("Checking…") : gt("Check again")}
+            </Button>
+          </div>
+        </AlertDescription>
+      </Alert>
+    </div>
+  );
+}
 
 export function ThreadWorkspaceDialogHost() {
   const request = useAtomValue(threadWorkspaceDialogAtom);

@@ -4,6 +4,8 @@ import {
   type ThreadId,
   type ThreadWorkspaceDestination,
 } from "@t3tools/contracts";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -11,6 +13,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
@@ -65,6 +68,7 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
   const random = yield* SecureRandom.SecureRandom;
+  const path = yield* Path.Path;
   const fileSystem = yield* FileSystem.FileSystem;
   const fail = (reason: string) => (cause: unknown) => new ThreadWorkspaceError({ reason, cause });
   const randomId = random.uuidV4();
@@ -106,7 +110,9 @@ const make = Effect.gen(function* () {
           ? (yield* managedFolders.ensureScratchProject.pipe(
               Effect.mapError(fail("Could not open No project.")),
             )).projectId
-          : target.projectId;
+          : target.type === "project"
+            ? target.projectId
+            : thread.projectId;
       const project = Option.getOrUndefined(
         yield* projects
           .getById(projectId)
@@ -118,7 +124,98 @@ const make = Effect.gen(function* () {
         });
       }
       const isScratch = yield* managedFolders.isScratchProject(projectId);
+      const directoryTarget =
+        target.type === "directory" || target.type === "project-directory"
+          ? {
+              type: target.type,
+              path: expandHomePath(target.path, yield* HostProcess.HomeDirectory),
+            }
+          : null;
+      if (directoryTarget !== null && !path.isAbsolute(directoryTarget.path)) {
+        return yield* new ThreadWorkspaceError({
+          reason: "Enter an absolute path on the thread's machine.",
+        });
+      }
+      if (directoryTarget?.type === "project-directory") {
+        if (isScratch || thread.worktreePath !== null) {
+          return yield* new ThreadWorkspaceError({
+            reason: "This thread does not use the project directory.",
+          });
+        }
+        // A capture can still read the project's tracked folders after its thread is archived.
+        const rooted = yield* threads.getShellSnapshot({ projectId }).pipe(
+          Effect.map(({ threads, archivedThreads }) =>
+            [...threads, ...archivedThreads].filter(
+              (candidate) =>
+                candidate.worktreePath === null &&
+                candidate.lineage.relationshipToParent !== "subagent",
+            ),
+          ),
+          Effect.mapError(fail("Could not read the project's threads.")),
+        );
+        for (const candidate of rooted) {
+          if (candidate.id === threadId) continue;
+          const candidateBlocker = yield* (
+            candidate.archivedAt === null
+              ? threads
+                  .getThreadRecords(candidate.id, ["runs", "runtimeRequests"], {
+                    turnItemTypes: [],
+                  })
+                  .pipe(Effect.flatMap(threads.getWorkspaceMoveBlocker))
+              : threads
+                  .hasUnsettledCheckpointCapture(candidate.id)
+                  .pipe(Effect.map((pending) => (pending ? "checkpoint-capture" : null)))
+          ).pipe(Effect.mapError(fail(`Could not read "${candidate.title}".`)));
+          if (candidateBlocker !== null) {
+            return yield* new ThreadWorkspaceError({
+              reason:
+                candidateBlocker === "unfinished-work"
+                  ? `"${candidate.title}" is still working in this project. Finish or stop it first.`
+                  : `"${candidate.title}" is still saving a checkpoint. Try again after it finishes.`,
+            });
+          }
+        }
+        const repaired = yield* projects
+          .update({
+            commandId: CommandId.make(`repair-project-directory:${yield* randomId}`),
+            projectId,
+            workspaceRoot: directoryTarget.path,
+            expectedMissingWorkspaceRoot: project.workspaceRoot,
+          })
+          .pipe(Effect.mapError(workspaceFailure("Could not change the project folder.")));
+        for (const candidate of rooted) {
+          if (candidate.archivedAt !== null) continue;
+          yield* threads
+            .dispatch({
+              type: "thread.workspace.move",
+              commandId: CommandId.make(`repair-project-directory-session:${yield* randomId}`),
+              threadId: candidate.id,
+              projectId,
+              worktreePath: null,
+              expectedProjectId: projectId,
+              expectedWorktreePath: null,
+            })
+            .pipe(
+              Effect.catch((cause) =>
+                Effect.logWarning("thread-workspace.repair-session-detach-failed", {
+                  threadId: candidate.id,
+                  cause,
+                }),
+              ),
+            );
+        }
+        return { projectId, cwd: repaired.workspaceRoot };
+      }
       const worktreePath = yield* Effect.gen(function* () {
+        if (directoryTarget?.type === "directory") {
+          return yield* fileSystem
+            .realPath(directoryTarget.path)
+            .pipe(
+              Effect.mapError(
+                fail(`The destination directory is unavailable: ${directoryTarget.path}`),
+              ),
+            );
+        }
         if (!isScratch) return null;
         if (thread.projectId === projectId && thread.worktreePath !== null) {
           const worktreePath = thread.worktreePath;
