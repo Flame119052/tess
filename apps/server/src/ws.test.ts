@@ -3150,6 +3150,7 @@ const makeSettingsRpcClient = Effect.fn("test.makeSettingsRpcClient")(function* 
     layerUnusedConfigRpcServices,
     Layer.succeed(TessActiveHostProxy, activeHost),
     Layer.succeed(ServerSettings.ServerSettingsService, localSettings),
+    Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
     Layer.mock(ExternalLauncher.ExternalLauncher)({}),
     Layer.mock(ProviderRegistry.ProviderRegistry)({}),
     Layer.mock(UsageLimitSources.UsageLimitSources)({}),
