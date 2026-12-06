@@ -142,7 +142,7 @@ export const stopOrphanedRelayClients = Effect.fn("connect.stop_orphaned_relay_c
   const stopOrphan = Effect.fnUntraced(function* (client: ProcessIdentity) {
     let state = yield* compare(client);
     if (state !== "same") return state === "gone";
-    yield* Effect.logInfo("Stopping a relay client left by a previous T3 Code server", {
+    yield* Effect.logInfo("Stopping a relay client left by a previous Tess server", {
       pid: client.pid,
     });
     for (const name of ["SIGTERM", "SIGKILL"] as const) {

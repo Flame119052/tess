@@ -45,7 +45,7 @@ describe("presentConnectionDiagnosis", () => {
       }),
     );
     expect(results(state)).toEqual(["device:ok", "server:failed"]);
-    expect(diagnose(state)?.headline).toBe("T3 Code on Mac mini did not accept this device");
+    expect(diagnose(state)?.headline).toBe("Tess on Mac mini did not accept this device");
   });
 
   it("names a host that did not answer in time", () => {
@@ -71,8 +71,8 @@ describe("presentConnectionDiagnosis", () => {
     );
     const diagnosis = diagnose(state);
     const text = connectionDiagnosisText("Mac mini", diagnosis!);
-    expect(text).toContain("T3 Code on Mac mini did not accept this device");
+    expect(text).toContain("Tess on Mac mini did not accept this device");
     expect(text).toContain("Trace ID: trace-1");
-    expect(text).toContain("T3 Code on Mac mini: FAILED");
+    expect(text).toContain("Tess on Mac mini: FAILED");
   });
 });

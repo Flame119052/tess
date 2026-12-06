@@ -1,9 +1,9 @@
+import { APP_NAME } from "../lib/branding";
 import type { ColorValue } from "react-native";
 import Svg, { Path } from "react-native-svg";
 import { withUniwind } from "uniwind";
 
 const ThemedPath = withUniwind(Path);
-const PRODUCT_NAME = "Tess";
 
 // The Tess mark: a cursive hand-written T inside the impossible window, drawn as one
 // even-odd silhouette so it works in a single color with no masks.
@@ -15,7 +15,7 @@ export function T3Wordmark(props: {
   const aspectRatio = 1;
   return (
     <Svg
-      accessibilityLabel={PRODUCT_NAME}
+      accessibilityLabel={APP_NAME}
       height={props.height}
       width={props.height * aspectRatio}
       viewBox="0 0 24 24"
