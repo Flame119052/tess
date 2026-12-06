@@ -243,6 +243,9 @@ interface ResultRow {
   readonly response: string;
   readonly toolCalls: readonly string[];
   readonly preamble: string;
+  readonly promptTokens: number;
+  readonly completionTokens: number;
+  readonly cached: boolean;
 }
 const rows: ResultRow[] = [];
 
@@ -273,7 +276,9 @@ for (const arm of arms) {
         ...(reply.toolCalls ?? []).map(
           (call) => `<tool_call name="${call.name}">${call.arguments}</tool_call>`,
         ),
-      ].join("\n").trim();
+      ]
+        .join("\n")
+        .trim();
       const graded = gradeCase(evalCase, modelOutput);
       const failures = [
         ...graded.failures,
@@ -289,6 +294,9 @@ for (const arm of arms) {
         response: modelOutput,
         toolCalls: graded.parsed.toolCalls.map((t) => t.name),
         preamble: graded.parsed.preamble,
+        promptTokens: reply.promptTokens,
+        completionTokens: reply.completionTokens,
+        cached: reply.cached,
       };
       rows.push(row);
       NodeFS.appendFileSync(resultsPath, `${JSON.stringify(row)}\n`);
@@ -307,16 +315,20 @@ const baselineRows: ResultRow[] = baselinePath
       .map((line) => JSON.parse(line))
   : [];
 
+function standardCost(result: {
+  readonly promptTokens: number;
+  readonly completionTokens: number;
+}) {
+  return (result.promptTokens * 0.05 + result.completionTokens * 0.4) / 1_000_000;
+}
+
 const lines: string[] = [
   `# Tess runtime instructions eval (${endpoint.name})`,
   "",
   `Samples per case: ${samples}. Calls: ${usage.calls} (cached: ${usage.cachedCalls}). Tokens: ${usage.promptTokens} in / ${usage.completionTokens} out.`,
   "",
   ...(endpoint === openAi && usage.cachedCalls === 0
-    ? [
-        `Estimated cost at standard uncached rates: $${((usage.promptTokens * 0.05 + usage.completionTokens * 0.4) / 1_000_000).toFixed(6)}.`,
-        "",
-      ]
+    ? [`Estimated cost at standard uncached rates: $${standardCost(usage).toFixed(6)}.`, ""]
     : []),
   `| Case | Kind | ${baselinePath ? "Before | " : ""}${arms.join(" | ")} |`,
   `| --- | --- | ${baselinePath ? "--- | " : ""}${arms.map(() => "---").join(" | ")} |`,
@@ -333,6 +345,26 @@ for (const evalCase of selectedCases) {
     cells.unshift(`${before.filter((row) => row.pass).length}/${before.length}`);
   }
   lines.push(`| ${evalCase.id} | ${evalCase.kind} | ${cells.join(" | ")} |`);
+}
+
+if (endpoint === openAi) {
+  lines.push("", "## Estimated cost per case at standard uncached rates", "");
+  const costRows = [...baselineRows.map((row) => ({ ...row, arm: "before" })), ...rows];
+  for (const evalCase of selectedCases) {
+    const relevant = costRows.filter((row) => row.caseId === evalCase.id);
+    const amounts = [...new Set(relevant.map((row) => row.arm))].flatMap((arm) => {
+      const subset = relevant.filter((row) => row.arm === arm);
+      if (
+        !subset.every(
+          (row) => Number.isFinite(row.promptTokens) && Number.isFinite(row.completionTokens),
+        )
+      )
+        return [];
+      const total = subset.reduce((sum, row) => sum + standardCost(row), 0);
+      return [`${arm} $${total.toFixed(6)}`];
+    });
+    if (amounts.length) lines.push(`- ${evalCase.id} — ${amounts.join(", ")}`);
+  }
 }
 
 for (const arm of arms) {

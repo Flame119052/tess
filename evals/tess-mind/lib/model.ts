@@ -156,7 +156,14 @@ export async function chat(
     stream: false,
   };
   const key = NodeCrypto.createHash("sha256")
-    .update(JSON.stringify([endpoint.model, body, options.cacheTag ?? "", ...(endpoint.headers ? [endpoint.baseUrl] : [])]))
+    .update(
+      JSON.stringify([
+        endpoint.model,
+        body,
+        options.cacheTag ?? "",
+        ...(endpoint.headers ? [endpoint.baseUrl] : []),
+      ]),
+    )
     .digest("hex");
   const dir = NodePath.join(CACHE_DIR, key.slice(0, 2));
   const file = NodePath.join(dir, `${key}.json`);
@@ -247,10 +254,10 @@ export async function chat(
       };
       const message = json.choices[0]?.message;
       const result: ChatResult = {
-        text: (message?.content ?? "")
-          .replace(/<think>[\s\S]*?<\/think>/g, "")
-          .trim(),
-        ...(message?.tool_calls ? { toolCalls: message.tool_calls.map((call) => call.function) } : {}),
+        text: (message?.content ?? "").replace(/<think>[\s\S]*?<\/think>/g, "").trim(),
+        ...(message?.tool_calls
+          ? { toolCalls: message.tool_calls.map((call) => call.function) }
+          : {}),
         promptTokens: json.usage?.prompt_tokens ?? 0,
         completionTokens: json.usage?.completion_tokens ?? 0,
         ms: Math.round(performance.now() - started),

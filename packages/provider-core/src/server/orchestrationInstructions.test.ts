@@ -14,8 +14,12 @@ import {
 describe("T3 precedence instructions", () => {
   it("start the orchestration rules with the user's precedence over T3 defaults", () => {
     assert.equal(T3_CODE_ORCHESTRATION_SECTIONS[0], T3_CODE_PRECEDENCE_NOTE);
-    assert.include(T3_CODE_PRECEDENCE_NOTE, "outrank it");
-    assert.include(T3_CODE_PRECEDENCE_NOTE, "never expose secrets");
+    assert.include(
+      T3_CODE_PRECEDENCE_NOTE,
+      "absolute safety, the owner's explicit request, Tess defaults, then T3 coding-agent defaults",
+    );
+    assert.include(T3_CODE_PRECEDENCE_NOTE, "Never expose credentials");
+    assert.include(T3_CODE_PRECEDENCE_NOTE, "confirmations cannot be waived");
     assert.notInclude(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "These rules override memory notes");
     assert.notInclude(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "fall back to native tools");
   });
