@@ -14,6 +14,7 @@ import {
   RunId,
   ThreadId,
   type AntigravitySettings,
+  type ProviderInstallState,
   type ServerProvider,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -174,22 +175,27 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     handle: ChildProcessSpawner.ChildProcessHandle;
   }> = [];
 
+  const installState = (phase: ProviderInstallState["phase"]): ProviderInstallState => ({
+    driver: ProviderDriverKind.make("antigravity"),
+    operationId: phase === "idle" ? null : "fixture-install",
+    phase,
+    downloadedBytes: 0,
+    totalBytes: null,
+    version: controls.latestVersion,
+    installedVersion: phase === "succeeded" ? controls.latestVersion : null,
+    canRemove: false,
+    message: null,
+  });
   const layerInstallation = Layer.mock(AntigravityInstallation.AntigravityInstallation)({
     managedDirectory: root,
     checkForUpdate: Effect.sync(() => {
       controls.updateChecks += 1;
     }),
-    state: Effect.sync(() => ({
-      driver: ProviderDriverKind.make("antigravity"),
-      operationId: null,
-      phase: "idle" as const,
-      downloadedBytes: 0,
-      totalBytes: null,
-      version: controls.latestVersion,
-      installedVersion: null,
-      canRemove: false,
-      message: null,
-    })),
+    state: Effect.sync(() => installState("idle")),
+    start: Effect.sync(() => installState("downloading")),
+    changes: Stream.fromIterable(["downloading", "verifying", "succeeded"] as const).pipe(
+      Stream.map(installState),
+    ),
     compatibility: (version) =>
       Effect.succeed(
         resolveProviderCompatibility(
@@ -347,7 +353,7 @@ const layerTest = ProviderHostLive.layer.pipe(
 );
 
 it.layer(layerTest)("AntigravityDriver", (it) => {
-  it.effect("uses the Antigravity release check as the manual latest-version source", () =>
+  it.effect("waits for the built-in installer when the executable is selected automatically", () =>
     Effect.gen(function* () {
       const h = yield* makeHarness();
       h.controls.latestVersion = "1.5.22";
@@ -355,12 +361,15 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
 
       expect(yield* resolveLatestProviderVersion(capabilities)).toBe("1.5.22");
       expect(h.controls.updateChecks).toBe(1);
-      expect(capabilities.update).toBeNull();
+      expect(capabilities.selfUpdate?.command).toBe("antigravity install");
+      if (capabilities.selfUpdate) {
+        expect(yield* capabilities.selfUpdate.run).toMatchObject({ exitCode: 0 });
+      }
     }),
   );
 
   it.effect.skipIf(windowsHost)(
-    "publishes the Antigravity release check as a manual version advisory",
+    "offers the built-in updater for an older automatically selected CLI",
     () =>
       Effect.gen(function* () {
         const h = yield* makeHarness();
@@ -374,17 +383,22 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         yield* h.refresh();
         const snapshot = yield* Fiber.join(published);
 
-        expect(Option.isSome(snapshot)).toBe(true);
-        if (Option.isSome(snapshot)) {
-          expect(snapshot.value.versionAdvisory).toMatchObject({
-            status: "behind_latest",
-            currentVersion: "1.5.12",
-            latestVersion: "1.5.22",
-            canUpdate: false,
-            updateCommand: null,
-          });
-        }
+        expect(Option.getOrThrow(snapshot).versionAdvisory).toMatchObject({
+          status: "behind_latest",
+          currentVersion: "1.5.12",
+          latestVersion: "1.5.22",
+          canUpdate: true,
+        });
       }),
+  );
+
+  it.effect("keeps a custom Antigravity executable manual", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ config: { binaryPath: "/opt/agy" } });
+      const capabilities = yield* h.instance.snapshot.resolveMaintenance();
+      expect(capabilities.selfUpdate).toBeUndefined();
+      expect(capabilities.installPath).toBe("/opt/agy");
+    }),
   );
 
   it.effect.skipIf(windowsHost)(
