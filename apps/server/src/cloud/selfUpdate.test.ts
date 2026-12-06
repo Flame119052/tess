@@ -94,7 +94,9 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
           order.push("extract");
           const stagingDir = input.args[input.args.indexOf("-C") + 1];
           if (stagingDir === undefined) return yield* Effect.die("missing tar target");
-          yield* fs.writeFileString(path.join(stagingDir, "t3"), "#!/bin/sh\n").pipe(Effect.orDie);
+          yield* fs
+            .writeFileString(path.join(stagingDir, "t3"), "#!/bin/sh\n", { mode: 0o755 })
+            .pipe(Effect.orDie);
           return {
             stdout: "",
             stderr: "",
@@ -593,15 +595,18 @@ it.layer(NodeServices.layer)("server self update", (it) => {
       const accepted = yield* Deferred.make<void>();
       const { selfUpdate, order } = yield* makeHarness({
         beforeDownload: Deferred.await(releaseDownload),
-        requestUpdate: () =>
-          Effect.sync(() => {
-            order.push("accept");
-          }).pipe(Effect.andThen(Deferred.succeed(accepted, undefined)), Effect.as("launcher-id")),
       });
 
-      const consumed = yield* ServerSelfUpdate.updateProgressStream(selfUpdate, {
-        targetVersion: "1.1.0",
-      }).pipe(
+      const consumed = yield* ServerSelfUpdate.updateProgressStream(
+        {
+          ...selfUpdate,
+          update: (input, onProgress) =>
+            selfUpdate.update(input, onProgress, () =>
+              Deferred.succeed(accepted, undefined).pipe(Effect.asVoid),
+            ),
+        },
+        { targetVersion: "1.1.0" },
+      ).pipe(
         Stream.tap((event) =>
           event.type === "progress" && event.stage === "downloading"
             ? Deferred.succeed(sawDownloading, undefined)

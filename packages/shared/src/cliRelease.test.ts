@@ -1,8 +1,20 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { cliArchiveTarCommand, newestCliReleaseVersion, parseChecksums } from "./cliRelease.ts";
+import {
+  cliArchiveFileName,
+  cliArchiveTarCommand,
+  newestCliReleaseVersion,
+  parseChecksums,
+} from "./cliRelease.ts";
 
 describe("cliRelease", () => {
+  it("names the Tess and compatibility archives for tar and zip platforms", () => {
+    expect(cliArchiveFileName("1.2.3", "linux-arm64")).toBe("tess-1.2.3-linux-arm64.tar.gz");
+    expect(cliArchiveFileName("1.2.3", "win32-x64")).toBe("tess-1.2.3-win32-x64.zip");
+    expect(cliArchiveFileName("1.2.3", "linux-arm64", "t3")).toBe("t3-1.2.3-linux-arm64.tar.gz");
+    expect(cliArchiveFileName("1.2.3", "win32-x64", "t3")).toBe("t3-1.2.3-win32-x64.zip");
+  });
+
   it("parses sha256sum output including binary-mode markers", () => {
     const checksums = parseChecksums(
       [

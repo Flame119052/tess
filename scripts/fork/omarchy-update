@@ -20,7 +20,7 @@ if [[ "${1:-}" == "--install-and-restart" ]]; then
   }
 fi
 
-asset_jq='{tag: .tag_name, url: ([.assets[] | select(.name | endswith(".AppImage")) | .browser_download_url][0])} | select(.url)'
+asset_jq='{tag: .tag_name, url: ([.assets[] | select(.name | endswith(".AppImage"))] | sort_by(.name | startswith("Tess-") | not) | .[0].browser_download_url)} | select(.url)'
 if [[ -n "$requested_version" ]]; then
   release=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/tags/v$requested_version" |
     jq -c "$asset_jq")
@@ -33,14 +33,23 @@ version=$(jq -r '.tag | ltrimstr("v")' <<<"$release")
 url=$(jq -r .url <<<"$release")
 target="app-$version"
 
-if [[ "$(readlink "$DIR/current" 2>/dev/null)" != "$target" || ! -x "$DIR/$target/squashfs-root/AppRun" ]]; then
-  if [[ ! -x "$DIR/$target/squashfs-root/AppRun" ]]; then
+app_executable() {
+  [[ -x "$1/AppRun" ]] || return 1
+  if [[ -x "$1/tess" ]]; then printf '%s\n' tess
+  elif [[ -x "$1/t3code" ]]; then printf '%s\n' t3code
+  else return 1
+  fi
+}
+
+executable=$(app_executable "$DIR/$target/squashfs-root") || executable=""
+if [[ "$(readlink "$DIR/current" 2>/dev/null)" != "$target" || -z "$executable" ]]; then
+  if [[ -z "$executable" ]]; then
     work=$(mktemp -d "$DIR/.update-XXXXXX")
     trap 'rm -rf "$work"' EXIT
-    curl -fsSL -o "$work/T3-Code.AppImage" "$url"
-    chmod +x "$work/T3-Code.AppImage"
-    (cd "$work" && ./T3-Code.AppImage --appimage-extract >/dev/null)
-    [[ -x "$work/squashfs-root/AppRun" ]] || { echo "extract failed for $version" >&2; exit 1; }
+    curl -fsSL -o "$work/Tess.AppImage" "$url"
+    chmod +x "$work/Tess.AppImage"
+    (cd "$work" && ./Tess.AppImage --appimage-extract >/dev/null)
+    executable=$(app_executable "$work/squashfs-root") || { echo "extract failed for $version" >&2; exit 1; }
     rm -rf "${DIR:?}/$target"
     mkdir -p "$DIR/$target"
     mv "$work/squashfs-root" "$DIR/$target/squashfs-root"
@@ -97,12 +106,10 @@ migrate_unit() { # $1=legacy unit file name, $2=new unit file name
 }
 migrate_unit t3-omarchy-update.service tess-omarchy-update.service
 migrate_unit t3-omarchy-update.timer tess-omarchy-update.timer
-systemctl --user daemon-reload 2>/dev/null || true
-
 run="$HOME/.local/bin/tess-omarchy-run"
 # Keep the app unit name as t3code.service: T3 Code's own service detection and self-update
 # know that unit name. Only the helper command it exports moves to tess-omarchy-update here.
-cat >"$HOME/.config/systemd/user/t3code.service" <<'SERVICE'
+cat >"$HOME/.config/systemd/user/t3code.service" <<SERVICE
 [Unit]
 Description=T3 Code
 After=graphical-session.target
@@ -111,7 +118,7 @@ After=graphical-session.target
 Type=simple
 Environment="TESS_SELF_UPDATE_COMMAND=%h/.local/bin/tess-omarchy-update --install-and-restart"
 Environment="TESS_RELEASE_BASE_URL=https://github.com/Flame119052/tess/releases/download"
-ExecStart=%h/.local/share/t3code/current/squashfs-root/t3code
+ExecStart=%h/.local/share/t3code/current/squashfs-root/$executable
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=15
@@ -124,7 +131,8 @@ cat >"$run" <<'RUN'
 # Starts the release `current` names and keeps it alive after a crash, so this machine stays reachable.
 # A clean quit (exit 0) stays quit.
 set -euo pipefail
-app="$HOME/.local/share/t3code/current/squashfs-root/t3code"
+app="$HOME/.local/share/t3code/current/squashfs-root/tess"
+[[ -x "$app" ]] || app="${app%/*}/t3code"
 [[ -x "$app" ]] || { echo "tess-omarchy-run: no T3 Code at $app; run tess-omarchy-update" >&2; exit 1; }
 # A second launch is a deep link: the running app takes it and this one exits. The app may have been
 # started from the desktop entry rather than this unit, so look for any running copy of it.
@@ -132,7 +140,9 @@ running_app() {
   local exe
   for exe in /proc/[0-9]*/exe; do
     [[ -O "$exe" ]] || continue
-    [[ "$(readlink "$exe" 2>/dev/null)" == "$HOME"/.local/share/t3code/app-*/squashfs-root/t3code ]] && return 0
+    case "$(readlink "$exe" 2>/dev/null)" in
+      "$HOME"/.local/share/t3code/app-*/squashfs-root/tess | "$HOME"/.local/share/t3code/app-*/squashfs-root/t3code) return 0 ;;
+    esac
   done
   return 1
 }
@@ -180,14 +190,13 @@ if command -v xdg-mime >/dev/null; then
 fi
 
 # Keep the two newest versions besides the current one; the running app may still use an older one.
-# A running app is found by what it actually executes: launching it through `current` or the wrapper
-# leaves no app-<version> in its arguments, and a missed one is a directory deleted under a live app.
+# The resolved path covers tess, t3code and helpers still running from an older AppImage.
 running=$(for exe in /proc/[0-9]*/exe; do readlink "$exe" 2>/dev/null || true; done |
   sed -n "s|^$DIR/\(app-[^/]*\)/squashfs-root/.*|\1|p" | sort -u)
 ls -1dt "$DIR"/app-* 2>/dev/null | tail -n +4 | while read -r old; do
   name=$(basename "$old")
   [[ "$name" == "$target" ]] && continue
-  grep -qx "$name" <<<"$running" && continue
+  grep -qxF "$name" <<<"$running" && continue
   rm -rf "$old"
 done
 
@@ -197,4 +206,6 @@ if [[ "$restart" == 1 ]]; then
   # app whose server invoked it.
   systemctl --user --no-block restart t3code.service
   echo "T3 Code $version is restarting on omarchy."
+else
+  systemctl --user daemon-reload 2>/dev/null || true
 fi

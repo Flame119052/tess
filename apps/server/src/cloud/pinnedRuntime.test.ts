@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Path from "effect/Path";
+import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as NodePath from "node:path";
 import * as TestClock from "effect/testing/TestClock";
@@ -35,6 +36,7 @@ import { SERVICE_LAUNCHER_PROTOCOL } from "./serviceProtocol.ts";
 
 const version = "1.2.3";
 const archiveName = `t3-${version}-linux-x64.tar.gz`;
+const tessArchiveName = `tess-${version}-linux-x64.tar.gz`;
 const archiveBytes = new TextEncoder().encode("not really a tarball");
 const archiveHex = (bytes: Uint8Array) =>
   Effect.promise(() => crypto.subtle.digest("SHA-256", bytes)).pipe(
@@ -51,7 +53,12 @@ const releaseHttpClient = (checksums: string, requests: string[] = []) =>
     const body = new URL(request.url).pathname.endsWith("/SHA256SUMS") ? checksums : archiveBytes;
     return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(body)));
   });
-const extractingRunner = (fs: FileSystem.FileSystem, path: Path.Path, commands: string[] = []) =>
+const extractingRunner = (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  commands: string[] = [],
+  payload = "t3",
+) =>
   ProcessRunner.ProcessRunner.of({
     run: (input) =>
       Effect.gen(function* () {
@@ -61,7 +68,10 @@ const extractingRunner = (fs: FileSystem.FileSystem, path: Path.Path, commands: 
         if (input.command !== "tar" || stagingDir === undefined) {
           return yield* Effect.die(`unexpected command ${input.command}`);
         }
-        yield* fs.writeFileString(path.join(stagingDir, "t3"), "#!/bin/sh\n").pipe(Effect.orDie);
+        if (payload) {
+          const entry = path.join(stagingDir, payload);
+          yield* fs.writeFileString(entry, "#!/bin/sh\n", { mode: 0o755 }).pipe(Effect.orDie);
+        }
         return {
           stdout: "",
           stderr: "",
@@ -76,38 +86,52 @@ const extractingRunner = (fs: FileSystem.FileSystem, path: Path.Path, commands: 
   });
 
 it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
-  it.effect("installs the verified release archive as the runtime executable", () =>
+  it.effect.each([
+    { payload: "tess", download: tessArchiveName },
+    { payload: "t3", download: archiveName },
+    { payload: "", download: tessArchiveName },
+  ])("selects $download and resolves the '$payload' payload", ({ payload, download }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pinned-archive-" });
       const requests: string[] = [];
       const commands: string[] = [];
-      const paths = yield* ensurePinnedRuntimeInstalled({
+      const legacyChecksums = yield* validChecksums;
+      const checksums =
+        download === tessArchiveName
+          ? legacyChecksums + legacyChecksums.replace(archiveName, tessArchiveName)
+          : legacyChecksums;
+      const result = yield* ensurePinnedRuntimeInstalled({
         baseDir,
         version,
         fs,
         path,
         platform: "linux",
         arch: "x64",
-        httpClient: releaseHttpClient(yield* validChecksums, requests),
+        httpClient: releaseHttpClient(checksums, requests),
         releaseBaseUrl: "https://releases.example/download",
-        runner: extractingRunner(fs, path, commands),
-        validate: (staging) =>
-          fs.exists(staging.entryPath).pipe(
-            Effect.flatMap((exists) => (exists ? Effect.void : Effect.die("missing runtime"))),
-            Effect.orDie,
-          ),
-      });
-      assert.equal(paths.entryPath, path.join(paths.versionDir, "t3"));
-      assert.deepEqual(pinnedRuntimeCommand(paths), { command: paths.entryPath, args: [] });
+        runner: extractingRunner(fs, path, commands, payload),
+        validate: () => Effect.void,
+      }).pipe(Effect.result);
       assert.deepEqual(requests, [
         `https://releases.example/download/v${version}/SHA256SUMS`,
-        `https://releases.example/download/v${version}/${archiveName}`,
+        `https://releases.example/download/v${version}/${download}`,
       ]);
       assert.deepEqual(commands, ["tar"]);
-      assert.equal(yield* fs.readFileString(paths.sentinelPath), `${version}\n`);
-      assert.isFalse(yield* fs.exists(path.join(paths.versionDir, "t3-runtime-archive")));
+      if (payload === "") {
+        assert(Result.isFailure(result));
+        assert.match(result.failure.message, /tess or t3 executable/);
+        assert.isFalse(isUnpublishedRelease(result.failure));
+        assert.isFalse(yield* fs.exists(path.join(baseDir, "runtime", "versions", version)));
+      } else {
+        assert(Result.isSuccess(result));
+        const paths = result.success;
+        assert.equal(paths.entryPath, path.join(paths.versionDir, payload));
+        assert.deepEqual(pinnedRuntimeCommand(paths), { command: paths.entryPath, args: [] });
+        assert.equal(yield* fs.readFileString(paths.sentinelPath), `${version}\n`);
+        assert.isFalse(yield* fs.exists(path.join(paths.versionDir, "t3-runtime-archive")));
+      }
     }),
   );
 
@@ -555,7 +579,10 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         });
 
       const withdrawn = yield* install("", []).pipe(Effect.flip);
-      assert.include(withdrawn.message, `finding ${archiveName} in the t3 release checksums`);
+      assert.include(
+        withdrawn.message,
+        `finding ${tessArchiveName} or ${archiveName} in the t3 release checksums`,
+      );
       const requests: string[] = [];
       assert.equal((yield* install(yield* validChecksums, requests)).entryPath, cached.entryPath);
       // Listed, so the cached runtime is used without downloading it again.
