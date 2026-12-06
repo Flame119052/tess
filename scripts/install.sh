@@ -221,10 +221,17 @@ case "$version" in
     ;;
 esac
 
-stem="t3-${version}-${platform}-${arch}"
-archive="${stem}.tar.gz"
 versions_dir="${t3_home}/runtime/versions"
 target_dir="${versions_dir}/${version}"
+
+runtime_entry() {
+  if [ -f "$1/tess" ] && [ -x "$1/tess" ]; then printf '%s' "$1/tess"
+  else printf '%s' "$1/t3"; fi
+}
+
+archive_checksum() {
+  awk -v archive="$1" '{ sub(/^\*/, "", $2); if ($2 == archive) { print $1; exit } }' "$2"
+}
 
 if [ -f "${target_dir}/.install-complete" ] && [ "$(cat "${target_dir}/.install-complete")" = "$version" ]; then
   step "Version ${version} is already downloaded."
@@ -246,7 +253,12 @@ else
   elif [ "$fetch_status" -ne 0 ]; then
     fail "could not download the release checksums"
   fi
-  expected="$(grep " \*\{0,1\}${archive}\$" "${staging}/SHA256SUMS" | cut -d' ' -f1)"
+  archive="tess-${version}-${platform}-${arch}.tar.gz"
+  expected="$(archive_checksum "$archive" "${staging}/SHA256SUMS")"
+  if [ -z "$expected" ]; then
+    archive="t3-${version}-${platform}-${arch}.tar.gz"
+    expected="$(archive_checksum "$archive" "${staging}/SHA256SUMS")"
+  fi
   [ -n "$expected" ] || fail "Tess ${version} has no release archive for ${platform}-${arch}"
   download "${base_url}/v${version}/${archive}" "${staging}/${archive}" || fail "could not download ${archive}"
 
@@ -257,7 +269,7 @@ else
   step "Extracting Tess..."
   tar -xzf "${staging}/${archive}" -C "$staging" --strip-components=1
   rm -f "${staging}/${archive}" "${staging}/SHA256SUMS"
-  "${staging}/t3" --version >/dev/null || fail "the downloaded executable does not run"
+  "$(runtime_entry "$staging")" --version >/dev/null || fail "the downloaded executable does not run"
   printf '%s\n' "$version" > "${staging}/.install-complete"
 
   rm -rf "$target_dir"
@@ -267,6 +279,7 @@ else
   trap - EXIT
 fi
 
+entry="$(runtime_entry "$target_dir")"
 step "Setting up the tess command..."
 mkdir -p "$bin_dir"
 # Exec by absolute path: through a symlink, argv0 is the link, and the Cursor SDK looks for its
@@ -321,13 +334,13 @@ owns_launcher() {
 slot_empty=true
 if [ -e "${bin_dir}/tess" ] || [ -L "${bin_dir}/tess" ]; then
   slot_empty=false
-  owns_launcher "${bin_dir}/tess" || fail "another tess is already at ${bin_dir}/tess. Remove it and run this again, or run ${target_dir}/t3 directly."
+  owns_launcher "${bin_dir}/tess" || fail "another tess is already at ${bin_dir}/tess. Remove it and run this again, or run ${entry} directly."
 fi
 launcher_tmp="$(mktemp "${bin_dir}/.t3.XXXXXX")"
 trap 'rm -f "$launcher_tmp"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-launcher_script "${target_dir}/t3" > "$launcher_tmp"
+launcher_script "$entry" > "$launcher_tmp"
 chmod 755 "$launcher_tmp"
 # An empty spot is hard-linked without -f, so a file that appears after the check above is kept.
 if "$slot_empty"; then
