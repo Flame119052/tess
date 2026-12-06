@@ -57,6 +57,7 @@ const Cache = Schema.Record(
 const Whoami = Schema.Struct({
   plan_name: Schema.String,
   has_paid_vibe_entitlement: Schema.Boolean,
+  customer_id: Schema.optional(Schema.String),
 });
 const Models = Schema.Struct({
   models: Schema.Array(
@@ -90,6 +91,7 @@ async function readCache(dir: string, name: string): Promise<typeof Cache.Type> 
 
 export interface MistralAccount {
   readonly plan?: string;
+  readonly customerId?: string;
   readonly entitled?: boolean;
   readonly principal?: string;
   readonly apiKey?: Redacted.Redacted<string>;
@@ -230,7 +232,11 @@ export async function readMistralAccount(env: NodeJS.ProcessEnv): Promise<Mistra
   return {
     ...(principal ? { principal } : {}),
     ...(cached
-      ? { plan: cached.plan_name.trim(), entitled: cached.has_paid_vibe_entitlement }
+      ? {
+          plan: cached.plan_name.trim(),
+          entitled: cached.has_paid_vibe_entitlement,
+          ...(cached.customer_id?.trim() ? { customerId: cached.customer_id.trim() } : {}),
+        }
       : {}),
     ...(key ? { apiKey: Redacted.make(key) } : {}),
     auth:
