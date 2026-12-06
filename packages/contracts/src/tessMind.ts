@@ -229,6 +229,7 @@ export const TessMindPrewarmRequest = Schema.Struct({
   text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(400)),
   sessionId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
 });
+export type TessMindPrewarmRequest = typeof TessMindPrewarmRequest.Type;
 export const TessMindPrewarmResponse = Schema.Struct({
   ms: Schema.Number,
   /** The memory warm was held for the next voice turn of this session. */

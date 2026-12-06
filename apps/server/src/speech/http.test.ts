@@ -26,6 +26,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as HttpApi from "effect/http-api/HttpApi";
@@ -538,20 +539,21 @@ effectIt.live(
       ).pipe(
         Layer.provide(speechHttpApiLayer),
         Layer.provide(AuthHttp.layerAuthenticatedAuth),
-        Layer.provide(dependencies),
         Layer.provide(
-          Layer.mock(TtsService.TtsService)({
-            synthesize: () => Effect.succeed(new Uint8Array(0)),
-            stream: () =>
-              Effect.succeed(
-                Stream.succeed(new Uint8Array([3, 4])).pipe(
-                  Stream.concat(Stream.fromEffect(Effect.never)),
-                  Stream.ensuring(Deferred.succeed(cancelled, undefined)),
+          Layer.mergeAll(
+            dependencies,
+            Layer.mock(TtsService.TtsService)({
+              synthesize: () => Effect.succeed(new Uint8Array(0)),
+              stream: () =>
+                Effect.succeed(
+                  Stream.succeed(new Uint8Array([3, 4])).pipe(
+                    Stream.concat(Stream.fromEffect(Effect.never)),
+                    Stream.ensuring(Deferred.succeed(cancelled, undefined)),
+                  ),
                 ),
-              ),
-          }),
+            }),
+          ),
         ),
-
         Layer.provide(
           Layer.mock(SpeechService.SpeechService)({
             transcribe: () => Effect.succeed("fixture transcription"),
@@ -593,6 +595,7 @@ effectIt.live(
           body: JSON.stringify({ text: "fixture" }),
         })).status,
       ).toBe(200);
+      // @effect-diagnostics-next-line abortControllerInEffect:off - Disconnect the HTTP client independently of the test fiber.
       const controller = new AbortController();
       const streamed = yield* call("tts/synthesize/stream", {
         method: "POST",
