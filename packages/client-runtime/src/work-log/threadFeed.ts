@@ -634,7 +634,6 @@ function itemIcon(item: OrchestrationV2TurnItem): ThreadFeedActivity["icon"] {
       return "zap";
     case "secret_request":
       return "lock";
-      return "message";
     case "handoff_request":
       return "computer";
     case "link_request":

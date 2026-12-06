@@ -16,7 +16,7 @@ const omarchy = EnvironmentId.make("environment-omarchy");
 
 const claudeAgent = ProviderDriverKind.make("claudeAgent");
 const codex = ProviderDriverKind.make("codex");
-const grok = ProviderDriverKind.make("grok");
+const opencode = ProviderDriverKind.make("opencode");
 const acpRegistry = ProviderDriverKind.make("acpRegistry");
 const instance = (id: string) => ProviderInstanceId.make(id);
 
@@ -71,7 +71,7 @@ describe("portableProviderInstance", () => {
   });
 
   it("adds the provider switched on, so a driver that defaults to off runs there too", () => {
-    expect(portableProviderInstance({ driver: grok })?.enabled).toBe(true);
+    expect(portableProviderInstance({ driver: opencode })?.enabled).toBe(true);
   });
 });
 
@@ -135,21 +135,24 @@ describe("planProviderInstanceSync", () => {
   });
 
   it("switches on a provider that is only off because its driver defaults to off", () => {
-    const localGrok: ProviderInstanceConfig = {
-      driver: grok,
-      config: { binaryPath: "/home/krishay/.local/bin/grok" },
+    const localOpenCode: ProviderInstanceConfig = {
+      driver: opencode,
+      config: { binaryPath: "/home/krishay/.local/bin/opencode" },
     };
 
     expect(
       planProviderInstanceSync([
-        { environmentId: mac, instances: instances({ grok: { driver: grok, enabled: true } }) },
-        { environmentId: omarchy, instances: instances({ grok: localGrok }) },
+        {
+          environmentId: mac,
+          instances: instances({ opencode: { driver: opencode, enabled: true } }),
+        },
+        { environmentId: omarchy, instances: instances({ opencode: localOpenCode }) },
       ]),
     ).toEqual([
       {
         environmentId: omarchy,
-        instanceId: instance("grok"),
-        instance: { ...localGrok, enabled: true },
+        instanceId: instance("opencode"),
+        instance: { ...localOpenCode, enabled: true },
       },
     ]);
   });
