@@ -1,76 +1,29 @@
 # FAQ
 
-## Is T3 Code a harness?
+## Where does the agent run?
 
-No. A harness turns an LLM into an agent (tools, execution loop, and results)—like Claude Code's Agent SDK or Codex App Server. T3 Code drives those harnesses through one fast interface; it does not work without at least one installed agent.
+It runs on the environment you select for the thread. That computer needs access to your files and a working provider login. Use a worktree when two threads need to edit a Git project independently. [Working with threads](./thread-sidebar.md)
 
-Bring your own: Claude Code, Codex, Cursor, Grok Build, OpenCode, Google Antigravity, Kiro, Pi, Muse Code, fx, or any [ACP agent](./providers-acp.md). See [Provider setup](./install.md#providers). (Longer read: [What is a harness?](https://t3.gg/blog/post/what-is-a-harness))
+## Which account pays for my agent?
 
-## Why use T3 Code instead of Claude Code or the Codex app?
+The account or API key you configure for the provider instance pays for its work. Tess can run more than one instance of supported providers when you want separate logins. [Provider setup](./install.md#providers)
 
-- **Bring your own subscription**: Use Claude, Codex, and every other agent you already have installed in one place.
-- **Remote-first**: Run `tess up` on any box and drive it from anywhere.
-- **Native mobile app**: Approve steps, review PRs, and steer threads from iOS and Android.
-- **Open source (MIT)**: Fork the source code under your own branding if you ever want something different.
+## What if a provider is missing?
 
-## Can I use T3 Code with my Claude Code subscription?
+In **Settings → Providers**, select the host you want and check whether the provider is enabled and authenticated. Set **Binary path** if its executable is outside the server's PATH. [Provider check timeouts](./install.md#provider-check-timeouts)
 
-Yes.
+## Where do my prompts and threads go?
 
-## How much does T3 Code cost?
+Tess saves thread history on the host. Coding agents send the requests they need to their respective providers, and paired clients can read the threads they are authorized to access. [Data and privacy](../fork/data-and-privacy.md)
 
-Nothing. You pay your own model/agent providers. Remote access uses your own LAN, Tailscale, SSH, or HTTPS endpoint.
+## Can I use Tess from another device?
 
-## Can I fork or redistribute T3 Code?
+Keep the host awake and pair over a reachable network. The desktop app can also connect over SSH. [Remote access](./remote-access.md)
 
-Yes, for the source code. The [MIT License](../../LICENSE) covers source code only—not T3 Code's trademarks, name, wordmark, logos, or icons. Any public fork or build must use its own branding and clearly state that it is unofficial and not affiliated with T3 Tools, Inc. See [TRADEMARK.md](../../TRADEMARK.md).
+## Can I dictate a message?
 
-## Why is my Claude 5-hour limit draining so fast?
+Set a transcription destination in **Settings → Voice** and use the microphone in the composer. [Voice input](./voice-input.md)
 
-Since v0.1.7, Claude in T3 Code drains your 5-hour limit at the same rate as Claude Code directly (an earlier Anthropic Agent SDK discrepancy has been resolved). If you still see it, [update T3 Code](./updating.md) on the machine running your agents.
+## Can I redistribute Tess?
 
-## How do I use T3 Code remotely?
-
-Your agents run wherever the T3 Code server runs (desktop, server, or VPS). Run `tess up --lan` on that machine and connect over LAN, Tailscale, SSH, or your own HTTPS endpoint. See [Remote access](./remote-access.md).
-
-## How do I use T3 Code on my phone?
-
-Install the [iOS](https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824) or [Android](https://play.google.com/store/apps/details?id=com.t3tools.t3code) app and connect it to your computer with a pairing link. The phone is a remote control—your host computer runs the agents and must stay on. See [Mobile app](./install.md#mobile-app) and [Remote access](./remote-access.md).
-
-## Will I get banned for using my subscription?
-
-No. T3 Code stays within the TOS of Claude Code, Codex, Google Antigravity, Grok Build, Cursor, and official ACP bindings.
-
-## Can I add a bunch of accounts for one provider?
-
-T3 Code intentionally does not include an automatic multi-account switcher to avoid risking provider TOS bans. Adding a separate work/personal account is supported ([Codex](./providers-codex.md#use-multiple-accounts), [Claude](./providers-claude.md#multiple-accounts-and-presets)). For larger pools managed externally (e.g. via [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)), T3 Code can display pooled limits under Usage ([Connect a hub](./usage.md#connect-a-cliproxyapi-hub)).
-
-## Can I use an API key or OpenRouter instead of a subscription?
-
-Yes. Add another provider instance in **Settings → Providers** with its own environment variables and endpoint (your subscription setup stays untouched). See [OpenRouter for Claude](./providers-claude.md#openrouter-and-local-routers) and [Providers](./install.md#providers).
-
-## Does T3 Code support local models?
-
-No. T3 Code focuses on frontier coding agents.
-
-## Does my code go to T3 servers?
-
-No. Code and prompts go directly from your machine to your chosen provider. Remote traffic goes directly between your client and host over the route you configured (LAN, Tailscale, SSH forwarding, or your HTTPS endpoint).
-
-This build sends no usage events at all. See [Data and privacy](./telemetry.md).
-
-## Worktrees are eating my disk. How do I clean them up?
-
-Enable automatic cleanup or run **Delete now** in **Settings → Worktrees → Cleanup**. See [Storage cleanup](./project-settings.md#storage-cleanup).
-
-## Is there voice input?
-
-Yes—on-device speech on iOS, Android, and macOS 26+ desktop, or via a paired environment on web/desktop/mobile. See [Voice input](./voice-input.md).
-
-## Does it work on Windows, Mac, and Linux?
-
-Yes, all three (desktop app and CLI). Note: there is no standalone `tess` binary for Intel Macs (use the desktop app there), and Windows users can also run agents inside WSL. See [Install](./install.md).
-
-## Why is my provider not showing up?
-
-Usually the provider CLI is not installed, not signed in, or not on the `PATH` of the **server machine** (especially with version managers). Authenticate on the server machine first (e.g. `codex login` or `claude auth login`) and set **Binary path** in **Settings → Providers** if needed.
+The source is available under the [MIT License](../../LICENSE). See the [upstream trademark policy](../../TRADEMARK.md) for the rules on naming and branding a fork.

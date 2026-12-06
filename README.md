@@ -1,96 +1,31 @@
-<p align="center">
-  <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="Tess icon" />
-</p>
+# Tess
 
-<h1 align="center">Tess</h1>
+<img src="./docs/assets/tess-logotype.svg" width="144" alt="Tess wordmark" />
 
-<p align="center">A personal fork of T3 Code, the open-source control plane for coding agents.</p>
+> **Tess is an unofficial fork based on the T3 Code source code. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.**
 
-<p align="center">
-  <a href="https://github.com/Flame119052/tess/releases"><strong>Download</strong></a> ·
-  <a href="./docs/README.md">Docs</a> ·
-  <a href="https://github.com/Flame119052/tess/issues">Issues</a>
-</p>
+Tess is a desktop and browser interface for coding agents. It runs agents such as Codex, Claude Code, and OpenCode on the computer that holds your projects. Start a thread, follow the agent's work, and review its changes from the same workspace. You sign in with your own provider account.
 
-> **This is an unofficial fork of T3 Code. It is not affiliated with, sponsored by, or endorsed by T3
-> Tools, Inc., and issues with this build belong in [this repository's
-> tracker](https://github.com/Flame119052/tess/issues), not upstream's.**
+## What Tess changes
 
-Tess runs the coding agents already installed on your machine and gives them one interface on desktop,
-in a browser, and on a phone. It is built from T3 Code's MIT-licensed source, and the parts that exist only
-for T3 Tools' own service and accounts are on their way out; what the fork changes, and why, is tracked in
-[the fork's own docs](./docs/fork/README.md) and [issue #34](https://github.com/Flame119052/tess/issues/34).
+- Tess removes upstream usage telemetry, analytics, and crash reporting. Your coding provider still receives the prompts you send it. Custom diagnostics export is available if you configure a receiver. [Data and privacy](./docs/fork/data-and-privacy.md)
+- Tess does not use T3 Connect. Pair directly with your host over a LAN or Tailscale, or connect from the desktop app over SSH. [Remote access](./docs/user/remote-access.md)
+- Nightly builds and the update feed come from this repository. [Updating Tess](./docs/user/updating.md)
+- Set up voice input in **Settings → Voice**. Tess supports local transcription and optional transcription services. Dictation goes into the draft for you to review. [Voice input](./docs/user/voice-input.md)
 
-It drives Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and any
-[ACP](./docs/user/providers-acp.md) agent. Your subscriptions stay yours: Tess does not resell tokens, it
-drives the agents you are already signed in to.
+## Install and run
 
-## Install
+Open the [Tess releases](https://github.com/Flame119052/tess/releases) and expand **Assets** on a Nightly release.
 
-### Desktop app
+- On an Apple Silicon Mac, open the arm64 `.dmg`, drag Tess to **Applications**, and launch it.
+- On Linux x86-64, download the `.AppImage`, mark it executable in your file manager, and open it. For a server without a desktop, install the CLI from the release archive. [Command-line setup](./docs/user/install.md#command-line)
 
-[Releases](https://github.com/Flame119052/tess/releases) holds the arm64 Mac build, the Linux
-AppImage, and the Linux server archive, newest first. The Mac build updates itself from this repository,
-so later releases arrive when you quit the app.
+Open **Settings → Providers** to set up an agent on the host. Then open a project and start a thread. [Provider setup](./docs/user/install.md#providers)
 
-There are no Homebrew, winget, scoop, AUR, or Nix packages for this fork; those names belong to
-upstream's releases.
+Browse the [Tess docs](./docs/README.md) for setup and everyday use. Report bugs in the [Tess issue tracker](https://github.com/Flame119052/tess/issues). For vulnerabilities, see the [security policy](./SECURITY.md).
 
-### Command line
+## Credits
 
-This installs the `tess` command. Run `tess` to start the server and open the web app.
+Built on T3 Code by T3 Tools (Theo, Julius and contributors). [Upstream source](https://github.com/pingdotgg/t3code) · [T3 Code website](https://t3.codes)
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/Flame119052/tess/main/scripts/install.sh | sh
-```
-
-On Windows, in PowerShell:
-
-```powershell
-irm https://raw.githubusercontent.com/Flame119052/tess/main/scripts/install.ps1 | iex
-```
-
-Both follow the nightly train by default, because that is what this fork publishes.
-
-### Phone
-
-The iOS and Android apps on the app stores still connect to this server; [remote
-access](./docs/user/remote-access.md) has the pairing steps.
-
-### Sign in to an agent
-
-Tess needs one agent that is installed and signed in. For example, install [Claude
-Code](https://claude.com/product/claude-code) and run `claude auth login`, or install [Codex
-CLI](https://developers.openai.com/codex/cli) and run `codex login`.
-[Provider setup](./docs/user/install.md#providers) has the steps for each agent.
-
-## Documentation
-
-- [Install and first run](./docs/user/install.md)
-- [Remote access from a phone or another machine](./docs/user/remote-access.md)
-- [Permission modes](./docs/user/permission-modes.md)
-- [Source control](./docs/user/source-control.md)
-- [Connect outside agents over MCP](./docs/user/outside-agents.md)
-- [FAQ](./docs/user/faq.md)
-
-[All docs](./docs/README.md) has the full list.
-
-## Development
-
-The [development runbook](./docs/operations/00_development.md#first-checkout) builds from source, and the
-[architecture overview](./docs/internals/01_architecture.md) explains how it works. This fork merges
-upstream's `main` daily; [the fork's docs](./docs/fork/README.md) explain how a change reaches the app.
-
-## Security
-
-Report a vulnerability through this repository's private vulnerability reporting; see
-[SECURITY.md](./SECURITY.md).
-
-## License
-
-The source code in this repository is licensed under the [MIT License](./LICENSE).
-
-The MIT license covers source code only. It grants no rights to T3 Tools, Inc.'s trademarks or branding,
-including the **T3 Code** name, wordmark, logos, and application icons. See
-[TRADEMARK.md](./TRADEMARK.md) for the full policy, which this fork follows: it does not use upstream's
-branding to suggest official status or affiliation.
+Tess is distributed under the [MIT License](./LICENSE). Upstream trademarks and branding are covered by the [T3 Tools trademark policy](./TRADEMARK.md).

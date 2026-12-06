@@ -1,26 +1,7 @@
 # Grok Build
 
-Run xAI's [Grok Build CLI](https://x.ai/cli) in T3 Code using your xAI subscription or `XAI_API_KEY`.
+Install the [Grok Build CLI](https://x.ai/cli) on the host. Run `grok login`, or use `grok login --device-auth` on a headless host. You can instead set `XAI_API_KEY` in the instance's environment. Enable **Grok Build** in **Settings → Providers** and refresh its status.
 
-## Set up Grok Build
+Set a distinct `GROK_HOME` for each login you want to keep separate. The subscription limits view uses the account from `grok login`. An API key or custom endpoint does not supply those limits.
 
-1. Install the Grok Build CLI (`@xai-official/grok`) on the machine running your T3 Code server.
-2. Authenticate on that machine:
-   - Run `grok login` (or `grok login --device-auth` on a headless/remote host), **or**
-   - Set `XAI_API_KEY` in the Grok instance's **Environment** settings.
-3. Open **Settings → Providers**, enable **Grok Build**, and refresh. Set **Binary path** if `grok` isn't on the server's `PATH`.
-
-- **Multiple accounts**: Use a separate `GROK_HOME` environment variable per provider instance to isolate logins and usage.
-- **Updates**: In-app updates follow your install method (standalone script, Homebrew, mise, or Nix—update Nix and pinned installs via their package manager).
-
-## Capabilities and limits
-
-- **Models & options**: Discovers models and reasoning effort levels from Grok Build. Add unlisted models under **Custom models**.
-- **Permission modes**: Supports **Supervised**, **Auto** (Grok reviews routine actions and forwards remaining approvals to you), and **Full access**. **Auto-accept edits** is not supported (runs as Supervised). File approvals offer session-wide allow; command approvals are per-request.
-- **Skills**: Grok skills appear in the composer's `$` menu.
-- **Usage & limits**: Subscription limits under **Usage → Limits** require `grok login` (not `XAI_API_KEY` or custom endpoints). Usage totals only include turns with saved completed-turn records.
-- **Not supported**: Conversation rewind (**Edit from here**) and the Plan interaction mode toggle.
-
-## Troubleshooting
-
-- **Provider check timeouts**: Startup checks in large directories can take 9–14 seconds. If discovery times out, set `T3CODE_GROK_PROBE_TIMEOUT_MS=60000` in the server's environment and restart ([Provider check timeouts](./install.md#provider-check-timeouts)).
+Grok offers **Supervised**, **Auto**, and **Full access**. Selecting **Auto-accept edits** uses **Supervised**. Its skills appear under `$` in the composer. The runtime does not expose conversation rewind or Tess's Plan toggle. If status checks time out, increase `T3CODE_GROK_PROBE_TIMEOUT_MS`. [Provider check timeouts](./install.md#provider-check-timeouts)

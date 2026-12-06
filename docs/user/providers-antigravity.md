@@ -1,57 +1,9 @@
 # Antigravity
 
-T3 Code runs Google's official Antigravity ACP agent on your selected environment, with a T3-managed CLI installation and sign-in separate from your terminal or IDE.
+On the environment you want to use, open **Settings → Providers → Antigravity**. Install the managed runtime and complete Google sign-in. The provider card shows when it can reach the account's models. For a remote sign-in, paste the temporary completion code or URL into the provider's code field when prompted.
 
-## Set up Antigravity
+Use the provider card to update its runtime. Active threads finish on the runtime they started with. Separate provider instances can hold separate logins. Models and usage limits depend on the account.
 
-1. Open **Settings → Providers** (web or desktop), choose your environment, and enable **Antigravity**.
-2. Install the managed runtime (requires 1.25+ GiB free disk space; supports macOS Apple Silicon/Intel, Linux x64/ARM64 glibc/musl, and Windows x64/ARM64).
-3. Click **Sign in** and complete browser sign-in. Wait for T3 Code to confirm access and load models. (Once installed, you can also sign in from mobile.)
+## Skills and attachments
 
-- **Remote sign-in**: Paste the temporary code (or full URL) from Google's completion page into T3 Code's code field.
-- **Manual binary**: Install [Antigravity CLI](https://antigravity.google/docs/getting-started) and set **Binary path** to `agy`. Leave blank to use the managed runtime (or `PATH`).
-- **Updates**: Click **Update Antigravity** in provider settings. T3 Code requires Antigravity **1.5+** (1.5.12+ recommended); running threads finish on their original runtime.
-
-### Sign-in methods
-
-Choose **Sign-in method** in the Antigravity instance settings:
-
-| Method                         | Credentials                                                             |
-| ------------------------------ | ----------------------------------------------------------------------- |
-| **Google account**             | Personal Google browser sign-in                                         |
-| **Gemini Enterprise**          | Browser sign-in, GCP project, and GCP location                          |
-| **Gemini API key**             | API key (no browser required)                                           |
-| **Agent Platform / Vertex AI** | API key, or GCP project + location with Application Default Credentials |
-
-API keys are stored outside `settings.json`, and ambient `GEMINI_API_KEY` / Google env vars do not override the instance's configured method.
-
-## Models, planning, and goals
-
-- Models (including Claude and GPT when included in your plan) and thinking levels come from your Antigravity account.
-- Use `/plan` for planning, `/compact` to summarize (if supported by your runtime), or `/clear` for a fresh session.
-- **Edit from here** starts a fresh Antigravity session with the kept conversation history.
-- **Native goals**: Send `/goal <objective>` when supported by your runtime. Use **Stop** to interrupt, then tell Antigravity to stop pursuing it before starting new work (`pause`/`resume`/`clear` are not supported).
-- **Subagents**: Batched subagent activity is inspectable read-only via **Subagent work** (**Work** on mobile).
-- Antigravity creates empty `.gemini/skills` and `.agents/skills` directories in workspaces on start (untracked by Git).
-
-### Skills and attachments
-
-- **Project skills**: Loaded in priority order from `.gemini/skills`, `.agents/skills`, then `.agent/skills`.
-- **Global skills**: Loaded from `~/.gemini/config/skills` or `~/.gemini/antigravity-cli/skills` (list `~/.agents/skills` in `~/.gemini/config/skills.json` or `.agents/skills.json` to include it).
-- **Attachments**: Images and audio go directly to the model; PDFs and text files load as documents; videos and other files pass a saved file path (supported videos go natively to Gemini models).
-
-## Multiple accounts and removal
-
-Add a separate Antigravity instance in **Settings → Providers** for each Google account (runtimes are shared on disk).
-
-| Action                              | Effect                                                                  |
-| ----------------------------------- | ----------------------------------------------------------------------- |
-| **Disable**                         | Stops sessions; keeps saved login and history.                          |
-| **Sign out** (or `/logout` in chat) | Stops sessions and removes saved login; keeps history.                  |
-| **Remove downloaded runtime**       | Deletes shared runtime after instances are disabled; keeps credentials. |
-
-## Usage and troubleshooting
-
-- Check 5-hour and weekly Gemini / shared Claude & GPT quotas under **Usage → Limits**.
-- Use **Refresh provider status** (web/desktop) or **Refresh models** (mobile) to reload models and access.
-- For `SUBSCRIPTION_REQUIRED` or account restriction errors, see [Google's account plans](https://antigravity.google/docs/plans).
+Antigravity exposes its discovered skills in the composer. Use the attachment control for files or images. The provider's own visibility and permission rules still apply when run from Tess.

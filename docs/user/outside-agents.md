@@ -1,55 +1,19 @@
 # Outside agents
 
-Connect external agents (Claude Code or Codex in your terminal, ChatGPT, or any OAuth-capable MCP client) to your T3 Code environment over MCP to read projects/threads, launch and message threads, and monitor events.
+Use an MCP client to inspect or operate threads from outside Tess. Search for MCP in the command palette or open **Settings → Sharing & access** to start setup. You can copy the raw endpoint from the host's menu under **Settings → Environments**.
 
-## Quick setup
+Configure the client's HTTP MCP connection to the host's `/mcp` endpoint. OAuth works over HTTPS or on `localhost`. A cloud client needs a public HTTPS endpoint it can reach. Approve first sign-in in an authorized browser or use a one-time pairing code.
 
-Open the command palette (`Cmd/Ctrl+K`) and run **Use T3 Code in another app (MCP)** (or open **Settings → Sharing & access**), pick your app, and follow the prompts.
-
-- Cloud assistants (like hosted ChatGPT or Claude) can reach an environment only when you expose it through a public HTTPS route you operate.
-- To also reach other machines through the same connection, enable **Settings → Labs → Linked environments** and [link them](./remote-access.md#link-another-environment).
-- To copy the raw MCP endpoint (`https://<environment-address>/mcp`), open an environment's menu in **Settings → Environments → Copy MCP URL**. OAuth requires `https://` or `localhost` (plain `http://` LAN/Tailscale addresses cannot complete OAuth).
-
-### CLI clients and ChatGPT
-
-- **Claude Code**:
-  ```sh
-  claude mcp add --transport http t3 https://<environment-address>/mcp
-  claude mcp login t3   # add --no-browser on headless hosts
-  ```
-- **Codex**:
-  ```sh
-  codex mcp add t3 --url https://<environment-address>/mcp
-  codex mcp login t3    # add --no-browser on headless hosts
-  ```
-- **ChatGPT / other OAuth MCP clients**: Add a custom remote MCP server pointing to `https://<environment-address>/mcp` with **OAuth** authentication (no client ID or secret needed).
-
-## Approve access and permissions
-
-The first time an outside agent connects, approve its sign-in page from an already-authorized browser or with a one-time pairing code from **Settings → Sharing & access** / `tess auth pairing create`.
-
-- **Read only**: Inspect projects, threads, providers, and models.
-- **Supervised → Full access**: Also launch, message, and stop threads up to the granted permission mode. Managing [workflow runs](./workflows.md) or using approval-skipping agent modes requires **Full access** (or your policy's maximum mode).
-- Sign-ins last **30 days**; revoke anytime in **Settings → Sharing & access**.
-
-## Available tools and limits
-
-Tools that act as a running T3 thread (`delegate_task`, `create_threads`, `request_secret`, `html_render`, `preview_*`, `device_*`, `t3_worktree_handoff`) only work for agents running **inside** T3 Code.
-
-- Use `t3_thread_launch` + `t3_thread_wait` / `t3_thread_read` to run and follow work.
-- Pass `projectId` or `threadId` explicitly (or `allProjects: true` on `t3_thread_list`).
-- **MCP Events (`io.modelcontextprotocol/events`)**: Bots can poll, stream, or subscribe via HTTPS webhooks (up to 1-hour leases; latest 1,000 milestones buffered in memory) for turn, approval, guest, PR watch, and workflow events. For local webhook testing, set `T3CODE_MCP_WEBHOOK_ALLOWED_HOSTS=localhost,127.0.0.1` on the server.
+Grant **Read only** for a client that only needs to inspect work. Higher access also allows the client to start and steer threads up to the permission mode you grant. Manage or revoke the connection in **Sharing & access**.
 
 ## Host scripts (`tess thread`)
 
-On the server machine itself, drive threads directly without OAuth:
+On the server itself, use `tess thread` for local scripting. For example:
 
 ```sh
-id=$(tess thread start . "Find why the tests are slow")
-tess thread send "$id" "Now fix it" --wait
+id=$(tess thread start . "Find the tests for the parser")
+tess thread send "$id" "Summarize the missing cases" --wait
 tess thread show "$id"
-tess thread list
 ```
 
-- Pass `--worktree <base-branch>`, `--title` / `--generate-title`, `--provider <id> --model <slug>`, `--option id=value` (e.g. `reasoningEffort=high` for Codex, `effort=high` for Claude), or `-` to read the prompt from stdin.
-- `--wait` prints the reply and exits `1` on failure/stop or `2` when waiting for user input. Add `--json` for structured output including the thread ID.
+Use `--json` for structured output. With `--wait`, exit status 1 means the work failed or stopped. Status 2 means it is waiting for user input.
