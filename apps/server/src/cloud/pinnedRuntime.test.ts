@@ -24,6 +24,7 @@ import {
   isUnpublishedRelease,
   pinnedRuntimeCommand,
   pinnedRuntimePaths,
+  preferTessRuntime,
   PinnedRuntimeInstallError,
   type PinnedRuntimeProgress,
   posixLauncherScript,
@@ -1052,5 +1053,25 @@ it.layer(NodeServices.layer)("launcher lookup on PATH", (it) => {
       // An empty PATH searches nothing, not even the working directory.
       assert.isUndefined(yield* lookup(""));
     }),
+  );
+
+  it.effect.each([
+    { runtime: "tess", expected: "tess" },
+    { runtime: "t3", expected: "t3" },
+  ] as const)("runs the $runtime payload a version directory holds", ({ runtime, expected }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-prefer-runtime-" });
+      const paths = pinnedRuntimePaths(path, root, "1.0.0", "linux");
+      yield* fs.makeDirectory(paths.versionDir, { recursive: true });
+      // A release that renames its executable carries only the new name; an older one only `t3`.
+      yield* fs.writeFileString(path.join(paths.versionDir, runtime), "", { mode: 0o755 });
+
+      const resolved = yield* preferTessRuntime(fs, path, paths, "linux");
+
+      assert.equal(path.basename(resolved.entryPath), expected);
+      assert.equal(yield* fs.exists(resolved.entryPath), true);
+    }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
   );
 });

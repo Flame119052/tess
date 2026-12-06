@@ -6,41 +6,25 @@
     {
       "layers": [
         {
-          "glass": true,
           "image-name": "text.svg",
           "name": "Text",
           "position": {
             "scale": 8.5,
-            "translation-in-points": [0, 0]
+            "translation-in-points": [
+              0,
+              0
+            ]
           }
         },
         {
-          "glass": false,
-          "image-name": "cloud-upper-right.svg",
-          "name": "Cloud Upper Right",
-          "opacity": 1,
-          "position": {
-            "scale": 15,
-            "translation-in-points": [387.9605131881942, -134.30064713259117]
-          }
-        },
-        {
-          "glass": false,
-          "image-name": "cloud-lower-left.svg",
-          "name": "Cloud Lower Left",
-          "position": {
-            "scale": 25,
-            "translation-in-points": [-309.63750000000005, 268.66077693836917]
-          }
-        },
-        {
-          "glass": true,
-          "hidden": false,
           "image-name": "background.svg",
           "name": "Background",
           "position": {
             "scale": 8.1,
-            "translation-in-points": [0, -2.171875]
+            "translation-in-points": [
+              0,
+              -2.171875
+            ]
           }
         }
       ],
@@ -54,7 +38,30 @@
       }
     },
     {
-      "layers": [],
+      "layers": [
+        {
+          "image-name": "text.svg",
+          "name": "Text",
+          "position": {
+            "scale": 8.5,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "image-name": "background.svg",
+          "name": "Background",
+          "position": {
+            "scale": 8.1,
+            "translation-in-points": [
+              0,
+              -2.171875
+            ]
+          }
+        }
+      ],
       "shadow": {
         "kind": "neutral",
         "opacity": 0.6
@@ -65,7 +72,30 @@
       }
     },
     {
-      "layers": [],
+      "layers": [
+        {
+          "image-name": "text.svg",
+          "name": "Text",
+          "position": {
+            "scale": 8.5,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "image-name": "background.svg",
+          "name": "Background",
+          "position": {
+            "scale": 8.1,
+            "translation-in-points": [
+              0,
+              -2.171875
+            ]
+          }
+        }
+      ],
       "shadow": {
         "kind": "neutral",
         "opacity": 0.6
@@ -76,7 +106,30 @@
       }
     },
     {
-      "layers": [],
+      "layers": [
+        {
+          "image-name": "text.svg",
+          "name": "Text",
+          "position": {
+            "scale": 8.5,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "image-name": "background.svg",
+          "name": "Background",
+          "position": {
+            "scale": 8.1,
+            "translation-in-points": [
+              0,
+              -2.171875
+            ]
+          }
+        }
+      ],
       "shadow": {
         "kind": "neutral",
         "opacity": 0.6
@@ -88,7 +141,9 @@
     }
   ],
   "supported-platforms": {
-    "circles": ["watchOS"],
+    "circles": [
+      "watchOS"
+    ],
     "squares": "shared"
   }
 }

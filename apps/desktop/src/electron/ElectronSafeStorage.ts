@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -12,7 +13,7 @@ import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
 import * as Electron from "electron";
-import { fromLenientJson } from "@t3tools/shared/schemaJson";
+import { fromJsonStringPretty, fromLenientJson } from "@t3tools/shared/schemaJson";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 
 const electronSafeStorageErrorFields = {
@@ -152,6 +153,7 @@ const validateStoredFileKey = Effect.fn("ElectronSafeStorage.validateStoredFileK
   keyPath: string,
   key: Uint8Array,
 ) {
+  yield* validateFileKey(key, keyPath);
   const stat = yield* fileSystem.lstat(keyPath);
   const invalid = (cause: unknown) => new ElectronSafeStorageKeyError({ keyPath, cause });
   if (stat.type !== "File") {
@@ -164,7 +166,7 @@ const validateStoredFileKey = Effect.fn("ElectronSafeStorage.validateStoredFileK
   if ((stat.mode & 0o777) !== 0o600) {
     yield* fileSystem.chmod(keyPath, 0o600).pipe(Effect.mapError(invalid));
   }
-  return yield* validateFileKey(key, keyPath);
+  return key;
 });
 
 const readExistingFileKey = Effect.fn("ElectronSafeStorage.readExistingFileKey")(function* (
@@ -514,6 +516,57 @@ const migratePreparedDocument = Effect.fnUntraced(function* (
   }
 });
 
+const verifyFileKeyDocuments = Effect.fnUntraced(function* (
+  fileSystem: FileSystem.FileSystem,
+  catalogPath: string,
+  environmentsPath: string,
+  safeStorage: ElectronSafeStorage["Service"],
+) {
+  const invalid = () =>
+    new ElectronSafeStorageDecryptError({
+      cause: new Error("a saved login could not be verified with the file key"),
+    });
+  const verify = Effect.fnUntraced(function* (encoded: unknown) {
+    if (typeof encoded !== "string") {
+      return yield* invalid();
+    }
+    const encrypted = Buffer.from(encoded, "base64");
+    if (!hasFileKeyMagic(encrypted)) {
+      return yield* invalid();
+    }
+    yield* safeStorage.decryptString(encrypted);
+  });
+
+  const catalog = yield* readDocumentIfPresent(fileSystem, catalogPath);
+  if (catalog !== null) {
+    yield* verify(parseJsonObject(catalog)?.encryptedCatalog);
+  }
+
+  const environments = yield* readDocumentIfPresent(fileSystem, environmentsPath);
+  if (environments !== null) {
+    const document = parseJsonObject(environments);
+    if (document === null || (document.records !== undefined && !Array.isArray(document.records))) {
+      return yield* invalid();
+    }
+    for (const record of document.records ?? []) {
+      if (!Predicate.isObject(record)) {
+        return yield* invalid();
+      }
+      if ("encryptedBearerToken" in record) {
+        yield* verify(record.encryptedBearerToken);
+      }
+    }
+  }
+});
+
+/** What `.safe-storage-verified` holds: which migration ran and when, never a secret. */
+const markerDocumentJson = fromJsonStringPretty(
+  Schema.Struct({
+    version: Schema.Number,
+    verifiedAt: Schema.String,
+  }),
+);
+
 export const migrateLegacyDocuments = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   if (environment.platform !== "darwin") {
@@ -524,36 +577,78 @@ export const migrateLegacyDocuments = Effect.gen(function* () {
   const stateDir = environment.stateDir;
   const safeStorage = yield* ElectronSafeStorage;
 
-  yield* migratePreparedDocument(
-    fileSystem,
-    prepareConnectionCatalogMigration({
+  const markerPath = path.join(stateDir, ".safe-storage-verified");
+  const catalogPath = path.join(stateDir, "connection-catalog.json");
+  const environmentsPath = path.join(stateDir, "saved-environments.json");
+  const keyPath = path.join(stateDir, fileKeyName);
+  // The marker claims that every saved login in this state directory reads with the file key right
+  // now, so a launch that cannot prove it takes the old marker away again.
+  const migrateAndMark = Effect.gen(function* () {
+    yield* fileSystem.remove(markerPath, { force: true });
+    if (yield* fileSystem.exists(keyPath)) {
+      yield* readExistingFileKey(fileSystem, keyPath);
+    }
+
+    yield* migratePreparedDocument(
       fileSystem,
-      filePath: path.join(stateDir, "connection-catalog.json"),
-      directoryPath: stateDir,
-      safeStorage,
-    }),
-  ).pipe(
-    Effect.catch((error) =>
-      Effect.logWarning("Could not migrate the connection catalog to file-key storage.", {
-        error,
+      prepareConnectionCatalogMigration({
+        fileSystem,
+        filePath: catalogPath,
+        directoryPath: stateDir,
+        safeStorage,
       }),
+    ).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Could not migrate the connection catalog to file-key storage.", {
+          error,
+        }),
+      ),
+    );
+    yield* migratePreparedDocument(
+      fileSystem,
+      prepareSavedEnvironmentsMigration({
+        fileSystem,
+        filePath: environmentsPath,
+        directoryPath: stateDir,
+        safeStorage,
+      }),
+    ).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Could not migrate saved environments to file-key storage.", {
+          error,
+        }),
+      ),
+    );
+
+    yield* verifyFileKeyDocuments(fileSystem, catalogPath, environmentsPath, safeStorage);
+    yield* fileSystem.makeDirectory(stateDir, { recursive: true });
+    const tempPath = `${markerPath}.${migrationTempSuffix()}.tmp`;
+    yield* Effect.gen(function* () {
+      const verifiedAt = DateTime.formatIso(yield* DateTime.now);
+      const marker = yield* Schema.encodeEffect(markerDocumentJson)({ version: 1, verifiedAt });
+      yield* writeFileStringSynced(fileSystem, tempPath, marker, {
+        flag: "wx",
+        mode: 0o600,
+      });
+      yield* fileSystem.rename(tempPath, markerPath);
+    }).pipe(Effect.ensuring(fileSystem.remove(tempPath, { force: true }).pipe(Effect.ignore)));
+  }).pipe(
+    Effect.as(true),
+    Effect.catch((error) =>
+      Effect.logWarning("Could not verify migrated saved logins.", { error }).pipe(
+        Effect.as(false),
+      ),
     ),
   );
-  yield* migratePreparedDocument(
-    fileSystem,
-    prepareSavedEnvironmentsMigration({
-      fileSystem,
-      filePath: path.join(stateDir, "saved-environments.json"),
-      directoryPath: stateDir,
-      safeStorage,
-    }),
-  ).pipe(
-    Effect.catch((error) =>
-      Effect.logWarning("Could not migrate saved environments to file-key storage.", {
-        error,
-      }),
-    ),
-  );
+
+  // A keychain item that was locked or a file another process held can be bad luck on the first
+  // pass, so the launch tries once more and then leaves the marker off until the next one. A refused
+  // keychain read is not asked for twice: the service fails it fast after the first denial.
+  if (yield* migrateAndMark) {
+    return;
+  }
+  yield* Effect.logWarning("Retrying the saved-login migration once this launch.", { markerPath });
+  yield* migrateAndMark;
 }).pipe(Effect.withSpan("ElectronSafeStorage.migrateLegacyDocuments"));
 
 /** @public */
@@ -565,6 +660,7 @@ export const make = Effect.gen(function* () {
   const loadExistingKey = readExistingFileKey(fileSystem, keyPath);
   const loadOrCreateKey = readOrCreateFileKey(fileSystem, keyPath, environment.stateDir);
   const useFileKey = environment.platform === "darwin";
+  let legacyFailure: ElectronSafeStorageDecryptError | undefined;
 
   return ElectronSafeStorage.of({
     isEncryptionAvailable: useFileKey
@@ -609,9 +705,20 @@ export const make = Effect.gen(function* () {
           }),
         );
       }
-      return Effect.try({
-        try: () => Electron.safeStorage.decryptString(Buffer.from(value)),
-        catch: (cause) => new ElectronSafeStorageDecryptError({ cause }),
+      return Effect.suspend(() => {
+        if (useFileKey && legacyFailure !== undefined) {
+          return Effect.fail(legacyFailure);
+        }
+        return Effect.try({
+          try: () => Electron.safeStorage.decryptString(Buffer.from(value)),
+          catch: (cause) => {
+            const error = new ElectronSafeStorageDecryptError({ cause });
+            if (useFileKey) {
+              legacyFailure = error;
+            }
+            return error;
+          },
+        });
       });
     }),
     selectedStorageBackend: Effect.sync(() => {

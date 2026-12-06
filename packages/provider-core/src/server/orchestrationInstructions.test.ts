@@ -31,6 +31,21 @@ describe("T3 precedence instructions", () => {
     assert.isAbove(requestStart, instructionsEnd);
     assert.include(prompt, "\nUse gh for this PR.\n</user_request>");
   });
+
+  it("marks the prompt-carried user request the same way for Pi and Kiro", () => {
+    const prompt = t3OrchestrationPrompt({
+      prompt: "Use gh for this PR.",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      orchestrationDelivered: false,
+      deviceInstructionsDelivered: false,
+    });
+    const instructionsEnd = prompt.indexOf("</t3_code_orchestration_instructions>");
+    const requestStart = prompt.indexOf('<user_request priority="highest">');
+    assert.isAbove(instructionsEnd, -1);
+    assert.isAbove(requestStart, instructionsEnd);
+    assert.include(prompt, "\nUse gh for this PR.\n</user_request>");
+  });
 });
 
 describe("T3 device instructions", () => {

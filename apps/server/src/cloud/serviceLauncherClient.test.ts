@@ -253,9 +253,10 @@ it.layer(NodeServices.layer)("self-update launchers", (it) => {
         const installed = path.join(root, "custom/bin/tess");
         const target = path.join(path.dirname(exe("2.0.0")), targetName);
         const onPath = path.join(root, "bin/t3");
+        // A real runtime payload is executable, which is how `tess` is preferred over `t3`.
         for (const file of [exe("1.0.0"), exe("1.5.0"), target]) {
           yield* fs.makeDirectory(path.dirname(file), { recursive: true });
-          yield* fs.writeFileString(file, "");
+          yield* fs.writeFileString(file, "", { mode: 0o755 });
         }
         yield* fs.makeDirectory(path.dirname(installed), { recursive: true });
         yield* fs.writeFileString(installed, posixLauncherScript(exe("1.5.0")), { mode: 0o755 });

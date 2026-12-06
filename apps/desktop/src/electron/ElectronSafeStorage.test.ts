@@ -3,6 +3,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import { beforeEach, vi } from "vite-plus/test";
 
@@ -60,6 +61,18 @@ const withSafeStorage = <A, E, R>(
     });
     return yield* effect(baseDir).pipe(Effect.provide(layerFor(baseDir, platform)));
   }).pipe(Effect.provide(NodeServices.layer));
+
+/** Runs an effect with the app's warnings captured, so a launch can be checked for its attempts. */
+const withWarningLog = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
+  const warnings: string[] = [];
+  const logger = Logger.make(({ logLevel, message }) => {
+    if (logLevel === "Warn") warnings.push(String([message].flat()[0]));
+  });
+  return effect.pipe(
+    Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+    Effect.map((value) => ({ value, warnings })),
+  );
+};
 
 describe("ElectronSafeStorage", () => {
   beforeEach(() => {
@@ -189,10 +202,9 @@ describe("ElectronSafeStorage", () => {
     ),
   );
 
-  it.effect("migrates old catalog and saved-environment payloads once", () =>
+  it.effect("keeps the migrated catalog and saved environments across two fresh starts", () =>
     withSafeStorage((baseDir) =>
       Effect.gen(function* () {
-        const safeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const stateDir = path.join(baseDir, "userdata");
@@ -223,6 +235,13 @@ describe("ElectronSafeStorage", () => {
 
         yield* ElectronSafeStorage.migrateLegacyDocuments;
 
+        const marker = JSON.parse(
+          yield* fileSystem.readFileString(path.join(stateDir, ".safe-storage-verified")),
+        );
+        assert.deepEqual(Object.keys(marker).sort(), ["verifiedAt", "version"]);
+        assert.equal(marker.version, 1);
+        assert.isFinite(Date.parse(marker.verifiedAt));
+
         const migratedCatalog = JSON.parse(yield* fileSystem.readFileString(catalogPath)) as {
           encryptedCatalog: string;
         };
@@ -242,14 +261,25 @@ describe("ElectronSafeStorage", () => {
         const migratedCatalogDocument = yield* fileSystem.readFileString(catalogPath);
         const migratedEnvironmentsDocument = yield* fileSystem.readFileString(environmentsPath);
         electronSafeStorage.decryptString.mockClear();
-        yield* ElectronSafeStorage.migrateLegacyDocuments;
+        electronSafeStorage.decryptString.mockImplementation(() => {
+          throw new Error("the old Keychain item is unavailable");
+        });
+        const verifyFreshStart = withFreshSafeStorage(
+          baseDir,
+          Effect.gen(function* () {
+            yield* ElectronSafeStorage.migrateLegacyDocuments;
+            const safeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
+            assert.equal(yield* safeStorage.decryptString(migratedCatalogPayload), catalog);
+            assert.equal(yield* safeStorage.decryptString(migratedTokenPayload), "saved-token");
+          }),
+        );
+        yield* verifyFreshStart;
+        yield* verifyFreshStart;
         assert.equal(yield* fileSystem.readFileString(catalogPath), migratedCatalogDocument);
         assert.equal(
           yield* fileSystem.readFileString(environmentsPath),
           migratedEnvironmentsDocument,
         );
-        assert.equal(yield* safeStorage.decryptString(migratedCatalogPayload), catalog);
-        assert.equal(yield* safeStorage.decryptString(migratedTokenPayload), "saved-token");
         assert.equal(electronSafeStorage.decryptString.mock.calls.length, 0);
         assert.deepEqual(
           (yield* fileSystem.readDirectory(stateDir)).filter((entry) =>
@@ -297,6 +327,7 @@ describe("ElectronSafeStorage", () => {
 
         yield* ElectronSafeStorage.migrateLegacyDocuments;
 
+        assert.isFalse(yield* fileSystem.exists(path.join(stateDir, ".safe-storage-verified")));
         const migratedCatalog = JSON.parse(yield* fileSystem.readFileString(catalogPath)) as {
           encryptedCatalog: string;
         };
@@ -347,6 +378,7 @@ describe("ElectronSafeStorage", () => {
 
         assert.equal(yield* fileSystem.readFileString(catalogPath), catalogDocument);
         assert.equal(yield* fileSystem.readFileString(environmentsPath), environmentsDocument);
+        assert.equal(electronSafeStorage.decryptString.mock.calls.length, 1);
       }),
     ),
   );
@@ -370,9 +402,73 @@ describe("ElectronSafeStorage", () => {
         yield* ElectronSafeStorage.migrateLegacyDocuments;
         const error = yield* Effect.flip(safeStorage.encryptString("new secret"));
 
+        assert.isFalse(yield* fileSystem.exists(path.join(stateDir, ".safe-storage-verified")));
+        assert.equal(
+          yield* fileSystem.readFileString(path.join(stateDir, ".safe-storage-key")),
+          "corrupt",
+        );
+        assert.equal(electronSafeStorage.decryptString.mock.calls.length, 0);
         assert.isTrue(yield* safeStorage.isEncryptionAvailable);
         assert.equal(yield* fileSystem.readFileString(catalogPath), catalogDocument);
         assert.equal(error._tag, "ElectronSafeStorageEncryptError");
+      }),
+    ),
+  );
+
+  it.effect("retries a failed saved-login migration once in a launch and then stops", () =>
+    withSafeStorage((baseDir) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const stateDir = path.join(baseDir, "userdata");
+        const catalogPath = path.join(stateDir, "connection-catalog.json");
+        const catalogDocument = `${JSON.stringify({
+          version: 1,
+          encryptedCatalog: legacyElectronPayload("catalog").toString("base64"),
+        })}\n`;
+        yield* fileSystem.makeDirectory(stateDir, { recursive: true });
+        yield* fileSystem.writeFileString(path.join(stateDir, ".safe-storage-key"), "corrupt");
+        yield* fileSystem.writeFileString(catalogPath, catalogDocument);
+        electronSafeStorage.decryptString.mockImplementation(() => {
+          throw new Error("the old Keychain item is unavailable");
+        });
+
+        const refused = yield* withWarningLog(ElectronSafeStorage.migrateLegacyDocuments);
+
+        assert.equal(
+          refused.warnings.filter((entry) => entry === "Could not verify migrated saved logins.")
+            .length,
+          2,
+        );
+        assert.equal(
+          refused.warnings.filter(
+            (entry) => entry === "Retrying the saved-login migration once this launch.",
+          ).length,
+          1,
+        );
+        assert.isFalse(yield* fileSystem.exists(path.join(stateDir, ".safe-storage-verified")));
+        assert.equal(yield* fileSystem.readFileString(catalogPath), catalogDocument);
+        assert.equal(
+          yield* fileSystem.readFileString(path.join(stateDir, ".safe-storage-key")),
+          "corrupt",
+        );
+      }),
+    ),
+  );
+
+  it.effect("writes the marker without retrying when a launch has nothing to migrate", () =>
+    withSafeStorage((baseDir) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const stateDir = path.join(baseDir, "userdata");
+        yield* fileSystem.makeDirectory(stateDir, { recursive: true });
+
+        const verified = yield* withWarningLog(ElectronSafeStorage.migrateLegacyDocuments);
+
+        assert.deepEqual(verified.warnings, []);
+        assert.isTrue(yield* fileSystem.exists(path.join(stateDir, ".safe-storage-verified")));
+        assert.equal(electronSafeStorage.decryptString.mock.calls.length, 0);
       }),
     ),
   );
