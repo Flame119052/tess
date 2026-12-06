@@ -150,6 +150,9 @@ const callDelta = (name: string, args: string) => ({
   ],
 });
 const finished = { choices: [{ delta: {}, finish_reason: "stop" }] };
+const decodeBearerExpiry = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ exp: Schema.Number })),
+);
 
 const destructiveTool: TessToolRegistry.TessToolDefinition = {
   name: "delete_thread",
@@ -711,6 +714,11 @@ describe("Tess runtime routes", () => {
           voiceProcessRunning: () => running,
         };
         const { token } = yield* auth.issueSession(issue);
+        const [payload] = token.split(".", 1);
+        const { exp } = decodeBearerExpiry(
+          Buffer.from(payload ?? "", "base64url").toString("utf8"),
+        );
+        expect(exp).toBeLessThanOrEqual(clock.currentTimeMillisUnsafe());
         yield* withServer(
           {
             auth: {

@@ -771,7 +771,8 @@ const make = Effect.gen(function* () {
           : {}),
         ...(input?.renewalWindow ? { rnw: 1 as const } : {}),
         iat: issuedAt.epochMilliseconds,
-        exp: expiresAt.epochMilliseconds,
+        // A rollback to a server without the liveness check must reject the bearer by time.
+        exp: voiceProcessRunning ? 0 : expiresAt.epochMilliseconds,
       };
 
       const token = yield* signClaims(claims);
