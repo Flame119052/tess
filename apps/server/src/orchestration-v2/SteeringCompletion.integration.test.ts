@@ -1328,26 +1328,20 @@ it.effect("restarts the turn for an image when native steering takes text only",
       const before = yield* orchestrator.getThreadProjection(threadId);
       const originalStart = before.runs[0]!.startedAt;
       assert.isNotNull(originalStart);
-      // A feedback card the run showed before the restart, still waiting for the user.
+      // A secret request the run showed before the restart, still waiting for the user.
       const card = {
-        type: "feedback_request.record" as const,
+        type: "secret_request.record" as const,
         threadId,
         runId: before.runs[0]!.id,
         nodeId: before.runs[0]!.rootNodeId!,
-        turnItemId: TurnItemId.make("turn-item:feedback-request:steer"),
-        preview: {
-          kind: "bug" as const,
-          subject: "general",
-          expected: "a",
-          actual: "b",
-          workaround: "",
-          trace: null,
-        },
+        turnItemId: TurnItemId.make("turn-item:secret-request:steer"),
+        label: "API token",
+        reason: "The suite needs it.",
       };
       yield* orchestrator.dispatch({
         ...card,
-        commandId: CommandId.make("feedback-pending"),
-        feedbackStatus: "pending",
+        commandId: CommandId.make("secret-pending"),
+        secretStatus: "pending",
       });
       yield* TestClock.adjust("10 seconds");
       yield* orchestrator.dispatch({
@@ -1393,15 +1387,15 @@ it.effect("restarts the turn for an image when native steering takes text only",
       assert.notEqual(after.runs[0]?.rootNodeId, card.nodeId);
       yield* orchestrator.dispatch({
         ...card,
-        commandId: CommandId.make("feedback-sent"),
-        feedbackStatus: "sent",
+        commandId: CommandId.make("secret-saved"),
+        secretStatus: "saved",
       });
       const closed = (yield* orchestrator.getThreadProjection(threadId)).turnItems.find(
         (item) => item.id === card.turnItemId,
       );
       assert.deepInclude(closed, {
         status: "completed",
-        feedbackStatus: "sent",
+        secretStatus: "saved",
         nodeId: card.nodeId,
       });
     }).pipe(Effect.provide(layer));
