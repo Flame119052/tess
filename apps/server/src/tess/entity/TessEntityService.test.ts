@@ -118,6 +118,9 @@ interface MemoryProvider {
   readonly mode: Ref.Ref<"active" | "standby" | "quiesced">;
   readonly quiesceGate: Deferred.Deferred<void> | null;
   readonly connectorSecrets: Ref.Ref<ReadonlyArray<TessEntityConnectorSecret>>;
+  readonly captureHook: Ref.Ref<
+    ((call: number, state: TessEntityPortableState) => TessEntityPortableState) | null
+  >;
 }
 
 const makeMemoryProvider = (options?: {
@@ -130,6 +133,10 @@ const makeMemoryProvider = (options?: {
     const mode = yield* Ref.make<"active" | "standby" | "quiesced">("standby");
     const quiesceGate = options?.holdQuiesce === true ? yield* Deferred.make<void>() : null;
     const connectorSecrets = yield* Ref.make<ReadonlyArray<TessEntityConnectorSecret>>([]);
+    const captureHook = yield* Ref.make<
+      ((call: number, state: TessEntityPortableState) => TessEntityPortableState) | null
+    >(null);
+    const captureCalls = yield* Ref.make(0);
     const layer = Layer.succeed(
       TessEntityServiceModule.TessEntityStateProvider,
       TessEntityServiceModule.TessEntityStateProvider.of({
@@ -142,10 +149,29 @@ const makeMemoryProvider = (options?: {
                     detail: "test capture failure",
                   }),
                 )
-              : Ref.get(state),
+              : Ref.updateAndGet(captureCalls, (count) => count + 1).pipe(
+                  Effect.flatMap((call) =>
+                    Effect.flatMap(Ref.get(state), (captured) =>
+                      Effect.map(Ref.get(captureHook), (hook) =>
+                        hook === null ? captured : hook(call, captured),
+                      ),
+                    ),
+                  ),
+                ),
           ),
         ),
-        restore: (next) => Ref.set(state, next),
+        // Production restore is selective: fields absent from the snapshot are left alone,
+        // so live settings and the kernel database survive a settings-stripped restore.
+        restore: (next) =>
+          Ref.update(state, (current) => {
+            const settings = next.settings ?? current.settings;
+            const kernelDatabase = next.kernelDatabase ?? current.kernelDatabase;
+            return {
+              ...next,
+              ...(settings === undefined ? {} : { settings }),
+              ...(kernelDatabase === undefined ? {} : { kernelDatabase }),
+            };
+          }),
         quiesce:
           quiesceGate === null
             ? Ref.set(mode, "quiesced")
@@ -171,6 +197,7 @@ const makeMemoryProvider = (options?: {
       quiesceGate,
       connectorSecrets,
       failCapture,
+      captureHook,
     } satisfies MemoryProvider;
   });
 
@@ -933,61 +960,79 @@ describe("TessEntityService", () => {
     ),
   );
 
-  it.effect("does not restore the committed settings snapshot during an offline merge", () =>
-    withCluster((cluster) =>
-      Effect.gen(function* () {
-        const imac = cluster.byId("imac");
-        const vps = cluster.byId("vps");
-        yield* imac.service.recoverNow;
-        yield* vps.service.recoverNow;
-        yield* imac.service.setMembership({
-          voters: ["imac", "vps"],
-          reason: "Merge two formerly independent machines.",
-        });
-        const settings = decodePortableSettings({
-          tessRuntime: {},
-          tessOwnerSettingsMigrationRevision: 0,
-          tessVoiceHudEnabled: false,
-          tessWakeWordEnabled: false,
-          tessWakeWordSensitivity: "low",
-          tessAutoSpeakResponses: false,
-          tessFastRuntimeEnabled: false,
-          tessVoiceProfile: null,
-          tessModelSelection: null,
-          tessWakeModel: {
-            modelPath: "",
-            threshold: 0.5,
-            minConsecutiveFrames: 2,
-            cooldownMs: 1_500,
-            recordingEnabled: false,
-          },
-          ttsModelId: "fixture-tts",
-          ttsVoiceId: "fixture-voice",
-          ttsRate: 1.4,
-          ttsModelUnloadTimeout: "never",
-        });
-        yield* Ref.set(imac.provider.state, { ...portable("committed mind"), settings });
-        const response = yield* imac.service.peerMergeOfflineChanges({
-          batchId: "offline-batch-1",
-          sourceHostId: "vps",
-          createdAt: "1970-01-01T00:00:00.000Z",
-          changes: [
-            {
-              sequence: 1,
-              generation: 1,
-              hostId: "vps",
-              createdAt: "1970-01-01T00:00:00.000Z",
-              kind: "state",
-              state: portable("offline divergent"),
+  it.effect(
+    "replicates live settings rather than the merge-time capture after an offline merge",
+    () =>
+      withCluster((cluster) =>
+        Effect.gen(function* () {
+          const imac = cluster.byId("imac");
+          const vps = cluster.byId("vps");
+          yield* imac.service.recoverNow;
+          yield* vps.service.recoverNow;
+          yield* imac.service.setMembership({
+            voters: ["imac", "vps"],
+            reason: "Merge two formerly independent machines.",
+          });
+          const settings = decodePortableSettings({
+            tessRuntime: {},
+            tessOwnerSettingsMigrationRevision: 0,
+            tessVoiceHudEnabled: false,
+            tessWakeWordEnabled: false,
+            tessWakeWordSensitivity: "low",
+            tessAutoSpeakResponses: false,
+            tessFastRuntimeEnabled: false,
+            tessVoiceProfile: null,
+            tessModelSelection: null,
+            tessWakeModel: {
+              modelPath: "",
+              threshold: 0.5,
+              minConsecutiveFrames: 2,
+              cooldownMs: 1_500,
+              recordingEnabled: false,
             },
-          ],
-        });
-        expect(response.accepted).toBe(true);
-        const restored = yield* Ref.get(imac.provider.state);
-        expect(restored.settings).toBeUndefined();
-        expect(conversationText(restored)).toContain("offline divergent");
-      }),
-    ),
+            ttsModelId: "fixture-tts",
+            ttsVoiceId: "fixture-voice",
+            ttsRate: 1.4,
+            ttsModelUnloadTimeout: "never",
+          });
+          const liveSettings = { ...settings, ttsRate: 1.7 };
+          yield* Ref.set(imac.provider.state, { ...portable("committed mind"), settings });
+          // A settings write lands between the merge-time capture and the append: the first
+          // capture after arming still sees 1.4, every later capture sees the live 1.7.
+          let armedCaptureSeen = false;
+          yield* Ref.set(imac.provider.captureHook, (_call, state) => {
+            if (!armedCaptureSeen) {
+              armedCaptureSeen = true;
+              return state;
+            }
+            return { ...state, settings: liveSettings };
+          });
+          const response = yield* imac.service.peerMergeOfflineChanges({
+            batchId: "offline-batch-1",
+            sourceHostId: "vps",
+            createdAt: "1970-01-01T00:00:00.000Z",
+            changes: [
+              {
+                sequence: 1,
+                generation: 1,
+                hostId: "vps",
+                createdAt: "1970-01-01T00:00:00.000Z",
+                kind: "state",
+                state: portable("offline divergent"),
+              },
+            ],
+          });
+          expect(response.accepted).toBe(true);
+          // What a standby pulls is what replication ships: it must carry the live settings,
+          // never the merge-time capture that predates the concurrent write.
+          const replicated = yield* imac.service.peerChangesSince(0);
+          const appended = replicated.changes.findLast((change) => change.kind === "state");
+          expect(appended?.state.settings?.ttsRate).toBe(1.7);
+          expect(conversationText(appended?.state ?? emptyTessEntityPortableState)).toContain(
+            "offline divergent",
+          );
+        }),
+      ),
   );
 
   it.effect("waits for local recovery to finish before moving to a named machine", () =>

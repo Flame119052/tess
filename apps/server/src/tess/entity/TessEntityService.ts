@@ -976,7 +976,14 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     delete restorable.settings;
     delete restorable.kernelDatabase;
     yield* restoreLatestState(restorable);
-    const change = yield* appendLocalState(merged);
+    // Append a fresh capture, not `merged`: the merge-time capture predates any settings or
+    // kernel write that landed during the merge, and peers must never receive that snapshot.
+    const recaptured = yield* provider.capture.pipe(
+      Effect.mapError((error) =>
+        entityError("invalid_state", error.message, { hostId: config.localHost.hostId }),
+      ),
+    );
+    const change = yield* appendLocalState(recaptured);
     return {
       accepted: true,
       mergedSequence: change.sequence,
