@@ -176,11 +176,15 @@ if ($version -match '-preview\.') {
   }
 }
 
-$stem = "t3-$version-win32-$arch"
-$archive = "$stem.zip"
 $versionsDir = Join-Path $t3Home "runtime\versions"
 $targetDir = Join-Path $versionsDir $version
 $marker = Join-Path $targetDir ".install-complete"
+
+function RuntimeEntry([string] $directory) {
+  $primary = Join-Path $directory "tess.exe"
+  if (Test-Path -LiteralPath $primary -PathType Leaf) { return $primary }
+  Join-Path $directory "t3.exe"
+}
 
 if ((Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq $version)) {
   Step "Version $version is already downloaded."
@@ -201,12 +205,17 @@ if ((Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq $version)) {
       }
       throw
     }
+    $checksums = Get-Content (Join-Path $staging "SHA256SUMS")
+    foreach ($prefix in "tess", "t3") {
+      $stem = "$prefix-$version-win32-$arch"
+      $archive = "$stem.zip"
+      $expected = $checksums | Where-Object { $_ -match "\s\*?$([regex]::Escape($archive))$" } | Select-Object -First 1
+      if ($expected) { break }
+    }
+    if (-not $expected) { Fail "Tess $version has no release archive for win32-$arch" }
     Fetch "$baseUrl/v$version/$archive" (Join-Path $staging $archive) -progress
 
     Step "Verifying the download..."
-
-    $expected = (Get-Content (Join-Path $staging "SHA256SUMS") | Where-Object { $_ -match "\s\*?$([regex]::Escape($archive))$" } | Select-Object -First 1)
-    if (-not $expected) { Fail "$archive is not listed in SHA256SUMS" }
     $expected = ($expected -split "\s+")[0].ToLowerInvariant()
     $actual = (Get-FileHash -Algorithm SHA256 (Join-Path $staging $archive)).Hash.ToLowerInvariant()
     if ($actual -ne $expected) { Fail "checksum mismatch for $archive" }
@@ -221,7 +230,7 @@ if ((Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq $version)) {
     Get-ChildItem (Join-Path $staging $stem) | Move-Item -Destination $staging
     Remove-Item (Join-Path $staging $stem), (Join-Path $staging $archive), (Join-Path $staging "SHA256SUMS") -Recurse -Force
 
-    & (Join-Path $staging "t3.exe") --version | Out-Null
+    & (RuntimeEntry $staging) --version | Out-Null
     if ($LASTEXITCODE -ne 0) { Fail "the downloaded executable does not run" }
     Set-Content -Path (Join-Path $staging ".install-complete") -Value $version -NoNewline
 
@@ -233,6 +242,7 @@ if ((Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq $version)) {
   }
 }
 
+$entry = RuntimeEntry $targetDir
 Step "Setting up the tess command..."
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 $shim = Join-Path $binDir "tess.cmd"
@@ -247,17 +257,17 @@ function Owns-CliShim([string] $candidate) {
   # Full paths, so a target like versions\..\other cannot pass as ours.
   $ownedPrefix = [System.IO.Path]::GetFullPath($versionsDir).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
   if ($existingTarget) { $existingTarget = [System.IO.Path]::GetFullPath($existingTarget) }
-  # Exactly <version>\t3.exe, never another program inside a version.
+  # Exactly the Tess executable under <version>, never another program inside a version.
   $owned = $existingTarget.StartsWith($ownedPrefix, [System.StringComparison]::OrdinalIgnoreCase) -and
-    ($existingTarget.Substring($ownedPrefix.Length) -match '^[^\\/]+\\t3\.exe$')
+    ($existingTarget.Substring($ownedPrefix.Length) -match '^[^\\/]+\\(?:tess|t3)\.exe$')
   return $owned
 }
 if ((Test-Path -LiteralPath $shim) -and -not (Owns-CliShim $shim)) {
-  Fail "another tess is already at $shim. Remove it and run this again, or run $(Join-Path $targetDir 't3.exe') directly."
+  Fail "another tess is already at $shim. Remove it and run this again, or run $entry directly."
 }
 # UTF-8 without a BOM: cmd.exe reads the shim as-is, and ASCII would corrupt
 # non-ASCII characters in the user's home path.
-[System.IO.File]::WriteAllText($shim, "@echo off`r`n`"$(Join-Path $targetDir 't3.exe')`" %*", (New-Object System.Text.UTF8Encoding $false))
+[System.IO.File]::WriteAllText($shim, "@echo off`r`n`"$entry`" %*", (New-Object System.Text.UTF8Encoding $false))
 $legacyShim = Join-Path $binDir "t3.cmd"
 if (Owns-CliShim $legacyShim) {
   [System.IO.File]::WriteAllText($legacyShim, "@echo off`r`n`"%~dp0tess.cmd`" %*", (New-Object System.Text.UTF8Encoding $false))
