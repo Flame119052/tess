@@ -140,9 +140,9 @@ describe("Mistral Vibe plan", () => {
       credentialFingerprint: "account-a",
       windows: [
         {
-          id: "vibe-plan",
+          id: "vibe-monthly",
           kind: "monthly",
-          label: "Vibe plan",
+          label: "Vibe monthly budget",
           checkedAt,
           usedPercent: 86,
           resetsAt: "2027-01-01T00:00:00.000Z",
@@ -178,7 +178,7 @@ describe("Mistral Vibe plan", () => {
       readVibePlan: async () => REAL_PLAN,
     });
     expect(await reader.read(api)).toMatchObject({
-      windows: [{ id: "vibe-plan", usedPercent: 86 }],
+      windows: [{ id: "vibe-monthly", usedPercent: 86 }],
     });
   });
 
@@ -316,7 +316,7 @@ describe("Mistral API spending", () => {
       readVibePlan: async () => REAL_PLAN,
     });
     expect(await reader.read(account, "fixture-key")).toMatchObject({
-      windows: [{ id: "vibe-plan", usedPercent: 86 }],
+      windows: [{ id: "vibe-monthly", usedPercent: 86 }],
       notes: ["This key can't read API spending. Use a Mistral Admin API key."],
     });
   });

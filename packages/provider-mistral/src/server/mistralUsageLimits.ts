@@ -272,10 +272,11 @@ export function makeMistralUsageLimitsReader(
           ? {}
           : { text }
         : {
+            // Same allowance as the billing budget, so another machine's key-based read pools with it.
             window: {
-              id: "vibe-plan",
+              id: "vibe-monthly",
               kind: "monthly",
-              label: "Vibe plan",
+              label: "Vibe monthly budget",
               checkedAt: isoMillis(now()),
               usedPercent: usage.usedPercent,
               ...(usage.resetsAt ? { resetsAt: usage.resetsAt } : {}),
