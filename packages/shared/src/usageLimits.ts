@@ -434,6 +434,29 @@ function qualifyRepeatedDefaultAccountNames(
   });
 }
 
+export function newestNativeUsageLimitReading(
+  provider: ServerProvider,
+  presentations: LimitPresentations,
+): ServerProviderUsageLimits | undefined {
+  const resolveKey = limitAccountKeyResolver(presentations);
+  const key = resolveKey(nativeReport(provider));
+  if (key === null) return undefined;
+  let newest: ServerProviderUsageLimits | undefined;
+  for (const presentation of presentations.values()) {
+    for (const candidate of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
+      if (!candidate.usageLimits || limitsNotice(candidate.usageLimits) !== null) continue;
+      if (resolveKey(nativeReport(candidate)) !== key) continue;
+      if (
+        newest === undefined ||
+        Date.parse(candidate.usageLimits.checkedAt) > Date.parse(newest.checkedAt)
+      ) {
+        newest = candidate.usageLimits;
+      }
+    }
+  }
+  return newest;
+}
+
 export function collectHttpQuotaSources(presentations: Parameters<typeof collectLimitAccounts>[0]) {
   return [...presentations].flatMap(([environmentId, presentation]) =>
     (presentation.serverConfig?.usageLimitSources ?? []).flatMap((source) =>
