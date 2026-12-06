@@ -305,11 +305,19 @@ function identicalWindowsKey(report: AccountReport): string | null {
 function accountKeyResolver(reports: Iterable<AccountReport>) {
   const reportList = [...reports];
   const workspaces = new Map<string, Set<string>>();
+  const codexWorkspaceEmails = new Map<string, Set<string>>();
   const identicalCounts = new Map<string, number>();
   for (const report of reportList) {
     const key = accountKey(report.driver, report.email, report.usageLimits);
     if (key && report.workspaceId) {
       workspaces.set(key, (workspaces.get(key) ?? new Set()).add(report.workspaceId));
+    }
+    const email = report.email?.trim().toLowerCase();
+    if (report.driver === "codex" && report.workspaceId && email) {
+      codexWorkspaceEmails.set(
+        report.workspaceId,
+        (codexWorkspaceEmails.get(report.workspaceId) ?? new Set()).add(email),
+      );
     }
     const identicalKey = identicalWindowsKey(report);
     if (identicalKey) {
@@ -319,6 +327,16 @@ function accountKeyResolver(reports: Iterable<AccountReport>) {
   return (report: AccountReport): string | null => {
     const identicalKey = identicalWindowsKey(report);
     if (identicalKey && (identicalCounts.get(identicalKey) ?? 0) > 1) return identicalKey;
+    // Codex's workspace id is the ChatGPT account id from auth.json. An unauthenticated
+    // machine can lack the email, so join it only to the unambiguous owner of that account id.
+    if (report.driver === "codex" && report.workspaceId && !report.email?.trim()) {
+      const owners = [...(codexWorkspaceEmails.get(report.workspaceId) ?? [])];
+      return owners.length === 1
+        ? `codex:${owners[0]}:${report.workspaceId}`
+        : owners.length === 0
+          ? `codex:account:${report.workspaceId}`
+          : null;
+    }
     const key = accountKey(report.driver, report.email, report.usageLimits);
     if (!key) return null;
     if (report.workspaceId) return `${key}:${report.workspaceId}`;
