@@ -69,15 +69,14 @@ export function TessVoiceEngineSettings({ prepared }: { readonly prepared: Prepa
       })
       .finally(() => setBusy(false));
   };
-  const restart = async () => {
+  const restart = () => {
     setBusy(true);
-    try {
-      setStatus(await runEnvironmentSpeech(restartEnvironmentVoiceEngine(prepared)));
-    } catch {
-      toastManager.add({ type: "error", title: gt("Could not restart the voice engine") });
-    } finally {
-      setBusy(false);
-    }
+    void runEnvironmentSpeech(restartEnvironmentVoiceEngine(prepared))
+      .then(setStatus)
+      .catch(() => {
+        toastManager.add({ type: "error", title: gt("Could not restart the voice engine") });
+      })
+      .finally(() => setBusy(false));
   };
 
   const states = {
@@ -151,7 +150,7 @@ export function TessVoiceEngineSettings({ prepared }: { readonly prepared: Prepa
             size="sm"
             variant="outline"
             disabled={disabled || !runtime?.voiceEngineEnabled}
-            onClick={() => void restart()}
+            onClick={restart}
           >
             <T>Restart voice engine</T>
           </Button>

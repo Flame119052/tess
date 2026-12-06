@@ -10,6 +10,7 @@ import {
   type EnvironmentVoiceEngineStatus,
   type TessRuntimeConfigPatch,
 } from "@t3tools/contracts";
+import * as Option from "effect/Option";
 import { useGT } from "gt-react-native";
 import { useEffect, useState } from "react";
 
@@ -18,9 +19,9 @@ import * as Dialog from "../../components/ui/Dialog";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListToggleRow } from "../../components/ui/ListToggleRow";
 import { serverEnvironment } from "../../state/server";
-import { useEnvironmentScope } from "../../state/session";
+import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { runSpeech, voiceConnectionAtom } from "../voice-input/voiceDestination";
+import { runSpeech } from "../voice-input/voiceDestination";
 import { SettingsSection } from "./components/SettingsSection";
 
 export function TessVoiceEngineSection({
@@ -31,7 +32,7 @@ export function TessVoiceEngineSection({
   readonly label: string;
 }) {
   const gt = useGT();
-  const connection = useAtomValue(voiceConnectionAtom(environmentId));
+  const connection = Option.getOrNull(usePreparedConnection(environmentId));
   const runtime = useAtomValue(serverEnvironment.configValueAtom(environmentId))?.settings
     .tessRuntime;
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
@@ -71,15 +72,14 @@ export function TessVoiceEngineSection({
       })
       .finally(() => setBusy(false));
   };
-  const restart = async () => {
+  const restart = () => {
     setBusy(true);
-    try {
-      setStatus(await runSpeech(restartEnvironmentVoiceEngine(connection)));
-    } catch {
-      Dialog.alert(gt("Could not restart the voice engine"));
-    } finally {
-      setBusy(false);
-    }
+    void runSpeech(restartEnvironmentVoiceEngine(connection))
+      .then(setStatus)
+      .catch(() => {
+        Dialog.alert(gt("Could not restart the voice engine"));
+      })
+      .finally(() => setBusy(false));
   };
   const states = {
     stopped: gt("Stopped"),
@@ -133,7 +133,7 @@ export function TessVoiceEngineSection({
         description={processStatus ?? gt("Status unavailable")}
         icon="arrow.clockwise"
         disabled={disabled || !runtime.voiceEngineEnabled}
-        onPress={() => void restart()}
+        onPress={restart}
       />
     </SettingsSection>
   );

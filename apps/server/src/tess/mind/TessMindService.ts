@@ -1449,7 +1449,9 @@ export const layer = Layer.effect(
                       id: entry.id,
                       decision: "accept",
                       expectedRevision: entry.revision,
-                      reason: verdict.reason,
+                      reason:
+                        verdicts.map(({ reason }) => reason).join("\n") ||
+                        "Name-fusion thresholds unchanged.",
                     }),
                   ).pipe(Effect.orElseSucceed(() => null));
                   if (kept) entries[0] = kept;

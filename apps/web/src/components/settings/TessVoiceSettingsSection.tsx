@@ -51,8 +51,10 @@ const RATE_OPTIONS = [0.85, 0.95, 1.0, 1.1, 1.25, 1.4] as const;
 
 export function TessVoiceSettingsSection({
   prepared,
+  enginePrepared,
 }: {
   readonly prepared: PreparedConnection | null;
+  readonly enginePrepared: PreparedConnection | null;
 }) {
   const gt = useGT();
   const setting = useSearchableSetting();
@@ -450,8 +452,8 @@ export function TessVoiceSettingsSection({
           ) : null}
         </SettingsRow>
 
-        {prepared ? (
-          <TessVoiceEngineSettings key={prepared.environmentId} prepared={prepared} />
+        {enginePrepared ? (
+          <TessVoiceEngineSettings key={enginePrepared.environmentId} prepared={enginePrepared} />
         ) : null}
 
         {memory && prepared ? (

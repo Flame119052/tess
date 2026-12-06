@@ -79,6 +79,7 @@ const dependencies = Layer.mergeAll(
   Layer.mock(TessVoiceSidecar.TessVoiceSidecar)({
     status: Effect.succeed(engineStatus),
     restart: Effect.succeed(engineStatus),
+    getEraseUrl: () => null,
   }),
   Layer.mock(CloudSpeech.CloudSpeech)({}),
   Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),

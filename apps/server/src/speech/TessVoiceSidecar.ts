@@ -57,7 +57,11 @@ const spawnChild = ({ entrypoint, args, env, onLine }: Launch): Child => {
   });
   let closed = false;
   const done = new Promise<string>((resolve) => {
-    child.once("error", () => resolve("Could not launch the voice process."));
+    child.on("error", () => {
+      if (child.pid !== undefined) return;
+      closed = true;
+      resolve("Could not launch the voice process.");
+    });
     child.once("exit", (code, signal) => {
       closed = true;
       resolve(signal ? `Exited on ${signal}.` : `Exited with code ${code}.`);
@@ -66,6 +70,7 @@ const spawnChild = ({ entrypoint, args, env, onLine }: Launch): Child => {
   let pending = "";
   let overflow = false;
   child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    if (closed) return;
     const lines = chunk.split("\n");
     for (const [index, line] of lines.entries()) {
       if (pending.length + line.length > 4096) overflow = true;
@@ -212,8 +217,12 @@ const make = Effect.gen(function* () {
     bundled: Config.option(Config.String("T3_TESS_VOICE_BUNDLED_ENTRYPOINT")),
     override: Config.option(Config.String("T3_TESS_VOICE_ENTRYPOINT")),
   }).pipe(Effect.orDie);
+  const configuredEraseUrl = loopbackVoiceUrl(Option.getOrUndefined(env.erase));
+  const eraseAddress = configuredEraseUrl ? new URL(configuredEraseUrl) : null;
   const eraseUrl =
-    loopbackVoiceUrl(Option.getOrUndefined(env.erase)) ?? "http://127.0.0.1:3789/erase";
+    eraseAddress?.protocol === "http:" && eraseAddress.port && eraseAddress.pathname === "/erase"
+      ? eraseAddress.href
+      : "http://127.0.0.1:3789/erase";
   const evalUrl = loopbackVoiceUrl(Option.getOrUndefined(env.eval));
   const bundledEntrypoint = Option.getOrUndefined(env.bundled);
   const overrideFromEnv = Option.getOrUndefined(env.override)?.trim() ?? "";
@@ -483,12 +492,15 @@ const make = Effect.gen(function* () {
       (yield* fs.exists(bundledEntrypoint).pipe(Effect.orElseSucceed(() => false)))
         ? bundledEntrypoint
         : null;
-    const devPath =
+    const overrideInfo =
       override && path.isAbsolute(override)
-        ? override.endsWith("/tess.sh")
-          ? override
-          : path.join(override, "tess.sh")
-        : null;
+        ? yield* fs.stat(override).pipe(Effect.option)
+        : Option.none();
+    const devPath = Option.isSome(overrideInfo)
+      ? overrideInfo.value.type === "Directory"
+        ? path.join(override, "tess.sh")
+        : override
+      : null;
     const devEntrypoint =
       devPath && (yield* fs.exists(devPath).pipe(Effect.orElseSucceed(() => false)))
         ? devPath

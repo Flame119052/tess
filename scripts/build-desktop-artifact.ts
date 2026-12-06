@@ -3764,7 +3764,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     prefix: `t3code-desktop-${options.platform}-stage-`,
   });
 
-  // TODO: Assemble the relocatable runtime and helper from pinned lab inputs in the release job.
+  // TODO(#37): Assemble the relocatable runtime and capture helper from pinned lab inputs.
   const tessVoiceBundle = yield* Config.option(
     Config.String("T3CODE_DESKTOP_TESS_VOICE_BUNDLE_DIR"),
   );
