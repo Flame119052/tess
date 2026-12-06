@@ -16,7 +16,6 @@ import {
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
-import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -599,35 +598,39 @@ export const AntigravityDriver: ProviderDriver<
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     );
 
-    // An instance that names its own binary keeps it; otherwise T3 Code installs and updates its own.
-    const ownsInstallation = settings.binaryPath === undefined;
     const maintenanceCapabilities = {
-      ...(ownsInstallation
+      ...(!settings.binaryPath
         ? makeSelfUpdateProviderMaintenanceCapabilities({
             provider: DRIVER,
             packageName: null,
             selfUpdate: {
               command: "antigravity install",
               lockKey: "antigravity-install",
-              run: installation.start.pipe(
-                Effect.map((state) =>
-                  state.phase === "succeeded"
-                    ? { exitCode: 0 as number | null, stdout: "", stderr: "" }
-                    : {
-                        exitCode: 1 as number | null,
-                        stdout: "",
-                        stderr: state.message ?? "The Antigravity install did not finish.",
-                      },
+              run: Effect.gen(function* () {
+                const started = yield* installation.start;
+                const result = yield* installation.changes.pipe(
+                  Stream.filter(
+                    (state) =>
+                      state.operationId !== started.operationId ||
+                      state.phase === "succeeded" ||
+                      state.phase === "failed" ||
+                      state.phase === "cancelled",
+                  ),
+                  Stream.runHead,
+                );
+                const state = Option.getOrUndefined(result);
+                const completed = state?.operationId === started.operationId ? state : undefined;
+                return completed?.phase === "succeeded"
+                  ? { exitCode: 0, stdout: "", stderr: "" }
+                  : {
+                      exitCode: 1,
+                      stdout: "",
+                      stderr: completed?.message ?? "The Antigravity install did not finish.",
+                    };
+              }).pipe(
+                Effect.catch((error) =>
+                  Effect.succeed({ exitCode: 1, stdout: "", stderr: error.detail }),
                 ),
-                Effect.catchCause((cause) => {
-                  const error = Cause.squash(cause);
-                  return Effect.succeed({
-                    exitCode: 1 as number | null,
-                    stdout: "",
-                    stderr:
-                      error instanceof Error ? error.message : "The Antigravity install failed.",
-                  });
-                }),
               ),
             },
           })

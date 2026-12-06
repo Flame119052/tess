@@ -54,6 +54,8 @@ export function selectAutoUpdateCandidates(
   const byCommand = new Map<string, AutoUpdateCandidate>();
   for (const provider of providers) {
     if (!provider.enabled || !provider.installed) continue;
+    // The managed sweep checks for an existing Antigravity install before updating it.
+    if (provider.driver === "antigravity") continue;
     if (provider.compatibilityAdvisory?.latestVersionStatus !== "supported") continue;
     const advisory = provider.versionAdvisory;
     if (
