@@ -11,6 +11,7 @@ import * as Redacted from "effect/Redacted";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import {
+  antigravityKeychainTokenFileContents,
   antigravityQuotaWindows,
   makeAntigravityUsageProbe,
   parseAntigravityQuotaCommandOutput,
@@ -349,7 +350,64 @@ describe("antigravityQuotaWindows", () => {
   });
 });
 
+it("decodes the go-keyring item without exposing or accepting malformed credentials", () => {
+  const tokenFile = JSON.stringify({
+    token: { access_token: "secret-access-token", refresh_token: "secret-refresh-token" },
+    auth_method: "personal",
+  });
+  const item = `go-keyring-base64:${Buffer.from(tokenFile, "utf8").toString("base64")}`;
+  expect(antigravityKeychainTokenFileContents(item)).toBe(tokenFile);
+  expect(antigravityKeychainTokenFileContents("go-keyring-base64:not-json")).toBeUndefined();
+  expect(antigravityKeychainTokenFileContents('{"token":{}}')).toBeUndefined();
+});
+
 it.layer(layerTest)("makeAntigravityUsageProbe", (it) => {
+  it.effect.skipIf(windowsHost)(
+    "uses the macOS keychain login as a temporary file for the profile-scoped CLI",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-keychain-" });
+        const profileDirectory = path.join(root, "profile");
+        yield* fs.makeDirectory(path.join(profileDirectory, "antigravity-acp"), {
+          recursive: true,
+        });
+        const tokenFile = JSON.stringify({
+          token: { access_token: "secret-keychain-token", token_type: "Bearer" },
+          auth_method: "personal",
+        });
+        const scriptPath = path.join(root, "mock-agy.sh");
+        yield* fs.writeFileString(
+          scriptPath,
+          [
+            "#!/bin/sh",
+            'if [ ! -s "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" ]; then',
+            '  echo "Please sign in to view account usage." >&2',
+            "  exit 1",
+            "fi",
+            `printf '%s\n' ${shellQuote(JSON.stringify(LIVE_QUOTA_PAYLOAD))}`,
+            "",
+          ].join("\n"),
+          { mode: 0o755 },
+        );
+        const result = yield* Effect.gen(function* () {
+          const usage = yield* makeAntigravityUsageProbe({
+            profileDirectory,
+            authMethod: "oauth-personal",
+            resolveExecutable: Effect.succeed({ executablePath: scriptPath }),
+            baseEnv: { PATH: hostPath },
+            readKeychainTokenFile: Effect.succeed(tokenFile),
+          });
+          return yield* usage.probe;
+        }).pipe(Effect.provideService(HostProcess.Platform, "darwin"));
+
+        expect(result.unavailable).toBeUndefined();
+        expect(result.windows.map((window) => window.id)).toEqual(["3p-weekly", "gemini-weekly"]);
+        expect(JSON.stringify(result)).not.toContain("secret-keychain-token");
+      }),
+  );
+
   it.effect(
     "returns unsupported without spawning for API key, Agent Platform, or signed-out personal OAuth",
     () =>
@@ -377,6 +435,7 @@ it.layer(layerTest)("makeAntigravityUsageProbe", (it) => {
           profileDirectory,
           authMethod: "oauth-personal",
           resolveExecutable,
+          readKeychainTokenFile: Effect.succeed(undefined),
         });
         const signedOutLimits = yield* personal.probe;
         expect(signedOutLimits.windows).toEqual([]);
