@@ -230,13 +230,13 @@ Every provider T3 Code runs is updated from T3 Code: the row button in Settings,
 `autoUpdateProviders` preference all use the same path. "Update manually using …" appears only for an install T3 Code
 cannot prove it owns. See [03_providers.md](../internals/03_providers.md).
 
-| Provider                                                                       | How it updates                                                                                             |
-| ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| Codex, Claude, OpenCode, Pi                                                    | its own updater when the install is proven T3 Code's, else npm/Homebrew/mise (Claude also `claude update`) |
-| Grok                                                                           | `grok update` for a script install, npm/Homebrew/mise otherwise                                            |
-| Cursor                                                                         | ships inside T3 Code, so it updates with the app                                                           |
-| Antigravity                                                                    | its installer path, when T3 Code owns the install                                                          |
-| ACP Registry agents (Devin, Copilot, Cline, Mistral Vibe, DeepSeek Harness, …) | T3 Code installs the newest registry version into `~/.t3/tools/<agent>` itself                             |
+| Provider                                                  | How it updates                                                                                             |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Codex, Claude, OpenCode, Pi                               | its own updater when the install is proven T3 Code's, else npm/Homebrew/mise (Claude also `claude update`) |
+| Grok                                                      | `grok update` for a script install, npm/Homebrew/mise otherwise                                            |
+| Cursor                                                    | ships inside T3 Code, so it updates with the app                                                           |
+| Antigravity                                               | its installer path, when T3 Code owns the install                                                          |
+| ACP Registry agents (Copilot, Cline, DeepSeek Harness, …) | T3 Code installs the newest registry version into `~/.t3/tools/<agent>` itself                             |
 
 An ACP Registry instance that sets its own command (`commandPath`) is the user's install, so it stays manual: T3 Code
 will not replace a binary it did not write. Everything else in `~/.t3/tools` is T3 Code's, and one click installs the

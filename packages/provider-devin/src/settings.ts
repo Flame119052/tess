@@ -9,8 +9,6 @@ export const DevinSettings = makeProviderSettingsSchema(
       Schema.withDecodingDefault(Effect.succeed(false)),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
-    // Empty finds ~/.local/bin/devin-pool, then the newest ~/.t3/tools/devin build,
-    // then ~/.local/bin/devin, then `devin` on PATH.
     binaryPath: TrimmedString.pipe(
       Schema.withDecodingDefault(Effect.succeed("")),
       Schema.annotateKey({

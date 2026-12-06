@@ -10,6 +10,7 @@ import {
   defaultInstanceIdForDriver,
   isProviderDriverKind,
   isRetiredAcpRegistryAgent,
+  nativeDriverForAcpRegistryAgent,
   ProviderDriverKind,
   ProviderInstanceId,
   providerInstanceConfigEnabledFlag,
@@ -87,27 +88,59 @@ const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 const isSettingsRecord = Schema.is(Schema.Record(Schema.String, Schema.Unknown));
 
-function withoutRetiredProviderInstances<T>(settings: T): T {
+function migrateRetiredProviderInstances<T>(settings: T): T {
   if (!isSettingsRecord(settings) || !isSettingsRecord(settings.providerInstances)) {
     return settings;
   }
   const entries = Object.entries(settings.providerInstances);
-  const current = entries.filter(([instanceId, instance]) => {
-    if (instanceId === "zcode") return false;
-    if (!isSettingsRecord(instance)) return true;
-    if (instance.driver === "zcode") return false;
-    if (instance.driver !== "acpRegistry" || !isSettingsRecord(instance.config)) return true;
-    const { agentId, commandPath } = instance.config;
+  let changed = false;
+  const current = entries.flatMap(([instanceId, instance]): Array<[string, unknown]> => {
+    if (instanceId === "zcode" || (isSettingsRecord(instance) && instance.driver === "zcode")) {
+      changed = true;
+      return [];
+    }
+    if (!isSettingsRecord(instance) || instance.driver !== "acpRegistry") {
+      return [[instanceId, instance]];
+    }
+    const config = isSettingsRecord(instance.config) ? instance.config : {};
+    const { agentId, commandPath } = config;
+    const driver = nativeDriverForAcpRegistryAgent(
+      agentId ||
+        (instanceId.startsWith("acpRegistry_")
+          ? instanceId.slice("acpRegistry_".length)
+          : undefined),
+    );
+    if (driver !== undefined) {
+      changed = true;
+      return [
+        [
+          instanceId,
+          {
+            ...instance,
+            driver,
+            enabled: instance.enabled !== false && config.enabled !== false,
+            config: {
+              ...(typeof commandPath === "string" && commandPath.trim()
+                ? { binaryPath: commandPath }
+                : {}),
+              ...(Array.isArray(config.customModels) ? { customModels: config.customModels } : {}),
+            },
+          },
+        ],
+      ];
+    }
     const binary =
       typeof commandPath === "string" ? commandPath.split(/[/\\\\]/).at(-1) : undefined;
-    return (
-      !isRetiredAcpRegistryAgent(agentId) &&
-      !(binary !== undefined && /^zcode(?:-acp)?(?:\.exe)?$/i.test(binary))
-    );
+    if (
+      isRetiredAcpRegistryAgent(agentId) ||
+      (binary && /^zcode(?:-acp)?(?:\.exe)?$/i.test(binary))
+    ) {
+      changed = true;
+      return [];
+    }
+    return [[instanceId, instance]];
   });
-  return current.length === entries.length
-    ? settings
-    : { ...settings, providerInstances: Object.fromEntries(current) };
+  return changed ? { ...settings, providerInstances: Object.fromEntries(current) } : settings;
 }
 
 // Conflicting flags resolve to false to preserve user disables.
@@ -152,7 +185,7 @@ const foldProviderInstanceEnabledFlags = (settings: ServerSettings): ServerSetti
 const normalizeServerSettings = (
   settings: ServerSettings,
 ): Effect.Effect<ServerSettings, ServerSettingsError> =>
-  encodeServerSettings(withoutRetiredProviderInstances(settings)).pipe(
+  encodeServerSettings(migrateRetiredProviderInstances(settings)).pipe(
     Effect.flatMap(decodeServerSettings),
     Effect.map(foldProviderInstanceEnabledFlags),
     Effect.map((next) => withIdleCompaction(next, globalIdleCompaction(next))),
@@ -476,12 +509,12 @@ function decodeSettingsFile(
 ) {
   const parsed = decodeSettingsFileJsonExit(raw);
   const sanitized = Exit.isSuccess(parsed)
-    ? withoutRetiredProviderInstances(parsed.value)
+    ? migrateRetiredProviderInstances(parsed.value)
     : undefined;
   const decoded = Exit.isFailure(parsed)
     ? parsed
     : decodePersistedServerSettingsExit(
-        withoutRetiredProviderInstances(managed.withDefaults(sanitized)),
+        migrateRetiredProviderInstances(managed.withDefaults(sanitized)),
       );
   const legacy = decodeLegacyProviderSettingsJsonExit(raw);
   const failure = Exit.isFailure(decoded)

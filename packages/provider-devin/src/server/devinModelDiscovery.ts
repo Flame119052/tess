@@ -310,6 +310,10 @@ export const makeDevinModelCatalogStore = Effect.fn("makeDevinModelCatalogStore"
           }
           // CLI inventory can include models the ACP account cannot select.
           const hasAdvertisedModels = configuration.models.length > 0;
+          // A quota-limited account can temporarily advertise only its fallback models.
+          const narrower =
+            hasAdvertisedModels &&
+            configuration.models.length < (current.selectableModelIds?.length ?? 0);
           const seen = new Set(current.models.map((model) => model.id));
           const additions = configuration.models.filter((model) => !seen.has(model.id));
           const currentModelId = configuration.currentModelId ?? current.currentModelId;
@@ -321,18 +325,19 @@ export const makeDevinModelCatalogStore = Effect.fn("makeDevinModelCatalogStore"
             modelOptionIds.has(option.id),
           );
           const modelOptions =
-            configuration.currentModelId !== null
+            configuration.currentModelId !== null &&
+            (!narrower || !Object.hasOwn(current.modelOptions, configuration.currentModelId))
               ? { ...current.modelOptions, [configuration.currentModelId]: ownOptions }
               : current.modelOptions;
           return {
             ...current,
             models: additions.length > 0 ? [...current.models, ...additions] : current.models,
             currentModelId,
-            ...(hasAdvertisedModels
+            ...(hasAdvertisedModels && !narrower
               ? { selectableModelIds: configuration.models.map((model) => model.id) }
               : {}),
             sharedOptions:
-              hasAdvertisedModels || sharedOptions.length > 0
+              !narrower && (hasAdvertisedModels || sharedOptions.length > 0)
                 ? sharedOptions
                 : current.sharedOptions,
             modelOptions,
