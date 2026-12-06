@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
   emptyTessEntityPortableState,
+  TessEntityPortableSettings,
   type TessEntityHost,
   type TessEntityConnectorSecret,
   type TessEntityPortableState,
@@ -12,6 +13,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -106,6 +108,8 @@ const conversationOccurrences = (state: TessEntityPortableState, text: string) =
   state.conversations
     .flatMap((conversation) => conversation.messages)
     .filter((message) => message.content === text).length;
+
+const decodePortableSettings = Schema.decodeUnknownSync(TessEntityPortableSettings);
 
 interface MemoryProvider {
   readonly failCapture: Ref.Ref<boolean>;
@@ -925,6 +929,63 @@ describe("TessEntityService", () => {
         yield* vps.service.heartbeatNow;
         expect((yield* Ref.get(vps.provider.state)).artifacts).toEqual([artifact]);
         expect((yield* Ref.get(imac.provider.state)).artifacts).toEqual([artifact]);
+      }),
+    ),
+  );
+
+  it.effect("does not restore the committed settings snapshot during an offline merge", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        yield* imac.service.recoverNow;
+        yield* vps.service.recoverNow;
+        yield* imac.service.setMembership({
+          voters: ["imac", "vps"],
+          reason: "Merge two formerly independent machines.",
+        });
+        const settings = decodePortableSettings({
+          tessRuntime: {},
+          tessOwnerSettingsMigrationRevision: 0,
+          tessVoiceHudEnabled: false,
+          tessWakeWordEnabled: false,
+          tessWakeWordSensitivity: "low",
+          tessAutoSpeakResponses: false,
+          tessFastRuntimeEnabled: false,
+          tessVoiceProfile: null,
+          tessModelSelection: null,
+          tessWakeModel: {
+            modelPath: "",
+            threshold: 0.5,
+            minConsecutiveFrames: 2,
+            cooldownMs: 1_500,
+            recordingEnabled: false,
+          },
+          ttsModelId: "fixture-tts",
+          ttsVoiceId: "fixture-voice",
+          ttsRate: 1.4,
+          ttsModelUnloadTimeout: "never",
+        });
+        yield* Ref.set(imac.provider.state, { ...portable("committed mind"), settings });
+        const response = yield* imac.service.peerMergeOfflineChanges({
+          batchId: "offline-batch-1",
+          sourceHostId: "vps",
+          createdAt: "1970-01-01T00:00:00.000Z",
+          changes: [
+            {
+              sequence: 1,
+              generation: 1,
+              hostId: "vps",
+              createdAt: "1970-01-01T00:00:00.000Z",
+              kind: "state",
+              state: portable("offline divergent"),
+            },
+          ],
+        });
+        expect(response.accepted).toBe(true);
+        const restored = yield* Ref.get(imac.provider.state);
+        expect(restored.settings).toBeUndefined();
+        expect(conversationText(restored)).toContain("offline divergent");
       }),
     ),
   );

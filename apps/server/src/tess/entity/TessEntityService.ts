@@ -969,7 +969,13 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         reason: "The offline branch is already represented.",
       } satisfies TessEntityMergeOfflineResponse;
     }
-    yield* restoreLatestState(merged);
+    // Offline branches never contribute settings or the kernel database, and the committed
+    // capture is only a snapshot: restoring it would overwrite writes that landed after the
+    // capture and garbage-collect the secrets the settings snapshot references.
+    const restorable = { ...merged };
+    delete restorable.settings;
+    delete restorable.kernelDatabase;
+    yield* restoreLatestState(restorable);
     const change = yield* appendLocalState(merged);
     return {
       accepted: true,
