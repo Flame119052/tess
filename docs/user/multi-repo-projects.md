@@ -1,19 +1,19 @@
 # Projects with several repositories
 
-A single T3 Code project can span multiple Git repositories so one thread can read and edit all of them. This supports:
+Use a single Tess project when a thread needs to edit several Git repositories. It can track any of these layouts.
 
-- A plain folder containing multiple repositories (e.g. `shop/api` and `shop/web`)
-- A repository paired with external sibling repositories anywhere on disk
-- A repository with Git submodules
+- Repositories in one plain folder, such as `shop/api` and `shop/web`
+- A repository with external siblings elsewhere on disk
+- A repository whose Git submodules the thread needs to edit
 
-The project folder itself does not need to be a Git repository.
+The top-level project directory can be a plain folder.
 
 ## Discovery and configuration
 
-T3 Code automatically discovers every Git repository inside the project folder—one level down, plus one level deeper inside non-repo folders (such as `src/` or `packages/`). Cloned or deleted repos update automatically; worktrees of other repos are ignored. View covered repos in **Settings → Projects → Repositories**.
+Tess scans the project folder for repositories one level down, and another level inside non-repository directories such as `src/` or `packages/`. It picks up clones and removals and ignores worktrees of other repos. Check the result in **Settings → Projects → Repositories**.
 
-- **Add external folders**: Use **Add folder** in **Settings → Projects → Repositories** (web/desktop), import entries from a `.code-workspace` file (web/desktop/mobile), or run `tess project add <path> --track <folder>`. Added folders are per machine (up to 128 folders per project); removing one never deletes files.
-- **Ignore a repository**: Add relative paths to `t3.json` in the project folder (applies on every machine):
+- Track an external directory with **Add folder** under **Settings → Projects → Repositories** on web or desktop, a `.code-workspace` import on any client, or `tess project add <path> --track <folder>`. Each host can track up to 128 folders per project. Removing a tracked folder keeps its files.
+- To exclude repositories on every host, list their relative paths in the project folder's `t3.json`.
 
 ```json
 {
@@ -21,25 +21,25 @@ T3 Code automatically discovers every Git repository inside the project folder�
 }
 ```
 
-- **Submodules**: Checked out automatically when creating a worktree. If checkout fails, run `git submodule update --init` in the thread folder. Modified submodules appear as their own repository for diffs and Git actions, while the parent shows the updated pin.
+- A new worktree checks out submodules. If that fails, run `git submodule update --init` in the thread directory. For a modified submodule, Git actions and diffs show it separately and the parent shows the new pin.
 
 ## Review, commit, and open pull requests
 
-- **Turn diffs**: Each turn groups changed files by repository. In the Diff pane (web/desktop), **Uncommitted**, **Changes**, and **Commits** read one repository at a time via the repository picker. See [Review turn changes](./source-control.md#review-turn-changes).
-- **Git actions**: Commit, push, and PR actions run per repository—expand a repository in the thread details panel (web/desktop) or open **Git controls** (mobile). Use **Other repositories…** to include untouched repos. PRs link under their own repository.
+- Turn changes group files by repo. On desktop and web, **Uncommitted**, **Changes**, and **Commits** display the repository you select in the Diff pane. [Review turn changes](./source-control.md#review-turn-changes)
+- Expand a repository in thread details on desktop or web, or use **Git controls** on mobile. Commits, pushes, and PRs belong to the selected repo. **Other repositories…** includes repos the thread has not edited.
 
 ## Worktree threads
 
-**New worktree** creates a thread folder matching the project layout, giving each selected repository its own worktree on the thread's branch.
+**New worktree** creates a thread directory following the project layout. Each selected repository gets a worktree on the thread's branch.
 
-- Choose repositories from the repositories control next to the workspace picker before sending (all repos are selected by default when there are 8 or fewer; none when more; repos with no commits are excluded).
-- Add more repositories to a running thread from **Other repositories…** (web/desktop) or the mobile Git sheet.
-- Each repository branches from the thread's base branch if it has one, otherwise its own default branch.
-- In a plain project folder, files outside repositories are linked (shared) rather than copied—editing them affects all threads.
+- Use the repositories control beside the workspace picker. Before sending, Tess selects all eligible repos when there are eight or fewer, or none when there are more. A repository needs at least one commit.
+- Use **Other repositories…** on web or desktop or the Git sheet on mobile to add repos to an existing thread.
+- Each checkout starts from the thread's base branch if it exists there, otherwise from that repository's default branch.
+- In plain project folders, files outside repos are shared as links, so an edit can affect other worktree threads.
 
 ### Custom worktree layout
 
-For custom workspace generation (e.g., per-thread build dirs or submodule setup), declare `worktreeLayout` in the project folder's `t3.json`:
+Set `worktreeLayout` in the project folder's `t3.json` if you need custom per-thread build folders or submodule setup.
 
 ```json
 {
@@ -50,7 +50,7 @@ For custom workspace generation (e.g., per-thread build dirs or submodule setup)
 }
 ```
 
-`create` runs in the project folder (10-minute timeout, serialized per project) with these environment variables:
+Tess runs `create` from the project folder with a ten-minute timeout, one at a time per project. It passes the following variables.
 
 | Variable                   | Value                                         |
 | -------------------------- | --------------------------------------------- |
@@ -61,13 +61,13 @@ For custom workspace generation (e.g., per-thread build dirs or submodule setup)
 | `T3_WORKTREE_BASE`         | Base branch, or empty if none.                |
 | `T3_WORKTREE_REPOSITORIES` | Selected repositories, one path per line.     |
 
-Requirements for layout scripts:
+A layout command follows these rules.
 
-- Create linked worktrees on `T3_WORKTREE_BRANCH` via `git worktree add` (clones or other branches are rejected).
-- `create` must be idempotent (if re-run when a folder is missing, check out the existing branch). Failed `create` runs roll back created checkouts.
-- `remove` (optional) runs before T3 Code cleans up and should handle partially missing folders and delete generated files.
+- Use `git worktree add` on `T3_WORKTREE_BRANCH`. Tess rejects clones and other branch names.
+- Make `create` safe to rerun. If a folder is missing, check out the existing branch. When `create` fails, Tess rolls back the checkouts it created.
+- If supplied, `remove` runs before Tess cleanup. Handle partially missing folders and remove generated files.
 
-Example (`sh`) for a single repo that also initializes submodules:
+For example, a single repository can initialize submodules after creating its worktree.
 
 ```json
 {
@@ -79,13 +79,13 @@ Example (`sh`) for a single repo that also initializes submodules:
 
 #### Command approval and security
 
-T3 Code prompts you to approve the exact `create` and `remove` command strings on web/desktop before running them (manage approvals in **Settings → Projects → Worktree layout**; requires `terminal:operate`). Approvals are stored per environment and invalidated if the command string in `t3.json` changes.
+Approve the exact `create` and `remove` strings on web or desktop before they run. Manage approvals under **Settings → Projects → Worktree layout** with `terminal:operate`. Each environment stores its own approvals and clears them when the command changes.
 
-- Unapproved commands block worktree creation from mobile, scheduled tasks, and agents.
-- Agents can never approve commands and must be in **Full access** to trigger `worktreeLayout` or worktree-creation setup scripts.
-- Administrators can disable layout commands with [`worktreeLayoutCommands`](./managed-policy.md#other-capabilities).
+- A command awaiting approval blocks creation from mobile, a scheduled task, or an agent.
+- Agents cannot approve commands. Only **Full access** agents can trigger layout or worktree-creation setup scripts.
+- An administrator can disable layouts with [`worktreeLayoutCommands`](./managed-policy.md#other-capabilities).
 
 ## Rewind and limits
 
-- **Rewind**: Restores every repository with an earlier snapshot. Plain-folder files outside repositories and repositories with no earlier snapshot keep their current contents (the rewind reports any skipped repos).
-- **Limits**: Git actions run one repository at a time; only the project folder's `t3.json` is read; the Diff pane repository picker and plain-folder base branch field are web/desktop only.
+- Rewind restores repositories with earlier snapshots and reports skipped repos. Plain-folder files outside repos and repos without a snapshot keep their current bytes.
+- Git actions use one repository at a time. Tess reads `t3.json` at the project root. The Diff pane repository picker and plain-folder base branch field are on web and desktop.

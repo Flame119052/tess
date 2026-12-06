@@ -1,10 +1,10 @@
 # Project configuration (`t3.json`) and actions
 
-Check a `t3.json` file into your repository root to share project actions (setup, dev, test, and cleanup scripts), worktree defaults, icons, and multi-repo settings with everyone opening the repo in T3 Code.
+Put `t3.json` in the repository root to share setup, test, development, and cleanup actions, worktree defaults, icons, and multi-repo settings.
 
 ## Inheritance order
 
-Settings that `t3.json` can declare resolve in this order (first non-inherited value wins):
+For each field declared by `t3.json`, Tess uses the first value that does not inherit in this order.
 
 1. **Project override** in Settings
 2. **Environment setting** in Settings
@@ -13,11 +13,10 @@ Settings that `t3.json` can declare resolve in this order (first non-inherited v
 
 ## Schema reference
 
-Add `"$schema": "https://t3.codes/schema/t3.json"` for editor autocomplete and validation:
+The example combines setup, preview, and cleanup actions with worktree settings.
 
 ```json
 {
-  "$schema": "https://t3.codes/schema/t3.json",
   "iconPath": "assets/logo.svg",
   "defaultThreadEnvMode": "worktree",
   "worktreeSubmodules": "top-level",
@@ -63,18 +62,18 @@ Add `"$schema": "https://t3.codes/schema/t3.json"` for editor autocomplete and v
 
 ## Project actions (`scripts`)
 
-Import `t3.json` scripts or define local actions in **Settings → Projects → Actions** (run them from the thread details panel, command palette, or [keybindings](./keybindings.md) via `script.<id>.run`).
+In **Settings → Projects → Actions**, import `t3.json` scripts or define local actions. Run one from thread details, the command palette, or a [keybinding](./keybindings.md) for `script.<id>.run`.
 
-| Field                 | Description                                                                                                                               |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`                | Display name in the actions menu.                                                                                                         |
-| `command`             | Shell command run in a T3 terminal at the project root.                                                                                   |
-| `icon`                | `"play"` (default), `"test"`, `"lint"`, `"configure"`, `"build"`, or `"debug"`.                                                           |
-| `runOnWorktreeCreate` | Runs automatically when a new worktree is created. Skipped for agent-initiated worktrees below **Full access**.                           |
-| `async`               | For `runOnWorktreeCreate` only: `true` (default) starts the agent immediately; `false` waits for the script to finish first.              |
-| `stopOnSettle`        | Stops this action's terminal and child processes when its thread settles.                                                                 |
-| `runOnSettle`         | Runs in the thread's worktree whenever the thread settles (skipped in main checkouts). Terminal closes on success, stays open on failure. |
-| `previewUrl`          | Opens this URL in the in-app browser when the script runs (desktop only).                                                                 |
-| `autoOpenPreview`     | Automatically opens the browser panel at `previewUrl` on script start.                                                                    |
+| Field                 | Description                                                                                                                       |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `name`                | Display name in the actions menu.                                                                                                 |
+| `command`             | Command to run in the project's Tess terminal.                                                                                    |
+| `icon`                | `"play"` (default), `"test"`, `"lint"`, `"configure"`, `"build"`, or `"debug"`.                                                   |
+| `runOnWorktreeCreate` | Start during worktree creation. Agent-created worktrees below **Full access** skip it.                                            |
+| `async`               | With `runOnWorktreeCreate`, the default `true` starts the agent immediately. Set `false` to wait for the action.                  |
+| `stopOnSettle`        | End the action's terminal and subprocesses when the thread settles.                                                               |
+| `runOnSettle`         | Run on settlement in a worktree. Main checkouts skip the action. Keep the terminal open after failure and close it after success. |
+| `previewUrl`          | Opens this URL in the in-app browser when the script runs (desktop only).                                                         |
+| `autoOpenPreview`     | Automatically opens the browser panel at `previewUrl` on script start.                                                            |
 
-> Note: In multi-repo projects, only the project folder's `t3.json` is read—nested repo `t3.json` files are ignored.
+For several repositories in one project, Tess reads the one `t3.json` in the project folder.

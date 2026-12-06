@@ -1,22 +1,22 @@
 # Appearance and themes
 
-Customize T3 Code's theme, light/dark appearance, math rendering, motion, and custom CSS. Appearance settings are saved per device or browser.
+Use Appearance to set themes, math rendering, motion, and custom CSS for each device or browser.
 
 ## Switch themes and appearance
 
-- **Web and desktop**: Open **Settings → Appearance** to choose a theme and light, dark, or system mode. Select the light or dark preview on a theme card to pair different themes with each mode.
-  - Open theme picker from anywhere: `Cmd+Option+A` (macOS) or `Ctrl+Alt+A` (Windows/Linux), or **Change theme** in the command palette.
-  - Cycle System / Light / Dark: `Cmd+Option+Shift+A` (macOS) or `Ctrl+Alt+Shift+A` (Windows/Linux), or **Change appearance** in the command palette.
-- **Mobile**: Open **Settings → Appearance**. Mobile uses its own themes and text/code/terminal preferences and does not follow environment themes.
+- **Web and desktop.** Choose a theme and light, dark, or system appearance in **Settings → Appearance**. Choose a light or dark preview on a theme card to assign a different theme to each mode.
+  - Open the theme picker with `Cmd+Option+A` on macOS, `Ctrl+Alt+A` on Windows or Linux, or **Change theme** in the command palette.
+  - Cycle System, Light, and Dark with `Cmd+Option+Shift+A` on macOS, `Ctrl+Alt+Shift+A` on Windows or Linux, or **Change appearance**.
+- **Mobile.** Use **Settings → Appearance** for mobile themes and the device's own text, code, and terminal preferences. Mobile keeps them independent of environment themes.
   - On Android 12+, **Material You** pulls colors from your wallpaper (configurable separately for light and dark), and **Material You Layout** controls Material You shapes and spacing independently of the theme.
 
 ## Composer context
 
-Git-backed projects show branch and worktree controls below the composer before the first message. Turn on **Settings → Appearance → Composer context** (web and desktop) to keep those controls visible after the thread starts.
+Before you send the first message in a Git project, the composer shows the branch and worktree controls. Enable **Settings → Appearance → Composer context** on desktop or web to keep them visible.
 
 ## Math
 
-Turn on **Settings → Appearance → Render math** (per device) to render LaTeX in messages and Markdown previews on web, desktop, and mobile.
+Enable **Settings → Appearance → Render math** per device to typeset LaTeX in messages and Markdown previews on web, desktop, or mobile.
 
 - Supports `$…$`, `$$…$$`, `\(…\)`, `\[…\]`, and fenced `math` blocks outside of code.
 - Currency like `$5 and $10` stays plain text; use `\$` to escape other literal dollar signs.
@@ -24,15 +24,15 @@ Turn on **Settings → Appearance → Render math** (per device) to render LaTeX
 
 ## Motion
 
-Sidebars, the right panel, and the terminal drawer open immediately by default. Adjust **Settings → Appearance → Panel animations** (0–400 ms) to enable transitions, unless OS reduced motion is enabled.
+The sidebar, right panel, and terminal drawer open without a transition by default. Choose a duration from 0 to 400 ms in **Settings → Appearance → Panel animations**. OS reduced motion takes precedence.
 
 ## Custom themes
 
-On web and desktop, choose **Create theme** in **Settings → Appearance** to edit a palette, import a T3 Code or VS Code theme, or export your theme as JSON.
+On web or desktop, select **Create theme** under **Settings → Appearance** to edit the palette, import a compatible Tess or VS Code theme, or export JSON.
 
 ### Custom CSS
 
-Open **Custom CSS** in the theme editor for styling beyond palette colors. Custom CSS is saved with the theme and included in exports.
+Use the theme editor's **Custom CSS** for rules outside the palette. Tess saves and exports the rules with the theme.
 
 - Use `.dark` or `:root:not(.dark)` to target one appearance.
 - Target `data-slot` and other `data-` attributes (such as `[data-chat-header]` or `[data-slot="button"]`) rather than class names, which change between releases.
@@ -41,13 +41,13 @@ Open **Custom CSS** in the theme editor for styling beyond palette colors. Custo
 
 ### Ask an agent
 
-An agent running on the same machine as the server in **Full access** mode can restyle T3 Code for you (for example, "give T3 Code a solarized theme"). It publishes an [environment theme](#environment-themes) and switches connected web and desktop clients to it. Ask the agent to switch back to a built-in theme to undo.
+A **Full access** agent on the server can publish an [environment theme](#environment-themes) and switch connected web and desktop clients to it. Ask it to select a built-in theme to undo.
 
 ## Environment themes
 
-Environment themes come from the server serving your web app or the desktop app's local environment (or local [background service](./background-service.md) when the built-in local environment is off). Hosted `app.t3.codes` and remote connections do not apply them.
+A browser gets its theme from the environment serving the web app. Desktop gets it from the local environment or [local background service](./background-service.md) if its built-in environment is off. A paired remote host does not change the client's theme.
 
-Select a published theme in **Settings → Appearance** to track server updates, or **Duplicate** it for an independent editable copy.
+Pick a theme in **Settings → Appearance** to follow its updates on the server. Use **Duplicate** for a copy you can edit independently.
 
 Manage the server default from the CLI:
 
@@ -59,9 +59,9 @@ tess theme show            # List the default and all published themes
 
 ### Publish a theme
 
-Save an exported theme JSON into `~/.t3/userdata/themes/` on the server (or `themes/` under your custom state directory). The filename sets the theme ID (e.g. `nightfall.json` → `tess theme set nightfall`). Avoid reserved IDs (`system`, `light`, `dark`, or built-in theme IDs).
+Put exported JSON in `~/.t3/userdata/themes/` or in `themes/` under the custom state directory. The file name supplies the ID, so `nightfall.json` is selected with `tess theme set nightfall`. Avoid `system`, `light`, `dark`, and built-in IDs.
 
-You can also use a minimal palette format—T3 Code generates the remaining tokens:
+Tess fills in the remaining tokens if you supply a minimal palette.
 
 ```json
 {
@@ -76,11 +76,11 @@ You can also use a minimal palette format—T3 Code generates the remaining toke
 }
 ```
 
-Include an optional `css` string for [custom CSS](#custom-css). Write updates atomically (temp file + rename) so clients never read a partial file.
+Include a `css` string for [custom CSS](#custom-css). Save to a temporary file, then rename it so clients always read a complete file.
 
 ### Background image
 
-Place a JPEG, PNG, or WebP file (up to 16 MB) next to a published theme file with the same base name (e.g. `nightfall.jpg` beside `nightfall.json`), or ask an agent to set one. Reference it in the theme's CSS:
+Put a JPEG, PNG, or WebP of up to 16 MB beside the theme JSON, or ask an agent to do it. Match the base names, such as `nightfall.jpg` and `nightfall.json`. The theme CSS can use the image like this.
 
 ```css
 [data-workspace-area="conversation"] {
@@ -88,4 +88,4 @@ Place a JPEG, PNG, or WebP file (up to 16 MB) next to a published theme file wit
 }
 ```
 
-Delete the image file to remove it.
+To clear the background, remove the image file.

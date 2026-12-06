@@ -1,20 +1,20 @@
 # Context in portable handoffs
 
-When you switch providers mid-thread, continue after a portable restart, or fork a thread the provider cannot resume natively, T3 Code transfers a budgeted selection of conversation history to the new provider session.
+Switching provider, resuming through a portable restart, or forking without native resume starts a new session with a selection of the saved conversation.
 
 ## What transfers
 
-- Short conversations transfer intact.
-- Longer conversations prioritize the original request, recent user/assistant turns (including partial work from interrupted turns), and key activity like command outcomes.
-- Your new prompt is never shortened to make history fit.
-- Codex receives historical messages directly when supported; other providers receive attributed conversation context.
-- Reasoning traces, raw tool-call state, and attachments are not copied.
-- Omitted history is referenced so the agent can retrieve saved messages on demand using T3 Code's thread-reading tool. Still, repeat any critical constraint in your next message if you want to be sure.
+- A short history can transfer in full.
+- For longer threads, Tess starts with the original request, recent messages and partial replies, and important activity such as command outcomes.
+- The new request stays intact even if earlier history needs to be shortened.
+- Codex can get historical messages directly. Other providers get context with speaker attribution.
+- A handoff omits reasoning traces, raw tool-call state, and attachments.
+- The agent gets references for omitted history and can ask the thread-reading tool to retrieve it. Repeat important constraints in the next prompt if needed.
 
 ## Context limits and configuration
 
-If the target session doesn't have enough context room, T3 Code automatically starts a fresh provider session with a bounded history selection and sends your request—no manual `/compact` needed. If your request and attachments alone exceed the model's window, shorten the message or choose a larger-context model.
+When a session runs out of room, Tess can start a fresh one with less history and send the request without a manual `/compact`. If the prompt and attachments alone exceed capacity, shorten the message or select a larger-context model.
 
-- **History budget**: Operators can set `T3CODE_CONTEXT_HANDOFF_TOKEN_CAP` (default `16000`, range `1024`–`64000`) to adjust the initial history allowance. Imported history has a separate 64,000-byte ceiling.
-- **Fallback estimates**: When a model doesn't report capacity, T3 Code assumes a 128,000-token window, reserves at least 16,000 tokens (or 25%) for instructions/tools/work, and conservatively estimates 1 token per UTF-8 byte, 8,192 tokens per image, and 4,096 tokens per other attachment.
-- Running background work stays intact during recovery—let it finish or stop it before retrying a handoff.
+- Set `T3CODE_CONTEXT_HANDOFF_TOKEN_CAP` to change the initial allowance. The default is `16000`, the range is `1024` to `64000`, and imported history has a separate 64,000-byte limit.
+- Without a reported capacity, Tess estimates a 128,000-token window. It reserves at least 16,000 tokens or 25% for instructions, tools, and agent work. It budgets 1 token per UTF-8 byte, 8,192 per image, and 4,096 per other attachment.
+- Recovery leaves existing background work running. Wait or stop it before retrying.
