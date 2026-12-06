@@ -13,11 +13,6 @@ import { useLayoutEffect, useRef, type ComponentProps, type ReactNode } from "re
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
-vi.mock(import("../ChatMarkdown"), async (importOriginal) => ({
-  ...(await importOriginal()),
-  default: (({ text }: { text: string }) => <p>{text}</p>) as never,
-}));
-
 import { act, fakeTimers, render } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { threadContextReference } from "../../lib/composerContextRecords";
