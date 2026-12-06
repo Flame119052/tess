@@ -47,7 +47,7 @@ describe("WorkerCoordinator", () => {
     const worker = await coordinator.launch({
       project,
       task: "Fix the Spotify ad skip.",
-      request: REQUEST,
+      ownerRequest: `  ${REQUEST}\nLeave ‘skip’  lowercase.  `,
       screen: SCREEN,
     });
 
@@ -59,6 +59,12 @@ describe("WorkerCoordinator", () => {
     expect(launch.projectId).toBe("p-music");
     expect(launch.environmentId).toBeUndefined();
     expect(launch.message).toContain("github.com/Flame119052/tess-music/issues/42");
+    expect(launch.message).toContain("Tess's summary:\nTask: Fix the Spotify ad skip.");
+    expect(
+      launch.message.endsWith(
+        `Owner's request (verbatim):\n  ${REQUEST}\nLeave ‘skip’  lowercase.  `,
+      ),
+    ).toBe(true);
 
     fake.complete(
       worker.threadId,

@@ -1,6 +1,8 @@
 /** @effect-diagnostics nodeBuiltinImport:skip-file extendsNativeError:skip-file */
 import * as NodeCrypto from "node:crypto";
 
+import { formatTessDelegationPrompt } from "../TessDelegationPrompt.ts";
+
 import { matchRepo, toMatchableProject } from "./RepoMatcher.ts";
 import type {
   MatchableProject,
@@ -218,17 +220,14 @@ function truncateWords(text: string, max: number): string {
   return `${cut.slice(0, cut.lastIndexOf(" ") > max / 2 ? cut.lastIndexOf(" ") : max).trimEnd()}…`;
 }
 
-function composeBrief(input: {
+export function composeBrief(input: {
   task: string;
   project: MatchableProject;
-  request?: string;
-  screen?: ScreenContext;
+  ownerRequest?: string | undefined;
+  screen?: ScreenContext | undefined;
 }): string {
-  const { task, project, request, screen } = input;
-  const lines = [
-    request ? `Krishay asked Tess by voice: "${request.trim()}"` : null,
-    `Task: ${task.trim()}`,
-  ];
+  const { task, project, ownerRequest, screen } = input;
+  const lines = [`Task: ${task.trim()}`];
   const seen = [
     screen?.appName && `- App: ${screen.appName}`,
     screen?.windowTitle && `- Window: ${screen.windowTitle}`,
@@ -242,7 +241,7 @@ function composeBrief(input: {
     `Work in ${project.spokenName} (${project.workspaceRoot}). Reproduce the problem before you fix it, run this repo's own checks, and do not push or open a pull request unless asked.`,
     "When you finish, end your reply with two plain-language sentences: what changed, and how you checked it. Tess reads them aloud.",
   );
-  return lines.filter((line): line is string => line !== null).join("\n");
+  return formatTessDelegationPrompt(lines.join("\n"), ownerRequest);
 }
 
 function placementHint(request: string | undefined): string | null {
@@ -259,7 +258,7 @@ function envTarget(environmentId: string | null): { environmentId?: string } {
 export type LaunchOptions = {
   project: MatchableProject;
   task: string;
-  request?: string;
+  ownerRequest?: string;
   screen?: ScreenContext;
   title?: string;
   modelSelection?: T3ModelSelection;

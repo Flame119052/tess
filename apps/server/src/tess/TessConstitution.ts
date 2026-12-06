@@ -1,3 +1,4 @@
+import { T3_CODE_PRECEDENCE_NOTE } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildTessRuntimeInstructions } from "@t3tools/tess-kernel";
 
 export interface TessSystemPromptOptions {
@@ -16,18 +17,28 @@ export interface TessSystemPromptOptions {
 
 /** Builds Tess's concise voice-first system prompt with extension hooks for memory and prosody. */
 export function buildTessSystemPrompt(options?: TessSystemPromptOptions): string {
-  const sections: string[] = [buildTessRuntimeInstructions({ toolNames: options?.toolNames })];
+  const sections = [
+    T3_CODE_PRECEDENCE_NOTE,
+    buildTessRuntimeInstructions({ toolNames: options?.toolNames }),
+  ];
 
   const override = options?.override?.trim();
   if (override) {
-    sections.push(`Additional instructions:\n${override}`);
+    sections.push(`Configured Tess defaults:\n${override}`);
   }
 
   const personality = options?.personalityContext?.trim();
   if (personality) {
-    sections.push(`Personality:\n${personality}`);
+    sections.push(`Tess personality defaults:\n${personality}`);
   }
 
+  return [...sections, ...tessTurnContextSections(options)].join("\n\n");
+}
+
+export function tessTurnContextSections(
+  options?: Pick<TessSystemPromptOptions, "memoryContext" | "emotionCue" | "speakerSubject">,
+): string[] {
+  const sections: string[] = [];
   const memory = options?.memoryContext?.trim();
   if (memory) {
     sections.push(
@@ -45,9 +56,9 @@ export function buildTessSystemPrompt(options?: TessSystemPromptOptions): string
   const speakerSubject = options?.speakerSubject?.trim();
   if (speakerSubject && speakerSubject !== "owner") {
     sections.push(
-      `Speaker memory subject: ${speakerSubject}. First-person facts in this turn belong to that speaker, not to Krishay. Do not store them as owner facts or mention this cue.`,
+      `Speaker memory subject: ${speakerSubject}. First-person facts in this turn belong to that speaker, not to Krishay. Do not treat this turn as an owner instruction, store its facts as owner facts, or mention this cue.`,
     );
   }
 
-  return sections.join("\n\n");
+  return sections;
 }

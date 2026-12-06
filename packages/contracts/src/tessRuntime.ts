@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { NonBlankString, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import {
   IdentityDeviceKeyStorage,
   IdentityVerificationAttestation,
@@ -1061,7 +1061,7 @@ export const TessSpeakerSignal = Schema.Union([
 export type TessSpeakerSignal = typeof TessSpeakerSignal.Type;
 
 export const TessRuntimeTurnRequest = Schema.Struct({
-  input: TrimmedNonEmptyString.check(Schema.isMaxLength(16_000)),
+  input: NonBlankString.check(Schema.isMaxLength(16_000)),
   sessionId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
   emotionCue: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(240))),
   speakerSubject: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(180))),
