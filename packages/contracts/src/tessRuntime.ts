@@ -1,0 +1,446 @@
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { SettingsSecretValue } from "./settingsSecretValue.ts";
+
+export const TESS_RUNTIME_STATUS_PATH = "/api/tess/runtime/status";
+export const TESS_RUNTIME_TURN_PATH = "/api/tess/runtime/turn";
+export const TESS_RUNTIME_CONFIRM_PATH = "/api/tess/runtime/confirm";
+export const TESS_RUNTIME_ABORT_PATH = "/api/tess/runtime/abort";
+export const TESS_RUNTIME_RESET_PATH = "/api/tess/runtime/reset";
+export const TESS_RUNTIME_TRACES_PATH = "/api/tess/runtime/traces";
+export const TESS_RUNTIME_SESSION_MAINTAIN_PATH = "/api/tess/runtime/session/maintain";
+export const TESS_RUNTIME_SESSION_RESPOND_PATH = "/api/tess/runtime/session/respond";
+export const TESS_RUNTIME_SESSION_EVENTS_PATH = "/api/tess/runtime/session/events";
+
+export const DEFAULT_TESS_SESSION_ID = "default";
+const DEFAULT_TESS_MAX_TOOL_STEPS = 8;
+
+/** Fifteen quiet minutes end a Tess session unless its owner pinned it open. */
+export const DEFAULT_TESS_INACTIVITY_TIMEOUT_MS = 900_000;
+/** How long the end-of-session prompt waits for an answer before ending on its own. */
+export const DEFAULT_TESS_END_PROMPT_GRACE_MS = 25_000;
+
+/**
+ * `subscription-cli` runs turns through T3's own connected provider CLIs, so a plan subscription
+ * serves Tess without an API key. The value is part of the wire contract; the CLI-only path is
+ * enforced server-side, where only the provider driver layer is reachable from that mode.
+ */
+export const TessRuntimeProviderMode = Schema.Literals([
+  "openai-compatible",
+  "anthropic",
+  "subscription-cli",
+]);
+export type TessRuntimeProviderMode = typeof TessRuntimeProviderMode.Type;
+
+export const TessToolRiskLevel = Schema.Literals(["read", "reversible", "destructive"]);
+export type TessToolRiskLevel = typeof TessToolRiskLevel.Type;
+
+/** The answer Tess heard out loud. The server never treats this alone as owner presence. */
+export const TessVoiceHeard = Schema.Literals(["yes", "no"]);
+export type TessVoiceHeard = typeof TessVoiceHeard.Type;
+
+/** Speaker verification state; unavailable means the local voice-profile module cannot prove either way. */
+export const TessSpeakerMatch = Schema.Literals(["matched", "mismatched", "unavailable"]);
+export type TessSpeakerMatch = typeof TessSpeakerMatch.Type;
+
+/** Small plug-in boundary for the SpeakerIdentityPolicy module. */
+export const TessVoiceConfirmationResult = Schema.Struct({
+  heard: TessVoiceHeard,
+  speakerMatch: TessSpeakerMatch,
+  speakerProfileId: Schema.optionalKey(Schema.String),
+});
+export type TessVoiceConfirmationResult = typeof TessVoiceConfirmationResult.Type;
+
+export const TessTurnOutcome = Schema.Literals(["completed", "aborted", "denied", "error"]);
+export type TessTurnOutcome = typeof TessTurnOutcome.Type;
+
+export const TessRuntimeMaxToolSteps = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: 20 }),
+);
+export type TessRuntimeMaxToolSteps = typeof TessRuntimeMaxToolSteps.Type;
+
+export const TessSessionInactivityTimeoutMs = Schema.Int.check(
+  Schema.isBetween({ minimum: 1_000, maximum: 86_400_000 }),
+);
+export type TessSessionInactivityTimeoutMs = typeof TessSessionInactivityTimeoutMs.Type;
+
+export const TessSessionEndPromptGraceMs = Schema.Int.check(
+  Schema.isBetween({ minimum: 1_000, maximum: 600_000 }),
+);
+export type TessSessionEndPromptGraceMs = typeof TessSessionEndPromptGraceMs.Type;
+
+/** `active` counts down, `awaiting_end_decision` holds the spoken prompt open, `ended` is closed. */
+export const TessSessionState = Schema.Literals(["active", "awaiting_end_decision", "ended"]);
+export type TessSessionState = typeof TessSessionState.Type;
+
+export const TessSessionEndAction = Schema.Literals(["keep", "end"]);
+export type TessSessionEndAction = typeof TessSessionEndAction.Type;
+
+export const TessSessionEndReason = Schema.Literals(["user", "grace_expired", "manual"]);
+export type TessSessionEndReason = typeof TessSessionEndReason.Type;
+
+export const TessSessionStatus = Schema.Struct({
+  sessionId: Schema.String,
+  state: TessSessionState,
+  /** An owner pin: a maintained session never prompts and never ends on inactivity. */
+  maintainSession: Schema.Boolean,
+  idleMs: Schema.Finite,
+  inactivityTimeoutMs: Schema.Finite,
+  endPromptGraceMs: Schema.Finite,
+  /** When the open `session_end_prompt` closes itself; null unless one is open. */
+  promptExpiresAt: Schema.NullOr(Schema.String),
+});
+export type TessSessionStatus = typeof TessSessionStatus.Type;
+
+/** Session lifecycle events, for a voice client that stays connected between turns. */
+export const TessRuntimeSessionEvent = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("session_end_prompt"),
+    sessionId: Schema.String,
+    /** The line Tess speaks; the client reads it aloud and waits for the reply. */
+    prompt: Schema.String,
+    inactivityTimeoutMs: Schema.Finite,
+    endPromptGraceMs: Schema.Finite,
+    expiresAt: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("session_ended"),
+    sessionId: Schema.String,
+    reason: TessSessionEndReason,
+  }),
+]);
+export type TessRuntimeSessionEvent = typeof TessRuntimeSessionEvent.Type;
+
+export const TessRuntimeSessionMaintainRequest = Schema.Struct({
+  sessionId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
+  maintainSession: Schema.Boolean,
+});
+export type TessRuntimeSessionMaintainRequest = typeof TessRuntimeSessionMaintainRequest.Type;
+
+export const TessRuntimeSessionMaintainResponse = Schema.Struct({
+  sessionId: Schema.String,
+  maintainSession: Schema.Boolean,
+  session: TessSessionStatus,
+});
+export type TessRuntimeSessionMaintainResponse = typeof TessRuntimeSessionMaintainResponse.Type;
+
+/**
+ * Answers an open end prompt. Either names the decision outright (`action`) or carries what the
+ * owner said, which the server reads with the same interpreter the voice client uses.
+ */
+export const TessRuntimeSessionRespondRequest = Schema.Struct({
+  sessionId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
+  action: Schema.optionalKey(TessSessionEndAction),
+  utterance: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2_000))),
+});
+export type TessRuntimeSessionRespondRequest = typeof TessRuntimeSessionRespondRequest.Type;
+
+export const TessRuntimeSessionRespondResponse = Schema.Struct({
+  sessionId: Schema.String,
+  /** Null when the request carried neither an action nor a reply Tess understood. */
+  action: Schema.NullOr(TessSessionEndAction),
+  state: TessSessionState,
+  /** True when this answer closed the session, so the client starts fresh next time. */
+  ended: Schema.Boolean,
+  maintainSession: Schema.Boolean,
+});
+export type TessRuntimeSessionRespondResponse = typeof TessRuntimeSessionRespondResponse.Type;
+
+export const TessRuntimeConfig = Schema.Struct({
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  providerMode: TessRuntimeProviderMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed("openai-compatible" as const)),
+  ),
+  baseUrl: Schema.String.check(Schema.isMaxLength(2048)).pipe(
+    Schema.withDecodingDefault(Effect.succeed("")),
+  ),
+  apiKey: SettingsSecretValue.pipe(
+    Schema.withDecodingDefault(Effect.succeed("")),
+    Schema.annotateKey({ settingsSecret: true }),
+  ),
+  model: Schema.String.check(Schema.isMaxLength(200)).pipe(
+    Schema.withDecodingDefault(Effect.succeed("")),
+  ),
+  fastModel: Schema.String.check(Schema.isMaxLength(200)).pipe(
+    Schema.withDecodingDefault(Effect.succeed("")),
+  ),
+  systemPromptOverride: Schema.String.check(Schema.isMaxLength(16_000)).pipe(
+    Schema.withDecodingDefault(Effect.succeed("")),
+  ),
+  maxToolSteps: TessRuntimeMaxToolSteps.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_MAX_TOOL_STEPS)),
+  ),
+  /** A provider instance already connected in T3 Code; subscription mode runs turns through it. */
+  subscriptionProviderInstanceId: Schema.String.check(Schema.isMaxLength(200)).pipe(
+    Schema.withDecodingDefault(Effect.succeed("")),
+  ),
+  subscriptionModel: Schema.String.check(Schema.isMaxLength(200)).pipe(
+    Schema.withDecodingDefault(Effect.succeed("")),
+  ),
+  inactivityTimeoutMs: TessSessionInactivityTimeoutMs.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_INACTIVITY_TIMEOUT_MS)),
+  ),
+  endPromptGraceMs: TessSessionEndPromptGraceMs.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_END_PROMPT_GRACE_MS)),
+  ),
+});
+export type TessRuntimeConfig = typeof TessRuntimeConfig.Type;
+
+export const DEFAULT_TESS_RUNTIME_CONFIG: TessRuntimeConfig = Schema.decodeSync(TessRuntimeConfig)(
+  {},
+);
+
+export const TessRuntimeConfigPatch = Schema.Struct({
+  enabled: Schema.optionalKey(Schema.Boolean),
+  providerMode: Schema.optionalKey(TessRuntimeProviderMode),
+  baseUrl: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2048))),
+  apiKey: Schema.optionalKey(SettingsSecretValue),
+  model: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+  fastModel: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+  systemPromptOverride: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(16_000))),
+  maxToolSteps: Schema.optionalKey(TessRuntimeMaxToolSteps),
+  subscriptionProviderInstanceId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+  subscriptionModel: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+  inactivityTimeoutMs: Schema.optionalKey(TessSessionInactivityTimeoutMs),
+  endPromptGraceMs: Schema.optionalKey(TessSessionEndPromptGraceMs),
+});
+export type TessRuntimeConfigPatch = typeof TessRuntimeConfigPatch.Type;
+
+export const TessTurnTimingMetrics = Schema.Struct({
+  startedAt: Schema.String,
+  firstTokenMs: Schema.NullOr(Schema.Finite),
+  firstSentenceMs: Schema.NullOr(Schema.Finite),
+  totalMs: Schema.Finite,
+});
+export type TessTurnTimingMetrics = typeof TessTurnTimingMetrics.Type;
+
+export const TessPendingConfirmation = Schema.Struct({
+  confirmationId: TrimmedNonEmptyString,
+  turnId: TrimmedNonEmptyString,
+  callId: TrimmedNonEmptyString,
+  toolName: TrimmedNonEmptyString,
+  argumentsJson: Schema.String,
+  summary: Schema.String,
+  createdAt: Schema.String,
+});
+export type TessPendingConfirmation = typeof TessPendingConfirmation.Type;
+
+export const TessRuntimeTurnRequest = Schema.Struct({
+  input: TrimmedNonEmptyString.check(Schema.isMaxLength(16_000)),
+  sessionId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
+  emotionCue: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(240))),
+  speakerSubject: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(180))),
+  modelOverride: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
+  preferFast: Schema.optionalKey(Schema.Boolean),
+});
+export type TessRuntimeTurnRequest = typeof TessRuntimeTurnRequest.Type;
+
+export const TessRuntimeConfirmRequest = Schema.Struct({
+  confirmationId: TrimmedNonEmptyString,
+  approved: Schema.Boolean,
+  reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
+});
+export type TessRuntimeConfirmRequest = typeof TessRuntimeConfirmRequest.Type;
+
+export const TessRuntimeConfirmResponse = Schema.Struct({
+  resolved: Schema.Boolean,
+});
+export type TessRuntimeConfirmResponse = typeof TessRuntimeConfirmResponse.Type;
+
+export const TessRuntimeAbortRequest = Schema.Struct({
+  sessionId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
+  turnId: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type TessRuntimeAbortRequest = typeof TessRuntimeAbortRequest.Type;
+
+export const TessRuntimeAbortResponse = Schema.Struct({
+  aborted: Schema.Boolean,
+});
+export type TessRuntimeAbortResponse = typeof TessRuntimeAbortResponse.Type;
+
+export const TessRuntimeResetRequest = Schema.Struct({
+  sessionId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
+});
+export type TessRuntimeResetRequest = typeof TessRuntimeResetRequest.Type;
+
+export const TessRuntimeResetResponse = Schema.Struct({
+  cleared: Schema.Boolean,
+});
+export type TessRuntimeResetResponse = typeof TessRuntimeResetResponse.Type;
+
+export const TessRuntimeStreamEvent = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("delta"),
+    turnId: Schema.String,
+    text: Schema.String,
+    reasoning: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("sentence"),
+    turnId: Schema.String,
+    index: Schema.Int,
+    text: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("speech_direction"),
+    turnId: Schema.String,
+    direction: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(280)),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("tool_call"),
+    turnId: Schema.String,
+    callId: Schema.String,
+    name: Schema.String,
+    argumentsJson: Schema.String,
+    riskLevel: TessToolRiskLevel,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("tool_result"),
+    turnId: Schema.String,
+    callId: Schema.String,
+    name: Schema.String,
+    output: Schema.String,
+    isError: Schema.Boolean,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("confirmation_required"),
+    turnId: Schema.String,
+    confirmationId: Schema.String,
+    callId: Schema.String,
+    toolName: Schema.String,
+    argumentsJson: Schema.String,
+    summary: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("done"),
+    turnId: Schema.String,
+    text: Schema.String,
+    model: Schema.String,
+    outcome: TessTurnOutcome,
+    metrics: TessTurnTimingMetrics,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("error"),
+    turnId: Schema.String,
+    code: Schema.String,
+    message: Schema.String,
+  }),
+]);
+export type TessRuntimeStreamEvent = typeof TessRuntimeStreamEvent.Type;
+
+export const TessTraceToolCall = Schema.Struct({
+  id: Schema.String,
+  type: Schema.Literal("function"),
+  function: Schema.Struct({
+    name: Schema.String,
+    arguments: Schema.String,
+  }),
+});
+export type TessTraceToolCall = typeof TessTraceToolCall.Type;
+
+/** OpenAI chat JSONL message shape matching tess-voice-lab/traces.py for SFT and skill distillation. */
+export const TessTraceMessage = Schema.Union([
+  Schema.Struct({
+    role: Schema.Literal("user"),
+    content: Schema.String,
+  }),
+  Schema.Struct({
+    role: Schema.Literal("assistant"),
+    content: Schema.String,
+    reasoning_content: Schema.optionalKey(Schema.String),
+    tool_calls: Schema.optionalKey(Schema.Array(TessTraceToolCall)),
+  }),
+  Schema.Struct({
+    role: Schema.Literal("tool"),
+    tool_call_id: Schema.String,
+    content: Schema.String,
+    name: Schema.optionalKey(Schema.String),
+    is_error: Schema.optionalKey(Schema.Boolean),
+  }),
+]);
+export type TessTraceMessage = typeof TessTraceMessage.Type;
+
+export const TessTraceToolDefinition = Schema.Struct({
+  type: Schema.Literal("function"),
+  function: Schema.Struct({
+    name: Schema.String,
+  }),
+});
+export type TessTraceToolDefinition = typeof TessTraceToolDefinition.Type;
+
+export const TessTurnTraceMeta = Schema.Struct({
+  thread_id: Schema.String,
+  title: Schema.String,
+  run_id: Schema.String,
+  provider_instance: Schema.String,
+  label: Schema.NullOr(Schema.Literals(["good", "bad"])),
+  model: Schema.String,
+  outcome: TessTurnOutcome,
+  speaker_subject: Schema.optionalKey(Schema.String),
+  started_at: Schema.String,
+  first_token_ms: Schema.NullOr(Schema.Finite),
+  first_sentence_ms: Schema.NullOr(Schema.Finite),
+  total_ms: Schema.Finite,
+});
+export type TessTurnTraceMeta = typeof TessTurnTraceMeta.Type;
+
+export const TessTurnTrace = Schema.Struct({
+  messages: Schema.Array(TessTraceMessage),
+  tools: Schema.Array(TessTraceToolDefinition),
+  meta: TessTurnTraceMeta,
+});
+export type TessTurnTrace = typeof TessTurnTrace.Type;
+
+export const TessConversationSnapshot = Schema.Struct({
+  sessionId: Schema.String,
+  messages: Schema.Array(TessTraceMessage),
+  updatedAt: Schema.String,
+});
+export type TessConversationSnapshot = typeof TessConversationSnapshot.Type;
+
+/** Whether the configured subscription instance can actually serve Tess turns right now. */
+export const TessRuntimeSubscriptionStatus = Schema.Struct({
+  providerInstanceId: Schema.String,
+  model: Schema.String,
+  ready: Schema.Boolean,
+  /** Why the instance cannot serve turns; null when it can. */
+  detail: Schema.NullOr(Schema.String),
+  /** Sessions holding a pre-warmed CLI session, so a turn skips cold startup. */
+  warmSessionCount: Schema.Int,
+});
+export type TessRuntimeSubscriptionStatus = typeof TessRuntimeSubscriptionStatus.Type;
+
+export const TessRuntimeStatus = Schema.Struct({
+  enabled: Schema.Boolean,
+  configured: Schema.Boolean,
+  providerMode: TessRuntimeProviderMode,
+  model: Schema.String,
+  fastModel: Schema.String,
+  activeTurnId: Schema.NullOr(Schema.String),
+  messageCount: Schema.Int,
+  toolNames: Schema.Array(Schema.String),
+  pendingConfirmations: Schema.Array(TessPendingConfirmation),
+  subscription: TessRuntimeSubscriptionStatus,
+  session: TessSessionStatus,
+});
+export type TessRuntimeStatus = typeof TessRuntimeStatus.Type;
+
+/** One session close, kept beside the turn traces so #7 can learn how long sessions run. */
+export const TessSessionCloseTrace = Schema.Struct({
+  kind: Schema.Literal("session_close"),
+  thread_id: Schema.String,
+  run_id: Schema.String,
+  session_id: Schema.String,
+  reason: TessSessionEndReason,
+  closed_at: Schema.String,
+  duration_ms: Schema.Finite,
+  cleared_messages: Schema.Int,
+  prewarmed: Schema.Boolean,
+});
+export type TessSessionCloseTrace = typeof TessSessionCloseTrace.Type;
+
+export const TessRuntimeTracesResponse = Schema.Struct({
+  traces: Schema.Array(TessTurnTrace),
+});
+export type TessRuntimeTracesResponse = typeof TessRuntimeTracesResponse.Type;

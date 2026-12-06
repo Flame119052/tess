@@ -103,6 +103,10 @@
       "types": "./src/httpObservability.ts",
       "import": "./src/httpObservability.ts"
     },
+    "./expressiveSpeech": {
+      "types": "./src/expressiveSpeech.ts",
+      "import": "./src/expressiveSpeech.ts"
+    },
     "./editor": {
       "types": "./src/editor.ts",
       "import": "./src/editor.ts"
@@ -607,6 +611,18 @@
       "types": "./src/speech.ts",
       "import": "./src/speech.ts"
     },
+    "./tts": {
+      "types": "./src/tts.ts",
+      "import": "./src/tts.ts"
+    },
+    "./tessSentenceStream": {
+      "types": "./src/tessSentenceStream.ts",
+      "import": "./src/tessSentenceStream.ts"
+    },
+    "./wakeWord": {
+      "types": "./src/wakeWord.ts",
+      "import": "./src/wakeWord.ts"
+    },
     "./pinOrderKey": {
       "types": "./src/pinOrderKey.ts",
       "import": "./src/pinOrderKey.ts"
@@ -674,6 +690,10 @@
     "./initializeTessEnvironment": {
       "types": "./src/initializeTessEnvironment.ts",
       "default": "./src/initializeTessEnvironment.ts"
+    },
+    "./tessSessionReply": {
+      "types": "./src/tessSessionReply.ts",
+      "import": "./src/tessSessionReply.ts"
     }
   },
   "scripts": {

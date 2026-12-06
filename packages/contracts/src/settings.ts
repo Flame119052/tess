@@ -56,6 +56,9 @@ import {
 import { PullRequestMergeMethod } from "./pullRequest.ts";
 import {
   CloudSpeechModelId,
+  DEFAULT_PERSONAL_SPEECH_MODEL_SETTINGS,
+  PersonalSpeechModelSettings,
+  PersonalSpeechModelSettingsPatch,
   SpeechAcceleration,
   SpeechCorrectionCue,
   SpeechCustomWords,
@@ -63,6 +66,31 @@ import {
   SpeechModelUnloadTimeout,
   SpeechPostProcessingPromptSettings,
 } from "./speech.ts";
+import {
+  DEFAULT_TESS_WAKE_MODEL_SETTINGS,
+  DEFAULT_TESS_VOICE_PROFILE_SETTINGS,
+  TessVoiceProfileSettings,
+  TessVoiceProfileSettingsPatch,
+  TessWakeModelSettings,
+  TessWakeModelSettingsPatch,
+} from "./voiceModules.ts";
+import {
+  DEFAULT_TTS_MODEL_ID,
+  DEFAULT_TTS_RATE,
+  DEFAULT_TTS_UNLOAD_TIMEOUT,
+  DEFAULT_TTS_VOICE_ID,
+  TtsModelId,
+  TtsRate,
+  TessVoiceProfile,
+  TtsVoiceId,
+  WakeWordSensitivity,
+} from "./tts.ts";
+// tess: fast agent runtime settings
+import {
+  DEFAULT_TESS_RUNTIME_CONFIG,
+  TessRuntimeConfig,
+  TessRuntimeConfigPatch,
+} from "./tessRuntime.ts";
 
 export const TimestampFormat = Schema.Literals(["locale", "12-hour", "24-hour"]);
 export type TimestampFormat = typeof TimestampFormat.Type;
@@ -598,6 +626,22 @@ export const ClientSettingsSchema = Schema.Struct({
     ),
   ),
   speechCorrectionWord: SpeechCorrectionCue.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  tessVoiceHudEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  tessWakeWordEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  tessWakeWordSensitivity: WakeWordSensitivity.pipe(
+    Schema.withDecodingDefault(Effect.succeed("balanced" as const)),
+  ),
+  tessAutoSpeakResponses: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  // tess: opt-in direct server-side agent runtime for low-latency voice turns
+  tessFastRuntimeEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  tessVoiceProfile: Schema.NullOr(TessVoiceProfile).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  // Used when the Tess thread is (re)created; the thread itself owns the model after that.
+  tessModelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  ttsRate: TtsRate.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_RATE))),
   // A locale code or "system". Open string so new locales and downgrades need no migration.
   language: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("en"))),
   snapShotEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -1442,9 +1486,29 @@ export const ServerSettings = Schema.Struct({
   speechModelId: Schema.String.pipe(
     Schema.withDecodingDefault(Effect.succeed("handy-computer/parakeet-unified-en-0.6b-gguf")),
   ),
+  speechPersonalModel: PersonalSpeechModelSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_PERSONAL_SPEECH_MODEL_SETTINGS)),
+  ),
+  tessWakeModel: TessWakeModelSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_WAKE_MODEL_SETTINGS)),
+  ),
+  tessVoiceProfiles: TessVoiceProfileSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_VOICE_PROFILE_SETTINGS)),
+  ),
   speechAcceleration: SpeechAcceleration.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
   speechModelUnloadTimeout: SpeechModelUnloadTimeout.pipe(
     Schema.withDecodingDefault(Effect.succeed("min_15")),
+  ),
+  ttsModelId: TtsModelId.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_MODEL_ID))),
+  ttsVoiceId: TtsVoiceId.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_VOICE_ID))),
+  ttsRate: TtsRate.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_RATE))),
+  ttsDirectionEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  ttsModelUnloadTimeout: SpeechModelUnloadTimeout.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_UNLOAD_TIMEOUT)),
+  ),
+  // tess: server-side fast agent runtime configuration
+  tessRuntime: TessRuntimeConfig.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_RUNTIME_CONFIG)),
   ),
   // Vocabulary shared by everyone who dictates in a project; it lives with the project's environment.
   speechProjectCustomWords: SpeechCustomWords.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
@@ -1923,8 +1987,18 @@ export const ServerSettingsPatch = Schema.Struct({
     }),
   ),
   speechModelId: Schema.optionalKey(Schema.String),
+  speechPersonalModel: Schema.optionalKey(PersonalSpeechModelSettingsPatch),
+  tessWakeModel: Schema.optionalKey(TessWakeModelSettingsPatch),
+  tessVoiceProfiles: Schema.optionalKey(TessVoiceProfileSettingsPatch),
   speechAcceleration: Schema.optionalKey(SpeechAcceleration),
   speechModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
+  ttsModelId: Schema.optionalKey(TtsModelId),
+  ttsVoiceId: Schema.optionalKey(TtsVoiceId),
+  ttsRate: Schema.optionalKey(TtsRate),
+  ttsDirectionEnabled: Schema.optionalKey(Schema.Boolean),
+  ttsModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
+  // tess: server-side fast agent runtime patch
+  tessRuntime: Schema.optionalKey(TessRuntimeConfigPatch),
   speechProjectCustomWords: Schema.optionalKey(SpeechCustomWords),
   speechPostProcessingModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   projectAgentBrowserAccessOverrides: Schema.optionalKey(
@@ -2202,6 +2276,15 @@ export const ClientSettingsPatch = Schema.Struct({
   speechRemoveFillerWords: Schema.optionalKey(Schema.Boolean),
   speechPostProcessingPrompt: Schema.optionalKey(SpeechPostProcessingPromptSettings),
   speechCorrectionWord: Schema.optionalKey(SpeechCorrectionCue),
+  tessVoiceHudEnabled: Schema.optionalKey(Schema.Boolean),
+  tessWakeWordEnabled: Schema.optionalKey(Schema.Boolean),
+  tessWakeWordSensitivity: Schema.optionalKey(WakeWordSensitivity),
+  tessAutoSpeakResponses: Schema.optionalKey(Schema.Boolean),
+  // tess: opt-in direct server-side agent runtime toggle
+  tessFastRuntimeEnabled: Schema.optionalKey(Schema.Boolean),
+  tessVoiceProfile: Schema.optionalKey(Schema.NullOr(TessVoiceProfile)),
+  tessModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  ttsRate: Schema.optionalKey(TtsRate),
   language: Schema.optionalKey(Schema.String),
   snapShotEnabled: Schema.optionalKey(Schema.Boolean),
   snapShotIncludeAccessibility: Schema.optionalKey(Schema.Boolean),

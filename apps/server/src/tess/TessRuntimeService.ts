@@ -1,0 +1,1007 @@
+import {
+  DEFAULT_TESS_SESSION_ID,
+  type TessConversationSnapshot,
+  type TessPendingConfirmation,
+  type TessRuntimeAbortRequest,
+  type TessRuntimeAbortResponse,
+  type TessRuntimeConfig,
+  type TessRuntimeConfirmRequest,
+  type TessRuntimeConfirmResponse,
+  type TessRuntimeResetRequest,
+  type TessRuntimeResetResponse,
+  type TessRuntimeSessionEvent,
+  type TessRuntimeSessionMaintainRequest,
+  type TessRuntimeSessionMaintainResponse,
+  type TessRuntimeSessionRespondRequest,
+  type TessRuntimeSessionRespondResponse,
+  type TessRuntimeStatus,
+  type TessRuntimeStreamEvent,
+  type TessRuntimeTurnRequest,
+  type TessSessionStatus,
+  type TessTraceMessage,
+  type TessTraceToolCall,
+  type TessTurnOutcome,
+  type TessTurnTrace,
+} from "@t3tools/contracts";
+import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import { createTessSentenceStream } from "@t3tools/shared/tessSentenceStream";
+import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
+import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+
+import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { buildTessSystemPrompt } from "./TessConstitution.ts";
+import { TessSpeechDirectionExtractor } from "./speechDirection.ts";
+import * as TessModelClient from "./TessModelClient.ts";
+import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
+import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
+import * as TessToolRegistry from "./TessToolRegistry.ts";
+import * as TessTraceRecorder from "./TessTraceRecorder.ts";
+
+export class TessRuntimeError extends Schema.TaggedError<TessRuntimeError>()("TessRuntimeError", {
+  code: Schema.Literals([
+    "not_configured",
+    "disabled",
+    "settings_failed",
+    "trace_failed",
+    "model_failed",
+  ]),
+  detail: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
+}) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+export class TessRuntimeService extends Context.Service<
+  TessRuntimeService,
+  {
+    readonly status: Effect.Effect<TessRuntimeStatus, TessRuntimeError>;
+    readonly runTurn: (
+      request: TessRuntimeTurnRequest,
+    ) => Stream.Stream<TessRuntimeStreamEvent, TessRuntimeError>;
+    readonly confirmAction: (
+      request: TessRuntimeConfirmRequest,
+    ) => Effect.Effect<TessRuntimeConfirmResponse>;
+    readonly abortTurn: (
+      request?: TessRuntimeAbortRequest,
+    ) => Effect.Effect<TessRuntimeAbortResponse>;
+    readonly resetConversation: (
+      request?: TessRuntimeResetRequest,
+    ) => Effect.Effect<TessRuntimeResetResponse>;
+    readonly getConversation: (sessionId?: string) => Effect.Effect<TessConversationSnapshot>;
+    readonly listTraces: (
+      limit?: number,
+    ) => Effect.Effect<ReadonlyArray<TessTurnTrace>, TessRuntimeError>;
+    /** The idle window and any open end-of-session prompt for a session. */
+    readonly sessionStatus: (sessionId?: string) => Effect.Effect<TessSessionStatus>;
+    /** Pins a session open ("keep this session open") or lets it idle out again. */
+    readonly maintainSession: (
+      request: TessRuntimeSessionMaintainRequest,
+    ) => Effect.Effect<TessRuntimeSessionMaintainResponse>;
+    /** Answers an open end prompt, ending the session now or keeping it. */
+    readonly respondToSession: (
+      request: TessRuntimeSessionRespondRequest,
+    ) => Effect.Effect<TessRuntimeSessionRespondResponse>;
+    /**
+     * `session_end_prompt` and `session_ended`, for a client that stays connected between turns.
+     * Subscribe before forking, or the first event can be missed.
+     */
+    readonly sessionEvents: Stream.Stream<TessRuntimeSessionEvent>;
+  }
+>()("t3/tess/TessRuntimeService") {}
+
+interface SessionHistory {
+  readonly messages: ReadonlyArray<TessTraceMessage>;
+  readonly updatedAt: string;
+}
+
+interface ActiveTurnHandle {
+  readonly turnId: string;
+  readonly sessionId: string;
+  readonly abort: Effect.Effect<void>;
+}
+
+interface PendingConfirmationEntry {
+  readonly details: TessPendingConfirmation;
+  readonly decision: Deferred.Deferred<{
+    readonly approved: boolean;
+    readonly reason?: string;
+  }>;
+}
+
+const MAX_SESSION_MESSAGES = 60;
+const encodeToolOutput = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+
+const modelStepError = (
+  cause: TessModelClient.TessModelClientError | TessSubscriptionAdapter.TessSubscriptionError,
+) =>
+  new TessRuntimeError({
+    code: "model_failed",
+    detail: cause.message,
+    cause,
+  });
+
+function parseToolArgs(raw: string): Readonly<Record<string, unknown>> {
+  if (!raw.trim()) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function isRuntimeConfigured(config: TessRuntimeConfig): boolean {
+  // Subscription mode borrows the owner's connected CLI, so it needs an instance, not a base URL.
+  if (config.providerMode === "subscription-cli") {
+    return (
+      config.subscriptionProviderInstanceId.trim().length > 0 &&
+      subscriptionModel(config).length > 0
+    );
+  }
+  return (
+    config.baseUrl.trim().length > 0 &&
+    (config.model.trim().length > 0 || config.fastModel.trim().length > 0)
+  );
+}
+
+/** The model subscription turns run on: the CLI instance's own pick, else the primary model. */
+function subscriptionModel(config: TessRuntimeConfig): string {
+  return config.subscriptionModel.trim() || config.model.trim() || config.fastModel.trim();
+}
+
+const make = Effect.gen(function* () {
+  const settingsService = yield* ServerSettings.ServerSettingsService;
+  const secretResolver = yield* SecretResolver.SecretResolver;
+  const modelClient = yield* TessModelClient.TessModelClient;
+  const toolRegistry = yield* TessToolRegistry.TessToolRegistry;
+  const traceRecorder = yield* TessTraceRecorder.TessTraceRecorder;
+  const lifecycle = yield* TessSessionLifecycle.TessSessionLifecycle;
+  const subscription = yield* TessSubscriptionAdapter.TessSubscriptionAdapter;
+  const clock = yield* Clock.Clock;
+
+  const sessionsRef = yield* Ref.make(new Map<string, SessionHistory>());
+  const activeTurnsRef = yield* Ref.make(new Map<string, ActiveTurnHandle>());
+  const pendingConfirmationsRef = yield* Ref.make(new Map<string, PendingConfirmationEntry>());
+
+  let idCounter = 0;
+  const nextId = (prefix: string) => {
+    idCounter += 1;
+    return `${prefix}_${clock.currentTimeMillisUnsafe().toString(36)}_${idCounter}`;
+  };
+
+  const readConfig = Effect.fn("TessRuntimeService.readConfig")(function* () {
+    const settings = yield* settingsService.getSettings.pipe(
+      Effect.mapError(
+        (cause) =>
+          new TessRuntimeError({
+            code: "settings_failed",
+            detail: "Could not read Tess runtime settings.",
+            cause,
+          }),
+      ),
+    );
+    return settings.tessRuntime;
+  });
+
+  const resolveApiKey = Effect.fn("TessRuntimeService.resolveApiKey")(function* (
+    config: TessRuntimeConfig,
+  ) {
+    if (!config.apiKey) return "";
+    return yield* requireSettingsSecret(secretResolver, config.apiKey).pipe(
+      Effect.mapError(
+        (cause) =>
+          new TessRuntimeError({
+            code: "settings_failed",
+            detail: "Could not resolve Tess runtime API key.",
+            cause,
+          }),
+      ),
+    );
+  });
+
+  /**
+   * What a subscription CLI session is given: Tess's short constitution and its own tool manifest,
+   * with coding-agent tooling stripped, so the CLI answers as Tess rather than as a coding agent.
+   */
+  const subscriptionSessionRequest = Effect.fn("TessRuntimeService.subscriptionSessionRequest")(
+    function* (sessionId: string, config: TessRuntimeConfig) {
+      const descriptors = yield* toolRegistry.descriptors;
+      const tools = TessSubscriptionAdapter.selectTessSubscriptionTools(descriptors);
+      const systemPrompt = buildTessSystemPrompt({
+        override: config.systemPromptOverride,
+        toolNames: descriptors.map((descriptor) => descriptor.name),
+      });
+      // The adapter adds the manifest to this, so only the constitution is passed here.
+      return {
+        sessionId,
+        providerInstanceId: config.subscriptionProviderInstanceId.trim(),
+        model: subscriptionModel(config),
+        systemPrompt,
+        tools,
+      };
+    },
+  );
+
+  /** Warms (or reuses) the persistent CLI session behind a Tess session id. */
+  const warmSubscriptionSession = (sessionId: string, config: TessRuntimeConfig) =>
+    config.providerMode !== "subscription-cli" || !isRuntimeConfigured(config)
+      ? Effect.succeed(false)
+      : subscriptionSessionRequest(sessionId, config).pipe(
+          Effect.flatMap((request) => subscription.prewarm(request)),
+          Effect.as(true),
+          Effect.catch((error) =>
+            Effect.logWarning("Could not warm the Tess subscription session.", {
+              cause: error,
+              sessionId,
+            }).pipe(Effect.as(false)),
+          ),
+        );
+
+  /**
+   * A session that ends takes its CLI session with it: the warm process is closed and a fresh one
+   * is started, so the next conversation does not inherit the closed one's context.
+   */
+  const resetSubscriptionSession = (sessionId: string, config: TessRuntimeConfig) =>
+    config.providerMode !== "subscription-cli" || !isRuntimeConfigured(config)
+      ? Effect.succeed(false)
+      : subscription
+          .closeSession(sessionId)
+          .pipe(Effect.andThen(warmSubscriptionSession(sessionId, config)));
+
+  const clearSessionHistory = (sessionId: string) =>
+    Ref.modify(sessionsRef, (current) => {
+      const existing = current.get(sessionId);
+      if (existing === undefined) return [0, current] as const;
+      const next = new Map(current);
+      next.delete(sessionId);
+      return [existing.messages.length, next] as const;
+    });
+
+  // A closed session is forgotten and, in subscription mode, a fresh one is warmed in its place.
+  yield* lifecycle.registerEndedHandler(
+    Effect.fn("TessRuntimeService.sessionEnded")(function* (outcome) {
+      const clearedMessages = yield* clearSessionHistory(outcome.sessionId);
+      const config = yield* readConfig().pipe(Effect.option);
+      const prewarmed = Option.isSome(config)
+        ? yield* resetSubscriptionSession(outcome.sessionId, config.value)
+        : false;
+      yield* traceRecorder
+        .recordSessionClose({
+          kind: "session_close",
+          thread_id: `tess-runtime:${outcome.sessionId}`,
+          run_id: nextId("tess_session"),
+          session_id: outcome.sessionId,
+          reason: outcome.reason,
+          closed_at: DateTime.formatIso(DateTime.makeUnsafe(outcome.endedAtMs)),
+          duration_ms: outcome.durationMs,
+          cleared_messages: clearedMessages,
+          prewarmed,
+        })
+        .pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Failed to write the Tess session-close trace.", {
+              cause,
+              sessionId: outcome.sessionId,
+            }),
+          ),
+        );
+    }),
+  );
+
+  // Warm once at startup so the first spoken turn after a restart is not the one that pays for it.
+  yield* Effect.forkScoped(
+    Effect.gen(function* () {
+      const config = yield* readConfig();
+      yield* warmSubscriptionSession(DEFAULT_TESS_SESSION_ID, config);
+    }).pipe(Effect.ignore({ log: true })),
+  );
+
+  const status: TessRuntimeService["Service"]["status"] = Effect.gen(function* () {
+    const config = yield* readConfig();
+    const [sessions, activeTurns, pending, tools] = yield* Effect.all([
+      Ref.get(sessionsRef),
+      Ref.get(activeTurnsRef),
+      Ref.get(pendingConfirmationsRef),
+      toolRegistry.descriptors,
+    ]);
+    const defaultSession = sessions.get(DEFAULT_TESS_SESSION_ID);
+    const activeDefaultTurn = activeTurns.get(DEFAULT_TESS_SESSION_ID);
+    const warmSessions = yield* subscription.warmSessions;
+    const subscriptionInstance = config.subscriptionProviderInstanceId.trim();
+    const subscriptionTurnModel =
+      config.providerMode === "subscription-cli" ? subscriptionModel(config) : config.model;
+    const subscriptionStatus = yield* subscription
+      .describe({ providerInstanceId: subscriptionInstance, model: subscriptionTurnModel })
+      .pipe(
+        Effect.map((described) =>
+          TessSubscriptionAdapter.toSubscriptionStatus({
+            providerInstanceId: subscriptionInstance,
+            model: subscriptionTurnModel,
+            warmSessionCount: warmSessions.length,
+            described,
+            error: undefined,
+          }),
+        ),
+        Effect.catch((error) =>
+          Effect.succeed(
+            TessSubscriptionAdapter.toSubscriptionStatus({
+              providerInstanceId: subscriptionInstance,
+              model: subscriptionTurnModel,
+              warmSessionCount: warmSessions.length,
+              described: undefined,
+              error,
+            }),
+          ),
+        ),
+      );
+    return {
+      enabled: config.enabled,
+      configured: isRuntimeConfigured(config),
+      providerMode: config.providerMode,
+      model: config.model,
+      fastModel: config.fastModel,
+      activeTurnId: activeDefaultTurn?.turnId ?? null,
+      messageCount: defaultSession?.messages.length ?? 0,
+      toolNames: tools.map((tool) => tool.name),
+      pendingConfirmations: [...pending.values()].map((entry) => entry.details),
+      subscription: subscriptionStatus,
+      session: yield* lifecycle.status(DEFAULT_TESS_SESSION_ID),
+    } satisfies TessRuntimeStatus;
+  }).pipe(Effect.withSpan("TessRuntimeService.status"));
+
+  const abortTurn: TessRuntimeService["Service"]["abortTurn"] = Effect.fn(
+    "TessRuntimeService.abortTurn",
+  )(function* (request) {
+    const active = yield* Ref.get(activeTurnsRef);
+    const targets: ActiveTurnHandle[] = [];
+    if (request?.turnId) {
+      for (const handle of active.values()) {
+        if (handle.turnId === request.turnId) targets.push(handle);
+      }
+    } else {
+      const sessionId = request?.sessionId ?? DEFAULT_TESS_SESSION_ID;
+      const handle = active.get(sessionId);
+      if (handle) targets.push(handle);
+    }
+    if (targets.length === 0) return { aborted: false };
+    yield* Effect.forEach(targets, (target) => target.abort, { discard: true });
+    return { aborted: true };
+  });
+
+  const confirmAction: TessRuntimeService["Service"]["confirmAction"] = Effect.fn(
+    "TessRuntimeService.confirmAction",
+  )(function* (request) {
+    const entry = yield* Ref.modify(pendingConfirmationsRef, (current) => {
+      const found = current.get(request.confirmationId);
+      if (!found) return [undefined, current] as const;
+      const next = new Map(current);
+      next.delete(request.confirmationId);
+      return [found, next] as const;
+    });
+    if (!entry) return { resolved: false };
+    yield* Deferred.succeed(entry.decision, {
+      approved: request.approved,
+      ...(request.reason !== undefined ? { reason: request.reason } : {}),
+    });
+    return { resolved: true };
+  });
+
+  const resetConversation: TessRuntimeService["Service"]["resetConversation"] = Effect.fn(
+    "TessRuntimeService.resetConversation",
+  )(function* (request) {
+    const sessionId = request?.sessionId ?? DEFAULT_TESS_SESSION_ID;
+    yield* abortTurn({ sessionId });
+    const cleared = yield* Ref.modify(sessionsRef, (current) => {
+      if (!current.has(sessionId)) return [false, current] as const;
+      const next = new Map(current);
+      next.delete(sessionId);
+      return [true, next] as const;
+    });
+    // A reset starts the conversation over, so the warm CLI session starts over with it.
+    const config = yield* readConfig().pipe(Effect.option);
+    if (Option.isSome(config)) {
+      yield* resetSubscriptionSession(sessionId, config.value);
+    }
+    return { cleared };
+  });
+
+  const getConversation: TessRuntimeService["Service"]["getConversation"] = Effect.fn(
+    "TessRuntimeService.getConversation",
+  )(function* (sessionId = DEFAULT_TESS_SESSION_ID) {
+    const sessions = yield* Ref.get(sessionsRef);
+    const existing = sessions.get(sessionId);
+    const nowIso = DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis));
+    return {
+      sessionId,
+      messages: existing?.messages ?? [],
+      updatedAt: existing?.updatedAt ?? nowIso,
+    };
+  });
+
+  const listTraces: TessRuntimeService["Service"]["listTraces"] = Effect.fn(
+    "TessRuntimeService.listTraces",
+  )(function* (limit) {
+    return yield* traceRecorder.listRecent(limit).pipe(
+      Effect.mapError(
+        (cause) =>
+          new TessRuntimeError({
+            code: "trace_failed",
+            detail: "Could not read Tess runtime traces.",
+            cause,
+          }),
+      ),
+    );
+  });
+
+  const sessionStatus: TessRuntimeService["Service"]["sessionStatus"] = (sessionId) =>
+    lifecycle.status(sessionId);
+
+  const maintainSession: TessRuntimeService["Service"]["maintainSession"] = Effect.fn(
+    "TessRuntimeService.maintainSession",
+  )(function* (request) {
+    const sessionId = request.sessionId ?? DEFAULT_TESS_SESSION_ID;
+    const session = yield* lifecycle.setMaintainSession({
+      sessionId,
+      maintainSession: request.maintainSession,
+    });
+    return { sessionId, maintainSession: session.maintainSession, session };
+  });
+
+  const respondToSession: TessRuntimeService["Service"]["respondToSession"] = Effect.fn(
+    "TessRuntimeService.respondToSession",
+  )(function* (request) {
+    const sessionId = request.sessionId ?? DEFAULT_TESS_SESSION_ID;
+    // The lifecycle's close handler clears the history and warms the next session in place.
+    const result = yield* lifecycle.respond({
+      sessionId,
+      ...(request.action !== undefined ? { action: request.action } : {}),
+      ...(request.utterance !== undefined ? { utterance: request.utterance } : {}),
+    });
+    return {
+      sessionId,
+      action: result.action,
+      state: result.state,
+      ended: result.ended,
+      maintainSession: result.maintainSession,
+    };
+  });
+
+  const runTurn: TessRuntimeService["Service"]["runTurn"] = (request) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const config = yield* readConfig();
+        if (!config.enabled) {
+          return yield* new TessRuntimeError({
+            code: "disabled",
+            detail: "Tess fast runtime is disabled in server settings.",
+          });
+        }
+        if (!isRuntimeConfigured(config)) {
+          return yield* new TessRuntimeError({
+            code: "not_configured",
+            detail:
+              config.providerMode === "subscription-cli"
+                ? "Tess subscription mode needs a connected provider instance and model in server settings."
+                : "Tess fast runtime needs a base URL and model configured in server settings.",
+          });
+        }
+        const sessionId = request.sessionId ?? DEFAULT_TESS_SESSION_ID;
+        const apiKey = yield* resolveApiKey(config);
+        const turnId = nextId("tess_turn");
+        // A subscription turn runs on the CLI instance's own model; a warm session is not re-routed.
+        const routed =
+          config.providerMode === "subscription-cli"
+            ? { model: subscriptionModel(config), route: "primary" as const }
+            : TessModelClient.selectModelForTurn(
+                {
+                  input: request.input,
+                  ...(request.modelOverride !== undefined
+                    ? { modelOverride: request.modelOverride }
+                    : {}),
+                  ...(request.preferFast !== undefined ? { preferFast: request.preferFast } : {}),
+                },
+                config,
+              );
+
+        // A turn proves the owner is here, so it restarts the idle window.
+        yield* lifecycle.noteActivity(sessionId);
+        // Instant barge-in: abort any in-flight turn on the same session before starting a new one.
+        yield* abortTurn({ sessionId });
+
+        return Stream.callback<TessRuntimeStreamEvent, TessRuntimeError>((queue) =>
+          Effect.gen(function* () {
+            const startedMs = yield* Clock.currentTimeMillis;
+            const startedAt = DateTime.formatIso(DateTime.makeUnsafe(startedMs));
+            let firstTokenMs: number | null = null;
+            let firstSentenceMs: number | null = null;
+            // A turn ends with exactly one `done`, from the body or from its final act.
+            let doneEmitted = false;
+            let sentenceIndex = 0;
+            let finalText = "";
+            let outcome: TessTurnOutcome = "completed";
+            let hadDenial = false;
+            const turnMessages: TessTraceMessage[] = [{ role: "user", content: request.input }];
+            const toolsUsed = new Set<string>();
+            const ownedConfirmationIds = new Set<string>();
+
+            const markFirstToken = Effect.sync(() => {
+              if (firstTokenMs === null) {
+                firstTokenMs = Math.max(0, clock.currentTimeMillisUnsafe() - startedMs);
+              }
+            });
+
+            const emit = (event: TessRuntimeStreamEvent) => Queue.offer(queue, event);
+
+            const clearOwnedConfirmations = Ref.update(pendingConfirmationsRef, (current) => {
+              if (ownedConfirmationIds.size === 0) return current;
+              const next = new Map(current);
+              for (const id of ownedConfirmationIds) {
+                next.delete(id);
+              }
+              return next;
+            });
+
+            const executeTurn = Effect.gen(function* () {
+              const priorMessages = (yield* Ref.get(sessionsRef)).get(sessionId)?.messages ?? [];
+              const workingMessages: TessTraceMessage[] = [
+                ...priorMessages,
+                { role: "user", content: request.input },
+              ];
+              const tools = yield* toolRegistry.list;
+              const systemPrompt = buildTessSystemPrompt({
+                override: config.systemPromptOverride,
+                ...(request.emotionCue !== undefined ? { emotionCue: request.emotionCue } : {}),
+                ...(request.speakerSubject !== undefined
+                  ? { speakerSubject: request.speakerSubject }
+                  : {}),
+                toolNames: tools.map((tool) => tool.name),
+              });
+              const modelTools: ReadonlyArray<TessModelClient.TessModelToolSpec> = tools.map(
+                (tool) => ({
+                  name: tool.name,
+                  description: tool.description,
+                  parameters: tool.parameters,
+                }),
+              );
+
+              const mode = config.providerMode;
+              // The warm session is keyed by this prompt, so it must be identical between turns.
+              const subscriptionWarmRequest = yield* subscriptionSessionRequest(sessionId, config);
+              // Subscription turns reuse the running CLI session, so only new text is sent each step.
+              const stepSource = (
+                text: string,
+              ): Stream.Stream<TessModelClient.TessModelStreamChunk, TessRuntimeError> =>
+                mode === "subscription-cli"
+                  ? subscription
+                      .streamTurn({ ...subscriptionWarmRequest, text })
+                      .pipe(Stream.mapError(modelStepError))
+                  : modelClient
+                      .streamChat({
+                        providerMode: mode,
+                        baseUrl: config.baseUrl,
+                        apiKey,
+                        model: routed.model,
+                        systemPrompt,
+                        messages: workingMessages,
+                        tools: modelTools,
+                      })
+                      .pipe(Stream.mapError(modelStepError));
+
+              const sentenceStream = createTessSentenceStream();
+              const directionExtractor = new TessSpeechDirectionExtractor();
+              const emitSentences = (sentences: ReadonlyArray<string>) =>
+                Effect.forEach(
+                  sentences,
+                  (sentence) =>
+                    Effect.gen(function* () {
+                      if (firstSentenceMs === null) {
+                        firstSentenceMs = Math.max(0, clock.currentTimeMillisUnsafe() - startedMs);
+                      }
+                      const idx = sentenceIndex;
+                      sentenceIndex += 1;
+                      yield* emit({ type: "sentence", turnId, index: idx, text: sentence });
+                    }),
+                  { discard: true },
+                );
+
+              // Step one speaks the owner's words; later steps hand back what the tools answered.
+              let stepInput = request.input;
+              let completedSteps = 0;
+              while (completedSteps < config.maxToolSteps) {
+                completedSteps += 1;
+                let stepText = "";
+                let stepReasoning = "";
+                const toolCallsByIndex = new Map<
+                  number,
+                  { id: string; name: string; arguments: string }
+                >();
+
+                const chunkStream = stepSource(stepInput);
+
+                yield* Stream.runForEach(chunkStream, (chunk) =>
+                  Effect.gen(function* () {
+                    if (chunk.type === "text_delta") {
+                      yield* markFirstToken;
+                      const directed = directionExtractor.push(chunk.text);
+                      if (directed.direction !== undefined) {
+                        yield* emit({
+                          type: "speech_direction",
+                          turnId,
+                          direction: directed.direction,
+                        });
+                      }
+                      if (directed.visibleText.length > 0) {
+                        stepText += directed.visibleText;
+                        yield* emit({ type: "delta", turnId, text: directed.visibleText });
+                        yield* emitSentences(sentenceStream.push(directed.visibleText));
+                      }
+                    } else if (chunk.type === "reasoning_delta") {
+                      yield* markFirstToken;
+                      stepReasoning += chunk.text;
+                      yield* emit({
+                        type: "delta",
+                        turnId,
+                        text: chunk.text,
+                        reasoning: true,
+                      });
+                    } else if (chunk.type === "tool_call_delta") {
+                      yield* markFirstToken;
+                      const existing = toolCallsByIndex.get(chunk.index) ?? {
+                        id: nextId("call"),
+                        name: "",
+                        arguments: "",
+                      };
+                      if (chunk.id) existing.id = chunk.id;
+                      if (chunk.name) existing.name += chunk.name;
+                      if (chunk.argumentsDelta) existing.arguments += chunk.argumentsDelta;
+                      toolCallsByIndex.set(chunk.index, existing);
+                    }
+                  }),
+                );
+
+                // Flush withheld control text first; malformed directions become visible rather than disappearing.
+                const flushedDirection = directionExtractor.flush();
+                if (flushedDirection.visibleText.length > 0) {
+                  stepText += flushedDirection.visibleText;
+                  yield* emit({ type: "delta", turnId, text: flushedDirection.visibleText });
+                  yield* emitSentences(sentenceStream.push(flushedDirection.visibleText));
+                }
+                // Flush any partial sentence accumulated during this model step.
+                yield* emitSentences(sentenceStream.flush());
+
+                const assembledCalls: TessTraceToolCall[] = [...toolCallsByIndex.entries()]
+                  .toSorted(([a], [b]) => a - b)
+                  .filter(([, entry]) => entry.name.trim().length > 0)
+                  .map(([, entry]) => ({
+                    id: entry.id,
+                    type: "function" as const,
+                    function: {
+                      name: entry.name.trim(),
+                      arguments: entry.arguments || "{}",
+                    },
+                  }));
+
+                const assistantMessage: TessTraceMessage = {
+                  role: "assistant",
+                  content: stepText,
+                  ...(stepReasoning ? { reasoning_content: stepReasoning } : {}),
+                  ...(assembledCalls.length > 0 ? { tool_calls: assembledCalls } : {}),
+                };
+                workingMessages.push(assistantMessage);
+                turnMessages.push(assistantMessage);
+                if (stepText.trim().length > 0) {
+                  finalText = finalText ? `${finalText}\n${stepText.trim()}` : stepText.trim();
+                }
+
+                if (assembledCalls.length === 0) {
+                  break;
+                }
+
+                const stepToolResults: string[] = [];
+                for (const call of assembledCalls) {
+                  const toolName = call.function.name;
+                  const argumentsJson = call.function.arguments;
+                  const parsedArgs = parseToolArgs(argumentsJson);
+                  const maybeTool = yield* toolRegistry.get(toolName);
+                  const riskLevel = Option.isSome(maybeTool) ? maybeTool.value.riskLevel : "read";
+                  toolsUsed.add(toolName);
+
+                  yield* emit({
+                    type: "tool_call",
+                    turnId,
+                    callId: call.id,
+                    name: toolName,
+                    argumentsJson,
+                    riskLevel,
+                  });
+
+                  let toolOutput: string;
+                  let isError = false;
+
+                  if (Option.isNone(maybeTool)) {
+                    toolOutput = encodeToolOutput({ error: `Unknown tool: ${toolName}` });
+                    isError = true;
+                  } else if (maybeTool.value.riskLevel === "destructive") {
+                    const confirmationId = nextId("confirm");
+                    const decisionDeferred = yield* Deferred.make<{
+                      readonly approved: boolean;
+                      readonly reason?: string;
+                    }>();
+                    const summary =
+                      maybeTool.value.describeConfirmation?.(parsedArgs) ??
+                      `Allow Tess to run destructive action ${toolName}?`;
+                    const details: TessPendingConfirmation = {
+                      confirmationId,
+                      turnId,
+                      callId: call.id,
+                      toolName,
+                      argumentsJson,
+                      summary,
+                      createdAt: DateTime.formatIso(
+                        DateTime.makeUnsafe(yield* Clock.currentTimeMillis),
+                      ),
+                    };
+                    ownedConfirmationIds.add(confirmationId);
+                    yield* Ref.update(pendingConfirmationsRef, (current) =>
+                      new Map(current).set(confirmationId, {
+                        details,
+                        decision: decisionDeferred,
+                      }),
+                    );
+                    yield* emit({
+                      type: "confirmation_required",
+                      turnId,
+                      confirmationId,
+                      callId: call.id,
+                      toolName,
+                      argumentsJson,
+                      summary,
+                    });
+
+                    const decision = yield* Deferred.await(decisionDeferred).pipe(
+                      Effect.ensuring(
+                        Effect.sync(() => {
+                          ownedConfirmationIds.delete(confirmationId);
+                        }).pipe(
+                          Effect.andThen(
+                            Ref.update(pendingConfirmationsRef, (current) => {
+                              if (!current.has(confirmationId)) return current;
+                              const next = new Map(current);
+                              next.delete(confirmationId);
+                              return next;
+                            }),
+                          ),
+                        ),
+                      ),
+                    );
+
+                    if (!decision.approved) {
+                      hadDenial = true;
+                      isError = true;
+                      toolOutput = encodeToolOutput({
+                        denied: true,
+                        message: decision.reason
+                          ? `Action denied by user: ${decision.reason}`
+                          : "Action denied by user. Do not execute it and acknowledge briefly.",
+                      });
+                    } else {
+                      const result = yield* maybeTool.value
+                        .execute(parsedArgs, { sessionId, turnId, callId: call.id })
+                        .pipe(
+                          Effect.catch((error) =>
+                            Effect.succeed({
+                              output: encodeToolOutput({ error: error.message }),
+                              isError: true,
+                            }),
+                          ),
+                        );
+                      toolOutput = result.output;
+                      isError = result.isError === true;
+                    }
+                  } else {
+                    const result = yield* maybeTool.value
+                      .execute(parsedArgs, { sessionId, turnId, callId: call.id })
+                      .pipe(
+                        Effect.catch((error) =>
+                          Effect.succeed({
+                            output: encodeToolOutput({ error: error.message }),
+                            isError: true,
+                          }),
+                        ),
+                      );
+                    toolOutput = result.output;
+                    isError = result.isError === true;
+                  }
+
+                  yield* emit({
+                    type: "tool_result",
+                    turnId,
+                    callId: call.id,
+                    name: toolName,
+                    output: toolOutput,
+                    isError,
+                  });
+
+                  const toolMessage: TessTraceMessage = {
+                    role: "tool",
+                    tool_call_id: call.id,
+                    name: toolName,
+                    content: toolOutput,
+                    ...(isError ? { is_error: true } : {}),
+                  };
+                  workingMessages.push(toolMessage);
+                  turnMessages.push(toolMessage);
+                  stepToolResults.push(`Tool ${toolName} returned: ${toolOutput}`);
+                }
+                // The next model step sees these results in its own conversation turn.
+                if (stepToolResults.length > 0) {
+                  stepInput = stepToolResults.join("\n\n");
+                }
+              }
+
+              if (hadDenial) {
+                outcome = "denied";
+              }
+
+              const nowIso = DateTime.formatIso(
+                DateTime.makeUnsafe(yield* Clock.currentTimeMillis),
+              );
+              const bounded =
+                workingMessages.length > MAX_SESSION_MESSAGES
+                  ? workingMessages.slice(workingMessages.length - MAX_SESSION_MESSAGES)
+                  : workingMessages;
+              yield* Ref.update(sessionsRef, (current) =>
+                new Map(current).set(sessionId, { messages: bounded, updatedAt: nowIso }),
+              );
+
+              const totalMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedMs);
+              doneEmitted = true;
+              yield* emit({
+                type: "done",
+                turnId,
+                text: finalText,
+                model: routed.model,
+                outcome,
+                metrics: {
+                  startedAt,
+                  firstTokenMs,
+                  firstSentenceMs,
+                  totalMs,
+                },
+              });
+            }).pipe(
+              Effect.catch((error) =>
+                Effect.gen(function* () {
+                  outcome = "error";
+                  yield* emit({
+                    type: "error",
+                    turnId,
+                    code: error._tag,
+                    message: error.message,
+                  });
+                }),
+              ),
+              // Its final act, so it must run to the end: the queue's last event and the trace.
+              Effect.onExit((exit) =>
+                Effect.uninterruptible(
+                  Effect.gen(function* () {
+                    if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
+                      outcome = "aborted";
+                    } else if (Exit.isFailure(exit)) {
+                      outcome = "error";
+                    }
+                    const totalMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedMs);
+                    if (!doneEmitted) {
+                      doneEmitted = true;
+                      yield* emit({
+                        type: "done",
+                        turnId,
+                        text: finalText,
+                        model: routed.model,
+                        outcome,
+                        metrics: {
+                          startedAt,
+                          firstTokenMs,
+                          firstSentenceMs,
+                          totalMs,
+                        },
+                      });
+                    }
+                    const trace: TessTurnTrace = {
+                      messages: turnMessages,
+                      tools: [...toolsUsed]
+                        .toSorted()
+                        .map((name) => ({ type: "function" as const, function: { name } })),
+                      meta: {
+                        thread_id: `tess-runtime:${sessionId}`,
+                        title: "Tess",
+                        run_id: turnId,
+                        provider_instance:
+                          config.providerMode === "subscription-cli"
+                            ? `tess-runtime:subscription-cli:${config.subscriptionProviderInstanceId.trim()}`
+                            : `tess-runtime:${config.providerMode}`,
+                        label: null,
+                        model: routed.model,
+                        outcome,
+                        ...(request.speakerSubject !== undefined
+                          ? { speaker_subject: request.speakerSubject }
+                          : {}),
+                        started_at: startedAt,
+                        first_token_ms: firstTokenMs,
+                        first_sentence_ms: firstSentenceMs,
+                        total_ms: totalMs,
+                      },
+                    };
+                    yield* clearOwnedConfirmations;
+                    // The turn itself is proof the owner is still here.
+                    yield* lifecycle.noteActivity(sessionId).pipe(Effect.ignore);
+                    yield* Ref.update(activeTurnsRef, (current) => {
+                      if (current.get(sessionId)?.turnId !== turnId) return current;
+                      const next = new Map(current);
+                      next.delete(sessionId);
+                      return next;
+                    });
+                    yield* traceRecorder
+                      .record(trace)
+                      .pipe(
+                        Effect.catch((cause) =>
+                          Effect.logWarning("Failed to write Tess turn trace.", { cause, turnId }),
+                        ),
+                      );
+                    yield* Queue.end(queue);
+                  }),
+                ),
+              ),
+            );
+
+            const fiber = yield* Effect.forkScoped(executeTurn);
+            const abortEffect = Fiber.interrupt(fiber);
+            yield* Ref.update(activeTurnsRef, (current) =>
+              new Map(current).set(sessionId, {
+                turnId,
+                sessionId,
+                abort: abortEffect,
+              }),
+            );
+            return abortEffect;
+          }),
+        );
+      }),
+    );
+
+  return TessRuntimeService.of({
+    status,
+    runTurn,
+    confirmAction,
+    abortTurn,
+    resetConversation,
+    getConversation,
+    listTraces,
+    sessionStatus,
+    maintainSession,
+    respondToSession,
+    get sessionEvents() {
+      return lifecycle.events;
+    },
+  });
+});
+
+// The startup pre-warm and the lifecycle timers live as long as the runtime does.
+export const layer = Layer.effect(TessRuntimeService, make);

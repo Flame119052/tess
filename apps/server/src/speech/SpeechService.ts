@@ -2,7 +2,10 @@ import {
   SPEECH_STREAM_MAX_CHUNK_BYTES,
   type EnvironmentSpeechModel,
   type EnvironmentSpeechModelDownload,
+  type EnvironmentPersonalSpeechModelRequest,
+  type EnvironmentPersonalSpeechModelStatus,
   type EnvironmentSpeechStatus,
+  type EnvironmentSpeechVadResult,
   type SpeechAcceleration,
   type SpeechModelUnloadTimeout,
   type SpeechTranscriptionOptions,
@@ -14,15 +17,23 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import * as ServerSettings from "../serverSettings.ts";
+import { expandHomePath } from "../os-jank.ts";
+import {
+  resolvePersonalSpeechModel,
+  type ResolvedSpeechModel,
+} from "./PersonalSpeechModelStore.ts";
 import {
   makeSpeechTextCorrector,
   normalizeSpeechCustomWords,
@@ -41,6 +52,8 @@ import { nativeSpeechLanguage } from "./nativeLanguage.ts";
 import { SILERO_VAD } from "./silero.ts";
 import { isSpeechPlatformSupported } from "./platform.ts";
 import * as SpeechModelStore from "./SpeechModelStore.ts";
+import { loadNativeVadWorker, type LoadedVadWorker } from "./vadWorker.ts";
+import * as VoiceMemoryCoordinator from "./VoiceMemoryCoordinator.ts";
 
 const SAMPLE_RATE = 16_000;
 const MAX_SPEECH_DURATION_SECONDS = 5 * 60;
@@ -143,6 +156,9 @@ export class SpeechService extends Context.Service<
       modelId: string,
     ) => Effect.Effect<Required<EnvironmentSpeechModelDownload>, SpeechError>;
     readonly selectModel: (modelId: string) => Effect.Effect<SpeechModels, SpeechError>;
+    readonly selectPersonalModel: (
+      request: EnvironmentPersonalSpeechModelRequest,
+    ) => Effect.Effect<EnvironmentSpeechStatus, SpeechError>;
     readonly cancelDownload: (modelId: string) => Effect.Effect<SpeechModels, SpeechError>;
     readonly removeModel: (modelId: string) => Effect.Effect<SpeechModels, SpeechError>;
     /** Uses catalog model files already on this machine, from a file or folder path. */
@@ -161,6 +177,9 @@ export class SpeechService extends Context.Service<
     readonly updateModelUnloadTimeout: (
       timeout: SpeechModelUnloadTimeout,
     ) => Effect.Effect<EnvironmentSpeechStatus, SpeechError>;
+    readonly detectSpeech: (
+      pcmBytes: Uint8Array,
+    ) => Effect.Effect<EnvironmentSpeechVadResult, SpeechError>;
   }
 >()("t3/speech/SpeechService") {}
 
@@ -176,8 +195,14 @@ const UNLOAD_MILLISECONDS: Record<Exclude<SpeechModelUnloadTimeout, "never">, nu
 const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
   const architecture = yield* HostProcess.Architecture;
+  const path = yield* Path.Path;
+  const fs = yield* FileSystem.FileSystem;
+  const home = yield* HostProcess.HomeDirectory;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const store = yield* SpeechModelStore.SpeechModelStore;
+  const memory = Option.getOrUndefined(
+    yield* Effect.serviceOption(VoiceMemoryCoordinator.VoiceMemoryCoordinator),
+  );
   const scope = yield* Effect.scope;
   const clock = yield* Clock.Clock;
   const now = () => clock.currentTimeMillisUnsafe();
@@ -191,6 +216,9 @@ const make = Effect.gen(function* () {
   let loadedAcceleration: string | undefined;
   let autoCpuModel: string | undefined;
   let loading: Promise<LoadedModel> | undefined;
+  let vadWorker: LoadedVadWorker | undefined;
+  let vadLoading: Promise<LoadedVadWorker> | undefined;
+  let vadActive = false;
   const discoverGpuDevices = yield* Effect.tryPromise({
     try: () => listNativeSpeechGpuDevices(),
     catch: (cause) => new SpeechOperationError({ operation: "discover GPU devices", cause }),
@@ -224,11 +252,39 @@ const make = Effect.gen(function* () {
     });
   };
 
+  const syncSttMemory = (loaded: boolean, rssBytes = 0) => {
+    if (!memory) return;
+    memory.reportSync("stt", {
+      loaded,
+      active: activeTranscriptions > 0,
+      rssBytes,
+      unload: () =>
+        Effect.promise(() => disposeModel().catch(() => undefined)).pipe(Effect.uninterruptible),
+    });
+  };
+  const syncVadMemory = (loaded: boolean, rssBytes = 0) => {
+    if (!memory) return;
+    memory.reportSync("vad", {
+      loaded,
+      active: vadActive,
+      rssBytes,
+      unload: () =>
+        Effect.promise(() => disposeVad().catch(() => undefined)).pipe(Effect.uninterruptible),
+    });
+  };
+  const disposeVad = async () => {
+    const target = vadWorker;
+    if (!target) return;
+    vadWorker = undefined;
+    await target.dispose().catch(() => undefined);
+    syncVadMemory(false, 0);
+  };
   const forgetModel = (target: LoadedModel) => {
     if (model !== target) return;
     model = undefined;
     loadedModelId = undefined;
     loadedAcceleration = undefined;
+    syncSttMemory(false, 0);
   };
   const disposeModel = async () => {
     const target = model;
@@ -255,6 +311,7 @@ const make = Effect.gen(function* () {
       clearUnloadTimer();
       lifetime.abort();
       await disposeModel();
+      await disposeVad();
     }),
   );
 
@@ -286,6 +343,90 @@ const make = Effect.gen(function* () {
 
   const selectedModel = (settings: SettingsSnapshot): SpeechModel =>
     getSpeechModel(settings.speechModelId) ?? getSpeechModel(DEFAULT_SPEECH_MODEL_ID)!;
+
+  type ActiveSpeechModel = {
+    readonly definition: SpeechModel;
+    readonly catalogDefinition: SpeechModel;
+    readonly resolution: ResolvedSpeechModel;
+    readonly personalStatus: EnvironmentPersonalSpeechModelStatus;
+    readonly modelPath: Effect.Effect<string, SpeechError>;
+  };
+
+  let personalResolutionCache:
+    | { readonly key: string; readonly resolution: ResolvedSpeechModel }
+    | undefined;
+
+  const resolveActiveModel = Effect.fn("SpeechService.resolveActiveModel")(function* (
+    settings: SettingsSnapshot,
+  ): Effect.fn.Return<ActiveSpeechModel, SpeechError> {
+    const catalogDefinition = selectedModel(settings);
+    const personal = settings.speechPersonalModel ?? {
+      enabled: false,
+      modelPath: "",
+      expectedSha256: "",
+    };
+    const expandedPath = personal.modelPath.trim()
+      ? yield* expandHomePath(personal.modelPath.trim()).pipe(
+          Effect.provideService(Path.Path, path),
+          Effect.provideService(HostProcess.HomeDirectory, home),
+          Effect.mapError(
+            (cause) => new SpeechOperationError({ operation: "personal model path", cause }),
+          ),
+        )
+      : personal.modelPath;
+    let statKey = "missing";
+    if (expandedPath) {
+      const stat = yield* fs.stat(expandedPath).pipe(Effect.orElseSucceed(() => undefined));
+      const modifiedAt = stat && Option.isSome(stat.mtime) ? stat.mtime.value.getTime() : 0;
+      if (stat?.type === "File") statKey = `${stat.size}:${modifiedAt}`;
+    }
+    const cacheKey = [
+      personal.enabled,
+      expandedPath,
+      personal.expectedSha256,
+      catalogDefinition.id,
+      statKey,
+    ].join("\0");
+    if (personalResolutionCache?.key !== cacheKey) {
+      personalResolutionCache = {
+        key: cacheKey,
+        resolution: resolvePersonalSpeechModel({
+          enabled: personal.enabled,
+          id: "tess-personal-parakeet",
+          label: "Tess personal Parakeet",
+          localPath: expandedPath,
+          expectedSha256: personal.expectedSha256,
+          fallbackCatalogId: catalogDefinition.id,
+        }),
+      };
+    }
+    const resolution = personalResolutionCache.resolution;
+    const active = resolution.source === "personal_local_gguf" && resolution.resolvedPath !== null;
+    const definition = active
+      ? {
+          ...catalogDefinition,
+          id: `${resolution.activeModelId}@${resolution.sha256?.slice(0, 12) ?? "unverified"}`,
+          name: "Tess personal Parakeet",
+        }
+      : catalogDefinition;
+    return {
+      definition,
+      catalogDefinition,
+      resolution,
+      personalStatus: {
+        enabled: personal.enabled,
+        modelPath: personal.modelPath,
+        expectedSha256: personal.expectedSha256,
+        activeSource: resolution.source,
+        resolvedPath: resolution.resolvedPath,
+        actualSha256: resolution.sha256,
+        fallbackReason: resolution.fallbackReason,
+      },
+      modelPath: active
+        ? Effect.succeed(resolution.resolvedPath!)
+        : installedModelPath(catalogDefinition),
+    };
+  });
 
   let silenceRetryAt = 0;
   const acquireSilenceModel = Effect.fn("SpeechService.acquireSilenceModel")(function* (
@@ -387,6 +528,7 @@ const make = Effect.gen(function* () {
         model = loaded;
         loadedModelId = definition.id;
         loadedAcceleration = acceleration;
+        syncSttMemory(true, loaded.rssBytes?.() ?? definition.size);
         scheduleUnload();
         return loaded;
       },
@@ -457,10 +599,14 @@ const make = Effect.gen(function* () {
 
   const currentStatus = Effect.fn("SpeechService.currentStatus")(function* (
     settings: SettingsSnapshot,
-  ): Effect.fn.Return<EnvironmentSpeechStatus> {
+  ): Effect.fn.Return<EnvironmentSpeechStatus, SpeechError> {
     if (unsupportedReason) return { supported: false, reason: unsupportedReason };
-    const definition = selectedModel(settings);
-    const ready = yield* store.isReady(definition);
+    const active = yield* resolveActiveModel(settings);
+    const definition = active.definition;
+    const ready =
+      active.resolution.source === "personal_local_gguf"
+        ? true
+        : yield* store.isReady(active.catalogDefinition);
     const gpuDevices = yield* discoverGpuDevices.pipe(Effect.orElseSucceed(() => []));
     const autoUsesCpu =
       gpuDevices.length === 0 ||
@@ -488,6 +634,7 @@ const make = Effect.gen(function* () {
           : "accelerated",
       modelUnloadTimeout: settings.speechModelUnloadTimeout,
       gpuDevices,
+      personalModel: active.personalStatus,
     };
   });
 
@@ -561,15 +708,18 @@ const make = Effect.gen(function* () {
 
   const prepareModel = readSettings("model preparation").pipe(
     Effect.flatMap((settings) =>
+      resolveActiveModel(settings).pipe(Effect.map((active) => [settings, active] as const)),
+    ),
+    Effect.flatMap(([settings, active]) =>
       exclusive(
         "model preparation",
         requireSupported.pipe(
-          Effect.andThen(installedModelPath(selectedModel(settings))),
+          Effect.andThen(active.modelPath),
           Effect.flatMap((modelPath) =>
             attempt("model preparation", (signal) =>
               loadModel(
                 modelPath,
-                selectedModel(settings),
+                active.definition,
                 AbortSignal.any([signal, lifetime.signal]),
                 settings.speechAcceleration,
               ),
@@ -609,14 +759,19 @@ const make = Effect.gen(function* () {
           });
           if (pcm.length === 0) return "";
           activeTranscriptions += 1;
+          if (memory) yield* memory.setActive("stt", true);
           return yield* Effect.gen(function* () {
-            const definition = selectedModel(settings);
+            const active = yield* resolveActiveModel(settings);
+            const definition = active.definition;
+            if (memory && (!model || loadedModelId !== definition.id)) {
+              yield* memory.reserveBudget("stt", definition.size + 64 * 1_024 * 1_024);
+            }
             const language = effectiveSpeechLanguage(definition, options.speechLanguage);
             const translateToEnglish =
               options.speechTranslateToEnglish &&
               definition.supportsTranslation &&
               language !== "en";
-            const modelPath = yield* installedModelPath(definition);
+            const modelPath = yield* active.modelPath;
             const loaded = yield* Effect.tryPromise({
               try: (signal) =>
                 loadModel(
@@ -696,6 +851,8 @@ const make = Effect.gen(function* () {
             Effect.ensuring(
               Effect.sync(() => {
                 activeTranscriptions -= 1;
+                if (model) syncSttMemory(true, model.rssBytes?.() ?? 0);
+                else if (memory) memory.setActiveSync("stt", activeTranscriptions > 0);
               }),
             ),
           );
@@ -756,13 +913,17 @@ const make = Effect.gen(function* () {
       }),
     );
     const settings = yield* readSettings(operation);
-    const definition = selectedModel(settings);
+    const active = yield* resolveActiveModel(settings);
+    const definition = active.definition;
     const language = effectiveSpeechLanguage(definition, options.speechLanguage);
     const dictionary = normalizeSpeechCustomWords(options.speechCustomWords);
     const customWords = dictionary.map(({ term }) => term);
     const recognitionWords = speechRecognitionWords(options.speechHints, customWords);
     let correct = makeSpeechTextCorrector(customWords, dictionary);
-    const modelPath = yield* installedModelPath(definition);
+    const modelPath = yield* active.modelPath;
+    if (memory && (!model || loadedModelId !== definition.id)) {
+      yield* memory.reserveBudget("stt", definition.size + 64 * 1_024 * 1_024);
+    }
     let streamModel = yield* attempt(operation, () =>
       loadModel(modelPath, definition, signal, settings.speechAcceleration),
     );
@@ -925,6 +1086,22 @@ const make = Effect.gen(function* () {
         }),
       ).pipe(Effect.andThen(modelsEffect)),
     ),
+    selectPersonalModel: Effect.fn("SpeechService.selectPersonalModel")(function* (request) {
+      yield* exclusive(
+        "personal model selection",
+        Effect.gen(function* () {
+          yield* attempt("personal model selection", () => disposeModel());
+          yield* writeSettings("personal model selection", {
+            speechPersonalModel: {
+              enabled: request.enabled,
+              modelPath: request.modelPath,
+              expectedSha256: request.expectedSha256,
+            },
+          });
+        }),
+      );
+      return yield* freshStatus("personal model selection");
+    }),
     cancelDownload: Effect.fn("SpeechService.cancelDownload")((modelId) =>
       Effect.suspend(() =>
         downloading?.modelId === modelId
@@ -983,6 +1160,63 @@ const make = Effect.gen(function* () {
         Effect.andThen(freshStatus("model unload timeout update")),
       ),
     ),
+    detectSpeech: Effect.fn("SpeechService.detectSpeech")(function* (pcmBytes) {
+      yield* requireSupported;
+      const pcm = yield* Effect.try({
+        try: () => decodeSpeechPcm(pcmBytes),
+        catch: (cause) => speechError("vad", cause),
+      });
+      if (pcm.length === 0) {
+        return { hasSpeech: false, maxProbability: 0, speechFrames: 0, totalFrames: 0 };
+      }
+      const vadPath = yield* acquireSilenceModel("recording");
+      if (!vadPath) {
+        // Fallback energy check when Silero weights cannot be downloaded.
+        let peak = 0;
+        for (const sample of pcm) {
+          const abs = Math.abs(sample);
+          if (abs > peak) peak = abs;
+        }
+        return {
+          hasSpeech: peak > 0.04,
+          maxProbability: Math.min(1, peak * 4),
+          speechFrames: peak > 0.04 ? 1 : 0,
+          totalFrames: Math.max(1, Math.ceil(pcm.length / 512)),
+        };
+      }
+      vadActive = true;
+      if (memory) yield* memory.setActive("vad", true);
+      return yield* Effect.tryPromise({
+        try: async (signal) => {
+          let active = vadWorker;
+          if (!active) {
+            if (!vadLoading) {
+              vadLoading = loadNativeVadWorker(vadPath, AbortSignal.any([signal, lifetime.signal]));
+            }
+            try {
+              active = await vadLoading;
+              vadWorker = active;
+            } finally {
+              vadLoading = undefined;
+            }
+          }
+          const result = await active.detect(pcm);
+          syncVadMemory(true, active.rssBytes());
+          return result;
+        },
+        catch: (cause) => {
+          void disposeVad();
+          return speechError("vad", cause);
+        },
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            vadActive = false;
+            if (memory) memory.setActiveSync("vad", false);
+          }),
+        ),
+      );
+    }),
   });
 });
 

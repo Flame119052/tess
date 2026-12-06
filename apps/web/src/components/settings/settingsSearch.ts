@@ -703,6 +703,24 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("test voice speech model transcription recognition")],
   },
   {
+    id: "tess-wake-word",
+    title: msg("Tess Voice & Wake Word"),
+    to: "/settings/voice",
+    searchTerms: [msg("tess wake word hud voice coordinator hands-free silero vad")],
+  },
+  {
+    id: "tess-tts",
+    title: msg("Local Voice Output (TTS)"),
+    to: "/settings/voice",
+    searchTerms: [msg("tts text to speech kokoro kitten voice output speaking rate")],
+  },
+  {
+    id: "tess-voice-memory",
+    title: msg("Combined voice memory"),
+    to: "/settings/voice",
+    searchTerms: [msg("voice memory ram rss budget unload stt tts vad")],
+  },
+  {
     id: "auto-settle-inactive-threads",
     title: msg("Auto-settle inactive threads"),
     to: "/settings/threads",

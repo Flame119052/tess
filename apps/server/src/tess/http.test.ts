@@ -1,0 +1,602 @@
+import { describe, expect, it } from "@effect/vitest";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import * as NodePath from "@effect/platform-node/NodePath";
+import {
+  AuthOrchestrationReadScope,
+  AuthOrchestrationOperateScope,
+  AuthSessionId,
+  type AuthEnvironmentScope,
+  TESS_RUNTIME_ABORT_PATH,
+  TESS_RUNTIME_CONFIRM_PATH,
+  TESS_RUNTIME_RESET_PATH,
+  TESS_RUNTIME_SESSION_EVENTS_PATH,
+  TESS_RUNTIME_SESSION_MAINTAIN_PATH,
+  TESS_RUNTIME_SESSION_RESPOND_PATH,
+  TESS_RUNTIME_STATUS_PATH,
+  TESS_RUNTIME_TRACES_PATH,
+  TESS_RUNTIME_TURN_PATH,
+} from "@t3tools/contracts";
+import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import { HttpClient, HttpClientResponse } from "effect/http";
+import * as HttpRouter from "effect/http/HttpRouter";
+
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as TessHttp from "./http.ts";
+import * as TessModelClient from "./TessModelClient.ts";
+import * as TessRuntimeService from "./TessRuntimeService.ts";
+import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
+import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
+import * as TessToolRegistry from "./TessToolRegistry.ts";
+import * as TessTraceRecorder from "./TessTraceRecorder.ts";
+
+interface Reply {
+  /** One model response's SSE frames, as the provider would send them. */
+  readonly frames: ReadonlyArray<unknown>;
+  /** Leaves the response open, as a model that is still generating. */
+  readonly holdOpen?: boolean;
+}
+
+const sseBody = (frames: ReadonlyArray<unknown>) =>
+  frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join("");
+
+const delta = (content: string) => ({ choices: [{ delta: { content } }] });
+const callDelta = (name: string, args: string) => ({
+  choices: [
+    { delta: { tool_calls: [{ index: 0, id: "call-1", function: { name, arguments: args } }] } },
+  ],
+});
+const finished = { choices: [{ delta: {}, finish_reason: "stop" }] };
+
+const destructiveTool: TessToolRegistry.TessToolDefinition = {
+  name: "delete_thread",
+  description: "Permanently deletes a thread.",
+  parameters: {
+    type: "object",
+    properties: { threadId: { type: "string" } },
+    required: ["threadId"],
+    additionalProperties: false,
+  },
+  riskLevel: "destructive",
+  describeConfirmation: (args) => `Delete thread ${String(args.threadId)}?`,
+  execute: (args) =>
+    Effect.succeed({ output: JSON.stringify({ deleted: true, threadId: args.threadId }) }),
+};
+
+const layerAuth = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
+  Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+    authenticateHttpRequest: () =>
+      Effect.succeed({
+        sessionId: AuthSessionId.make("session-1"),
+        subject: "test-client",
+        method: "bearer-access-token" as const,
+        scopes,
+      }),
+  });
+
+const layerUnauthenticated = Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+  authenticateHttpRequest: () =>
+    Effect.fail(new EnvironmentAuth.ServerAuthMissingCredentialError()),
+});
+
+/** A provider that speaks the OpenAI streaming shape, one scripted response per call. */
+const layerProvider = (replies: ReadonlyArray<Reply>) =>
+  Layer.effect(
+    HttpClient.HttpClient,
+    Effect.gen(function* () {
+      const remaining = yield* Effect.sync(() => [...replies]);
+      return HttpClient.make((request) => {
+        const reply = remaining.shift();
+        if (reply === undefined) {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(request, new Response("no more replies", { status: 500 })),
+          );
+        }
+        const body = new TextEncoder().encode(sseBody(reply.frames));
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(body);
+            if (reply.holdOpen !== true) controller.close();
+          },
+        });
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(stream, {
+              status: 200,
+              headers: { "content-type": "text/event-stream" },
+            }),
+          ),
+        );
+      });
+    }),
+  );
+
+type StreamEvent = Record<string, unknown> & { readonly type: string };
+
+/** Reads `data:` frames from a turn response, one call at a time. */
+const readSse = (response: Response) => {
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const next = async (): Promise<StreamEvent | null> => {
+    for (;;) {
+      const boundary = buffer.indexOf("\n\n");
+      if (boundary >= 0) {
+        const frame = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        const data = frame
+          .split("\n")
+          .find((line) => line.startsWith("data: "))
+          ?.slice("data: ".length);
+        if (data === undefined) continue;
+        return JSON.parse(data) as StreamEvent;
+      }
+      const chunk = await reader.read();
+      if (chunk.done) return null;
+      buffer += decoder.decode(chunk.value, { stream: true });
+    }
+  };
+  return { next };
+};
+
+interface Served {
+  readonly call: (path: string, init?: RequestInit) => Promise<Response>;
+  readonly tracesPath: string;
+}
+
+const withServer = <A, E, R>(
+  input: {
+    readonly replies: ReadonlyArray<Reply>;
+    readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
+    readonly enabled?: boolean;
+    readonly unauthenticated?: boolean;
+  },
+  body: (served: Served) => Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "tess-http-" });
+    const tracesPath = `${directory}/traces.jsonl`;
+    const layerRuntime = TessRuntimeService.layer.pipe(
+      Layer.provide(TessModelClient.layer),
+      Layer.provide(
+        TessToolRegistry.layerWithTools([
+          TessToolRegistry.makeGetCurrentTimeTool(),
+          destructiveTool,
+        ]),
+      ),
+      Layer.provide(TessTraceRecorder.layerWithPath(tracesPath)),
+      // The idle window the session routes drive, and a driver that never opens a CLI here.
+      Layer.provide(
+        TessSessionLifecycle.layerWithConfig(
+          Effect.succeed({ inactivityTimeoutMs: 900_000, endPromptGraceMs: 25_000 }),
+        ),
+      ),
+      Layer.provide(
+        TessSubscriptionAdapter.layerWithDriver({
+          describe: () =>
+            Effect.fail(
+              new TessSubscriptionAdapter.TessSubscriptionError({
+                code: "not_configured",
+                detail: "no provider instance is connected",
+              }),
+            ),
+          openSession: () =>
+            Effect.fail(
+              new TessSubscriptionAdapter.TessSubscriptionError({
+                code: "not_configured",
+                detail: "no provider instance is connected",
+              }),
+            ),
+        }),
+      ),
+      Layer.provide(
+        ServerSettings.layerTest({
+          tessRuntime: {
+            enabled: input.enabled ?? true,
+            baseUrl: "https://api.test/v1",
+            model: "test-model",
+            fastModel: "test-fast-model",
+          },
+        }),
+      ),
+      Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+    );
+    const layerRoutes = TessHttp.layer.pipe(
+      Layer.provideMerge(layerRuntime),
+      Layer.provideMerge(
+        input.unauthenticated === true
+          ? layerUnauthenticated
+          : layerAuth(input.scopes ?? [AuthOrchestrationOperateScope]),
+      ),
+      Layer.provideMerge(layerProvider(input.replies)),
+      // `toWebHandler` builds its layer up front, so the handler carries its own host services.
+      Layer.provideMerge(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer)),
+    );
+    const served = yield* Effect.acquireRelease(
+      Effect.sync(() => HttpRouter.toWebHandler(layerRoutes, { disableLogger: true })),
+      (current) => Effect.promise(() => current.dispose()),
+    );
+    return yield* body({
+      call: (path, init) => served.handler(new Request(`http://localhost${path}`, init)),
+      tracesPath,
+    });
+  }).pipe(
+    Effect.scoped,
+    // The route handler only needs the host services its trace log and temp folder use.
+    Effect.provide(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer)),
+  );
+
+const postJson = (path: string, body: unknown, call: Served["call"]) =>
+  call(path, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+const readAll = async (response: Response): Promise<ReadonlyArray<StreamEvent>> => {
+  const stream = readSse(response);
+  const events: StreamEvent[] = [];
+  for (;;) {
+    const event = await stream.next();
+    if (event === null) return events;
+    events.push(event);
+  }
+};
+
+describe("Tess runtime routes", () => {
+  it.effect("reports the runtime's status to an authenticated client", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() => call(TESS_RUNTIME_STATUS_PATH));
+        expect(response.status).toBe(200);
+        const status = (yield* Effect.promise(() => response.json())) as Record<string, unknown>;
+        expect(status).toMatchObject({
+          enabled: true,
+          configured: true,
+          providerMode: "openai-compatible",
+          model: "test-model",
+          fastModel: "test-fast-model",
+          activeTurnId: null,
+          messageCount: 0,
+          pendingConfirmations: [],
+          subscription: {
+            providerInstanceId: "",
+            model: "test-model",
+            ready: false,
+            warmSessionCount: 0,
+          },
+          session: {
+            sessionId: "default",
+            state: "active",
+            maintainSession: false,
+            idleMs: 0,
+            inactivityTimeoutMs: 900_000,
+            endPromptGraceMs: 25_000,
+            promptExpiresAt: null,
+          },
+        });
+        expect(status.toolNames).toContain("get_current_time");
+      }),
+    ),
+  );
+
+  it.effect("refuses a client without the orchestrate scope", () =>
+    withServer({ replies: [], scopes: [AuthOrchestrationReadScope] }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() => call(TESS_RUNTIME_STATUS_PATH));
+        expect(response.status).toBe(403);
+        expect(yield* Effect.promise(() => response.json())).toEqual({
+          error: "scope_required",
+        });
+        const turn = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_TURN_PATH, { input: "hello" }, call),
+        );
+        expect(turn.status).toBe(403);
+      }),
+    ),
+  );
+
+  it.effect("refuses an unauthenticated client before reading the body", () =>
+    withServer({ replies: [], unauthenticated: true }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_TURN_PATH, { input: "hello" }, call),
+        );
+        expect(response.status).toBe(401);
+        expect(yield* Effect.promise(() => response.json())).toEqual({ error: "unauthorized" });
+      }),
+    ),
+  );
+
+  it.effect("streams a tool-calling turn to the client as server-sent events", () =>
+    withServer(
+      {
+        replies: [
+          {
+            frames: [delta("Checking. "), callDelta("get_current_time", "{}"), finished],
+          },
+          { frames: [delta("It is 3:15 PM."), finished] },
+        ],
+      },
+      ({ call }) =>
+        Effect.gen(function* () {
+          const response = yield* Effect.promise(() =>
+            postJson(TESS_RUNTIME_TURN_PATH, { input: "What time is it?" }, call),
+          );
+          expect(response.status).toBe(200);
+          expect(response.headers.get("content-type")).toContain("text/event-stream");
+          const events = yield* Effect.promise(() => readAll(response));
+          const types = events.map((event) => event.type);
+          expect(types).toContain("tool_call");
+          expect(types).toContain("tool_result");
+          expect(types.at(-1)).toBe("done");
+          expect(
+            events.filter((event) => event.type === "sentence").map((event) => event.text),
+          ).toEqual(["Checking.", "It is 3:15 PM."]);
+          expect(events.at(-1)).toMatchObject({
+            type: "done",
+            model: "test-fast-model",
+            outcome: "completed",
+            metrics: { firstSentenceMs: expect.any(Number) },
+          });
+        }),
+    ),
+  );
+
+  it.effect("answers a paused destructive action through the confirm route", () =>
+    withServer(
+      {
+        replies: [
+          {
+            frames: [callDelta("delete_thread", '{"threadId":"thread-1"}'), finished],
+          },
+          { frames: [delta("Deleted it."), finished] },
+        ],
+      },
+      ({ call }) =>
+        Effect.gen(function* () {
+          const response = yield* Effect.promise(() =>
+            postJson(TESS_RUNTIME_TURN_PATH, { input: "Delete thread one" }, call),
+          );
+          const stream = readSse(response);
+          const events: StreamEvent[] = [];
+          const paused = yield* Effect.promise(async () => {
+            for (;;) {
+              const event = await stream.next();
+              if (event === null) return null;
+              events.push(event);
+              if (event.type === "confirmation_required") return event;
+            }
+          });
+          expect(paused).toMatchObject({ toolName: "delete_thread" });
+
+          const confirmed = yield* Effect.promise(() =>
+            postJson(
+              TESS_RUNTIME_CONFIRM_PATH,
+              { confirmationId: paused!.confirmationId, approved: true },
+              call,
+            ),
+          );
+          expect(yield* Effect.promise(() => confirmed.json())).toEqual({ resolved: true });
+
+          const rest = yield* Effect.promise(async () => {
+            const collected: StreamEvent[] = [];
+            for (;;) {
+              const event = await stream.next();
+              if (event === null) return collected;
+              collected.push(event);
+            }
+          });
+          const all = [...events, ...rest];
+          const result = all.find((event) => event.type === "tool_result");
+          expect(JSON.parse(String(result?.output))).toEqual({
+            deleted: true,
+            threadId: "thread-1",
+          });
+          expect(all.at(-1)).toMatchObject({ type: "done", outcome: "completed" });
+        }),
+    ),
+  );
+
+  it.effect("ends a streaming turn when the client aborts it", () =>
+    // The sentence is confirmed by the text that follows it, and the model never finishes.
+    withServer(
+      {
+        replies: [
+          {
+            frames: [delta("It is 3:15 PM."), delta(" Shall I check the threads?")],
+            holdOpen: true,
+          },
+        ],
+      },
+      ({ call }) =>
+        Effect.gen(function* () {
+          const response = yield* Effect.promise(() =>
+            postJson(TESS_RUNTIME_TURN_PATH, { input: "What time is it?" }, call),
+          );
+          const stream = readSse(response);
+          const firstSentence = yield* Effect.promise(async () => {
+            for (;;) {
+              const event = await stream.next();
+              if (event === null || event.type === "sentence") return event;
+            }
+          });
+          expect(firstSentence).toMatchObject({ type: "sentence", text: "It is 3:15 PM." });
+
+          const aborted = yield* Effect.promise(() =>
+            postJson(TESS_RUNTIME_ABORT_PATH, { sessionId: "default" }, call),
+          );
+          expect(yield* Effect.promise(() => aborted.json())).toEqual({ aborted: true });
+
+          const rest = yield* Effect.promise(async () => {
+            const collected: StreamEvent[] = [];
+            for (;;) {
+              const event = await stream.next();
+              if (event === null) return collected;
+              collected.push(event);
+            }
+          });
+          expect(rest.at(-1)).toMatchObject({ type: "done", outcome: "aborted" });
+        }),
+    ),
+  );
+
+  it.effect("refuses a turn with a reason instead of a stream while the runtime is off", () =>
+    withServer({ replies: [], enabled: false }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_TURN_PATH, { input: "hello" }, call),
+        );
+        expect(response.status).toBe(409);
+        expect(yield* Effect.promise(() => response.json())).toEqual({ error: "disabled" });
+      }),
+    ),
+  );
+
+  it.effect("rejects a turn whose input is empty", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_TURN_PATH, { input: "" }, call),
+        );
+        expect(response.status).toBe(400);
+        expect(yield* Effect.promise(() => response.json())).toEqual({
+          error: "invalid_request",
+        });
+      }),
+    ),
+  );
+
+  it.effect("reports the turn's trace and clears the conversation on reset", () =>
+    withServer(
+      { replies: [{ frames: [delta("Hello there."), finished] }] },
+      ({ call, tracesPath }) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const turn = yield* Effect.promise(() =>
+            postJson(TESS_RUNTIME_TURN_PATH, { input: "Hi" }, call),
+          );
+          yield* Effect.promise(() => readAll(turn));
+
+          const traces = yield* Effect.promise(() =>
+            call(`${TESS_RUNTIME_TRACES_PATH}?limit=5`).then((response) => response.json()),
+          );
+          // "Hi" is a simple utterance, so the fast route answers it with the fast model.
+          expect(traces).toMatchObject({
+            traces: [{ meta: { model: "test-fast-model", outcome: "completed" } }],
+          });
+          expect((yield* fs.readFileString(tracesPath)).trim().split("\n")).toHaveLength(1);
+
+          const reset = yield* Effect.promise(() => postJson(TESS_RUNTIME_RESET_PATH, {}, call));
+          expect(yield* Effect.promise(() => reset.json())).toEqual({ cleared: true });
+          const status = yield* Effect.promise(() =>
+            call(TESS_RUNTIME_STATUS_PATH).then((response) => response.json()),
+          );
+          expect(status).toMatchObject({ messageCount: 0 });
+        }),
+    ),
+  );
+
+  it.effect("pins and releases the session through the maintain route", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const pinned = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_SESSION_MAINTAIN_PATH, { maintainSession: true }, call),
+        );
+        expect(pinned.status).toBe(200);
+        expect(yield* Effect.promise(() => pinned.json())).toMatchObject({
+          sessionId: "default",
+          maintainSession: true,
+          session: { maintainSession: true, state: "active" },
+        });
+
+        const released = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_SESSION_MAINTAIN_PATH, { maintainSession: false }, call),
+        );
+        expect(yield* Effect.promise(() => released.json())).toMatchObject({
+          maintainSession: false,
+        });
+      }),
+    ),
+  );
+
+  it.effect("answers the end-of-session prompt by action or by what was said", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const kept = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_SESSION_RESPOND_PATH, { action: "keep" }, call),
+        );
+        expect(kept.status).toBe(200);
+        expect(yield* Effect.promise(() => kept.json())).toMatchObject({
+          sessionId: "default",
+          action: "keep",
+          state: "active",
+          ended: false,
+        });
+
+        const spoken = yield* Effect.promise(() =>
+          postJson(
+            TESS_RUNTIME_SESSION_RESPOND_PATH,
+            { utterance: "You can wrap up when idle." },
+            call,
+          ),
+        );
+        expect(yield* Effect.promise(() => spoken.json())).toMatchObject({
+          action: "end",
+          state: "ended",
+          ended: true,
+        });
+
+        // Neither a decision nor a reply: nothing to act on.
+        const empty = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_SESSION_RESPOND_PATH, {}, call),
+        );
+        expect(empty.status).toBe(400);
+        expect(yield* Effect.promise(() => empty.json())).toEqual({ error: "invalid_request" });
+
+        const malformed = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_SESSION_RESPOND_PATH, { action: "maybe" }, call),
+        );
+        expect(malformed.status).toBe(400);
+
+        const status = yield* Effect.promise(() =>
+          call(TESS_RUNTIME_STATUS_PATH).then((response) => response.json()),
+        );
+        expect(status).toMatchObject({ session: { state: "ended" } });
+      }),
+    ),
+  );
+
+  it.effect("holds the session lifecycle open as server-sent events", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() => call(TESS_RUNTIME_SESSION_EVENTS_PATH));
+        expect(response.status).toBe(200);
+        expect(response.headers.get("content-type")).toContain("text/event-stream");
+        yield* Effect.promise(() => response.body!.cancel());
+      }),
+    ),
+  );
+
+  it.effect("refuses the session routes to a client without the orchestrate scope", () =>
+    withServer({ replies: [], scopes: [AuthOrchestrationReadScope] }, ({ call }) =>
+      Effect.gen(function* () {
+        const maintain = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_SESSION_MAINTAIN_PATH, { maintainSession: true }, call),
+        );
+        expect(maintain.status).toBe(403);
+        const respond = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_SESSION_RESPOND_PATH, { action: "keep" }, call),
+        );
+        expect(respond.status).toBe(403);
+        const events = yield* Effect.promise(() => call(TESS_RUNTIME_SESSION_EVENTS_PATH));
+        expect(events.status).toBe(403);
+      }),
+    ),
+  );
+});

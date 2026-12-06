@@ -7,6 +7,7 @@ import { buttonVariants } from "./button";
 import { renderClosingPositioner } from "./closing-positioner";
 import { Input, type InputProps } from "./input";
 import { Spinner } from "./spinner";
+import { usePortalContainer } from "./portal-container";
 
 const Menu = MenuPrimitive.Root;
 
@@ -41,7 +42,7 @@ function MenuPopup({
   width?: "default" | "content";
 }) {
   return (
-    <MenuPrimitive.Portal keepMounted={keepMounted}>
+    <MenuPrimitive.Portal keepMounted={keepMounted} container={usePortalContainer()}>
       <MenuPrimitive.Positioner
         align={align}
         alignOffset={alignOffset}

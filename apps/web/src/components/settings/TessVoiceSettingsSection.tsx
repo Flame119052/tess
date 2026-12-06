@@ -1,0 +1,506 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  cancelEnvironmentTtsModelDownload,
+  downloadEnvironmentTtsModel,
+  getEnvironmentTtsModels,
+  getEnvironmentTtsStatus,
+  removeEnvironmentTtsModel,
+  selectEnvironmentTtsModel,
+  unloadEnvironmentVoiceModels,
+  updateEnvironmentTtsSettings,
+} from "@t3tools/client-runtime/voice-input";
+import type { PreparedConnection } from "@t3tools/client-runtime/connection";
+import {
+  AuthSettingsWriteScope,
+  type EnvironmentTtsModel,
+  type EnvironmentTtsStatus,
+  type WakeWordSensitivity,
+} from "@t3tools/contracts";
+import { speechModelDownloadPercent } from "@t3tools/shared/speech";
+import { T, useGT, Var } from "gt-react";
+import {
+  CheckIcon,
+  DownloadIcon,
+  PlayIcon,
+  RefreshCwIcon,
+  Trash2Icon,
+  Volume2Icon,
+  XIcon,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+
+import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
+import { useStableCallback } from "../../hooks/useStableCallback";
+import { m } from "../../i18n/messages";
+import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
+import { TtsPlaybackController } from "../../speech/ttsPlayback";
+import { useEnvironmentScope } from "../../state/session";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Switch } from "../ui/switch";
+import { toastManager } from "../ui/toast";
+import { SettingsRow, SettingsSection } from "./settingsLayout";
+import { TessVoiceCalibrationRow } from "./TessVoiceCalibration";
+import { useSearchableSetting } from "./settingsSearch";
+
+const formatMb = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MB`;
+
+const RATE_OPTIONS = [0.85, 0.95, 1.0, 1.1, 1.25, 1.4] as const;
+
+export function TessVoiceSettingsSection({
+  prepared,
+}: {
+  readonly prepared: PreparedConnection | null;
+}) {
+  const gt = useGT();
+  const setting = useSearchableSetting();
+  const clientSettings = useClientSettings();
+  const canManage = useEnvironmentScope(prepared?.environmentId ?? null, AuthSettingsWriteScope);
+
+  const [status, setStatus] = useState<EnvironmentTtsStatus | null>(null);
+  const [models, setModels] = useState<readonly EnvironmentTtsModel[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [testingVoice, setTestingVoice] = useState(false);
+  const [requestedDownload, setRequestedDownload] = useState<string | null>(null);
+
+  const ttsPlayerRef = useRef<TtsPlaybackController | null>(null);
+
+  const refresh = useStableCallback(async (connection: PreparedConnection) => {
+    const [nextStatus, nextModels] = await Promise.all([
+      runEnvironmentSpeech(getEnvironmentTtsStatus(connection)).catch(() => null),
+      runEnvironmentSpeech(getEnvironmentTtsModels(connection)).catch(() => null),
+    ]);
+    if (nextStatus) setStatus(nextStatus);
+    if (nextModels) setModels(nextModels.models);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches TTS catalog and live memory telemetry when environment connects
+  useEffect(() => {
+    if (!prepared) return;
+    void refresh(prepared);
+  }, [prepared, refresh]);
+
+  const activeStatus = prepared ? status : null;
+  const activeModels = prepared ? models : [];
+
+  const downloading =
+    requestedDownload !== null ||
+    activeModels.some((model) => model.state === "downloading" || model.state === "verifying");
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls download progress while a TTS model download is active
+  useEffect(() => {
+    if (!prepared || !downloading) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const poll = async () => {
+      await refresh(prepared);
+      if (!cancelled) timer = window.setTimeout(() => void poll(), 1_000);
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [downloading, prepared, refresh]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- disposes preview audio player on unmount
+  useEffect(() => {
+    return () => {
+      ttsPlayerRef.current?.dispose();
+      ttsPlayerRef.current = null;
+    };
+  }, []);
+
+  const runAction = async (label: string, work: () => Promise<unknown>, downloadId?: string) => {
+    if (!prepared || !canManage) return;
+    if (downloadId) setRequestedDownload(downloadId);
+    else setBusy(true);
+    const failed = await work().then(
+      () => null,
+      (error: unknown) => error,
+    );
+    if (failed) {
+      toastManager.add({
+        type: "error",
+        title: label,
+        description:
+          failed instanceof Error
+            ? (thrownErrorMessage(failed, m) ?? failed.message)
+            : String(failed),
+      });
+    }
+    if (downloadId) setRequestedDownload(null);
+    else setBusy(false);
+    await refresh(prepared);
+  };
+
+  const testVoice = async () => {
+    if (!ttsPlayerRef.current) ttsPlayerRef.current = new TtsPlaybackController();
+    setTestingVoice(true);
+    await ttsPlayerRef.current
+      .speak("Hey, I'm Tess. Your local voice pipeline is ready.", {
+        prepared,
+        ...(activeStatus?.supported
+          ? { voiceId: activeStatus.voiceId, rate: activeStatus.rate }
+          : {}),
+      })
+      .catch(() => undefined);
+    setTestingVoice(false);
+    if (prepared) await refresh(prepared);
+  };
+
+  const supported = activeStatus?.supported ? activeStatus : null;
+  const memory = supported?.memory ?? null;
+  const memoryPercent = memory
+    ? Math.min(100, Math.round((memory.totalRssBytes / Math.max(1, memory.budgetBytes)) * 100))
+    : 0;
+  const controlsDisabled = busy || downloading || !canManage;
+
+  const sensitivityLabels: Record<WakeWordSensitivity, string> = {
+    low: gt("Low (strict)"),
+    balanced: gt("Balanced"),
+    high: gt("High (tolerant)"),
+  };
+
+  return (
+    <>
+      <SettingsSection id="tess-voice-coordinator" title={gt("Tess Voice & Wake Word")}>
+        <SettingsRow
+          {...setting("tess-wake-word")}
+          title={gt("Tess Voice HUD")}
+          description={gt(
+            "Show the floating Tess coordinator bar (toggle anytime with Mod+Shift+V).",
+          )}
+          control={
+            <Switch
+              aria-label={gt("Tess Voice HUD")}
+              checked={clientSettings.tessVoiceHudEnabled}
+              onCheckedChange={(checked) =>
+                void updateClientSettings({ tessVoiceHudEnabled: checked })
+              }
+            />
+          }
+        />
+        <SettingsRow
+          title={gt("Wake word (“Tess”)")}
+          description={gt(
+            "Opt-in hands-free listening gated by Silero VAD. Say “Tess” or “Hey Tess” to interrupt and give a command.",
+          )}
+          control={
+            <Switch
+              aria-label={gt("Wake word “Tess”")}
+              checked={clientSettings.tessWakeWordEnabled}
+              onCheckedChange={(checked) =>
+                void updateClientSettings({
+                  tessWakeWordEnabled: checked,
+                  ...(checked ? { tessVoiceHudEnabled: true } : {}),
+                })
+              }
+            />
+          }
+        />
+        <SettingsRow
+          title={gt("Wake word sensitivity")}
+          description={gt("Higher sensitivity catches softer speech; lower reduces false wakes.")}
+          control={
+            <Select
+              value={clientSettings.tessWakeWordSensitivity}
+              onValueChange={(value) => {
+                if (value === "low" || value === "balanced" || value === "high") {
+                  void updateClientSettings({ tessWakeWordSensitivity: value });
+                }
+              }}
+            >
+              <SelectTrigger size="sm" aria-label={gt("Wake word sensitivity")}>
+                <SelectValue>
+                  {sensitivityLabels[clientSettings.tessWakeWordSensitivity]}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {(["low", "balanced", "high"] as const).map((tier) => (
+                  <SelectItem key={tier} value={tier}>
+                    {sensitivityLabels[tier]}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          }
+        />
+        <TessVoiceCalibrationRow prepared={prepared} />
+        <SettingsRow
+          title={gt("Speak Tess replies aloud")}
+          description={gt("Automatically read responses from your pinned Tess coordinator thread.")}
+          control={
+            <Switch
+              aria-label={gt("Speak Tess replies aloud")}
+              checked={clientSettings.tessAutoSpeakResponses}
+              onCheckedChange={(checked) =>
+                void updateClientSettings({ tessAutoSpeakResponses: checked })
+              }
+            />
+          }
+        />
+      </SettingsSection>
+
+      <SettingsSection id="tess-local-tts" title={gt("Local Voice Output (TTS)")}>
+        <SettingsRow
+          {...setting("tess-tts")}
+          title={gt("Voice & speaking rate")}
+          description={
+            supported
+              ? gt("Active engine: {model}. Falls back to zero-RAM system voice when unloaded.", {
+                  model: supported.model,
+                })
+              : gt("Connect an environment to configure local neural text-to-speech.")
+          }
+          control={
+            <div className="flex flex-wrap items-center gap-1.5">
+              {supported ? (
+                <>
+                  <Select
+                    value={supported.voiceId}
+                    disabled={controlsDisabled}
+                    onValueChange={(value) => {
+                      if (value && prepared) {
+                        void runAction(gt("Could not change TTS voice"), () =>
+                          runEnvironmentSpeech(
+                            updateEnvironmentTtsSettings(prepared, { voiceId: value }),
+                          ),
+                        );
+                      }
+                    }}
+                  >
+                    <SelectTrigger size="sm" aria-label={gt("TTS voice preset")}>
+                      <SelectValue>
+                        {supported.voices.find((voice) => voice.id === supported.voiceId)?.name ??
+                          supported.voiceId}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup align="end" alignItemWithTrigger={false}>
+                      {supported.voices.map((voice) => (
+                        <SelectItem key={voice.id} value={voice.id}>
+                          {voice.name} ({voice.accent})
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                  <Select
+                    value={String(supported.rate)}
+                    disabled={controlsDisabled}
+                    onValueChange={(value) => {
+                      const nextRate = Number(value);
+                      if (Number.isFinite(nextRate) && prepared) {
+                        void updateClientSettings({ ttsRate: nextRate });
+                        void runAction(gt("Could not change speaking rate"), () =>
+                          runEnvironmentSpeech(
+                            updateEnvironmentTtsSettings(prepared, { rate: nextRate }),
+                          ),
+                        );
+                      }
+                    }}
+                  >
+                    <SelectTrigger size="sm" aria-label={gt("Speaking rate")}>
+                      <SelectValue>{`${supported.rate.toFixed(2).replace(/\.00$/, "")}x`}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup align="end" alignItemWithTrigger={false}>
+                      {RATE_OPTIONS.map((rate) => (
+                        <SelectItem key={rate} value={String(rate)}>
+                          {`${rate}x`}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </>
+              ) : null}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={testingVoice}
+                onClick={() => void testVoice()}
+              >
+                {testingVoice ? <Volume2Icon /> : <PlayIcon />}
+                <T>Test voice</T>
+              </Button>
+            </div>
+          }
+        >
+          {activeModels.length > 0 && prepared ? (
+            <div className="mt-3 divide-y divide-border/60 rounded-lg border border-border/60">
+              {activeModels.map((model) => {
+                const isDownloading =
+                  model.state === "downloading" ||
+                  model.state === "verifying" ||
+                  requestedDownload === model.id;
+                const percent =
+                  model.size > 0
+                    ? speechModelDownloadPercent(model.downloaded ?? 0, model.size)
+                    : 100;
+                return (
+                  <div
+                    key={model.id}
+                    className="flex flex-wrap items-start justify-between gap-3 px-3 py-2.5"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-sm font-medium">{model.name}</span>
+                        {model.recommended ? (
+                          <Badge variant="outline">
+                            <T>Recommended</T>
+                          </Badge>
+                        ) : null}
+                        <Badge variant="outline">
+                          {model.size > 0 ? formatMb(model.size) : gt("0 MB")}
+                        </Badge>
+                        <Badge variant="outline">
+                          <T>
+                            ~<Var>{model.estimatedRssMb}</Var> MB RAM
+                          </T>
+                        </Badge>
+                      </div>
+                      <p className="mt-0.5 text-xs text-muted-foreground">{model.description}</p>
+                      {isDownloading ? (
+                        <p className="mt-1 text-2xs text-muted-foreground">
+                          {model.state === "verifying"
+                            ? gt("Verifying SHA-256…")
+                            : gt("{percent}% downloaded", { percent })}
+                        </p>
+                      ) : null}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {isDownloading ? (
+                        <Button
+                          type="button"
+                          size="icon-sm"
+                          variant="outline"
+                          aria-label={gt("Cancel {name} download", { name: model.name })}
+                          onClick={() =>
+                            void runAction(gt("Could not cancel TTS download"), () =>
+                              runEnvironmentSpeech(
+                                cancelEnvironmentTtsModelDownload(prepared, model.id),
+                              ),
+                            )
+                          }
+                        >
+                          <XIcon />
+                        </Button>
+                      ) : model.state === "downloadable" ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={controlsDisabled}
+                          onClick={() =>
+                            void runAction(
+                              gt("Could not download TTS model"),
+                              () =>
+                                runEnvironmentSpeech(
+                                  downloadEnvironmentTtsModel(prepared, model.id),
+                                ),
+                              model.id,
+                            )
+                          }
+                        >
+                          <DownloadIcon />
+                          <T>Download</T>
+                        </Button>
+                      ) : model.active ? (
+                        <Button type="button" size="sm" variant="secondary" disabled>
+                          <CheckIcon />
+                          <T>Selected</T>
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={controlsDisabled}
+                          onClick={() =>
+                            void runAction(gt("Could not select TTS model"), () =>
+                              runEnvironmentSpeech(selectEnvironmentTtsModel(prepared, model.id)),
+                            )
+                          }
+                        >
+                          <T>Use model</T>
+                        </Button>
+                      )}
+                      {model.state === "installed" && model.engine !== "system" ? (
+                        <Button
+                          type="button"
+                          size="icon-sm"
+                          variant="outline"
+                          disabled={controlsDisabled}
+                          aria-label={gt("Delete {name}", { name: model.name })}
+                          onClick={() =>
+                            void runAction(gt("Could not delete TTS model"), () =>
+                              runEnvironmentSpeech(removeEnvironmentTtsModel(prepared, model.id)),
+                            )
+                          }
+                        >
+                          <Trash2Icon />
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </SettingsRow>
+
+        {memory && prepared ? (
+          <SettingsRow
+            {...setting("tess-voice-memory")}
+            title={gt("Combined voice memory")}
+            description={gt(
+              "Live RSS across STT ({stt}), Silero VAD ({vad}), and TTS ({tts}) stays under the {budget} budget.",
+              {
+                stt: formatMb(memory.sttRssBytes),
+                vad: formatMb(memory.vadRssBytes),
+                tts: formatMb(memory.ttsRssBytes),
+                budget: formatMb(memory.budgetBytes),
+              },
+            )}
+            control={
+              <div className="flex items-center gap-1.5">
+                <Badge variant="outline">
+                  {formatMb(memory.totalRssBytes)} / {formatMb(memory.budgetBytes)}
+                </Badge>
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  variant="outline"
+                  aria-label={gt("Refresh voice memory")}
+                  onClick={() => void refresh(prepared)}
+                >
+                  <RefreshCwIcon />
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busy || memory.totalRssBytes === 0}
+                  onClick={() =>
+                    void runAction(gt("Could not unload voice models"), () =>
+                      runEnvironmentSpeech(unloadEnvironmentVoiceModels(prepared)),
+                    )
+                  }
+                >
+                  <T>Unload all</T>
+                </Button>
+              </div>
+            }
+          >
+            <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted">
+              <div
+                className="h-full bg-primary transition-[width] duration-200"
+                style={{ width: `${memoryPercent}%` }}
+              />
+            </div>
+          </SettingsRow>
+        ) : null}
+      </SettingsSection>
+    </>
+  );
+}

@@ -1,0 +1,140 @@
+import {
+  VOICE_MEMORY_BUDGET_BYTES,
+  VOICE_MEMORY_SOFT_LIMIT_BYTES,
+  type VoiceMemoryTelemetry,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+
+export type VoiceMemorySlot = "stt" | "vad" | "tts";
+
+type SlotState = {
+  loaded: boolean;
+  active: boolean;
+  rssBytes: number;
+  unload: (() => Effect.Effect<void>) | undefined;
+};
+
+/**
+ * Tracks real RSS across STT, VAD, and TTS workers and evicts idle peer workers
+ * whenever loading another model would risk crossing the 1 GB combined RAM budget.
+ */
+export class VoiceMemoryCoordinator extends Context.Service<
+  VoiceMemoryCoordinator,
+  {
+    readonly report: (
+      slot: VoiceMemorySlot,
+      update: {
+        readonly loaded: boolean;
+        readonly active?: boolean;
+        readonly rssBytes: number;
+        readonly unload?: () => Effect.Effect<void>;
+      },
+    ) => Effect.Effect<void>;
+    readonly reportSync: (
+      slot: VoiceMemorySlot,
+      update: {
+        readonly loaded: boolean;
+        readonly active?: boolean;
+        readonly rssBytes: number;
+        readonly unload?: () => Effect.Effect<void>;
+      },
+    ) => void;
+    readonly setActive: (slot: VoiceMemorySlot, active: boolean) => Effect.Effect<void>;
+    readonly setActiveSync: (slot: VoiceMemorySlot, active: boolean) => void;
+    readonly reserveBudget: (
+      requester: VoiceMemorySlot,
+      projectedBytes: number,
+    ) => Effect.Effect<VoiceMemoryTelemetry>;
+    readonly unloadAll: Effect.Effect<VoiceMemoryTelemetry>;
+    readonly snapshot: Effect.Effect<VoiceMemoryTelemetry>;
+  }
+>()("t3/speech/VoiceMemoryCoordinator") {}
+
+const make = Effect.sync(() => {
+  const slots: Record<VoiceMemorySlot, SlotState> = {
+    stt: { loaded: false, active: false, rssBytes: 0, unload: undefined },
+    vad: { loaded: false, active: false, rssBytes: 0, unload: undefined },
+    tts: { loaded: false, active: false, rssBytes: 0, unload: undefined },
+  };
+
+  const buildSnapshot = (): VoiceMemoryTelemetry => {
+    const sttRssBytes = slots.stt.loaded ? slots.stt.rssBytes : 0;
+    const vadRssBytes = slots.vad.loaded ? slots.vad.rssBytes : 0;
+    const ttsRssBytes = slots.tts.loaded ? slots.tts.rssBytes : 0;
+    const totalRssBytes = sttRssBytes + vadRssBytes + ttsRssBytes;
+    return {
+      sttRssBytes,
+      vadRssBytes,
+      ttsRssBytes,
+      totalRssBytes,
+      budgetBytes: VOICE_MEMORY_BUDGET_BYTES,
+      sttLoaded: slots.stt.loaded,
+      vadLoaded: slots.vad.loaded,
+      ttsLoaded: slots.tts.loaded,
+      underBudget: totalRssBytes <= VOICE_MEMORY_BUDGET_BYTES,
+    };
+  };
+
+  const reportSync: VoiceMemoryCoordinator["Service"]["reportSync"] = (slot, update) => {
+    const target = slots[slot];
+    target.loaded = update.loaded;
+    target.rssBytes = update.loaded ? Math.max(0, Math.round(update.rssBytes)) : 0;
+    if (update.active !== undefined) target.active = update.active;
+    if (update.unload !== undefined) target.unload = update.unload;
+    if (!update.loaded) target.active = false;
+  };
+
+  const report: VoiceMemoryCoordinator["Service"]["report"] = (slot, update) =>
+    Effect.sync(() => reportSync(slot, update));
+
+  const setActiveSync: VoiceMemoryCoordinator["Service"]["setActiveSync"] = (slot, active) => {
+    slots[slot].active = active;
+  };
+
+  const setActive: VoiceMemoryCoordinator["Service"]["setActive"] = (slot, active) =>
+    Effect.sync(() => setActiveSync(slot, active));
+
+  const reserveBudget: VoiceMemoryCoordinator["Service"]["reserveBudget"] = Effect.fn(
+    "VoiceMemoryCoordinator.reserveBudget",
+  )(function* (requester, projectedBytes) {
+    // Evict largest idle peer slots first until projected combined RSS stays under the soft ceiling.
+    const peers = (["stt", "tts", "vad"] as const)
+      .filter((slot) => slot !== requester)
+      .sort((a, b) => slots[b].rssBytes - slots[a].rssBytes);
+
+    for (const peer of peers) {
+      const otherBytes = (["stt", "tts", "vad"] as const)
+        .filter((slot) => slot !== requester)
+        .reduce((sum, slot) => sum + (slots[slot].loaded ? slots[slot].rssBytes : 0), 0);
+      if (otherBytes + projectedBytes <= VOICE_MEMORY_SOFT_LIMIT_BYTES) break;
+      const target = slots[peer];
+      if (!target.loaded || target.active || !target.unload) continue;
+      yield* target.unload().pipe(Effect.ignore);
+    }
+
+    return buildSnapshot();
+  });
+
+  const unloadAll: VoiceMemoryCoordinator["Service"]["unloadAll"] = Effect.gen(function* () {
+    for (const slot of ["stt", "tts", "vad"] as const) {
+      const target = slots[slot];
+      if (!target.loaded || target.active || !target.unload) continue;
+      yield* target.unload().pipe(Effect.ignore);
+    }
+    return buildSnapshot();
+  });
+
+  return VoiceMemoryCoordinator.of({
+    report,
+    reportSync,
+    setActive,
+    setActiveSync,
+    reserveBudget,
+    unloadAll,
+    snapshot: Effect.sync(buildSnapshot),
+  });
+});
+
+export const layer = Layer.effect(VoiceMemoryCoordinator, make);

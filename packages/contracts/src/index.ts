@@ -33,6 +33,10 @@ export * from "./vcs.ts";
 export * from "./sourceControl.ts";
 export * from "./projectClone.ts";
 export * from "./speech.ts";
+export * from "./tts.ts";
+export * from "./voiceModules.ts";
+// tess: fast agent runtime contracts
+export * from "./tessRuntime.ts";
 export * from "./pullRequest.ts";
 export * from "./pullRequestReviewGuide.ts";
 export * from "./issue.ts";

@@ -50,9 +50,27 @@ import * as NodePtyAdapter from "./terminal/NodePtyAdapter.ts";
 import * as PullRequestHttp from "./pullRequest/http.ts";
 import * as SpeechModelStore from "./speech/SpeechModelStore.ts";
 import * as SpeechService from "./speech/SpeechService.ts";
+import * as TtsModelStore from "./speech/TtsModelStore.ts";
+import * as TtsService from "./speech/TtsService.ts";
+import * as VoiceMemoryCoordinator from "./speech/VoiceMemoryCoordinator.ts";
+import * as VoiceModulesService from "./speech/VoiceModulesService.ts";
+import * as WakeWordService from "./speech/WakeWordService.ts";
+import * as VoiceProfileService from "./speech/VoiceProfileService.ts";
 import * as CloudSpeech from "./speech/CloudSpeech.ts";
 import { speechHttpApiLayer } from "./speech/http.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
+import { wakeWordStreamRouteLayer } from "./speech/wakeStream.ts";
+import { ttsEventsRouteLayer } from "./speech/ttsEvents.ts";
+import { voiceProfileEventsRouteLayer } from "./speech/voiceProfileEvents.ts";
+// tess: Tess's fast server-side agent runtime
+import * as TessHttp from "./tess/http.ts";
+import * as TessModelClient from "./tess/TessModelClient.ts";
+import * as TessRuntimeService from "./tess/TessRuntimeService.ts";
+import * as TessSpeakerIdentityPolicy from "./tess/TessSpeakerIdentityPolicy.ts";
+import * as TessSessionLifecycle from "./tess/TessSessionLifecycle.ts";
+import * as TessSubscriptionAdapter from "./tess/TessSubscriptionAdapter.ts";
+import * as TessToolRegistry from "./tess/TessToolRegistry.ts";
+import * as TessTraceRecorder from "./tess/TessTraceRecorder.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
@@ -773,6 +791,29 @@ const layerCommandReadiness = HttpRouter.middleware(
   { global: true },
 );
 
+// tess: the fast runtime with its model client, tools, trace log, idle-session lifecycle, and the
+// subscription adapter that runs turns through an already-connected provider CLI.
+const layerTessRuntime = TessRuntimeService.layer.pipe(
+  Layer.provide(TessModelClient.layer),
+  Layer.provide(TessToolRegistry.layer),
+  Layer.provide(TessTraceRecorder.layer),
+  Layer.provide(TessSessionLifecycle.layer),
+  Layer.provide(TessSubscriptionAdapter.layerFromProviderInstanceRegistry),
+);
+
+const layerSpeechServices = Layer.mergeAll(
+  SpeechService.layer.pipe(
+    Layer.provide(layerServerSettings),
+    Layer.provide(SpeechModelStore.layer),
+  ),
+  TtsService.layer.pipe(Layer.provide(layerServerSettings), Layer.provide(TtsModelStore.layer)),
+  VoiceModulesService.layer,
+  TessSpeakerIdentityPolicy.layerFromVoiceProfiles.pipe(
+    Layer.provideMerge(VoiceProfileService.layer.pipe(Layer.provide(layerServerSettings))),
+  ),
+  WakeWordService.layer.pipe(Layer.provide(layerServerSettings)),
+).pipe(Layer.provideMerge(VoiceMemoryCoordinator.layer));
+
 const layerMakeRoutes = Layer.mergeAll(
   Layer.mergeAll(
     HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
@@ -799,6 +840,11 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
     speechStreamRouteLayer,
+    wakeWordStreamRouteLayer,
+    voiceProfileEventsRouteLayer,
+    ttsEventsRouteLayer,
+    // tess: Tess's fast agent runtime routes
+    TessHttp.layer,
   ),
   McpHttpServer.layer.pipe(
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
@@ -836,13 +882,10 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provideMerge(PeerLinks.layer),
     ),
   ),
-  Layer.provide(
-    SpeechService.layer.pipe(
-      Layer.provide(layerServerSettings),
-      Layer.provide(SpeechModelStore.layer),
-    ),
-  ),
+  Layer.provideMerge(layerSpeechServices),
   Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
+  // tess: one fast runtime whose tools read the same thread and project services as the rest.
+  Layer.provideMerge(layerTessRuntime),
   Layer.provide(layerServerSettings),
   Layer.provide(PreviewAutomationBroker.layer),
   Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
@@ -1091,6 +1134,8 @@ const layerMakeServer = Layer.unwrap(
     );
 
     return layerServerApplication.pipe(
+      Layer.provideMerge(layerSpeechServices),
+      Layer.provideMerge(layerTessRuntime),
       Layer.provideMerge(layerRuntimeServices),
       Layer.provideMerge(
         McpSessionRegistry.layer.pipe(

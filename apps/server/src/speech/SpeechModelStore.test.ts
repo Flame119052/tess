@@ -220,3 +220,55 @@ it.effect("installs from a Hugging Face cache copy instead of downloading", () =
     expect(h.requests).toHaveLength(0);
   }).pipe(Effect.scoped, Effect.provide(dependencies)),
 );
+
+it.effect("auto-discovers and symlinks verified Parakeet and Silero models from Hex on macOS", () =>
+  Effect.gen(function* () {
+    const h = yield* harness;
+    const path = yield* Path.Path;
+    const digest = yield* Digest.Digest;
+    const home = yield* h.fs.makeTempDirectoryScoped({ prefix: "speech-hex-home-" });
+    const hexModelsDir = path.join(home, "Library", "Application Support", "hex", "models");
+    yield* h.fs.makeDirectory(hexModelsDir, { recursive: true });
+
+    const parakeetBytes = Uint8Array.from({ length: 96 }, (_, index) => (index * 13) % 256);
+    const sileroBytes = Uint8Array.from({ length: 48 }, (_, index) => (index * 5) % 256);
+    const parakeet = {
+      id: "handy-computer/parakeet-unified-en-0.6b-gguf",
+      revision: "7e948f21b7bdbac698d3318db9d350f1096f3b6c",
+      filename: "parakeet-unified-en-0.6b-Q8_0.gguf",
+      size: parakeetBytes.length,
+      sha256: Hex.encode(yield* digest.digest(Digest.sha256, parakeetBytes).pipe(Effect.orDie)),
+    };
+    const silero = {
+      id: "handy-computer/silero-vad-v6.2-gguf",
+      revision: "97bbd75179f535e4708bccdf61e9278b8b60dfc7",
+      filename: "silero-vad-v6.2-F32.gguf",
+      size: sileroBytes.length,
+      sha256: Hex.encode(yield* digest.digest(Digest.sha256, sileroBytes).pipe(Effect.orDie)),
+    };
+    const hexParakeet = path.join(hexModelsDir, parakeet.filename);
+    const hexSilero = path.join(hexModelsDir, silero.filename);
+    yield* h.fs.writeFile(hexParakeet, parakeetBytes);
+    yield* h.fs.writeFile(hexSilero, sileroBytes);
+
+    const store = yield* h.openStore.pipe(
+      Effect.provideService(HostProcess.HomeDirectory, home),
+      Effect.provideService(HostProcess.Platform, "darwin"),
+    );
+
+    // Auto-discovery makes both models immediately ready via symlink without any HTTP download.
+    expect(yield* store.isReady(parakeet)).toBe(true);
+    expect(yield* store.linkedFrom(parakeet)).toBe(hexParakeet);
+    expect(yield* store.installedPath(parakeet)).toBe(path.join(h.directory, parakeet.filename));
+
+    expect(yield* store.isReady(silero)).toBe(true);
+    expect(yield* store.linkedFrom(silero)).toBe(hexSilero);
+    expect(yield* store.installedPath(silero)).toBe(path.join(h.directory, silero.filename));
+    expect(h.requests).toHaveLength(0);
+
+    // Removing the link leaves Hex's original file intact and suppresses re-linking until re-requested.
+    yield* store.remove(parakeet);
+    expect(yield* store.isReady(parakeet)).toBe(false);
+    expect([...(yield* h.fs.readFile(hexParakeet))]).toEqual([...parakeetBytes]);
+  }).pipe(Effect.scoped, Effect.provide(dependencies)),
+);

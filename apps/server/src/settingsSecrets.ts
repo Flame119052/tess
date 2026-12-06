@@ -9,6 +9,8 @@ import {
   type ServerSettings,
   type SettingsSecretValue,
   SimlockDeviceHostConfig,
+  // tess: redact and isolate Tess runtime API key in server secret store
+  TessRuntimeConfig,
   TextGeneratorConfig,
   UsageLimitSourceConfig,
   type UsageLimitSourceId,
@@ -58,6 +60,8 @@ const providerSecretFields = new Map([
 const usageLimitSecretFields = secretSettingsFields(UsageLimitSourceConfig);
 const textGeneratorSecretFields = secretSettingsFields(TextGeneratorConfig);
 const voiceSecretFields = secretSettingsFields(CloudSpeechCredentials);
+// tess: secret fields on TessRuntimeConfig
+const tessRuntimeSecretFields = secretSettingsFields(TessRuntimeConfig);
 const easDeviceHostSecretFields = secretSettingsFields(EasDeviceHostConfig);
 const simlockDeviceHostSecretFields = secretSettingsFields(SimlockDeviceHostConfig);
 const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url");
@@ -263,6 +267,12 @@ function mapSecretFieldGroups(
       voiceSecretFields,
       (provider) => `voice-cloud-${provider}`,
     ) as ServerSettings["cloudSpeechCredentials"],
+    // tess: map Tess runtime secret slot
+    tessRuntime: mapFields(
+      settings.tessRuntime,
+      tessRuntimeSecretFields,
+      (field) => `tess-runtime-${encode(field)}`,
+    ) as ServerSettings["tessRuntime"],
     providerInstances,
     sourceControlHosts,
     usageLimitSources,
@@ -381,5 +391,7 @@ export function withoutRedirectedSecrets(
     simlockDeviceHosts: next.simlockDeviceHosts.map((host) =>
       rebound(host, simlockHosts.get(host.id), "agentToken", "gatewayUrl"),
     ),
+    // tess: clear saved Tess API key if baseUrl changes
+    tessRuntime: rebound(next.tessRuntime, current.tessRuntime, "apiKey", "baseUrl"),
   };
 }

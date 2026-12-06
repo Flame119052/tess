@@ -17,6 +17,7 @@ import { flushSync } from "react-dom";
 import { cn } from "~/lib/utils";
 
 import { Tooltip, TooltipPopup, TooltipTrigger, useTooltipScrollTracker } from "./tooltip";
+import { usePortalContainer } from "./portal-container";
 
 // Base UI's tooltip timing: open after a rest, reopen at once right after another closed.
 const OPEN_DELAY_MS = 600;
@@ -352,6 +353,8 @@ export function SharedTooltipTrigger({
   disabled?: boolean | undefined;
 }) {
   const inactive = disabled === true || renderedDisabled(render);
+  // The shared tooltip lives in the app window; a pop-out window shows its own.
+  const portalContainer = usePortalContainer();
   const tooltip = useSharedTooltip(
     {
       render: () => label,
@@ -362,7 +365,7 @@ export function SharedTooltipTrigger({
       ...(variant ? { variant } : {}),
       ...(className ? { className } : {}),
     },
-    !inactive,
+    !inactive && portalContainer === undefined,
   );
   if (tooltip) return withSharedTooltip(render, tooltip, children);
   return (
