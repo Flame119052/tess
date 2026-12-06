@@ -96,7 +96,8 @@ const smokeCliArchive = Effect.fn("smokeCliArchive")(function* (input: {
     });
   }
   const contentDir = path.join(scratch, root);
-  const executable = path.join(contentDir, platform === "win32" ? "t3.exe" : "t3");
+  const name = path.basename(input.archive).startsWith("tess-") ? "tess" : "t3";
+  const executable = path.join(contentDir, platform === "win32" ? `${name}.exe` : name);
   const bundledLibatomic = path.join(contentDir, "lib/libatomic.so.1");
   for (const required of [
     executable,

@@ -326,7 +326,7 @@ const installFromArchive = Effect.fn("cloud.pinned_runtime.install_archive")(fun
     );
   input.onProgress?.({ stage: "extract" });
   const extractStep = "extracting the t3 release archive";
-  // Strip the archive's stem directory so the executable lands at <versionDir>/t3.
+  // Strip the archive's stem directory so the executable lands at the root of the version directory.
   yield* input.runner
     .run({
       command: cliArchiveTarCommand(input.platform, process.env),
@@ -354,7 +354,7 @@ const publishedArchive = Effect.fn("cloud.pinned_runtime.published_archive")(fun
   input: PinnedRuntimeInstallInput,
   platformKey: CliArchivePlatformKey,
 ) {
-  const fileName = cliArchiveFileName(input.version, platformKey);
+  const primary = cliArchiveFileName(input.version, platformKey);
   const checksums = parseChecksums(
     new TextDecoder().decode(
       yield* fetchReleaseAsset(
@@ -365,10 +365,13 @@ const publishedArchive = Effect.fn("cloud.pinned_runtime.published_archive")(fun
       ),
     ),
   );
+  const fileName = checksums.has(primary)
+    ? primary
+    : cliArchiveFileName(input.version, platformKey, "t3");
   const expected = checksums.get(fileName);
   if (expected === undefined) {
     return yield* new PinnedRuntimeInstallError({
-      step: `finding ${fileName} in the t3 release checksums`,
+      step: `finding ${primary} or ${fileName} in the t3 release checksums`,
     });
   }
   return { fileName, expected };
@@ -379,7 +382,7 @@ const isPinnedRuntimeInstallError = Schema.is(PinnedRuntimeInstallError);
 /** Whether an install failed because the release source does not publish the version for this machine. */
 export const isUnpublishedRelease = (error: unknown): error is PinnedRuntimeInstallError =>
   isPinnedRuntimeInstallError(error) &&
-  (error.step.startsWith("finding ") ||
+  (error.step.endsWith("in the t3 release checksums") ||
     (error.step.startsWith("downloading the t3 release") &&
       HttpClientError.isHttpClientError(error.cause) &&
       error.cause.response?.status === 404));
@@ -473,6 +476,16 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
       input.platform,
     );
 
+    const entry = yield* fs.stat(stagingPaths.entryPath).pipe(Effect.option);
+    if (
+      Option.isNone(entry) ||
+      entry.value.type !== "File" ||
+      (input.platform !== "win32" && (entry.value.mode & 0o111) === 0)
+    ) {
+      return yield* new PinnedRuntimeInstallError({
+        step: `finding a ${input.platform === "win32" ? "tess.exe or t3.exe" : "tess or t3"} executable in the release archive`,
+      });
+    }
     input.onProgress?.({ stage: "validate" });
     yield* input.validate(stagingPaths);
     yield* fs
