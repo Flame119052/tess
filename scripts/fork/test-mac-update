@@ -345,6 +345,71 @@ server_healthy "$stubborn" 0 && die "a server that cannot answer passed the heal
 [[ "$HEALTH_REASON" == "the server did not answer at http://127.0.0.1:1/" ]] || die "wrong reason: $HEALTH_REASON"
 print 'PASS server_healthy names the failing condition'
 
+launch_fixture() (
+  local scenario="$1" fixture_launch=-1 fixture_finished=0 fixture_restored=0 fixture_elapsed
+  SECONDS=0
+  STATE="$tmp/launch-$scenario"
+  STAGED="$STATE/staged"
+  PREPARED="$STATE/prepared"
+  PENDING="$STATE/pending"
+  FAILED_ATTEMPTS="$STATE/failed-attempts"
+  mkdir -p "$STAGED/$APP_NAME" "$PREPARED/$APP_NAME"
+  printf '%s\n' "version=$stubborn" 'commit=fixture-commit' >"$STAGED/info"
+  app_pids() { :; }
+  take_lock() { :; }
+  recover_pending() { :; }
+  installed_app() { print -r -- "$APP"; }
+  require_verified_logins() { :; }
+  plist() { if [[ "$1" == "$APP" ]]; then print -r -- "$installed"; else print -r -- "$stubborn"; fi; }
+  replace_bundle() { :; }
+  open_app() { fixture_launch=$SECONDS; }
+  sleep() { SECONDS=$((SECONDS + $1)); }
+  app_running() {
+    (( fixture_launch >= 0 )) &&
+      [[ "$scenario" != never ]] &&
+      { [[ "$scenario" != crash ]] || (( SECONDS - fixture_launch < 65 )); } &&
+      { [[ "$scenario" != confirm-crash ]] || (( SECONDS - fixture_launch < 45 )); }
+  }
+  server_healthy() {
+    HEALTH_REASON="no server-runtime.json yet"
+    case "$scenario" in
+      slow) (( SECONDS - fixture_launch >= 720 )) ;;
+      confirm-crash) (( SECONDS - fixture_launch >= 40 )) ;;
+      *) return 1 ;;
+    esac
+  }
+  finish_install() { fixture_finished=1; }
+  restore_previous() { fixture_restored=1; }
+  cmd_wait_and_install "$stubborn" fixture-commit 42 >>"$STATE/log" 2>&1
+  fixture_elapsed=$((SECONDS - fixture_launch))
+  if [[ "$scenario" == slow ]]; then
+    (( fixture_finished && fixture_elapsed >= 740 && fixture_elapsed < 750 )) ||
+      die "the launch check ended before the slow startup could be confirmed (${fixture_elapsed}s)"
+    [[ ! -e "$FAILED_ATTEMPTS" ]] || die "the slow startup counted as a failed attempt"
+  else
+    (( ! fixture_finished )) || die "$scenario startup passed the launch check"
+    [[ "$(kv "$FAILED_ATTEMPTS" attempts)" == 1 ]] || die "$scenario startup did not record one failure"
+    case "$scenario" in
+      crash) (( fixture_restored && fixture_elapsed >= 65 && fixture_elapsed <= 70 )) ||
+        die "the launch check did not promptly restore after the app crashed (${fixture_elapsed}s)" ;;
+      confirm-crash) (( fixture_restored && fixture_elapsed >= 45 && fixture_elapsed <= 50 )) ||
+        die "the launch check did not promptly restore after the app crashed during confirmation (${fixture_elapsed}s)" ;;
+      never) (( fixture_restored && fixture_elapsed >= 35 && fixture_elapsed <= 40 )) ||
+        die "the launch check did not fail after the initial open grace period (${fixture_elapsed}s)" ;;
+      stuck) (( ! fixture_restored && fixture_elapsed >= 1800 && fixture_elapsed <= 1805 )) ||
+        die "the launch check did not stop at the startup deadline (${fixture_elapsed}s)" ;;
+    esac
+  fi
+)
+
+launch_fixture slow
+print 'PASS the launch check accepts a slow startup without recording a failure'
+launch_fixture crash
+launch_fixture confirm-crash
+launch_fixture never
+launch_fixture stuck
+print 'PASS the launch check handles app exit, failed open, and the startup deadline'
+
 # --- status and the pending-install attempt record -----------------------------
 rm -f "$STATE/failed-attempts"
 git_main() {

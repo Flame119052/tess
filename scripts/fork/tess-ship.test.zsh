@@ -62,7 +62,7 @@ install_test_doubles() {
   CASE_ROOT="$root"
   CASE_PIDS="$root/pids"
 
-  sleep() { return 0; }
+  sleep() { SECONDS=$((SECONDS + $1)); }
   verify_bundle() { [[ "$INSTALL_MODE" != unverified && -d "$1" ]]; }
   notify() { print -r -- "$1" >>"$CASE_ROOT/notifications"; }
   server_healthy() {

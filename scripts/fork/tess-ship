@@ -955,28 +955,36 @@ inode=$inode" >"$PENDING/info.new"
   replace_bundle "$installed_bundle" "$PENDING/${prepared_bundle:t}" || die "could not replace the installed app."
 
   open_app
-  local i last_state="start" started_at; started_at=$(date +%s)
-  for i in {1..120}; do
+  local last_state="start" started_at=$SECONDS app_state saw_app=0 confirm_at=0
+  local launch_deadline=$((started_at + 30 * 60))
+  while (( SECONDS < launch_deadline )); do
     sleep 5
-    if app_running && server_healthy "$version" "$since"; then
-      if [[ "$last_state" != confirming ]]; then
-        say "$(date '+%F %T') launch check of $version at $(( $(date +%s) - started_at ))s: the new server answered; confirming it stays up"
+    if app_running; then
+      saw_app=1
+      app_state=running
+      (( SECONDS >= confirm_at )) || continue
+      if server_healthy "$version" "$since"; then
+        if (( confirm_at )); then
+          app_running || break
+          finish_install "$version" "$commit"
+          return 0
+        fi
+        confirm_at=$((SECONDS + 20))
+        say "$(date '+%F %T') launch check of $version at $((SECONDS - started_at))s: the new server answered; confirming it stays up"
         last_state="confirming"
+        continue
       fi
-      sleep 20
-      if app_running && server_healthy "$version" "$since"; then
-        finish_install "$version" "$commit"
-        return 0
-      fi
+      confirm_at=0
+    else
+      app_state=closed
+      HEALTH_REASON=""
     fi
     # Each poll is silent until the story changes, so one install attempt leaves a readable trail.
-    local app_state; app_state=$(app_running && print running || print closed)
-    [[ "$app_state" == closed ]] && HEALTH_REASON=""
     if [[ "${HEALTH_REASON:-}:$app_state" != "$last_state" ]]; then
-      say "$(date '+%F %T') launch check of $version at $(( $(date +%s) - started_at ))s: app $app_state${HEALTH_REASON:+, ${HEALTH_REASON}}"
+      say "$(date '+%F %T') launch check of $version at $((SECONDS - started_at))s: app $app_state${HEALTH_REASON:+, ${HEALTH_REASON}}"
       last_state="${HEALTH_REASON:-}:$app_state"
     fi
-    if (( i > 6 )) && ! app_running; then break; fi
+    if [[ "$app_state" == closed ]] && (( saw_app || SECONDS - started_at >= 35 )); then break; fi
   done
   record_pending_attempt "$version"
   local attempts; attempts=$(kv "$FAILED_ATTEMPTS" attempts)
