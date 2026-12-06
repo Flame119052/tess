@@ -1,19 +1,96 @@
 # Working with threads
 
-A thread is the conversation and workspace for one task. Keep related messages together so you can return to the work later.
+Give each task its own thread. Use **New worktree** for an independent Git branch and directory. Threads in the same checkout share its branch, and Tess blocks branch switches there during a turn.
 
 ## Start a thread
 
-Choose a project and select **New thread**. Choose an agent and permission mode before sending. If you need to edit in isolation, select **New worktree** to create a separate Git checkout. [Permission modes](./permission-modes.md)
+- On web and desktop, **New thread** opens the project picker if several projects are open and the sidebar is not filtered to one. `Shift`-click to stay in the current project. From the branch toolbar, choose **New thread in this worktree** to reuse a checkout.
+- On mobile, **New thread** uses the current, filtered, or last-opened project. Disable **Settings → General → Use last project** to pick every time.
+- New threads reuse the previous model and mode. A project can supply its own model default.
 
 ### Start without a project
 
-Open a new thread without selecting a project when the task does not yet need a repository. Choose a project later when the task needs its files.
+Select **No project**, or use `mod+alt+n` on web or desktop, to draft in `~/.t3/scratch/<date>-<slug>-<id>`.
 
-## Organize work
+- Removing the scratch thread leaves its folder on disk.
+- The editor hides Git branch, worktree, and diff controls. Scratch threads require a data directory outside Git.
+- Use **Turn into project** in the thread menu to promote the same folder, then choose **Initialize Git** if you need a repository.
 
-Pin threads you return to often. Snooze a thread to hide it until its scheduled return. Settle finished work or archive a conversation you no longer need in the active list. Use the thread menu to reopen or restore it.
+### Start in the background and multi-model runs
 
-Open a side chat to ask a separate question while keeping the main task visible. On desktop and web, you can open secondary threads in tabs beside the main conversation. [Subagents](./subagents.md)
+- In a new desktop or web thread, send with `Cmd+Enter` on macOS or `Ctrl+Enter` on Windows or Linux. Tess opens the next draft with the same workspace mode and base branch.
+- For a Git project on web or desktop, `Shift`-click model choices to run one prompt through several models. Sending creates separate threads and worktrees.
 
-To refer to work elsewhere, use the thread's copy action or mention a thread in the composer. A link to a thread requires access to the environment that holds it. [Linked threads](./remote-access.md#read-a-linked-machines-threads)
+## Sidebar layout and organization
+
+- To hide the sidebar on web or desktop, drag its right edge past the minimum width. Hover the left window edge and use the handle to bring it back.
+- Drop files on a sidebar row on web or desktop to open that thread and attach them.
+- Pin in the menu or drag between **Pinned**, **Active**, and **Settled**. Drag out of **Snoozed** to wake. On mobile use **Arrange threads** or **Move up / Move down**. An up-to-date server syncs custom order.
+- After unpinning, settling, snoozing, archiving, or discarding a draft on web or desktop, click **Undo** or press `mod+z` within five seconds.
+- To update one title, choose **Regenerate title** from its menu. Use **Settings → Threads → Text generation → Thread title instructions** to change style globally or by project.
+
+### Working section (beta)
+
+The **Working** section starts on under **Settings → General → Working section** for each device. It groups unpinned threads below Active when they run or wait on subagents, watched PRs, or monitors. They return to the top of Active on completion, error, or a request for input.
+
+With this setting, Active sorts by most recent return. Turn off Working to reorder it manually.
+
+### Group threads by project (beta)
+
+Use **Settings → Labs → Boring sidebar (group by project)** on web or desktop to group active threads in collapsible project folders. Pinned remains above them and Snoozed and Settled below. Grouping disables Working and drag-reordering, while dragging a thread into the composer remains available.
+
+## Settle, snooze, and archive
+
+| Action      | When to use          | Effect                                                                                                                                         |
+| ----------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Settle**  | Task is done for now | Moves to **Settled**; stays searchable; any new message reactivates it. Closes idle terminals (and stops actions with `stopOnSettle: true`).   |
+| **Snooze**  | Defer until later    | Hides until wake time (thread keeps working in the background). Wakes early on approvals, questions, errors, or new messages.                  |
+| **Archive** | Out of the way       | Leaves sidebar and search; lives in **Settings → Archive**. Refuses new messages (including from agents and scheduled tasks) until unarchived. |
+
+Settle a scheduled task's thread to clear it from Active. An archived destination fails its scheduled runs.
+
+### Settlement rules and hooks
+
+- By default Tess settles an inactive thread after seven days or when its PR closes or merges, even with the clients closed. Active work, prompts for approval or input, and awaited background work block settlement. Use **Settings → Threads** per environment or across **All environments**, including **Keep threads with a PR**.
+- Exempt one thread with **Auto-settle behavior → Never** from its menu.
+- On desktop or web, drag from **Settle**, **Un-settle**, or **Wake** over a contiguous range. Cancel with `Esc`.
+- An offline settle or snooze shows **Pending** or **Waiting to sync**. It syncs when the host reconnects. If the host changed the thread meanwhile, the host's change wins.
+- To run a project action such as `cargo clean` when a worktree thread settles, enable **Run in the thread's worktree when the thread settles**, or set `"runOnSettle": true` in `t3.json`.
+
+### Snooze options
+
+Add durations such as `3 hours` or times such as `9:00 PM tomorrow` under **Settings → Threads → Snooze options**. Use **Snooze → Custom…** for an exact date or duration. **Wake thread** brings it back early.
+
+## Link a pull request
+
+Tess links an open PR if it matches an unsettled thread's branch. On web and desktop, right-click a PR link to choose **Link to thread** or **Unlink from thread**. Auto-settlement uses linked PR state.
+
+## Find and reference work
+
+- Use `Cmd/Ctrl+K` to search titles, branches, PRs, projects, and messages across hosts. Use `"exact phrase"` for a literal match. On mobile, search the thread list or press `Cmd+K` on a hardware-keyboard iPad.
+- Copy the linked PR URL or, if there is no linked PR, a thread link that pastes as a chip. **Copy → Thread** or mobile **Copy thread** always copies the thread link. Use **Thread ID** in scripts or the `tess` CLI.
+
+## Usage limits, subagents, and thread details
+
+- For a **Limited** thread, click **Resume** in an empty composer or send a message after reset. If the provider reports a reset time, choose **Resume at reset** or **Snooze until reset**. Defaults live under **Settings → Threads → Resume after usage limits** or **Snooze until limits reset**.
+- Follow subagents from the card or **Agents**. Stopping a parent stops its delegated tasks. Provider-native child threads are read-only, so message their parent to give instructions.
+- On web or desktop, thread details lists ports for dev servers started by its terminals or a Claude agent. Select a server to open the browser panel or use **Stop** on macOS or Linux.
+- Right-click the thread details card or open **Settings → Appearance → Thread details** to show or hide rows.
+
+## Open a thread beside the one you are in
+
+On web and desktop, [linked threads](./remote-access.md#read-a-linked-machines-threads), side chats, and subagents open in right panel tabs by default.
+
+- To open in the main view, hold `Cmd` or `Ctrl` when clicking or middle-click.
+- Change that default under **Settings → Chat → Open subagents and side chats in**.
+- Move a tab to the main view with **Open in main view**.
+- On mobile, these chats open in the inspector where available and full screen otherwise.
+
+## Side chats
+
+A side chat starts with its parent's folder, context, model, and permissions. Use it to ask a question without adding messages to the main conversation.
+
+- On web or desktop, send `/side <question>` or `/btw <question>`, or use **+ → Side chat** in the right panel.
+- Find it in **Side chats** in thread details on web or desktop, or above the composer on mobile. It does not appear in the main sidebar.
+- Use **Add to chat** or mention the side chat's title with `@` in the parent composer. External OpenCode servers cannot read the referenced chat.
+- When you close an unused side chat it is deleted. Deleting or archiving the parent also deletes or archives its side chats.

@@ -1,19 +1,36 @@
 # Voice input
 
-Use the microphone in the composer to turn speech into a draft. You can also dictate into supported comment and annotation fields.
+Use the microphone in the composer, a citation comment, a diff or file annotation, a PR comment, or a desktop browser annotation. Tess adds the transcript to your draft. The agent receives it when you submit.
 
 ## Choose where audio goes
 
-Open **Settings → Voice → Transcribe with** on desktop or web. Select Apple Speech on a supported Mac, a connected environment with a local model, or a cloud service. Cloud transcription requires a configured OpenAI, Grok, or OpenRouter credential. A connected environment receives audio over the authenticated connection and runs the selected local model.
+- **Web and desktop.** Select a destination in **Settings → Voice → Transcribe with** before Tess records or sends audio.
+  - **On this Mac (Apple Speech)** runs on macOS 26 or later. Apple Speech handles its own silence, filler removal is unavailable, and your dictionary only applies when cleanup is enabled.
+  - **A connected environment** receives the audio on your authenticated connection, transcribes it locally, and discards it. Tess stays with the selected host if it fails.
+  - For **OpenAI**, **Grok Voice Transcribe**, or **OpenRouter**, configure a key or [secret reference](./secrets.md) on an environment to forward the recording. Each OpenRouter user can choose from the live speech-to-text catalog. Tess requests zero data retention.
+- **Mobile.** Default transcription stays on the device with iOS 26 or later, or Android 12 or later with compatible Google speech services. A speech model may download the first time and work offline afterward. To send audio to a host or cloud service, select it in **Settings → Voice → Transcribe on**. Keep Tess open when recording on Android.
 
-On supported mobile devices, transcription defaults to the device. The operating system may need to download a speech model before offline use. Change the destination under **Settings → Voice → Transcribe on**.
+## Set up a local transcription model
 
-## Dictate and review
+Choose a language in **Settings → Voice → Transcription**, download a model, and select **Use model**. Tess can reuse files from Handy or the Hugging Face cache. Choose **Use existing** to link one. Core ML, ONNX, and MLX builds are unsupported.
 
-1. For a local environment model, select or download one under **Settings → Voice → Transcription**.
-2. Press the microphone or use `mod+shift+d` to start dictation. Stop to insert the transcript, or press `Esc` to discard it.
-3. Review the draft before sending. If you press **Send** while recording, Tess finishes transcription and submits the result.
+- Under **Advanced**, select GPU or CPU, set the idle unload timeout, and control **Streaming transcription**. **Auto** retries with CPU once after a GPU error. Disable streaming if live preview lags.
 
-Add names or specialized terms to the dictionary. If you enable transcript cleanup, Tess sends the text and surrounding draft to your configured text generation model. [Text generation models](./text-generation.md)
+## Dictate and shortcuts
 
-In a browser, open Tess over HTTPS or use `localhost` for microphone access.
+- Start or stop with the microphone button or `mod+shift+d`. Discard a recording with `Esc`. The recording limit is five minutes.
+- Choose **Auto**, **Hold**, or **Toggle** under **Settings → Voice → Dictation shortcut**, or remap its keys under [Keybindings](./keybindings.md).
+- **Send**, Save, Comment, or Submit during recording finishes transcription and sends the result.
+
+## Improve recognition and cleanup
+
+- Pick a language or **Auto**. Turn on **Translate to English** if the model supports it.
+- Add preferred spelling or aliases for custom words under **Settings → Voice**, or in the environment or project. Tess uses up to 100 entries together and prioritizes project entries.
+- Silence filtering starts on. Enable filler removal to strip hesitation words.
+- Transcript cleanup starts disabled. When enabled, it sends the transcript and nearby draft text to your [text model](./text-generation.md) or a separate **Cleanup model**. It omits the audio. Use a **Correction cue** such as `scratch that` for spoken corrections. The model can clean up punctuation, numbers, and self-corrections. **Skip** inserts the raw transcript.
+
+## Microphones and testing
+
+- In **Settings → Voice**, rank built-in, wired, Bluetooth, and iOS CarPlay inputs. Tess uses the first connected option.
+- **Test microphone** checks the input with a local ten-second loopback. **Test model** previews transcription without cleanup.
+- A browser needs HTTPS or `localhost` for recording. Use the desktop app for remote servers on plain HTTP.

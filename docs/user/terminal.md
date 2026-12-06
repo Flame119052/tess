@@ -1,7 +1,32 @@
 # Terminal
 
-Open a terminal from your thread to run a shell on its environment. Tess keeps up to 5,000 lines and 8 MiB of scrollback per terminal so you can return to recent output after reconnecting.
+Open a terminal in a thread to run a shell on its host. Reconnecting keeps the retained scrollback.
 
-To change the shell for new terminals, set `T3CODE_TERMINAL_SHELL` to an executable path or name in the server's environment. Pass the executable alone. Agent commands and project scripts use their own launch settings.
+## Choose a shell
 
-Use `Shift+PageUp` or `Shift+PageDown` to page through output. On iOS or iPadOS, long-press to paste or select text. For fish, Tess sets `no-query-term` at launch. Export `fish_features` in the environment that starts Tess if you need other fish feature flags.
+Set `T3CODE_TERMINAL_SHELL` in the server environment to the executable name or full path for new terminals. Leave out quotes and arguments. Agent commands and setup or settle actions use their own launch settings.
+
+For Git Bash on Windows, set this in PowerShell and quit and reopen Tess.
+
+```powershell
+[Environment]::SetEnvironmentVariable('T3CODE_TERMINAL_SHELL', 'C:\Program Files\Git\bin\bash.exe', 'User')
+```
+
+Point to `bin\bash.exe` instead of the `git-bash.exe` launcher. To restore the system default, clear the variable with `$null`.
+
+## Scrollback and navigation
+
+The server retains at most **5,000 lines** and **8 MiB** for each terminal.
+
+| Action                     | macOS                              | Windows / Linux                            |
+| -------------------------- | ---------------------------------- | ------------------------------------------ |
+| Scroll page up/down        | `Shift+PageUp` / `Shift+PageDown`  | `Shift+PageUp` / `Shift+PageDown`          |
+| Jump to start / latest     | `Cmd+Shift+Home` / `Cmd+Shift+End` | `Ctrl+Shift+Home` / `Ctrl+Shift+End`       |
+| Select all retained output | `Cmd+A`                            | `Ctrl+Shift+A` (`Ctrl+A` stays shell home) |
+| Next / previous terminal   | `Cmd+Shift+]` / `Cmd+Shift+[`      | `Ctrl+Alt+]` / `Ctrl+Alt+[`                |
+
+Touch and hold the terminal on iOS or iPadOS to paste or choose **Select Text**.
+
+## fish shell
+
+To skip startup delays, Tess launches `fish` with `no-query-term`, which overrides universal `fish_features`. Export `fish_features` in the launch environment to preserve your flags or re-enable `query-term`.

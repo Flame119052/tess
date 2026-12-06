@@ -1,15 +1,55 @@
-# Claude Code
+# Claude
 
-Install Claude Code and run `claude auth login` on the environment that will run the agent. Enable Claude in **Settings → Providers** and refresh the provider status.
+Tess starts the host's Claude Code installation with its login, skills, and plugins. [Provider setup](./install.md#providers)
 
 ## Multiple accounts and presets
 
-Use a separate instance and `CLAUDE_CONFIG_DIR` for each account you need to isolate. Choose the instance when you start a thread. Environment variables and the binary path are configured on that instance.
+Use a different `CLAUDE_CONFIG_DIR` for each independent login or router preset.
+
+```bash
+mkdir -p ~/.claude_personal
+CLAUDE_CONFIG_DIR=~/.claude_personal claude auth login
+```
+
+Add another instance under **Settings → Providers** or **Add Claude account** on mobile. Set **CLAUDE_CONFIG_DIR path** to `~/.claude_personal`, or leave it empty for the default. Keep the same `HOME` so Claude can still find system keychain paths.
+
+- To switch instances in an existing thread, both must use the same config directory.
+- Enter endpoint overrides and keys in **Environment variables**. Use **Launch arguments** for CLI flags.
+- `--settings` and `--append-system-prompt-file` expand `~` to the host's home. Other relative paths start in the thread's workspace.
 
 ## Compact long conversations
 
-Send `/compact` to have Claude shorten the conversation when context is getting full. The provider can also compact automatically. To preserve a constraint, include it in your next instruction.
+- Set **Auto-compact after** to `100000` through `1000000` tokens in the instance to summarize earlier at the same context window size.
+- Use `/compact` to summarize a thread now.
+- For idle threads over 200k tokens, use **Settings → Providers → Advanced → Compact idle threads**. Set a per-instance override if needed.
+  - **When you return** (default): Shows a **Compact** chip next to Send once Claude's prompt cache expires (~1 hour on subscriptions, 5 min on API/Bedrock/Vertex). Click it to switch to **Keep** if you want full history.
+  - **Before the cache expires (beta)**: Automatically sends `/compact` shortly before the cache expires while history is still cached (falls back to **When you return** if missed).
+  - **Never**: Disables idle compaction prompts.
+
+## Steering, usage limits, and tasks
+
+- A steer waits for Claude's current tool calls. If Claude exits or drops it, it queues for the next turn.
+- A limit hit shows the affected window and reset time. Let Claude hold the turn until reset, or stop and resume later.
+- Set `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` under **Environment → Variables** to show task list progress on desktop and web.
+- **Auto** uses Claude Code's native mode unless its managed, user, or project settings set `disableAutoMode`. [Permission modes](./permission-modes.md)
+
+## Skills and MCP sign-in
+
+- Type `$` for skills from `<CLAUDE_CONFIG_DIR>/skills`, project `.claude/skills`, or enabled plugins such as `plugin:review`. A config-directory skill wins a name collision. Send `disable-model-invocation` skills one per message.
+- Use **Sign in** in the notice, approve in the browser, and paste the last redirect URL into **Finish sign-in**. Connectors added through `claude.ai` sign in there.
+
+## Claude in Chrome
+
+Add `--chrome` to **Launch arguments** for new sessions using [Claude in Chrome](https://code.claude.com/docs/en/chrome). It needs a direct Anthropic `/login` plan. API keys, `setup-token`, Bedrock, Vertex, and WSL are unsupported for this connection.
 
 ## OpenRouter and local routers
 
-Configure the endpoint and authentication variables on the provider instance if you route Claude through another service. That service receives the prompts. Use [secret references](./secrets.md) for credentials.
+Point a separate Claude instance at a directory such as `~/.claude_openrouter`. If there is a saved Anthropic login there, run `/logout` before setting the **Environment variables**.
+
+| Variable               | Value                                    |
+| ---------------------- | ---------------------------------------- |
+| `ANTHROPIC_BASE_URL`   | `https://openrouter.ai/api`              |
+| `ANTHROPIC_AUTH_TOKEN` | Your OpenRouter API key (mark Sensitive) |
+| `ANTHROPIC_API_KEY`    | Explicitly empty                         |
+
+Use **Add custom model** to enter unlisted IDs. See the [OpenRouter guide](https://openrouter.ai/docs/cookbook/coding-agents/claude-code-integration) or [Claude Code Router](https://github.com/musistudio/claude-code-router) for local router setup.

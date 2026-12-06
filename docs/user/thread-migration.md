@@ -1,9 +1,38 @@
 # Threads from older versions
 
-On the first V2 launch with an existing V1 installation, the server copies `state.sqlite` to `statev2.sqlite` and migrates the copy. The databases are independent after that. Settings, attachments, and project files can still be shared.
+On first V2 startup, Tess copies `state.sqlite` beside it as `statev2.sqlite` and migrates the copy. V1 and V2 then keep independent histories with shared settings, attachments, and files.
 
-The migration keeps thread details, visible messages, and supported attachments. Live provider sessions, checkpoints, pending approvals, and tool history stay outside the new conversation. Sending a prompt to a migrated thread starts a new session using a [portable handoff](./portable-handoffs.md).
+## What migrates
 
-## Keep a recovery copy
+- Tess carries over thread titles, projects, providers, models, modes, branches, worktrees, state flags, linked PRs, timestamps, visible user and assistant messages, and supported attachments. Desktop can also copy V1 prompt stashes, drafts, layout, and theme. Browser cookies and caches are excluded.
+- Live provider sessions, old runs, checkpoints, diffs, tool activity, approvals, and proposed plans remain outside the migration.
 
-Before updating a legacy installation, stop the server and back up its `userdata` directory. The default path is `~/.t3/userdata`. To inspect a copied legacy transcript, open its database with `sqlite3 -readonly /path/to/copy/state.sqlite`.
+## Continuing a migrated thread
+
+Your first new prompt starts a fresh session with a [portable handoff](./portable-handoffs.md). Omitted messages are still saved and readable by the agent. For a long or critical thread, repeat constraints or start fresh with a summary.
+
+## Keeping a recovery copy
+
+Before a major update, stop the server and copy `userdata`, normally `~/.t3/userdata` or `<base-dir>/userdata`. The app has no command to export an entire thread.
+
+If a transcript is missing after migration, examine the backup read-only. Keep the server pointed at the active data directory.
+
+```sh
+sqlite3 -readonly /path/to/recovery-copy/state.sqlite
+```
+
+```sql
+-- List legacy threads
+.headers on
+.mode tabs
+SELECT thread_id, title, updated_at
+FROM projection_threads
+ORDER BY updated_at DESC;
+
+-- Print one transcript
+SELECT role, text, created_at
+FROM projection_thread_messages
+WHERE thread_id = '<thread-id>'
+  AND role IN ('user', 'assistant')
+ORDER BY created_at, message_id;
+```

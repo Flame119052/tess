@@ -1,3 +1,8 @@
 # Open source licenses
 
-To find a dependency's notice, open **Open source licenses** in **Settings → About**. On desktop or web, it is under **Legal**. Search by package or component and select a result to read its notice.
+The app includes notices for dependencies and optional device tools. Open the list on your client.
+
+- In web or desktop, choose **View licenses** under **Settings → About → Legal → Open source licenses**.
+- On mobile, open **Open source licenses** from the About section in Settings.
+
+Search for a package, version, license, or component. Open a result to read the full notice.
