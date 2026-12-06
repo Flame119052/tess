@@ -1158,14 +1158,16 @@ function UserMessageIntentMarker({
               "Waiting for the agent to read this. It reads steers between steps, after a running command finishes.",
             )
           : intent === "promoted_queued_to_steer"
-            ? gt("Originally queued, then promoted to steer the active turn")
+            ? gt("Queued message folded into the active turn")
             : gt("Steered the active turn")
       }
     >
       <Redo2Icon aria-hidden="true" className="size-3" />
       {unread
         ? gt("Steer · waiting to be read")
-        : gt("Steer", { $context: "noun, a message that steers the running turn" })}
+        : intent === "promoted_queued_to_steer"
+          ? gt("Folded into turn")
+          : gt("Steer", { $context: "noun, a message that steers the running turn" })}
     </SharedTooltipTrigger>
   );
 }
