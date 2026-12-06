@@ -134,16 +134,22 @@ const makeLayerFromPath = <E, R>(makeSetup: (dbPath: string) => Layer.Layer<neve
 
 export const layerFromPath = makeLayerFromPath(() => layerSetup);
 
-interface MemorySchemaSnapshot {
-  readonly statements: ReadonlyArray<string>;
-  readonly migrations: ReadonlyArray<{
-    readonly migration_id: number;
-    readonly created_at: string;
-    readonly name: string;
-  }>;
+interface SeedTableRows {
+  readonly insertSql: string;
+  readonly rows: ReadonlyArray<ReadonlyArray<unknown>>;
 }
 
+interface MemorySchemaSnapshot {
+  readonly tableStatements: ReadonlyArray<string>;
+  readonly postTableStatements: ReadonlyArray<string>;
+  readonly seedTables: ReadonlyArray<SeedTableRows>;
+}
+
+const MAX_CACHED_SEED_ROWS_PER_TABLE = 500;
+
 let cachedMemorySchema: MemorySchemaSnapshot | undefined;
+
+const quoteSqliteIdentifier = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`;
 
 const captureMemorySchema = Effect.fn("SqlitePersistence.captureMemorySchema")(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -173,32 +179,42 @@ const captureMemorySchema = Effect.fn("SqlitePersistence.captureMemorySchema")(f
   const isShadowTable = (name: string) =>
     virtualTables.some((vtable) => name.startsWith(`${vtable}_`));
 
-  const userTables = entries.filter(
-    (entry) =>
-      entry.type === "table" &&
-      entry.name !== "effect_sql_migrations" &&
-      !virtualTables.includes(entry.name) &&
-      !isShadowTable(entry.name),
-  );
-  // Skip caching if any migration seeds rows into a user table on an empty database.
-  for (const table of userTables) {
-    const escaped = table.name.replaceAll('"', '""');
-    const existing = yield* sql.unsafe<{ readonly present: number }>(
-      `SELECT 1 AS present FROM "${escaped}" LIMIT 1`,
-    );
-    if (existing.length > 0) return undefined;
+  const tableStatements: Array<string> = [];
+  const postTableStatements: Array<string> = [];
+  const seedTableNames: Array<string> = [];
+
+  for (const entry of entries) {
+    if (entry.sql === null) continue;
+    if (entry.type === "table") {
+      if (isShadowTable(entry.name)) continue;
+      tableStatements.push(entry.sql);
+      if (!virtualTables.includes(entry.name)) {
+        seedTableNames.push(entry.name);
+      }
+    } else {
+      postTableStatements.push(entry.sql);
+    }
   }
 
-  const statements = entries.flatMap((entry) =>
-    entry.sql === null || (entry.type === "table" && isShadowTable(entry.name)) ? [] : [entry.sql],
-  );
-  const migrations = yield* sql<{
-    readonly migration_id: number;
-    readonly created_at: string;
-    readonly name: string;
-  }>`SELECT migration_id, created_at, name FROM effect_sql_migrations ORDER BY migration_id`;
+  // Capture seed rows written by migrations (e.g. effect_sql_migrations, orchestration_v2_projection_metadata).
+  const seedTables: Array<SeedTableRows> = [];
+  for (const tableName of seedTableNames) {
+    const quotedTable = quoteSqliteIdentifier(tableName);
+    const rows = yield* sql.unsafe<Record<string, unknown>>(`SELECT * FROM ${quotedTable}`);
+    if (rows.length === 0) continue;
+    if (rows.length > MAX_CACHED_SEED_ROWS_PER_TABLE) return undefined;
+    const firstRow = rows[0];
+    if (firstRow === undefined) continue;
+    const columns = Object.keys(firstRow);
+    if (columns.length === 0) continue;
+    const insertSql = `INSERT INTO ${quotedTable} (${columns.map(quoteSqliteIdentifier).join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`;
+    seedTables.push({
+      insertSql,
+      rows: rows.map((row) => columns.map((column) => row[column])),
+    });
+  }
 
-  return { statements, migrations } satisfies MemorySchemaSnapshot;
+  return { tableStatements, postTableStatements, seedTables } satisfies MemorySchemaSnapshot;
 });
 
 const applyMemorySchema = Effect.fn("SqlitePersistence.applyMemorySchema")(function* (
@@ -207,14 +223,17 @@ const applyMemorySchema = Effect.fn("SqlitePersistence.applyMemorySchema")(funct
   const sql = yield* SqlClient.SqlClient;
   yield* sql.withTransaction(
     Effect.gen(function* () {
-      for (const statement of snapshot.statements) {
+      for (const statement of snapshot.tableStatements) {
         yield* sql.unsafe(statement);
       }
-      for (const row of snapshot.migrations) {
-        yield* sql`
-          INSERT INTO effect_sql_migrations (migration_id, created_at, name)
-          VALUES (${row.migration_id}, ${row.created_at}, ${row.name})
-        `;
+      yield* sql`PRAGMA defer_foreign_keys = ON;`;
+      for (const seed of snapshot.seedTables) {
+        for (const values of seed.rows) {
+          yield* sql.unsafe(seed.insertSql, values);
+        }
+      }
+      for (const statement of snapshot.postTableStatements) {
+        yield* sql.unsafe(statement);
       }
     }),
   );
