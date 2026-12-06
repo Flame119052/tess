@@ -110,10 +110,6 @@ export default defineConfig({
     },
     tasks: {
       ...cachedTestTasks(process.env.T3_CACHED_TESTS),
-      "knip:check:all": {
-        command: 'node -e ""',
-        dependsOn: ["knip:check:files", "knip:check:exports"],
-      },
     },
   },
   resolve: {
