@@ -52,6 +52,9 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as PeerLinks from "../../peer/PeerLinks.ts";
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as IdentityVerification from "../../identity/IdentityVerificationService.ts";
+import { signEntityPeerRequest } from "./peerProof.ts";
 
 export class TessEntityTransportError extends Schema.TaggedError<
   TessEntityTransportError,
@@ -133,6 +136,9 @@ export const layerHttp = Layer.effect(
   Effect.gen(function* () {
     const links = yield* PeerLinks.PeerLinks;
     const client = yield* HttpClient.HttpClient;
+    const proofContext = yield* Effect.context<
+      ServerEnvironment.ServerEnvironment | IdentityVerification.IdentityVerificationService
+    >();
 
     const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -157,10 +163,21 @@ export const layerHttp = Layer.effect(
               unavailable(target, operation, "The request could not be encoded as JSON."),
             ),
           );
+          const peerProof = yield* signEntityPeerRequest(
+            path,
+            target.environmentId,
+            encodedBody,
+          ).pipe(
+            Effect.provide(proofContext),
+            Effect.mapError(() =>
+              unavailable(target, operation, "This machine could not sign the peer request."),
+            ),
+          );
           const response = yield* client
             .execute(
               HttpClientRequest.post(`${baseUrl}${path}`).pipe(
                 HttpClientRequest.setHeaders({
+                  ...peerProof,
                   accept: "application/json",
                   authorization: `Bearer ${resolved.token}`,
                 }),

@@ -3,6 +3,7 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AuthOrchestrationOperateScope,
+  AuthAccessWriteScope,
   type AuthEnvironmentScope,
   type AuthMcpClientAccess,
   TESS_CALLER_DEVICES_GRANT_PATH,
@@ -53,6 +54,7 @@ const remoteRequest: TessCallerDeviceRemoteRequest = {
   timeoutMs: 60_000,
   createdAt: "1970-01-01T00:00:00.000Z",
   hostEnvironmentId: "env-vps",
+  targetEnvironmentId: "env-imac",
   hostLabel: "Tess VPS",
   hostSignature: { deviceId: "host-device", publicKey: "host-key", signature: "sig" },
 };
@@ -136,7 +138,10 @@ describe("caller-device routes", () => {
       yield* Ref.set(caller, { owner: { scopes: [] }, mcp: null });
       expect(yield* send(grantRequest)).toBe(403);
 
-      yield* Ref.set(caller, { owner: { scopes: [AuthOrchestrationOperateScope] }, mcp: null });
+      yield* Ref.set(caller, {
+        owner: { scopes: [AuthOrchestrationOperateScope, AuthAccessWriteScope] },
+        mcp: null,
+      });
       expect(yield* send(grantRequest)).toBe(200);
       expect(yield* Ref.get(calls)).toEqual(["grant"]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

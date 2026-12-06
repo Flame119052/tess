@@ -5,6 +5,7 @@ import * as NodePath from "@effect/platform-node/NodePath";
 import {
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
+  AuthAccessWriteScope,
   AuthOrchestrationOperateScope,
   AuthSessionId,
   type AuthEnvironmentScope,
@@ -112,6 +113,7 @@ import { makeTessRuntimeTestSupport } from "./testSupport.ts";
 import * as TessSessionArchiveService from "./TessSessionArchiveService.ts";
 import * as TessSessionLifecycle from "./TessSessionLifecycle.ts";
 import * as TessSubscriptionAdapter from "./TessSubscriptionAdapter.ts";
+import * as TessDeviceToolRouter from "./callerDevices/TessDeviceToolRouter.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
 import * as TessTraceRecorder from "./TessTraceRecorder.ts";
 import * as TessRsiService from "./rsi/TessRsiService.ts";
@@ -248,7 +250,7 @@ const layerAuth = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
       Effect.succeed({
         sessionId: AuthSessionId.make("peer-session-1"),
         label: "linked test host",
-        access: "approval-required" as const,
+        access: "full-access" as const,
         peerLink: true,
       }),
   });
@@ -435,6 +437,7 @@ const withServer = <A, E>(
     });
     const layerPrivacy = Layer.mock(TessPrivacyService.TessPrivacyService)({});
     const layerRuntime = TessRuntimeService.layer.pipe(
+      Layer.provide(Layer.mock(TessDeviceToolRouter.TessDeviceToolRouter)({})),
       Layer.provide(TessModelClient.layer),
       Layer.provide(
         TessToolRegistry.layerWithTools([
@@ -549,7 +552,13 @@ const withServer = <A, E>(
       Layer.provideMerge(
         input.unauthenticated === true
           ? layerUnauthenticated
-          : layerAuth(input.scopes ?? [AuthOrchestrationOperateScope, AuthSettingsWriteScope]),
+          : layerAuth(
+              input.scopes ?? [
+                AuthOrchestrationOperateScope,
+                AuthSettingsWriteScope,
+                AuthAccessWriteScope,
+              ],
+            ),
       ),
       Layer.provideMerge(layerProvider(input.replies)),
       // Entity routes capture host services at layer build; the peer/pair/tailscale paths
@@ -1536,32 +1545,13 @@ describe("Tess runtime routes", () => {
     ),
   );
 
-  it.effect("accepts a newer peer pin and rejects a stale peer pin revision", () =>
+  it.effect("requires a peer proof before reading pin changes", () =>
     withServer({ replies: [] }, ({ call }) =>
       Effect.gen(function* () {
-        const pin = {
-          hostId: "test-host",
-          reason: "peer write",
-          revision: 3,
-          updatedAt: "2026-01-01T00:00:00.000Z",
-        };
-        const accepted = yield* Effect.promise(() =>
-          postJson(TESS_ENTITY_PEER_PIN_PATH, { pin }, call),
-        );
-        expect(accepted.status).toBe(200);
-        expect(yield* Effect.promise(() => accepted.json())).toEqual({
-          accepted: true,
-          highestRevision: 3,
-          reason: null,
-        });
-
-        const stale = yield* Effect.promise(() =>
-          postJson(TESS_ENTITY_PEER_PIN_PATH, { pin: { ...pin, revision: 2 } }, call),
-        );
-        expect(stale.status).toBe(200);
-        expect(yield* Effect.promise(() => stale.json())).toMatchObject({
-          accepted: false,
-          highestRevision: 3,
+        const result = yield* Effect.promise(() => postJson(TESS_ENTITY_PEER_PIN_PATH, {}, call));
+        expect(result.status).toBe(403);
+        expect(yield* Effect.promise(() => result.json())).toEqual({
+          error: "peer_signature_required",
         });
       }),
     ),

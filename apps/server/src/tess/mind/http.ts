@@ -1,5 +1,6 @@
 import {
   AuthOrchestrationOperateScope,
+  AuthTessVoiceScope,
   TESS_MIND_APPRAISE_PATH,
   TESS_MIND_CONTEXT_PREVIEW_PATH,
   TESS_MIND_PREWARM_PATH,
@@ -72,12 +73,24 @@ const refusal = (status: number, error: string, detail?: string) =>
 const ok = (body: unknown) => HttpServerResponse.jsonUnsafe(body, { headers: NO_STORE });
 const fromError = (error: TessMindError) => refusal(STATUS[error.code], error.code, error.detail);
 
-const admit = Effect.gen(function* () {
+const voiceEndpoints = new Set<HttpRouter.PathInput>([
+  TESS_MIND_PREWARM_PATH,
+  TESS_MIND_VOICE_BUDGET_PATH,
+  TESS_MIND_VOICE_AFFECT_PATH,
+  TESS_MIND_SCENE_DECISIONS_PATH,
+  TESS_MIND_SCENE_THRESHOLDS_PATH,
+  TESS_MIND_SCENE_TOLERANCE_PATH,
+]);
+
+const admit = Effect.fn("TessMindHttp.admit")(function* (allowVoice = false) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
   const session = yield* auth.authenticateHttpRequest(request).pipe(Effect.option);
   if (Option.isNone(session)) return refusal(401, "unauthorized");
-  if (!session.value.scopes.includes(AuthOrchestrationOperateScope))
+  if (
+    !session.value.scopes.includes(AuthOrchestrationOperateScope) &&
+    !(allowVoice && session.value.scopes.includes(AuthTessVoiceScope))
+  )
     return refusal(403, "scope_required");
   return null;
 });
@@ -113,7 +126,7 @@ const route = <A>(
     method,
     path,
     Effect.gen(function* () {
-      const refused = yield* admit;
+      const refused = yield* admit(voiceEndpoints.has(path));
       if (refused) return refused;
       const request = yield* HttpServerRequest.HttpServerRequest;
       const body = schema ? yield* readBody(schema) : (undefined as A);
@@ -323,7 +336,7 @@ export const layer = Layer.mergeAll(
     "GET",
     TESS_MIND_EVENTS_PATH,
     Effect.gen(function* () {
-      const refused = yield* admit;
+      const refused = yield* admit();
       if (refused) return refused;
       const mind = yield* TessMindService;
       return eventStreamResponse(mind.events, encodeEvent);

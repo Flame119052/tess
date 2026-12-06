@@ -252,6 +252,8 @@ const summarizeSessionMessages = (messages: ReadonlyArray<TessTraceMessage>) => 
     .slice(0, 420);
 };
 
+const MAX_CALLER_ATTESTATIONS = 4096;
+
 const asRuntimeError = (
   error: TessModelClient.TessModelClientError | TessSubscriptionAdapter.TessSubscriptionError,
 ) =>
@@ -359,14 +361,14 @@ const make = Effect.gen(function* () {
   const callerDeviceBridge = yield* Effect.serviceOption(
     TessCallerDeviceBridge.TessCallerDeviceBridge,
   );
-  const deviceToolRouter = yield* Effect.serviceOption(TessDeviceToolRouter.TessDeviceToolRouter);
+  const deviceToolRouter = yield* TessDeviceToolRouter.TessDeviceToolRouter;
   const brain = yield* TessBrainService.TessBrainService;
   const clock = yield* Clock.Clock;
 
   const sessionsRef = yield* Ref.make(new Map<string, SessionHistory>());
   const activeTurnsRef = yield* Ref.make(new Map<string, ActiveTurnHandle>());
   const pendingConfirmationsRef = yield* Ref.make(new Map<string, PendingConfirmationEntry>());
-  const callerAttestationsRef = yield* Ref.make(new Set<string>());
+  const callerAttestationsRef = yield* Ref.make(new Map<string, number>());
   const sessionCallerDevicesRef = yield* Ref.make(new Map<string, TessCallingDeviceCapabilities>());
   const sessionArchiveRef = yield* Ref.make(new Map<string, ActiveSessionArchive>());
   const turnQueueRef = yield* Ref.make<ReadonlyArray<QueuedTurn & { readonly running: boolean }>>(
@@ -796,9 +798,10 @@ const make = Effect.gen(function* () {
       );
       if (!signatureValid || attestation.devicePublicKey === undefined) return false;
       return yield* Ref.modify(callerAttestationsRef, (current) => {
-        if (current.has(attestation.attestationId)) return [false, current] as const;
-        const next = new Set(current);
-        next.add(attestation.attestationId);
+        const next = new Map([...current].filter(([, expires]) => expires > now));
+        if (next.has(attestation.attestationId) || next.size >= MAX_CALLER_ATTESTATIONS)
+          return [false, next] as const;
+        next.set(attestation.attestationId, Date.parse(attestation.expiresAt));
         return [true, next] as const;
       });
     },
@@ -950,25 +953,20 @@ const make = Effect.gen(function* () {
       };
     }
     if (request.fallback !== undefined) {
-      const device = pending.details.callingDevice;
-      const callerHasNoBiometrics =
-        device !== undefined &&
-        device.camera !== true &&
-        device.face !== true &&
-        device.touchId !== true &&
-        device.platformBiometric !== true;
-      // Another enrolled device that still has the hardware outranks fallback auth.
-      const enrolled = yield* identityVerification.enrolledDevices.pipe(
-        Effect.orElseSucceed(() => [] as const),
+      const local = yield* identityVerification.status.pipe(Effect.option);
+      const enrolled = yield* identityVerification.enrolledDevices;
+      const remoteCanVerify = enrolled.some(
+        (device) =>
+          device.operations.includes("face_verify") ||
+          device.operations.includes("biometric_verify"),
       );
-      const otherDeviceCanVerify = enrolled.some(
-        (enrolledDevice) =>
-          enrolledDevice.environmentId !== undefined &&
-          enrolledDevice.environmentId !== device?.environmentId &&
-          (enrolledDevice.operations.includes("face_verify") ||
-            enrolledDevice.operations.includes("biometric_verify")),
-      );
-      if (!callerHasNoBiometrics || otherDeviceCanVerify || Option.isNone(fallbackAuth)) {
+      if (
+        Option.isNone(local) ||
+        local.value.cameraAvailable ||
+        local.value.touchIdAvailable ||
+        remoteCanVerify ||
+        Option.isNone(fallbackAuth)
+      ) {
         return {
           resolved: false,
           refusal: "fallback_rejected",
@@ -1676,8 +1674,8 @@ const make = Effect.gen(function* () {
                   const tool = Option.getOrUndefined(maybeTool);
                   const device = tool?.device;
                   const routedTool =
-                    tool !== undefined && device !== undefined && Option.isSome(deviceToolRouter)
-                      ? yield* deviceToolRouter.value.prepare(
+                    tool !== undefined && device !== undefined
+                      ? yield* deviceToolRouter.prepare(
                           { ...tool, device },
                           parsedArgs,
                           toolContext,

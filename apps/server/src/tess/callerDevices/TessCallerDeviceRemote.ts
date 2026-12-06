@@ -99,6 +99,7 @@ export const layer = Layer.effect(
         timeoutMs,
         createdAt: DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis)),
         hostEnvironmentId: descriptor.environmentId,
+        targetEnvironmentId: callerId.value,
         hostLabel: descriptor.label.slice(0, 160),
         ...(input.authorizationOnly !== undefined
           ? { authorizationOnly: input.authorizationOnly }

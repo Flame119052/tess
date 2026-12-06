@@ -169,6 +169,7 @@ export const TessCallerDeviceRemoteRequest = Schema.Struct({
   ...TessCallerDeviceExecutionRequest.fields,
   hostEnvironmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
   hostLabel: Schema.String.check(Schema.isMaxLength(160)),
+  targetEnvironmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
   hostSignature: TessCallerDeviceHostSignature,
   authorizationOnly: Schema.optionalKey(Schema.Boolean),
   confirmedAction: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
@@ -192,8 +193,10 @@ export const tessCallerDeviceSigningPayload = (
 ): string =>
   JSON.stringify([
     "tess-caller-device",
-    "v1",
+    "v2",
     request.hostEnvironmentId,
+    request.targetEnvironmentId,
+    request.hostLabel,
     request.executionId,
     request.sessionId,
     request.operation,

@@ -2,7 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { it } from "@effect/vitest";
-import { AuthOrchestrationOperateScope, AuthSessionId } from "@t3tools/contracts";
+import { AuthTessVoiceScope, AuthSessionId } from "@t3tools/contracts";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -125,14 +125,15 @@ const fixture = (input: {
     ),
     Layer.succeed(TessVoiceSidecar.SidecarSpawner, input.launch),
     Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+      listSessions: () => Effect.succeed([]),
       issueSession: (request) =>
         Effect.sync(() => {
-          expect(request?.scopes).toEqual([AuthOrchestrationOperateScope]);
+          expect(request?.scopes).toEqual([AuthTessVoiceScope]);
           return {
             sessionId: decodeSessionId("fixture-session"),
             token: "fake-test-token",
             method: "bearer-access-token",
-            scopes: [AuthOrchestrationOperateScope],
+            scopes: [AuthTessVoiceScope],
             subject: "test",
             client: { deviceType: "bot" },
             expiresAt: DateTime.makeUnsafe(0),
@@ -208,7 +209,9 @@ it.effect("accounts for both process trees and stops both children at the cap", 
       expect((yield* memory.snapshot).sidecarRssBytes).toBe(0);
       expect(yield* sidecar.graderEndpoint).toBeNull();
       expect(signals.toSorted()).toEqual([
+        [100, "SIGKILL"],
         [100, "SIGTERM"],
+        [200, "SIGKILL"],
         [200, "SIGTERM"],
       ]);
     }).pipe(Effect.provide(TessVoiceSidecar.layer.pipe(Layer.provideMerge(dependencies))));
@@ -258,6 +261,7 @@ it.effect("observes the toggle and escalates a stuck child before revoking its s
       yield* Queue.take(started);
     }).pipe(Effect.provide(TessVoiceSidecar.layer.pipe(Layer.provideMerge(dependencies))));
     expect(yield* Queue.take(actions)).toBe("SIGTERM");
+    expect(yield* Queue.take(actions)).toBe("SIGKILL");
     expect(yield* Queue.take(actions)).toBe("revoke");
   }),
 );

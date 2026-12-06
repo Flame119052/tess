@@ -5,7 +5,6 @@ import {
   type TessEntityArtifact,
   type TessEntityPartialReply,
   type TessEntityPortableState,
-  isSecretReference,
   type TessEntityWorkReference,
 } from "@t3tools/contracts";
 import * as NodeCrypto from "node:crypto";
@@ -16,6 +15,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
@@ -23,7 +23,11 @@ import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerSettings from "../../serverSettings.ts";
-import { SECRET_REDACTED, tessRuntimeSecretName } from "../../settingsSecrets.ts";
+import {
+  mapSettingsSecretValues,
+  SECRET_REDACTED,
+  tessRuntimeSecretName,
+} from "../../settingsSecrets.ts";
 import * as TessKernelService from "../TessKernelService.ts";
 import { tessHomeRootFor } from "../TessMachineSetupService.ts";
 import { captureTessDatabaseSnapshot, restoreTessDatabaseSnapshot } from "@t3tools/tess-kernel";
@@ -172,14 +176,6 @@ export const layerRuntimeStateProvider = Layer.effect(
       ) {
         files.push({ relativePath: "sessions.jsonl", absolutePath: sessionsPath });
       }
-      const fallbackAuthPath = path.join(tessDir, "entity", "fallback-auth.json");
-      if (
-        yield* fs
-          .exists(fallbackAuthPath)
-          .pipe(Effect.mapError((cause) => providerError("capture", cause)))
-      ) {
-        files.push({ relativePath: "entity/fallback-auth.json", absolutePath: fallbackAuthPath });
-      }
       const archiveExists = yield* fs
         .exists(archiveDir)
         .pipe(Effect.mapError((cause) => providerError("capture", cause)));
@@ -282,6 +278,11 @@ export const layerRuntimeStateProvider = Layer.effect(
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.mapError((cause) => providerError("capture", cause)),
       );
+      const portableConnectors = mapSettingsSecretValues(settings, (value, name) =>
+        name.startsWith("tess-connector-") && typeof value === "string" && value.length > 0
+          ? SECRET_REDACTED
+          : value,
+      ).tessConnectors;
       const nowMs = yield* Clock.currentTimeMillis;
       const partialReplies: ReadonlyArray<TessEntityPartialReply> = interrupted.map((turn) => ({
         replyId: `partial-${turn.turnId}`,
@@ -295,6 +296,7 @@ export const layerRuntimeStateProvider = Layer.effect(
       }));
       return {
         settings: {
+          tessConnectors: portableConnectors,
           tessRuntime: {
             ...settings.tessRuntime,
             apiKey:
@@ -355,7 +357,6 @@ export const layerRuntimeStateProvider = Layer.effect(
                 artifact.path === "mind.json" ||
                 artifact.path === "dream-journal.jsonl" ||
                 artifact.path === "rsi-ledger.jsonl" ||
-                artifact.path === "entity/fallback-auth.json" ||
                 archiveFile !== null ||
                 homeArtifact ||
                 voiceStoreArtifact;
@@ -381,7 +382,6 @@ export const layerRuntimeStateProvider = Layer.effect(
           "mind.json",
           "dream-journal.jsonl",
           "rsi-ledger.jsonl",
-          "entity/fallback-auth.json",
         ]) {
           yield* fs.remove(path.join(tessDir, file), { force: true });
         }
@@ -455,6 +455,9 @@ export const layerRuntimeStateProvider = Layer.effect(
         yield* serverSettings
           .updateSettings({
             tessRuntime: state.settings.tessRuntime,
+            ...(state.settings.tessConnectors === undefined
+              ? {}
+              : { tessConnectors: state.settings.tessConnectors }),
             tessOwnerSettingsMigrationRevision: state.settings.tessOwnerSettingsMigrationRevision,
             tessVoiceHudEnabled: state.settings.tessVoiceHudEnabled,
             tessWakeWordEnabled: state.settings.tessWakeWordEnabled,
@@ -493,27 +496,41 @@ export const layerRuntimeStateProvider = Layer.effect(
       deactivate: runtime
         .setMigrationMode(true)
         .pipe(Effect.mapError((cause) => providerError("deactivate", cause))),
-      exportConnectorSecrets: serverSettings.getSettings.pipe(
-        Effect.map((settings) => {
-          const apiKey = settings.tessRuntime.apiKey;
-          if (typeof apiKey !== "string" || apiKey.length === 0 || isSecretReference(apiKey)) {
-            return [];
+      exportConnectorSecrets: Effect.gen(function* () {
+        const settings = yield* serverSettings.getSettings;
+        const slots: Array<{ secretName: string; value: string }> = [];
+        mapSettingsSecretValues(settings, (value, secretName) => {
+          if (
+            (secretName.startsWith("tess-connector-") ||
+              secretName === tessRuntimeSecretName("apiKey")) &&
+            typeof value === "string" &&
+            value.length > 0
+          ) {
+            slots.push({ secretName, value });
           }
-          return [
-            {
-              secretName: tessRuntimeSecretName("apiKey"),
-              valueBase64: Buffer.from(apiKey, "utf8").toString("base64"),
-            },
-          ];
-        }),
-        Effect.mapError((cause) => providerError("capture", cause)),
-      ),
+          return value;
+        });
+        const exported = yield* Effect.forEach(
+          slots,
+          Effect.fnUntraced(function* ({ secretName, value: apiKey }) {
+            const value =
+              apiKey !== SECRET_REDACTED
+                ? Option.some(Buffer.from(apiKey, "utf8"))
+                : yield* secretStore.get(secretName);
+            return Option.isSome(value)
+              ? [{ secretName, valueBase64: Buffer.from(value.value).toString("base64") }]
+              : [];
+          }),
+        );
+        return exported.flat();
+      }).pipe(Effect.mapError((cause) => providerError("capture", cause))),
       importConnectorSecrets: Effect.fn("TessEntityStateProvider.importConnectorSecrets")(
         function* (secrets) {
           yield* Effect.forEach(
             secrets,
             (secret) =>
-              secret.secretName.startsWith("tess-runtime-")
+              secret.secretName === tessRuntimeSecretName("apiKey") ||
+              secret.secretName.startsWith("tess-connector-")
                 ? secretStore
                     .set(secret.secretName, Buffer.from(secret.valueBase64, "base64"))
                     .pipe(Effect.mapError((cause) => providerError("restore", cause)))

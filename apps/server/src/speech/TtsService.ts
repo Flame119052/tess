@@ -30,11 +30,14 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Base64 from "effect/encoding/Base64";
-import { HttpClient, HttpClientRequest } from "effect/http";
+import { HttpBody, HttpClient, HttpClientRequest } from "effect/http";
 import * as Stream from "effect/Stream";
 
 import * as NodeURL from "node:url";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as IdentityVerification from "../identity/IdentityVerificationService.ts";
+import { signEntityPeerRequest } from "../tess/entity/peerProof.ts";
 import * as ServerConfig from "../config.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -54,6 +57,8 @@ import * as VoiceMemoryCoordinator from "./VoiceMemoryCoordinator.ts";
 import { interpretTtsDirection } from "./expressiveDirection.ts";
 import { buildKokoroDirectionPlan, withKokoroBlendVoicePath } from "./kokoroDirection.ts";
 import { PythonJsonLinesProcess } from "./pythonJsonLines.ts";
+
+const encodePeerBody = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 export class TtsOperationError extends Schema.TaggedError<TtsOperationError>()(
   "TtsOperationError",
@@ -134,6 +139,8 @@ const make = Effect.gen(function* () {
   const featureFlags = yield* FeatureFlags.FeatureFlags;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const serverConfig = yield* ServerConfig.ServerConfig;
+  const identity = yield* Effect.serviceOption(IdentityVerification.IdentityVerificationService);
+  const environment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   const peerLinksOption = yield* Effect.serviceOption(PeerLinks.PeerLinks);
   const http = yield* HttpClient.HttpClient;
   const store = yield* TtsModelStore.TtsModelStore;
@@ -801,16 +808,32 @@ const make = Effect.gen(function* () {
       });
       return null;
     }
+    if (Option.isNone(identity) || Option.isNone(environment)) return null;
+    const encoded = yield* encodePeerBody({
+      request,
+    }).pipe(Effect.option);
+    if (Option.isNone(encoded)) return null;
+    const proof = yield* signEntityPeerRequest(
+      TESS_ENTITY_PEER_TTS_SYNTHESIZE_PATH,
+      environmentId,
+      encoded.value,
+    ).pipe(
+      Effect.provideService(IdentityVerification.IdentityVerificationService, identity.value),
+      Effect.provideService(ServerEnvironment.ServerEnvironment, environment.value),
+      Effect.option,
+    );
+    if (Option.isNone(proof)) return null;
     const response = yield* http
       .execute(
         HttpClientRequest.post(
           `${resolved.value.url.replace(/\/$/, "")}${TESS_ENTITY_PEER_TTS_SYNTHESIZE_PATH}`,
         ).pipe(
           HttpClientRequest.setHeaders({
+            ...proof.value,
             accept: "application/json",
             authorization: `Bearer ${resolved.value.token}`,
           }),
-          HttpClientRequest.bodyJsonUnsafe({ request }),
+          HttpClientRequest.setBody(HttpBody.text(encoded.value, "application/json")),
         ),
       )
       .pipe(Effect.timeout(30_000), Effect.option);

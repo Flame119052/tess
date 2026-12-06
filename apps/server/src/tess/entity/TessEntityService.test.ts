@@ -214,7 +214,7 @@ const networkTransport = (network: Network): TessEntityTransportShape => {
     deactivate: (target, request) =>
       call(target, "deactivate", (service) => service.peerDeactivate(request)),
     prepareSecretHandoff: (target) =>
-      call(target, "prepareSecretHandoff", (service) => service.peerPrepareSecretHandoff),
+      call(target, "prepareSecretHandoff", (service) => service.peerPrepareSecretHandoff()),
     receiveSecretHandoff: (target, request) =>
       call(target, "receiveSecretHandoff", (service) => service.peerReceiveSecretHandoff(request)),
     machineSetup: (target) =>

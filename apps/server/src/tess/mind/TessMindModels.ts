@@ -180,6 +180,7 @@ export const makeRoleCaller = Effect.gen(function* () {
         systemPrompt: system,
         tools: [],
         mcpServers: [],
+        background: true,
         text: user,
       }),
     ).pipe(Effect.option);
@@ -225,6 +226,7 @@ export const makeRoleCaller = Effect.gen(function* () {
           systemPrompt: system,
           tools: [],
           mcpServers: [],
+          background: true,
           text: user,
         }),
       ).pipe(Effect.option);

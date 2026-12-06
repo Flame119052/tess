@@ -279,6 +279,16 @@ const uniqueHosts = (hosts: ReadonlyArray<TessEntityHost>) => {
   });
 };
 
+const withoutLocalCredentials = (state: TessEntityPortableState): TessEntityPortableState => ({
+  ...state,
+  artifacts: state.artifacts.filter((artifact) => artifact.path !== "entity/fallback-auth.json"),
+});
+
+const publicChange = (change: TessEntityChange): TessEntityChange => ({
+  ...change,
+  state: withoutLocalCredentials(change.state),
+});
+
 const snapshotFromChange = (
   change: TessEntityChange,
   sourceHostId: string,
@@ -287,7 +297,7 @@ const snapshotFromChange = (
   generation: change.generation,
   createdAt: change.createdAt,
   sourceHostId,
-  state: change.state,
+  state: withoutLocalCredentials(change.state),
 });
 
 export class TessEntityService extends Context.Service<
@@ -332,12 +342,14 @@ export class TessEntityService extends Context.Service<
     readonly registerHost: (host: TessEntityHost) => Effect.Effect<void, TessEntityError>;
     readonly peerHeartbeat: (
       heartbeat: TessEntityHeartbeat,
+      sender?: string,
     ) => Effect.Effect<void, TessEntityError>;
     readonly peerInstallSnapshot: (
       snapshot: TessEntitySnapshot,
     ) => Effect.Effect<void, TessEntityError | TessEntityStateProviderError>;
     readonly peerAppendChanges: (
       changes: ReadonlyArray<TessEntityChange>,
+      sender?: string,
     ) => Effect.Effect<void, TessEntityError | TessEntityStateProviderError>;
     readonly peerChangesSince: (
       sequence: number,
@@ -353,6 +365,7 @@ export class TessEntityService extends Context.Service<
     >;
     readonly peerWriteLease: (
       lease: TessEntityLease,
+      sender?: string,
     ) => Effect.Effect<TessEntityWriteLeaseResponse, TessEntityError>;
     readonly peerWritePin: (
       pin: TessEntityPin,
@@ -366,12 +379,12 @@ export class TessEntityService extends Context.Service<
     readonly peerDeactivate: (
       request: TessEntityDeactivateRequest,
     ) => Effect.Effect<void, TessEntityError | TessEntityStateProviderError>;
-    readonly peerPrepareSecretHandoff: Effect.Effect<
-      TessEntitySecretHandoffPrepareResponse,
-      TessEntityError
-    >;
+    readonly peerPrepareSecretHandoff: (
+      sender?: string,
+    ) => Effect.Effect<TessEntitySecretHandoffPrepareResponse, TessEntityError>;
     readonly peerReceiveSecretHandoff: (
       request: TessEntitySecretHandoffRequest,
+      sender?: string,
     ) => Effect.Effect<void, TessEntityError | TessEntityStateProviderError>;
     readonly events: Stream.Stream<TessEntityEvent>;
   }
@@ -421,7 +434,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   const initialStored = store.read(fallback);
   const latestStoredChange = initialStored.changes[initialStored.changes.length - 1];
   if (latestStoredChange !== undefined) {
-    yield* provider.restore(latestStoredChange.state);
+    yield* provider.restore(withoutLocalCredentials(latestStoredChange.state));
   }
 
   const pubsub = yield* PubSub.unbounded<TessEntityEvent>();
@@ -433,7 +446,11 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   const activationRepairNeededRef = yield* Ref.make(true);
   const secretHandoffReceivers = new Map<
     string,
-    { readonly privateKey: NodeCrypto.KeyObject; readonly expiresAtMs: number }
+    {
+      readonly privateKey: NodeCrypto.KeyObject;
+      readonly expiresAtMs: number;
+      readonly sender?: string;
+    }
   >();
 
   const read = Effect.sync(() => store.read(fallback));
@@ -550,12 +567,27 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     return state.lease;
   });
 
-  const restoreLatestState = (state: TessEntityPortableState) => provider.restore(state);
+  const restoreLatestState = (state: TessEntityPortableState) =>
+    provider.restore(withoutLocalCredentials(state));
 
   const acceptChange = Effect.fn("TessEntityService.acceptChange")(function* (
-    change: TessEntityChange,
+    input: TessEntityChange,
+    sender?: string,
   ) {
+    const change = publicChange(input);
     const current = yield* read;
+    if (
+      sender !== undefined &&
+      (current.lease?.hostId !== sender ||
+        !current.membership.voters.includes(sender) ||
+        (change.generation >= current.lease.generation &&
+          (change.hostId !== sender || change.generation !== current.lease.generation)))
+    ) {
+      return yield* entityError(
+        "invalid_state",
+        "The change is not authorized by the current lease holder.",
+      );
+    }
     const existing = current.changes.find((candidate) => candidate.sequence === change.sequence);
     if (
       existing !== undefined &&
@@ -648,10 +680,11 @@ export const make = Effect.fn("TessEntityService.make")(function* (
 
   const acceptChanges = Effect.fn("TessEntityService.acceptChanges")(function* (
     changes: ReadonlyArray<TessEntityChange>,
+    sender?: string,
   ) {
     const ordered = [...changes].sort((left, right) => left.sequence - right.sequence);
     for (const change of ordered) {
-      yield* acceptChange(change);
+      yield* acceptChange(change, sender);
     }
     yield* publishStatus;
   });
@@ -660,7 +693,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     sequence: number,
   ) {
     const state = yield* read;
-    const changes = state.changes.filter((change) => change.sequence > sequence);
+    const changes = state.changes.filter((change) => change.sequence > sequence).map(publicChange);
     const first = state.changes[0];
     if (first === undefined) {
       const createdAt = yield* nowIso;
@@ -702,7 +735,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       const stream = wanted.filter((change) => change.sequence > streamAfter);
       if (stream.length > 0) {
         yield* transport
-          .appendChanges(target, stream)
+          .appendChanges(target, stream.map(publicChange))
           .pipe(
             Effect.mapError((error) =>
               entityError("host_unreachable", error.message, { hostId: target.hostId }),
@@ -901,7 +934,10 @@ export const make = Effect.fn("TessEntityService.make")(function* (
             state.lease?.hostId === config.localHost.hostId
               ? yield* applyOfflineMergeBatch(batch).pipe(Effect.orElseSucceed(() => null))
               : yield* transport
-                  .mergeOfflineChanges(target, batch)
+                  .mergeOfflineChanges(target, {
+                    ...batch,
+                    changes: batch.changes.map(publicChange),
+                  })
                   .pipe(Effect.orElseSucceed(() => null));
           if (response?.accepted !== true) return;
           yield* write(
@@ -970,7 +1006,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         )
         .sort((left, right) => right.sequence - left.sequence)[0];
       yield* provider
-        .restore(base?.state ?? emptyTessEntityPortableState)
+        .restore(withoutLocalCredentials(base?.state ?? emptyTessEntityPortableState))
         .pipe(
           Effect.mapError((error) =>
             entityError("invalid_state", error.message, { hostId: config.localHost.hostId }),
@@ -987,10 +1023,19 @@ export const make = Effect.fn("TessEntityService.make")(function* (
 
   const writeLeaseLocally = Effect.fn("TessEntityService.writeLeaseLocally")(function* (
     lease: TessEntityLease,
+    sender?: string,
   ) {
     const before = yield* read;
     let rejection: string | null = null;
     const next = store.update(fallback, (state) => {
+      if (
+        sender !== undefined &&
+        (!state.membership.voters.includes(sender) ||
+          (lease.hostId !== sender && state.lease?.hostId !== sender))
+      ) {
+        rejection = "lease is not authorized by a voting member";
+        return state;
+      }
       if (state.pin.hostId !== null && state.pin.hostId !== lease.hostId) {
         rejection = `pinned to ${state.pin.hostId}`;
         return state;
@@ -1303,35 +1348,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
                 { hostId: target.hostId, migrationId: migration.migrationId },
               );
             }
-            const connectorSecrets = yield* provider.exportConnectorSecrets.pipe(
-              Effect.mapError((error) =>
-                entityError("invalid_state", error.message, { migrationId: migration.migrationId }),
-              ),
-            );
-            if (connectorSecrets.length > 0) {
-              const handoffFailure = (error: TessEntityTransportError) =>
-                entityError(
-                  "host_unreachable",
-                  `Connector secret handoff to ${target.hostId} failed: ${error.message}`,
-                  { hostId: target.hostId, migrationId: migration.migrationId },
-                );
-              const prepared = yield* transport
-                .prepareSecretHandoff(target)
-                .pipe(Effect.mapError(handoffFailure));
-              const encrypted = yield* Effect.try({
-                try: () =>
-                  encryptConnectorSecrets(connectorSecrets, prepared.publicKey, prepared.handoffId),
-                catch: (cause) =>
-                  entityError(
-                    "invalid_state",
-                    `Connector secrets could not be encrypted for the target: ${String(cause)}`,
-                    { migrationId: migration.migrationId },
-                  ),
-              });
-              yield* transport
-                .receiveSecretHandoff(target, encrypted)
-                .pipe(Effect.mapError(handoffFailure));
-            }
+            yield* syncConnectorSecrets(target, true);
             migration = yield* updateMigration(migration, "fencing", {
               targetVersion: reached,
             });
@@ -1535,6 +1552,39 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     return yield* read;
   });
 
+  const connectorVersions = new Map<string, string>();
+  const syncConnectorSecrets = Effect.fn("TessEntityService.syncConnectorSecrets")(function* (
+    target: TessEntityHost,
+    force = false,
+  ) {
+    const secrets = yield* provider.exportConnectorSecrets.pipe(
+      Effect.mapError((error) => entityError("invalid_state", error.message)),
+    );
+    if (secrets.length === 0) return;
+    const fingerprint = NodeCrypto.createHash("sha256");
+    for (const secret of secrets) {
+      fingerprint.update(secret.secretName).update("\0").update(secret.valueBase64).update("\0");
+    }
+    const version = fingerprint.digest("hex");
+    if (!force && connectorVersions.get(target.hostId) === version) return;
+    const handoffFailure = (error: TessEntityTransportError) =>
+      entityError(
+        "host_unreachable",
+        `Connector secret handoff to ${target.hostId} failed: ${error.message}`,
+        { hostId: target.hostId },
+      );
+    const prepared = yield* transport
+      .prepareSecretHandoff(target)
+      .pipe(Effect.mapError(handoffFailure));
+    const encrypted = yield* Effect.try({
+      try: () => encryptConnectorSecrets(secrets, prepared.publicKey, prepared.handoffId),
+      catch: () =>
+        entityError("invalid_state", "Could not encrypt connector secrets for the target."),
+    });
+    yield* transport.receiveSecretHandoff(target, encrypted).pipe(Effect.mapError(handoffFailure));
+    connectorVersions.set(target.hostId, version);
+  });
+
   const replicateActiveState = Effect.gen(function* () {
     const [current, nowMs] = yield* Effect.all([read, Clock.currentTimeMillis]);
     if (!localLeaseLive(current, nowMs)) return;
@@ -1562,6 +1612,12 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       targets,
       (host) =>
         sendReplicationTo(host, change?.sequence).pipe(
+          Effect.tap(() =>
+            refreshed.membership.voters.includes(host.hostId) &&
+            tessEntityMachineReady(host.machineSetup)
+              ? syncConnectorSecrets(host)
+              : Effect.void,
+          ),
           Effect.catch((error) =>
             Effect.logWarning("Tess entity replication target unavailable", {
               hostId: host.hostId,
@@ -2102,7 +2158,15 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       );
       yield* publishStatus;
     }),
-    peerHeartbeat: Effect.fn("TessEntityService.peerHeartbeat")(function* (heartbeat) {
+    peerHeartbeat: Effect.fn("TessEntityService.peerHeartbeat")(function* (heartbeat, sender) {
+      const current = yield* read;
+      if (
+        sender !== undefined &&
+        (heartbeat.host.hostId !== sender || !current.membership.voters.includes(sender))
+      ) {
+        return yield* entityError("invalid_state", "The heartbeat sender is not a voting member.");
+      }
+      const carriesAuthority = sender === undefined || current.lease?.hostId === sender;
       yield* write(
         store.update(fallback, (state) => {
           const existingMigration =
@@ -2117,8 +2181,12 @@ export const make = Effect.fn("TessEntityService.make")(function* (
               millis(heartbeat.migration.updatedAt) >= millis(existingMigration.updatedAt));
           return {
             ...state,
-            pin: heartbeat.pin.revision > state.pin.revision ? heartbeat.pin : state.pin,
+            pin:
+              carriesAuthority && heartbeat.pin.revision > state.pin.revision
+                ? heartbeat.pin
+                : state.pin,
             membership:
+              carriesAuthority &&
               heartbeat.membership !== undefined &&
               heartbeat.membership.epoch > state.membership.epoch
                 ? heartbeat.membership
@@ -2128,7 +2196,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
                 ? heartbeat.policy
                 : state.policy,
             migrations:
-              heartbeat.migration !== null && acceptMigration
+              carriesAuthority && heartbeat.migration !== null && acceptMigration
                 ? upsertMigration(state.migrations, heartbeat.migration)
                 : state.migrations,
             hosts: upsertHost(
@@ -2138,10 +2206,10 @@ export const make = Effect.fn("TessEntityService.make")(function* (
           };
         }),
       );
-      if (heartbeat.lease !== null) {
+      if (heartbeat.lease !== null && (sender === undefined || heartbeat.lease.hostId === sender)) {
         const current = yield* read;
         if (heartbeat.lease.generation >= current.highestGeneration) {
-          const accepted = yield* writeLeaseLocally(heartbeat.lease);
+          const accepted = yield* writeLeaseLocally(heartbeat.lease, sender);
           if (accepted.accepted && heartbeat.lease.hostId !== config.localHost.hostId) {
             yield* fenceLocalRuntime(heartbeat.lease.generation);
           }
@@ -2153,14 +2221,16 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       yield* acceptSnapshot(snapshot);
       yield* flushOfflineMerges();
     }),
-    peerAppendChanges: Effect.fn("TessEntityService.peerAppendChanges")(function* (changes) {
-      yield* acceptChanges(changes);
-      yield* flushOfflineMerges();
-    }),
+    peerAppendChanges: Effect.fn("TessEntityService.peerAppendChanges")(
+      function* (changes, sender) {
+        yield* acceptChanges(changes, sender);
+        yield* flushOfflineMerges();
+      },
+    ),
     peerChangesSince: replicationPack,
     peerMergeOfflineChanges: applyOfflineMergeBatch,
-    peerWriteLease: Effect.fn("TessEntityService.peerWriteLease")(function* (lease) {
-      const accepted = yield* writeLeaseLocally(lease);
+    peerWriteLease: Effect.fn("TessEntityService.peerWriteLease")(function* (lease, sender) {
+      const accepted = yield* writeLeaseLocally(lease, sender);
       if (accepted.accepted && lease.hostId !== config.localHost.hostId) {
         yield* fenceLocalRuntime(lease.generation);
         yield* flushOfflineMerges().pipe(Effect.ignore);
@@ -2194,32 +2264,39 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       yield* provider.deactivate;
       yield* publishStatus;
     }),
-    peerPrepareSecretHandoff: Effect.gen(function* () {
-      const nowMs = yield* Clock.currentTimeMillis;
-      for (const [handoffId, receiver] of secretHandoffReceivers) {
-        if (receiver.expiresAtMs <= nowMs) secretHandoffReceivers.delete(handoffId);
-      }
-      const pair = NodeCrypto.generateKeyPairSync("x25519");
-      const handoffId = NodeCrypto.randomUUID();
-      secretHandoffReceivers.set(handoffId, {
-        privateKey: pair.privateKey,
-        expiresAtMs: nowMs + 120_000,
-      });
-      return {
-        handoffId,
-        publicKey: pair.publicKey.export({ format: "jwk" }) as TessEntitySecretHandoffPublicKey,
-      };
-    }),
+    peerPrepareSecretHandoff: Effect.fn("TessEntityService.prepareSecretHandoff")(
+      function* (sender) {
+        const nowMs = yield* Clock.currentTimeMillis;
+        for (const [handoffId, receiver] of secretHandoffReceivers) {
+          if (receiver.expiresAtMs <= nowMs) secretHandoffReceivers.delete(handoffId);
+        }
+        const pair = NodeCrypto.generateKeyPairSync("x25519");
+        const handoffId = NodeCrypto.randomUUID();
+        secretHandoffReceivers.set(handoffId, {
+          privateKey: pair.privateKey,
+          ...(sender === undefined ? {} : { sender }),
+          expiresAtMs: nowMs + 120_000,
+        });
+        return {
+          handoffId,
+          publicKey: pair.publicKey.export({ format: "jwk" }) as TessEntitySecretHandoffPublicKey,
+        };
+      },
+    ),
     peerReceiveSecretHandoff: Effect.fn("TessEntityService.peerReceiveSecretHandoff")(
-      function* (request) {
+      function* (request, sender) {
         const receiver = secretHandoffReceivers.get(request.handoffId);
-        secretHandoffReceivers.delete(request.handoffId);
-        if (receiver === undefined || receiver.expiresAtMs <= (yield* Clock.currentTimeMillis)) {
+        if (
+          receiver === undefined ||
+          receiver.sender !== sender ||
+          receiver.expiresAtMs <= (yield* Clock.currentTimeMillis)
+        ) {
           return yield* entityError(
             "invalid_state",
             "The connector-secret handoff receiver is unknown or expired.",
           );
         }
+        secretHandoffReceivers.delete(request.handoffId);
         const secrets = yield* Effect.try({
           try: () => decryptConnectorSecrets(request, receiver.privateKey),
           catch: (cause) =>

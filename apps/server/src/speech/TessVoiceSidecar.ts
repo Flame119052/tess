@@ -2,10 +2,11 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import {
-  AuthOrchestrationOperateScope,
+  AuthTessVoiceScope,
   type EnvironmentVoiceEngineStatus,
   type TessVoiceEngineProcessStatus,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
@@ -13,6 +14,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Redacted from "effect/Redacted";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
+import * as Duration from "effect/Duration";
 import * as Path from "effect/Path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -34,12 +36,17 @@ import * as VoiceMemoryCoordinator from "./VoiceMemoryCoordinator.ts";
 
 const HEARTBEAT_TIMEOUT_MS = 30_000;
 const MAX_RESTARTS = 5;
+const VOICE_SESSION_LABEL = "Tess voice engine";
+const VOICE_SESSION_SUBJECT = "tess-voice-sidecar";
+const VOICE_SESSION_TTL = Duration.minutes(15);
+const VOICE_SESSION_ROTATING = "Renewing the Tess voice session.";
 
 type Launch = {
   readonly entrypoint: string;
   readonly args: readonly string[];
   readonly env: NodeJS.ProcessEnv;
   readonly onLine: (line: string) => void;
+  readonly ownProcessGroup: boolean;
 };
 
 type Child = {
@@ -48,12 +55,13 @@ type Child = {
   readonly signal: (signal: "SIGTERM" | "SIGKILL") => void;
 };
 
-const spawnChild = ({ entrypoint, args, env, onLine }: Launch): Child => {
+const spawnChild = ({ entrypoint, args, env, onLine, ownProcessGroup }: Launch): Child => {
   const child = NodeChildProcess.spawn(entrypoint, args, {
     cwd: NodePath.dirname(entrypoint),
     env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, ...env },
     stdio: ["ignore", "pipe", "ignore"],
     windowsHide: true,
+    detached: ownProcessGroup,
   });
   let closed = false;
   const done = new Promise<string>((resolve) => {
@@ -85,7 +93,16 @@ const spawnChild = ({ entrypoint, args, env, onLine }: Launch): Child => {
     pid: child.pid,
     exited: Effect.promise(() => done),
     signal: (signal) => {
-      if (!closed && child.pid !== undefined) child.kill(signal);
+      if (child.pid === undefined) return;
+      if (ownProcessGroup) {
+        try {
+          process.kill(-child.pid, signal);
+        } catch (error) {
+          if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
+        }
+      } else if (!closed) {
+        child.kill(signal);
+      }
     },
   };
 };
@@ -173,10 +190,8 @@ const stopped = (role: TessVoiceEngineProcessStatus["role"]): TessVoiceEnginePro
 const stopChild = Effect.fn("TessVoiceSidecar.stopChild")(function* (child: Child) {
   yield* Effect.sync(() => child.signal("SIGTERM"));
   const stopped = yield* child.exited.pipe(Effect.timeoutOption("2 seconds"));
-  if (stopped._tag === "None") {
-    yield* Effect.sync(() => child.signal("SIGKILL"));
-    yield* child.exited;
-  }
+  yield* Effect.sync(() => child.signal("SIGKILL"));
+  if (stopped._tag === "None") yield* child.exited;
 });
 
 export class TessVoiceSidecar extends Context.Service<
@@ -200,7 +215,19 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const server = yield* HttpServer.HttpServer;
   const activation = yield* ServerActivation;
+  const sweepVoiceSessions = Effect.gen(function* () {
+    const sessions = yield* auth.listSessions();
+    yield* Effect.forEach(
+      sessions.filter(
+        (session) =>
+          session.subject === VOICE_SESSION_SUBJECT || session.client.label === VOICE_SESSION_LABEL,
+      ),
+      (session) => auth.revokeSession(session.sessionId),
+      { discard: true },
+    );
+  });
   const spawn = yield* SidecarSpawner;
+  const ownProcessGroup = (yield* HostProcess.Platform) !== "win32";
   const random = yield* SecureRandom.SecureRandom;
   const processTable = yield* SidecarProcessTable;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -304,8 +331,10 @@ const make = Effect.gen(function* () {
             role === "engine"
               ? yield* Effect.acquireRelease(
                   auth.issueSession({
-                    label: "Tess voice engine",
-                    scopes: [AuthOrchestrationOperateScope],
+                    label: VOICE_SESSION_LABEL,
+                    subject: VOICE_SESSION_SUBJECT,
+                    scopes: [AuthTessVoiceScope],
+                    ttl: VOICE_SESSION_TTL,
                   }),
                   ({ sessionId }) =>
                     auth
@@ -325,6 +354,7 @@ const make = Effect.gen(function* () {
             Effect.sync(() =>
               spawn({
                 entrypoint,
+                ownProcessGroup,
                 args: role === "engine" ? ["run"] : ["grader"],
                 env: {
                   T3_TESS_VOICE_STATE_DIR: stateDir,
@@ -352,9 +382,10 @@ const make = Effect.gen(function* () {
                   }
                   if (
                     line === "tess-voice-engine ready" ||
-                    line === "tess-voice-engine heartbeat"
+                    (line === "tess-voice-engine heartbeat" && heartbeatAt !== null)
                   ) {
                     heartbeatAt = clock.currentTimeMillisUnsafe();
+                    process.status = { ...process.status, state: "running" };
                   }
                   if (line.startsWith("voice erase receiver ")) {
                     const announced = loopbackVoiceUrl(line.split(/\s+/)[3]);
@@ -369,7 +400,14 @@ const make = Effect.gen(function* () {
           if (child.pid !== undefined) {
             process.status = {
               ...process.status,
-              state: role === "engine" || graderEndpoint ? "running" : "starting",
+              state:
+                role === "engine"
+                  ? heartbeatAt === null
+                    ? "starting"
+                    : "running"
+                  : graderEndpoint
+                    ? "running"
+                    : "starting",
               detail: null,
               pid: child.pid,
               startedAt: DateTime.formatIso(startedAt),
@@ -382,18 +420,20 @@ const make = Effect.gen(function* () {
             });
             return yield* Effect.raceFirst(child.exited, waitForUrl);
           }
+          const startedAtMs = DateTime.toEpochMillis(startedAt);
           const watchdog = Effect.gen(function* () {
             while (true) {
               yield* Effect.sleep("1 second");
               if (
-                heartbeatAt !== null &&
-                clock.currentTimeMillisUnsafe() - heartbeatAt >= HEARTBEAT_TIMEOUT_MS
+                clock.currentTimeMillisUnsafe() - (heartbeatAt ?? startedAtMs) >=
+                HEARTBEAT_TIMEOUT_MS
               ) {
                 return "The voice engine heartbeat stopped.";
               }
             }
           });
-          return yield* Effect.raceFirst(child.exited, watchdog);
+          const rotation = Effect.sleep("14 minutes").pipe(Effect.as(VOICE_SESSION_ROTATING));
+          return yield* Effect.raceFirst(Effect.raceFirst(child.exited, watchdog), rotation);
         }),
       ).pipe(
         Effect.ensuring(
@@ -416,6 +456,10 @@ const make = Effect.gen(function* () {
             : Effect.succeed("Could not start the voice process."),
         ),
       );
+      if (result === VOICE_SESSION_ROTATING) {
+        attempt = -1;
+        continue;
+      }
       process.status = {
         ...process.status,
         state: attempt === MAX_RESTARTS ? "crashed" : "starting",
@@ -529,7 +573,11 @@ const make = Effect.gen(function* () {
   const watch = lock
     .withPermit(reconcile(true))
     .pipe(Effect.andThen(Stream.runForEach(changes, () => lock.withPermit(reconcile(false)))));
-  yield* (activation ?? Effect.void).pipe(Effect.andThen(watch), Effect.forkScoped);
+  yield* (activation ?? Effect.void).pipe(
+    Effect.andThen(sweepVoiceSessions),
+    Effect.andThen(watch),
+    Effect.forkScoped,
+  );
   yield* (activation ?? Effect.void).pipe(
     Effect.andThen(
       Effect.forever(Effect.sleep("1 second").pipe(Effect.andThen(lock.withPermit(checkMemory())))),

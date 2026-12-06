@@ -5,6 +5,7 @@ import {
   type TessTurnTrace,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import { resolveTessEnvironmentSettings } from "@t3tools/shared/serverSettings";
@@ -138,15 +139,17 @@ export const layerTessIntentModel = Layer.effect(
         const model =
           config.fastModel.trim() || config.model.trim() || config.subscriptionModel.trim();
         if (config.providerMode === "subscription-cli") {
+          const sessionId = `tess-intent-decision-${SecureRandom.uuidV4Unsafe()}`;
           const text = yield* collect(
             subscription.streamTurn({
-              sessionId: "tess-intent-decision",
+              sessionId,
               providerInstanceId: config.subscriptionProviderInstanceId.trim(),
               model: config.subscriptionModel.trim() || model,
               systemPrompt:
                 "You classify whether speech is meant for Tess. Answer only compact JSON.",
               tools: [],
               mcpServers: [],
+              background: true,
               text: prompt,
             }),
           ).pipe(
@@ -157,6 +160,7 @@ export const layerTessIntentModel = Layer.effect(
                   detail: "The Tess intent model could not answer.",
                 }),
             ),
+            Effect.ensuring(subscription.closeSession(sessionId).pipe(Effect.ignore)),
           );
           return { text, model: config.subscriptionModel.trim() || model };
         }

@@ -7,6 +7,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodePath from "@effect/platform-node/NodePath";
 import {
   AuthOrchestrationOperateScope,
+  AuthAccessWriteScope,
   EnvironmentId,
   type ExecutionEnvironmentDescriptor,
   type IdentityEnrolledDevice,
@@ -496,7 +497,7 @@ const layerRuntime = (options: RuntimeOptions, requests: Requests) =>
         options.identity ?? unavailableIdentity,
       ),
     ),
-    Layer.provide(options.deviceLayer ?? Layer.empty),
+    Layer.provide(options.deviceLayer ?? Layer.mock(TessDeviceToolRouter.TessDeviceToolRouter)({})),
     Layer.provide(
       options.fallbackAuth === undefined
         ? Layer.empty
@@ -2582,7 +2583,7 @@ const makeCallerMachine = Effect.fn("test.makeCallerMachine")(function* (input: 
               sessionId: "owner-session",
               subject: "owner",
               method: "browser-session-cookie",
-              scopes: [AuthOrchestrationOperateScope],
+              scopes: [AuthOrchestrationOperateScope, AuthAccessWriteScope],
             } as unknown as EnvironmentAuth.AuthenticatedSession),
           authenticateMcpClient: () =>
             Effect.succeed({

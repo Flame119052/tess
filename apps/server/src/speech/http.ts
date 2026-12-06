@@ -2,6 +2,7 @@ import { decodeSpeechPcmRequest } from "@t3tools/shared/speech";
 import {
   AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
+  AuthTessVoiceScope,
   AuthSettingsWriteScope,
   type AuthEnvironmentScope,
   EnvironmentAuthenticatedPrincipal,
@@ -186,6 +187,11 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
       yield* annotateEnvironmentRequest(endpoint);
       yield* requireEnvironmentScope(scope);
     });
+    const guardVoice = Effect.fnUntraced(function* (endpoint: string) {
+      const session = yield* EnvironmentAuthenticatedPrincipal;
+      if (session.scopes.has(AuthTessVoiceScope)) yield* annotateEnvironmentRequest(endpoint);
+      else yield* guard(endpoint);
+    });
     return handlers
       .handle(
         "voiceEngineStatus",
@@ -260,7 +266,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
       .handle(
         "status",
         Effect.fn("environment.voice.status")(function* (args) {
-          yield* guard(args.endpoint.name);
+          yield* guardVoice(args.endpoint.name);
           return yield* speech.status.pipe(mapSpeechError);
         }),
       )
@@ -342,7 +348,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
       .handle(
         "transcribe",
         Effect.fn("environment.voice.transcribe")(function* (args) {
-          yield* guard(args.endpoint.name);
+          yield* guardVoice(args.endpoint.name);
           const decoded = parseAudio(args.payload);
           if (Option.isNone(decoded)) return yield* failEnvironmentInvalidRequest("invalid_audio");
           const text = yield* speech
@@ -371,14 +377,14 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
       .handle(
         "detectSpeech",
         Effect.fn("environment.voice.detectSpeech")(function* (args) {
-          yield* guard(args.endpoint.name);
+          yield* guardVoice(args.endpoint.name);
           return yield* speech.detectSpeech(args.payload).pipe(mapSpeechError);
         }),
       )
       .handle(
         "ttsStatus",
         Effect.fn("environment.voice.ttsStatus")(function* (args) {
-          yield* guard(args.endpoint.name);
+          yield* guardVoice(args.endpoint.name);
           return yield* forwardTts("ttsStatus", undefined, EnvironmentTtsStatus, () => tts.status);
         }),
       )
@@ -455,7 +461,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
       .handle(
         "synthesizeTts",
         Effect.fn("environment.voice.synthesizeTts")(function* (args) {
-          yield* guard(args.endpoint.name);
+          yield* guardVoice(args.endpoint.name);
           return yield* forwardTtsSynthesize(args.payload);
         }),
       )

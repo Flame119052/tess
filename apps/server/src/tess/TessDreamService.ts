@@ -223,6 +223,7 @@ export const layer = Layer.effect(
             systemPrompt: DREAM_MODEL_SYSTEM_PROMPT,
             tools: [],
             mcpServers: [],
+            background: true,
             text: `${prompt}\n\nLimit the response to ${input.outputTokens} tokens.`,
           })
           .pipe(

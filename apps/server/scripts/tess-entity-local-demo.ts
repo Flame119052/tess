@@ -429,7 +429,7 @@ const runChild = async (options: ChildOptions) => {
         return;
       }
       if (url.pathname === TESS_ENTITY_PEER_SECRET_HANDOFF_PREPARE_PATH) {
-        await respondEffect(response, service.peerPrepareSecretHandoff);
+        await respondEffect(response, service.peerPrepareSecretHandoff());
         return;
       }
       if (url.pathname === TESS_ENTITY_PEER_SECRET_HANDOFF_PATH) {

@@ -80,7 +80,7 @@ export class TessCallerDeviceGrants extends Context.Service<
     /** The reverse of `grant`. Uses of the revoked devices that are still running are stopped. */
     readonly revoke: (
       request: TessCallerDeviceRevokeRequest,
-    ) => Effect.Effect<TessCallerDeviceState>;
+    ) => Effect.Effect<TessCallerDeviceState, TessCallerDeviceError>;
     readonly stop: (useId: string) => Effect.Effect<boolean>;
     readonly events: Stream.Stream<TessCallerDeviceEvent>;
     /**
@@ -125,7 +125,7 @@ export const layer = Layer.effect(
         .slice(-RECENT_AUDIT_LIMIT),
     );
     const activeRef = yield* Ref.make(new Map<string, ActiveUse>());
-    const seenRef = yield* Ref.make(new Map<string, number>());
+
     const changes = yield* PubSub.unbounded<TessCallerDeviceEvent>();
     const writeLock = yield* Semaphore.make(1);
 
@@ -157,15 +157,58 @@ export const layer = Layer.effect(
       yield* PubSub.publish(changes, event);
     });
 
-    const persistGrants = (grants: ReadonlyArray<TessCallerDeviceGrant>) =>
+    const saveAtomically = Effect.fn("TessCallerDeviceGrants.saveAtomically")(function* (
+      file: string,
+      text: string,
+    ) {
+      yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
+      const temporary = `${file}.tmp`;
+      yield* fs.writeFileString(temporary, text, { mode: 0o600 });
+      yield* fs.rename(temporary, file);
+    });
+
+    const updateGrants = (
+      update: (
+        current: ReadonlyArray<TessCallerDeviceGrant>,
+      ) => ReadonlyArray<TessCallerDeviceGrant>,
+    ) =>
       writeLock.withPermits(1)(
         Effect.gen(function* () {
-          yield* fs.makeDirectory(directory, { recursive: true });
-          const text = yield* encodeGrantFile({ grants });
-          const temporary = `${grantsPath}.tmp`;
-          yield* fs.writeFileString(temporary, text);
-          yield* fs.rename(temporary, grantsPath);
-        }),
+          const grants = update(yield* Ref.get(grantsRef));
+          yield* saveAtomically(grantsPath, yield* encodeGrantFile({ grants }));
+          yield* Ref.set(grantsRef, grants);
+        }).pipe(
+          Effect.uninterruptible,
+          Effect.mapError(() =>
+            refusalError("execution_failed", "Caller-device permissions could not be saved."),
+          ),
+        ),
+      );
+
+    const replayPath = path.join(directory, "requests.json");
+    const replayCodec = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Number));
+    const decodeReplay = Schema.decodeEffect(replayCodec);
+    const encodeReplay = Schema.encodeEffect(replayCodec);
+    const persistReplayWindow = (key: string, now: number) =>
+      writeLock.withPermits(1)(
+        Effect.gen(function* () {
+          const recent = (yield* fs.exists(replayPath))
+            ? yield* decodeReplay(yield* fs.readFileString(replayPath))
+            : {};
+          const active = Object.entries(recent).filter(([, expiry]) => expiry > now);
+          if (active.some(([id]) => id === key) || active.length >= 4096) return false;
+          yield* saveAtomically(
+            replayPath,
+            yield* encodeReplay(
+              Object.fromEntries([...active, [key, now + 2 * REQUEST_FRESHNESS_MS]]),
+            ),
+          );
+          return true;
+        }).pipe(
+          Effect.mapError(() =>
+            refusalError("execution_failed", "The request replay window could not be saved."),
+          ),
+        ),
       );
 
     const appendAudit = Effect.fn("TessCallerDeviceGrants.appendAudit")(
@@ -196,7 +239,7 @@ export const layer = Layer.effect(
         );
       }
       const nowIso = isoAt(yield* Clock.currentTimeMillis);
-      const next = yield* Ref.modify(grantsRef, (current) => {
+      yield* updateGrants((current) => {
         const existing = current.find(
           (entry) => entry.hostEnvironmentId === request.hostEnvironmentId,
         );
@@ -212,13 +255,8 @@ export const layer = Layer.effect(
           ...current.filter((entry) => entry.hostEnvironmentId !== request.hostEnvironmentId),
           updated,
         ];
-        return [grants, grants] as const;
+        return grants;
       });
-      yield* persistGrants(next).pipe(
-        Effect.mapError(() =>
-          refusalError("execution_failed", "The grant could not be saved on this machine."),
-        ),
-      );
       yield* publish("granted");
       return yield* state;
     });
@@ -234,20 +272,15 @@ export const layer = Layer.effect(
     ) {
       const revoked = new Set<TessCallerDeviceOperation>(request.operations ?? []);
       const revokesAll = request.operations === undefined;
-      const next = yield* Ref.modify(grantsRef, (current) => {
+      yield* updateGrants((current) => {
         const grants = current.flatMap((entry) => {
           if (entry.hostEnvironmentId !== request.hostEnvironmentId) return [entry];
           if (revokesAll) return [];
           const operations = entry.operations.filter((operation) => !revoked.has(operation));
           return operations.length === 0 ? [] : [{ ...entry, operations }];
         });
-        return [grants, grants] as const;
+        return grants;
       });
-      yield* persistGrants(next).pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning("Could not save the caller-device revocation.", { cause }),
-        ),
-      );
       const active = yield* Ref.get(activeRef);
       for (const entry of active.values()) {
         if (
@@ -292,28 +325,39 @@ export const layer = Layer.effect(
       if (!Number.isFinite(createdAtMs) || Math.abs(now - createdAtMs) > REQUEST_FRESHNESS_MS) {
         return yield* refusalError("stale_request", "The host's request is too old to run.");
       }
-      const fresh = yield* Ref.modify(seenRef, (seen) => {
-        const next = new Map([...seen].filter(([, at]) => now - at <= REQUEST_FRESHNESS_MS));
-        if (next.has(request.executionId)) return [false, next] as const;
-        next.set(request.executionId, now);
-        return [true, next] as const;
-      });
+      const device = yield* localDevices.probe;
+      if (request.targetEnvironmentId !== device.environmentId) {
+        return yield* refusalError(
+          "signature_invalid",
+          "The signed request names a different caller.",
+        );
+      }
+      const fresh = yield* persistReplayWindow(
+        `${request.hostEnvironmentId.length}:${request.hostEnvironmentId}${request.executionId}`,
+        now,
+      );
       if (!fresh) {
         return yield* refusalError("stale_request", "This request id was already used.");
       }
       return host;
     });
 
+    const hasGrant = (request: TessCallerDeviceRemoteRequest) =>
+      Ref.get(grantsRef).pipe(
+        Effect.map((grants) =>
+          grants.some(
+            (entry) =>
+              entry.hostEnvironmentId === request.hostEnvironmentId &&
+              entry.operations.includes(request.operation),
+          ),
+        ),
+      );
+
     const authorize = Effect.fn("TessCallerDeviceGrants.authorize")(function* (
       request: TessCallerDeviceRemoteRequest,
     ) {
       const host = yield* authenticate(request);
-      const grants = yield* Ref.get(grantsRef);
-      const allowed = grants.some(
-        (entry) =>
-          entry.hostEnvironmentId === request.hostEnvironmentId &&
-          entry.operations.includes(request.operation),
-      );
+      const allowed = yield* hasGrant(request);
       if (!allowed) {
         return yield* refusalError(
           "not_granted",
@@ -385,21 +429,26 @@ export const layer = Layer.effect(
         startedAt: auditBase.startedAt,
       };
       yield* Ref.update(activeRef, (current) => new Map(current).set(useId, { use, stop }));
-      yield* publish("use_started", useId);
+      const stillGranted = yield* hasGrant(request);
+      if (stillGranted) yield* publish("use_started", useId);
 
       type Outcome =
         | { readonly _tag: "ran"; readonly result: TessCallerDeviceRunResult }
         | { readonly _tag: "stopped" }
         | { readonly _tag: "timeout" };
-      const outcome: Outcome = yield* Effect.raceFirst(
-        run(request).pipe(
-          Effect.map((result): Outcome => ({ _tag: "ran", result })),
-          Effect.timeoutOrElse({
-            duration: Duration.millis(request.timeoutMs),
-            orElse: () => Effect.succeed<Outcome>({ _tag: "timeout" }),
-          }),
-        ),
-        Deferred.await(stop).pipe(Effect.as<Outcome>({ _tag: "stopped" })),
+      const outcome: Outcome = yield* (
+        stillGranted
+          ? Effect.raceFirst(
+              run(request).pipe(
+                Effect.map((result): Outcome => ({ _tag: "ran", result })),
+                Effect.timeoutOrElse({
+                  duration: Duration.millis(request.timeoutMs),
+                  orElse: () => Effect.succeed<Outcome>({ _tag: "timeout" }),
+                }),
+              ),
+              Deferred.await(stop).pipe(Effect.as<Outcome>({ _tag: "stopped" })),
+            )
+          : Effect.succeed<Outcome>({ _tag: "stopped" })
       ).pipe(
         Effect.ensuring(
           Ref.update(activeRef, (current) => {

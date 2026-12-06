@@ -12,8 +12,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { FetchHttpClient, HttpBody, HttpClient, HttpClientRequest } from "effect/http";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as IdentityVerification from "../identity/IdentityVerificationService.ts";
+import { signEntityPeerRequest } from "./entity/peerProof.ts";
 import * as ServerConfig from "../config.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -413,6 +416,8 @@ function parseAnthropicSseEvents(
   );
 }
 
+const encodePeerBody = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+
 const decodePeerStreamEvent = Schema.decodeUnknownEffect(
   Schema.fromJsonString(TessPeerModelStreamEvent),
 );
@@ -421,6 +426,8 @@ const make = Effect.gen(function* () {
   const http = yield* HttpClient.HttpClient;
   const serverConfig = yield* ServerConfig.ServerConfig;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const identity = yield* Effect.serviceOption(IdentityVerification.IdentityVerificationService);
+  const environment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   const peerLinksOption = yield* Effect.serviceOption(PeerLinks.PeerLinks);
 
   const streamDirect: TessModelClient["Service"]["streamChat"] = (request) =>
@@ -535,16 +542,30 @@ const make = Effect.gen(function* () {
           model: request.model,
           ...(request.maxTokens !== undefined ? { maxTokens: request.maxTokens } : {}),
         };
+        if (identity._tag === "None" || environment._tag === "None") return streamDirect(request);
+        const encoded = yield* encodePeerBody(payload).pipe(Effect.option);
+        if (encoded._tag === "None") return streamDirect(request);
+        const proof = yield* signEntityPeerRequest(
+          TESS_ENTITY_PEER_MODEL_STREAM_PATH,
+          decision.host.environmentId,
+          encoded.value,
+        ).pipe(
+          Effect.provideService(IdentityVerification.IdentityVerificationService, identity.value),
+          Effect.provideService(ServerEnvironment.ServerEnvironment, environment.value),
+          Effect.option,
+        );
+        if (proof._tag === "None") return streamDirect(request);
         const response = yield* http
           .execute(
             HttpClientRequest.post(
               `${peer.url.replace(/\/$/, "")}${TESS_ENTITY_PEER_MODEL_STREAM_PATH}`,
             ).pipe(
               HttpClientRequest.setHeaders({
+                ...proof.value,
                 accept: "text/event-stream",
                 authorization: `Bearer ${peer.token}`,
               }),
-              HttpClientRequest.bodyJsonUnsafe(payload),
+              HttpClientRequest.setBody(HttpBody.text(encoded.value, "application/json")),
             ),
           )
           .pipe(Effect.timeout(10_000), Effect.option);

@@ -30,6 +30,7 @@ import {
   TessSessionStatus,
   TessTraceMessage,
   TessRuntimeConfig,
+  TessConnectorConfig,
 } from "./tessRuntime.ts";
 
 export const TESS_ENTITY_STATUS_PATH = "/api/tess/entity/status";
@@ -625,6 +626,7 @@ export const TESS_ENTITY_VOICE_STORE_ARTIFACT_PREFIX = "voice-stores/";
 /** Server-owned settings that are part of Tess herself rather than the machine she is using. */
 export const TessEntityPortableSettings = Schema.Struct({
   tessRuntime: TessRuntimeConfig,
+  tessConnectors: Schema.optionalKey(Schema.Array(TessConnectorConfig)),
   tessOwnerSettingsMigrationRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   tessVoiceHudEnabled: Schema.Boolean,
   tessWakeWordEnabled: Schema.Boolean,

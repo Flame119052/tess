@@ -29,9 +29,9 @@ export const TESS_SETTING_SCOPE_ENTRIES = [
   {
     surface: "server",
     key: "tessConnectors",
-    scope: "per_environment",
+    scope: "follows_tess",
     reason:
-      "Connector executables, filesystem scopes, and credentials are approved separately on each host.",
+      "The configured connector set moves with Tess; its credentials move separately through encrypted handoff.",
   },
   {
     surface: "server",
@@ -215,6 +215,7 @@ export const TESS_SETTING_SCOPE_ENTRIES = [
 /** Server settings whose live owner is Tess's active host. */
 const TESS_FOLLOWS_SERVER_SETTING_KEYS = [
   "tessRuntime",
+  "tessConnectors",
   "tessOwnerSettingsMigrationRevision",
   "tessVoiceHudEnabled",
   "tessWakeWordEnabled",

@@ -49,6 +49,7 @@ export interface TessSubscriptionTool {
 /** Everything one warm Tess session needs. Deliberately small: a voice turn, not a task. */
 export interface TessSubscriptionSessionRequest {
   readonly sessionId: string;
+  readonly background?: boolean;
   readonly providerInstanceId: string;
   readonly model: string;
   /** Tess's voice-first constitution plus its tool manifest. Never a coding-agent prompt. */
@@ -480,6 +481,16 @@ export const createProviderRegistryDriver = (input: {
       request: TessSubscriptionSessionRequest,
     ) {
       const instance = yield* resolve(request);
+      if (
+        request.background === true &&
+        instance.driverKind !== "codex" &&
+        instance.driverKind !== "claudeAgent"
+      ) {
+        return yield* new TessSubscriptionError({
+          code: "transport_unavailable",
+          detail: "background_tools_unavailable",
+        });
+      }
       if (input.transport !== undefined) {
         return yield* input.transport.openSession({
           ...request,

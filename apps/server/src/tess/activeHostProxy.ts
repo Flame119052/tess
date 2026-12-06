@@ -11,6 +11,9 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { HttpBody, HttpClient, HttpClientRequest } from "effect/http";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as IdentityVerification from "../identity/IdentityVerificationService.ts";
+import { signEntityPeerRequest } from "./entity/peerProof.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as TessEntityServiceModule from "./entity/TessEntityService.ts";
 
@@ -81,12 +84,30 @@ const postActiveHostProxyIfInactive = Effect.fn(
         }),
     ),
   );
+  const receiver = target.host.environmentId;
+  if (receiver === null)
+    return yield* new TessActiveHostUnavailableError({
+      message: "The active host has no environment identity.",
+    });
+  const peerProof = yield* signEntityPeerRequest(
+    TESS_ENTITY_ACTIVE_HOST_PROXY_PATH,
+    receiver,
+    encodedBody,
+  ).pipe(
+    Effect.mapError(
+      () =>
+        new TessActiveHostUnavailableError({
+          message: "Could not sign the Tess active-host request.",
+        }),
+    ),
+  );
   const response = yield* client
     .execute(
       HttpClientRequest.post(
         `${target.peer.url.replace(/\/$/, "")}${TESS_ENTITY_ACTIVE_HOST_PROXY_PATH}`,
       ).pipe(
         HttpClientRequest.setHeaders({
+          ...peerProof,
           accept: "application/json",
           authorization: `Bearer ${target.peer.token}`,
         }),
@@ -132,11 +153,15 @@ export const layer = Layer.effect(
     const entity = yield* TessEntityServiceModule.TessEntityService;
     const links = yield* PeerLinks.PeerLinks;
     const client = yield* HttpClient.HttpClient;
+    const identity = yield* IdentityVerification.IdentityVerificationService;
+    const environment = yield* ServerEnvironment.ServerEnvironment;
     const providePostDependencies = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       effect.pipe(
         Effect.provideService(TessEntityServiceModule.TessEntityService, entity),
         Effect.provideService(PeerLinks.PeerLinks, links),
         Effect.provideService(HttpClient.HttpClient, client),
+        Effect.provideService(IdentityVerification.IdentityVerificationService, identity),
+        Effect.provideService(ServerEnvironment.ServerEnvironment, environment),
       );
     return TessActiveHostProxy.of({
       events: entity.events,

@@ -1,5 +1,7 @@
 import {
+  AuthAccessWriteScope,
   AuthOrchestrationOperateScope,
+  type AuthEnvironmentScope,
   IdentityVerifyInput,
   TESS_CALLER_DEVICES_EVENTS_PATH,
   TESS_CALLER_DEVICES_GRANT_PATH,
@@ -55,24 +57,29 @@ const deviceRefusal = (error: TessCallerDeviceError) =>
   refusal(error.refusal === "not_linked" ? 409 : 400, error.refusal, error.detail);
 
 /** The owner's own client, signed in with operate scope on this machine. */
-const admitOwner = Effect.gen(function* () {
+const admitOwner = Effect.fn("TessCallerDevicesHttp.admitOwner")(function* (
+  additional?: AuthEnvironmentScope,
+) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
   const session = yield* auth.authenticateHttpRequest(request).pipe(Effect.option);
   if (Option.isNone(session)) return refusal(401, "unauthorized");
-  if (!session.value.scopes.includes(AuthOrchestrationOperateScope))
+  if (
+    !session.value.scopes.includes(AuthOrchestrationOperateScope) ||
+    (additional !== undefined && !session.value.scopes.includes(additional))
+  )
     return refusal(403, "scope_required");
   return null;
 });
 
 /** A linked T3 environment's peer session. Which host it is comes from the signed request. */
-const admitPeer = Effect.gen(function* () {
+const admitPeerFullAccess = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
   const session = yield* auth.authenticateMcpClient(request).pipe(Effect.option);
   if (Option.isNone(session)) return refusal(401, "unauthorized");
   if (!session.value.peerLink) return refusal(403, "peer_link_required");
-  if (session.value.access === "read-only") return refusal(403, "scope_required");
+  if (session.value.access !== "full-access") return refusal(403, "scope_required");
   return null;
 });
 
@@ -217,7 +224,7 @@ export const layer = Layer.unwrap(
       "GET",
       TESS_CALLER_DEVICES_PATH,
       Effect.gen(function* () {
-        const refused = yield* admitOwner;
+        const refused = yield* admitOwner();
         if (refused) return refused;
         return HttpServerResponse.jsonUnsafe(yield* grants.state, { headers: NO_STORE });
       }),
@@ -227,7 +234,7 @@ export const layer = Layer.unwrap(
       "POST",
       TESS_CALLER_DEVICES_GRANT_PATH,
       Effect.gen(function* () {
-        const refused = yield* admitOwner;
+        const refused = yield* admitOwner(AuthAccessWriteScope);
         if (refused) return refused;
         const body = yield* readBody(decodeGrant);
         if (body === undefined) return refusal(400, "invalid_request");
@@ -244,12 +251,16 @@ export const layer = Layer.unwrap(
       "POST",
       TESS_CALLER_DEVICES_REVOKE_PATH,
       Effect.gen(function* () {
-        const refused = yield* admitOwner;
+        const refused = yield* admitOwner(AuthAccessWriteScope);
         if (refused) return refused;
         const body = yield* readBody(decodeRevoke);
         if (body === undefined) return refusal(400, "invalid_request");
-        const state = yield* grants.revoke(body);
-        return HttpServerResponse.jsonUnsafe(state, { headers: NO_STORE });
+        return yield* grants.revoke(body).pipe(
+          Effect.map((state) => HttpServerResponse.jsonUnsafe(state, { headers: NO_STORE })),
+          Effect.catchTags({
+            TessCallerDeviceError: (error) => Effect.succeed(deviceRefusal(error)),
+          }),
+        );
       }),
     );
 
@@ -257,7 +268,7 @@ export const layer = Layer.unwrap(
       "POST",
       TESS_CALLER_DEVICES_STOP_PATH,
       Effect.gen(function* () {
-        const refused = yield* admitOwner;
+        const refused = yield* admitOwner();
         if (refused) return refused;
         const body = yield* readBody(decodeStop);
         if (body === undefined) return refusal(400, "invalid_request");
@@ -270,7 +281,7 @@ export const layer = Layer.unwrap(
       "GET",
       TESS_CALLER_DEVICES_EVENTS_PATH,
       Effect.gen(function* () {
-        const refused = yield* admitOwner;
+        const refused = yield* admitOwner();
         if (refused) return refused;
         return eventStreamResponse(grants.events, encodeEvent);
       }),
@@ -285,7 +296,7 @@ export const layer = Layer.unwrap(
         "POST",
         path,
         Effect.gen(function* () {
-          const refused = yield* admitPeer;
+          const refused = yield* admitPeerFullAccess;
           if (refused) return refused;
           const body = yield* readBody(decodeRemote, MAX_PEER_BODY_BYTES);
           if (body === undefined) return refusal(400, "invalid_request");

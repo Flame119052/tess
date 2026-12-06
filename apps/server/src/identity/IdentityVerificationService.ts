@@ -297,6 +297,7 @@ export class IdentityVerificationService extends Context.Service<
      */
     readonly enrollDevice: (
       input: IdentityEnrollDeviceInput,
+      options?: { readonly allowKeyReplacement: boolean },
     ) => Effect.Effect<IdentityEnrolledDevice, IdentityVerificationError>;
     readonly removeEnrolledDevice: (deviceId: string) => Effect.Effect<boolean>;
     /** Signs `payload` with this machine's device key, so a paired peer can tell who asked. */
@@ -481,9 +482,11 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
     },
   );
 
+  const enrollmentLock = yield* Semaphore.make(1);
+
   const enrollDevice: IdentityVerificationService["Service"]["enrollDevice"] = Effect.fn(
     "IdentityVerification.enrollDevice",
-  )(function* (input) {
+  )(function* (input, options) {
     if (deviceIdForPublicKey(input.publicKey) !== input.deviceId) {
       return yield* new IdentityVerificationError({
         operation: "status",
@@ -502,24 +505,45 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
       source: input.source,
       operations: [...input.operations],
     };
-    const next = yield* Ref.modify(enrolledDevicesRef, (current) => {
-      const rest = current.filter(
-        (device) =>
-          device.deviceId !== enrolled.deviceId &&
-          (enrolled.environmentId === undefined || device.environmentId !== enrolled.environmentId),
-      );
-      const devices = [...rest, enrolled];
-      return [devices, devices] as const;
-    });
-    yield* persistEnrolledDevices(next).pipe(
-      Effect.mapError(
-        (cause) =>
-          new IdentityVerificationError({
+    yield* enrollmentLock.withPermits(1)(
+      Effect.gen(function* () {
+        const current = yield* Ref.get(enrolledDevicesRef);
+        const conflicts = current.some(
+          (device) =>
+            (device.deviceId === enrolled.deviceId &&
+              device.environmentId !== enrolled.environmentId) ||
+            (enrolled.environmentId !== undefined &&
+              device.environmentId === enrolled.environmentId &&
+              device.deviceId !== enrolled.deviceId),
+        );
+        if (conflicts && options?.allowKeyReplacement !== true) {
+          return yield* new IdentityVerificationError({
             operation: "status",
-            reason: "storage_failed",
-            cause,
-          }),
-      ),
+            reason: "invalid_input",
+            cause: "Device key replacement requires fresh pairing.",
+          });
+        }
+        const next = [
+          ...current.filter(
+            (device) =>
+              device.deviceId !== enrolled.deviceId &&
+              (enrolled.environmentId === undefined ||
+                device.environmentId !== enrolled.environmentId),
+          ),
+          enrolled,
+        ];
+        yield* persistEnrolledDevices(next).pipe(
+          Effect.mapError(
+            (cause) =>
+              new IdentityVerificationError({
+                operation: "status",
+                reason: "storage_failed",
+                cause,
+              }),
+          ),
+        );
+        yield* Ref.set(enrolledDevicesRef, next);
+      }).pipe(Effect.uninterruptible),
     );
     return enrolled;
   });
@@ -527,14 +551,17 @@ export const make = Effect.fn("IdentityVerificationService.make")(function* () {
   const removeEnrolledDevice = Effect.fn("IdentityVerification.removeEnrolledDevice")(function* (
     deviceId: string,
   ) {
-    const [removed, next] = yield* Ref.modify(enrolledDevicesRef, (current) => {
-      const next = current.filter((device) => device.deviceId !== deviceId);
-      return [[current.length !== next.length, next] as const, next] as const;
-    });
-    if (removed) {
-      yield* persistEnrolledDevices(next).pipe(Effect.ignore);
-    }
-    return removed;
+    return yield* enrollmentLock.withPermits(1)(
+      Effect.gen(function* () {
+        const current = yield* Ref.get(enrolledDevicesRef);
+        const next = current.filter((device) => device.deviceId !== deviceId);
+        if (current.length === next.length) return false;
+        const saved = yield* persistEnrolledDevices(next).pipe(Effect.result);
+        if (saved._tag === "Failure") return false;
+        yield* Ref.set(enrolledDevicesRef, next);
+        return true;
+      }).pipe(Effect.uninterruptible),
+    );
   });
   const requestsPubSub = yield* PubSub.unbounded<IdentityVerificationRequestsSnapshot>();
   const eventsPubSub = yield* PubSub.unbounded<IdentityVerificationEvent>();

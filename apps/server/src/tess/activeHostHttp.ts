@@ -5,6 +5,8 @@ import {
   EnvironmentTtsSettingsUpdateRequest,
   EnvironmentTtsSynthesizeRequest,
   isTessFollowsServerSettingKey,
+  mcpClientScopes,
+  requiredScopesForServerSettingsPatch,
   TESS_ENTITY_ACTIVE_HOST_PROXY_PATH,
   TessEntityActiveHostProxyRequest,
 } from "@t3tools/contracts";
@@ -17,6 +19,9 @@ import * as Schema from "effect/Schema";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as IdentityVerification from "../identity/IdentityVerificationService.ts";
+import { verifyEntityPeerRequest } from "./entity/peerProof.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TtsService from "../speech/TtsService.ts";
@@ -26,7 +31,9 @@ import * as TessEntityServiceModule from "./entity/TessEntityService.ts";
 const NO_STORE = { "cache-control": "no-store" } as const;
 const MAX_PROXY_BODY_BYTES = 1024 * 1024;
 
-const decodeProxyRequest = Schema.decodeUnknownEffect(TessEntityActiveHostProxyRequest);
+const decodeProxyRequest = Schema.decodeEffect(
+  Schema.fromJsonString(TessEntityActiveHostProxyRequest),
+);
 const encodeSettings = Schema.encodeEffect(ServerSettingsSchema);
 const decodeSettingsPatch = Schema.decodeUnknownEffect(ClientServerSettingsPatch);
 const decodeTtsModelRequest = Schema.decodeUnknownEffect(EnvironmentTtsModelRequest);
@@ -39,21 +46,20 @@ const refusal = (status: number, error: string, message?: string) =>
     { status, headers: NO_STORE },
   );
 
-/** Same client/peer admission as Tess's entity routes: owner-operate clients and non-read-only peers. */
-const admit = Effect.gen(function* () {
+const admitPeerFullAccess = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
   const peer = yield* auth.authenticateMcpClient(request).pipe(Effect.option);
   if (Option.isNone(peer)) return refusal(401, "unauthorized");
   if (!peer.value.peerLink) return refusal(403, "peer_link_required");
-  if (peer.value.access === "read-only") return refusal(403, "scope_required");
-  return null;
+  if (peer.value.access !== "full-access") return refusal(403, "full_access_required");
+  return peer.value;
 });
 
 const readJson = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   if (Number(request.headers["content-length"] ?? "0") > MAX_PROXY_BODY_BYTES) return undefined;
-  return yield* request.json.pipe(
+  return yield* request.text.pipe(
     Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(MAX_PROXY_BODY_BYTES)),
     Effect.option,
     Effect.map(Option.getOrUndefined),
@@ -74,9 +80,12 @@ const route = (context: Context.Context<ActiveHostRouteServices>) =>
     "POST",
     TESS_ENTITY_ACTIVE_HOST_PROXY_PATH,
     Effect.gen(function* () {
-      const refused = yield* admit;
-      if (refused) return refused;
+      const peer = yield* admitPeerFullAccess;
+      if (!("access" in peer)) return peer;
       const json = yield* readJson;
+      if (json === undefined) return refusal(400, "invalid_request");
+      const sender = yield* verifyEntityPeerRequest(TESS_ENTITY_ACTIVE_HOST_PROXY_PATH, json);
+      if (Option.isNone(sender)) return refusal(403, "peer_signature_required");
       const body = yield* decodeProxyRequest(json).pipe(
         Effect.option,
         Effect.map(Option.getOrUndefined),
@@ -85,6 +94,10 @@ const route = (context: Context.Context<ActiveHostRouteServices>) =>
 
       const entity = yield* TessEntityServiceModule.TessEntityService;
       const status = yield* entity.getStatus;
+      const member = status.hosts.find((host) => host.environmentId === sender.value);
+      if (!member || !status.membership?.voters.includes(member.hostId)) {
+        return refusal(403, "peer_member_required");
+      }
       if (status.activeHostId !== status.localHostId) {
         return refusal(409, "not_active_host", "This Tess operation must run on her active host.");
       }
@@ -121,6 +134,14 @@ const route = (context: Context.Context<ActiveHostRouteServices>) =>
               "invalid_request",
               "This endpoint accepts only settings that follow Tess.",
             );
+          }
+          const granted = mcpClientScopes(peer.access);
+          if (
+            requiredScopesForServerSettingsPatch(patch).some(
+              (scope) => !granted.some((permission) => permission === scope),
+            )
+          ) {
+            return refusal(403, "scope_required");
           }
           const next = yield* settings.updateSettings(patch);
           yield* publishSettings;
@@ -211,6 +232,8 @@ const route = (context: Context.Context<ActiveHostRouteServices>) =>
   );
 
 type ActiveHostRouteServices =
+  | ServerEnvironment.ServerEnvironment
+  | IdentityVerification.IdentityVerificationService
   | EnvironmentAuth.EnvironmentAuth
   | TessEntityServiceModule.TessEntityService
   | ServerSettings.ServerSettingsService
