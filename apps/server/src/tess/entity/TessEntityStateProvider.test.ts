@@ -30,7 +30,12 @@ import { TessProactiveService } from "../TessProactiveService.ts";
 import { TessRuntimeService } from "../TessRuntimeService.ts";
 import { TessEntityStateProvider } from "./TessEntityService.ts";
 import { appendChange } from "./TessEntityStore.ts";
-import { layerRuntimeStateProvider, prepareRestoredTessHome } from "./TessEntityStateProvider.ts";
+import {
+  layerRuntimeStateProvider,
+  listMergeConflictFiles,
+  prepareRestoredTessHome,
+  writeMergeConflict,
+} from "./TessEntityStateProvider.ts";
 
 const homeArtifact = (relativePath: string, contents: string): TessEntityArtifact => {
   const bytes = Buffer.from(contents, "utf8");
@@ -311,6 +316,64 @@ describe("prepareRestoredTessHome", () => {
       expect(NodeFS.existsSync(NodePath.join(backup, "d.bin"))).toBe(false);
     } finally {
       NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rewrites a corrupted conflict copy on dedupe instead of trusting it", () => {
+    const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "tess-conflict-"));
+    try {
+      const input = {
+        at: "1970-01-01T00:00:00.000Z",
+        sourceHostId: "vps",
+        kind: "settings" as const,
+        contentJson: JSON.stringify({ ttsRate: 1.9 }),
+      };
+      writeMergeConflict(home, input);
+      const [record] = listMergeConflictFiles(home);
+      const file = NodePath.join(home, ".tess-merge-conflicts", `${record!.id}.json`);
+      NodeFS.writeFileSync(file, '{"torn":');
+
+      writeMergeConflict(home, input);
+
+      const reread = JSON.parse(NodeFS.readFileSync(file, "utf8"));
+      expect(reread.contentJson).toBe(input.contentJson);
+      expect(
+        NodeFS.readdirSync(NodePath.join(home, ".tess-merge-conflicts")).filter((name) =>
+          name.includes(".tmp"),
+        ),
+      ).toEqual([]);
+    } finally {
+      NodeFS.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("lists conflict copies from metadata alone, sized in UTF-8 bytes", () => {
+    const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "tess-conflict-"));
+    try {
+      const contentJson = JSON.stringify({ note: "é".repeat(1000) });
+      writeMergeConflict(home, {
+        at: "1970-01-01T00:00:00.000Z",
+        sourceHostId: "vps",
+        kind: "kernelDatabase",
+        contentJson,
+      });
+      const [record] = listMergeConflictFiles(home);
+      // Listing never parses the big payload: a payload that no longer parses still lists.
+      NodeFS.writeFileSync(
+        NodePath.join(home, ".tess-merge-conflicts", `${record!.id}.json`),
+        "not json",
+      );
+      expect(listMergeConflictFiles(home)).toEqual([
+        {
+          id: record!.id,
+          at: "1970-01-01T00:00:00.000Z",
+          kind: "kernelDatabase",
+          sizeBytes: Buffer.byteLength(contentJson, "utf8"),
+        },
+      ]);
+      expect(record!.sizeBytes).toBeGreaterThan(contentJson.length);
+    } finally {
+      NodeFS.rmSync(home, { recursive: true, force: true });
     }
   });
 });

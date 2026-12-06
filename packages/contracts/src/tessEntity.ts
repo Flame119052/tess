@@ -165,6 +165,9 @@ export const TessEntitySecretHandoffRequest = Schema.Struct({
   nonceBase64: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
   ciphertextBase64: TrimmedNonEmptyString.check(Schema.isMaxLength(64_000)),
   tagBase64: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  // Why the secrets are crossing; the receiver checks it against its own membership view.
+  // Absent from older senders, which the receiver treats as routine failover sync.
+  purpose: Schema.optionalKey(Schema.Literals(["move", "failover"])),
 });
 export type TessEntitySecretHandoffRequest = typeof TessEntitySecretHandoffRequest.Type;
 
@@ -760,6 +763,17 @@ export const TessEntityStatus = Schema.Struct({
   // Set when a measured peer clock offset exceeds the lease skew margin and solo lease
   // takeover is refused as unsafe.
   clockSkewWarning: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  // The last offline merge rejected before mutation, kept after the batch drops so the
+  // operator can see why a branch never lands. Null when nothing was rejected.
+  offlineMergeRejection: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        at: Schema.String,
+        reason: Schema.String,
+        sizeBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      }),
+    ),
+  ),
 });
 export type TessEntityStatus = typeof TessEntityStatus.Type;
 

@@ -264,7 +264,7 @@ const layerUnauthenticated = Layer.mock(EnvironmentAuth.EnvironmentAuth)({
 const layerEntityTransportTest = Layer.succeed(
   TessEntityTransport.TessEntityTransport,
   TessEntityTransport.TessEntityTransport.of({
-    heartbeat: () => Effect.void,
+    heartbeat: () => Effect.succeed({ receivedAtMs: 0, processingMs: 0 }),
     writeLease: () => Effect.succeed({ accepted: true, highestGeneration: 0, reason: null }),
     writePin: () => Effect.succeed({ accepted: true, highestRevision: 0, reason: null }),
     writeMembership: () => Effect.succeed({ accepted: true, highestEpoch: 0, reason: null }),

@@ -218,12 +218,12 @@ const makeDemoTransport = (): TessEntityTransport["Service"] => {
     });
   return TessEntityTransport.of({
     heartbeat: (target, heartbeat) =>
-      post<{ readonly receivedAtMs: number }>(
+      post<{ readonly receivedAtMs: number; readonly processingMs?: number }>(
         target,
         "heartbeat",
         TESS_ENTITY_PEER_HEARTBEAT_PATH,
         heartbeat,
-      ),
+      ).pipe(Effect.map((receipt) => ({ ...receipt, processingMs: receipt.processingMs ?? 0 }))),
     writeLease: (target, lease) =>
       post<TessEntityWriteLeaseResponse>(target, "writeLease", TESS_ENTITY_PEER_LEASE_PATH, {
         lease,

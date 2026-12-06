@@ -221,7 +221,14 @@ interface MergeConflictFile {
 
 const mergeConflictDirFor = (homeRoot: string) => NodePath.join(homeRoot, MERGE_CONFLICT_DIR);
 
-const listMergeConflictFiles = (homeRoot: string): MergeConflictFile[] => {
+export const listMergeConflictFiles = (
+  homeRoot: string,
+): ReadonlyArray<{
+  readonly id: string;
+  readonly at: string;
+  readonly kind: "settings" | "kernelDatabase";
+  readonly sizeBytes: number;
+}> => {
   const dir = mergeConflictDirFor(homeRoot);
   let names: string[];
   try {
@@ -229,47 +236,99 @@ const listMergeConflictFiles = (homeRoot: string): MergeConflictFile[] => {
   } catch {
     return [];
   }
-  const records: MergeConflictFile[] = [];
+  const records: Array<{
+    id: string;
+    at: string;
+    kind: "settings" | "kernelDatabase";
+    sizeBytes: number;
+  }> = [];
   for (const name of names) {
-    if (!name.endsWith(".json")) continue;
+    // Status reads only the small metadata sidecars, never the full content payloads.
+    if (!name.endsWith(".meta.json")) continue;
     try {
-      records.push(JSON.parse(NodeFS.readFileSync(NodePath.join(dir, name), "utf8")));
+      const meta = JSON.parse(NodeFS.readFileSync(NodePath.join(dir, name), "utf8"));
+      records.push({ id: meta.id, at: meta.at, kind: meta.kind, sizeBytes: meta.sizeBytes });
     } catch {
-      // A partially written conflict file is ignored, never fatal.
+      // A partially written metadata file is ignored, never fatal.
     }
   }
   return records.sort((left, right) => left.at.localeCompare(right.at));
 };
 
-const writeMergeConflict = (
+const readMergeConflictContent = (homeRoot: string, id: string): string | null => {
+  if (!/^[a-f0-9]{64}$/.test(id)) return null;
+  try {
+    const parsed = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(mergeConflictDirFor(homeRoot), `${id}.json`), "utf8"),
+    ) as MergeConflictFile;
+    return parsed.contentJson;
+  } catch {
+    return null;
+  }
+};
+
+export const writeMergeConflict = (
   homeRoot: string,
   input: Omit<MergeConflictFile, "id" | "sizeBytes">,
 ) => {
   const id = NodeCrypto.createHash("sha256")
     .update(`${input.kind}:${input.contentJson}`)
     .digest("hex");
-  const record: MergeConflictFile = { ...input, id, sizeBytes: input.contentJson.length };
-  NodeFS.mkdirSync(mergeConflictDirFor(homeRoot), { recursive: true, mode: 0o700 });
-  const file = NodePath.join(mergeConflictDirFor(homeRoot), `${id}.json`);
-  // De-dupe by content hash: a retried merge of the same branch records nothing twice.
-  if (!NodeFS.existsSync(file)) {
-    NodeFS.writeFileSync(file, JSON.stringify(record), { mode: 0o600 });
+  const sizeBytes = Buffer.byteLength(input.contentJson, "utf8");
+  const record: MergeConflictFile = { ...input, id, sizeBytes };
+  const dir = mergeConflictDirFor(homeRoot);
+  NodeFS.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = NodePath.join(dir, `${id}.json`);
+  // De-dupe by content hash, but keep an existing copy only if it still parses and its hash
+  // matches; a corrupted or torn file is rewritten rather than trusted.
+  let existingValid = false;
+  if (NodeFS.existsSync(file)) {
+    try {
+      const parsed = JSON.parse(NodeFS.readFileSync(file, "utf8"));
+      existingValid =
+        NodeCrypto.createHash("sha256")
+          .update(`${parsed.kind}:${parsed.contentJson}`)
+          .digest("hex") === id;
+    } catch {
+      existingValid = false;
+    }
   }
+  if (!existingValid) {
+    // Write-temp-fsync-rename so a crash can never leave a half-written copy under the final name.
+    const tmp = NodePath.join(dir, `${id}.json.tmp-${process.pid}`);
+    const fd = NodeFS.openSync(tmp, "w", 0o600);
+    try {
+      NodeFS.writeFileSync(fd, JSON.stringify(record));
+      NodeFS.fsyncSync(fd);
+    } finally {
+      NodeFS.closeSync(fd);
+    }
+    NodeFS.renameSync(tmp, file);
+  }
+  // Metadata sidecar: status reads only this small file, never the big content payload.
+  const metadata = { id, at: input.at, kind: input.kind, sizeBytes };
+  const metaTmp = NodePath.join(dir, `${id}.meta.json.tmp-${process.pid}`);
+  const metaFd = NodeFS.openSync(metaTmp, "w", 0o600);
+  try {
+    NodeFS.writeFileSync(metaFd, JSON.stringify(metadata));
+    NodeFS.fsyncSync(metaFd);
+  } finally {
+    NodeFS.closeSync(metaFd);
+  }
+  NodeFS.renameSync(metaTmp, NodePath.join(dir, `${id}.meta.json`));
   // Keep the newest five within a 64 MiB total budget.
   const records = listMergeConflictFiles(homeRoot);
   let total = records.reduce((sum, entry) => sum + entry.sizeBytes, 0);
   const kept = records.slice(-MERGE_CONFLICT_KEEP);
   for (const stale of records.slice(0, Math.max(0, records.length - MERGE_CONFLICT_KEEP))) {
-    NodeFS.rmSync(NodePath.join(mergeConflictDirFor(homeRoot), `${stale.id}.json`), {
-      force: true,
-    });
+    NodeFS.rmSync(NodePath.join(dir, `${stale.id}.json`), { force: true });
+    NodeFS.rmSync(NodePath.join(dir, `${stale.id}.meta.json`), { force: true });
     total -= stale.sizeBytes;
   }
   for (const entry of kept) {
     if (total <= MERGE_CONFLICT_TOTAL_BYTES) break;
-    NodeFS.rmSync(NodePath.join(mergeConflictDirFor(homeRoot), `${entry.id}.json`), {
-      force: true,
-    });
+    NodeFS.rmSync(NodePath.join(dir, `${entry.id}.json`), { force: true });
+    NodeFS.rmSync(NodePath.join(dir, `${entry.id}.meta.json`), { force: true });
     total -= entry.sizeBytes;
   }
 };
@@ -686,35 +745,24 @@ export const layerRuntimeStateProvider = Layer.effect(
       deactivate: runtime
         .setMigrationMode(true)
         .pipe(Effect.mapError((cause) => providerError("deactivate", cause))),
-      recordOfflineMergeConflict: (input) =>
-        Effect.try({
-          try: () => writeMergeConflict(tessHomeRootFor(config.baseDir), input),
-          catch: (cause) => providerError("capture", cause),
-        }),
+      recordOfflineMergeConflict: Effect.fn("TessEntityStateProvider.recordOfflineMergeConflict")(
+        (input) =>
+          Effect.try({
+            try: () => writeMergeConflict(tessHomeRootFor(config.baseDir), input),
+            catch: (cause) => providerError("capture", cause),
+          }),
+      ),
       listOfflineMergeConflicts: Effect.try({
-        try: () =>
-          listMergeConflictFiles(tessHomeRootFor(config.baseDir)).map(
-            ({ contentJson: _drop, sourceHostId: _source, ...metadata }) => metadata,
-          ),
+        try: () => listMergeConflictFiles(tessHomeRootFor(config.baseDir)),
         catch: (cause) => providerError("capture", cause),
       }),
-      readOfflineMergeConflict: (id) =>
-        Effect.try({
-          try: () => {
-            if (!/^[a-f0-9]{64}$/.test(id)) return null;
-            const file = NodePath.join(
-              mergeConflictDirFor(tessHomeRootFor(config.baseDir)),
-              `${id}.json`,
-            );
-            try {
-              const parsed = JSON.parse(NodeFS.readFileSync(file, "utf8")) as MergeConflictFile;
-              return parsed.contentJson;
-            } catch {
-              return null;
-            }
-          },
-          catch: (cause) => providerError("capture", cause),
-        }),
+      readOfflineMergeConflict: Effect.fn("TessEntityStateProvider.readOfflineMergeConflict")(
+        (id) =>
+          Effect.try({
+            try: () => readMergeConflictContent(tessHomeRootFor(config.baseDir), id),
+            catch: (cause) => providerError("capture", cause),
+          }),
+      ),
       exportConnectorSecrets: Effect.gen(function* () {
         const settings = yield* serverSettings.getSettings;
         const slots: Array<{ secretName: string; value: string }> = [];

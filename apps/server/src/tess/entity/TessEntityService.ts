@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off effectFnOpportunity:off -- the migration state machine closes over one scoped store/transport pair.
 import {
   TESS_ENTITY_HOME_TOTAL_LIMIT_BYTES,
+  TESS_ENTITY_VOICE_STORE_ARTIFACT_PREFIX,
   emptyTessEntityPortableState,
   tessEntityMachineReady,
   type TessEntityActivateRequest,
@@ -388,7 +389,10 @@ export class TessEntityService extends Context.Service<
     readonly peerHeartbeat: (
       heartbeat: TessEntityHeartbeat,
       sender?: string,
-    ) => Effect.Effect<{ readonly receivedAtMs: number }, TessEntityError>;
+    ) => Effect.Effect<
+      { readonly receivedAtMs: number; readonly processingMs: number },
+      TessEntityError
+    >;
     readonly peerInstallSnapshot: (
       snapshot: TessEntitySnapshot,
     ) => Effect.Effect<void, TessEntityError | TessEntityStateProviderError>;
@@ -502,7 +506,14 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   // Measured peer clock offsets in milliseconds (positive: peer ahead), smoothed per host
   // with an exponential average. Entity safety assumes real clock offsets stay well inside
   // the lease skew margin; a measured violation makes solo takeover unsafe.
-  const clockOffsetsRef = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
+  const clockOffsetsRef = yield* Ref.make<
+    ReadonlyMap<string, { readonly offsetMs: number; readonly measuredAtMs: number }>
+  >(new Map());
+  const offlineMergeRejectionRef = yield* Ref.make<{
+    readonly at: string;
+    readonly reason: string;
+    readonly sizeBytes: number;
+  } | null>(null);
   // Discarded divergent settings/kernel copies from offline merges, newest last.
   // Bounded: at most 5 records, each serialized content capped at 256 KiB.
 
@@ -618,7 +629,9 @@ export const make = Effect.fn("TessEntityService.make")(function* (
           tessEntityMachineReady(host.machineSetup),
       ).length > 1;
     const skewViolation = [...(yield* Ref.get(clockOffsetsRef)).values()].some(
-      (offset) => Math.abs(offset) > leaseSkewMarginMs,
+      (entry) =>
+        Math.abs(entry.offsetMs) > leaseSkewMarginMs &&
+        Math.abs(nowMs - entry.measuredAtMs) <= config.heartbeatIntervalMs * 5,
     );
     const status = {
       ...statusFrom(state, nowMs),
@@ -627,6 +640,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         ? "failover without connector secrets: pick a failover machine"
         : null,
       clockSkewWarning: skewViolation ? "clock skew too large" : null,
+      offlineMergeRejection: yield* Ref.get(offlineMergeRejectionRef),
     };
     if (
       status.localRole === "active" &&
@@ -1068,14 +1082,24 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         reason: "The offline branch is already represented.",
       } satisfies TessEntityMergeOfflineResponse;
     }
-    // Validate before mutating anything: if the union of disjoint home artifacts exceeds the
-    // 24 MiB capture cap, restoring would rewrite the active home and every recapture would
-    // then fail forever. Rejecting as a terminal no-op (accepted, no merged sequence) drops
+    // Validate before mutating: capture caps home files and voice stores at 24 MiB each, so a
+    // union past either cap could never be recaptured. Rejecting as a terminal no-op drops
     // the batch so the peer stops retrying it.
-    const mergedHomeBytes = merged.artifacts
-      .filter((artifact) => artifact.path.startsWith("home/"))
-      .reduce((total, artifact) => total + Math.ceil((artifact.bytesBase64.length * 3) / 4), 0);
-    if (mergedHomeBytes > TESS_ENTITY_HOME_TOTAL_LIMIT_BYTES) {
+    const decodedBytes = (prefix: string) =>
+      merged.artifacts
+        .filter((artifact) => artifact.path.startsWith(prefix))
+        .reduce((total, artifact) => total + Buffer.from(artifact.bytesBase64, "base64").length, 0);
+    const cappedBytes = Math.max(
+      decodedBytes("home/"),
+      decodedBytes(TESS_ENTITY_VOICE_STORE_ARTIFACT_PREFIX),
+    );
+    if (cappedBytes > TESS_ENTITY_HOME_TOTAL_LIMIT_BYTES) {
+      const at = yield* nowIso;
+      yield* Ref.set(offlineMergeRejectionRef, {
+        at,
+        reason: `offline merge rejected: too large (${cappedBytes} bytes)`,
+        sizeBytes: cappedBytes,
+      });
       return {
         accepted: true,
         mergedSequence: null,
@@ -1090,15 +1114,9 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     const restorable = { ...merged };
     delete restorable.settings;
     delete restorable.kernelDatabase;
-    yield* restoreLatestState(restorable);
-    // Append a fresh capture, not `merged`: the merge-time capture predates any settings or
-    // kernel write that landed during the merge, and peers must never receive that snapshot.
-    const recaptured = yield* provider.capture.pipe(
-      Effect.mapError((error) =>
-        entityError("invalid_state", error.message, { hostId: config.localHost.hostId }),
-      ),
-    );
-    const change = yield* appendLocalState(recaptured);
+    // Write the discarded divergent copies before any mutation: temp file, fsync, rename.
+    // A failed write fails the merge so the peer retries, and an orphan copy left by a crash
+    // between the write and the commit is harmless because retries de-dupe by content hash.
     if (discarded.length > 0) {
       const at = yield* nowIso;
       yield* Effect.forEach(
@@ -1111,8 +1129,17 @@ export const make = Effect.fn("TessEntityService.make")(function* (
             contentJson: conflictJsonString(entry.content),
           }),
         { concurrency: 1, discard: true },
-      ).pipe(Effect.orElseSucceed(() => null));
+      );
     }
+    yield* restoreLatestState(restorable);
+    // Append a fresh capture, not `merged`: the merge-time capture predates any settings or
+    // kernel write that landed during the merge, and peers must never receive that snapshot.
+    const recaptured = yield* provider.capture.pipe(
+      Effect.mapError((error) =>
+        entityError("invalid_state", error.message, { hostId: config.localHost.hostId }),
+      ),
+    );
+    const change = yield* appendLocalState(recaptured);
     return {
       accepted: true,
       mergedSequence: change.sequence,
@@ -1633,7 +1660,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
                 { hostId: target.hostId, migrationId: migration.migrationId },
               );
             }
-            yield* syncConnectorSecrets(target, true);
+            yield* syncConnectorSecrets(target, "move");
             migration = yield* updateMigration(migration, "fencing", {
               targetVersion: reached,
             });
@@ -1850,8 +1877,9 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   const connectorVersions = new Map<string, string>();
   const syncConnectorSecrets = Effect.fn("TessEntityService.syncConnectorSecrets")(function* (
     target: TessEntityHost,
-    force = false,
+    purpose: "move" | "failover",
   ) {
+    const force = purpose === "move";
     const secrets = yield* provider.exportConnectorSecrets.pipe(
       Effect.mapError((error) => entityError("invalid_state", error.message)),
     );
@@ -1876,7 +1904,24 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       catch: () =>
         entityError("invalid_state", "Could not encrypt connector secrets for the target."),
     });
-    yield* transport.receiveSecretHandoff(target, encrypted).pipe(Effect.mapError(handoffFailure));
+    // Re-check the target against the current membership right before the secrets cross:
+    // a membership or failover change since this sync started must not deliver them.
+    const fresh = yield* read;
+    const stillEligible =
+      purpose === "move"
+        ? fresh.membership.voters.length === 0 || fresh.membership.voters.includes(target.hostId)
+        : fresh.membership.voters.includes(target.hostId) &&
+          secretSyncFailoverHostId(fresh) === target.hostId;
+    if (!stillEligible) {
+      return yield* entityError(
+        "invalid_state",
+        `Connector secret handoff target ${target.hostId} is no longer eligible.`,
+        { hostId: target.hostId },
+      );
+    }
+    yield* transport
+      .receiveSecretHandoff(target, { ...encrypted, purpose })
+      .pipe(Effect.mapError(handoffFailure));
     connectorVersions.set(target.hostId, version);
   });
 
@@ -1916,7 +1961,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
             host.hostId === secretSyncFailoverHostId(refreshed) &&
             refreshed.membership.voters.includes(host.hostId) &&
             tessEntityMachineReady(host.machineSetup)
-              ? syncConnectorSecrets(host)
+              ? syncConnectorSecrets(host, "failover")
               : Effect.void,
           ),
           Effect.catch((error) =>
@@ -2040,7 +2085,9 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     const self = { ...localHost(current, version), lastSeenAt: yield* nowIso, resources };
     yield* update((state) => ({ ...state, hosts: upsertHost(state.hosts, self) }));
     const heartbeat: TessEntityHeartbeat = {
-      sentAtMs: heartbeatNowMs,
+      // Stamped at construction, just before the send loop, so renewal work cannot bias
+      // the round-trip estimate.
+      sentAtMs: yield* Clock.currentTimeMillis,
       host: self,
       lease: awaitingActivation(current) ? null : current.lease,
       pin: current.pin,
@@ -2056,14 +2103,17 @@ export const make = Effect.fn("TessEntityService.make")(function* (
           Effect.timeout(Duration.millis(config.leaseDurationMs / 8)),
           Effect.tap((receipt) =>
             Effect.flatMap(Clock.currentTimeMillis, (receivedLocalMs) => {
-              // Midpoint estimate: the peer's receipt time minus the round-trip midpoint.
-              // Positive means the peer clock is ahead of ours.
-              const sample = receipt.receivedAtMs - (heartbeat.sentAtMs! + receivedLocalMs) / 2;
+              // NTP-style estimate: ((peerRecv - t0) + (peerSend - t1)) / 2, where the
+              // responder's own processing time is subtracted so a slow handler cannot
+              // bias the sample. Positive means the peer clock is ahead of ours.
+              const peerSentAtMs = receipt.receivedAtMs + receipt.processingMs;
+              const sample =
+                (receipt.receivedAtMs - heartbeat.sentAtMs! + (peerSentAtMs - receivedLocalMs)) / 2;
               return Ref.update(clockOffsetsRef, (offsets) => {
-                const previous = offsets.get(host.hostId) ?? sample;
+                const previous = offsets.get(host.hostId)?.offsetMs ?? sample;
                 const smoothed = previous + 0.35 * (sample - previous);
                 const next = new Map(offsets);
-                next.set(host.hostId, smoothed);
+                next.set(host.hostId, { offsetMs: smoothed, measuredAtMs: receivedLocalMs });
                 return next;
               });
             }),
@@ -2331,19 +2381,29 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         // the holder fences itself the same margin early, closing the overlap window.
         const soloTakeover =
           initial.lease !== null && mayHoldLeaseAlone(initial, config.localHost.hostId);
-        if (soloTakeover && initial.lease !== null) {
-          const measured = (yield* Ref.get(clockOffsetsRef)).get(initial.lease.hostId);
-          if (measured !== undefined && Math.abs(measured) > leaseSkewMarginMs) {
-            return yield* entityError(
-              "active_elsewhere",
-              `Clock skew too large to take the lease alone: measured ${Math.round(measured)}ms against a ${leaseSkewMarginMs}ms bound.`,
-              { hostId: initial.lease.hostId },
-            );
-          }
-        }
+        // The measured skew extends the takeover wait rather than refusing it: a dead peer
+        // must always be taken over eventually. A measurement counts only if it was taken
+        // within a few heartbeat intervals of the holder's last renewal; otherwise a
+        // conservative fixed extra wait of one more margin applies.
+        const measuredEntry =
+          initial.lease !== null
+            ? (yield* Ref.get(clockOffsetsRef)).get(initial.lease.hostId)
+            : undefined;
+        const freshSkewMs =
+          initial.lease !== null &&
+          measuredEntry !== undefined &&
+          measuredEntry.measuredAtMs >=
+            millis(initial.lease.expiresAt) -
+              config.leaseDurationMs -
+              measuredEntry.offsetMs -
+              config.heartbeatIntervalMs * 5
+            ? Math.abs(measuredEntry.offsetMs)
+            : undefined;
         const takeoverExpiryMs =
           soloTakeover && initial.lease !== null
-            ? millis(initial.lease.expiresAt) + leaseSkewMarginMs
+            ? millis(initial.lease.expiresAt) +
+              leaseSkewMarginMs +
+              (freshSkewMs ?? leaseSkewMarginMs)
             : initial.lease !== null
               ? millis(initial.lease.expiresAt)
               : 0;
@@ -2606,7 +2666,10 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         }
       }
       yield* publishStatus;
-      return { receivedAtMs };
+      const respondedAtMs = yield* Clock.currentTimeMillis;
+      // The sender subtracts this processing time so queueing inside the handler cannot
+      // bias the clock-offset estimate.
+      return { receivedAtMs, processingMs: Math.max(0, respondedAtMs - receivedAtMs) };
     }),
     peerInstallSnapshot: Effect.fn("TessEntityService.peerInstallSnapshot")(function* (snapshot) {
       yield* acceptSnapshot(snapshot);
@@ -2734,6 +2797,26 @@ export const make = Effect.fn("TessEntityService.make")(function* (
           return yield* entityError(
             "invalid_state",
             "The connector-secret handoff receiver is unknown or expired.",
+          );
+        }
+        // Validate against this host's own current membership (the peer route already requires
+        // the sender to be the active voter): a move lands only on an approved voter, or any host
+        // before membership exists; routine sync lands only on the selected failover target -
+        // the configured failover host, or the other voter of a two-voter cluster.
+        const receiverState = yield* read;
+        const self = config.localHost.hostId;
+        const voters = receiverState.membership.voters;
+        const failoverHostId = receiverState.policy.failoverHostId;
+        const accepted =
+          request.purpose === "move"
+            ? voters.length === 0 || voters.includes(self)
+            : voters.includes(self) &&
+              (failoverHostId === self || (failoverHostId === null && voters.length === 2));
+        if (!accepted) {
+          secretHandoffReceivers.delete(request.handoffId);
+          return yield* entityError(
+            "invalid_state",
+            "This host is not the selected target for connector secrets.",
           );
         }
         secretHandoffReceivers.delete(request.handoffId);

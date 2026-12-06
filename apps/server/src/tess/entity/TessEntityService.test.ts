@@ -4,6 +4,7 @@ import {
   TessEntityPortableSettings,
   type TessEntityHost,
   type TessEntityConnectorSecret,
+  type TessEntityHeartbeat,
   type TessEntityPortableState,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -122,6 +123,7 @@ interface MemoryProvider {
   readonly captureHook: Ref.Ref<
     ((call: number, state: TessEntityPortableState) => TessEntityPortableState) | null
   >;
+  readonly failConflictWrites: Ref.Ref<"none" | "before" | "after">;
   readonly offlineMergeConflicts: Ref.Ref<
     ReadonlyArray<{
       readonly id: string;
@@ -143,6 +145,7 @@ const makeMemoryProvider = (options?: {
     const mode = yield* Ref.make<"active" | "standby" | "quiesced">("standby");
     const quiesceGate = options?.holdQuiesce === true ? yield* Deferred.make<void>() : null;
     const connectorSecrets = yield* Ref.make<ReadonlyArray<TessEntityConnectorSecret>>([]);
+    const failConflictWrites = yield* Ref.make<"none" | "before" | "after">("none");
     const offlineMergeConflicts = yield* Ref.make<
       ReadonlyArray<{
         readonly id: string;
@@ -199,20 +202,30 @@ const makeMemoryProvider = (options?: {
         deactivate: Ref.set(mode, "standby"),
         exportConnectorSecrets: Ref.get(connectorSecrets),
         recordOfflineMergeConflict: (input) =>
-          Ref.update(offlineMergeConflicts, (records) => {
-            const id = `${input.kind}:${input.contentJson.length}`;
-            return records.some((record) => record.id === id)
-              ? records
-              : [
-                  ...records,
-                  {
-                    id,
-                    at: input.at,
-                    kind: input.kind,
-                    sizeBytes: input.contentJson.length,
-                    contentJson: input.contentJson,
-                  },
-                ].slice(-5);
+          Effect.gen(function* () {
+            const failure = yield* Ref.get(failConflictWrites);
+            const injected = new TessEntityServiceModule.TessEntityStateProviderError({
+              operation: "capture",
+              detail: `injected conflict write failure (${failure})`,
+            });
+            if (failure === "before") return yield* injected;
+            yield* Ref.update(offlineMergeConflicts, (records) => {
+              const id = `${input.kind}:${input.contentJson.length}`;
+              return records.some((record) => record.id === id)
+                ? records
+                : [
+                    ...records,
+                    {
+                      id,
+                      at: input.at,
+                      kind: input.kind,
+                      sizeBytes: input.contentJson.length,
+                      contentJson: input.contentJson,
+                    },
+                  ].slice(-5);
+            });
+            // "after": the copy is durable but the process dies before the merge commits.
+            if (failure === "after") return yield* injected;
           }),
         listOfflineMergeConflicts: Ref.get(offlineMergeConflicts).pipe(
           Effect.map((records) => records.map(({ contentJson: _drop, ...metadata }) => metadata)),
@@ -242,6 +255,7 @@ const makeMemoryProvider = (options?: {
       failCapture,
       captureHook,
       offlineMergeConflicts,
+      failConflictWrites,
     } satisfies MemoryProvider;
   });
 
@@ -249,6 +263,12 @@ interface Network {
   readonly services: Map<string, TessEntityServiceModule.TessEntityService["Service"]>;
   readonly blocked: Set<string>;
   readonly baseClock: Clock.Clock;
+  injectHeartbeatProcessingMs?: number;
+  advanceSenderClock?: (ms: number) => void;
+  readonly lastHeartbeats?: Map<string, TessEntityHeartbeat>;
+  afterSecretPrepare?: (
+    hostId: string,
+  ) => Effect.Effect<void, TessEntityServiceModule.TessEntityError>;
   countOfflineMerges?: () => void;
   authenticateHeartbeats?: boolean;
   afterLeaseVote?: (
@@ -302,12 +322,24 @@ const networkTransport = (network: Network): TessEntityTransportShape => {
     });
   return {
     heartbeat: (target, heartbeat) =>
-      call(target, "heartbeat", (service) =>
-        service.peerHeartbeat(
-          heartbeat,
-          network.authenticateHeartbeats ? heartbeat.host.hostId : undefined,
-        ),
-      ),
+      call(target, "heartbeat", (service) => {
+        network.lastHeartbeats?.set(target.hostId, heartbeat);
+        return service
+          .peerHeartbeat(
+            heartbeat,
+            network.authenticateHeartbeats ? heartbeat.host.hostId : undefined,
+          )
+          .pipe(
+            Effect.flatMap((receipt) => {
+              const delayMs = network.injectHeartbeatProcessingMs;
+              if (delayMs === undefined) return Effect.succeed(receipt);
+              // The responder spends delayMs between receipt and response; the sender's clock
+              // advances by the same amount, so the two clocks stay equal across the exchange.
+              network.advanceSenderClock?.(delayMs);
+              return Effect.succeed({ ...receipt, processingMs: receipt.processingMs + delayMs });
+            }),
+          );
+      }),
     writeLease: (target, lease) =>
       call(target, "writeLease", (service) =>
         service
@@ -339,7 +371,13 @@ const networkTransport = (network: Network): TessEntityTransportShape => {
     deactivate: (target, request) =>
       call(target, "deactivate", (service) => service.peerDeactivate(request)),
     prepareSecretHandoff: (target) =>
-      call(target, "prepareSecretHandoff", (service) => service.peerPrepareSecretHandoff()),
+      call(target, "prepareSecretHandoff", (service) => service.peerPrepareSecretHandoff()).pipe(
+        Effect.tap(() =>
+          network.afterSecretPrepare === undefined
+            ? Effect.void
+            : network.afterSecretPrepare(target.hostId).pipe(Effect.orDie),
+        ),
+      ),
     receiveSecretHandoff: (target, request) =>
       call(target, "receiveSecretHandoff", (service) => service.peerReceiveSecretHandoff(request)),
     machineSetup: (target) =>
@@ -403,7 +441,12 @@ const makeCluster = (options?: {
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const baseClock = yield* Clock.Clock;
-    const network: Network = { services: new Map(), blocked: new Set(), baseClock };
+    const network: Network = {
+      services: new Map(),
+      blocked: new Set(),
+      baseClock,
+      lastHeartbeats: new Map(),
+    };
     const transportLayer = Layer.succeed(TessEntityTransport, networkTransport(network));
     const fixtures: HostFixture[] = [];
     for (const id of ["imac", "vps", "dell"]) {
@@ -687,6 +730,63 @@ describe("TessEntityService", () => {
           expect((yield* imac.service.getStatus).failoverSecretsWarning ?? null).toBeNull();
         }),
       ),
+  );
+
+  it.effect("sender drops a secret handoff when the failover target changes mid-handoff", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        yield* activateImac(cluster);
+        yield* imac.service.setPolicy({ failoverHostId: "vps" });
+        yield* Ref.set(imac.provider.connectorSecrets, [
+          {
+            secretName: "tess-runtime-YXBpS2V5",
+            valueBase64: Buffer.from("test-openai-key", "utf8").toString("base64"),
+          },
+        ]);
+        cluster.network.afterSecretPrepare = () =>
+          imac.service.setPolicy({ failoverHostId: "dell" }).pipe(Effect.asVoid);
+
+        yield* imac.service.heartbeatNow;
+
+        expect(yield* Ref.get(vps.provider.connectorSecrets)).toEqual([]);
+      }),
+    ),
+  );
+
+  it.effect("receiver refuses a secret handoff once its own view drops it as failover", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        yield* activateImac(cluster);
+        yield* imac.service.setPolicy({ failoverHostId: "vps" });
+        yield* imac.service.heartbeatNow;
+        yield* Ref.set(imac.provider.connectorSecrets, [
+          {
+            secretName: "tess-runtime-YXBpS2V5",
+            valueBase64: Buffer.from("test-openai-key", "utf8").toString("base64"),
+          },
+        ]);
+        // vps learns of a newer policy naming dell before the sender re-checks its own view.
+        cluster.network.afterSecretPrepare = (hostId) =>
+          Effect.gen(function* () {
+            const last = cluster.network.lastHeartbeats!.get(hostId)!;
+            const policy = last.policy!;
+            yield* vps.service.peerHeartbeat({
+              ...last,
+              sentAtMs: (last.sentAtMs ?? 0) + 1,
+              policy: { ...policy, failoverHostId: "dell", revision: policy.revision + 1 },
+            });
+          });
+
+        yield* imac.service.heartbeatNow;
+
+        expect((yield* vps.service.getStatus).policy?.failoverHostId).toBe("dell");
+        expect(yield* Ref.get(vps.provider.connectorSecrets)).toEqual([]);
+      }),
+    ),
   );
 
   it.effect("syncs secrets nowhere and warns when failover is ambiguous", () =>
@@ -1022,13 +1122,12 @@ describe("TessEntityService", () => {
     ),
   );
 
-  it.effect("refuses solo takeover when a measured peer clock skew exceeds the margin", () =>
+  it.effect("extends the solo-takeover wait by the measured skew but always recovers", () =>
     withCluster((cluster) =>
       Effect.gen(function* () {
         const imac = cluster.byId("imac");
         const vps = cluster.byId("vps");
-        // vps keeps its own clock, 5 s fast against the shared test clock imac reads — the
-        // skew is independent of the harness clock rather than a faked measurement.
+        // vps keeps its own clock, 5 s fast against the shared test clock imac reads.
         const baseClock = yield* Clock.Clock;
         const vpsClock = {
           ...baseClock,
@@ -1046,26 +1145,53 @@ describe("TessEntityService", () => {
         yield* imac.service.setMembership({ voters: ["imac", "vps"] });
         yield* imac.service.setPolicy({ failoverHostId: "vps" });
         yield* imac.service.heartbeatNow;
-        // vps heartbeats measure imac's clock at roughly -5000 ms against the 100 ms margin.
         yield* onVpsClock(vps.service.heartbeatNow);
         yield* onVpsClock(vps.service.heartbeatNow);
 
         cluster.network.blocked.add("imac");
         cluster.network.blocked.add("vps");
-        yield* TestClock.adjust("1200 millis");
-
-        const refusal = yield* onVpsClock(vps.service.recoverNow).pipe(
-          Effect.map((status) => ({ ok: true as const, status })),
-          Effect.catchTags({
-            TessEntityError: (error) => Effect.succeed({ ok: false as const, error }),
-          }),
+        // At t=400 the measurement is still fresh, so the 5 s skew extends the takeover wait
+        // well past the plain expiry + margin boundary, which vps's fast clock has already passed.
+        yield* TestClock.adjust("400 millis");
+        const early = yield* onVpsClock(vps.service.recoverNow).pipe(Effect.flip);
+        expect(early).toMatchObject({ code: "active_elsewhere" });
+        expect((yield* onVpsClock(vps.service.getStatus)).clockSkewWarning).toBe(
+          "clock skew too large",
         );
-        expect(refusal.ok).toBe(false);
-        if (!refusal.ok) {
-          expect(refusal.error.code).toBe("active_elsewhere");
-          expect(refusal.error.detail).toContain("Clock skew too large");
-        }
-        expect((yield* vps.service.getStatus).clockSkewWarning).toBe("clock skew too large");
+
+        // Past expiry + margin + the measured 5 s skew, the dead peer is taken over.
+        yield* TestClock.adjust("1000 millis");
+        const recovered = yield* onVpsClock(vps.service.recoverNow);
+        expect(recovered).toMatchObject({ activeHostId: "vps", localRole: "active" });
+      }),
+    ),
+  );
+
+  it.effect("discounts responder processing time so equal clocks measure near-zero skew", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const baseClock = yield* Clock.Clock;
+        let elapsedMs = 0;
+        const imacClock = {
+          ...baseClock,
+          currentTimeMillisUnsafe: () => baseClock.currentTimeMillisUnsafe() + elapsedMs,
+          currentTimeMillis: Effect.map(baseClock.currentTimeMillis, (ms) => ms + elapsedMs),
+        };
+        yield* imac.service.recoverNow;
+        yield* imac.service.setMembership({ voters: ["imac", "vps"] });
+        cluster.network.blocked.add("dell");
+        cluster.network.injectHeartbeatProcessingMs = 400;
+        cluster.network.advanceSenderClock = (ms) => {
+          elapsedMs += ms;
+        };
+        yield* Effect.provideService(imac.service.heartbeatNow, Clock.Clock, imacClock);
+        // A 400 ms responder delay would fake a -200 ms offset without the processing-time
+        // correction - double the 100 ms margin. With it, no skew warning appears.
+        expect(
+          (yield* Effect.provideService(imac.service.getStatus, Clock.Clock, imacClock))
+            .clockSkewWarning ?? null,
+        ).toBeNull();
       }),
     ),
   );
@@ -1294,6 +1420,217 @@ describe("TessEntityService", () => {
           expect(after).toEqual(before);
         }),
       ),
+  );
+
+  it.effect("fails the merge when a conflict copy cannot be written", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        yield* imac.service.recoverNow;
+        yield* imac.service.setMembership({ voters: ["imac", "vps"] });
+        const baseSettings = decodePortableSettings({
+          tessRuntime: {},
+          tessOwnerSettingsMigrationRevision: 0,
+          tessVoiceHudEnabled: false,
+          tessWakeWordEnabled: false,
+          tessWakeWordSensitivity: "low",
+          tessAutoSpeakResponses: false,
+          tessFastRuntimeEnabled: false,
+          tessVoiceProfile: null,
+          tessModelSelection: null,
+          tessWakeModel: {
+            modelPath: "",
+            threshold: 0.5,
+            minConsecutiveFrames: 2,
+            cooldownMs: 1_500,
+            recordingEnabled: false,
+          },
+          ttsModelId: "fixture-tts",
+          ttsVoiceId: "fixture-voice",
+          ttsRate: 1.5,
+          ttsModelUnloadTimeout: "never",
+        });
+        const committed = { ...portable("committed mind"), settings: baseSettings };
+        yield* Ref.set(imac.provider.state, committed);
+        yield* Ref.set(imac.provider.failConflictWrites, "before");
+        const before = yield* Ref.get(imac.provider.state);
+
+        const outcome = yield* imac.service
+          .peerMergeOfflineChanges({
+            batchId: "offline-batch-write-failure",
+            sourceHostId: "vps",
+            createdAt: "1970-01-01T00:00:00.000Z",
+            changes: [
+              {
+                sequence: 1,
+                generation: 1,
+                hostId: "vps",
+                createdAt: "1970-01-01T00:00:00.000Z",
+                kind: "state",
+                state: {
+                  ...portable("offline divergent"),
+                  settings: { ...baseSettings, ttsRate: 1.9 },
+                },
+              },
+            ],
+          })
+          .pipe(
+            Effect.map((response) => ({ ok: true as const, response })),
+            Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+          );
+        // The write failure fails the merge before any mutation so the peer retries.
+        expect(outcome.ok).toBe(false);
+        expect(yield* Ref.get(imac.provider.state)).toEqual(before);
+
+        // A crash after the copy is durable but before the commit leaves the state untouched
+        // and an orphan copy behind.
+        yield* Ref.set(imac.provider.failConflictWrites, "after");
+        const crashed = yield* imac.service
+          .peerMergeOfflineChanges({
+            batchId: "offline-batch-write-failure",
+            sourceHostId: "vps",
+            createdAt: "1970-01-01T00:00:00.000Z",
+            changes: [
+              {
+                sequence: 1,
+                generation: 1,
+                hostId: "vps",
+                createdAt: "1970-01-01T00:00:00.000Z",
+                kind: "state",
+                state: {
+                  ...portable("offline divergent"),
+                  settings: { ...baseSettings, ttsRate: 1.9 },
+                },
+              },
+            ],
+          })
+          .pipe(Effect.flip);
+        expect(crashed).toBeDefined();
+        expect(yield* Ref.get(imac.provider.state)).toEqual(before);
+        expect(yield* Ref.get(imac.provider.offlineMergeConflicts)).toHaveLength(1);
+
+        // Recovery: the write succeeds on retry and the merge commits.
+        yield* Ref.set(imac.provider.failConflictWrites, "none");
+        const retried = yield* imac.service.peerMergeOfflineChanges({
+          batchId: "offline-batch-write-failure",
+          sourceHostId: "vps",
+          createdAt: "1970-01-01T00:00:00.000Z",
+          changes: [
+            {
+              sequence: 1,
+              generation: 1,
+              hostId: "vps",
+              createdAt: "1970-01-01T00:00:00.000Z",
+              kind: "state",
+              state: {
+                ...portable("offline divergent"),
+                settings: { ...baseSettings, ttsRate: 1.9 },
+              },
+            },
+          ],
+        });
+        expect(retried.accepted).toBe(true);
+        expect(retried.mergedSequence).not.toBeNull();
+        // Exactly one conflict copy despite the repeated attempt: retries de-dupe.
+        expect(yield* Ref.get(imac.provider.offlineMergeConflicts)).toHaveLength(1);
+      }),
+    ),
+  );
+
+  it.effect(
+    "rejects an offline merge whose voice-store union exceeds the cap before mutating",
+    () =>
+      withCluster((cluster) =>
+        Effect.gen(function* () {
+          const imac = cluster.byId("imac");
+          yield* imac.service.recoverNow;
+          yield* imac.service.setMembership({
+            voters: ["imac", "vps"],
+            reason: "Merge two formerly independent machines.",
+          });
+          const bigArtifact = (path: string, sizeBytes: number) => ({
+            path,
+            sha256: "a".repeat(64),
+            bytesBase64: Buffer.alloc(sizeBytes, 1).toString("base64"),
+            updatedAt: "1970-01-01T00:00:00.000Z",
+          });
+          // Voice stores count toward the same 24 MiB capture cap as home files.
+          const committed = {
+            ...portable("committed mind"),
+            artifacts: [bigArtifact("voice-stores/a.bin", 16 * 1024 * 1024)],
+          };
+          yield* Ref.set(imac.provider.state, committed);
+          const before = yield* Ref.get(imac.provider.state);
+          const response = yield* imac.service.peerMergeOfflineChanges({
+            batchId: "offline-batch-voice-oversize",
+            sourceHostId: "vps",
+            createdAt: "1970-01-01T00:00:00.000Z",
+            changes: [
+              {
+                sequence: 1,
+                generation: 1,
+                hostId: "vps",
+                createdAt: "1970-01-01T00:00:00.000Z",
+                kind: "state",
+                state: {
+                  ...portable("offline divergent"),
+                  artifacts: [bigArtifact("voice-stores/b.bin", 16 * 1024 * 1024)],
+                },
+              },
+            ],
+          });
+          expect(response.mergedSequence).toBeNull();
+          const after = yield* Ref.get(imac.provider.state);
+          expect(after).toEqual(before);
+          // The rejection reason stays visible after the batch is dropped.
+          const rejection = (yield* imac.service.getStatus).offlineMergeRejection;
+          expect(rejection?.reason).toContain("offline merge rejected: too large");
+          expect(rejection?.sizeBytes).toBeGreaterThan(24 * 1024 * 1024);
+        }),
+      ),
+  );
+
+  it.effect("accepts an offline merge whose home and voice stores each fit their own cap", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        yield* imac.service.recoverNow;
+        yield* imac.service.setMembership({
+          voters: ["imac", "vps"],
+          reason: "Merge two formerly independent machines.",
+        });
+        const bigArtifact = (path: string, sizeBytes: number) => ({
+          path,
+          sha256: "a".repeat(64),
+          bytesBase64: Buffer.alloc(sizeBytes, 1).toString("base64"),
+          updatedAt: "1970-01-01T00:00:00.000Z",
+        });
+        yield* Ref.set(imac.provider.state, {
+          ...portable("committed mind"),
+          artifacts: [bigArtifact("home/a.bin", 16 * 1024 * 1024)],
+        });
+        const response = yield* imac.service.peerMergeOfflineChanges({
+          batchId: "offline-batch-split-caps",
+          sourceHostId: "vps",
+          createdAt: "1970-01-01T00:00:00.000Z",
+          changes: [
+            {
+              sequence: 1,
+              generation: 1,
+              hostId: "vps",
+              createdAt: "1970-01-01T00:00:00.000Z",
+              kind: "state",
+              state: {
+                ...portable("offline divergent"),
+                artifacts: [bigArtifact("voice-stores/b.bin", 16 * 1024 * 1024)],
+              },
+            },
+          ],
+        });
+        expect(response.mergedSequence).not.toBeNull();
+        expect((yield* imac.service.getStatus).offlineMergeRejection ?? null).toBeNull();
+      }),
+    ),
   );
 
   it.effect("waits for local recovery to finish before moving to a named machine", () =>
