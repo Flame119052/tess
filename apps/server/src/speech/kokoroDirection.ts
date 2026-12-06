@@ -61,6 +61,13 @@ const sentenceTexts = (text: string, maxChars = 500) => {
   return sentences.length > 0 ? sentences : [text.trim()].filter(Boolean);
 };
 
+export const splitKokoroOpening = (text: string): readonly [string, string] | undefined => {
+  const limit = 16;
+  if (text.length <= limit) return undefined;
+  const splitAt = text.lastIndexOf(" ", limit);
+  return splitAt > 0 ? [text.slice(0, splitAt), text.slice(splitAt + 1)] : undefined;
+};
+
 const splitClauseOnce = (sentence: string): readonly string[] => {
   const candidates: number[] = [];
   for (let index = 0; index < sentence.length - 1; index += 1) {
@@ -108,6 +115,7 @@ export const buildKokoroDirectionPlan = (input: {
   readonly direction?: string;
   readonly voiceId: string;
   readonly maxSegmentChars?: number;
+  readonly shortOpening?: boolean;
 }): KokoroRenderPlan | undefined => {
   const direction = input.direction?.trim();
   const text = input.text.trim();
@@ -195,6 +203,18 @@ export const buildKokoroDirectionPlan = (input: {
     });
   });
 
+  const first = segments[0];
+  if (input.shortOpening && first) {
+    const opening = splitKokoroOpening(first.text);
+    if (opening) {
+      segments.splice(
+        0,
+        1,
+        { ...first, text: opening[0], trailingSilenceMs: 0 },
+        { ...first, text: opening[1] },
+      );
+    }
+  }
   if (segments.length === 0) return undefined;
   return {
     direction,

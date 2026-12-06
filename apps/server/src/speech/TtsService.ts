@@ -53,7 +53,11 @@ import { synthesizeRegisteredTierTts } from "./ttsRuntimeAdapters.ts";
 import { loadNativeTtsWorker, synthesizeWithMacOsSay, type LoadedTtsWorker } from "./ttsWorker.ts";
 import * as VoiceMemoryCoordinator from "./VoiceMemoryCoordinator.ts";
 import { interpretTtsDirection } from "./expressiveDirection.ts";
-import { buildKokoroDirectionPlan, withKokoroBlendVoicePath } from "./kokoroDirection.ts";
+import {
+  buildKokoroDirectionPlan,
+  splitKokoroOpening,
+  withKokoroBlendVoicePath,
+} from "./kokoroDirection.ts";
 import { PythonJsonLinesProcess } from "./pythonJsonLines.ts";
 
 export class TtsOperationError extends Schema.TaggedError<TtsOperationError>()(
@@ -616,6 +620,20 @@ const make = Effect.gen(function* () {
           modelPath,
           signal: lifetime.signal,
           startupSignal,
+        }).then(async (candidate) => {
+          if (closing || startupSignal.aborted) {
+            await candidate.dispose().catch(() => undefined);
+            throw new TtsBusyError({ operation: "model load" });
+          }
+          worker = candidate;
+          loadedModelId = definition.id;
+          memory.reportSync("tts", {
+            loaded: true,
+            active: activeSyntheses > 0,
+            rssBytes: candidate.rssBytes(),
+            unload: () => unloadWorker,
+          });
+          return candidate;
         });
         loading = pending;
         return pending;
@@ -628,13 +646,6 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
-    if (closing) {
-      yield* Effect.promise(() => loaded.dispose().catch(() => undefined));
-      return yield* new TtsBusyError({ operation: "model load" });
-    }
-    worker = loaded;
-    loadedModelId = definition.id;
-    yield* reportWorkerMemory(true, loaded.rssBytes());
     scheduleUnload();
     return loaded;
   });
@@ -701,12 +712,14 @@ const make = Effect.gen(function* () {
       if (!text) return Stream.empty;
       const rate = request.rate ?? settings.ttsRate;
       const voiceId = resolveTtsVoiceId(definition, request.voiceId ?? settings.ttsVoiceId);
-      const maxSegmentChars = 55;
+      const maxSegmentChars = 100;
+      const shortOpening = text.length > maxSegmentChars;
       const directionPlan = settings.ttsDirectionEnabled
         ? buildKokoroDirectionPlan({
             text,
             voiceId,
             maxSegmentChars,
+            shortOpening,
             ...(request.direction === undefined ? {} : { direction: request.direction }),
           })
         : undefined;
@@ -732,6 +745,10 @@ const make = Effect.gen(function* () {
             ? yield* resolveRenderPlan(definition, directionPlan)
             : undefined;
           const loaded = yield* loadWorker(definition, modelPath);
+          const plainSegments = plan ? [] : splitTtsSentences(text, maxSegmentChars);
+          const opening =
+            shortOpening && plainSegments[0] ? splitKokoroOpening(plainSegments[0]) : undefined;
+          if (opening) plainSegments.splice(0, 1, ...opening);
           const segments = plan
             ? plan.segments.map((segment, index) => ({
                 text: segment.text,
@@ -743,7 +760,7 @@ const make = Effect.gen(function* () {
                   segments: [segment],
                 },
               }))
-            : splitTtsSentences(text, maxSegmentChars).map((text) => ({ text }));
+            : plainSegments.map((text) => ({ text }));
 
           return Stream.fromIterable(segments).pipe(
             Stream.mapEffect((segment) =>

@@ -21,6 +21,7 @@ import {
   type EnvironmentSpeechModel,
   EnvironmentVoiceHttpApi,
 } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
@@ -531,12 +532,26 @@ effectIt.live(
         Layer.provide(ServerEnvironment.layerIdentity),
         Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "voice-http-bearer-" })),
       );
+      const cancelled = Deferred.makeUnsafe<void>();
       const routes = HttpApiBuilder.layer(
         HttpApi.make("environment").add(EnvironmentVoiceHttpApi),
       ).pipe(
         Layer.provide(speechHttpApiLayer),
         Layer.provide(AuthHttp.layerAuthenticatedAuth),
         Layer.provide(dependencies),
+        Layer.provide(
+          Layer.mock(TtsService.TtsService)({
+            synthesize: () => Effect.succeed(new Uint8Array(0)),
+            stream: () =>
+              Effect.succeed(
+                Stream.succeed(new Uint8Array([3, 4])).pipe(
+                  Stream.concat(Stream.fromEffect(Effect.never)),
+                  Stream.ensuring(Deferred.succeed(cancelled, undefined)),
+                ),
+              ),
+          }),
+        ),
+
         Layer.provide(
           Layer.mock(SpeechService.SpeechService)({
             transcribe: () => Effect.succeed("fixture transcription"),
@@ -578,6 +593,19 @@ effectIt.live(
           body: JSON.stringify({ text: "fixture" }),
         })).status,
       ).toBe(200);
+      const controller = new AbortController();
+      const streamed = yield* call("tts/synthesize/stream", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: "fixture" }),
+        signal: controller.signal,
+      });
+      expect(streamed.status).toBe(200);
+      expect(streamed.headers.get("content-type")).toBe("application/octet-stream");
+      const reader = streamed.body!.getReader();
+      expect((yield* Effect.promise(() => reader.read())).value).toEqual(new Uint8Array([3, 4]));
+      controller.abort();
+      yield* Deferred.await(cancelled);
       expect((yield* call("engine/status")).status).toBe(200);
       expect((yield* call("engine/restart", { method: "POST" })).status).toBe(403);
       yield* auth.revokeSession(session.sessionId);
