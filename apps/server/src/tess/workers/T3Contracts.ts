@@ -74,7 +74,8 @@ export type T3ThreadDetail = {
 /** OrchestratorMcpThreadRun. */
 export type T3ThreadRun = {
   runId: string;
-  status: T3RunStatus;
+  status: T3RunStatus | "folded";
+  foldedIntoRunId?: string;
   completedAt: string | null;
 };
 

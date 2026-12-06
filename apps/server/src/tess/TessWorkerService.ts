@@ -157,6 +157,7 @@ const threadDetailView = (thread: OrchestratorMcpThreadDetail) => ({
 const threadRunView = (run: OrchestratorMcpThreadRun) => ({
   runId: run.runId,
   status: run.status,
+  ...(run.foldedIntoRunId === undefined ? {} : { foldedIntoRunId: run.foldedIntoRunId }),
   completedAt: run.completedAt,
 });
 

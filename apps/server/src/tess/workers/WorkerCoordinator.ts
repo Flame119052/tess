@@ -165,17 +165,20 @@ function questionText(text: string | null): string | null {
 /** Reads one `t3_thread_read` activity page into the phase Tess reasons about. */
 function deriveSnapshot(read: T3ThreadReadResult): WorkerSnapshot {
   const { thread, recentRuns } = read;
-  const runId = thread.activeRunId ?? thread.latestRunId ?? recentRuns[0]?.runId ?? null;
+  const selectedRunId = thread.activeRunId ?? thread.latestRunId ?? recentRuns[0]?.runId ?? null;
+  const selectedRun = recentRuns.find((run) => run.runId === selectedRunId);
+  const runId = selectedRun?.foldedIntoRunId ?? selectedRunId;
   const ordered = [...read.items].sort((a, b) => b.position - a.position);
   const runItems = runId ? ordered.filter((item) => item.runId === runId) : ordered;
   const newest = (type: string, openOnly = false) =>
     runItems.find((item) => item.type === type && (!openOnly || OPEN_REQUEST.has(item.status)));
 
-  const runStatus: T3RunStatus | null =
-    thread.status === "idle"
-      ? (recentRuns.find((run) => run.runId === runId)?.status ?? recentRuns[0]?.status ?? null)
-      : thread.status;
-  let phase = phaseOfRunStatus(runStatus);
+  let runStatus =
+    thread.status === "idle" ? ((selectedRun ?? recentRuns[0])?.status ?? null) : thread.status;
+  if (selectedRun?.status === "folded") {
+    runStatus = recentRuns.find((run) => run.runId === runId)?.status ?? null;
+  }
+  let phase = phaseOfRunStatus(runStatus === "folded" ? null : runStatus);
   let blocker: string | null = null;
 
   if (phase === "running" || phase === "starting") {

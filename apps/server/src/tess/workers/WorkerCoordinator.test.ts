@@ -78,6 +78,35 @@ describe("WorkerCoordinator", () => {
     );
   });
 
+  it("reports the receiving run when the newest worker send was folded", async () => {
+    const { fake, coordinator } = setup();
+    const match = await coordinator.pickRepo(REQUEST, SCREEN);
+    const project = await coordinator.choosePlacement(match.best!, REQUEST);
+    const worker = await coordinator.launch({ project, task: "Fix playback." });
+    fake.complete(worker.threadId, "Playback fixed.", []);
+
+    const readThread = fake.readThread.bind(fake);
+    fake.readThread = async (input) => {
+      const read = await readThread(input);
+      const receivingRun = read.recentRuns[0]!;
+      const foldedRun = {
+        runId: "folded-followup",
+        status: "folded" as const,
+        foldedIntoRunId: receivingRun.runId,
+        completedAt: receivingRun.completedAt,
+      };
+      return {
+        ...read,
+        thread: { ...read.thread, latestRunId: foldedRun.runId, status: "cancelled" },
+        recentRuns: [foldedRun, ...read.recentRuns],
+      };
+    };
+
+    await coordinator.refresh();
+    expect(worker.phase).toBe("completed");
+    expect(worker.summary).toBe("Playback fixed.");
+  });
+
   it("treats approvals and questions as urgent worker states", async () => {
     const { fake, coordinator, spoken } = setup();
     const match = await coordinator.pickRepo("fix this in T3 Code", SCREEN);
