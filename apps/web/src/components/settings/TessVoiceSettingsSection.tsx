@@ -10,10 +10,15 @@ import {
   updateEnvironmentTtsSettings,
 } from "@t3tools/client-runtime/voice-input";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
+import { listTessEntityHosts } from "@t3tools/client-runtime/tess-runtime";
 import {
   AuthSettingsWriteScope,
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   type EnvironmentTtsModel,
   type EnvironmentTtsStatus,
+  type TessEntityHost,
+  type TessEnvironmentOverrides,
   type WakeWordSensitivity,
 } from "@t3tools/contracts";
 import { speechModelDownloadPercent } from "@t3tools/shared/speech";
@@ -27,14 +32,16 @@ import {
   Volume2Icon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import * as Option from "effect/Option";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
+import { useMergedSettings, useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { m } from "../../i18n/messages";
 import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
 import { TtsPlaybackController } from "../../speech/ttsPlayback";
-import { useEnvironmentScope } from "../../state/session";
+import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
+import { useEnvironment } from "../../state/environments";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -44,13 +51,14 @@ import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { TessVoiceEngineSettings } from "./TessVoiceEngineSettings";
 import { TessVoiceCalibrationRow } from "./TessVoiceCalibration";
 import { useSearchableSetting } from "./settingsSearch";
+import { useOptionalSettingsScope } from "./SettingsScopeContext";
 
 const formatMb = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MB`;
 
 const RATE_OPTIONS = [0.85, 0.95, 1.0, 1.1, 1.25, 1.4] as const;
 
 export function TessVoiceSettingsSection({
-  prepared,
+  prepared: activePrepared,
   enginePrepared,
 }: {
   readonly prepared: PreparedConnection | null;
@@ -58,10 +66,51 @@ export function TessVoiceSettingsSection({
 }) {
   const gt = useGT();
   const setting = useSearchableSetting();
-  const clientSettings = useClientSettings();
+  const settingsScope = useOptionalSettingsScope();
+  const overrideEnvironmentId = settingsScope?.search.machine
+    ? EnvironmentId.make(settingsScope.search.machine)
+    : null;
+  const scopedPrepared = Option.getOrNull(usePreparedConnection(overrideEnvironmentId));
+  const prepared = scopedPrepared ?? activePrepared;
+  const tessEnvironment = useEnvironment(prepared?.environmentId ?? null);
+  const serverSettings = tessEnvironment?.serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS;
+  const settings = useMergedSettings(serverSettings);
+  const updateServerSettings = useUpdateEnvironmentSettings(prepared?.environmentId ?? null);
   const canManage = useEnvironmentScope(prepared?.environmentId ?? null, AuthSettingsWriteScope);
+  const machineOverrideActive =
+    overrideEnvironmentId !== null && prepared?.environmentId === overrideEnvironmentId;
+  const overrideKey = (key: keyof TessEnvironmentOverrides) =>
+    Object.hasOwn(serverSettings.tessEnvironmentOverrides, key);
+  const writeTessSettings = (patch: Partial<TessEnvironmentOverrides>) => {
+    if (!machineOverrideActive) return updateServerSettings(patch);
+    return updateServerSettings({
+      tessEnvironmentOverrides: { ...serverSettings.tessEnvironmentOverrides, ...patch },
+    });
+  };
+  const resetTessOverride = (key: keyof TessEnvironmentOverrides) => {
+    const next = { ...serverSettings.tessEnvironmentOverrides };
+    delete next[key];
+    return updateServerSettings({ tessEnvironmentOverrides: next });
+  };
+  const withOverrideReset = (key: keyof TessEnvironmentOverrides, control: ReactNode) =>
+    machineOverrideActive && overrideKey(key) ? (
+      <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
+        {control}
+        <Button
+          type="button"
+          size="micro"
+          variant="ghost-muted"
+          onClick={() => void resetTessOverride(key)}
+        >
+          <T>Reset to Tess</T>
+        </Button>
+      </span>
+    ) : (
+      control
+    );
 
   const [status, setStatus] = useState<EnvironmentTtsStatus | null>(null);
+  const [entityHosts, setEntityHosts] = useState<readonly TessEntityHost[]>([]);
   const [models, setModels] = useState<readonly EnvironmentTtsModel[]>([]);
   const [busy, setBusy] = useState(false);
   const [testingVoice, setTestingVoice] = useState(false);
@@ -70,12 +119,14 @@ export function TessVoiceSettingsSection({
   const ttsPlayerRef = useRef<TtsPlaybackController | null>(null);
 
   const refresh = useStableCallback(async (connection: PreparedConnection) => {
-    const [nextStatus, nextModels] = await Promise.all([
+    const [nextStatus, nextModels, nextHosts] = await Promise.all([
       runEnvironmentSpeech(getEnvironmentTtsStatus(connection)).catch(() => null),
       runEnvironmentSpeech(getEnvironmentTtsModels(connection)).catch(() => null),
+      listTessEntityHosts(connection).catch(() => null),
     ]);
     if (nextStatus) setStatus(nextStatus);
     if (nextModels) setModels(nextModels.models);
+    if (nextHosts) setEntityHosts(nextHosts.hosts);
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches TTS catalog and live memory telemetry when environment connects
@@ -160,6 +211,65 @@ export function TessVoiceSettingsSection({
     : 0;
   const controlsDisabled = busy || downloading || !canManage;
 
+  const writeModelPlacement = (role: "mind" | "tts", value: string | null) => {
+    if (value === null) return;
+    const current = settings.tessModelPlacement;
+    const nextRule =
+      value === "local" || value === "auto"
+        ? { mode: value, hostId: null }
+        : value.startsWith("host:")
+          ? { mode: "host" as const, hostId: value.slice(5) }
+          : null;
+    if (nextRule === null) return;
+    void writeTessSettings({
+      tessModelPlacement: {
+        ...current,
+        [role]: nextRule,
+      },
+    });
+  };
+  const placementSelect = (role: "mind" | "tts", label: string) => {
+    const rule = settings.tessModelPlacement[role];
+    const value: string =
+      rule.mode === "host"
+        ? rule.hostId === null
+          ? "local"
+          : `host:${rule.hostId}`
+        : rule.mode === "auto"
+          ? "auto"
+          : "local";
+    const hostOptions = entityHosts.filter(
+      (host) =>
+        host.hostId !== prepared?.environmentId &&
+        host.environmentId !== null &&
+        host.machineSetup?.approved === true,
+    );
+    return withOverrideReset(
+      "tessModelPlacement",
+      <Select value={value} onValueChange={(next) => writeModelPlacement(role, next)}>
+        <SelectTrigger size="sm" aria-label={label}>
+          <SelectValue>
+            {value === "local"
+              ? gt("Run here")
+              : value === "auto"
+                ? gt("Automatic")
+                : (hostOptions.find((host) => `host:${host.hostId}` === value)?.label ??
+                  gt("Named machine"))}
+          </SelectValue>
+        </SelectTrigger>
+        <SelectPopup align="end" alignItemWithTrigger={false}>
+          <SelectItem value="local">{gt("Run here")}</SelectItem>
+          <SelectItem value="auto">{gt("Automatic")}</SelectItem>
+          {hostOptions.map((host) => (
+            <SelectItem key={host.hostId} value={`host:${host.hostId}`}>
+              {host.label}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>,
+    );
+  };
+
   const sensitivityLabels: Record<WakeWordSensitivity, string> = {
     low: gt("Low (strict)"),
     balanced: gt("Balanced"),
@@ -169,56 +279,64 @@ export function TessVoiceSettingsSection({
   return (
     <>
       <SettingsSection id="tess-voice-coordinator" title={gt("Tess Voice & Wake Word")}>
+        <p className="mb-3 text-xs text-muted-foreground">
+          <T>
+            These choices follow Tess when she moves. When one machine is selected above, a change
+            can stay on that machine and be reset to Tess’s value. Microphone hardware stays this
+            computer only.
+          </T>
+        </p>
         <SettingsRow
           {...setting("tess-wake-word")}
           title={gt("Tess Voice HUD")}
           description={gt(
             "Show the floating Tess coordinator bar (toggle anytime with Mod+Shift+V).",
           )}
-          control={
+          control={withOverrideReset(
+            "tessVoiceHudEnabled",
             <Switch
               aria-label={gt("Tess Voice HUD")}
-              checked={clientSettings.tessVoiceHudEnabled}
+              checked={settings.tessVoiceHudEnabled}
               onCheckedChange={(checked) =>
-                void updateClientSettings({ tessVoiceHudEnabled: checked })
+                void writeTessSettings({ tessVoiceHudEnabled: checked })
               }
-            />
-          }
+            />,
+          )}
         />
         <SettingsRow
           title={gt("Wake word (“Tess”)")}
           description={gt(
             "Opt-in hands-free listening gated by Silero VAD. Say “Tess” or “Hey Tess” to interrupt and give a command.",
           )}
-          control={
+          control={withOverrideReset(
+            "tessWakeWordEnabled",
             <Switch
               aria-label={gt("Wake word “Tess”")}
-              checked={clientSettings.tessWakeWordEnabled}
+              checked={settings.tessWakeWordEnabled}
               onCheckedChange={(checked) =>
-                void updateClientSettings({
+                void writeTessSettings({
                   tessWakeWordEnabled: checked,
                   ...(checked ? { tessVoiceHudEnabled: true } : {}),
                 })
               }
-            />
-          }
+            />,
+          )}
         />
         <SettingsRow
           title={gt("Wake word sensitivity")}
           description={gt("Higher sensitivity catches softer speech; lower reduces false wakes.")}
-          control={
+          control={withOverrideReset(
+            "tessWakeWordSensitivity",
             <Select
-              value={clientSettings.tessWakeWordSensitivity}
+              value={settings.tessWakeWordSensitivity}
               onValueChange={(value) => {
                 if (value === "low" || value === "balanced" || value === "high") {
-                  void updateClientSettings({ tessWakeWordSensitivity: value });
+                  void writeTessSettings({ tessWakeWordSensitivity: value });
                 }
               }}
             >
               <SelectTrigger size="sm" aria-label={gt("Wake word sensitivity")}>
-                <SelectValue>
-                  {sensitivityLabels[clientSettings.tessWakeWordSensitivity]}
-                </SelectValue>
+                <SelectValue>{sensitivityLabels[settings.tessWakeWordSensitivity]}</SelectValue>
               </SelectTrigger>
               <SelectPopup align="end" alignItemWithTrigger={false}>
                 {(["low", "balanced", "high"] as const).map((tier) => (
@@ -227,26 +345,56 @@ export function TessVoiceSettingsSection({
                   </SelectItem>
                 ))}
               </SelectPopup>
-            </Select>
-          }
+            </Select>,
+          )}
         />
         <TessVoiceCalibrationRow prepared={prepared} />
         <SettingsRow
           title={gt("Speak Tess replies aloud")}
           description={gt("Automatically read responses from your pinned Tess coordinator thread.")}
-          control={
+          control={withOverrideReset(
+            "tessAutoSpeakResponses",
             <Switch
               aria-label={gt("Speak Tess replies aloud")}
-              checked={clientSettings.tessAutoSpeakResponses}
+              checked={settings.tessAutoSpeakResponses}
               onCheckedChange={(checked) =>
-                void updateClientSettings({ tessAutoSpeakResponses: checked })
+                void writeTessSettings({ tessAutoSpeakResponses: checked })
               }
-            />
-          }
+            />,
+          )}
+        />
+      </SettingsSection>
+
+      <SettingsSection id="tess-model-execution" title={gt("Heavy Model Execution")}>
+        <p className="mb-3 text-xs text-muted-foreground">
+          <T>
+            Only approved machines can run Tess’s heavy inference. The voice front end (echo
+            cancellation, listening, name detection, and speech-to-text) always stays beside the
+            microphone. If a chosen machine cannot answer, execution falls back here.
+          </T>
+        </p>
+        <SettingsRow
+          title={gt("Tess’s mind")}
+          description={gt(
+            "Where chat inference runs while this machine is Tess’s active host: here, automatically on a less-loaded approved machine, or on one named machine.",
+          )}
+          control={placementSelect("mind", gt("Tess mind execution"))}
+        />
+        <SettingsRow
+          title={gt("Voice synthesis")}
+          description={gt(
+            "Where heavy speech-tier inference runs. Playback still comes back to the machine speaking to you.",
+          )}
+          control={placementSelect("tts", gt("Voice synthesis execution"))}
         />
       </SettingsSection>
 
       <SettingsSection id="tess-local-tts" title={gt("Local Voice Output (TTS)")}>
+        <p className="mb-3 text-xs text-muted-foreground">
+          <T>
+            Her voice and speaking rate follow Tess. Downloaded model files stay on each computer.
+          </T>
+        </p>
         <SettingsRow
           {...setting("tess-tts")}
           title={gt("Voice & speaking rate")}
@@ -266,11 +414,15 @@ export function TessVoiceSettingsSection({
                     disabled={controlsDisabled}
                     onValueChange={(value) => {
                       if (value && prepared) {
-                        void runAction(gt("Could not change TTS voice"), () =>
-                          runEnvironmentSpeech(
-                            updateEnvironmentTtsSettings(prepared, { voiceId: value }),
-                          ),
-                        );
+                        if (machineOverrideActive) {
+                          void writeTessSettings({ ttsVoiceId: value });
+                        } else {
+                          void runAction(gt("Could not change TTS voice"), () =>
+                            runEnvironmentSpeech(
+                              updateEnvironmentTtsSettings(prepared, { voiceId: value }),
+                            ),
+                          );
+                        }
                       }
                     }}
                   >
@@ -294,12 +446,15 @@ export function TessVoiceSettingsSection({
                     onValueChange={(value) => {
                       const nextRate = Number(value);
                       if (Number.isFinite(nextRate) && prepared) {
-                        void updateClientSettings({ ttsRate: nextRate });
-                        void runAction(gt("Could not change speaking rate"), () =>
-                          runEnvironmentSpeech(
-                            updateEnvironmentTtsSettings(prepared, { rate: nextRate }),
-                          ),
-                        );
+                        if (machineOverrideActive) {
+                          void writeTessSettings({ ttsRate: nextRate });
+                        } else {
+                          void runAction(gt("Could not change speaking rate"), () =>
+                            runEnvironmentSpeech(
+                              updateEnvironmentTtsSettings(prepared, { rate: nextRate }),
+                            ),
+                          );
+                        }
                       }
                     }}
                   >
@@ -314,6 +469,26 @@ export function TessVoiceSettingsSection({
                       ))}
                     </SelectPopup>
                   </Select>
+                  {machineOverrideActive && overrideKey("ttsVoiceId") ? (
+                    <Button
+                      type="button"
+                      size="micro"
+                      variant="ghost-muted"
+                      onClick={() => void resetTessOverride("ttsVoiceId")}
+                    >
+                      <T>Reset voice</T>
+                    </Button>
+                  ) : null}
+                  {machineOverrideActive && overrideKey("ttsRate") ? (
+                    <Button
+                      type="button"
+                      size="micro"
+                      variant="ghost-muted"
+                      onClick={() => void resetTessOverride("ttsRate")}
+                    >
+                      <T>Reset rate</T>
+                    </Button>
+                  ) : null}
                 </>
               ) : null}
               <Button

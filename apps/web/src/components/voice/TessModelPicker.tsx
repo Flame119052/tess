@@ -3,11 +3,7 @@ import type { EnvironmentId, ModelSelection, ProjectId } from "@t3tools/contract
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { useGT } from "gt-react";
 
-import {
-  updateClientSettings,
-  useClientSettings,
-  useEnvironmentSettings,
-} from "../../hooks/useSettings";
+import { useEnvironmentSettings, useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
 import { providerInstanceEntriesFor } from "../../providerInstances";
 import { resolveTessCoordinatorModelSelection } from "../../speech/useTessVoiceCoordinator";
@@ -36,11 +32,11 @@ type Target =
  */
 export function TessModelPicker({ target }: { readonly target: Target }) {
   const gt = useGT();
-  const clientSettings = useClientSettings();
   const environmentId =
     target.kind === "thread" ? target.shell.environmentId : target.environmentId;
   const projectId = target.kind === "thread" ? target.shell.projectId : target.projectId;
   const settings = useEnvironmentSettings(environmentId);
+  const updateTessSettings = useUpdateEnvironmentSettings(environmentId);
   const providers = useEnvironmentProviders().get(environmentId) ?? EMPTY_PROVIDERS;
   const setModelSelection = useOrchestrationCommand(threadEnvironment.setModelSelection, {
     reportFailure: false,
@@ -49,7 +45,7 @@ export function TessModelPicker({ target }: { readonly target: Target }) {
   const selection =
     target.kind === "thread"
       ? target.shell.modelSelection
-      : (clientSettings.tessModelSelection ??
+      : (settings.tessModelSelection ??
         resolveTessCoordinatorModelSelection(providers, target.projectDefault));
   if (!selection) return null;
 
@@ -63,7 +59,7 @@ export function TessModelPicker({ target }: { readonly target: Target }) {
   const activeEntry = instanceEntries.find((entry) => entry.instanceId === selection.instanceId);
 
   const save = async (next: ModelSelection) => {
-    void updateClientSettings({ tessModelSelection: next });
+    void updateTessSettings({ tessModelSelection: next });
     if (target.kind !== "thread") return;
     const result = await setModelSelection({
       environmentId,

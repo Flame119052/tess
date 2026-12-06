@@ -63,6 +63,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { resolveCallerDeviceTrust } from "@t3tools/shared/tessCallerDevice";
+import { resolveTessEnvironmentSettings } from "@t3tools/shared/serverSettings";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import * as IdentityVerification from "../identity/IdentityVerificationService.ts";
 import * as TessCallerDeviceBridge from "./TessCallerDeviceBridge.ts";
@@ -602,7 +603,7 @@ const make = Effect.gen(function* () {
           }),
       ),
     );
-    return settings.tessRuntime;
+    return resolveTessEnvironmentSettings(settings).tessRuntime;
   });
 
   const resolveApiKey = Effect.fn("TessRuntimeService.resolveApiKey")(function* (

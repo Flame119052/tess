@@ -7,6 +7,7 @@ import {
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
+import { resolveTessEnvironmentSettings } from "@t3tools/shared/serverSettings";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -117,7 +118,7 @@ const readConfig = Effect.fn("TessIntentDecisionService.readConfig")(function* (
         }),
     ),
   );
-  return settings.tessRuntime;
+  return resolveTessEnvironmentSettings(settings).tessRuntime;
 });
 
 export const layerTessIntentModel = Layer.effect(

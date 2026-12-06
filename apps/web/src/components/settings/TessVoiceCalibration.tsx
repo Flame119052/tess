@@ -4,8 +4,9 @@ import { T, useGT, Var } from "gt-react";
 import { MicIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
-import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
+import { useMergedSettings, useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts";
 import {
   computeSpeechGate,
   setTessCalibrating,
@@ -17,6 +18,7 @@ import {
   transcribeUtterance,
   type UtteranceCaptureHandle,
 } from "../../speech/wakeWordListener";
+import { useEnvironment } from "../../state/environments";
 import { VoiceWaveform } from "../chat/VoiceInputPill";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
@@ -46,7 +48,11 @@ export function TessVoiceCalibrationRow({
   readonly prepared: PreparedConnection | null;
 }) {
   const gt = useGT();
-  const settings = useClientSettings();
+  const tessEnvironment = useEnvironment(prepared?.environmentId ?? null);
+  const settings = useMergedSettings(
+    tessEnvironment?.serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
+  );
+  const updateTessSettings = useUpdateEnvironmentSettings(prepared?.environmentId ?? null);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [level, setLevel] = useState(0);
   const [acceptSpellings, setAcceptSpellings] = useState(false);
@@ -153,7 +159,7 @@ export function TessVoiceCalibrationRow({
   });
 
   const save = (result: Result) => {
-    void updateClientSettings({
+    void updateTessSettings({
       tessVoiceProfile: {
         speechGate: result.gate,
         wakeAliases: acceptSpellings ? [...result.aliases] : [],
@@ -199,7 +205,7 @@ export function TessVoiceCalibrationRow({
                 type="button"
                 size="xs"
                 variant="ghost"
-                onClick={() => void updateClientSettings({ tessVoiceProfile: null })}
+                onClick={() => void updateTessSettings({ tessVoiceProfile: null })}
               >
                 <T>Reset</T>
               </Button>

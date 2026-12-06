@@ -8,10 +8,14 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   AuthAccessReadScope,
+  AuthAccessWriteScope,
   AuthEnvironmentScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthProvidersManageScope,
+  AuthSettingsWriteScope,
+  DEFAULT_SERVER_SETTINGS,
+  ServerSettings as ServerSettingsSchema,
   type ManagedPolicySummary,
   type WorkflowRun,
   type WorkflowStep,
@@ -61,6 +65,8 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { Headers, HttpRouter, HttpServer } from "effect/http";
@@ -178,6 +184,7 @@ import * as Keybindings from "./keybindings.ts";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as ServerSettings from "./serverSettings.ts";
+import { TessActiveHostProxy } from "./tess/activeHostProxy.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 
 import * as EventStore from "./orchestration-v2/EventStore.ts";
@@ -925,8 +932,14 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   FeatureFlags.layerTest(),
 );
 
+const layerInactiveTessActiveHost = Layer.mock(TessActiveHostProxy)({
+  events: Stream.empty,
+  postIfInactive: () => Effect.succeed(null),
+});
+
 const layerConfigSources = Layer.mergeAll(
   Keybindings.layer,
+  layerInactiveTessActiveHost,
   AssetSigner.layer.pipe(Layer.provide(ServerSecretStore.layer)),
   WorkspacePreviewRevisions.layer,
   ServerSettings.layer.pipe(
@@ -3097,6 +3110,146 @@ it.effect("preparing an ACP Registry agent follows the policy's allowed provider
     yield* unmanaged[WS_METHODS.serverPrepareAcpRegistryAgent]({ agentId: "example-agent" });
     assert.deepEqual(calls, ["prepare:example-agent", "prepare:example-agent"]);
   }).pipe(Effect.provide(layerWorkflowRpcTest)),
+);
+
+const encodeTestSettings = Schema.encodeSync(ServerSettingsSchema);
+
+const settingsRpcTags = [WS_METHODS.serverGetSettings, WS_METHODS.serverUpdateSettings] as const;
+const settingsRpcs = WsRpcGroup.omit(
+  ...[...WsRpcGroup.requests.keys()].filter(
+    (
+      tag,
+    ): tag is Exclude<
+      keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
+      (typeof settingsRpcTags)[number]
+    > => !(settingsRpcTags as ReadonlyArray<string>).includes(tag),
+  ),
+);
+
+const makeSettingsRpcClient = Effect.fn("test.makeSettingsRpcClient")(function* (
+  activeHost: TessActiveHostProxy["Service"],
+  localSettings: ServerSettings.ServerSettingsService["Service"],
+) {
+  const scopes = [AuthAccessWriteScope, AuthOrchestrationReadScope, AuthSettingsWriteScope];
+  const services = Layer.mergeAll(
+    layerUnusedConfigRpcServices,
+    Layer.succeed(TessActiveHostProxy, activeHost),
+    Layer.succeed(ServerSettings.ServerSettingsService, localSettings),
+    Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+    Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+    Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+    Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+    Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+    Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+    Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+    Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+    Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+  );
+  return yield* RpcTest.makeClient(settingsRpcs).pipe(
+    Effect.provide(
+      layerWsRpc(
+        {
+          sessionId: AuthSessionId.make("settings-test"),
+          subject: "settings-test",
+          method: "browser-session-cookie",
+          scopes,
+        },
+        yield* ServerBrowser.ServerBrowser,
+        () => Effect.void,
+        { secretReferences: true, httpUsageLimitSources: false },
+      ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+    ),
+  );
+});
+
+it.effect("standby settings RPCs read and write Tess settings on her active host only", () =>
+  Effect.gen(function* () {
+    const activeSettingsRef = yield* Ref.make({
+      ...DEFAULT_SERVER_SETTINGS,
+      ttsRate: 1.4,
+      enablePreviewTunnel: true,
+    });
+    const forwardedPatches: Array<Record<string, unknown>> = [];
+    const activeHost: TessActiveHostProxy["Service"] = {
+      events: Stream.empty,
+      postIfInactive: (operation, payload) =>
+        Effect.gen(function* () {
+          if (operation === "settingsGet") {
+            const current = yield* Ref.get(activeSettingsRef);
+            return { status: 200, body: { result: encodeTestSettings(current) } } as const;
+          }
+          if (operation === "settingsUpdate") {
+            const patch = (
+              typeof payload === "object" && payload !== null ? payload : {}
+            ) as Record<string, unknown>;
+            forwardedPatches.push(patch);
+            const next = { ...(yield* Ref.get(activeSettingsRef)), ...patch };
+            yield* Ref.set(activeSettingsRef, next);
+            return { status: 200, body: { result: encodeTestSettings(next) } } as const;
+          }
+          return { status: 500, body: { error: "unexpected_operation" } } as const;
+        }),
+      publishLocalState: () => Effect.die("publish is owned by the active-host endpoint"),
+    };
+    const localSettingsContext = yield* Layer.build(
+      ServerSettings.layerTest({
+        ttsRate: 0.95,
+        enablePreviewTunnel: false,
+        tessEnvironmentOverrides: { ttsRate: 0.85 },
+      }),
+    );
+    const localSettings = Context.get(localSettingsContext, ServerSettings.ServerSettingsService);
+    const client = yield* makeSettingsRpcClient(activeHost, localSettings);
+
+    const initial = yield* client[WS_METHODS.serverGetSettings]({});
+    assert.equal(initial.ttsRate, 1.4);
+    assert.equal(initial.enablePreviewTunnel, false);
+    assert.deepEqual(initial.tessEnvironmentOverrides, { ttsRate: 0.85 });
+
+    const updated = yield* client[WS_METHODS.serverUpdateSettings]({
+      patch: { ttsRate: 1.1, enablePreviewTunnel: true },
+    });
+    assert.equal(updated.ttsRate, 1.1);
+    assert.equal(updated.enablePreviewTunnel, true);
+    assert.deepEqual(forwardedPatches, [{ ttsRate: 1.1 }]);
+
+    const local = yield* localSettings.getSettings;
+    assert.equal(local.ttsRate, 0.95);
+    assert.equal(local.enablePreviewTunnel, true);
+    assert.equal((yield* Ref.get(activeSettingsRef)).ttsRate, 1.1);
+
+    const beforeOverridePatches = forwardedPatches.length;
+    const overrideUpdated = yield* client[WS_METHODS.serverUpdateSettings]({
+      patch: { tessEnvironmentOverrides: { tessWakeWordSensitivity: "high" } },
+    });
+    assert.deepEqual(overrideUpdated.tessEnvironmentOverrides, {
+      tessWakeWordSensitivity: "high",
+    });
+    assert.equal(forwardedPatches.length, beforeOverridePatches);
+    assert.equal((yield* Ref.get(activeSettingsRef)).tessWakeWordSensitivity, "balanced");
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+it.effect(
+  "standby settings writes fail instead of falling back when Tess's active host fails",
+  () =>
+    Effect.gen(function* () {
+      const activeHost: TessActiveHostProxy["Service"] = {
+        events: Stream.empty,
+        postIfInactive: () =>
+          Effect.succeed({ status: 500, body: { message: "active host unavailable" } }),
+        publishLocalState: () => Effect.die("publish is owned by the active-host endpoint"),
+      };
+      const localSettingsContext = yield* Layer.build(ServerSettings.layerTest({ ttsRate: 0.95 }));
+      const localSettings = Context.get(localSettingsContext, ServerSettings.ServerSettingsService);
+      const client = yield* makeSettingsRpcClient(activeHost, localSettings);
+
+      const error = yield* client[WS_METHODS.serverUpdateSettings]({
+        patch: { ttsRate: 1.1 },
+      }).pipe(Effect.flip);
+      assert.equal(error._tag, "ServerSettingsError");
+      assert.equal((yield* localSettings.getSettings).ttsRate, 0.95);
+    }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );
 
 it.effect("workflow RPCs read a run and pass an answer, a resume and a cancel to the service", () =>

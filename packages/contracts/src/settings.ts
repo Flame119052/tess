@@ -85,6 +85,12 @@ import {
   TtsVoiceId,
   WakeWordSensitivity,
 } from "./tts.ts";
+import { DEFAULT_TTS_OUTPUT_TIER_ID, TtsOutputTierId } from "./modelRegistry.ts";
+import {
+  DEFAULT_TESS_MODEL_PLACEMENT_SETTINGS,
+  TessModelPlacementSettings,
+  TessModelPlacementSettingsPatch,
+} from "./modelPlacement.ts";
 // tess: fast agent runtime settings
 import {
   DEFAULT_TESS_RUNTIME_CONFIG,
@@ -1447,7 +1453,29 @@ export const CloudSpeechCredentials = Schema.Struct({
   openai: CloudSpeechCredential,
   xai: CloudSpeechCredential,
   openrouter: CloudSpeechCredential,
+  eleven: CloudSpeechCredential,
+  cartesia: CloudSpeechCredential,
+  inworld: CloudSpeechCredential,
 });
+
+export const TessEnvironmentOverrides = Schema.Struct({
+  tessRuntime: Schema.optionalKey(TessRuntimeConfig),
+  tessVoiceHudEnabled: Schema.optionalKey(Schema.Boolean),
+  tessWakeWordEnabled: Schema.optionalKey(Schema.Boolean),
+  tessWakeWordSensitivity: Schema.optionalKey(WakeWordSensitivity),
+  tessAutoSpeakResponses: Schema.optionalKey(Schema.Boolean),
+  tessFastRuntimeEnabled: Schema.optionalKey(Schema.Boolean),
+  tessVoiceProfile: Schema.optionalKey(Schema.NullOr(TessVoiceProfile)),
+  tessModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  tessModelPlacement: Schema.optionalKey(TessModelPlacementSettings),
+  tessWakeModel: Schema.optionalKey(TessWakeModelSettings),
+  ttsModelId: Schema.optionalKey(TtsModelId),
+  ttsOutputTier: Schema.optionalKey(TtsOutputTierId),
+  ttsVoiceId: Schema.optionalKey(TtsVoiceId),
+  ttsRate: Schema.optionalKey(TtsRate),
+  ttsModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
+});
+export type TessEnvironmentOverrides = typeof TessEnvironmentOverrides.Type;
 
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
@@ -1507,6 +1535,9 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("min_15")),
   ),
   ttsModelId: TtsModelId.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_MODEL_ID))),
+  ttsOutputTier: TtsOutputTierId.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_OUTPUT_TIER_ID)),
+  ),
   ttsVoiceId: TtsVoiceId.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_VOICE_ID))),
   ttsRate: TtsRate.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_RATE))),
   ttsDirectionEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
@@ -1516,6 +1547,30 @@ export const ServerSettings = Schema.Struct({
   // tess: server-side fast agent runtime configuration
   tessRuntime: TessRuntimeConfig.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_RUNTIME_CONFIG)),
+  ),
+  /** One-time convergence marker for owner-facing Tess settings formerly kept in browser storage. */
+  tessOwnerSettingsMigrationRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).pipe(
+    Schema.withDecodingDefault(Effect.succeed(0)),
+  ),
+  tessEnvironmentOverrides: TessEnvironmentOverrides.pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+  tessVoiceHudEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  tessWakeWordEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  tessWakeWordSensitivity: WakeWordSensitivity.pipe(
+    Schema.withDecodingDefault(Effect.succeed("balanced" as const)),
+  ),
+  tessAutoSpeakResponses: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  tessFastRuntimeEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  tessVoiceProfile: Schema.NullOr(TessVoiceProfile).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  tessModelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Machine-local execution placement for heavy Tess model roles; overrides tune one host. */
+  tessModelPlacement: TessModelPlacementSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_MODEL_PLACEMENT_SETTINGS)),
   ),
   // Vocabulary shared by everyone who dictates in a project; it lives with the project's environment.
   speechProjectCustomWords: SpeechCustomWords.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
@@ -1995,6 +2050,9 @@ export const ServerSettingsPatch = Schema.Struct({
       openai: Schema.optionalKey(SettingsSecretValue),
       xai: Schema.optionalKey(SettingsSecretValue),
       openrouter: Schema.optionalKey(SettingsSecretValue),
+      eleven: Schema.optionalKey(SettingsSecretValue),
+      cartesia: Schema.optionalKey(SettingsSecretValue),
+      inworld: Schema.optionalKey(SettingsSecretValue),
     }),
   ),
   speechModelId: Schema.optionalKey(Schema.String),
@@ -2004,12 +2062,25 @@ export const ServerSettingsPatch = Schema.Struct({
   speechAcceleration: Schema.optionalKey(SpeechAcceleration),
   speechModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
   ttsModelId: Schema.optionalKey(TtsModelId),
+  ttsOutputTier: Schema.optionalKey(TtsOutputTierId),
   ttsVoiceId: Schema.optionalKey(TtsVoiceId),
   ttsRate: Schema.optionalKey(TtsRate),
   ttsDirectionEnabled: Schema.optionalKey(Schema.Boolean),
   ttsModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
   // tess: server-side fast agent runtime patch
   tessRuntime: Schema.optionalKey(TessRuntimeConfigPatch),
+  tessOwnerSettingsMigrationRevision: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  ),
+  tessEnvironmentOverrides: Schema.optionalKey(TessEnvironmentOverrides),
+  tessVoiceHudEnabled: Schema.optionalKey(Schema.Boolean),
+  tessWakeWordEnabled: Schema.optionalKey(Schema.Boolean),
+  tessWakeWordSensitivity: Schema.optionalKey(WakeWordSensitivity),
+  tessAutoSpeakResponses: Schema.optionalKey(Schema.Boolean),
+  tessFastRuntimeEnabled: Schema.optionalKey(Schema.Boolean),
+  tessVoiceProfile: Schema.optionalKey(Schema.NullOr(TessVoiceProfile)),
+  tessModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  tessModelPlacement: Schema.optionalKey(TessModelPlacementSettingsPatch),
   speechProjectCustomWords: Schema.optionalKey(SpeechCustomWords),
   speechPostProcessingModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   projectAgentBrowserAccessOverrides: Schema.optionalKey(

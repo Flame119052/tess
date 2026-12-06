@@ -5,6 +5,7 @@ import {
   TessEntityLease,
   TessEntityMembership,
   TessEntityMigrationPolicy,
+  TessEntityOfflineMergeBatch,
   TessEntityPin,
   TessMigrationRecord,
   defaultTessEntityMigrationPolicy,
@@ -29,6 +30,8 @@ export interface TessEntityStoredState {
   readonly policy: TessEntityMigrationPolicy;
   readonly hosts: ReadonlyArray<TessEntityHost>;
   readonly changes: ReadonlyArray<TessEntityChange>;
+  /** Divergent local state waiting for the active host's deterministic merge. */
+  readonly pendingOfflineMerges: ReadonlyArray<TessEntityOfflineMergeBatch>;
   readonly migrations: ReadonlyArray<TessMigrationRecord>;
 }
 
@@ -48,6 +51,7 @@ const StoredStateSchema = Schema.Struct({
   policy: Schema.optionalKey(TessEntityMigrationPolicy),
   hosts: Schema.Array(TessEntityHost),
   changes: Schema.Array(TessEntityChange),
+  pendingOfflineMerges: Schema.optionalKey(Schema.Array(TessEntityOfflineMergeBatch)),
   migrations: Schema.Array(TessMigrationRecord),
 });
 
@@ -67,6 +71,7 @@ export const initialTessEntityStoredState = (input: {
   policy: { ...defaultTessEntityMigrationPolicy, updatedAt: input.nowIso },
   hosts: [],
   changes: [],
+  pendingOfflineMerges: [],
   migrations: [],
 });
 
@@ -101,6 +106,7 @@ export class TessEntityStore {
         reason: "Bootstrap membership.",
       },
       policy: decoded.policy ?? defaultTessEntityMigrationPolicy,
+      pendingOfflineMerges: decoded.pendingOfflineMerges ?? [],
     };
   }
 

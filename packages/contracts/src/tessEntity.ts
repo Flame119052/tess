@@ -1,7 +1,24 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { EnvironmentId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { IdentityDeviceIdentity, IdentityDeviceOperation } from "./identity.ts";
-import { PeerLink } from "./peerLink.ts";
+import { ModelSelection } from "./modelSelection.ts";
+import { PeerLink, PeerLinkCreateInput } from "./peerLink.ts";
+import { SpeechModelUnloadTimeout } from "./speech.ts";
+import {
+  EnvironmentTtsSynthesizeRequest,
+  TessVoiceProfile,
+  TtsModelId,
+  TtsRate,
+  TtsVoiceId,
+  WakeWordSensitivity,
+} from "./tts.ts";
+import { TessWakeModelSettings } from "./voiceModules.ts";
+import {
+  DEFAULT_TTS_OUTPUT_TIER_ID,
+  ModelRegistryEntryId,
+  TtsOutputTierId,
+} from "./modelRegistry.ts";
 import {
   TessCallerDeviceExecutionRequest,
   TessCallerDeviceExecutionResult,
@@ -12,6 +29,7 @@ import {
   TessProactiveSuggestion,
   TessSessionStatus,
   TessTraceMessage,
+  TessRuntimeConfig,
 } from "./tessRuntime.ts";
 
 export const TESS_ENTITY_STATUS_PATH = "/api/tess/entity/status";
@@ -24,16 +42,20 @@ export const TESS_ENTITY_TAILSCALE_PATH = "/api/tess/entity/tailscale";
 export const TESS_ENTITY_TAILSCALE_CONNECT_PATH = "/api/tess/entity/tailscale/connect";
 export const TESS_ENTITY_TAILSCALE_PAIR_PATH = "/api/tess/entity/tailscale/pair";
 export const TESS_ENTITY_POLICY_PATH = "/api/tess/entity/policy";
+export const TESS_ENTITY_HOST_APPROVE_PATH = "/api/tess/entity/host/approve";
+export const TESS_ENTITY_HOST_UNAPPROVE_PATH = "/api/tess/entity/host/unapprove";
 export const TESS_ENTITY_MEMBERSHIP_PATH = "/api/tess/entity/membership";
 export const TESS_ENTITY_AUTH_STATUS_PATH = "/api/tess/entity/auth/status";
 export const TESS_ENTITY_AUTH_REGISTER_PATH = "/api/tess/entity/auth/register";
 export const TESS_ENTITY_AUTH_CHALLENGE_PATH = "/api/tess/entity/auth/challenge";
 export const TESS_ENTITY_AUTH_VERIFY_PATH = "/api/tess/entity/auth/verify";
+export const TESS_ENTITY_ACTIVE_HOST_PROXY_PATH = "/api/tess/entity/active-host-proxy";
 
 export const TESS_ENTITY_PEER_HEARTBEAT_PATH = "/api/tess/entity/peer/heartbeat";
 export const TESS_ENTITY_PEER_SNAPSHOT_PATH = "/api/tess/entity/peer/snapshot";
 export const TESS_ENTITY_PEER_CHANGES_PATH = "/api/tess/entity/peer/changes";
 export const TESS_ENTITY_PEER_CHANGES_SINCE_PATH = "/api/tess/entity/peer/changes-since";
+export const TESS_ENTITY_PEER_MERGE_OFFLINE_PATH = "/api/tess/entity/peer/merge-offline";
 export const TESS_ENTITY_PEER_LEASE_PATH = "/api/tess/entity/peer/lease";
 export const TESS_ENTITY_PEER_PIN_PATH = "/api/tess/entity/peer/pin";
 export const TESS_ENTITY_AUDIT_PATH = "/api/tess/entity/audit";
@@ -42,7 +64,115 @@ export const TESS_ENTITY_PEER_ENROLL_DEVICE_PATH = "/api/tess/entity/peer/enroll
 export const TESS_ENTITY_PEER_DEVICE_EXECUTE_PATH = "/api/tess/entity/peer/device-execute";
 export const TESS_ENTITY_PEER_ACTIVATE_PATH = "/api/tess/entity/peer/activate";
 export const TESS_ENTITY_PEER_DEACTIVATE_PATH = "/api/tess/entity/peer/deactivate";
+export const TESS_ENTITY_PEER_SECRET_HANDOFF_PREPARE_PATH =
+  "/api/tess/entity/peer/secret-handoff/prepare";
+export const TESS_ENTITY_PEER_SECRET_HANDOFF_PATH = "/api/tess/entity/peer/secret-handoff";
 export const TESS_ENTITY_PEER_MEMBERSHIP_PATH = "/api/tess/entity/peer/membership";
+export const TESS_ENTITY_PEER_COMPLETE_PAIRING_PATH = "/api/tess/entity/peer/complete-pairing";
+export const TESS_ENTITY_PEER_MACHINE_SETUP_PATH = "/api/tess/entity/peer/machine-setup";
+export const TESS_ENTITY_PEER_MODEL_STREAM_PATH = "/api/tess/entity/peer/model-stream";
+export const TESS_ENTITY_PEER_TTS_SYNTHESIZE_PATH = "/api/tess/entity/peer/tts-synthesize";
+
+export const TessEntityActiveHostOperation = Schema.Literals([
+  "settingsGet",
+  "settingsUpdate",
+  "ttsStatus",
+  "ttsModels",
+  "ttsDownloadModel",
+  "ttsSelectModel",
+  "ttsCancelModelDownload",
+  "ttsRemoveModel",
+  "ttsUpdateSettings",
+  "ttsUnload",
+  "ttsSynthesize",
+]);
+export type TessEntityActiveHostOperation = typeof TessEntityActiveHostOperation.Type;
+
+/** Narrow server-to-server operations a standby may ask Tess's active host to perform. */
+export const TessEntityActiveHostProxyRequest = Schema.Struct({
+  operation: TessEntityActiveHostOperation,
+  payload: Schema.optionalKey(Schema.Unknown),
+});
+export type TessEntityActiveHostProxyRequest = typeof TessEntityActiveHostProxyRequest.Type;
+
+export const TessPeerModelToolSpec = Schema.Struct({
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160)),
+  description: Schema.String.check(Schema.isMaxLength(4_000)),
+  parameters: Schema.Record(Schema.String, Schema.Unknown),
+});
+export type TessPeerModelToolSpec = typeof TessPeerModelToolSpec.Type;
+
+/** Inference-only work handed to an approved peer. Tool execution and Tess state stay on her active host. */
+export const TessPeerModelStreamRequest = Schema.Struct({
+  systemPrompt: Schema.String.check(Schema.isMaxLength(200_000)),
+  messages: Schema.Array(TessTraceMessage).check(Schema.isMaxLength(400)),
+  tools: Schema.Array(TessPeerModelToolSpec).check(Schema.isMaxLength(200)),
+  model: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  maxTokens: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32_000 })),
+  ),
+});
+export type TessPeerModelStreamRequest = typeof TessPeerModelStreamRequest.Type;
+
+export const TessPeerModelStreamEvent = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("text_delta"), text: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("reasoning_delta"), text: Schema.String }),
+  Schema.Struct({
+    type: Schema.Literal("tool_call_delta"),
+    index: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    id: Schema.optionalKey(Schema.String),
+    name: Schema.optionalKey(Schema.String),
+    argumentsDelta: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({ type: Schema.Literal("finish"), finishReason: Schema.NullOr(Schema.String) }),
+  Schema.Struct({ type: Schema.Literal("error"), detail: Schema.String }),
+]);
+export type TessPeerModelStreamEvent = typeof TessPeerModelStreamEvent.Type;
+
+export const TessPeerTtsSynthesizeRequest = Schema.Struct({
+  request: EnvironmentTtsSynthesizeRequest,
+});
+export type TessPeerTtsSynthesizeRequest = typeof TessPeerTtsSynthesizeRequest.Type;
+
+export const TessPeerTtsSynthesizeResponse = Schema.Struct({
+  audioBase64: Schema.String.check(Schema.isMaxLength(8_000_000)),
+});
+export type TessPeerTtsSynthesizeResponse = typeof TessPeerTtsSynthesizeResponse.Type;
+
+/** Public half of an ephemeral X25519 receiver key. The private half never leaves the target. */
+export const TessEntitySecretHandoffPublicKey = Schema.Struct({
+  kty: Schema.Literal("OKP"),
+  crv: Schema.Literal("X25519"),
+  x: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+});
+export type TessEntitySecretHandoffPublicKey = typeof TessEntitySecretHandoffPublicKey.Type;
+
+export const TessEntitySecretHandoffPrepareResponse = Schema.Struct({
+  handoffId: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+  publicKey: TessEntitySecretHandoffPublicKey,
+});
+export type TessEntitySecretHandoffPrepareResponse =
+  typeof TessEntitySecretHandoffPrepareResponse.Type;
+
+/** AEAD payload whose plaintext is visible only to the holder of the target's ephemeral private key. */
+export const TessEntitySecretHandoffRequest = Schema.Struct({
+  handoffId: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+  ephemeralPublicKey: TessEntitySecretHandoffPublicKey,
+  nonceBase64: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  ciphertextBase64: TrimmedNonEmptyString.check(Schema.isMaxLength(64_000)),
+  tagBase64: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+});
+export type TessEntitySecretHandoffRequest = typeof TessEntitySecretHandoffRequest.Type;
+
+/** Plaintext carried inside the encrypted handoff payload; it is never replicated as entity state. */
+export const TessEntityConnectorSecret = Schema.Struct({
+  secretName: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
+  valueBase64: Schema.String.check(Schema.isMaxLength(48_000)),
+});
+export type TessEntityConnectorSecret = typeof TessEntityConnectorSecret.Type;
+
+export const TessEntityConnectorSecrets = Schema.Array(TessEntityConnectorSecret);
+export type TessEntityConnectorSecrets = typeof TessEntityConnectorSecrets.Type;
 
 export const TessEntityHostId = TrimmedNonEmptyString.check(Schema.isMaxLength(160));
 export type TessEntityHostId = typeof TessEntityHostId.Type;
@@ -120,6 +250,74 @@ export const TessEntityTailscaleNode = Schema.Struct({
 });
 export type TessEntityTailscaleNode = typeof TessEntityTailscaleNode.Type;
 
+export const TessEntityMachineSetupStepState = Schema.Literals([
+  "pending",
+  "running",
+  "completed",
+  "failed",
+  "skipped",
+]);
+export type TessEntityMachineSetupStepState = typeof TessEntityMachineSetupStepState.Type;
+
+export const TessEntityMachineSetupStep = Schema.Struct({
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
+  label: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+  state: TessEntityMachineSetupStepState,
+  detail: Schema.NullOr(Schema.String.check(Schema.isMaxLength(500))),
+});
+export type TessEntityMachineSetupStep = typeof TessEntityMachineSetupStep.Type;
+
+export const TessEntityMachineSetupState = Schema.Literals([
+  "unapproved",
+  "setting_up",
+  "ready",
+  "setup_failed",
+]);
+export type TessEntityMachineSetupState = typeof TessEntityMachineSetupState.Type;
+
+export const TessEntityModelReadiness = Schema.Struct({
+  modelId: ModelRegistryEntryId,
+  role: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+  label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160)),
+  installed: Schema.Boolean,
+  required: Schema.Boolean,
+  detail: Schema.NullOr(Schema.String.check(Schema.isMaxLength(500))),
+});
+export type TessEntityModelReadiness = typeof TessEntityModelReadiness.Type;
+
+export const TessEntityTtsTierReadiness = Schema.Struct({
+  tierId: TtsOutputTierId,
+  label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160)),
+  ready: Schema.Boolean,
+  activeModelId: Schema.NullOr(ModelRegistryEntryId),
+  reasons: Schema.Array(Schema.String.check(Schema.isMaxLength(500))),
+});
+export type TessEntityTtsTierReadiness = typeof TessEntityTtsTierReadiness.Type;
+
+/** Machine-local readiness reported after the one-time pairing approval. `installPlan` is
+ * descriptive evidence for the owner; production execution remains local to the approved machine. */
+export const TessEntityMachineSetup = Schema.Struct({
+  state: TessEntityMachineSetupState,
+  approved: Schema.Boolean,
+  installed: Schema.Boolean,
+  versionCompatible: Schema.Boolean,
+  homeCreated: Schema.Boolean,
+  models: Schema.Array(TessEntityModelReadiness),
+  ttsTiers: Schema.Array(TessEntityTtsTierReadiness),
+  steps: Schema.Array(TessEntityMachineSetupStep),
+  installPlan: Schema.Array(Schema.String.check(Schema.isMaxLength(500))),
+  detail: Schema.NullOr(Schema.String.check(Schema.isMaxLength(500))),
+  updatedAt: Schema.String,
+});
+export type TessEntityMachineSetup = typeof TessEntityMachineSetup.Type;
+
+export const tessEntityMachineReady = (setup: TessEntityMachineSetup | undefined) =>
+  setup?.state === "ready" &&
+  setup.installed &&
+  setup.versionCompatible &&
+  setup.homeCreated &&
+  setup.models.every((model) => !model.required || model.installed);
+
 export const TessEntityHost = Schema.Struct({
   hostId: TessEntityHostId,
   environmentId: Schema.NullOr(EnvironmentId),
@@ -129,11 +327,16 @@ export const TessEntityHost = Schema.Struct({
   capabilities: TessEntityCapabilities,
   lastSeenAt: Schema.NullOr(Schema.String),
   stateVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  /** Generation of the newest replicated state change the host has reported. */
+  stateGeneration: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** When the active host last pushed replicated state to this host. */
+  lastStateSyncAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
   reachable: Schema.Boolean,
   tailscaleNodeId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   platform: Schema.optionalKey(TessEntityHostPlatform),
   resources: Schema.optionalKey(Schema.NullOr(TessEntityResourceUsage)),
   installState: Schema.optionalKey(TessEntityInstallState),
+  machineSetup: Schema.optionalKey(TessEntityMachineSetup),
   autoMoveOptOut: Schema.optionalKey(Schema.Boolean),
   shutdownGuardOptOut: Schema.optionalKey(Schema.Boolean),
   voter: Schema.optionalKey(Schema.Boolean),
@@ -295,6 +498,14 @@ export const TessEntityKernelState = Schema.Struct({
 });
 export type TessEntityKernelState = typeof TessEntityKernelState.Type;
 
+/** One consistent kernel-database snapshot. Tables are intentionally not enumerated here: new mind
+ * tables move automatically, while the schema fingerprint refuses unlike kernel versions. */
+export const TessEntityKernelDatabaseSnapshot = Schema.Struct({
+  schemaVersion: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+  bytesBase64: Schema.String,
+});
+export type TessEntityKernelDatabaseSnapshot = typeof TessEntityKernelDatabaseSnapshot.Type;
+
 /** A file beneath Tess's durable state directory, encoded for snapshot/log shipping. */
 export const TessEntityArtifact = Schema.Struct({
   path: TrimmedNonEmptyString.check(Schema.isMaxLength(500)),
@@ -340,6 +551,10 @@ export const TessEntityLiveState = Schema.Struct({
 export type TessEntityLiveState = typeof TessEntityLiveState.Type;
 
 export const TessEntityMigrationPolicy = Schema.Struct({
+  /** Preferred always-on standby. Null keeps failover open to every approved voter. */
+  failoverHostId: Schema.NullOr(TessEntityHostId).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   autoMoveEnabled: Schema.Boolean,
   shutdownGuardEnabled: Schema.Boolean,
   highCpuPercent: Schema.Finite,
@@ -357,6 +572,7 @@ export const TessEntityMigrationPolicy = Schema.Struct({
 export type TessEntityMigrationPolicy = typeof TessEntityMigrationPolicy.Type;
 
 export const defaultTessEntityMigrationPolicy: TessEntityMigrationPolicy = {
+  failoverHostId: null,
   autoMoveEnabled: true,
   shutdownGuardEnabled: true,
   highCpuPercent: 85,
@@ -401,14 +617,42 @@ export const TESS_ENTITY_PERSONALITY_ARTIFACTS = [
   "rsi-ledger.jsonl",
 ] as const;
 
+/** Reserved portable snapshot prefix for voice profiles, call templates, and learned voice
+ * preferences. Scene moments, zones, sources, and learning clips are room/machine state and are
+ * deliberately not captured under this prefix. */
+export const TESS_ENTITY_VOICE_STORE_ARTIFACT_PREFIX = "voice-stores/";
+
+/** Server-owned settings that are part of Tess herself rather than the machine she is using. */
+export const TessEntityPortableSettings = Schema.Struct({
+  tessRuntime: TessRuntimeConfig,
+  tessOwnerSettingsMigrationRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  tessVoiceHudEnabled: Schema.Boolean,
+  tessWakeWordEnabled: Schema.Boolean,
+  tessWakeWordSensitivity: WakeWordSensitivity,
+  tessAutoSpeakResponses: Schema.Boolean,
+  tessFastRuntimeEnabled: Schema.Boolean,
+  tessVoiceProfile: Schema.NullOr(TessVoiceProfile),
+  tessModelSelection: Schema.NullOr(ModelSelection),
+  tessWakeModel: TessWakeModelSettings,
+  ttsModelId: TtsModelId,
+  ttsOutputTier: TtsOutputTierId.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_OUTPUT_TIER_ID)),
+  ),
+  ttsVoiceId: TtsVoiceId,
+  ttsRate: TtsRate,
+  ttsModelUnloadTimeout: SpeechModelUnloadTimeout,
+});
+export type TessEntityPortableSettings = typeof TessEntityPortableSettings.Type;
+
 export const TessEntityPortableState = Schema.Struct({
+  settings: Schema.optionalKey(TessEntityPortableSettings),
   conversations: Schema.Array(TessEntityConversationSnapshot),
   sessionStatuses: Schema.Array(TessSessionStatus),
   pendingConfirmations: Schema.Array(TessPendingConfirmation),
   proactive: TessEntityProactiveState,
   live: TessEntityLiveState,
   work: Schema.Array(TessEntityWorkReference),
-  kernel: TessEntityKernelState,
+  kernelDatabase: Schema.optionalKey(TessEntityKernelDatabaseSnapshot),
   artifacts: Schema.Array(TessEntityArtifact),
   partialReplies: Schema.Array(TessEntityPartialReply),
   erasureTombstones: Schema.Array(TessEntityErasureTombstone),
@@ -430,14 +674,6 @@ export const emptyTessEntityPortableState: TessEntityPortableState = {
     items: [],
   },
   work: [],
-  kernel: {
-    memories: [],
-    ownerProfile: null,
-    genomeHead: null,
-    genomes: [],
-    observations: [],
-    proposals: [],
-  },
   artifacts: [],
   partialReplies: [],
   erasureTombstones: [],
@@ -545,6 +781,7 @@ export const TessEntityErrorCode = Schema.Literals([
   "active_elsewhere",
   "host_unknown",
   "host_unreachable",
+  "host_not_ready",
   "capability_missing",
   "pinned",
   "lease_unavailable",
@@ -564,6 +801,27 @@ export const TessEntityErrorBody = Schema.Struct({
   message: Schema.String,
 });
 export type TessEntityErrorBody = typeof TessEntityErrorBody.Type;
+
+export const TessEntityHostApprovalRequest = Schema.Struct({
+  hostId: TessEntityHostId,
+});
+export type TessEntityHostApprovalRequest = typeof TessEntityHostApprovalRequest.Type;
+
+export const TessEntityPeerMachineSetupRequest = Schema.Struct({
+  targetVersion: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
+  approved: Schema.Boolean,
+});
+
+export const TessEntityHostApprovalResponse = Schema.Struct({
+  host: TessEntityHost,
+});
+export type TessEntityHostApprovalResponse = typeof TessEntityHostApprovalResponse.Type;
+export type TessEntityPeerMachineSetupRequest = typeof TessEntityPeerMachineSetupRequest.Type;
+
+export const TessEntityPeerMachineSetupResponse = Schema.Struct({
+  setup: TessEntityMachineSetup,
+});
+export type TessEntityPeerMachineSetupResponse = typeof TessEntityPeerMachineSetupResponse.Type;
 
 export const TessEntityTailscaleStatusResponse = Schema.Struct({
   available: Schema.Boolean,
@@ -590,6 +848,8 @@ export const TessEntityTailscalePairResponse = Schema.Struct({
   membership: Schema.NullOr(Schema.Unknown),
   /** The peer link created (or already held) during pairing. */
   link: Schema.NullOr(PeerLink),
+  /** The reverse link the peer created back to this machine in the same ceremony. */
+  reverseLink: Schema.optionalKey(Schema.NullOr(PeerLink)),
   /** Both machines registered each other's device signing key. */
   deviceKeysExchanged: Schema.Boolean,
   /** The peer enrolled this machine's device key on its side. */
@@ -611,6 +871,28 @@ export const TessEntityAuditResponse = Schema.Struct({
   entries: Schema.Array(TessEntityAuditEntry),
 });
 export type TessEntityAuditResponse = typeof TessEntityAuditResponse.Type;
+
+export const TessEntityPeerCompletePairingRequest = Schema.Struct({
+  ...PeerLinkCreateInput.fields,
+  /** The host asking the peer to link back, so the peer can show it in its ownership group now. */
+  host: Schema.optionalKey(TessEntityHost),
+});
+export type TessEntityPeerCompletePairingRequest = typeof TessEntityPeerCompletePairingRequest.Type;
+
+// This endpoint is plain JSON rather than the typed RPC channel, so its date fields use the
+// string wire encoding while decoding to the same DateTime types as PeerLink.
+const PeerLinkPlainJson = Schema.Struct({
+  ...PeerLink.fields,
+  linkedAt: Schema.DateTimeUtcFromString,
+  expiresAt: Schema.DateTimeUtcFromString,
+  lastReachedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+});
+
+export const TessEntityPeerCompletePairingResponse = Schema.Struct({
+  link: PeerLinkPlainJson,
+});
+export type TessEntityPeerCompletePairingResponse =
+  typeof TessEntityPeerCompletePairingResponse.Type;
 
 /** What a peer reports about the device key it signs attestations with. */
 export const TessEntityPeerDeviceIdentityResponse = Schema.Struct({
@@ -636,6 +918,7 @@ export const TessEntityPeerDeviceExecuteResult = TessCallerDeviceExecutionResult
 export type TessEntityPeerDeviceExecuteResult = TessCallerDeviceExecutionResult;
 
 export const TessEntityPolicyRequest = Schema.Struct({
+  failoverHostId: Schema.optionalKey(Schema.NullOr(TessEntityHostId)),
   autoMoveEnabled: Schema.optionalKey(Schema.Boolean),
   shutdownGuardEnabled: Schema.optionalKey(Schema.Boolean),
 });
@@ -725,6 +1008,7 @@ export const TessEntityAuthChallenge = Schema.Struct({
   nonce: TrimmedNonEmptyString,
   expiresAt: Schema.String,
   methods: Schema.Array(TessEntityFallbackAuthMethod),
+  relyingPartyId: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type TessEntityAuthChallenge = typeof TessEntityAuthChallenge.Type;
 
@@ -800,6 +1084,27 @@ export const TessEntityChangesSinceResponse = Schema.Struct({
   changes: Schema.Array(TessEntityChange),
 });
 export type TessEntityChangesSinceResponse = typeof TessEntityChangesSinceResponse.Type;
+
+/** Divergent state quarantined when a newer lease wins. It is retried until the active host merges it. */
+export const TessEntityOfflineMergeBatch = Schema.Struct({
+  batchId: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
+  sourceHostId: TessEntityHostId,
+  createdAt: Schema.String,
+  changes: Schema.Array(TessEntityChange).check(Schema.isMinLength(1)),
+});
+export type TessEntityOfflineMergeBatch = typeof TessEntityOfflineMergeBatch.Type;
+
+export const TessEntityMergeOfflineRequest = Schema.Struct({
+  batch: TessEntityOfflineMergeBatch,
+});
+export type TessEntityMergeOfflineRequest = typeof TessEntityMergeOfflineRequest.Type;
+
+export const TessEntityMergeOfflineResponse = Schema.Struct({
+  accepted: Schema.Boolean,
+  mergedSequence: Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  reason: Schema.NullOr(Schema.String.check(Schema.isMaxLength(500))),
+});
+export type TessEntityMergeOfflineResponse = typeof TessEntityMergeOfflineResponse.Type;
 
 export const TessEntityActivateRequest = Schema.Struct({
   lease: TessEntityLease,

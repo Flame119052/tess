@@ -9,6 +9,10 @@ import {
   TESS_ENTITY_PEER_LEASE_PATH,
   TESS_ENTITY_PEER_PIN_PATH,
   TESS_ENTITY_PEER_MEMBERSHIP_PATH,
+  TESS_ENTITY_PEER_MERGE_OFFLINE_PATH,
+  TESS_ENTITY_PEER_MACHINE_SETUP_PATH,
+  TESS_ENTITY_PEER_SECRET_HANDOFF_PATH,
+  TESS_ENTITY_PEER_SECRET_HANDOFF_PREPARE_PATH,
   TESS_ENTITY_PEER_SNAPSHOT_PATH,
   TessEntityActivateRequest,
   TessEntityAppendChangesRequest,
@@ -17,13 +21,17 @@ import {
   TessEntityHeartbeat,
   TessEntityInstallSnapshotRequest,
   TessEntityMoveRequest,
+  TessEntitySecretHandoffRequest,
   TessEntityWriteLeaseRequest,
   TessEntityWritePinRequest,
   type TessEntityChangesSinceResponse,
   type TessEntityHost,
+  type TessEntityMergeOfflineResponse,
   type TessEntityPortableState,
+  type TessEntitySecretHandoffPrepareResponse,
   type TessEntityWriteLeaseResponse,
   type TessEntityWritePinResponse,
+  type TessEntityPeerMachineSetupResponse,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -48,6 +56,42 @@ import {
 
 const scriptPath = NodeURL.fileURLToPath(import.meta.url);
 const textDecoder = new TextDecoder();
+
+const readyMachineSetup = {
+  state: "ready" as const,
+  approved: true,
+  installed: true,
+  versionCompatible: true,
+  homeCreated: true,
+  models: (
+    [
+      ["kokoro-onnx-compat", "tts", "Kokoro ONNX compatibility runtime"],
+      ["bge-small-en-v1-5", "embedding", "BGE small English v1.5"],
+      ["ms-marco-minilm-l-6-v2", "reranker", "MS MARCO MiniLM L6 v2"],
+      ["tess-wake-word", "wake", "Tess wake word"],
+    ] as const
+  ).map(([modelId, role, label]) => ({
+    modelId,
+    role,
+    label,
+    installed: true,
+    required: true,
+    detail: null,
+  })),
+  ttsTiers: [
+    {
+      tierId: "local-low",
+      label: "Low-RAM local",
+      ready: true,
+      activeModelId: "kokoro-onnx-compat",
+      reasons: [],
+    },
+  ],
+  steps: [],
+  installPlan: [],
+  detail: null,
+  updatedAt: new Date(0).toISOString(),
+};
 
 const capabilities = {
   microphone: false,
@@ -76,6 +120,7 @@ const hostRecord = (input: {
   lastSeenAt: new Date().toISOString(),
   stateVersion: 0,
   reachable: true,
+  machineSetup: readyMachineSetup,
 });
 
 const portableFor = (text: string): TessEntityPortableState => ({
@@ -195,10 +240,35 @@ const makeDemoTransport = (): TessEntityTransport["Service"] => {
         TESS_ENTITY_PEER_CHANGES_SINCE_PATH,
         { sequence },
       ),
+    mergeOfflineChanges: (target, batch) =>
+      post<TessEntityMergeOfflineResponse>(
+        target,
+        "mergeOfflineChanges",
+        TESS_ENTITY_PEER_MERGE_OFFLINE_PATH,
+        { batch },
+      ),
     activate: (target, request) =>
       post(target, "activate", TESS_ENTITY_PEER_ACTIVATE_PATH, request).pipe(Effect.asVoid),
     deactivate: (target, request) =>
       post(target, "deactivate", TESS_ENTITY_PEER_DEACTIVATE_PATH, request).pipe(Effect.asVoid),
+    prepareSecretHandoff: (target) =>
+      post<TessEntitySecretHandoffPrepareResponse>(
+        target,
+        "prepareSecretHandoff",
+        TESS_ENTITY_PEER_SECRET_HANDOFF_PREPARE_PATH,
+        {},
+      ),
+    receiveSecretHandoff: (target, request) =>
+      post(target, "receiveSecretHandoff", TESS_ENTITY_PEER_SECRET_HANDOFF_PATH, request).pipe(
+        Effect.asVoid,
+      ),
+    machineSetup: (target, request) =>
+      post<TessEntityPeerMachineSetupResponse>(
+        target,
+        "machineSetup",
+        TESS_ENTITY_PEER_MACHINE_SETUP_PATH,
+        request,
+      ),
   });
 };
 
@@ -222,6 +292,8 @@ const runChild = async (options: ChildOptions) => {
     deactivate: Effect.sync(() => {
       mode = "standby";
     }),
+    exportConnectorSecrets: Effect.succeed([]),
+    importConnectorSecrets: () => Effect.void,
   });
   const localUrl = `http://127.0.0.1:${options.port}`;
   const peerUrl = `http://127.0.0.1:${options.peerPort}`;
@@ -352,6 +424,19 @@ const runChild = async (options: ChildOptions) => {
           response,
           service
             .peerDeactivate(decode(TessEntityDeactivateRequest)(body))
+            .pipe(Effect.as({ ok: true })),
+        );
+        return;
+      }
+      if (url.pathname === TESS_ENTITY_PEER_SECRET_HANDOFF_PREPARE_PATH) {
+        await respondEffect(response, service.peerPrepareSecretHandoff);
+        return;
+      }
+      if (url.pathname === TESS_ENTITY_PEER_SECRET_HANDOFF_PATH) {
+        await respondEffect(
+          response,
+          service
+            .peerReceiveSecretHandoff(decode(TessEntitySecretHandoffRequest)(body))
             .pipe(Effect.as({ ok: true })),
         );
         return;

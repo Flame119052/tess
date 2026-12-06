@@ -30,6 +30,19 @@ const hex = (value: bigint) => {
 const sameBytes = (left: Uint8Array, right: Uint8Array) =>
   left.length === right.length && NodeCrypto.timingSafeEqual(Buffer.from(left), Buffer.from(right));
 
+/**
+ * Tess machines in one tailnet are `<machine>.<tailnet>.ts.net`. Registering passkeys for the
+ * tailnet-wide registrable suffix lets the same credential verify wherever she runs in that
+ * tailnet, while localhost and other direct origins keep their exact narrower RP ID.
+ */
+export function tessPasskeyRelyingPartyId(hostname: string): string {
+  const normalized = hostname.replace(/\.+$/u, "").toLowerCase();
+  const parts = normalized.split(".");
+  return parts.length >= 3 && parts.at(-2) === "ts" && parts.at(-1) === "net"
+    ? parts.slice(-3).join(".")
+    : normalized;
+}
+
 const challengeMatches = (clientDataChallenge: Uint8Array, expectedNonce: string) =>
   sameBytes(clientDataChallenge, new TextEncoder().encode(expectedNonce));
 

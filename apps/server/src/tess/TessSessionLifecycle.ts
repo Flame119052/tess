@@ -16,6 +16,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
+import { resolveTessEnvironmentSettings } from "@t3tools/shared/serverSettings";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -448,10 +449,13 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const settings = yield* ServerSettings.ServerSettingsService;
     const readConfig = settings.getSettings.pipe(
-      Effect.map((current) => ({
-        inactivityTimeoutMs: current.tessRuntime.inactivityTimeoutMs,
-        endPromptGraceMs: current.tessRuntime.endPromptGraceMs,
-      })),
+      Effect.map((current) => {
+        const effective = resolveTessEnvironmentSettings(current);
+        return {
+          inactivityTimeoutMs: effective.tessRuntime.inactivityTimeoutMs,
+          endPromptGraceMs: effective.tessRuntime.endPromptGraceMs,
+        };
+      }),
       Effect.orElseSucceed(() => DEFAULT_TESS_SESSION_LIFECYCLE_CONFIG),
     );
     return yield* make(readConfig);

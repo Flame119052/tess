@@ -619,6 +619,14 @@
       "types": "./src/tessCallerDevice.ts",
       "import": "./src/tessCallerDevice.ts"
     },
+    "./tessModelPlacement": {
+      "types": "./src/tessModelPlacement.ts",
+      "import": "./src/tessModelPlacement.ts"
+    },
+    "./tessEntityMerge": {
+      "types": "./src/tessEntityMerge.ts",
+      "import": "./src/tessEntityMerge.ts"
+    },
     "./tessSentenceStream": {
       "types": "./src/tessSentenceStream.ts",
       "import": "./src/tessSentenceStream.ts"

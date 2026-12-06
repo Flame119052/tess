@@ -1,14 +1,24 @@
-import type {
-  TessRuntimeConfig,
-  TessRuntimeProviderMode,
-  TessTraceMessage,
+import {
+  TESS_ENTITY_PEER_MODEL_STREAM_PATH,
+  TessPeerModelStreamEvent,
+  type TessPeerModelStreamRequest,
+  type TessRuntimeConfig,
+  type TessRuntimeProviderMode,
+  type TessTraceMessage,
 } from "@t3tools/contracts";
+import { decideTessModelPlacement } from "@t3tools/shared/tessModelPlacement";
+import { resolveTessEnvironmentSettings } from "@t3tools/shared/serverSettings";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+
+import * as ServerConfig from "../config.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { readLocalTessEntityState } from "./entityStateFile.ts";
 
 export class TessModelClientError extends Schema.TaggedError<TessModelClientError>()(
   "TessModelClientError",
@@ -51,6 +61,8 @@ export interface TessModelChatRequest {
   readonly messages: ReadonlyArray<TessTraceMessage>;
   readonly tools: ReadonlyArray<TessModelToolSpec>;
   readonly maxTokens?: number;
+  /** Peer inference endpoints set this so a forced-local execution cannot bounce back to another host. */
+  readonly disableOffload?: boolean;
 }
 
 export interface TessModelRouteInput {
@@ -423,10 +435,17 @@ function parseAnthropicSseEvents(
   );
 }
 
+const decodePeerStreamEvent = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(TessPeerModelStreamEvent),
+);
+
 const make = Effect.gen(function* () {
   const http = yield* HttpClient.HttpClient;
+  const serverConfig = yield* ServerConfig.ServerConfig;
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const peerLinksOption = yield* Effect.serviceOption(PeerLinks.PeerLinks);
 
-  const streamChat: TessModelClient["Service"]["streamChat"] = (request) =>
+  const streamDirect: TessModelClient["Service"]["streamChat"] = (request) =>
     Stream.unwrap(
       Effect.gen(function* () {
         if (!request.baseUrl.trim()) {
@@ -498,6 +517,150 @@ const make = Effect.gen(function* () {
           : parseOpenAiSseEvents(sse);
       }),
     );
+
+  const streamRemotePeer = (request: TessModelChatRequest) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const settings = yield* serverSettings.getSettings.pipe(Effect.option);
+        if (settings._tag === "None") return streamDirect(request);
+        const entityState = yield* readLocalTessEntityState(serverConfig.stateDir).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (entityState === null) return streamDirect(request);
+        const effective = resolveTessEnvironmentSettings(settings.value);
+        const decision = decideTessModelPlacement({
+          placement: effective.tessModelPlacement,
+          role: "mind",
+          hosts: entityState.hosts,
+          localHostId: entityState.localHostId,
+        });
+        if (decision.type === "local" || decision.host.environmentId === null) {
+          return streamDirect(request);
+        }
+
+        if (peerLinksOption._tag === "None") return streamDirect(request);
+        const peerLinks = peerLinksOption.value;
+        const resolved = yield* peerLinks.resolve(decision.host.environmentId).pipe(Effect.option);
+        if (resolved._tag === "None") {
+          yield* Effect.logWarning("Tess mind offload fell back to local execution.", {
+            hostId: decision.host.hostId,
+            label: decision.host.label,
+            reason: "peer link unavailable",
+          });
+          return streamDirect(request);
+        }
+        const peer = resolved.value;
+        const payload: TessPeerModelStreamRequest = {
+          systemPrompt: request.systemPrompt,
+          messages: request.messages,
+          tools: request.tools,
+          model: request.model,
+          ...(request.maxTokens !== undefined ? { maxTokens: request.maxTokens } : {}),
+        };
+        const response = yield* http
+          .execute(
+            HttpClientRequest.post(
+              `${peer.url.replace(/\/$/, "")}${TESS_ENTITY_PEER_MODEL_STREAM_PATH}`,
+            ).pipe(
+              HttpClientRequest.setHeaders({
+                accept: "text/event-stream",
+                authorization: `Bearer ${peer.token}`,
+              }),
+              HttpClientRequest.bodyJsonUnsafe(payload),
+            ),
+          )
+          .pipe(Effect.timeout(10_000), Effect.option);
+        if (response._tag === "None") {
+          yield* peerLinks
+            .recordOutcome(decision.host.environmentId, { error: "model stream timed out" })
+            .pipe(Effect.ignore);
+          yield* Effect.logWarning("Tess mind offload fell back to local execution.", {
+            hostId: decision.host.hostId,
+            label: decision.host.label,
+            reason: "peer stream connection timed out",
+          });
+          return streamDirect(request);
+        }
+        if (response.value.status < 200 || response.value.status >= 300) {
+          const errorText = yield* response.value.text.pipe(Effect.orElseSucceed(() => ""));
+          yield* peerLinks
+            .recordOutcome(decision.host.environmentId, {
+              error: `model stream HTTP ${response.value.status}`,
+            })
+            .pipe(Effect.ignore);
+          yield* Effect.logWarning("Tess mind offload fell back to local execution.", {
+            hostId: decision.host.hostId,
+            label: decision.host.label,
+            status: response.value.status,
+            reason: errorText.slice(0, 240),
+          });
+          return streamDirect(request);
+        }
+        yield* peerLinks
+          .recordOutcome(decision.host.environmentId, { error: null })
+          .pipe(Effect.ignore);
+        yield* Effect.logInfo("Tess mind inference is running on an approved peer.", {
+          hostId: decision.host.hostId,
+          label: decision.host.label,
+          model: request.model,
+        });
+
+        const textStream = response.value.stream.pipe(
+          Stream.mapError(
+            (cause) =>
+              new TessModelClientError({
+                providerMode: request.providerMode,
+                detail: "Stream interrupted while reading peer model response.",
+                cause,
+              }),
+          ),
+          Stream.decodeText(),
+        );
+        let emittedChunk = false;
+        return splitSseDataLines(textStream).pipe(
+          Stream.filter((frame) => frame.data !== "[DONE]"),
+          Stream.mapEffect((frame) =>
+            decodePeerStreamEvent(frame.data).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new TessModelClientError({
+                    providerMode: request.providerMode,
+                    detail: "Peer model stream sent an invalid event.",
+                    cause,
+                  }),
+              ),
+            ),
+          ),
+          Stream.flatMap((event) =>
+            event.type === "error"
+              ? Stream.fail(
+                  new TessModelClientError({
+                    providerMode: request.providerMode,
+                    detail: event.detail,
+                  }),
+                )
+              : Stream.succeed(event),
+          ),
+          Stream.tap(() =>
+            Effect.sync(() => {
+              emittedChunk = true;
+            }),
+          ),
+          // A peer that fails before its first token has not changed the user-visible answer yet,
+          // so the active host can still run the same prompt locally. After tokens have started,
+          // retrying locally would duplicate partial speech, so that failure must surface instead.
+          Stream.catchIf(
+            () => !emittedChunk,
+            () => streamDirect(request),
+          ),
+        );
+      }),
+    );
+
+  const streamChat: TessModelClient["Service"]["streamChat"] = (request) =>
+    request.disableOffload === true || request.providerMode === "subscription-cli"
+      ? streamDirect(request)
+      : streamRemotePeer(request);
 
   return TessModelClient.of({ streamChat });
 });

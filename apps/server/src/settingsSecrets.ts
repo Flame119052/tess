@@ -66,6 +66,10 @@ const easDeviceHostSecretFields = secretSettingsFields(EasDeviceHostConfig);
 const simlockDeviceHostSecretFields = secretSettingsFields(SimlockDeviceHostConfig);
 const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url");
 
+export const tessRuntimeSecretName = (field: string) => `tess-runtime-${encode(field)}`;
+const tessEnvironmentRuntimeSecretName = (field: string) =>
+  `tess-environment-runtime-${encode(field)}`;
+
 export interface SettingsSecret {
   readonly secretName: string;
   readonly kind: "field" | "environment";
@@ -271,8 +275,20 @@ function mapSecretFieldGroups(
     tessRuntime: mapFields(
       settings.tessRuntime,
       tessRuntimeSecretFields,
-      (field) => `tess-runtime-${encode(field)}`,
+      tessRuntimeSecretName,
     ) as ServerSettings["tessRuntime"],
+    tessEnvironmentOverrides: {
+      ...settings.tessEnvironmentOverrides,
+      ...(settings.tessEnvironmentOverrides.tessRuntime === undefined
+        ? {}
+        : {
+            tessRuntime: mapFields(
+              settings.tessEnvironmentOverrides.tessRuntime,
+              tessRuntimeSecretFields,
+              tessEnvironmentRuntimeSecretName,
+            ),
+          }),
+    } as ServerSettings["tessEnvironmentOverrides"],
     providerInstances,
     sourceControlHosts,
     usageLimitSources,
@@ -393,5 +409,18 @@ export function withoutRedirectedSecrets(
     ),
     // tess: clear saved Tess API key if baseUrl changes
     tessRuntime: rebound(next.tessRuntime, current.tessRuntime, "apiKey", "baseUrl"),
+    tessEnvironmentOverrides: {
+      ...next.tessEnvironmentOverrides,
+      ...(next.tessEnvironmentOverrides.tessRuntime === undefined
+        ? {}
+        : {
+            tessRuntime: rebound(
+              next.tessEnvironmentOverrides.tessRuntime,
+              current.tessEnvironmentOverrides.tessRuntime,
+              "apiKey",
+              "baseUrl",
+            ),
+          }),
+    },
   };
 }

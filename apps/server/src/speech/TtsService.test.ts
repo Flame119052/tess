@@ -1,6 +1,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
-import { DEFAULT_TTS_MODEL_ID, VOICE_MEMORY_BUDGET_BYTES } from "@t3tools/contracts";
+import {
+  DEFAULT_TTS_MODEL_ID,
+  EnvironmentId,
+  type TessEntityHost,
+  VOICE_MEMORY_BUDGET_BYTES,
+} from "@t3tools/contracts";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
@@ -9,9 +14,14 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
-import { beforeEach, expect, vi } from "vite-plus/test";
+import { afterEach, beforeEach, expect, vi } from "vite-plus/test";
 
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+
+import * as ServerConfig from "../config.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { initialTessEntityStoredState, TessEntityStore } from "../tess/entity/TessEntityStore.ts";
 import { SYSTEM_TTS_MODEL_ID } from "./ttsModel.ts";
 import * as TtsModelStore from "./TtsModelStore.ts";
 import * as TtsService from "./TtsService.ts";
@@ -82,27 +92,154 @@ const storeLayer = Layer.succeed(
   }),
 );
 
+const peerResolution = {
+  link: {},
+  url: "https://peer.example.test",
+  token: "peer-token",
+  capabilities: {
+    microphone: false,
+    camera: false,
+    screen: false,
+    touchId: false,
+    localModels: true,
+    foregroundComputerControl: false,
+    backgroundWorkspace: true,
+    visibleBrowser: false,
+    headlessBrowser: true,
+    workers: true,
+  },
+} as unknown as PeerLinks.ResolvedPeerLink;
+
+const layerHttp = (
+  responses: ReadonlyArray<Response>,
+  calls: HttpClientRequest.HttpClientRequest[],
+) => {
+  const remaining = [...responses];
+  return Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) => {
+      calls.push(request);
+      return Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          remaining.shift() ?? new Response("no more scripted replies", { status: 500 }),
+        ),
+      );
+    }),
+  );
+};
+
 const makeLayer = (
   platform: NodeJS.Platform = "darwin",
+  settingsOverrides: Parameters<typeof ServerSettings.layerTest>[0] = {},
+  httpLayer: Layer.Layer<HttpClient.HttpClient> = layerHttp([], []),
   flags: Partial<FeatureFlags.FeatureFlagValues> = {},
-  settings: Parameters<typeof ServerSettings.layerTest>[0] = {},
 ) => {
+  const serverConfig = ServerConfig.layerTest(process.cwd(), { prefix: "t3-tts-offload-" }).pipe(
+    Layer.provide(NodeServices.layer),
+  );
   const base = Layer.mergeAll(
     NodeServices.layer,
+    serverConfig,
     VoiceMemoryCoordinator.layer,
     FeatureFlags.layerTest(flags),
     storeLayer,
+    httpLayer,
+    Layer.mock(PeerLinks.PeerLinks)({
+      resolve: () => Effect.succeed(peerResolution),
+      recordOutcome: () => Effect.void,
+    }),
     ServerSettings.layerTest({
       ttsModelId: DEFAULT_TTS_MODEL_ID,
       ttsVoiceId: "af_heart",
       ttsRate: 1.0,
       ttsModelUnloadTimeout: "min_2",
-      ...settings,
+      ...settingsOverrides,
     }),
     Layer.succeed(HostProcess.Platform, platform),
   );
   return TtsService.layer.pipe(Layer.provideMerge(base));
 };
+
+const host = (
+  hostId: string,
+  options?: { approved?: boolean; reachable?: boolean; tierReady?: boolean },
+): TessEntityHost => ({
+  hostId,
+  environmentId: EnvironmentId.make(hostId),
+  kind: "server",
+  label: hostId,
+  urls: [],
+  capabilities: {
+    microphone: false,
+    camera: false,
+    screen: false,
+    touchId: false,
+    localModels: true,
+    foregroundComputerControl: false,
+    backgroundWorkspace: true,
+    visibleBrowser: false,
+    headlessBrowser: true,
+    workers: true,
+  },
+  lastSeenAt: "2026-12-05T00:00:00.000Z",
+  stateVersion: 1,
+  reachable: options?.reachable ?? true,
+  resources: {
+    cpuPercent: 10,
+    memoryPercent: 20,
+    load1: 0,
+    load5: 0,
+    load15: 0,
+    sampledAt: "2026-12-05T00:00:00.000Z",
+  },
+  machineSetup: {
+    state: "ready",
+    approved: options?.approved ?? true,
+    installed: true,
+    versionCompatible: true,
+    homeCreated: true,
+    models: [],
+    ttsTiers: [
+      {
+        tierId: "local-low",
+        label: "Low memory local",
+        ready: options?.tierReady ?? true,
+        activeModelId: "kokoro-onnx-compat",
+        reasons: [],
+      },
+    ],
+    steps: [],
+    installPlan: [],
+    detail: null,
+    updatedAt: "2026-12-05T00:00:00.000Z",
+  },
+});
+
+const writeOffloadEntityState = Effect.gen(function* () {
+  const config = yield* ServerConfig.ServerConfig;
+  const store = new TessEntityStore(`${config.stateDir}/tess/entity/entity-store.json`);
+  yield* Effect.sync(() =>
+    store.write({
+      ...initialTessEntityStoredState({
+        localHostId: "local",
+        nowIso: "2026-12-05T00:00:00.000Z",
+      }),
+      hosts: [host("local"), host("peer")],
+    }),
+  );
+});
+
+const hostPlacementSettings = {
+  tessModelPlacement: {
+    mind: { mode: "local" as const, hostId: null },
+    tts: { mode: "host" as const, hostId: "peer" },
+  },
+};
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -204,6 +341,64 @@ it.effect("cancels in-flight TTS synthesis immediately on barge-in interruption"
   }).pipe(Effect.provide(makeLayer("darwin"))),
 );
 
+it.effect("routes the single tts_output contract through the low-tier registry candidate", () =>
+  Effect.gen(function* () {
+    mocks.installedFiles.add("kokoro-82m-v1.0-q8f16.onnx");
+    mocks.installedFiles.add("kokoro-af_heart.bin");
+    const tts = yield* TtsService.TtsService;
+    const audio = yield* tts.synthesize({ text: "Tiered hello.", tierId: "local-low" });
+    expect(audio).toEqual(mocks.wav);
+    expect(mocks.workerSynthesize).toHaveBeenCalledWith({
+      text: "Tiered hello.",
+      voiceId: "af_heart",
+      voicePath: "/mock/tts/kokoro-af_heart.bin",
+      rate: 1.0,
+    });
+  }).pipe(Effect.provide(makeLayer("darwin"))),
+);
+
+it.effect(
+  "routes expressive cloud speech through provider adapters without exposing provider choice",
+  () =>
+    Effect.gen(function* () {
+      const cloudAudio = new Uint8Array([0x49, 0x44, 0x33, 4, 5]);
+      const fetchMock = vi.fn(async () => new Response(cloudAudio, { status: 200 }));
+      vi.stubGlobal("fetch", fetchMock);
+      const tts = yield* TtsService.TtsService;
+
+      const audio = yield* tts.synthesize({
+        text: "A warmer hello.",
+        tierId: "cloud-expressive",
+        direction: "warm",
+      });
+
+      expect(audio).toEqual(cloudAudio);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0]! as unknown as [string, { body: string }];
+      expect(url).toContain("/v1/text-to-speech/");
+      expect(JSON.parse(init.body)).toMatchObject({
+        text: "A warmer hello.",
+        model_id: "eleven_v4_turbo",
+      });
+      expect(mocks.loadNativeTtsWorker).not.toHaveBeenCalled();
+    }).pipe(
+      Effect.provide(
+        makeLayer("darwin", {
+          cloudSpeechCredentials: { eleven: "eleven-key" },
+        }),
+      ),
+    ),
+);
+
+it.effect("refuses a registered tier that has no installed runtime adapter yet", () =>
+  Effect.gen(function* () {
+    const tts = yield* TtsService.TtsService;
+    const exit = yield* Effect.exit(tts.synthesize({ text: "Hello.", tierId: "local-high" }));
+    expect(Exit.isFailure(exit)).toBe(true);
+    expect(mocks.loadNativeTtsWorker).not.toHaveBeenCalled();
+  }).pipe(Effect.provide(makeLayer("darwin"))),
+);
+
 it.effect("allows selecting the zero-RAM system voice model explicitly", () =>
   Effect.gen(function* () {
     const tts = yield* TtsService.TtsService;
@@ -229,9 +424,7 @@ it.effect("hides experimental expressive engines and never starts their sidecars
 
     yield* tts.synthesize({ text: "Do not load hidden weights." });
     expect(mocks.pythonStart).not.toHaveBeenCalled();
-  }).pipe(
-    Effect.provide(makeLayer("darwin", {}, { ttsModelId: "ResembleAI/chatterbox-nano-mlx" })),
-  ),
+  }).pipe(Effect.provide(makeLayer("darwin", { ttsModelId: "ResembleAI/chatterbox-nano-mlx" }))),
 );
 
 it.effect("exposes experimental expressive engines only when the development flag is on", () =>
@@ -240,7 +433,7 @@ it.effect("exposes experimental expressive engines only when the development fla
     const modelIds = (yield* tts.models).models.map((model) => model.id);
     expect(modelIds).toContain("ResembleAI/chatterbox-nano-mlx");
     expect(modelIds).toContain("mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit");
-  }).pipe(Effect.provide(makeLayer("darwin", { experimentalExpressiveTts: true }))),
+  }).pipe(Effect.provide(makeLayer("darwin", {}, undefined, { experimentalExpressiveTts: true }))),
 );
 
 it.effect("passes a bounded render plan to the Kokoro worker for private speech direction", () =>
@@ -287,4 +480,79 @@ it.effect("omits the render plan when direction control is disabled", () =>
     const input = mocks.workerSynthesize.mock.calls[0]?.[0] as { renderPlan?: unknown };
     expect(input.renderPlan).toBeUndefined();
   }).pipe(Effect.provide(makeLayer("darwin"))),
+);
+
+const runSpeechWithHttp = <A, E, R>(
+  responses: ReadonlyArray<Response>,
+  body: (calls: ReadonlyArray<HttpClientRequest.HttpClientRequest>) => Effect.Effect<A, E, R>,
+) => {
+  const calls: HttpClientRequest.HttpClientRequest[] = [];
+  return body(calls).pipe(
+    Effect.provide(makeLayer("darwin", hostPlacementSettings, layerHttp(responses, calls))),
+  );
+};
+
+it.effect("synthesizes on the approved peer when voice placement names it", () =>
+  runSpeechWithHttp(
+    [
+      new Response(JSON.stringify({ audioBase64: Buffer.from(mocks.wav).toString("base64") }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    ],
+    (calls) =>
+      Effect.gen(function* () {
+        yield* writeOffloadEntityState;
+        const tts = yield* TtsService.TtsService;
+
+        const audio = yield* tts.synthesize({ text: "Peer hello.", tierId: "local-low" });
+
+        expect(audio).toEqual(mocks.wav);
+        expect(calls).toHaveLength(1);
+        expect(calls[0]?.url).toBe("https://peer.example.test/api/tess/entity/peer/tts-synthesize");
+        expect(calls[0]?.headers.authorization).toBe("Bearer peer-token");
+        const body =
+          calls[0]?.body._tag === "Uint8Array"
+            ? JSON.parse(new TextDecoder().decode(calls[0].body.body))
+            : null;
+        expect(body).toEqual({
+          request: { text: "Peer hello.", tierId: "local-low" },
+        });
+        expect(mocks.synthesizeWithMacOsSay).not.toHaveBeenCalled();
+        expect(mocks.loadNativeTtsWorker).not.toHaveBeenCalled();
+      }),
+  ),
+);
+
+it.effect("falls back to local speech synthesis when the approved peer refuses", () =>
+  runSpeechWithHttp([new Response("busy", { status: 503 })], (calls) =>
+    Effect.gen(function* () {
+      yield* writeOffloadEntityState;
+      const tts = yield* TtsService.TtsService;
+
+      const audio = yield* tts.synthesize({ text: "Local recovery.", tierId: "local-low" });
+
+      expect(audio).toEqual(mocks.wav);
+      expect(calls).toHaveLength(1);
+      expect(mocks.synthesizeWithMacOsSay).toHaveBeenCalledTimes(1);
+    }),
+  ),
+);
+
+it.effect("disableOffload keeps speech synthesis local even when placement names a peer", () =>
+  runSpeechWithHttp([new Response("unused", { status: 500 })], (calls) =>
+    Effect.gen(function* () {
+      yield* writeOffloadEntityState;
+      const tts = yield* TtsService.TtsService;
+
+      const audio = yield* tts.synthesize(
+        { text: "Forced local.", tierId: "local-low" },
+        { disableOffload: true },
+      );
+
+      expect(audio).toEqual(mocks.wav);
+      expect(calls).toHaveLength(0);
+      expect(mocks.synthesizeWithMacOsSay).toHaveBeenCalledTimes(1);
+    }),
+  ),
 );

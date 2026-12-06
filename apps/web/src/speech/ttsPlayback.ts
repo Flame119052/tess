@@ -20,6 +20,7 @@ type TtsSpeechUnit = {
   readonly text: string;
   readonly rate: number;
   readonly pauseBeforeMs: number;
+  readonly direction: string;
 };
 
 function speechUnits(text: string, baseRate: number): readonly TtsSpeechUnit[] {
@@ -31,6 +32,7 @@ function speechUnits(text: string, baseRate: number): readonly TtsSpeechUnit[] {
         text: sentence,
         rate: kokoro.speed,
         pauseBeforeMs: index === 0 ? kokoro.pauseBeforeMs : 0,
+        direction: segment.tone,
       });
     });
   }
@@ -187,7 +189,7 @@ export class TtsPlaybackController {
             text: unit.text,
             ...(options.voiceId ? { voiceId: options.voiceId } : {}),
             rate: unit.rate,
-            ...(options.direction ? { direction: options.direction } : {}),
+            direction: options.direction || unit.direction,
           },
           () => !controller.signal.aborted,
         ),
@@ -257,7 +259,7 @@ export class TtsPlaybackController {
             text: unit.text,
             ...(options.voiceId ? { voiceId: options.voiceId } : {}),
             rate: unit.rate,
-            ...(direction ? { direction } : {}),
+            direction: direction || unit.direction,
           },
           () => !controller.signal.aborted,
         ),

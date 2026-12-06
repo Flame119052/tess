@@ -1,0 +1,269 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { it } from "@effect/vitest";
+import { EnvironmentId, type TessEntityHost } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { expect } from "vite-plus/test";
+
+import * as ServerConfig from "../config.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { initialTessEntityStoredState, TessEntityStore } from "./entity/TessEntityStore.ts";
+import * as TessModelClient from "./TessModelClient.ts";
+
+const capabilities: TessEntityHost["capabilities"] = {
+  microphone: false,
+  camera: false,
+  screen: false,
+  touchId: false,
+  localModels: true,
+  foregroundComputerControl: false,
+  backgroundWorkspace: true,
+  visibleBrowser: false,
+  headlessBrowser: true,
+  workers: true,
+};
+
+const peerResolution = {
+  link: {},
+  url: "https://peer.example.test",
+  token: "peer-token",
+  capabilities,
+} as unknown as PeerLinks.ResolvedPeerLink;
+
+const host = (hostId: string): TessEntityHost => ({
+  hostId,
+  environmentId: EnvironmentId.make(hostId),
+  kind: "server",
+  label: hostId,
+  urls: [],
+  capabilities,
+  lastSeenAt: "2026-12-05T00:00:00.000Z",
+  stateVersion: 1,
+  reachable: true,
+  resources: {
+    cpuPercent: 10,
+    memoryPercent: 20,
+    load1: 0,
+    load5: 0,
+    load15: 0,
+    sampledAt: "2026-12-05T00:00:00.000Z",
+  },
+  machineSetup: {
+    state: "ready",
+    approved: true,
+    installed: true,
+    versionCompatible: true,
+    homeCreated: true,
+    models: [],
+    ttsTiers: [],
+    steps: [],
+    installPlan: [],
+    detail: null,
+    updatedAt: "2026-12-05T00:00:00.000Z",
+  },
+});
+
+const layerHttp = (
+  responses: ReadonlyArray<Response>,
+  calls: HttpClientRequest.HttpClientRequest[],
+) => {
+  const remaining = [...responses];
+  return Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) => {
+      calls.push(request);
+      return Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          remaining.shift() ?? new Response("no more scripted replies", { status: 500 }),
+        ),
+      );
+    }),
+  );
+};
+
+const makeLayer = (
+  httpLayer: Layer.Layer<HttpClient.HttpClient>,
+  placementMode: "local" | "host" = "host",
+) => {
+  const serverConfig = ServerConfig.layerTest(process.cwd(), { prefix: "t3-model-offload-" }).pipe(
+    Layer.provide(NodeServices.layer),
+  );
+  const base = Layer.mergeAll(
+    NodeServices.layer,
+    serverConfig,
+    httpLayer,
+    Layer.mock(PeerLinks.PeerLinks)({
+      resolve: () => Effect.succeed(peerResolution),
+      recordOutcome: () => Effect.void,
+    }),
+    ServerSettings.layerTest({
+      tessModelPlacement: {
+        mind: { mode: placementMode, hostId: placementMode === "host" ? "peer" : null },
+        tts: { mode: "local", hostId: null },
+      },
+    }),
+  );
+  return TessModelClient.layer.pipe(Layer.provideMerge(base));
+};
+
+const writeOffloadEntityState = Effect.gen(function* () {
+  const config = yield* ServerConfig.ServerConfig;
+  const store = new TessEntityStore(`${config.stateDir}/tess/entity/entity-store.json`);
+  yield* Effect.sync(() =>
+    store.write({
+      ...initialTessEntityStoredState({
+        localHostId: "local",
+        nowIso: "2026-12-05T00:00:00.000Z",
+      }),
+      hosts: [host("local"), host("peer")],
+    }),
+  );
+});
+
+const chatRequest: TessModelClient.TessModelChatRequest = {
+  providerMode: "openai-compatible",
+  baseUrl: "https://models.example.test/v1",
+  apiKey: "local-model-key",
+  model: "test-model",
+  systemPrompt: "Answer briefly.",
+  messages: [{ role: "user", content: "hello" }],
+  tools: [],
+};
+
+const sseBody = (frames: ReadonlyArray<unknown>) =>
+  frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join("");
+
+const sseResponse = (frames: ReadonlyArray<unknown>, status = 200) =>
+  new Response(sseBody(frames), {
+    status,
+    headers: { "content-type": "text/event-stream" },
+  });
+
+const peerFrames = (text: string): ReadonlyArray<unknown> => [
+  { type: "text_delta", text },
+  { type: "finish", finishReason: "stop" },
+];
+
+const openAiFrames = (text: string): ReadonlyArray<unknown> => [
+  { choices: [{ delta: { content: text } }] },
+  { choices: [{ delta: {}, finish_reason: "stop" }] },
+];
+
+const collectChat = (
+  client: TessModelClient.TessModelClient["Service"],
+  request: TessModelClient.TessModelChatRequest = chatRequest,
+) => Stream.runCollect(client.streamChat(request)).pipe(Effect.map(Array.from));
+
+const runWithHttp = <A, E, R>(
+  responses: ReadonlyArray<Response>,
+  body: (calls: ReadonlyArray<HttpClientRequest.HttpClientRequest>) => Effect.Effect<A, E, R>,
+) => {
+  const calls: HttpClientRequest.HttpClientRequest[] = [];
+  return body(calls).pipe(Effect.provide(makeLayer(layerHttp(responses, calls))));
+};
+
+it.effect(
+  "streams mind inference from the approved peer without exposing local provider secrets",
+  () =>
+    runWithHttp([sseResponse(peerFrames("peer answer"))], (calls) =>
+      Effect.gen(function* () {
+        yield* writeOffloadEntityState;
+        const client = yield* TessModelClient.TessModelClient;
+
+        const chunks = yield* collectChat(client);
+
+        expect(chunks).toEqual([
+          { type: "text_delta", text: "peer answer" },
+          { type: "finish", finishReason: "stop" },
+        ]);
+        expect(calls).toHaveLength(1);
+        expect(calls[0]?.url).toBe("https://peer.example.test/api/tess/entity/peer/model-stream");
+        expect(calls[0]?.headers.authorization).toBe("Bearer peer-token");
+        const body =
+          calls[0]?.body._tag === "Uint8Array"
+            ? (JSON.parse(new TextDecoder().decode(calls[0].body.body)) as Record<string, unknown>)
+            : null;
+        expect(body).not.toHaveProperty("apiKey");
+        expect(body).not.toHaveProperty("baseUrl");
+        expect(body).toMatchObject({ model: "test-model", systemPrompt: "Answer briefly." });
+      }),
+    ),
+);
+
+it.effect("falls back to the local model when the peer refuses before streaming", () =>
+  runWithHttp(
+    [new Response("busy", { status: 503 }), sseResponse(openAiFrames("local answer"))],
+    (calls) =>
+      Effect.gen(function* () {
+        yield* writeOffloadEntityState;
+        const client = yield* TessModelClient.TessModelClient;
+
+        const chunks = yield* collectChat(client);
+
+        expect(chunks).toContainEqual({ type: "text_delta", text: "local answer" });
+        expect(calls).toHaveLength(2);
+        expect(calls[1]?.url).toBe("https://models.example.test/v1/chat/completions");
+      }),
+  ),
+);
+
+it.effect("falls back locally when the peer stream errors before its first token", () =>
+  runWithHttp(
+    [
+      sseResponse([{ type: "error", detail: "peer model unavailable" }]),
+      sseResponse(openAiFrames("local recovery")),
+    ],
+    (calls) =>
+      Effect.gen(function* () {
+        yield* writeOffloadEntityState;
+        const client = yield* TessModelClient.TessModelClient;
+
+        const chunks = yield* collectChat(client);
+
+        expect(chunks).toContainEqual({ type: "text_delta", text: "local recovery" });
+        expect(calls).toHaveLength(2);
+      }),
+  ),
+);
+
+it.effect("does not retry locally after peer tokens have already started", () =>
+  runWithHttp(
+    [
+      sseResponse([
+        { type: "text_delta", text: "partial" },
+        { type: "error", detail: "peer crashed" },
+      ]),
+      sseResponse(openAiFrames("duplicate local answer")),
+    ],
+    (calls) =>
+      Effect.gen(function* () {
+        yield* writeOffloadEntityState;
+        const client = yield* TessModelClient.TessModelClient;
+
+        const exit = yield* Effect.exit(collectChat(client));
+
+        expect(Exit.isFailure(exit)).toBe(true);
+        expect(calls).toHaveLength(1);
+      }),
+  ),
+);
+
+it.effect("disableOffload keeps even an approved placement on the local model", () =>
+  runWithHttp([sseResponse(openAiFrames("forced local"))], (calls) =>
+    Effect.gen(function* () {
+      yield* writeOffloadEntityState;
+      const client = yield* TessModelClient.TessModelClient;
+
+      const chunks = yield* collectChat(client, { ...chatRequest, disableOffload: true });
+
+      expect(chunks).toContainEqual({ type: "text_delta", text: "forced local" });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.url).toBe("https://models.example.test/v1/chat/completions");
+    }),
+  ),
+);

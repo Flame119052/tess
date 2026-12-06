@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { T, useGT } from "gt-react";
 import { RefreshCwIcon } from "lucide-react";
 
+import { tessEntityMachineReady } from "@t3tools/contracts";
 import type {
   TessEntityAuditEntry,
   TessEntityAuthStatus,
@@ -58,6 +59,7 @@ export function TessMachinesSettings() {
   const [password, setPassword] = useState("");
   const [totpSecret, setTotpSecret] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const gt = useGT();
 
@@ -99,6 +101,7 @@ export function TessMachinesSettings() {
 
   const act = async (operation: () => Promise<unknown>) => {
     setBusy(true);
+    setAuthNotice(null);
     try {
       await operation();
       await refresh();
@@ -116,12 +119,13 @@ export function TessMachinesSettings() {
       await post("/api/tess/entity/auth/register", {
         challengeId: challenge.challengeId,
         method: totpSecret.trim() ? "password_totp" : "password",
-        relyingPartyId: window.location.hostname,
+        relyingPartyId: challenge.relyingPartyId ?? window.location.hostname,
         password,
         ...(totpSecret.trim() ? { totpSecret: totpSecret.trim() } : {}),
       });
       setPassword("");
       setTotpSecret("");
+      setAuthNotice(gt("Fallback password saved on Tess's active machine."));
     });
 
   const setupPasskey = () =>
@@ -131,10 +135,11 @@ export function TessMachinesSettings() {
         action: "tess-entity-auth-register",
       });
       const challengeBytes = new TextEncoder().encode(challenge.nonce);
+      const relyingPartyId = challenge.relyingPartyId ?? window.location.hostname;
       const credential = (await navigator.credentials.create({
         publicKey: {
           challenge: challengeBytes,
-          rp: { name: "T3 Code" },
+          rp: { name: "T3 Code", id: relyingPartyId },
           user: {
             id: crypto.getRandomValues(new Uint8Array(32)),
             name: "tess-owner",
@@ -153,13 +158,20 @@ export function TessMachinesSettings() {
       await post("/api/tess/entity/auth/register", {
         challengeId: challenge.challengeId,
         method: "passkey",
-        relyingPartyId: window.location.hostname,
+        relyingPartyId,
         passkeyAttestation: {
           credentialId: credential.id,
           clientDataJSON: base64(response.clientDataJSON),
           attestationObject: base64(response.attestationObject),
         },
       });
+      setAuthNotice(
+        relyingPartyId.endsWith(".ts.net")
+          ? gt("Passkey registered for this tailnet. Test passkey is ready.")
+          : gt(
+              "Passkey registered for this exact address. To use one passkey across machines, open Tess at her Tailscale machine address and register there.",
+            ),
+      );
     });
 
   const testPasskey = () =>
@@ -168,25 +180,31 @@ export function TessMachinesSettings() {
       const challenge = await post("/api/tess/entity/auth/challenge", {
         action: "tess-entity-auth-test",
       });
+      const relyingPartyId = challenge.relyingPartyId ?? window.location.hostname;
       const credential = (await navigator.credentials.get({
         publicKey: {
           challenge: new TextEncoder().encode(challenge.nonce),
+          rpId: relyingPartyId,
           userVerification: "required",
         },
       })) as PublicKeyCredential | null;
       if (credential === null) throw new Error("Passkey verification was cancelled.");
       const response = credential.response as AuthenticatorAssertionResponse;
-      await post("/api/tess/entity/auth/verify", {
+      const verified = (await post("/api/tess/entity/auth/verify", {
         challengeId: challenge.challengeId,
         method: "passkey",
-        relyingPartyId: window.location.hostname,
+        relyingPartyId,
         passkeyAssertion: {
           credentialId: credential.id,
           clientDataJSON: base64(response.clientDataJSON),
           authenticatorData: base64(response.authenticatorData),
           signature: base64(response.signature),
         },
-      });
+      })) as { approved?: boolean; refusal?: string | null };
+      if (verified.approved !== true) {
+        throw new Error(verified.refusal ?? "The passkey was not approved.");
+      }
+      setAuthNotice(gt("Passkey verified on Tess's active machine."));
     });
 
   const pairNode = (node: TessEntityTailscaleNode) =>
@@ -249,7 +267,18 @@ export function TessMachinesSettings() {
       }
     });
 
+  const setHostApproval = (host: TessEntityHost, approved: boolean) =>
+    act(() =>
+      post(`/api/tess/entity/host/${approved ? "approve" : "unapprove"}`, { hostId: host.hostId }),
+    );
+
   const knownNodeIds = new Set(hosts.map((host) => host.tailscaleNodeId).filter(Boolean));
+  const failoverCandidates = hosts.filter(
+    (host) => host.voter !== false && tessEntityMachineReady(host.machineSetup),
+  );
+  const failoverHostId = status?.policy?.failoverHostId ?? null;
+  const failoverHost =
+    failoverHostId === null ? undefined : hosts.find((host) => host.hostId === failoverHostId);
   const capabilityNames = (host: TessEntityHost) =>
     Object.entries(host.capabilities)
       .filter(([, enabled]) => enabled)
@@ -305,6 +334,47 @@ export function TessMachinesSettings() {
             />
             <T>Delay shutdown while Tess is active</T>
           </label>
+        </div>
+        <div className="mt-4 max-w-xl">
+          <label className="text-sm font-medium" htmlFor="tess-failover-box">
+            <T>Always-on failover box</T>
+          </label>
+          <select
+            id="tess-failover-box"
+            className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
+            value={status?.policy?.failoverHostId ?? ""}
+            disabled={busy || status === null}
+            onChange={(event) =>
+              void act(() =>
+                post("/api/tess/entity/policy", {
+                  failoverHostId: event.target.value === "" ? null : event.target.value,
+                }),
+              )
+            }
+          >
+            <option value="">{gt("No dedicated failover box")}</option>
+            {failoverCandidates.map((host) => (
+              <option key={host.hostId} value={host.hostId}>
+                {host.label}
+              </option>
+            ))}
+          </select>
+          <p className="mt-1 text-xs text-muted-foreground">
+            <T>
+              The active machine continuously syncs Tess to this box first. If the active machine
+              drops, the box resumes her latest copy; when the machine returns, it can bring Tess
+              back without losing offline turns.
+            </T>
+          </p>
+          {failoverHost === undefined ? null : (
+            <p className="mt-1 text-xs text-muted-foreground">
+              {failoverHost.lastStateSyncAt
+                ? gt("Last synced {time}", {
+                    time: new Date(failoverHost.lastStateSyncAt).toLocaleString(),
+                  })
+                : gt("Not synced yet")}
+            </p>
+          )}
         </div>
         <p className="mt-2 text-xs text-muted-foreground">
           <T>Automatic moves never start while Tess is actively replying. Pins always win.</T>
@@ -379,7 +449,7 @@ export function TessMachinesSettings() {
                       <div className="mb-3 rounded-md border bg-background p-2">
                         <p>
                           {gt(
-                            "Install Tess on {hostName}: download T3 Code on that machine, install and start it there, then return here. Tess is never installed remotely.",
+                            "Install Tess on {hostName}: download T3 Code on that machine, install and start it there, then return here. Approving a machine installs or updates Tess there and downloads her local models.",
                             { hostName: node.hostName },
                           )}
                         </p>
@@ -397,7 +467,8 @@ export function TessMachinesSettings() {
                       <T>
                         Pairing is confirmed on both machines. On the other computer, open T3 Code's
                         Connections settings or run `t3 pair`, copy the pairing code, and enter it
-                        here. Tess is never installed remotely.
+                        here. Approving a machine installs or updates Tess there and downloads her
+                        local models.
                       </T>
                     </p>
                     {node.online ? (
@@ -479,13 +550,41 @@ export function TessMachinesSettings() {
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={busy || active || !host.reachable}
+                      disabled={
+                        busy ||
+                        active ||
+                        !host.reachable ||
+                        !tessEntityMachineReady(host.machineSetup)
+                      }
                       onClick={() =>
                         void act(() => post("/api/tess/entity/move", { targetHostId: host.hostId }))
                       }
                     >
-                      <T>Move here</T>
+                      {status?.localHostId === host.hostId ? (
+                        <T>Bring Tess back here</T>
+                      ) : (
+                        <T>Move here</T>
+                      )}
                     </Button>
+                    {host.machineSetup?.approved === true ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => void setHostApproval(host, false)}
+                      >
+                        <T>Unapprove</T>
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy || (!host.reachable && status?.localHostId !== host.hostId)}
+                        onClick={() => void setHostApproval(host, true)}
+                      >
+                        <T>Approve and set up</T>
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       variant="ghost"
@@ -517,6 +616,74 @@ export function TessMachinesSettings() {
                   {host.installState ?? gt("paired")} · {gt("voter")}{" "}
                   {host.voter === false ? gt("no") : gt("yes")} ·{" "}
                   {capabilityNames(host) || gt("no interactive devices")}
+                </div>
+                <div className="mt-3 rounded-md bg-muted/40 p-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span className="font-medium">
+                      {tessEntityMachineReady(host.machineSetup) ? (
+                        <T>Ready for Tess</T>
+                      ) : host.machineSetup?.state === "setting_up" ? (
+                        <T>Setting up</T>
+                      ) : host.machineSetup?.state === "setup_failed" ? (
+                        <T>Setup failed</T>
+                      ) : (
+                        <T>Not approved</T>
+                      )}
+                    </span>
+                    <span>
+                      <T>Install</T>: {host.machineSetup?.installed ? gt("yes") : gt("no")}
+                    </span>
+                    <span>
+                      <T>Compatible</T>:{" "}
+                      {host.machineSetup?.versionCompatible ? gt("yes") : gt("no")}
+                    </span>
+                    <span>
+                      <T>Home</T>: {host.machineSetup?.homeCreated ? gt("yes") : gt("no")}
+                    </span>
+                    <span>
+                      <T>Models</T>:{" "}
+                      {host.machineSetup
+                        ? host.machineSetup.models
+                            .filter((model) => model.installed)
+                            .map((model) => model.label)
+                            .join(", ") || gt("none")
+                        : gt("unknown")}
+                    </span>
+                    <span>
+                      <T>TTS tiers</T>:{" "}
+                      {host.machineSetup
+                        ? host.machineSetup.ttsTiers
+                            .map(
+                              (tier) =>
+                                `${tier.label}: ${tier.ready ? gt("ready") : gt("not ready")}`,
+                            )
+                            .join(", ") || gt("unknown")
+                        : gt("unknown")}
+                    </span>
+                  </div>
+                  {host.machineSetup?.steps.some((step) => step.state !== "pending") ? (
+                    <div className="mt-2 grid gap-1 md:grid-cols-2">
+                      {host.machineSetup.steps.map((step) => (
+                        <div key={step.id} className="flex items-center gap-2">
+                          <span
+                            className={
+                              step.state === "completed"
+                                ? "text-success"
+                                : step.state === "failed"
+                                  ? "text-destructive"
+                                  : "text-muted-foreground"
+                            }
+                          >
+                            {step.state === "completed" ? "✓" : step.state === "failed" ? "×" : "•"}
+                          </span>
+                          <span>{step.label}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                  {host.machineSetup?.detail ? (
+                    <p className="mt-2 text-muted-foreground">{host.machineSetup.detail}</p>
+                  ) : null}
                 </div>
               </div>
             );
@@ -574,6 +741,11 @@ export function TessMachinesSettings() {
           )}{" "}
           {auth?.totpEnabled ? <T>TOTP is enabled.</T> : null}
         </p>
+        {authNotice ? (
+          <p className="mb-3 rounded-md border border-primary/30 bg-primary/10 p-3 text-sm">
+            {authNotice}
+          </p>
+        ) : null}
         <div className="grid max-w-xl gap-2">
           <input
             className="rounded-md border bg-background px-3 py-2 text-sm"

@@ -43,6 +43,7 @@ import {
 import {
   modelPreferencesMigrationPatch,
   resolveModelPreferences,
+  resolveTessEnvironmentSettings,
 } from "@t3tools/shared/serverSettings";
 import * as Equal from "effect/Equal";
 import * as Struct from "effect/Struct";
@@ -339,10 +340,11 @@ export function mergeEnvironmentSettings(
   clientSettings: ClientSettings,
 ): UnifiedSettings {
   // Older untyped adapters can return retired client keys; server values must win.
+  const effectiveServerSettings = resolveTessEnvironmentSettings(serverSettings);
   return {
     ...clientSettings,
-    ...serverSettings,
-    ...resolveModelPreferences(serverSettings, clientSettings),
+    ...effectiveServerSettings,
+    ...resolveModelPreferences(effectiveServerSettings, clientSettings),
   };
 }
 

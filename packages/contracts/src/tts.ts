@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { SpeechModelUnloadTimeout } from "./speech.ts";
+import { TtsOutputTierId } from "./modelRegistry.ts";
 
 export const TtsModelId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160));
 export type TtsModelId = typeof TtsModelId.Type;
@@ -146,8 +147,10 @@ export const EnvironmentTtsEvent = Schema.Struct({
 });
 export type EnvironmentTtsEvent = typeof EnvironmentTtsEvent.Type;
 
+/** The single `tts_output` request contract. Tier is data-driven; clients do not name engines. */
 export const EnvironmentTtsSynthesizeRequest = Schema.Struct({
   text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_000)),
+  tierId: Schema.optionalKey(TtsOutputTierId),
   voiceId: Schema.optionalKey(TtsVoiceId),
   rate: Schema.optionalKey(TtsRate),
   modelId: Schema.optionalKey(TtsModelId),

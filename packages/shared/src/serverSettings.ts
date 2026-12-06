@@ -1,4 +1,9 @@
-import type { ModelPreferences } from "@t3tools/contracts/settings";
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  DEFAULT_SERVER_SETTINGS,
+  type ClientSettings,
+  type ModelPreferences,
+} from "@t3tools/contracts/settings";
 import {
   DEFAULT_MODEL_BY_PROVIDER,
   DEFAULT_TEXT_GENERATION_MODEL,
@@ -383,6 +388,10 @@ function patchedIdleCompaction(
   return globalIdleCompaction(current) === "off" ? "off" : "onReturn";
 }
 
+export function resolveTessEnvironmentSettings(settings: ServerSettings): ServerSettings {
+  return { ...settings, ...settings.tessEnvironmentOverrides };
+}
+
 export function applyServerSettingsPatch(
   current: ServerSettings,
   rawPatch: ServerSettingsPatch,
@@ -400,6 +409,7 @@ export function applyServerSettingsPatch(
     backgroundActivityProfile,
     backgroundActivity,
     worktreeCleanup: worktreeCleanupPatch,
+    tessEnvironmentOverrides: tessEnvironmentOverridesPatch,
     // Merged per entry below; its `null` removals must not reach deepMerge.
     usageLimitSources: usageLimitSourcesPatch,
     textGenerators: textGeneratorsPatch,
@@ -600,6 +610,9 @@ export function applyServerSettingsPatch(
           ),
         }
       : {}),
+    ...(tessEnvironmentOverridesPatch !== undefined
+      ? { tessEnvironmentOverrides: tessEnvironmentOverridesPatch }
+      : {}),
     ...(patch.defaultModelSelection !== undefined
       ? { defaultModelSelection: patch.defaultModelSelection }
       : {}),
@@ -692,6 +705,35 @@ export function resolveModelPreferences(
     favorites: settings.favorites ?? legacy.favorites ?? [],
     providerModelPreferences:
       settings.providerModelPreferences ?? legacy.providerModelPreferences ?? {},
+  };
+}
+
+const tessOwnerMigrationKeys = [
+  "tessVoiceHudEnabled",
+  "tessWakeWordEnabled",
+  "tessWakeWordSensitivity",
+  "tessAutoSpeakResponses",
+  "tessFastRuntimeEnabled",
+  "tessVoiceProfile",
+  "tessModelSelection",
+  "ttsRate",
+] as const;
+type TessOwnerMigrationKey = (typeof tessOwnerMigrationKeys)[number];
+
+/** Browser storage used to own these Tess preferences. Non-default values move onto a still-default server once; after that, the server value is the only live source. */
+export function tessOwnerSettingsMigrationPatch(
+  settings: Pick<ServerSettings, "tessOwnerSettingsMigrationRevision" | TessOwnerMigrationKey>,
+  legacy: Pick<ClientSettings, TessOwnerMigrationKey>,
+): ServerSettingsPatch | null {
+  if (settings.tessOwnerSettingsMigrationRevision > 0) return null;
+  const copy = (key: TessOwnerMigrationKey) =>
+    !Object.is(legacy[key], DEFAULT_CLIENT_SETTINGS[key]) &&
+    Object.is(settings[key], DEFAULT_SERVER_SETTINGS[key]);
+  return {
+    tessOwnerSettingsMigrationRevision: 1,
+    ...Object.fromEntries(
+      tessOwnerMigrationKeys.flatMap((key) => (copy(key) ? [[key, legacy[key]]] : [])),
+    ),
   };
 }
 

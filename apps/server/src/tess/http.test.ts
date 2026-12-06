@@ -82,10 +82,12 @@ import * as IdentityVerification from "../identity/IdentityVerificationService.t
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as DirectEndpoints from "../environment/DirectEndpoints.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TessEntityAuthService from "./entity/TessEntityAuthService.ts";
 import * as TessEntityService from "./entity/TessEntityService.ts";
 import * as TessEntityTransport from "./entity/TessEntityTransport.ts";
+import * as TessMachineSetupServiceModule from "./TessMachineSetupService.ts";
 import * as TessHttp from "./http.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessNotificationService from "./TessNotificationService.ts";
@@ -220,6 +222,7 @@ const layerAuth = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
 const layerUnauthenticated = Layer.mock(EnvironmentAuth.EnvironmentAuth)({
   authenticateHttpRequest: () =>
     Effect.fail(new EnvironmentAuth.ServerAuthMissingCredentialError()),
+  authenticateMcpClient: () => Effect.fail(new EnvironmentAuth.ServerAuthMissingCredentialError()),
 });
 
 const layerEntityTransportTest = Layer.succeed(
@@ -242,8 +245,34 @@ const layerEntityTransportTest = Layer.succeed(
         },
         changes: [],
       }),
+    mergeOfflineChanges: () =>
+      Effect.succeed({ accepted: true, mergedSequence: null, reason: null }),
     activate: () => Effect.void,
     deactivate: () => Effect.void,
+    prepareSecretHandoff: () =>
+      Effect.fail(
+        new TessEntityTransport.TessEntityTransportError({
+          hostId: "test-host",
+          operation: "prepareSecretHandoff",
+          detail: "not implemented in the HTTP route test transport",
+        }),
+      ),
+    receiveSecretHandoff: () =>
+      Effect.fail(
+        new TessEntityTransport.TessEntityTransportError({
+          hostId: "test-host",
+          operation: "receiveSecretHandoff",
+          detail: "not implemented in the HTTP route test transport",
+        }),
+      ),
+    machineSetup: () =>
+      Effect.fail(
+        new TessEntityTransport.TessEntityTransportError({
+          hostId: "test-host",
+          operation: "machineSetup",
+          detail: "not implemented in the HTTP route test transport",
+        }),
+      ),
   }),
 );
 
@@ -443,9 +472,12 @@ const withServer = <A, E>(
           FetchHttpClient.layer,
           layerFacePassIdentity,
           Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+          Layer.mock(DirectEndpoints.DirectEndpoints)({}),
           Layer.mock(PeerLinks.PeerLinks)({}),
+          Layer.mock(TessMachineSetupServiceModule.TessMachineSetupService)({}),
         ),
       ),
+      Layer.provideMerge(layerEntityTransportTest),
       // Needs the FileSystem from NodeServices above, so it cannot sit in the same mergeAll.
       Layer.provideMerge(ServerConfig.layerTest(directory, { prefix: "tess-http-entity-" })),
       // `toWebHandler` builds its layer up front, so the handler carries its own host services.
