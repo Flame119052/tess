@@ -13,6 +13,7 @@ import { DevinDriver } from "./driver.ts";
 import { devinUsageReader } from "./devinUsageScan.ts";
 import { devinQuotaWindows } from "./devinUsageLimits.ts";
 import {
+  decodeDevinNativeCatalog,
   emptyDevinModelCatalogState,
   makeDevinModelCatalogStore,
   normalizeDevinLiveConfiguration,
@@ -54,7 +55,7 @@ const configOptions = [
       { value: "lightning", name: "Lightning" },
     ],
   },
-] satisfies ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
+] as const satisfies ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
 
 const modeState = {
   currentModeId: "accept-edits",
@@ -130,6 +131,42 @@ describe("Devin driver", () => {
       assert.equal(live.currentModelId, "swe-2-1");
       assert.deepEqual(live.modelOptionIds, ["thought_level", "speed"]);
       yield* store.learn(live);
+      const nativeCatalog = yield* decodeDevinNativeCatalog(
+        JSON.stringify({
+          families: [
+            {
+              family_uid: "swe-2-1",
+              variants: [
+                { model_uid: "swe-2-1", label: "SWE-2.1" },
+                { model_uid: "swe-2-1-medium", label: "SWE-2.1 Medium" },
+                { model_uid: "swe-2-1-max", label: "SWE-2.1 Max" },
+                { model_uid: "swe-2-1-medium-lightning", label: "SWE-2.1 Ultrafast Medium" },
+              ],
+            },
+            {
+              family_uid: "claude-opus-5-5",
+              variants: [{ model_uid: "claude-opus-5-5-high", label: "Claude Opus 5.5 High" }],
+            },
+          ],
+        }),
+      );
+      yield* store.refreshNative(nativeCatalog);
+      yield* store.learn(
+        normalizeDevinLiveConfiguration(
+          [
+            {
+              ...configOptions[0],
+              currentValue: "swe-2-flash-medium",
+              options: [
+                { value: "swe-2-flash-medium", name: "SWE-2 Flash Medium" },
+                { value: "swe-1-6-slow", name: "SWE-1.6 Slow" },
+              ],
+            },
+          ],
+          modeState,
+        ),
+      );
+      yield* store.refreshNative({ families: [] });
 
       const restarted = yield* makeDevinModelCatalogStore({ cacheDir, instanceId, settings });
       const persisted = yield* restarted.get;
@@ -150,7 +187,22 @@ describe("Devin driver", () => {
       );
       const swe = enriched.models.find((model) => model.slug === "swe-2-1");
       const opus = enriched.models.find((model) => model.slug === "claude-opus-5-5-high");
-      assert.equal(swe?.isDefault, true);
+      const sweMedium = enriched.models.find((model) => model.slug === "swe-2-1-medium");
+      assert.deepEqual(
+        sweMedium?.capabilities?.optionDescriptors?.flatMap((option) =>
+          option.type === "select" && option.id !== "_t3/session-mode"
+            ? [[option.id, option.options.map((choice) => choice.id)]]
+            : [],
+        ),
+        [
+          ["thought_level", ["medium", "max"]],
+          ["speed", ["standard", "ultrafast"]],
+        ],
+      );
+      assert.equal(
+        enriched.models.find((model) => model.slug === "swe-2-flash-medium")?.isDefault,
+        true,
+      );
       assert.deepEqual(
         swe?.capabilities?.optionDescriptors?.map((descriptor) => descriptor.id),
         ["_t3/session-mode", "thought_level", "speed"],
