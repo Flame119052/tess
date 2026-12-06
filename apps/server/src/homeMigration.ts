@@ -54,15 +54,11 @@ const symlinkPointsAtCurrent = (legacy: string, current: string) => {
   }
 };
 
-const migrateDefaultHomeSync = (
-  homeDirectory: string,
-  platform: NodeJS.Platform,
-): "fresh" | "migrated" | "already" => {
-  const { legacy, current, stagingLink } = migrationPaths(homeDirectory);
-  const link = (linkPath: string) =>
-    platform === "win32"
-      ? NodeFS.symlinkSync(current, linkPath, "junction")
-      : NodeFS.symlinkSync(".tess", linkPath, "dir");
+const inspectMigrationPaths = ({
+  legacy,
+  current,
+  stagingLink,
+}: ReturnType<typeof migrationPaths>) => {
   const legacyState = inspectPath(legacy);
   const currentState = inspectPath(current);
   const stagingState = inspectPath(stagingLink);
@@ -75,6 +71,19 @@ const migrateDefaultHomeSync = (
   ) {
     throw new Error(`Cannot repair the Tess home link while ${stagingLink} is occupied.`);
   }
+  return { legacyState, currentState, stagingState };
+};
+
+const migrateDefaultHomeSync = (
+  paths: ReturnType<typeof migrationPaths>,
+  platform: NodeJS.Platform,
+): "fresh" | "migrated" | "already" => {
+  const { legacy, current, stagingLink } = paths;
+  const { legacyState, currentState, stagingState } = inspectMigrationPaths(paths);
+  const link = (linkPath: string) =>
+    platform === "win32"
+      ? NodeFS.symlinkSync(current, linkPath, "junction")
+      : NodeFS.symlinkSync(".tess", linkPath, "dir");
   if (legacyState === "symlink" && symlinkPointsAtCurrent(legacy, current)) {
     if (stagingState === "symlink") NodeFS.unlinkSync(stagingLink);
     return "already";
@@ -102,7 +111,8 @@ export const migrateDefaultHome = Effect.fn("homeMigration.migrateDefaultHome")(
   homeDirectory: string,
 ) {
   const platform = yield* HostProcess.Platform;
-  const { legacy, current, lock } = migrationPaths(homeDirectory);
+  const paths = migrationPaths(homeDirectory);
+  const { legacy, current, lock } = paths;
   const attempt = <A>(tryOperation: () => A) =>
     Effect.try({
       try: tryOperation,
@@ -115,13 +125,15 @@ export const migrateDefaultHome = Effect.fn("homeMigration.migrateDefaultHome")(
   return yield* Effect.scoped(
     Effect.gen(function* () {
       yield* holdServerOwnershipLock(NodePath.join(lock, "server-runtime.json"));
-      if ((yield* attempt(() => inspectPath(legacy))) === "directory") {
-        if ((yield* attempt(() => inspectPath(current))) === "directory") {
+      const { legacyState, currentState } = yield* attempt(() => inspectMigrationPaths(paths));
+      if (legacyState === "directory") {
+        if (currentState === "directory") {
           return yield* new HomeMigrationError({
             reason: `Both ${legacy} and ${current} contain data. Tess left both directories in place.`,
             cause: undefined,
           });
         }
+        const stateDirs = [];
         for (const subdir of ["userdata", "dev"]) {
           const stateDir = NodePath.join(legacy, subdir);
           const state = yield* attempt(() => NodeFS.statSync(stateDir, { throwIfNoEntry: false }));
@@ -132,8 +144,15 @@ export const migrateDefaultHome = Effect.fn("homeMigration.migrateDefaultHome")(
               cause: undefined,
             });
           }
+          stateDirs.push(stateDir);
+        }
+        for (const stateDir of stateDirs) {
           const runtimePath = NodePath.join(stateDir, "server-runtime.json");
-          yield* holdServerOwnershipLock(runtimePath);
+          const acquired = yield* holdServerOwnershipLock(runtimePath).pipe(
+            Effect.as(true),
+            Effect.catchTags({ ServerAlreadyRunningError: () => Effect.succeed(false) }),
+          );
+          if (!acquired) return "busy" as const;
           const runtime = yield* readPersistedServerRuntimeState(runtimePath);
           if (
             Option.isSome(runtime) &&
@@ -147,7 +166,7 @@ export const migrateDefaultHome = Effect.fn("homeMigration.migrateDefaultHome")(
           }
         }
       }
-      return yield* attempt(() => migrateDefaultHomeSync(homeDirectory, platform));
+      return yield* attempt(() => migrateDefaultHomeSync(paths, platform));
     }),
   );
 });

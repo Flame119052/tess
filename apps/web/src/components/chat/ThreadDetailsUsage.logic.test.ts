@@ -1,4 +1,5 @@
 import {
+  EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
@@ -20,9 +21,9 @@ const claude = ProviderDriverKind.make("claudeAgent");
 const codex = ProviderDriverKind.make("codex");
 const instanceId = ProviderInstanceId.make("claudeAgent");
 
-function limitsAt(usedPercent: number): ServerProviderUsageLimits {
+function limitsAt(usedPercent: number, at = checkedAt): ServerProviderUsageLimits {
   return {
-    checkedAt,
+    checkedAt: at,
     windows: [
       {
         id: "five_hour",
@@ -157,6 +158,46 @@ describe("resolveThreadDetailsLimits", () => {
       kind: "pool",
       rows: [{ label: "Session", left: 75, accounts: 1, from: { hubs: ["Hub"], signedIn: false } }],
     });
+  });
+
+  it("uses the newest reading of the thread provider's account across environments", () => {
+    const macId = EnvironmentId.make("mac");
+    const vpsId = EnvironmentId.make("vps");
+    const withEmail = (usageLimits: ServerProviderUsageLimits): ServerProvider => ({
+      ...claudeInstance(usageLimits),
+      auth: { status: "authenticated", email: "same@example.com" },
+    });
+    const local = withEmail(limitsAt(80, "2026-10-30T10:00:00.000Z"));
+    const remote = withEmail(limitsAt(20, "2026-10-30T11:59:00.000Z"));
+    const presentations = new Map([
+      [
+        macId,
+        {
+          entry: { target: { label: "Mac" } },
+          serverConfig: { providers: [local], usageLimitSources: [] },
+        },
+      ],
+      [
+        vpsId,
+        {
+          entry: { target: { label: "VPS" } },
+          serverConfig: { providers: [remote], usageLimitSources: [] },
+        },
+      ],
+    ]);
+    const resolved = resolveThreadDetailsLimits(
+      instanceId,
+      null,
+      [local],
+      [],
+      now,
+      presentations,
+      macId,
+    );
+    expect(resolved?.kind).toBe("instance");
+    if (resolved?.kind !== "instance") return;
+    expect(resolved.limits.checkedAt).toBe("2026-10-30T11:59:00.000Z");
+    expect(resolved.limits.windows[0]?.usedPercent).toBe(20);
   });
 });
 
