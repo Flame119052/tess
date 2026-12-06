@@ -152,7 +152,13 @@ const makeMemoryProvider = (options?: {
 interface Network {
   readonly services: Map<string, TessEntityServiceModule.TessEntityService["Service"]>;
   readonly blocked: Set<string>;
-  afterLeaseVote?: (hostId: string, leaseOwnerId: string) => Effect.Effect<void>;
+  afterLeaseVote?: (
+    hostId: string,
+    leaseOwnerId: string,
+  ) => Effect.Effect<
+    void,
+    TessEntityServiceModule.TessEntityError | TessEntityServiceModule.TessEntityStateProviderError
+  >;
 }
 
 const networkTransport = (network: Network): TessEntityTransportShape => {
