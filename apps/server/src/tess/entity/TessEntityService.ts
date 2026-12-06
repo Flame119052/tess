@@ -1784,6 +1784,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       (host) =>
         sendReplicationTo(host, change?.sequence).pipe(
           Effect.tap(() =>
+            host.hostId === refreshed.policy.failoverHostId &&
             refreshed.membership.voters.includes(host.hostId) &&
             tessEntityMachineReady(host.machineSetup)
               ? syncConnectorSecrets(host)

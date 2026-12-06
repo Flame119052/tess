@@ -596,6 +596,28 @@ describe("TessEntityService", () => {
     ),
   );
 
+  it.effect("syncs connector secrets only to the failover host during routine replication", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        const dell = cluster.byId("dell");
+        yield* activateImac(cluster);
+        yield* imac.service.setPolicy({ failoverHostId: "vps" });
+        const connectorSecret = {
+          secretName: "tess-runtime-YXBpS2V5",
+          valueBase64: Buffer.from("test-openai-key", "utf8").toString("base64"),
+        } satisfies TessEntityConnectorSecret;
+        yield* Ref.set(imac.provider.connectorSecrets, [connectorSecret]);
+
+        yield* imac.service.heartbeatNow;
+
+        expect(yield* Ref.get(vps.provider.connectorSecrets)).toEqual([connectorSecret]);
+        expect(yield* Ref.get(dell.provider.connectorSecrets)).toEqual([]);
+      }),
+    ),
+  );
+
   it.effect("keeps Tess on the source and surfaces a failed connector-secret handoff", () =>
     withCluster(
       (cluster) =>
