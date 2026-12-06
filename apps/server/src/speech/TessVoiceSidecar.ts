@@ -20,12 +20,15 @@ import * as Layer from "effect/Layer";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as NetAddress from "effect/net/NetAddress";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HttpServer from "effect/http/HttpServer";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
 import { ServerActivation } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as VoiceMemoryCoordinator from "./VoiceMemoryCoordinator.ts";
 
 const HEARTBEAT_TIMEOUT_MS = 30_000;
 const MAX_RESTARTS = 5;
@@ -83,6 +86,46 @@ const spawnChild = ({ entrypoint, args, env, onLine }: Launch): Child => {
 export class SidecarSpawner extends Context.Reference<(input: Launch) => Child>(
   "t3/speech/SidecarSpawner",
   { defaultValue: () => spawnChild },
+) {}
+
+const processTreeRss = (table: string, root: number): number => {
+  const children = new Map<number, number[]>();
+  const rss = new Map<number, number>();
+  for (const row of table.split("\n")) {
+    const [pid, parent, kb] = row.trim().split(/\s+/).map(Number);
+    if (!pid || parent === undefined || kb === undefined || !Number.isFinite(kb)) continue;
+    rss.set(pid, kb * 1024);
+    const siblings = children.get(parent) ?? [];
+    siblings.push(pid);
+    children.set(parent, siblings);
+  }
+
+  const pending = [root];
+  const seen = new Set<number>();
+  let bytes = 0;
+  for (const pid of pending) {
+    if (seen.has(pid)) continue;
+    seen.add(pid);
+    bytes += rss.get(pid) ?? 0;
+    for (const child of children.get(pid) ?? []) pending.push(child);
+  }
+  return bytes;
+};
+
+const readProcessTable = ChildProcessSpawner.ChildProcessSpawner.use((spawner) =>
+  spawner
+    .string(
+      ChildProcess.make("/bin/ps", ["-A", "-o", "pid=,ppid=,rss="], {
+        stdin: "ignore",
+        stderr: "ignore",
+      }),
+    )
+    .pipe(Effect.timeoutOption("2 seconds"), Effect.orElseSucceed(Option.none)),
+);
+
+export class SidecarProcessTable extends Context.Reference<typeof readProcessTable>(
+  "t3/speech/SidecarProcessTable",
+  { defaultValue: () => readProcessTable },
 ) {}
 
 const loopbackVoiceUrl = (value: string | undefined) => {
@@ -146,6 +189,9 @@ const make = Effect.gen(function* () {
   const server = yield* HttpServer.HttpServer;
   const activation = yield* ServerActivation;
   const spawn = yield* SidecarSpawner;
+  const processTable = yield* SidecarProcessTable;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const memory = yield* VoiceMemoryCoordinator.VoiceMemoryCoordinator;
   const clock = yield* Clock.Clock;
   const scope = yield* Effect.scope;
   const lock = yield* Semaphore.make(1);
@@ -180,30 +226,32 @@ const make = Effect.gen(function* () {
   let enabled = false;
   let override = "";
   let source: EnvironmentVoiceEngineStatus["source"] = "missing";
-  let budgetBytes = 0;
+  let overBudget = false;
   let engine = stopped("engine");
   let heartbeatAt: number | null = null;
   let worker: Fiber.Fiber<void> | undefined;
 
-  const status = Effect.sync((): EnvironmentVoiceEngineStatus => {
-    const age = heartbeatAt === null ? null : clock.currentTimeMillisUnsafe() - heartbeatAt;
-    return {
-      enabled,
-      source,
-      budgetBytes,
-      overrideAllowed,
-      sidecarRssBytes: 0,
-      overBudget: false,
-      processes: [
-        {
-          ...engine,
-          heartbeatAgeMs: age,
-          heartbeat: age === null ? "absent" : age >= HEARTBEAT_TIMEOUT_MS ? "stale" : "live",
-        },
-        stopped("grader"),
-      ],
-    };
-  });
+  const status = memory.snapshot.pipe(
+    Effect.map((telemetry): EnvironmentVoiceEngineStatus => {
+      const age = heartbeatAt === null ? null : clock.currentTimeMillisUnsafe() - heartbeatAt;
+      return {
+        enabled,
+        source,
+        budgetBytes: telemetry.budgetBytes,
+        overrideAllowed,
+        sidecarRssBytes: telemetry.sidecarRssBytes,
+        overBudget,
+        processes: [
+          {
+            ...engine,
+            heartbeatAgeMs: age,
+            heartbeat: age === null ? "absent" : age >= HEARTBEAT_TIMEOUT_MS ? "stale" : "live",
+          },
+          stopped("grader"),
+        ],
+      };
+    }),
+  );
 
   const supervise = Effect.fn("TessVoiceSidecar.supervise")(function* (
     entrypoint: string,
@@ -265,7 +313,9 @@ const make = Effect.gen(function* () {
               startedAt: DateTime.formatIso(yield* DateTime.now),
             };
           }
-          const heartbeatExpired = Effect.gen(function* () {
+          const monitor = Effect.gen(function* () {
+            const pid = child.pid;
+            if (pid === undefined) return yield* Effect.never;
             while (true) {
               yield* Effect.sleep("1 second");
               if (
@@ -273,11 +323,30 @@ const make = Effect.gen(function* () {
                 clock.currentTimeMillisUnsafe() - heartbeatAt >= HEARTBEAT_TIMEOUT_MS
               )
                 return "The voice engine heartbeat stopped.";
+              const table = yield* processTable.pipe(
+                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              );
+              if (Option.isNone(table)) return "Could not measure voice process memory.";
+              const rssBytes = processTreeRss(table.value, pid);
+              engine = {
+                ...engine,
+                rssBytes,
+                peakRssBytes: Math.max(engine.peakRssBytes, rssBytes),
+              };
+              yield* memory.report("sidecar", { loaded: true, active: true, rssBytes });
+              if (!(yield* memory.snapshot).underBudget) {
+                yield* memory.reserveBudget("sidecar", rssBytes);
+                if (!(yield* memory.snapshot).underBudget) {
+                  overBudget = true;
+                  return "The voice memory budget was exceeded.";
+                }
+              }
             }
           });
-          return yield* Effect.raceFirst(child.exited, heartbeatExpired);
+          return yield* Effect.raceFirst(child.exited, monitor);
         }),
       ).pipe(
+        Effect.ensuring(memory.report("sidecar", { loaded: false, rssBytes: 0 })),
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt
@@ -287,13 +356,15 @@ const make = Effect.gen(function* () {
       heartbeatAt = null;
       engine = {
         ...engine,
-        state: attempt === MAX_RESTARTS ? "crashed" : "starting",
+        state: overBudget ? "stopped" : attempt === MAX_RESTARTS ? "crashed" : "starting",
         detail: result,
         pid: null,
         startedAt: null,
         eraseUrl: null,
-        exitCount: attempt + 1,
+        rssBytes: 0,
+        exitCount: overBudget ? attempt : attempt + 1,
       };
+      if (overBudget) return;
       if (attempt < MAX_RESTARTS) {
         yield* Effect.sleep(Math.min(60_000, 1000 * 2 ** attempt));
       }
@@ -304,7 +375,6 @@ const make = Effect.gen(function* () {
     const current = yield* settings.getSettings.pipe(Effect.option);
     if (current._tag === "None") return;
     const runtime = current.value.tessRuntime;
-    budgetBytes = runtime.voiceRamCapMb * 1024 * 1024;
     const nextOverride = overrideAllowed
       ? runtime.voiceEngineEntrypoint.trim() || overrideFromEnv || ""
       : "";
@@ -312,6 +382,7 @@ const make = Effect.gen(function* () {
     if (worker) yield* Fiber.interrupt(worker);
     worker = undefined;
     heartbeatAt = null;
+    overBudget = false;
     engine = stopped("engine");
     enabled = runtime.voiceEngineEnabled;
     override = nextOverride;

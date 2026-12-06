@@ -1,3 +1,4 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { it } from "@effect/vitest";
 import { AuthOrchestrationOperateScope, AuthSessionId } from "@t3tools/contracts";
@@ -6,6 +7,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 
@@ -15,6 +17,7 @@ import { expect } from "vite-plus/test";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as VoiceMemoryCoordinator from "./VoiceMemoryCoordinator.ts";
 import * as TessVoiceSidecar from "./TessVoiceSidecar.ts";
 
 const decodeSessionId = Schema.decodeUnknownSync(AuthSessionId);
@@ -49,6 +52,9 @@ it.effect("retries five times with backoff and revokes every session", () =>
       ),
       ServerSettings.layerTest({ tessRuntime: { voiceEngineEnabled: true } }),
       NodeHttpServer.layerTest,
+      NodeServices.layer,
+      VoiceMemoryCoordinator.layer,
+      Layer.succeed(TessVoiceSidecar.SidecarProcessTable, Effect.succeed(Option.some(""))),
       Layer.succeed(TessVoiceSidecar.SidecarSpawner, launch),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({
         issueSession: (input) =>
