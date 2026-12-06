@@ -14,7 +14,6 @@ import {
   type IdentityVerificationStatus,
   type OrchestrationV2ThreadShellSnapshot,
   ProjectId,
-  type ServerSettingsError,
   ThreadId,
   type TessRuntimeSessionEvent,
   type TessNotificationEvent,
@@ -30,7 +29,6 @@ import {
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
-import * as PlatformError from "effect/PlatformError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as PlatformError from "effect/PlatformError";

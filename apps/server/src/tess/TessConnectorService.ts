@@ -399,7 +399,7 @@ const make = Effect.fn("TessConnectorService.make")(function* () {
     return resolved;
   });
 
-  const exportMcpServers = Effect.fn("TessConnectorService.exportMcpServers")(function* () {
+  const exportMcpServers = Effect.gen(function* () {
     const connectors = (yield* current).filter(
       (connector) => connector.enabled && connectorAuthorizationState(connector) !== "required",
     );
@@ -450,7 +450,8 @@ const make = Effect.fn("TessConnectorService.make")(function* () {
       }
     }
     return exported;
-  })().pipe(
+  }).pipe(
+    Effect.withSpan("TessConnectorService.exportMcpServers"),
     Effect.mapError((error) =>
       isTessConnectorError(error)
         ? error

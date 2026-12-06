@@ -275,9 +275,9 @@ const make = Effect.gen(function* () {
     } satisfies TessRuntimeBrainCatalog;
   };
 
-  const catalog = Effect.fn("TessBrainService.catalog")(function* () {
+  const catalog = Effect.gen(function* () {
     return catalogWith(yield* readConfig(), yield* providers());
-  })();
+  }).pipe(Effect.withSpan("TessBrainService.catalog"));
 
   const setBrain: (
     selection: TessRuntimeBrainSelection,
