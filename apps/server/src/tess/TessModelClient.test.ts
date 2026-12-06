@@ -9,6 +9,8 @@ import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { expect } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as IdentityVerification from "../identity/IdentityVerificationService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { initialTessEntityStoredState, TessEntityStore } from "./entity/TessEntityStore.ts";
@@ -97,6 +99,17 @@ const makeLayer = (
     NodeServices.layer,
     serverConfig,
     httpLayer,
+    Layer.mock(ServerEnvironment.ServerEnvironment)({
+      getEnvironmentId: Effect.succeed(EnvironmentId.make("local")),
+    }),
+    Layer.mock(IdentityVerification.IdentityVerificationService)({
+      signDevicePayload: () =>
+        Effect.succeed({
+          deviceId: "test-device",
+          publicKey: "test-public-key",
+          signature: "test-peer-signature",
+        }),
+    }),
     Layer.mock(PeerLinks.PeerLinks)({
       resolve: () => Effect.succeed(peerResolution),
       recordOutcome: () => Effect.void,
@@ -184,6 +197,8 @@ it.effect(
         expect(calls).toHaveLength(1);
         expect(calls[0]?.url).toBe("https://peer.example.test/api/tess/entity/peer/model-stream");
         expect(calls[0]?.headers.authorization).toBe("Bearer peer-token");
+        expect(calls[0]?.headers["x-tess-peer-environment"]).toBe("local");
+        expect(calls[0]?.headers["x-tess-peer-signature"]).toBe("test-peer-signature");
         const body =
           calls[0]?.body._tag === "Uint8Array"
             ? (JSON.parse(new TextDecoder().decode(calls[0].body.body)) as Record<string, unknown>)

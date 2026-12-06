@@ -19,6 +19,8 @@ import { afterEach, beforeEach, expect, vi } from "vite-plus/test";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as IdentityVerification from "../identity/IdentityVerificationService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { initialTessEntityStoredState, TessEntityStore } from "../tess/entity/TessEntityStore.ts";
@@ -145,6 +147,17 @@ const makeLayer = (
     FeatureFlags.layerTest(flags),
     storeLayer,
     httpLayer,
+    Layer.mock(ServerEnvironment.ServerEnvironment)({
+      getEnvironmentId: Effect.succeed(EnvironmentId.make("local")),
+    }),
+    Layer.mock(IdentityVerification.IdentityVerificationService)({
+      signDevicePayload: () =>
+        Effect.succeed({
+          deviceId: "test-device",
+          publicKey: "test-public-key",
+          signature: "test-peer-signature",
+        }),
+    }),
     Layer.mock(PeerLinks.PeerLinks)({
       resolve: () => Effect.succeed(peerResolution),
       recordOutcome: () => Effect.void,
@@ -511,6 +524,8 @@ it.effect("synthesizes on the approved peer when voice placement names it", () =
         expect(calls).toHaveLength(1);
         expect(calls[0]?.url).toBe("https://peer.example.test/api/tess/entity/peer/tts-synthesize");
         expect(calls[0]?.headers.authorization).toBe("Bearer peer-token");
+        expect(calls[0]?.headers["x-tess-peer-environment"]).toBe("local");
+        expect(calls[0]?.headers["x-tess-peer-signature"]).toBe("test-peer-signature");
         const body =
           calls[0]?.body._tag === "Uint8Array"
             ? JSON.parse(new TextDecoder().decode(calls[0].body.body))

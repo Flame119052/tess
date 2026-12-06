@@ -7,7 +7,7 @@ import * as IdentityVerification from "../../identity/IdentityVerificationServic
 
 const freshnessMs = 30_000;
 
-export const entityPeerPayload = (
+const entityPeerPayload = (
   path: string,
   sender: string,
   receiver: string,
