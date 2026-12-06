@@ -5,9 +5,11 @@ import {
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { TessActiveHostProxy } from "./activeHostProxy.ts";
+import { TessSettingsOutbox } from "./TessSettingsOutbox.ts";
 
 const decodeSettingsResult = Schema.decodeUnknownEffect(Schema.Struct({ result: ServerSettings }));
 
@@ -30,15 +32,9 @@ export const readActiveTessSettingsIfInactive = Effect.fn(
 )(function* () {
   const proxy = yield* TessActiveHostProxy;
   const forwarded = yield* proxy
-    .postIfInactive("settingsGet")
-    .pipe(Effect.mapError((error) => activeHostSettingsError("read-file", error.message)));
-  if (forwarded === null) return null;
-  if (forwarded.status !== 200) {
-    return yield* activeHostSettingsError(
-      "read-file",
-      responseErrorMessage(forwarded.body, "Tess's active host could not read her settings."),
-    );
-  }
+    .postIfInactive("settingsGet", undefined, { timeoutMs: 2_000 })
+    .pipe(Effect.option, Effect.map(Option.getOrNull));
+  if (forwarded?.status !== 200) return null;
   return yield* decodeSettingsResult(forwarded.body).pipe(
     Effect.mapBoth({
       onFailure: (error) => activeHostSettingsError("read-file", error.message),
@@ -47,28 +43,41 @@ export const readActiveTessSettingsIfInactive = Effect.fn(
   );
 });
 
-/** Write only Tess-owned keys on her active host; null means this host is active. */
-export const updateActiveTessSettingsIfInactive = Effect.fn(
-  "TessSettingsAccess.updateActiveTessSettingsIfInactive",
-)(function* (patch: Partial<ServerSettingsPatch>) {
-  const proxy = yield* TessActiveHostProxy;
-  const forwarded = yield* proxy
-    .postIfInactive("settingsUpdate", patch)
-    .pipe(Effect.mapError((error) => activeHostSettingsError("write-file", error.message)));
-  if (forwarded === null) return null;
-  if (forwarded.status !== 200) {
-    return yield* activeHostSettingsError(
-      "write-file",
-      responseErrorMessage(forwarded.body, "Tess's active host could not save her settings."),
+export const routeTessSettingsWrite = Effect.fn("TessSettingsAccess.routeTessSettingsWrite")(
+  function* (patch: ServerSettingsPatch) {
+    const outbox = yield* TessSettingsOutbox;
+    if (yield* outbox.enqueueIfUnowned(patch)) return { kind: "queued" } as const;
+    const proxy = yield* TessActiveHostProxy;
+    const forwarded = yield* proxy
+      .postIfInactive("settingsUpdate", patch, { timeoutMs: 4_000 })
+      .pipe(Effect.mapError((error) => activeHostSettingsError("write-file", error.message)));
+    if (forwarded === null) {
+      return { kind: (yield* outbox.enqueueIfUnowned(patch)) ? "queued" : "local" } as const;
+    }
+    if (
+      forwarded.status === 409 &&
+      typeof forwarded.body === "object" &&
+      forwarded.body !== null &&
+      Reflect.get(forwarded.body, "error") === "not_active_host"
+    ) {
+      yield* outbox.enqueue(patch);
+      return { kind: "queued" } as const;
+    }
+    if (forwarded.status !== 200) {
+      return yield* activeHostSettingsError(
+        "write-file",
+        responseErrorMessage(forwarded.body, "Tess's active host could not save her settings."),
+      );
+    }
+    const settings = yield* decodeSettingsResult(forwarded.body).pipe(
+      Effect.mapBoth({
+        onFailure: (error) => activeHostSettingsError("write-file", error.message),
+        onSuccess: (decoded) => decoded.result,
+      }),
     );
-  }
-  return yield* decodeSettingsResult(forwarded.body).pipe(
-    Effect.mapBoth({
-      onFailure: (error) => activeHostSettingsError("write-file", error.message),
-      onSuccess: (decoded) => decoded.result,
-    }),
-  );
-});
+    return { kind: "forwarded", settings } as const;
+  },
+);
 
 export const partitionTessSettingsPatch = (patch: ServerSettingsPatch) => {
   const tessPatch: Record<string, unknown> = {};

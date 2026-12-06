@@ -16,6 +16,8 @@ import {
   ServerSettings,
   ServerSettingsError,
   type ServerSettingsPatch,
+  type EnvironmentId,
+  type TessSettingsReplayReceipts,
   type ManagedPolicySummary,
   globalIdleCompaction,
   isSecretReference,
@@ -161,8 +163,9 @@ export function redactServerSettingsForClient(
     : mapSettingsSecretValues(redacted, (value) =>
         isSecretReference(value) ? SECRET_REDACTED : value,
       );
+  const { tessSettingsReplayReceipts: _receipts, ...clientSettings } = shaped;
   return {
-    ...shaped,
+    ...clientSettings,
     secretProviders: withoutUnknownSecretProviderConfigs(shaped),
     // Older clients decode only "cliproxy" sources and reject the whole settings payload otherwise.
     usageLimitSources: client.httpUsageLimitSources
@@ -268,6 +271,36 @@ function ensureProviderInstanceMutationAllowed(
   return Effect.void;
 }
 
+type ServerSettingsWriteOptions =
+  | { readonly replay: { readonly source: EnvironmentId; readonly sequence: number } }
+  | { readonly restoreReplayReceipts: TessSettingsReplayReceipts };
+
+const alreadyReplayedSettings = (settings: ServerSettings, options?: ServerSettingsWriteOptions) =>
+  options !== undefined &&
+  "replay" in options &&
+  (settings.tessSettingsReplayReceipts?.[options.replay.source] ?? 0) >= options.replay.sequence;
+
+const applySettingsWrite = (
+  current: ServerSettings,
+  patch: ServerSettingsPatch,
+  options?: ServerSettingsWriteOptions,
+): ServerSettings => {
+  if (options === undefined) return applyServerSettingsPatch(current, patch);
+  if ("restoreReplayReceipts" in options) {
+    return {
+      ...applyServerSettingsPatch(current, patch),
+      tessSettingsReplayReceipts: options.restoreReplayReceipts,
+    };
+  }
+  const receipts = current.tessSettingsReplayReceipts ?? {};
+  const { source, sequence } = options.replay;
+  if (alreadyReplayedSettings(current, options)) return current;
+  return {
+    ...applyServerSettingsPatch(current, patch),
+    tessSettingsReplayReceipts: { ...receipts, [source]: sequence },
+  };
+};
+
 export class ServerSettingsService extends Context.Service<
   ServerSettingsService,
   {
@@ -282,6 +315,7 @@ export class ServerSettingsService extends Context.Service<
 
     readonly updateSettings: (
       patch: ServerSettingsPatch,
+      options?: ServerSettingsWriteOptions,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly updateProviderInstance: (
@@ -342,9 +376,9 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     start: Effect.void,
     ready: Effect.void,
     getSettings,
-    updateSettings: (patch) =>
+    updateSettings: (patch, options) =>
       updateTestSettings((currentSettings) =>
-        Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
+        Effect.succeed(applySettingsWrite(currentSettings, patch, options)),
       ),
     updateProviderInstance: (mutation, patch = {}) =>
       updateTestSettings((currentSettings) =>
@@ -1214,6 +1248,7 @@ const make = Effect.gen(function* () {
   const updateAndPersistSettings = (
     patch: ServerSettingsPatch,
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
+    writeOptions?: ServerSettingsWriteOptions,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
@@ -1225,6 +1260,7 @@ const make = Effect.gen(function* () {
             cause: parseFailure.value,
           });
         }
+        if (alreadyReplayedSettings(current, writeOptions)) return yield* getMaterializedSettings;
         // An older client echoes a reference as the redacted marker; restore it before vetting so
         // a removed provider's reference is cleared below rather than restored by persistence.
         const updated = withoutRedirectedSecrets(
@@ -1436,11 +1472,14 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
-    updateSettings: (patch) =>
-      updateAndPersistSettings(patch, (current) =>
-        ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
-          Effect.as(applyServerSettingsPatch(current, patch)),
-        ),
+    updateSettings: (patch, options) =>
+      updateAndPersistSettings(
+        patch,
+        (current) =>
+          ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
+            Effect.as(applySettingsWrite(current, patch, options)),
+          ),
+        options,
       ),
     updateProviderInstance: (mutation, patch = {}) =>
       updateAndPersistSettings(patch, (current) =>

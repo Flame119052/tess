@@ -13009,7 +13009,6 @@
   "a12eba8d7d503e0f": "ready",
   "90e6b21c4bab8a7f": "not ready",
   "178073796f9b8444": "Always-on failover box",
-  "dcec4e65cd5770c2": "The active machine continuously syncs Tess to this box first. If the active machine drops, the box resumes her latest copy; when the machine returns, it can bring Tess back without losing offline turns.",
   "1dbc590027050cc9": "Pairing is confirmed on both machines. On the other computer, open Tess's Connections settings or run `tess pair`, copy the pairing code, and enter it here. Approving a machine installs or updates Tess there and downloads her local models.",
   "e8ccf1f933df11a3": "Bring Tess back here",
   "d69bb695ef4af32e": "Unapprove",
@@ -13082,5 +13081,10 @@
   "f2cdd577584e5ab3": "Custom MCP connector",
   "dfad4ef087a99729": "Harness Lean Configuration",
   "26320239d4f004be": "Lean",
-  "89fea43c0935af88": "Partial"
+  "89fea43c0935af88": "Partial",
+  "326f94ef35d05cc7": "Tess could not sync her state. She will retry. {detail}",
+  "d7561cca72212dc6": "With two voting machines, the always-on box can keep writing by itself. The other machine needs its vote to write.",
+  "1bca96432fb6f147": "Both machines must confirm the always-on box before it can write by itself.",
+  "d6e89923eaee4558": "A machine needs votes from a majority of the voting machines to write. The always-on box receives its copy first.",
+  "0aa4a75daec29b7d": "Чат через CLI по подписке работает на активной машине Tess. Чтобы выполнять чат на другой машине, настройте модель с доступом через API."
 }

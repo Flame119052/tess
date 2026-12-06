@@ -229,6 +229,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import type * as Types from "effect/Types";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -2924,7 +2925,11 @@ const entityPeerModelStreamRoute = (
       if (Option.isNone(settings)) return refusal(500, "settings_unavailable");
       const config = resolveTessEnvironmentSettings(settings.value).tessRuntime;
       if (config.providerMode === "subscription-cli") {
-        return refusal(409, "subscription_runtime_not_offloadable");
+        return refusal(
+          409,
+          "subscription_runtime_not_offloadable",
+          "Subscription CLI chat runs on Tess's active machine. Configure an API model on this machine to receive offloaded chat.",
+        );
       }
       if (!config.baseUrl.trim()) return refusal(409, "model_runtime_not_configured");
       if (
@@ -3809,10 +3814,46 @@ type TessRuntimeRouteServices =
 const tessRuntimeMiddleware = HttpRouter.middleware<{
   provides: TessRuntimeRouteServices;
 }>()(
-  Effect.map(
-    Effect.context<TessRuntimeRouteServices>(),
-    (context) => (effect) => Effect.provideContext(effect, context),
-  ),
+  Effect.gen(function* () {
+    const context = yield* Effect.context<TessRuntimeRouteServices>();
+    const entity = yield* Effect.serviceOption(TessEntityServiceModule.TessEntityService);
+    const auth = yield* EnvironmentAuth.EnvironmentAuth;
+    return (
+      effect: Effect.Effect<
+        HttpServerResponse.HttpServerResponse,
+        Types.unhandled,
+        TessRuntimeRouteServices
+      >,
+    ): Effect.Effect<
+      HttpServerResponse.HttpServerResponse,
+      Types.unhandled,
+      HttpServerRequest.HttpServerRequest
+    > =>
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const path = request.url.split("?", 1)[0];
+        if (
+          Option.isSome(entity) &&
+          request.method !== "GET" &&
+          request.method !== "HEAD" &&
+          path !== TESS_RUNTIME_CONTEXT_PREVIEW_PATH &&
+          path !== TESS_RUNTIME_INTENT_PATH
+        ) {
+          const status = yield* entity.value.getStatus.pipe(Effect.option);
+          if (Option.isNone(status) || status.value.localRole !== "active") {
+            const session = yield* auth.authenticateHttpRequest(request).pipe(Effect.option);
+            if (Option.isSome(session)) {
+              return refusal(
+                409,
+                "not_active",
+                "This Tess replica is read-only until it holds the write lease.",
+              );
+            }
+          }
+        }
+        return yield* Effect.provideContext(effect, context);
+      });
+  }),
 ).layer;
 
 const connectorRefusal = (error: TessConnectorService.TessConnectorError) =>

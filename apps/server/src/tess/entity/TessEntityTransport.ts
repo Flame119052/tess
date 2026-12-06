@@ -46,6 +46,7 @@ import {
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
@@ -55,6 +56,15 @@ import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as IdentityVerification from "../../identity/IdentityVerificationService.ts";
 import { signEntityPeerRequest } from "./peerProof.ts";
+
+const decodePeerRefusal = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      error: Schema.optionalKey(Schema.Unknown),
+      message: Schema.optionalKey(Schema.Unknown),
+    }),
+  ),
+);
 
 export class TessEntityTransportError extends Schema.TaggedError<
   TessEntityTransportError,
@@ -189,18 +199,15 @@ export const layerHttp = Layer.effect(
             Effect.mapError((error) => unavailable(target, operation, error.message)),
           );
           if (response.status === 401 || response.status === 403) {
-            let detail = "The peer rejected the linked-environment credential.";
-            try {
-              const parsed = JSON.parse(text) as { error?: unknown; message?: unknown };
-              if (typeof parsed.message === "string" && parsed.message.trim().length > 0) {
-                detail = parsed.message.trim();
-              } else if (typeof parsed.error === "string" && parsed.error.trim().length > 0) {
-                detail = parsed.error.trim();
-              }
-            } catch {
-              // Keep generic credential refusal when the peer did not return JSON.
-            }
-            return yield* unavailable(target, operation, detail);
+            const refusal = yield* decodePeerRefusal(text).pipe(Effect.option);
+            const fields = Option.getOrUndefined(refusal);
+            const detail =
+              [fields?.message, fields?.error]
+                .find(
+                  (value): value is string => typeof value === "string" && value.trim().length > 0,
+                )
+                ?.trim() ?? "The peer rejected the linked-environment credential.";
+            return yield* unavailable(target, operation, detail.slice(0, 240));
           }
           if (response.status < 200 || response.status >= 300) {
             return yield* unavailable(

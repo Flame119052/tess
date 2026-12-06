@@ -312,7 +312,7 @@ export const layer: Layer.Layer<
         : next;
     });
 
-    const status = computeStatus(readJson(setupPath));
+    const status = Effect.sync(() => readJson(setupPath)).pipe(Effect.flatMap(computeStatus));
 
     const save = (setup: TessEntityMachineSetup) =>
       Effect.try({

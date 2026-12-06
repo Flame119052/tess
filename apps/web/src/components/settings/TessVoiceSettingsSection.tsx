@@ -375,10 +375,20 @@ export function TessVoiceSettingsSection({
         </p>
         <SettingsRow
           title={gt("Tess’s mind")}
-          description={gt(
-            "Where chat inference runs while this machine is Tess’s active host: here, automatically on a less-loaded approved machine, or on one named machine.",
-          )}
-          control={placementSelect("mind", gt("Tess mind execution"))}
+          description={
+            settings.tessRuntime.providerMode === "subscription-cli"
+              ? gt(
+                  "Subscription CLI chat runs on Tess’s active machine. To offload chat, configure an API model.",
+                )
+              : gt(
+                  "Where chat inference runs while this machine is Tess’s active host: here, automatically on a less-loaded approved machine, or on one named machine.",
+                )
+          }
+          control={
+            settings.tessRuntime.providerMode === "subscription-cli"
+              ? null
+              : placementSelect("mind", gt("Tess mind execution"))
+          }
         />
         <SettingsRow
           title={gt("Voice synthesis")}

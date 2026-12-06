@@ -187,6 +187,8 @@ import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as ServerSettings from "./serverSettings.ts";
 import { TessActiveHostProxy } from "./tess/activeHostProxy.ts";
+import { TessSettingsOutbox } from "./tess/TessSettingsOutbox.ts";
+import { TessEntityError } from "./tess/entity/TessEntityService.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 
 import * as EventStore from "./orchestration-v2/EventStore.ts";
@@ -842,6 +844,10 @@ it.effect("shell snapshots omit idle children and older settled threads only on 
 const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(DocumentText.DocumentText)({}),
   Layer.mock(ServerSecretStore.ServerSecretStore)({}),
+  Layer.mock(TessSettingsOutbox)({
+    present: Effect.succeed,
+    enqueueIfUnowned: () => Effect.succeed(false),
+  }),
   Layer.mock(SecretCheck.SecretCheck)({}),
   Layer.mock(WorkspacePaths.WorkspacePaths)({}),
   Layer.mock(TraceDiagnostics.TraceDiagnostics)({}),
@@ -3144,10 +3150,13 @@ const settingsRpcs = WsRpcGroup.omit(
 const makeSettingsRpcClient = Effect.fn("test.makeSettingsRpcClient")(function* (
   activeHost: TessActiveHostProxy["Service"],
   localSettings: ServerSettings.ServerSettingsService["Service"],
+  outbox?: TessSettingsOutbox["Service"],
 ) {
   const scopes = [AuthAccessWriteScope, AuthOrchestrationReadScope, AuthSettingsWriteScope];
   const services = Layer.mergeAll(
-    layerUnusedConfigRpcServices,
+    outbox === undefined
+      ? layerUnusedConfigRpcServices
+      : Layer.merge(layerUnusedConfigRpcServices, Layer.succeed(TessSettingsOutbox, outbox)),
     Layer.succeed(TessActiveHostProxy, activeHost),
     Layer.succeed(ServerSettings.ServerSettingsService, localSettings),
     Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
@@ -3244,6 +3253,72 @@ it.effect("standby settings RPCs read and write Tess settings on her active host
     assert.equal(forwardedPatches.length, beforeOverridePatches);
     assert.equal((yield* Ref.get(activeSettingsRef)).tessWakeWordSensitivity, "balanced");
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+it.effect(
+  "a shared settings save with no writer keeps the edit separate from the last replicated values",
+  () =>
+    Effect.gen(function* () {
+      const activeHost: TessActiveHostProxy["Service"] = {
+        events: Stream.empty,
+        postIfInactive: () => Effect.succeed(null),
+        publishLocalState: () =>
+          Effect.fail(new TessEntityError({ code: "not_active", detail: "No current writer." })),
+      };
+      const localSettingsContext = yield* Layer.build(ServerSettings.layerTest({ ttsRate: 0.95 }));
+      const localSettings = Context.get(localSettingsContext, ServerSettings.ServerSettingsService);
+      const queuedRate = yield* Ref.make<number | undefined>(undefined);
+      const client = yield* makeSettingsRpcClient(activeHost, localSettings, {
+        flush: Effect.void,
+        enqueue: (patch) => Ref.set(queuedRate, patch.ttsRate),
+        enqueueIfUnowned: (patch) => Ref.set(queuedRate, patch.ttsRate).pipe(Effect.as(true)),
+        present: (settings) =>
+          Ref.get(queuedRate).pipe(
+            Effect.map((rate) => ({ ...settings, ttsRate: rate ?? settings.ttsRate })),
+          ),
+      });
+
+      const updated = yield* client[WS_METHODS.serverUpdateSettings]({
+        patch: { ttsRate: 1.2, tessEnvironmentOverrides: { ttsRate: 0.85 } },
+      });
+      assert.equal(updated.ttsRate, 1.2);
+      assert.deepEqual(updated.tessEnvironmentOverrides, { ttsRate: 0.85 });
+      assert.equal((yield* localSettings.getSettings).ttsRate, 0.95);
+      yield* localSettings.updateSettings({ ttsRate: 1.05 });
+      assert.equal((yield* client[WS_METHODS.serverGetSettings]({})).ttsRate, 1.2);
+    }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+it.effect(
+  "a forwarded shared setting remains acknowledged when the owner changes before the readback",
+  () =>
+    Effect.gen(function* () {
+      const activeHost: TessActiveHostProxy["Service"] = {
+        events: Stream.empty,
+        postIfInactive: (operation) =>
+          Effect.succeed(
+            operation === "settingsUpdate"
+              ? {
+                  status: 200,
+                  body: {
+                    result: encodeTestSettings({ ...DEFAULT_SERVER_SETTINGS, ttsRate: 1.2 }),
+                  },
+                }
+              : { status: 409, body: { error: "not_active_host" } },
+          ),
+        publishLocalState: () => Effect.die("publish is owned by the active-host endpoint"),
+      };
+      const localSettingsContext = yield* Layer.build(ServerSettings.layerTest({ ttsRate: 0.95 }));
+      const localSettings = Context.get(localSettingsContext, ServerSettings.ServerSettingsService);
+      const client = yield* makeSettingsRpcClient(activeHost, localSettings);
+
+      const updated = yield* client[WS_METHODS.serverUpdateSettings]({
+        patch: { ttsRate: 1.2, tessEnvironmentOverrides: { ttsRate: 0.85 } },
+      });
+      assert.equal(updated.ttsRate, 1.2);
+      assert.deepEqual(updated.tessEnvironmentOverrides, { ttsRate: 0.85 });
+      assert.equal((yield* localSettings.getSettings).ttsRate, 0.95);
+    }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );
 
 it.effect(

@@ -1,5 +1,6 @@
 import {
   ClientServerSettingsPatch,
+  EnvironmentId,
   ServerSettings as ServerSettingsSchema,
   EnvironmentTtsModelRequest,
   EnvironmentTtsSettingsUpdateRequest,
@@ -27,6 +28,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TtsService from "../speech/TtsService.ts";
 import * as VoiceMemoryCoordinator from "../speech/VoiceMemoryCoordinator.ts";
 import * as TessEntityServiceModule from "./entity/TessEntityService.ts";
+import { TessSettingsReplay } from "./TessSettingsOutbox.ts";
 
 const NO_STORE = { "cache-control": "no-store" } as const;
 const MAX_PROXY_BODY_BYTES = 1024 * 1024;
@@ -36,6 +38,7 @@ const decodeProxyRequest = Schema.decodeEffect(
 );
 const encodeSettings = Schema.encodeEffect(ServerSettingsSchema);
 const decodeSettingsPatch = Schema.decodeUnknownEffect(ClientServerSettingsPatch);
+const decodeSettingsReplay = Schema.decodeUnknownEffect(TessSettingsReplay);
 const decodeTtsModelRequest = Schema.decodeUnknownEffect(EnvironmentTtsModelRequest);
 const decodeTtsSettings = Schema.decodeUnknownEffect(EnvironmentTtsSettingsUpdateRequest);
 const decodeTtsSynthesize = Schema.decodeUnknownEffect(EnvironmentTtsSynthesizeRequest);
@@ -125,8 +128,16 @@ const route = (context: Context.Context<ActiveHostRouteServices>) =>
             { headers: NO_STORE },
           );
         }
+        case "settingsReplay":
         case "settingsUpdate": {
-          const patch = yield* decodePayload(decodeSettingsPatch, body.payload);
+          const replay =
+            body.operation === "settingsReplay"
+              ? yield* decodePayload(decodeSettingsReplay, body.payload)
+              : undefined;
+          const patch =
+            body.operation === "settingsReplay"
+              ? replay?.patch
+              : yield* decodePayload(decodeSettingsPatch, body.payload);
           if (patch === undefined) return refusal(400, "invalid_request");
           if (Object.keys(patch).some((key) => !isTessFollowsServerSettingKey(key))) {
             return refusal(
@@ -143,8 +154,12 @@ const route = (context: Context.Context<ActiveHostRouteServices>) =>
           ) {
             return refusal(403, "scope_required");
           }
-          const next = yield* settings.updateSettings(patch);
-          yield* publishSettings;
+          const next =
+            replay === undefined
+              ? yield* settings.updateSettings(patch)
+              : yield* settings.updateSettings(patch, {
+                  replay: { source: EnvironmentId.make(sender.value), sequence: replay.sequence },
+                });
           return HttpServerResponse.jsonUnsafe(
             {
               result: yield* encodeSettings(

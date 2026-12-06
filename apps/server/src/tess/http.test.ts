@@ -416,6 +416,7 @@ const withServer = <A, E>(
     readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
     readonly enabled?: boolean;
     readonly unauthenticated?: boolean;
+    readonly entityStandby?: boolean;
     readonly activity?: Partial<
       TessActivityAwarenessService.TessActivityAwarenessService["Service"]
     >;
@@ -537,7 +538,16 @@ const withServer = <A, E>(
       Layer.provide(layerFacePassIdentity),
     );
     const layerRoutes = TessHttp.layer.pipe(
-      Layer.provideMerge(layerEntityTest(directory)),
+      Layer.provideMerge(
+        input.entityStandby === true
+          ? layerEntityTest(directory)
+          : Layer.effectDiscard(
+              TessEntityService.TessEntityService.pipe(
+                Effect.flatMap((entity) => entity.recoverNow),
+                Effect.orDie,
+              ),
+            ).pipe(Layer.provideMerge(layerEntityTest(directory))),
+      ),
       Layer.provideMerge(TessEntityAuthService.layerWithStateDir(directory)),
       Layer.provideMerge(layerRuntime),
       Layer.provideMerge(TessConnectorService.layerTest()),
@@ -671,6 +681,20 @@ describe("Tess runtime routes", () => {
           },
         });
         expect(status.toolNames).toContain("get_current_time");
+      }),
+    ),
+  );
+
+  it.effect("serves replica memory reads while refusing writes without a lease", () =>
+    withServer({ replies: [], entityStandby: true }, ({ call }) =>
+      Effect.gen(function* () {
+        const read = yield* Effect.promise(() => call(TESS_RUNTIME_MEMORY_PATH));
+        expect(read.status).toBe(200);
+        const write = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_MEMORY_PATH, { text: "standby write" }, call),
+        );
+        expect(write.status).toBe(409);
+        expect(yield* Effect.promise(() => write.json())).toMatchObject({ error: "not_active" });
       }),
     ),
   );
@@ -1490,7 +1514,7 @@ describe("Tess runtime routes", () => {
   );
 
   it.effect("serves the Tess entity status, hosts, pin, log, and event surface", () =>
-    withServer({ replies: [] }, ({ call }) =>
+    withServer({ replies: [], entityStandby: true }, ({ call }) =>
       Effect.gen(function* () {
         const status = yield* Effect.promise(() => call(TESS_ENTITY_STATUS_PATH));
         expect(status.status).toBe(200);

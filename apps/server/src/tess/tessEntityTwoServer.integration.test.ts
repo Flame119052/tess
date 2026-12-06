@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalFetch:off globalTimers:off globalDate:off globalConsole:off -- this integration test owns two real server processes and loopback HTTP clients.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
@@ -14,9 +15,12 @@ import {
   TESS_ENTITY_STATUS_PATH,
   TESS_ENTITY_TAILSCALE_PAIR_PATH,
   TESS_ENTITY_TAILSCALE_PATH,
+  TESS_RUNTIME_STATUS_PATH,
+  TESS_RUNTIME_TURN_PATH,
   type TessEntityMachineSetup,
   type TessEntityStatus,
   type TessEntityTailscaleNode,
+  type TessRuntimeStatus,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -255,6 +259,96 @@ async function issueSession(server: RunningServer) {
   return stdout.trim();
 }
 
+async function verifyPeerInference(
+  source: RunningServer,
+  target: RunningServer,
+  targetHostId: string,
+) {
+  const model = "integration-peer-model";
+  const answer = "This reply came from the peer inference endpoint.";
+  const requests: unknown[] = [];
+  await using modelServer = NodeHttp.createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => {
+      if (request.method !== "POST" || request.url !== "/v1/chat/completions") {
+        response.writeHead(404).end();
+        return;
+      }
+      requests.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      response
+        .writeHead(200, { "content-type": "text/event-stream" })
+        .end(
+          [
+            { choices: [{ delta: { content: answer } }] },
+            { choices: [{ delta: {}, finish_reason: "stop" }] },
+          ]
+            .map((frame) => `data: ${JSON.stringify(frame)}\n\n`)
+            .join(""),
+        );
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    modelServer.once("error", reject);
+    modelServer.listen(0, "127.0.0.1", resolve);
+  });
+  const address = modelServer.address();
+  if (address === null || typeof address === "string") throw new Error("No fixture model port");
+
+  const sourcePath = NodePath.join(source.home, "userdata/settings.json");
+  const targetPath = NodePath.join(target.home, "userdata/settings.json");
+  const [originalSource, originalTarget] = await Promise.all([
+    NodeFSP.readFile(sourcePath, "utf8"),
+    NodeFSP.readFile(targetPath, "utf8"),
+  ]);
+  const runtime = { enabled: true, providerMode: "openai-compatible", model };
+  try {
+    await NodeFSP.writeFile(
+      sourcePath,
+      JSON.stringify({
+        ...JSON.parse(originalSource),
+        tessEnvironmentOverrides: {
+          tessRuntime: { ...runtime, baseUrl: "http://127.0.0.1:0/v1" },
+          tessModelPlacement: { mind: { mode: "host", hostId: targetHostId } },
+        },
+      }),
+    );
+    await NodeFSP.writeFile(
+      targetPath,
+      JSON.stringify({
+        ...JSON.parse(originalTarget),
+        tessEnvironmentOverrides: {
+          tessRuntime: { ...runtime, baseUrl: `http://127.0.0.1:${address.port}/v1` },
+        },
+      }),
+    );
+    for (const server of [source, target]) {
+      await waitFor(`${server.label} model settings`, async () => {
+        const status = await api<TessRuntimeStatus>(server, TESS_RUNTIME_STATUS_PATH);
+        return status.enabled && status.model === model ? true : null;
+      });
+    }
+    const response = await fetch(`${source.origin}${TESS_RUNTIME_TURN_PATH}`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${source.token}`,
+        "content-type": "application/json",
+        accept: "text/event-stream",
+      },
+      body: JSON.stringify({ input: "Give me a brief greeting.", channel: "typed" }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain(answer);
+    expect(requests).toEqual([expect.objectContaining({ model, stream: true })]);
+  } finally {
+    await Promise.all([
+      NodeFSP.writeFile(sourcePath, originalSource),
+      NodeFSP.writeFile(targetPath, originalTarget),
+    ]);
+  }
+}
+
 async function api<A = unknown>(
   server: RunningServer,
   path: string,
@@ -288,7 +382,14 @@ const entityStatus = (server: RunningServer) =>
   api<TessEntityStatus>(server, TESS_ENTITY_STATUS_PATH);
 
 describe("Tess entity two real servers", () => {
-  it("pairs both directions over the discovered tailnet route and forwards a move from the standby", async () => {
+  it.each([
+    { mode: "offload", title: "streams a configured API model from the approved standby" },
+    {
+      mode: "move",
+      title:
+        "pairs both directions over the discovered tailnet route and forwards a move from the standby",
+    },
+  ])("$title", async ({ mode }) => {
     const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "tess-two-servers-"));
     // Distinct MagicDNS-shaped names exercise the real Tailscale probe and credential policy.
     // IPv6 loopback lets the fixture use the production discovery ports even when the
@@ -452,6 +553,10 @@ describe("Tess entity two real servers", () => {
           ? true
           : null;
       });
+      if (mode === "offload") {
+        await verifyPeerInference(active, standby, targetHostId);
+        return;
+      }
       for (const machine of [active, standby]) {
         await waitFor(`${machine.label} simulated machine setup artifacts`, async () => {
           try {

@@ -77,6 +77,7 @@ export const TESS_ENTITY_PEER_TTS_SYNTHESIZE_PATH = "/api/tess/entity/peer/tts-s
 export const TessEntityActiveHostOperation = Schema.Literals([
   "settingsGet",
   "settingsUpdate",
+  "settingsReplay",
   "ttsStatus",
   "ttsModels",
   "ttsDownloadModel",
@@ -623,8 +624,16 @@ export const TESS_ENTITY_PERSONALITY_ARTIFACTS = [
  * deliberately not captured under this prefix. */
 export const TESS_ENTITY_VOICE_STORE_ARTIFACT_PREFIX = "voice-stores/";
 
+/** The highest settings write applied from each origin follows the settings during a handoff. */
+export const TessSettingsReplayReceipts = Schema.Record(
+  EnvironmentId,
+  Schema.Int.check(Schema.isGreaterThan(0)),
+);
+export type TessSettingsReplayReceipts = typeof TessSettingsReplayReceipts.Type;
+
 /** Server-owned settings that are part of Tess herself rather than the machine she is using. */
 export const TessEntityPortableSettings = Schema.Struct({
+  replayReceipts: Schema.optionalKey(TessSettingsReplayReceipts),
   tessRuntime: TessRuntimeConfig,
   tessConnectors: Schema.optionalKey(Schema.Array(TessConnectorConfig)),
   tessOwnerSettingsMigrationRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
@@ -719,6 +728,8 @@ export const TessEntityStatus = Schema.Struct({
   localStateVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   migration: Schema.NullOr(TessMigrationRecord),
   follow: TessEntityClientFollow,
+  leaseRule: Schema.optionalKey(Schema.Literals(["majority", "preferred", "confirming_preferred"])),
+  heartbeatError: Schema.optionalKey(Schema.NullOr(Schema.String)),
   membership: Schema.optionalKey(TessEntityMembership),
   policy: Schema.optionalKey(TessEntityMigrationPolicy),
 });
