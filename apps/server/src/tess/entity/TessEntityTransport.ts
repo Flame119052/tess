@@ -83,7 +83,7 @@ export interface TessEntityTransportShape {
   readonly heartbeat: (
     target: TessEntityHost,
     heartbeat: TessEntityHeartbeat,
-  ) => Effect.Effect<void, TessEntityTransportError>;
+  ) => Effect.Effect<{ readonly receivedAtMs: number }, TessEntityTransportError>;
   readonly writeLease: (
     target: TessEntityHost,
     lease: TessEntityLease,
@@ -229,7 +229,13 @@ export const layerHttp = Layer.effect(
 
     return TessEntityTransport.of({
       heartbeat: (target, heartbeat) =>
-        ack("heartbeat", target, TESS_ENTITY_PEER_HEARTBEAT_PATH, heartbeat),
+        post(
+          "heartbeat",
+          target,
+          TESS_ENTITY_PEER_HEARTBEAT_PATH,
+          heartbeat,
+          Schema.Struct({ receivedAtMs: Schema.Int }),
+        ),
       writeLease: (target, lease) =>
         post(
           "writeLease",

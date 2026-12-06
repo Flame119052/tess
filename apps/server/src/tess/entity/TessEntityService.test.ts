@@ -16,6 +16,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as Clock from "effect/Clock";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 
 import * as TessEntityServiceModule from "./TessEntityService.ts";
@@ -247,6 +248,7 @@ const makeMemoryProvider = (options?: {
 interface Network {
   readonly services: Map<string, TessEntityServiceModule.TessEntityService["Service"]>;
   readonly blocked: Set<string>;
+  readonly baseClock: Clock.Clock;
   countOfflineMerges?: () => void;
   authenticateHeartbeats?: boolean;
   afterLeaseVote?: (
@@ -287,6 +289,7 @@ const networkTransport = (network: Network): TessEntityTransportShape => {
         });
       }
       return yield* use(service).pipe(
+        Effect.provideService(Clock.Clock, network.baseClock),
         Effect.mapError(
           (error) =>
             new TessEntityTransportError({
@@ -399,7 +402,8 @@ const makeCluster = (options?: {
 }) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const network: Network = { services: new Map(), blocked: new Set() };
+    const baseClock = yield* Clock.Clock;
+    const network: Network = { services: new Map(), blocked: new Set(), baseClock };
     const transportLayer = Layer.succeed(TessEntityTransport, networkTransport(network));
     const fixtures: HostFixture[] = [];
     for (const id of ["imac", "vps", "dell"]) {
@@ -1014,6 +1018,54 @@ describe("TessEntityService", () => {
           activeHostId: "vps",
           localRole: "standby",
         });
+      }),
+    ),
+  );
+
+  it.effect("refuses solo takeover when a measured peer clock skew exceeds the margin", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        // vps keeps its own clock, 5 s fast against the shared test clock imac reads — the
+        // skew is independent of the harness clock rather than a faked measurement.
+        const baseClock = yield* Clock.Clock;
+        const vpsClock = {
+          ...baseClock,
+          currentTimeMillisUnsafe: () => baseClock.currentTimeMillisUnsafe() + 5000,
+          currentTimeMillis: Effect.map(baseClock.currentTimeMillis, (millis) => millis + 5000),
+          currentTimeNanosUnsafe: () => baseClock.currentTimeNanosUnsafe() + 5_000_000_000n,
+          currentTimeNanos: Effect.map(
+            baseClock.currentTimeNanos,
+            (nanos) => nanos + 5_000_000_000n,
+          ),
+        };
+        const onVpsClock = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          Effect.provideService(effect, Clock.Clock, vpsClock);
+        yield* imac.service.recoverNow;
+        yield* imac.service.setMembership({ voters: ["imac", "vps"] });
+        yield* imac.service.setPolicy({ failoverHostId: "vps" });
+        yield* imac.service.heartbeatNow;
+        // vps heartbeats measure imac's clock at roughly -5000 ms against the 100 ms margin.
+        yield* onVpsClock(vps.service.heartbeatNow);
+        yield* onVpsClock(vps.service.heartbeatNow);
+
+        cluster.network.blocked.add("imac");
+        cluster.network.blocked.add("vps");
+        yield* TestClock.adjust("1200 millis");
+
+        const refusal = yield* onVpsClock(vps.service.recoverNow).pipe(
+          Effect.map((status) => ({ ok: true as const, status })),
+          Effect.catchTags({
+            TessEntityError: (error) => Effect.succeed({ ok: false as const, error }),
+          }),
+        );
+        expect(refusal.ok).toBe(false);
+        if (!refusal.ok) {
+          expect(refusal.error.code).toBe("active_elsewhere");
+          expect(refusal.error.detail).toContain("Clock skew too large");
+        }
+        expect((yield* vps.service.getStatus).clockSkewWarning).toBe("clock skew too large");
       }),
     ),
   );

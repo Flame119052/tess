@@ -388,7 +388,7 @@ export class TessEntityService extends Context.Service<
     readonly peerHeartbeat: (
       heartbeat: TessEntityHeartbeat,
       sender?: string,
-    ) => Effect.Effect<void, TessEntityError>;
+    ) => Effect.Effect<{ readonly receivedAtMs: number }, TessEntityError>;
     readonly peerInstallSnapshot: (
       snapshot: TessEntitySnapshot,
     ) => Effect.Effect<void, TessEntityError | TessEntityStateProviderError>;
@@ -499,6 +499,10 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   const fencedLocalGenerationsRef = yield* Ref.make(new Set<number>());
   const activationRepairNeededRef = yield* Ref.make(true);
   const heartbeatErrorRef = yield* Ref.make<string | null>(null);
+  // Measured peer clock offsets in milliseconds (positive: peer ahead), smoothed per host
+  // with an exponential average. Entity safety assumes real clock offsets stay well inside
+  // the lease skew margin; a measured violation makes solo takeover unsafe.
+  const clockOffsetsRef = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
   // Discarded divergent settings/kernel copies from offline merges, newest last.
   // Bounded: at most 5 records, each serialized content capped at 256 KiB.
 
@@ -613,12 +617,16 @@ export const make = Effect.fn("TessEntityService.make")(function* (
           state.membership.voters.includes(host.hostId) &&
           tessEntityMachineReady(host.machineSetup),
       ).length > 1;
+    const skewViolation = [...(yield* Ref.get(clockOffsetsRef)).values()].some(
+      (offset) => Math.abs(offset) > leaseSkewMarginMs,
+    );
     const status = {
       ...statusFrom(state, nowMs),
       offlineMergeConflicts,
       failoverSecretsWarning: ambiguousFailover
         ? "failover without connector secrets: pick a failover machine"
         : null,
+      clockSkewWarning: skewViolation ? "clock skew too large" : null,
     };
     if (
       status.localRole === "active" &&
@@ -2032,6 +2040,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     const self = { ...localHost(current, version), lastSeenAt: yield* nowIso, resources };
     yield* update((state) => ({ ...state, hosts: upsertHost(state.hosts, self) }));
     const heartbeat: TessEntityHeartbeat = {
+      sentAtMs: heartbeatNowMs,
       host: self,
       lease: awaitingActivation(current) ? null : current.lease,
       pin: current.pin,
@@ -2045,6 +2054,20 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       (host) =>
         transport.heartbeat(host, heartbeat).pipe(
           Effect.timeout(Duration.millis(config.leaseDurationMs / 8)),
+          Effect.tap((receipt) =>
+            Effect.flatMap(Clock.currentTimeMillis, (receivedLocalMs) => {
+              // Midpoint estimate: the peer's receipt time minus the round-trip midpoint.
+              // Positive means the peer clock is ahead of ours.
+              const sample = receipt.receivedAtMs - (heartbeat.sentAtMs! + receivedLocalMs) / 2;
+              return Ref.update(clockOffsetsRef, (offsets) => {
+                const previous = offsets.get(host.hostId) ?? sample;
+                const smoothed = previous + 0.35 * (sample - previous);
+                const next = new Map(offsets);
+                next.set(host.hostId, smoothed);
+                return next;
+              });
+            }),
+          ),
           Effect.tap(() =>
             update((state) => ({
               ...state,
@@ -2306,8 +2329,20 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         // A host that may hold the lease alone has no quorum to absorb clock skew, so it
         // must wait the skew margin past the nominal expiry before taking over. Meanwhile
         // the holder fences itself the same margin early, closing the overlap window.
+        const soloTakeover =
+          initial.lease !== null && mayHoldLeaseAlone(initial, config.localHost.hostId);
+        if (soloTakeover && initial.lease !== null) {
+          const measured = (yield* Ref.get(clockOffsetsRef)).get(initial.lease.hostId);
+          if (measured !== undefined && Math.abs(measured) > leaseSkewMarginMs) {
+            return yield* entityError(
+              "active_elsewhere",
+              `Clock skew too large to take the lease alone: measured ${Math.round(measured)}ms against a ${leaseSkewMarginMs}ms bound.`,
+              { hostId: initial.lease.hostId },
+            );
+          }
+        }
         const takeoverExpiryMs =
-          initial.lease !== null && mayHoldLeaseAlone(initial, config.localHost.hostId)
+          soloTakeover && initial.lease !== null
             ? millis(initial.lease.expiresAt) + leaseSkewMarginMs
             : initial.lease !== null
               ? millis(initial.lease.expiresAt)
@@ -2488,6 +2523,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       yield* publishStatus;
     }),
     peerHeartbeat: Effect.fn("TessEntityService.peerHeartbeat")(function* (heartbeat, sender) {
+      const receivedAtMs = yield* Clock.currentTimeMillis;
       const current = yield* read;
       if (
         sender !== undefined &&
@@ -2570,6 +2606,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         }
       }
       yield* publishStatus;
+      return { receivedAtMs };
     }),
     peerInstallSnapshot: Effect.fn("TessEntityService.peerInstallSnapshot")(function* (snapshot) {
       yield* acceptSnapshot(snapshot);

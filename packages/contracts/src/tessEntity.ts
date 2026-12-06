@@ -757,6 +757,9 @@ export const TessEntityStatus = Schema.Struct({
   // Set when connector secrets sync nowhere because no failover host is configured and
   // several approved voters make the target ambiguous.
   failoverSecretsWarning: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  // Set when a measured peer clock offset exceeds the lease skew margin and solo lease
+  // takeover is refused as unsafe.
+  clockSkewWarning: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type TessEntityStatus = typeof TessEntityStatus.Type;
 
@@ -1070,6 +1073,9 @@ export const TessEntityAuthVerifyResponse = Schema.Struct({
 export type TessEntityAuthVerifyResponse = typeof TessEntityAuthVerifyResponse.Type;
 
 export const TessEntityHeartbeat = Schema.Struct({
+  // Sender clock reading at send time. Peers use it for round-trip clock-offset estimates:
+  // entity safety assumes clocks across machines differ by less than the lease skew margin.
+  sentAtMs: Schema.optionalKey(Schema.Int),
   host: TessEntityHost,
   lease: Schema.NullOr(TessEntityLease),
   pin: TessEntityPin,

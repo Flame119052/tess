@@ -3279,7 +3279,7 @@ const entityPeerHeartbeatRoute = (
       const { sender, body } = signed;
       if (body.host.hostId !== sender) return refusal(403, "peer_sender_mismatch");
       return yield* entity.peerHeartbeat(body, sender).pipe(
-        Effect.map(() => HttpServerResponse.jsonUnsafe({ ok: true }, { headers: NO_STORE })),
+        Effect.map((receipt) => HttpServerResponse.jsonUnsafe(receipt, { headers: NO_STORE })),
         Effect.catchTags({
           TessEntityError: (error) => Effect.succeed(entityErrorResponse(error)),
         }),
