@@ -599,7 +599,7 @@ export const AntigravityDriver: ProviderDriver<
     );
 
     const maintenanceCapabilities = {
-      ...(!settings.binaryPath
+      ...(settings.binaryPath.trim() === ""
         ? makeSelfUpdateProviderMaintenanceCapabilities({
             provider: DRIVER,
             packageName: null,
@@ -639,6 +639,10 @@ export const AntigravityDriver: ProviderDriver<
             packageName: null,
             ...(settings.binaryPath ? { installPath: settings.binaryPath } : {}),
           })),
+      // Managed releases are replaced by the selected compatible release, including legacy builds.
+      ...(settings.binaryPath.trim() === ""
+        ? { compareVersions: (current: string, latest: string) => (current === latest ? 0 : -1) }
+        : {}),
       latestVersionCacheKey: "antigravity-native-release",
       lookupLatestVersion: installation.checkForUpdate.pipe(
         Effect.andThen(installation.state),
@@ -646,18 +650,27 @@ export const AntigravityDriver: ProviderDriver<
         Effect.orElseSucceed(() => null),
       ),
     };
+    const enrichVersionAdvisory = Effect.fn("AntigravityDriver.enrichVersionAdvisory")(function* (
+      snapshot: Parameters<typeof enrichProviderSnapshotWithVersionAdvisory>[0],
+      enableProviderUpdateChecks: boolean | undefined,
+    ) {
+      const installedVersion =
+        settings.binaryPath.trim() === "" ? (yield* installation.state).installedVersion : null;
+      return yield* enrichProviderSnapshotWithVersionAdvisory(
+        installedVersion === null ? snapshot : { ...snapshot, installed: true, installedVersion },
+        maintenanceCapabilities,
+        { enableProviderUpdateChecks },
+      ).pipe(
+        Effect.provideService(HttpClient.HttpClient, httpClient),
+        Effect.provideService(ProviderLatestVersions.ProviderLatestVersions, latestVersions),
+      );
+    });
     const provider = yield* makeAntigravityProvider(settings, {
       environment: processEnvironment,
       stampIdentity: classifyModels,
       probe,
       maintenanceCapabilities,
-      enrichVersionAdvisory: (snapshot, enableProviderUpdateChecks) =>
-        enrichProviderSnapshotWithVersionAdvisory(snapshot, maintenanceCapabilities, {
-          enableProviderUpdateChecks,
-        }).pipe(
-          Effect.provideService(HttpClient.HttpClient, httpClient),
-          Effect.provideService(ProviderLatestVersions.ProviderLatestVersions, latestVersions),
-        ),
+      enrichVersionAdvisory,
       probeUsage: usage.probe,
       clearUsage: usage.clear,
       auth: { type: auth.authMethod, label: antigravityAuthLabel(auth.authMethod) },
@@ -814,6 +827,7 @@ export const AntigravityDriver: ProviderDriver<
       textGeneration,
       auth: authFlow.controller,
       refreshModels,
+      invalidateCaches: installation.invalidateUpdateCheck,
     } satisfies ProviderInstance;
   }),
 };
