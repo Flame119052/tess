@@ -56,8 +56,8 @@ const BRIGHTER_VOICE_BY_ID: Readonly<Record<string, string>> = {
 const TERMINAL_PUNCTUATION = /[.!?…,:;\u2014]$/u;
 const CLAUSE_PUNCTUATION = new Set([",", ";", ":", String.fromCharCode(0x2014)]);
 
-const sentenceTexts = (text: string) => {
-  const sentences = splitTtsSentences(text, 500);
+const sentenceTexts = (text: string, maxChars = 500) => {
+  const sentences = splitTtsSentences(text, maxChars);
   return sentences.length > 0 ? sentences : [text.trim()].filter(Boolean);
 };
 
@@ -107,6 +107,7 @@ export const buildKokoroDirectionPlan = (input: {
   readonly text: string;
   readonly direction?: string;
   readonly voiceId: string;
+  readonly maxSegmentChars?: number;
 }): KokoroRenderPlan | undefined => {
   const direction = input.direction?.trim();
   const text = input.text.trim();
@@ -178,7 +179,7 @@ export const buildKokoroDirectionPlan = (input: {
   const flattenEmphasis = has("dry") || careful || focused;
 
   const segments: KokoroRenderSegment[] = [];
-  const sentences = sentenceTexts(text);
+  const sentences = sentenceTexts(text, input.maxSegmentChars);
   sentences.forEach((sentence, sentenceIndex) => {
     const clauses = splitClauseOnce(sentence);
     clauses.forEach((clause, clauseIndex) => {

@@ -97,6 +97,8 @@ import {
   EnvironmentTtsSettingsUpdateRequest,
   EnvironmentTtsStatus,
   EnvironmentTtsSynthesizeRequest,
+  ENVIRONMENT_TTS_STREAM_CONTENT_TYPE,
+  ENVIRONMENT_TTS_STREAM_PATH,
   VoiceMemoryTelemetry,
 } from "./tts.ts";
 import { PeerLinkClientPairingCredential, PeerLinkClientPairingRequest } from "./peerLink.ts";
@@ -926,6 +928,14 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
       headers: OptionalBearerHeaders,
       payload: EnvironmentTtsSynthesizeRequest,
       success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("streamTts", ENVIRONMENT_TTS_STREAM_PATH, {
+      headers: OptionalBearerHeaders,
+      payload: EnvironmentTtsSynthesizeRequest,
+      success: HttpApiSchema.StreamUint8Array({ contentType: ENVIRONMENT_TTS_STREAM_CONTENT_TYPE }),
       error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
     }).middleware(EnvironmentAuthenticatedAuth),
   )

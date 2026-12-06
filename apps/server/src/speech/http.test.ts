@@ -103,6 +103,7 @@ const dependencies = Layer.mergeAll(
     removeModel: () => Effect.succeed({ models: [] }),
     updateSettings: () => Effect.succeed({ supported: false as const, reason: "test" }),
     synthesize: () => Effect.succeed(new Uint8Array(0)),
+    stream: () => Effect.succeed(Stream.empty),
     unload: Effect.void,
   }),
   Layer.succeed(

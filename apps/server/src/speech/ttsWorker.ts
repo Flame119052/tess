@@ -1,3 +1,4 @@
+import { ENVIRONMENT_TTS_STREAM_SAMPLE_RATE } from "@t3tools/contracts";
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off globalRandom:off cryptoRandomUUID:off - isolated ONNX TTS worker and system fallback need killable child process boundaries.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
@@ -137,7 +138,7 @@ import * as zlib from "node:zlib";
 const VOCAB = ${JSON.stringify(KOKORO_VOCAB)};
 const STYLE_DIM = 256;
 const MAX_PHONEME_TOKENS = 510;
-const SAMPLE_RATE = 24000;
+const SAMPLE_RATE = ${ENVIRONMENT_TTS_STREAM_SAMPLE_RATE};
 
 let ort;
 let phonemizer;
@@ -446,8 +447,10 @@ export async function loadNativeTtsWorker(input: {
   readonly engine: Exclude<TtsEngineKind, "system">;
   readonly modelPath: string;
   readonly signal: AbortSignal;
+  readonly startupSignal?: AbortSignal;
 }): Promise<LoadedTtsWorker> {
   input.signal.throwIfAborted();
+  input.startupSignal?.throwIfAborted();
   const loader = `const baseUrl = ${JSON.stringify(import.meta.url)};\n${ttsWorkerEntry}`;
   const child = NodeChildProcess.spawn(process.execPath, ["--input-type=module", "-e", loader], {
     stdio: ["ignore", "ignore", "inherit", "ipc"],
@@ -522,10 +525,14 @@ export async function loadNativeTtsWorker(input: {
   };
 
   try {
+    input.startupSignal?.addEventListener("abort", stop, { once: true });
+    if (input.startupSignal?.aborted) stop();
     await send({ kind: "load", engine: input.engine, modelPath: input.modelPath });
   } catch (error) {
     await dispose();
     throw error;
+  } finally {
+    input.startupSignal?.removeEventListener("abort", stop);
   }
 
   return {
@@ -535,7 +542,7 @@ export async function loadNativeTtsWorker(input: {
       if (!(reply.pcm instanceof Float32Array)) {
         throw new Error("Invalid TTS worker response.");
       }
-      return encodeWavPcm16(reply.pcm, reply.sampleRate ?? 24_000);
+      return encodeWavPcm16(reply.pcm, reply.sampleRate ?? ENVIRONMENT_TTS_STREAM_SAMPLE_RATE);
     },
     rssBytes: () => lastRssBytes,
     dispose,

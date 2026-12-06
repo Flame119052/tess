@@ -460,6 +460,13 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
         }),
       )
       .handle(
+        "streamTts",
+        Effect.fn("environment.voice.streamTts")(function* (args) {
+          yield* guard(args.endpoint.name);
+          return yield* tts.stream(args.payload).pipe(mapTtsError);
+        }),
+      )
+      .handle(
         "wakeStatus",
         Effect.fn("environment.voice.wakeStatus")(function* (args) {
           yield* guard(args.endpoint.name);

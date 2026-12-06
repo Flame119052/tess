@@ -13,6 +13,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { afterEach, beforeEach, expect, vi } from "vite-plus/test";
 
@@ -247,6 +248,45 @@ beforeEach(() => {
   mocks.workerSynthesize.mockResolvedValue(mocks.wav);
   mocks.synthesizeWithMacOsSay.mockResolvedValue(mocks.wav);
 });
+
+it.effect(
+  "emits the first PCM segment while the next render is pending and disposes on abort",
+  () =>
+    Effect.gen(function* () {
+      const tts = yield* TtsService.TtsService;
+      yield* tts.downloadModel(DEFAULT_TTS_MODEL_ID);
+      const started = Deferred.makeUnsafe<void>();
+      const pending = Promise.withResolvers<Uint8Array<ArrayBuffer>>();
+      const wav = new Uint8Array(46);
+      wav.set([12, 34], 44);
+      mocks.workerSynthesize.mockResolvedValueOnce(wav).mockImplementationOnce(() => {
+        Deferred.doneUnsafe(started, Effect.void);
+        return pending.promise;
+      });
+      const audio = yield* tts.stream({
+        modelId: DEFAULT_TTS_MODEL_ID,
+        text: "Here is the first segment. Here is the second segment.",
+      });
+      const first = Deferred.makeUnsafe<Uint8Array>();
+      const fiber = yield* audio.pipe(
+        Stream.tap((chunk) => Deferred.succeed(first, chunk)),
+        Stream.runDrain,
+        Effect.forkScoped,
+      );
+      expect(yield* Deferred.await(first)).toEqual(new Uint8Array([12, 34]));
+      yield* Deferred.await(started);
+      yield* Fiber.interrupt(fiber);
+      pending.resolve(wav);
+      expect(mocks.workerDispose).toHaveBeenCalledTimes(1);
+      expect(
+        yield* tts.synthesize({
+          modelId: DEFAULT_TTS_MODEL_ID,
+          text: "Ready.",
+        }),
+      ).toEqual(mocks.wav);
+      expect(mocks.loadNativeTtsWorker).toHaveBeenCalledTimes(2);
+    }).pipe(Effect.provide(makeLayer())),
+);
 
 it.effect(
   "falls back to zero-RAM macOS system voice when local ONNX weights are not installed",
