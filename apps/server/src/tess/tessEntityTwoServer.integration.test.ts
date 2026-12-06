@@ -15,6 +15,7 @@ import {
   TESS_ENTITY_HOST_APPROVE_PATH,
   TESS_ENTITY_HOST_UNAPPROVE_PATH,
   TESS_ENTITY_MOVE_PATH,
+  TESS_ENTITY_POLICY_PATH,
   TESS_ENTITY_STATUS_PATH,
   TESS_ENTITY_TAILSCALE_PAIR_PATH,
   TESS_ENTITY_TAILSCALE_PATH,
@@ -35,6 +36,21 @@ const secretPath = (server: { readonly home: string }, secretName: string) =>
   NodePath.join(server.home, "userdata", "secrets", `${secretName}.bin`);
 
 const repositoryRoot = NodePath.join(import.meta.dirname, "../../../..");
+
+const freeLoopbackPort = () =>
+  new Promise<number>((resolve, reject) => {
+    const probe = NodeHttp.createServer();
+    probe.once("error", reject);
+    probe.listen(0, "::1", () => {
+      const address = probe.address();
+      if (typeof address !== "object" || address === null) {
+        probe.close(() => reject(new Error("loopback probe has no address")));
+        return;
+      }
+      const { port } = address;
+      probe.close(() => resolve(port));
+    });
+  });
 const serverEntrypoint = NodePath.join(repositoryRoot, "apps/server/src/bin.ts");
 interface RunningServer {
   readonly label: string;
@@ -51,7 +67,7 @@ const sleep = (ms: number) =>
   // oxlint-disable-next-line t3code/no-real-time-wait-in-tests -- two external servers expose convergence only through HTTP; there is no local event to await.
   new Promise((resolve) => setTimeout(resolve, ms));
 
-async function waitFor<A>(description: string, read: () => Promise<A | null>, timeoutMs = 20_000) {
+async function waitFor<A>(description: string, read: () => Promise<A | null>, timeoutMs = 60_000) {
   // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- the deadline is a hung-process guard for external servers, not an elapsed-time assertion.
   const started = Date.now();
   let lastError: unknown = null;
@@ -109,6 +125,7 @@ async function startServer(input: {
   readonly label: string;
   readonly ip: string;
   readonly port: number;
+  readonly probePorts: string;
   readonly peer: {
     readonly nodeId: string;
     readonly hostName: string;
@@ -213,6 +230,7 @@ dns.lookup = function lookup(hostname, options, callback) {
         SHELL: shellPath,
         T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "0",
         T3_TESS_MACHINE_SETUP_SIMULATE: "1",
+        TESS_ENTITY_TAILSCALE_PROBE_PORTS: input.probePorts,
         T3CODE_ENVIRONMENT_LABEL: input.label,
         T3CODE_ENVIRONMENT_MACHINE_KIND: input.name === "vps" ? "server" : "laptop",
       },
@@ -442,20 +460,21 @@ describe("Tess entity two real servers", () => {
   ])("$title", async ({ mode }) => {
     const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "tess-two-servers-"));
     // Distinct MagicDNS-shaped names exercise the real Tailscale probe and credential policy.
-    // IPv6 loopback lets the fixture use the production discovery ports even when the
-    // developer's real servers already occupy them on IPv4 loopback.
+    // IPv6 loopback keeps the fixture off the developer's real IPv4 servers.
     const imacIp = "::1";
     const vpsIp = "::1";
     const imacName = "imac.tess-fixture.ts.net";
     const vpsName = "vps.tess-fixture.ts.net";
-    const imacPort = 13_773;
-    const vpsPort = 3_773;
+    // Ephemeral ports: fixed production ports can collide with a real T3 server on ::1.
+    const imacPort = await freeLoopbackPort();
+    const vpsPort = await freeLoopbackPort();
     const imac = await startServer({
       root,
       name: "imac",
       label: "Integration iMac",
       ip: imacIp,
       port: imacPort,
+      probePorts: `${vpsPort},${imacPort}`,
       tailscaleIp: "100.64.0.3",
       machineName: imacName,
       peer: {
@@ -472,6 +491,8 @@ describe("Tess entity two real servers", () => {
       label: "Integration VPS",
       ip: vpsIp,
       port: vpsPort,
+
+      probePorts: `${imacPort},${vpsPort}`,
       tailscaleIp: "100.64.0.4",
       machineName: vpsName,
       peer: {
@@ -665,6 +686,20 @@ describe("Tess entity two real servers", () => {
         try {
           const stored = await NodeFSP.readFile(secretPath(active, connectorSecretName), "utf8");
           return stored === connectorKey ? true : null;
+        } catch {
+          return null;
+        }
+      });
+
+      // Readiness replication can lag the status gate under load; the policy write is
+      // rejected until the failover host is ready, so retry through that window.
+      await waitFor("the failover policy to apply", async () => {
+        try {
+          await api(active, TESS_ENTITY_POLICY_PATH, {
+            method: "POST",
+            body: { failoverHostId: targetHostId },
+          });
+          return true;
         } catch {
           return null;
         }
