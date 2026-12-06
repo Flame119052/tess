@@ -1,0 +1,31 @@
+#!/bin/bash
+set -euo pipefail
+app=$(cd -- "$1" && pwd -P)
+signing=$(cd -- "$HOME/.tess-ship/signing" && pwd -P)
+scratch_root=$(cd -- "${TMPDIR:-/tmp}" && pwd -P)
+for output in "$app" "$scratch_root"; do
+  case "$output/" in
+    "$signing/"*)
+      echo "The signing directory cannot hold preview build or temporary files." >&2
+      exit 1
+      ;;
+  esac
+done
+
+scratch=$(mktemp -d "$scratch_root/tess-local-signing.XXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+keychain="$scratch/t3-ship.keychain-db"
+cp -- "$signing/t3-ship.keychain-db" "$keychain"
+/usr/bin/security unlock-keychain -p "$(<"$signing/keychain-password")" "$keychain"
+identity=$(/usr/bin/security find-identity -p codesigning "$keychain" |
+  /usr/bin/awk -v current='"Tess Fork Signing"' -v legacy='"T3 Code Fork Signing"' '
+    index($0, current) { print $2; found = 1; exit }
+    index($0, legacy) { fallback = $2 }
+    END { if (!found && fallback != "") print fallback }')
+[[ -n "$identity" ]]
+while IFS= read -r -d '' binary; do
+  /usr/bin/file -b "$binary" | /usr/bin/grep -q Mach-O || continue
+  /usr/bin/codesign --force --keychain "$keychain" --sign "$identity" "$binary"
+done < <(/usr/bin/find "$app/Contents/Resources" -type f \( -perm +111 -o -name '*.node' -o -name '*.dylib' -o -name '*.so' \) -print0)
+/usr/bin/codesign --force --deep --keychain "$keychain" --sign "$identity" "$app"
+/usr/bin/codesign --verify --deep --strict --verbose=2 "$app"

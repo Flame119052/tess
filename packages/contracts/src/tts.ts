@@ -158,6 +158,11 @@ export const EnvironmentTtsSynthesizeRequest = Schema.Struct({
 });
 export type EnvironmentTtsSynthesizeRequest = typeof EnvironmentTtsSynthesizeRequest.Type;
 
+export const ENVIRONMENT_TTS_STREAM_PATH = "/api/voice/tts/synthesize/stream";
+export const ENVIRONMENT_TTS_STREAM_SAMPLE_RATE = 24_000;
+/** Raw signed PCM16, little-endian, mono. HTTP chunk boundaries may split samples. */
+export const ENVIRONMENT_TTS_STREAM_CONTENT_TYPE = "application/octet-stream";
+
 export const EnvironmentTtsSettingsUpdateRequest = Schema.Struct({
   voiceId: Schema.optionalKey(TtsVoiceId),
   rate: Schema.optionalKey(TtsRate),

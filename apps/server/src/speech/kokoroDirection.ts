@@ -56,9 +56,16 @@ const BRIGHTER_VOICE_BY_ID: Readonly<Record<string, string>> = {
 const TERMINAL_PUNCTUATION = /[.!?…,:;\u2014]$/u;
 const CLAUSE_PUNCTUATION = new Set([",", ";", ":", String.fromCharCode(0x2014)]);
 
-const sentenceTexts = (text: string) => {
-  const sentences = splitTtsSentences(text, 500);
+const sentenceTexts = (text: string, maxChars = 500) => {
+  const sentences = splitTtsSentences(text, maxChars);
   return sentences.length > 0 ? sentences : [text.trim()].filter(Boolean);
+};
+
+export const splitKokoroOpening = (text: string): readonly [string, string] | undefined => {
+  const limit = 16;
+  if (text.length <= limit) return undefined;
+  const splitAt = text.lastIndexOf(" ", limit);
+  return splitAt > 0 ? [text.slice(0, splitAt), text.slice(splitAt + 1)] : undefined;
 };
 
 const splitClauseOnce = (sentence: string): readonly string[] => {
@@ -107,6 +114,8 @@ export const buildKokoroDirectionPlan = (input: {
   readonly text: string;
   readonly direction?: string;
   readonly voiceId: string;
+  readonly maxSegmentChars?: number;
+  readonly shortOpening?: boolean;
 }): KokoroRenderPlan | undefined => {
   const direction = input.direction?.trim();
   const text = input.text.trim();
@@ -178,7 +187,7 @@ export const buildKokoroDirectionPlan = (input: {
   const flattenEmphasis = has("dry") || careful || focused;
 
   const segments: KokoroRenderSegment[] = [];
-  const sentences = sentenceTexts(text);
+  const sentences = sentenceTexts(text, input.maxSegmentChars);
   sentences.forEach((sentence, sentenceIndex) => {
     const clauses = splitClauseOnce(sentence);
     clauses.forEach((clause, clauseIndex) => {
@@ -194,6 +203,18 @@ export const buildKokoroDirectionPlan = (input: {
     });
   });
 
+  const first = segments[0];
+  if (input.shortOpening && first) {
+    const opening = splitKokoroOpening(first.text);
+    if (opening) {
+      segments.splice(
+        0,
+        1,
+        { ...first, text: opening[0], trailingSilenceMs: 0 },
+        { ...first, text: opening[1] },
+      );
+    }
+  }
   if (segments.length === 0) return undefined;
   return {
     direction,

@@ -1,0 +1,29 @@
+#!/bin/bash
+set -euo pipefail
+
+if [[ $# -ne 2 || "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
+  echo "Usage on Apple Silicon: $0 <tess-voice-lab checkout> <new bundle directory>" >&2
+  exit 2
+fi
+
+lab=$1
+bundle=$2
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+revision=$(git -C "$lab" rev-parse --verify 'master^{commit}')
+python=$(uv python find --managed-python --no-python-downloads 3.12.14)
+python_root=$(cd -- "$(dirname -- "$python")/.." && pwd -P)
+
+# mkdir without -p lets us remove an incomplete bundle without deleting pre-existing files.
+mkdir -- "$bundle"
+trap 'rm -rf -- "$bundle"' EXIT
+git -C "$lab" archive "$revision" voice_v2 bin/try_tess_v2.py | tar -x -C "$bundle"
+printf '%s\n' "$revision" > "$bundle/lab-revision"
+cp -R "$python_root" "$bundle/python"
+uv pip install --python "$bundle/python/bin/python3" \
+  --target "$bundle/python/lib/python3.12/site-packages" --no-build --no-deps --require-hashes \
+  --requirements "$script_dir/tess-voice-requirements.txt"
+
+xcrun swiftc -O "$bundle/voice_v2/aec_mic.swift" -o "$bundle/bin/aec_mic"
+ln -s ../bin/aec_mic "$bundle/voice_v2/aec_mic"
+install -m 755 "$script_dir/tess-voice-launcher" "$bundle/tess.sh"
+trap - EXIT

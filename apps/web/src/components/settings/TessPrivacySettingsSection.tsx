@@ -149,7 +149,6 @@ export function TessPrivacySettingsSection({
       request: {
         input,
         channel: "typed",
-        speaker: { type: "typed_owner" },
         ...(stashed ? { stashed: true } : {}),
       },
     })

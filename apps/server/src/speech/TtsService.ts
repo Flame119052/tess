@@ -14,6 +14,7 @@ import {
 } from "@t3tools/contracts";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { splitTtsSentences } from "@t3tools/shared/tts";
 import { resolveTessEnvironmentSettings } from "@t3tools/shared/serverSettings";
 import { decideTessModelPlacement } from "@t3tools/shared/tessModelPlacement";
 import * as Cause from "effect/Cause";
@@ -55,7 +56,11 @@ import { synthesizeRegisteredTierTts } from "./ttsRuntimeAdapters.ts";
 import { loadNativeTtsWorker, synthesizeWithMacOsSay, type LoadedTtsWorker } from "./ttsWorker.ts";
 import * as VoiceMemoryCoordinator from "./VoiceMemoryCoordinator.ts";
 import { interpretTtsDirection } from "./expressiveDirection.ts";
-import { buildKokoroDirectionPlan, withKokoroBlendVoicePath } from "./kokoroDirection.ts";
+import {
+  buildKokoroDirectionPlan,
+  splitKokoroOpening,
+  withKokoroBlendVoicePath,
+} from "./kokoroDirection.ts";
 import { PythonJsonLinesProcess } from "./pythonJsonLines.ts";
 
 const encodePeerBody = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
@@ -116,6 +121,9 @@ export class TtsService extends Context.Service<
       request: EnvironmentTtsSynthesizeRequest,
       options?: { readonly disableOffload?: boolean },
     ) => Effect.Effect<Uint8Array<ArrayBuffer>, TtsError>;
+    readonly stream: (
+      request: EnvironmentTtsSynthesizeRequest,
+    ) => Effect.Effect<Stream.Stream<Uint8Array, TtsError>, TtsError>;
     readonly unload: Effect.Effect<void>;
     readonly events: Stream.Stream<EnvironmentTtsEvent>;
   }
@@ -593,7 +601,6 @@ const make = Effect.gen(function* () {
   const loadWorker = Effect.fn("TtsService.loadWorker")(function* (
     definition: TtsModelDefinition,
     modelPath: string,
-    signal: AbortSignal,
   ) {
     if (definition.engine === "system") {
       return yield* new TtsModelNotFoundError({ modelId: definition.id });
@@ -612,32 +619,168 @@ const make = Effect.gen(function* () {
     yield* memory.reserveBudget("tts", definition.estimatedRssMb * 1_024 * 1_024);
     yield* unloadWorker;
 
-    const pending = loadNativeTtsWorker({
-      engine: definition.engine,
-      modelPath,
-      signal: AbortSignal.any([signal, lifetime.signal]),
-    });
-    loading = pending;
+    const engine = definition.engine;
     const loaded = yield* Effect.tryPromise({
-      try: () => pending,
+      try: (startupSignal) => {
+        const pending = loadNativeTtsWorker({
+          engine,
+          modelPath,
+          signal: lifetime.signal,
+          startupSignal,
+        }).then(async (candidate) => {
+          if (closing || startupSignal.aborted) {
+            await candidate.dispose().catch(() => undefined);
+            throw new TtsBusyError({ operation: "model load" });
+          }
+          worker = candidate;
+          loadedModelId = definition.id;
+          memory.reportSync("tts", {
+            loaded: true,
+            active: activeSyntheses > 0,
+            rssBytes: candidate.rssBytes(),
+            unload: () => unloadWorker,
+          });
+          return candidate;
+        });
+        loading = pending;
+        return pending;
+      },
       catch: (cause) => ttsError("model load", cause),
     }).pipe(
       Effect.ensuring(
         Effect.sync(() => {
-          if (loading === pending) loading = undefined;
+          loading = undefined;
         }),
       ),
     );
-    if (closing || signal.aborted) {
-      yield* Effect.promise(() => loaded.dispose().catch(() => undefined));
-      return yield* new TtsBusyError({ operation: "model load" });
-    }
-    worker = loaded;
-    loadedModelId = definition.id;
-    yield* reportWorkerMemory(true, loaded.rssBytes());
     scheduleUnload();
     return loaded;
   });
+
+  const resolveRenderPlan = Effect.fn("TtsService.resolveRenderPlan")(function* (
+    definition: TtsModelDefinition,
+    plan: NonNullable<ReturnType<typeof buildKokoroDirectionPlan>>,
+  ) {
+    const blendVoiceId = plan.segments.find((segment) => segment.voiceBlend)?.voiceBlend?.voiceId;
+    const blendVoicePath = blendVoiceId
+      ? Option.getOrUndefined(yield* ensureVoiceFile(definition, blendVoiceId).pipe(Effect.option))
+      : undefined;
+    return withKokoroBlendVoicePath(plan, blendVoicePath);
+  });
+
+  const render = Effect.fn("TtsService.render")(function* (
+    loaded: LoadedTtsWorker,
+    input: Parameters<LoadedTtsWorker["synthesize"]>[0],
+  ) {
+    const wav = yield* Effect.tryPromise({
+      try: async (signal) => {
+        const onAbort = () => {
+          if (worker === loaded) {
+            worker = undefined;
+            loadedModelId = undefined;
+            memory.reportSync("tts", {
+              loaded: false,
+              active: activeSyntheses > 0,
+              rssBytes: 0,
+              unload: () => unloadWorker,
+            });
+          }
+          void loaded.dispose().catch(() => undefined);
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        try {
+          signal.throwIfAborted();
+          return await loaded.synthesize(input);
+        } finally {
+          signal.removeEventListener("abort", onAbort);
+        }
+      },
+      catch: (cause) => ttsError("synthesis", cause),
+    });
+    yield* reportWorkerMemory(worker === loaded, loaded.rssBytes());
+    return wav;
+  });
+
+  const stream: TtsService["Service"]["stream"] = Effect.fn("TtsService.stream")(
+    function* (request) {
+      const settings = yield* readSettings("stream synthesis");
+      const tier = ttsOutputTierRegistryEntry(request.tierId ?? settings.ttsOutputTier);
+      const tierModelId = tier?.candidateModelIds
+        .map((modelId) => modelRegistryEntry(modelId)?.runtimeModelId)
+        .find((modelId) => modelId !== undefined);
+      const modelId = request.modelId ?? tierModelId ?? settings.ttsModelId;
+      const definition = selectableModel(modelId);
+      if (definition?.engine !== "kokoro-onnx" || definition.modelFile === undefined) {
+        return yield* new TtsModelNotFoundError({ modelId });
+      }
+      const modelPath = yield* store.installedPath(definition.modelFile);
+      if (!modelPath) return yield* new TtsModelNotFoundError({ modelId });
+      const text = request.text.trim();
+      if (!text) return Stream.empty;
+      const rate = request.rate ?? settings.ttsRate;
+      const voiceId = resolveTtsVoiceId(definition, request.voiceId ?? settings.ttsVoiceId);
+      const maxSegmentChars = 100;
+      const shortOpening = text.length > maxSegmentChars;
+      const directionPlan = settings.ttsDirectionEnabled
+        ? buildKokoroDirectionPlan({
+            text,
+            voiceId,
+            maxSegmentChars,
+            shortOpening,
+            ...(request.direction === undefined ? {} : { direction: request.direction }),
+          })
+        : undefined;
+
+      return Stream.unwrap(
+        Effect.gen(function* () {
+          yield* Effect.acquireRelease(synthesisLock.take(1), () => synthesisLock.release(1), {
+            interruptible: true,
+          });
+          yield* Effect.acquireRelease(
+            Effect.sync(() => {
+              activeSyntheses += 1;
+            }).pipe(Effect.andThen(memory.setActive("tts", true))),
+            () =>
+              Effect.gen(function* () {
+                activeSyntheses -= 1;
+                yield* memory.setActive("tts", activeSyntheses > 0);
+                if (activeSyntheses === 0) scheduleUnload();
+              }),
+          );
+          const voicePath = yield* ensureVoiceFile(definition, voiceId);
+          const plan = directionPlan
+            ? yield* resolveRenderPlan(definition, directionPlan)
+            : undefined;
+          const loaded = yield* loadWorker(definition, modelPath);
+          const plainSegments = plan ? [] : splitTtsSentences(text, maxSegmentChars);
+          const opening =
+            shortOpening && plainSegments[0] ? splitKokoroOpening(plainSegments[0]) : undefined;
+          if (opening) plainSegments.splice(0, 1, ...opening);
+          const segments = plan
+            ? plan.segments.map((segment, index) => ({
+                text: segment.text,
+                renderPlan: {
+                  ...plan,
+                  leadingSilenceMs: index === 0 ? plan.leadingSilenceMs : 0,
+                  trailingSilenceMs:
+                    index === plan.segments.length - 1 ? plan.trailingSilenceMs : 0,
+                  segments: [segment],
+                },
+              }))
+            : plainSegments.map((text) => ({ text }));
+
+          return Stream.fromIterable(segments).pipe(
+            Stream.mapEffect((segment) =>
+              render(loaded, { ...segment, voiceId, voicePath, rate }).pipe(
+                // The worker encodes a fixed 44-byte PCM16 WAV header.
+                Effect.map((wav) => wav.subarray(44)),
+              ),
+            ),
+          );
+        }),
+      );
+    },
+  );
 
   const synthesizeLocal = Effect.fn("TtsService.synthesizeLocal")(function* (
     request: EnvironmentTtsSynthesizeRequest,
@@ -719,47 +862,18 @@ const make = Effect.gen(function* () {
               voiceId,
             })
           : undefined;
-      if (renderPlan) {
-        const blendVoiceId = renderPlan.segments.find((segment) => segment.voiceBlend)?.voiceBlend
-          ?.voiceId;
-        const blendVoicePath = blendVoiceId
-          ? Option.getOrUndefined(
-              yield* ensureVoiceFile(definition, blendVoiceId).pipe(Effect.option),
-            )
-          : undefined;
-        renderPlan = withKokoroBlendVoicePath(renderPlan, blendVoicePath);
-      }
+      if (renderPlan) renderPlan = yield* resolveRenderPlan(definition, renderPlan);
       // Serialize ONNX worker requests so concurrent sentence prefetching stays ordered and cancellable.
       return yield* synthesisLock.withPermits(1)(
         Effect.gen(function* () {
-          const loaded = yield* loadWorker(definition, installedModelPath, lifetime.signal);
-          const wav = yield* Effect.tryPromise({
-            try: async (signal) => {
-              const onAbort = () => {
-                // Instant barge-in cancellation kills in-flight ONNX inference immediately.
-                if (worker === loaded) {
-                  worker = undefined;
-                  loadedModelId = undefined;
-                }
-                void loaded.dispose().catch(() => undefined);
-              };
-              signal.addEventListener("abort", onAbort, { once: true });
-              try {
-                return await loaded.synthesize({
-                  text,
-                  voiceId,
-                  voicePath,
-                  rate,
-                  ...(renderPlan ? { renderPlan } : {}),
-                });
-              } finally {
-                signal.removeEventListener("abort", onAbort);
-              }
-            },
-            catch: (cause) => ttsError("synthesis", cause),
+          const loaded = yield* loadWorker(definition, installedModelPath);
+          return yield* render(loaded, {
+            text,
+            voiceId,
+            voicePath,
+            rate,
+            ...(renderPlan ? { renderPlan } : {}),
           });
-          yield* reportWorkerMemory(worker === loaded, loaded.rssBytes());
-          return wav;
         }),
       );
     }).pipe(
@@ -991,6 +1105,7 @@ const make = Effect.gen(function* () {
       return yield* currentStatus();
     }),
     synthesize,
+    stream,
     unload: unloadWorker,
     events: Stream.fromPubSub(pubsub),
   });

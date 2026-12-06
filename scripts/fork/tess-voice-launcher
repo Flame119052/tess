@@ -1,0 +1,22 @@
+#!/bin/bash
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+python="$root/python/bin/python3"
+cd "$root"
+case "${1:-run}" in
+  run)
+    if [[ $# -gt 0 ]]; then shift; fi
+    export T3_TESS_VOICE_STT_MODE=server T3_TESS_VOICE_TTS_MODE=server
+    unset T3CODE_SPEECH_ROOT
+    exec "$python" -I -B -u "$root/bin/try_tess_v2.py" "$@"
+    ;;
+  grader)
+    shift
+    exec "$python" -I -B -u "$root/voice_v2/tess_call_grader.py" "$@"
+    ;;
+  *)
+    echo "Usage: $0 [run|grader] [args...]" >&2
+    exit 2
+    ;;
+esac

@@ -3,6 +3,8 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import {
+  DEFAULT_TESS_SESSION_ID,
+  type TessMindPrewarmRequest,
   DEFAULT_TESS_VOICE_RAM_CAP_MB,
   DEFAULT_TESS_VOICE_STORAGE_CAP_MB,
   TessMindErrorCode,
@@ -138,7 +140,7 @@ const PREWARM_BUDGET_MS = 400;
 const PREWARM_TTL_MS = 20_000;
 /** A speech fraction shorter than this is noise, not the opening of a turn. */
 const PREWARM_MIN_CHARS = 3;
-/** Starting a CLI session for the brain is slow; it runs off the voice path behind this cap. */
+/** A provider cache warm outlives its request, but has a bounded lifetime. */
 const VOICE_WARM_DEADLINE_MS = 15_000;
 /** A lookup this soon after an injection is treated as the injection having missed. */
 const MISS_WINDOW_MS = 90_000;
@@ -149,6 +151,7 @@ export interface TessMindContextInput {
   readonly mode: "voice" | "chat" | "briefing";
   readonly subject: MemorySubject;
   readonly sessionStart: boolean;
+  readonly sessionId?: string;
   readonly sessionSummary?: string | null;
   readonly dreamBriefing?: string | null;
 }
@@ -157,7 +160,7 @@ export interface TessMindContextInput {
  * Starts the voice coordinator's brain on the speech that is still arriving: its turn context and,
  * where the provider has one, its prefix cache. Runs off the voice path and is never awaited.
  */
-export type TessVoiceWarm = (text: string) => Effect.Effect<void>;
+export type TessVoiceWarm = (input: TessMindPrewarmRequest) => Effect.Effect<void>;
 
 export interface TessMindPolicyTune {
   /** The settings scored as the baseline, in the form proposals carry as `before`. */
@@ -233,9 +236,9 @@ export class TessMindService extends Context.Service<
      * and can start the coordinator brain's own context and provider cache. Fire and forget:
      * nothing a real turn does waits on it.
      */
-    readonly prewarmContext: (input: {
-      readonly text: string;
-    }) => Effect.Effect<
+    readonly prewarmContext: (
+      input: TessMindPrewarmRequest,
+    ) => Effect.Effect<
       { readonly ms: number; readonly stored: boolean; readonly brain: boolean },
       TessMindError
     >;
@@ -500,8 +503,13 @@ export const layer = Layer.effect(
       ttlMs: 120_000,
       minChars: 8,
     });
-    const warmKey = (mode: string, subject: string, settings: PolicySettings) =>
-      `${mode}|${subject}|${policySettingsJson(settings)}`;
+    const warmKey = (mode: string, subject: string, settings: PolicySettings, sessionId?: string) =>
+      JSON.stringify([
+        mode,
+        subject,
+        mode === "voice" ? (sessionId ?? DEFAULT_TESS_SESSION_ID) : null,
+        policySettingsJson(settings),
+      ]);
 
     /** The runtime registers here, so a partial can start the coordinator brain as well. */
     let voiceWarm: TessVoiceWarm | null = null;
@@ -1158,11 +1166,16 @@ export const layer = Layer.effect(
         .map((line) => line.trim())
         .filter((line) => line.length > 0)
         .slice(-4);
-      const key = warmKey(input.mode, input.subject, {
-        contextPolicy: knobs,
-        retrieval,
-        selection,
-      });
+      const key = warmKey(
+        input.mode,
+        input.subject,
+        {
+          contextPolicy: knobs,
+          retrieval,
+          selection,
+        },
+        input.sessionId,
+      );
       const retrievalStarted = yield* Clock.currentTimeMillis;
       const warm = speculation.get(key, input.input, retrievalStarted);
       let found = warm?.value ?? null;
@@ -1250,7 +1263,7 @@ export const layer = Layer.effect(
     });
 
     /**
-     * Read-only and one session slot: the voice side sends partials debounced, so the newest
+     * The voice side sends partials debounced, so the newest for a session
      * replaces the one before and a warm no turn claims inside `PREWARM_TTL_MS` is discarded.
      * Nothing is written — it runs on speech that may have been overheard.
      */
@@ -1278,11 +1291,16 @@ export const layer = Layer.effect(
       const stored = Option.isSome(warm);
       if (Option.isSome(warm))
         speculation.put(
-          warmKey("voice", "owner", {
-            contextPolicy: settings.policy,
-            retrieval: settings.retrieval,
-            selection: settings.selection,
-          }),
+          warmKey(
+            "voice",
+            "owner",
+            {
+              contextPolicy: settings.policy,
+              retrieval: settings.retrieval,
+              selection: settings.selection,
+            },
+            input.sessionId,
+          ),
           text,
           warm.value,
           started,
@@ -1293,7 +1311,7 @@ export const layer = Layer.effect(
       const brainWarm = voiceWarm;
       if (brainWarm !== null)
         yield* Effect.forkIn(
-          brainWarm(text).pipe(
+          brainWarm({ ...input, text }).pipe(
             Effect.timeoutOption(`${VOICE_WARM_DEADLINE_MS} millis`),
             Effect.ignore({ log: true }),
           ),

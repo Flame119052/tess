@@ -52,11 +52,16 @@ const planOf = (mind: TessMindService.TessMindService["Service"], input: string)
   });
 
 /** The turn the voice lab sends a partial for: spoken, owner, no window text. */
-const voicePlanOf = (mind: TessMindService.TessMindService["Service"], input: string) =>
+const voicePlanOf = (
+  mind: TessMindService.TessMindService["Service"],
+  input: string,
+  sessionId?: string,
+) =>
   mind.contextPlan({
     input,
     windowText: "",
     mode: "voice",
+    ...(sessionId === undefined ? {} : { sessionId }),
     subject: "owner",
     sessionStart: false,
   });
@@ -113,6 +118,21 @@ it.effect("a newer partial supersedes the warm kept for the one before it", () =
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("keeps speculative retrieval separate between voice sessions and the default slot", () =>
+  Effect.gen(function* () {
+    const mind = yield* TessMindService.TessMindService;
+    const text = "where is the billing csv export drop";
+    yield* mind.prewarmContext({ text, sessionId: "call-a" });
+    yield* mind.prewarmContext({
+      text: "which hotel should i book for the porto",
+      sessionId: "call-b",
+    });
+    expect((yield* voicePlanOf(mind, text, "call-a")).retrieval.cacheHit).toBe(true);
+    expect((yield* voicePlanOf(mind, text, "call-b")).retrieval.cacheHit).toBe(false);
+    expect((yield* voicePlanOf(mind, text)).retrieval.cacheHit).toBe(false);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("a warm no turn came for is discarded when its short TTL passes", () =>
   Effect.gen(function* () {
     const mind = yield* TessMindService.TessMindService;
@@ -130,16 +150,19 @@ it.effect("asks the coordinator brain to start from the same partial, off the vo
   Effect.gen(function* () {
     const mind = yield* TessMindService.TessMindService;
     yield* ingest(mind, "the billing csv export drops the last row of every file");
-    const seen = yield* Queue.unbounded<string>();
-    // A brain warm starts a CLI session, so it is slow: the reply must not wait for it.
+    const seen = yield* Queue.unbounded<{ readonly text: string; readonly sessionId?: string }>();
     expect(mind.setVoiceWarm).toBeDefined();
-    mind.setVoiceWarm?.((text) =>
-      Queue.offer(seen, text).pipe(Effect.andThen(Effect.sleep("60 seconds"))),
+    mind.setVoiceWarm?.((input) =>
+      Queue.offer(seen, input).pipe(Effect.andThen(Effect.sleep("60 seconds"))),
     );
 
-    const warm = yield* mind.prewarmContext({ text: "the billing csv export drops" });
+    const partial = { text: "the billing csv export drops", sessionId: "call-a" };
+    const warm = yield* mind.prewarmContext(partial);
     expect(warm.brain).toBe(true);
-    expect(yield* Queue.take(seen)).toBe("the billing csv export drops");
+    expect(yield* Queue.take(seen)).toEqual(partial);
+    expect((yield* voicePlanOf(mind, partial.text, partial.sessionId)).retrieval.cacheHit).toBe(
+      true,
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 

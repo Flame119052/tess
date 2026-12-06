@@ -303,7 +303,7 @@ export const layer = Layer.mergeAll(
     }),
   ),
   route("POST", TESS_MIND_PREWARM_PATH, TessMindPrewarmRequest, (body, mind) =>
-    mind.prewarmContext({ text: body.text }),
+    mind.prewarmContext(body),
   ),
   route("GET", TESS_MIND_VOICE_BUDGET_PATH, null, (_, mind) => mind.voiceBudget),
   route("GET", TESS_MIND_SCENE_THRESHOLDS_PATH, null, (_, mind) => mind.sceneThresholds),

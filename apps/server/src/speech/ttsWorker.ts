@@ -3,7 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import type { TtsEngineKind } from "@t3tools/contracts";
+import { ENVIRONMENT_TTS_STREAM_SAMPLE_RATE, type TtsEngineKind } from "@t3tools/contracts";
 import type { KokoroRenderPlan } from "./kokoroDirection.ts";
 import { encodeWavPcm16 } from "@t3tools/shared/tts";
 
@@ -137,7 +137,7 @@ import * as zlib from "node:zlib";
 const VOCAB = ${JSON.stringify(KOKORO_VOCAB)};
 const STYLE_DIM = 256;
 const MAX_PHONEME_TOKENS = 510;
-const SAMPLE_RATE = 24000;
+const SAMPLE_RATE = ${ENVIRONMENT_TTS_STREAM_SAMPLE_RATE};
 
 let ort;
 let phonemizer;
@@ -446,8 +446,10 @@ export async function loadNativeTtsWorker(input: {
   readonly engine: Exclude<TtsEngineKind, "system">;
   readonly modelPath: string;
   readonly signal: AbortSignal;
+  readonly startupSignal?: AbortSignal;
 }): Promise<LoadedTtsWorker> {
   input.signal.throwIfAborted();
+  input.startupSignal?.throwIfAborted();
   const loader = `const baseUrl = ${JSON.stringify(import.meta.url)};\n${ttsWorkerEntry}`;
   const child = NodeChildProcess.spawn(process.execPath, ["--input-type=module", "-e", loader], {
     stdio: ["ignore", "ignore", "inherit", "ipc"],
@@ -522,10 +524,14 @@ export async function loadNativeTtsWorker(input: {
   };
 
   try {
+    input.startupSignal?.addEventListener("abort", stop, { once: true });
+    if (input.startupSignal?.aborted) stop();
     await send({ kind: "load", engine: input.engine, modelPath: input.modelPath });
   } catch (error) {
     await dispose();
     throw error;
+  } finally {
+    input.startupSignal?.removeEventListener("abort", stop);
   }
 
   return {
@@ -535,7 +541,7 @@ export async function loadNativeTtsWorker(input: {
       if (!(reply.pcm instanceof Float32Array)) {
         throw new Error("Invalid TTS worker response.");
       }
-      return encodeWavPcm16(reply.pcm, reply.sampleRate ?? 24_000);
+      return encodeWavPcm16(reply.pcm, reply.sampleRate ?? ENVIRONMENT_TTS_STREAM_SAMPLE_RATE);
     },
     rssBytes: () => lastRssBytes,
     dispose,

@@ -180,6 +180,41 @@ const runWithHttp = <A, E, R>(
   return body(calls).pipe(Effect.provide(makeLayer(layerHttp(responses, calls))));
 };
 
+it.effect("sends the same cacheable OpenAI system message in warm and real requests", () =>
+  runWithHttp([sseResponse(openAiFrames("warm")), sseResponse(openAiFrames("answer"))], (calls) =>
+    Effect.gen(function* () {
+      const client = yield* TessModelClient.TessModelClient;
+      const prefix = "Stable instructions";
+      const request = {
+        ...chatRequest,
+        baseUrl: "https://api.openai.com/v1",
+        model: "gpt-4.1",
+        systemPromptPrefix: prefix,
+        disableOffload: true,
+      };
+      yield* collectChat(client, { ...request, systemPrompt: prefix, maxTokens: 1 });
+      yield* collectChat(client, { ...request, systemPrompt: `${prefix}\n\nTurn context` });
+      const bodies = calls.map(({ body }) =>
+        body._tag === "Uint8Array" ? JSON.parse(new TextDecoder().decode(body.body)) : null,
+      );
+      expect(bodies[0]).toMatchObject({
+        max_completion_tokens: 1,
+        messages: [
+          { role: "system", content: prefix },
+          { role: "user", content: "hello" },
+        ],
+      });
+      expect(bodies[1]).toMatchObject({
+        messages: [
+          { role: "system", content: prefix },
+          { role: "system", content: "Turn context" },
+          { role: "user", content: "hello" },
+        ],
+      });
+    }),
+  ),
+);
+
 it.effect(
   "streams mind inference from the approved peer without exposing local provider secrets",
   () =>
