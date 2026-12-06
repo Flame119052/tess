@@ -16776,10 +16776,10 @@
     " prend fin aussi s’il répond."
   ],
   "0c2beb684fd0c722": [["label"], " n’a pas répondu"],
-  "17acf807aa38a29a": [
-    "Révoquez « T3 Code · … » dans Partage et accès sur ",
+  "1ae071eea1b439ff": [
+    "Revoke this machine’s session in ",
     ["label"],
-    " pour y fermer aussi la session."
+    "'s Sharing & access to end the session there too."
   ],
   "135dc50eb50cd920": "Impossible d’oublier l’association",
   "130e51beb6cf5aad": "Associer un environnement",

@@ -17920,10 +17920,10 @@
     " тоже завершится, если он ответит."
   ],
   "0c2beb684fd0c722": [["label"], " не ответил"],
-  "17acf807aa38a29a": [
-    "Чтобы завершить сеанс и там, отзовите «T3 Code · …» в разделе «Общий доступ» на ",
+  "1ae071eea1b439ff": [
+    "Revoke this machine’s session in ",
     ["label"],
-    "."
+    "'s Sharing & access to end the session there too."
   ],
   "135dc50eb50cd920": "Не удалось забыть привязку",
   "130e51beb6cf5aad": "Привязать окружение",

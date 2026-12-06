@@ -16738,10 +16738,10 @@
     " também termina se ele responder."
   ],
   "0c2beb684fd0c722": [["label"], " não respondeu"],
-  "17acf807aa38a29a": [
-    "Revogue \"T3 Code · …\" em Compartilhamento e acesso de ",
+  "1ae071eea1b439ff": [
+    "Revoke this machine’s session in ",
     ["label"],
-    " para encerrar a sessão lá também."
+    "'s Sharing & access to end the session there too."
   ],
   "135dc50eb50cd920": "Não foi possível esquecer o vínculo",
   "130e51beb6cf5aad": "Vincular um ambiente",

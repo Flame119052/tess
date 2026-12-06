@@ -16751,10 +16751,10 @@
     " endet ebenfalls, wenn es antwortet."
   ],
   "0c2beb684fd0c722": [["label"], " hat nicht geantwortet"],
-  "17acf807aa38a29a": [
-    "Widerrufe „T3 Code · …“ unter „Freigabe & Zugriff“ auf ",
+  "1ae071eea1b439ff": [
+    "Revoke this machine’s session in ",
     ["label"],
-    ", um die Sitzung auch dort zu beenden."
+    "'s Sharing & access to end the session there too."
   ],
   "135dc50eb50cd920": "Verknüpfung konnte nicht vergessen werden",
   "130e51beb6cf5aad": "Umgebung verknüpfen",

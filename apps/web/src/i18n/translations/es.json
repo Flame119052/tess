@@ -16716,10 +16716,10 @@
     " también termina si responde."
   ],
   "0c2beb684fd0c722": [["label"], " no respondió"],
-  "17acf807aa38a29a": [
-    "Revoca \"T3 Code · …\" en Compartir y acceso de ",
+  "1ae071eea1b439ff": [
+    "Revoke this machine’s session in ",
     ["label"],
-    " para cerrar también la sesión allí."
+    "'s Sharing & access to end the session there too."
   ],
   "135dc50eb50cd920": "No se pudo olvidar el vínculo",
   "130e51beb6cf5aad": "Vincular un entorno",

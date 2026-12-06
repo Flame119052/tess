@@ -16535,8 +16535,8 @@
     " ends too if it answers."
   ],
   "0c2beb684fd0c722": [["label"], " did not answer"],
-  "17acf807aa38a29a": [
-    "Revoke \"T3 Code · …\" in ",
+  "1ae071eea1b439ff": [
+    "Revoke this machine’s session in ",
     ["label"],
     "'s Sharing & access to end the session there too."
   ],
