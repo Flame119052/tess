@@ -109,12 +109,12 @@ function ComputerUsePanel({ environmentId }: { readonly environmentId: Environme
   const gt = useGT();
   const modeLabelId = useId();
   const modeOptions = [
-    { value: "auto" as const, label: gt("Choose safely") },
-    { value: "privateBrowser" as const, label: gt("Private browser") },
-    { value: "pairedBrowser" as const, label: gt("My paired browser") },
-    { value: "backgroundWorkspace" as const, label: gt("Hidden preparation") },
-    { value: "delegatedAgent" as const, label: gt("Delegate work") },
-    { value: "realScreen" as const, label: gt("Real screen") },
+    { value: "auto" as const, label: gt`Choose safely` },
+    { value: "privateBrowser" as const, label: gt`Private browser` },
+    { value: "pairedBrowser" as const, label: gt`My paired browser` },
+    { value: "backgroundWorkspace" as const, label: gt`Hidden preparation` },
+    { value: "delegatedAgent" as const, label: gt`Delegate work` },
+    { value: "realScreen" as const, label: gt`Real screen` },
   ];
   const [task, setTask] = useState("");
   const [url, setUrl] = useState("");
@@ -152,11 +152,11 @@ function ComputerUsePanel({ environmentId }: { readonly environmentId: Environme
             delegation?._tag === "clarification"
               ? delegation.question
               : delegation?._tag === "started"
-                ? gt("Tess delegated the work to a T3 agent.")
+                ? gt`Tess delegated the work to a T3 agent.`
                 : result.value.reason,
           );
         } else {
-          setNotice(gt("Tess could not start that computer-use route."));
+          setNotice(gt`Tess could not start that computer-use route.`);
         }
       })
       .finally(() => {
@@ -180,10 +180,10 @@ function ComputerUsePanel({ environmentId }: { readonly environmentId: Environme
           setNotice(
             result.value.delegation?._tag === "clarification"
               ? result.value.delegation.question
-              : gt("Tess delegated the work to a T3 agent."),
+              : gt`Tess delegated the work to a T3 agent.`,
           );
         } else {
-          setNotice(gt("Tess could not apply that delegation answer."));
+          setNotice(gt`Tess could not apply that delegation answer.`);
         }
       })
       .finally(() => {
@@ -203,11 +203,11 @@ function ComputerUsePanel({ environmentId }: { readonly environmentId: Environme
         if (result._tag === "Success") {
           setNotice(
             result.value.errors.length === 0
-              ? gt("All computer control stopped.")
-              : gt("Some targets did not stop. Check the red indicators before retrying."),
+              ? gt`All computer control stopped.`
+              : gt`Some targets did not stop. Check the red indicators before retrying.`,
           );
         } else {
-          setNotice(gt("The kill switch failed before it could finish."));
+          setNotice(gt`The kill switch failed before it could finish.`);
         }
       })
       .finally(() => {
@@ -220,17 +220,15 @@ function ComputerUsePanel({ environmentId }: { readonly environmentId: Environme
     <div className="space-y-4">
       <section className={sectionClass}>
         <div>
-          <h3 className={sectionTitleClass}>{gt("Start computer use")}</h3>
+          <h3 className={sectionTitleClass}>{gt`Start computer use`}</h3>
           <p className={mutedTextClass}>
-            {gt(
-              "Preparation stays in Tess's hidden workspace. Real background work is delegated to a T3 coding agent. Only explicit screen requests touch the visible screen.",
-            )}
+            {gt`Preparation stays in Tess's hidden workspace. Real background work is delegated to a T3 coding agent. Only explicit screen requests touch the visible screen.`}
           </p>
         </div>
         <div className="grid gap-3 md:grid-cols-[11rem_1fr]">
           <div>
             <span id={modeLabelId} className={labelClass}>
-              {gt("Mode")}
+              {gt`Mode`}
             </span>
             <Select
               value={mode}
@@ -253,17 +251,17 @@ function ComputerUsePanel({ environmentId }: { readonly environmentId: Environme
             </Select>
           </div>
           <label>
-            <span className={labelClass}>{gt("Task")}</span>
+            <span className={labelClass}>{gt`Task`}</span>
             <Textarea
               value={task}
               onChange={(event) => setTask(event.target.value)}
-              placeholder={gt("Example: open the release notes I will need later")}
+              placeholder={gt`Example: open the release notes I will need later`}
               rows={2}
             />
           </label>
         </div>
         <label>
-          <span className={labelClass}>{gt("Optional starting URL")}</span>
+          <span className={labelClass}>{gt`Optional starting URL`}</span>
           <Input
             value={url}
             onChange={(event) => setUrl(event.target.value)}
@@ -274,7 +272,7 @@ function ComputerUsePanel({ environmentId }: { readonly environmentId: Environme
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" onClick={route} disabled={busy || task.trim().length === 0}>
             <MonitorDotIcon />
-            {gt("Route task")}
+            {gt`Route task`}
           </Button>
           <Button
             size="sm"
@@ -283,11 +281,11 @@ function ComputerUsePanel({ environmentId }: { readonly environmentId: Environme
             disabled={busy || targets.length === 0}
           >
             <OctagonXIcon />
-            {gt("Stop all computer control")}
+            {gt`Stop all computer control`}
           </Button>
           <Button size="sm" variant="ghost" onClick={refresh} disabled={busy}>
             <RefreshCwIcon />
-            {gt("Refresh")}
+            {gt`Refresh`}
           </Button>
         </div>
         {notice ? <div className="rounded-lg bg-muted px-3 py-2 text-sm">{notice}</div> : null}
@@ -299,44 +297,34 @@ function ComputerUsePanel({ environmentId }: { readonly environmentId: Environme
       </section>
 
       <section className={sectionClass}>
-        <h3 className={sectionTitleClass}>{gt("Mode permissions")}</h3>
+        <h3 className={sectionTitleClass}>{gt`Mode permissions`}</h3>
         <div className="grid gap-3 md:grid-cols-2">
           <PermissionCard
-            title={gt("Private browser")}
-            detail={gt(
-              "Tess uses its own isolated Chromium. It cannot see your signed-in browser tabs.",
-            )}
+            title={gt`Private browser`}
+            detail={gt`Tess uses its own isolated Chromium. It cannot see your signed-in browser tabs.`}
             tone="info"
           />
           <PermissionCard
-            title={gt("Paired browser")}
-            detail={gt(
-              "Tess can use only a browser you paired, only on the sites listed for that session. Handoff gives control back to you.",
-            )}
+            title={gt`Paired browser`}
+            detail={gt`Tess can use only a browser you paired, only on the sites listed for that session. Handoff gives control back to you.`}
             tone="warning"
           />
           <PermissionCard
-            title={gt("Hidden preparation")}
-            detail={gt(
-              "Tess may open and arrange pages, documents, apps, and windows for later. It must not do real background work here.",
-            )}
+            title={gt`Hidden preparation`}
+            detail={gt`Tess may open and arrange pages, documents, apps, and windows for later. It must not do real background work here.`}
             tone="success"
           />
           <PermissionCard
-            title={gt("Delegated work")}
-            detail={gt(
-              "Real tasks run as T3 coding agents with their own thread, project, approval state, and stop controls.",
-            )}
+            title={gt`Delegated work`}
+            detail={gt`Real tasks run as T3 coding agents with their own thread, project, approval state, and stop controls.`}
             tone="info"
           />
           <PermissionCard
-            title={gt("Real screen")}
+            title={gt`Real screen`}
             detail={
               screen.data == null
-                ? gt(
-                    "Visible-screen control starts only after an explicit request and strong confirmation. Permissions are checked when it starts.",
-                  )
-                : `${gt("Screen recording")}: ${screen.data.permissions.screenRecording} · ${gt("Accessibility")}: ${screen.data.permissions.accessibility}`
+                ? gt`Visible-screen control starts only after an explicit request and strong confirmation. Permissions are checked when it starts.`
+                : `${gt`Screen recording`}: ${screen.data.permissions.screenRecording} · ${gt`Accessibility`}: ${screen.data.permissions.accessibility}`
             }
             tone="warning"
           />
@@ -345,11 +333,11 @@ function ComputerUsePanel({ environmentId }: { readonly environmentId: Environme
 
       <section className={sectionClass}>
         <div className="flex items-center justify-between gap-3">
-          <h3 className={sectionTitleClass}>{gt("Active targets")}</h3>
+          <h3 className={sectionTitleClass}>{gt`Active targets`}</h3>
           <Badge variant={targets.length === 0 ? "outline" : "warning"}>{targets.length}</Badge>
         </div>
         {targets.length === 0 ? (
-          <EmptyState>{gt("No computer-control target is active.")}</EmptyState>
+          <EmptyState>{gt`No computer-control target is active.`}</EmptyState>
         ) : (
           <div className="space-y-2">
             {targets.map((target) => (
@@ -378,7 +366,7 @@ function ComputerUsePanel({ environmentId }: { readonly environmentId: Environme
         )}
         {lastRoute ? (
           <div className="rounded-lg bg-muted/70 p-3 text-sm">
-            <div className="font-medium">{gt("Last routing decision")}</div>
+            <div className="font-medium">{gt`Last routing decision`}</div>
             <div className="mt-1 text-muted-foreground">{lastRoute.reason}</div>
             {lastRoute.delegation?._tag === "clarification" ? (
               <div className="mt-3 space-y-3">
@@ -398,7 +386,7 @@ function ComputerUsePanel({ environmentId }: { readonly environmentId: Environme
                       </div>
                       {candidate.machines.length > 0 ? (
                         <div className="mt-1 text-xs text-muted-foreground">
-                          {gt("Machines")}: {candidate.machines.join(", ")}
+                          {gt`Machines`}: {candidate.machines.join(", ")}
                         </div>
                       ) : null}
                       {candidate.evidence.length > 0 ? (
@@ -413,7 +401,7 @@ function ComputerUsePanel({ environmentId }: { readonly environmentId: Environme
                   <Input
                     value={delegationAnswer}
                     onChange={(event) => setDelegationAnswer(event.target.value)}
-                    placeholder={gt("Type the repo or machine")}
+                    placeholder={gt`Type the repo or machine`}
                     nativeInput
                   />
                   <Button
@@ -422,7 +410,7 @@ function ComputerUsePanel({ environmentId }: { readonly environmentId: Environme
                     onClick={() => answerDelegation(delegationAnswer)}
                     disabled={busy || delegationAnswer.trim().length === 0}
                   >
-                    {gt("Send answer")}
+                    {gt`Send answer`}
                   </Button>
                 </div>
               </div>
@@ -466,7 +454,7 @@ function WorkspacePanel({ environmentId }: { readonly environmentId: Environment
       },
     })
       .then((result) => {
-        if (commandFailed(result)) setNotice(gt("The workspace action did not complete."));
+        if (commandFailed(result)) setNotice(gt`The workspace action did not complete.`);
       })
       .finally(() => {
         setBusy(false);
@@ -483,7 +471,7 @@ function WorkspacePanel({ environmentId }: { readonly environmentId: Environment
       input: { sessionId: selected.id, action: { _tag: action } },
     })
       .then((result) => {
-        if (commandFailed(result)) setNotice(gt("The workspace action did not complete."));
+        if (commandFailed(result)) setNotice(gt`The workspace action did not complete.`);
       })
       .finally(() => {
         setBusy(false);
@@ -501,7 +489,7 @@ function WorkspacePanel({ environmentId }: { readonly environmentId: Environment
       input: { sessionId: selected.id, panic: true },
     })
       .then((result) => {
-        if (commandFailed(result)) setNotice(gt("The workspace action did not complete."));
+        if (commandFailed(result)) setNotice(gt`The workspace action did not complete.`);
       })
       .finally(() => {
         setBusy(false);
@@ -512,24 +500,22 @@ function WorkspacePanel({ environmentId }: { readonly environmentId: Environment
   return (
     <div className="space-y-4">
       <section className={sectionClass}>
-        <h3 className={sectionTitleClass}>{gt("Prepare a hidden workspace")}</h3>
+        <h3 className={sectionTitleClass}>{gt`Prepare a hidden workspace`}</h3>
         <p className={mutedTextClass}>
-          {gt(
-            "Use this only to open or arrange something for later. Running tasks, editing code, tests, and long jobs belong to a delegated T3 agent.",
-          )}
+          {gt`Use this only to open or arrange something for later. Running tasks, editing code, tests, and long jobs belong to a delegated T3 agent.`}
         </p>
         <div className="grid gap-3 md:grid-cols-2">
           <label>
-            <span className={labelClass}>{gt("Label")}</span>
+            <span className={labelClass}>{gt`Label`}</span>
             <Input
               value={label}
               onChange={(event) => setLabel(event.target.value)}
-              placeholder={gt("Release notes")}
+              placeholder={gt`Release notes`}
               nativeInput
             />
           </label>
           <label>
-            <span className={labelClass}>{gt("Optional page")}</span>
+            <span className={labelClass}>{gt`Optional page`}</span>
             <Input
               value={url}
               onChange={(event) => setUrl(event.target.value)}
@@ -540,7 +526,7 @@ function WorkspacePanel({ environmentId }: { readonly environmentId: Environment
         </div>
         <Button size="sm" onClick={start} disabled={busy}>
           <MonitorDotIcon />
-          {gt("Start preparation workspace")}
+          {gt`Start preparation workspace`}
         </Button>
         {(notice ?? status.error) ? (
           <div className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
@@ -551,14 +537,14 @@ function WorkspacePanel({ environmentId }: { readonly environmentId: Environment
 
       <section className={sectionClass}>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className={sectionTitleClass}>{gt("Workspace sessions")}</h3>
+          <h3 className={sectionTitleClass}>{gt`Workspace sessions`}</h3>
           <Button size="xs" variant="ghost" onClick={() => status.refresh()}>
             <RefreshCwIcon />
-            {gt("Refresh")}
+            {gt`Refresh`}
           </Button>
         </div>
         {sessions.length === 0 ? (
-          <EmptyState>{gt("No hidden workspace exists yet.")}</EmptyState>
+          <EmptyState>{gt`No hidden workspace exists yet.`}</EmptyState>
         ) : (
           <div className="grid gap-3 lg:grid-cols-[15rem_1fr]">
             <div className="space-y-2">
@@ -595,21 +581,21 @@ function WorkspacePanel({ environmentId }: { readonly environmentId: Environment
                   {snapshot.data?.image ? (
                     <img
                       src={`data:${snapshot.data.image.mimeType};base64,${snapshot.data.image.data}`}
-                      alt={gt("Background workspace capture")}
+                      alt={gt`Background workspace capture`}
                       className="max-h-[42vh] w-full object-contain"
                     />
                   ) : (
                     <div className="grid h-56 place-items-center text-sm text-white/70">
-                      {snapshot.error ?? gt("No capture is available yet.")}
+                      {snapshot.error ?? gt`No capture is available yet.`}
                     </div>
                   )}
                 </div>
                 <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
                   <Badge variant="outline">
-                    {gt("{count} windows", { count: selected.windows.length })}
+                    {gt`${{ count: selected.windows.length }} windows`}
                   </Badge>
                   <Badge variant="outline">
-                    {gt("{count} browser tabs", { count: selected.browserTabs.length })}
+                    {gt`${{ count: selected.browserTabs.length }} browser tabs`}
                   </Badge>
                   {selected.display ? (
                     <Badge variant="outline">
@@ -626,7 +612,7 @@ function WorkspacePanel({ environmentId }: { readonly environmentId: Environment
                       disabled={busy}
                     >
                       <PlayIcon />
-                      {gt("Resume")}
+                      {gt`Resume`}
                     </Button>
                   ) : (
                     <Button
@@ -636,12 +622,12 @@ function WorkspacePanel({ environmentId }: { readonly environmentId: Environment
                       disabled={busy}
                     >
                       <PauseIcon />
-                      {gt("Pause")}
+                      {gt`Pause`}
                     </Button>
                   )}
                   <Button size="sm" variant="destructive" onClick={stop} disabled={busy}>
                     <OctagonXIcon />
-                    {gt("Kill workspace")}
+                    {gt`Kill workspace`}
                   </Button>
                 </div>
               </div>
@@ -677,7 +663,7 @@ function BrowserPanel({ environmentId }: { readonly environmentId: EnvironmentId
     })
       .then((result) => {
         if (result._tag === "Success") setPairing(result.value);
-        else setNotice(gt("Could not create a pairing code."));
+        else setNotice(gt`Could not create a pairing code.`);
       })
       .finally(() => {
         setBusy(false);
@@ -693,7 +679,7 @@ function BrowserPanel({ environmentId }: { readonly environmentId: EnvironmentId
       input: { browserId },
     })
       .then((result) => {
-        if (commandFailed(result)) setNotice(gt("The browser could not be unpaired."));
+        if (commandFailed(result)) setNotice(gt`The browser could not be unpaired.`);
       })
       .finally(() => {
         setBusy(false);
@@ -715,8 +701,7 @@ function BrowserPanel({ environmentId }: { readonly environmentId: EnvironmentId
       },
     })
       .then((result) => {
-        if (commandFailed(result))
-          setNotice(gt("The browser did not complete that control change."));
+        if (commandFailed(result)) setNotice(gt`The browser did not complete that control change.`);
       })
       .finally(() => {
         setBusy(false);
@@ -736,7 +721,7 @@ function BrowserPanel({ environmentId }: { readonly environmentId: EnvironmentId
     })
       .then((result) => {
         if (commandFailed(result))
-          setNotice(gt("The browser did not confirm the stop. The session remains visible."));
+          setNotice(gt`The browser did not confirm the stop. The session remains visible.`);
       })
       .finally(() => {
         setBusy(false);
@@ -747,33 +732,31 @@ function BrowserPanel({ environmentId }: { readonly environmentId: EnvironmentId
   return (
     <div className="space-y-4">
       <section className={sectionClass}>
-        <h3 className={sectionTitleClass}>{gt("Pair your browser")}</h3>
+        <h3 className={sectionTitleClass}>{gt`Pair your browser`}</h3>
         <p className={mutedTextClass}>
-          {gt(
-            "Nothing is installed automatically. If you choose to use it, load the Tess extension yourself, then enter this one-time code in its popup.",
-          )}
+          {gt`Nothing is installed automatically. If you choose to use it, load the Tess extension yourself, then enter this one-time code in its popup.`}
         </p>
         <div className="flex flex-col gap-2 sm:flex-row">
           <Input
             value={pairLabel}
             onChange={(event) => setPairLabel(event.target.value)}
-            placeholder={gt("Browser label")}
+            placeholder={gt`Browser label`}
             nativeInput
           />
           <Button size="sm" onClick={pair} disabled={busy}>
             <GlobeIcon />
-            {gt("Create pairing code")}
+            {gt`Create pairing code`}
           </Button>
         </div>
         {pairing ? (
           <div className="rounded-lg border border-warning/40 bg-warning/10 p-3">
-            <div className="text-xs text-muted-foreground">{gt("One-time pairing code")}</div>
+            <div className="text-xs text-muted-foreground">{gt`One-time pairing code`}</div>
             <div className="mt-1 font-mono text-2xl font-semibold tracking-widest">
               {pairing.code}
             </div>
             <div className="mt-2 text-xs text-muted-foreground">{pairing.pairingText}</div>
             <div className="mt-1 text-xs text-muted-foreground">
-              {gt("Expires")}: {new Date(pairing.expiresAt).toLocaleTimeString()}
+              {gt`Expires`}: {new Date(pairing.expiresAt).toLocaleTimeString()}
             </div>
           </div>
         ) : null}
@@ -785,9 +768,9 @@ function BrowserPanel({ environmentId }: { readonly environmentId: EnvironmentId
       </section>
 
       <section className={sectionClass}>
-        <h3 className={sectionTitleClass}>{gt("Paired browsers")}</h3>
+        <h3 className={sectionTitleClass}>{gt`Paired browsers`}</h3>
         {browsers.length === 0 ? (
-          <EmptyState>{gt("No browser is paired.")}</EmptyState>
+          <EmptyState>{gt`No browser is paired.`}</EmptyState>
         ) : (
           <div className="space-y-2">
             {browsers.map((browser) => (
@@ -799,11 +782,11 @@ function BrowserPanel({ environmentId }: { readonly environmentId: EnvironmentId
                   <div className="flex items-center gap-2 text-sm font-medium">
                     {browser.name}
                     <Badge variant={browser.connected ? "success" : "outline"}>
-                      {browser.connected ? gt("connected") : gt("offline")}
+                      {browser.connected ? gt`connected` : gt`offline`}
                     </Badge>
                   </div>
                   <div className="mt-1 text-xs text-muted-foreground">
-                    {gt("Last seen")}: {new Date(browser.lastSeenAt).toLocaleString()}
+                    {gt`Last seen`}: {new Date(browser.lastSeenAt).toLocaleString()}
                   </div>
                 </div>
                 <Button
@@ -812,7 +795,7 @@ function BrowserPanel({ environmentId }: { readonly environmentId: EnvironmentId
                   onClick={() => unpair(browser.browserId)}
                   disabled={busy}
                 >
-                  {gt("Unpair")}
+                  {gt`Unpair`}
                 </Button>
               </div>
             ))}
@@ -822,7 +805,7 @@ function BrowserPanel({ environmentId }: { readonly environmentId: EnvironmentId
 
       <section className={sectionClass}>
         <div className="flex items-center justify-between gap-2">
-          <h3 className={sectionTitleClass}>{gt("Browser control sessions")}</h3>
+          <h3 className={sectionTitleClass}>{gt`Browser control sessions`}</h3>
           <Button
             size="xs"
             variant="destructive-outline"
@@ -830,11 +813,11 @@ function BrowserPanel({ environmentId }: { readonly environmentId: EnvironmentId
             disabled={busy || sessions.length === 0}
           >
             <OctagonXIcon />
-            {gt("Stop all browser control")}
+            {gt`Stop all browser control`}
           </Button>
         </div>
         {sessions.length === 0 ? (
-          <EmptyState>{gt("Tess is not controlling a paired browser.")}</EmptyState>
+          <EmptyState>{gt`Tess is not controlling a paired browser.`}</EmptyState>
         ) : (
           <div className="space-y-2">
             {sessions.map((session) => (
@@ -856,7 +839,7 @@ function BrowserPanel({ environmentId }: { readonly environmentId: EnvironmentId
                   </span>
                 </div>
                 <div className="mt-2 text-xs text-muted-foreground">
-                  {gt("Allowed sites")}: {session.allowedOrigins.join(", ")}
+                  {gt`Allowed sites`}: {session.allowedOrigins.join(", ")}
                 </div>
                 {session.lastError ? (
                   <div className="mt-2 text-xs text-destructive">{session.lastError}</div>
@@ -870,7 +853,7 @@ function BrowserPanel({ environmentId }: { readonly environmentId: EnvironmentId
                       disabled={busy}
                     >
                       <PlayIcon />
-                      {gt("Continue Tess")}
+                      {gt`Continue Tess`}
                     </Button>
                   ) : (
                     <Button
@@ -880,7 +863,7 @@ function BrowserPanel({ environmentId }: { readonly environmentId: EnvironmentId
                       disabled={busy}
                     >
                       <HandIcon />
-                      {gt("Take control")}
+                      {gt`Take control`}
                     </Button>
                   )}
                   <Button
@@ -890,7 +873,7 @@ function BrowserPanel({ environmentId }: { readonly environmentId: EnvironmentId
                     disabled={busy}
                   >
                     <OctagonXIcon />
-                    {gt("Stop")}
+                    {gt`Stop`}
                   </Button>
                 </div>
               </div>
@@ -899,7 +882,7 @@ function BrowserPanel({ environmentId }: { readonly environmentId: EnvironmentId
         )}
         {sharedTabs.length > 0 ? (
           <div className="rounded-lg bg-muted/60 p-3 text-xs text-muted-foreground">
-            {gt("One-time shared tabs waiting to be used")}: {sharedTabs.length}
+            {gt`One-time shared tabs waiting to be used`}: {sharedTabs.length}
           </div>
         ) : null}
       </section>
@@ -929,7 +912,7 @@ function ApprovalsPanel({
     setError(null);
     void confirmTessRuntimeAction(connection, { confirmationId, approved })
       .then(() => reload())
-      .catch(() => setError(gt("Tess did not receive that decision.")))
+      .catch(() => setError(gt`Tess did not receive that decision.`))
       .finally(() => setBusyId(null));
   };
 
@@ -938,11 +921,9 @@ function ApprovalsPanel({
       <section className={sectionClass}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className={sectionTitleClass}>{gt("Tool approvals")}</h3>
+            <h3 className={sectionTitleClass}>{gt`Tool approvals`}</h3>
             <p className={mutedTextClass}>
-              {gt(
-                "Destructive tools pause here until you approve or deny them. High-risk real-browser actions are marked for voice, face, or Touch ID assurance.",
-              )}
+              {gt`Destructive tools pause here until you approve or deny them. High-risk real-browser actions are marked for voice, face, or Touch ID assurance.`}
             </p>
           </div>
           <Button
@@ -952,13 +933,13 @@ function ApprovalsPanel({
             disabled={connection === null}
           >
             <RefreshCwIcon />
-            {gt("Refresh")}
+            {gt`Refresh`}
           </Button>
         </div>
         {connection === null ? (
-          <EmptyState>{gt("Connect to this environment before approving Tess tools.")}</EmptyState>
+          <EmptyState>{gt`Connect to this environment before approving Tess tools.`}</EmptyState>
         ) : pending.length === 0 ? (
-          <EmptyState>{gt("No Tess tool is waiting for approval.")}</EmptyState>
+          <EmptyState>{gt`No Tess tool is waiting for approval.`}</EmptyState>
         ) : (
           <div className="space-y-3">
             {pending.map((confirmation) => (
@@ -969,7 +950,7 @@ function ApprovalsPanel({
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant="warning">{confirmation.toolName}</Badge>
                   {confirmation.assurance ? (
-                    <Badge variant="error">{gt("voice / face / Touch ID")}</Badge>
+                    <Badge variant="error">{gt`voice / face / Touch ID`}</Badge>
                   ) : null}
                 </div>
                 <p className="mt-3 text-sm font-medium">{confirmation.summary}</p>
@@ -984,7 +965,7 @@ function ApprovalsPanel({
                     disabled={busyId !== null}
                   >
                     <XIcon />
-                    {gt("Deny")}
+                    {gt`Deny`}
                   </Button>
                   <Button
                     size="sm"
@@ -992,7 +973,7 @@ function ApprovalsPanel({
                     disabled={busyId !== null}
                   >
                     <CheckIcon />
-                    {gt("Approve")}
+                    {gt`Approve`}
                   </Button>
                 </div>
               </div>
@@ -1007,43 +988,43 @@ function ApprovalsPanel({
       </section>
 
       <section className={sectionClass}>
-        <h3 className={sectionTitleClass}>{gt("Fast runtime status")}</h3>
+        <h3 className={sectionTitleClass}>{gt`Fast runtime status`}</h3>
         {runtimeStatus === null ? (
-          <EmptyState>{gt("The Tess fast runtime status is not available yet.")}</EmptyState>
+          <EmptyState>{gt`The Tess fast runtime status is not available yet.`}</EmptyState>
         ) : (
           <div className="grid gap-2 text-sm md:grid-cols-2">
             <div className="rounded-lg border p-3">
-              <div className="text-xs text-muted-foreground">{gt("Runtime")}</div>
+              <div className="text-xs text-muted-foreground">{gt`Runtime`}</div>
               <div className="mt-1 flex gap-2">
                 <Badge variant={runtimeStatus.enabled ? "success" : "outline"}>
-                  {runtimeStatus.enabled ? gt("enabled") : gt("disabled")}
+                  {runtimeStatus.enabled ? gt`enabled` : gt`disabled`}
                 </Badge>
                 <Badge variant={runtimeStatus.configured ? "success" : "warning"}>
-                  {runtimeStatus.configured ? gt("configured") : gt("not configured")}
+                  {runtimeStatus.configured ? gt`configured` : gt`not configured`}
                 </Badge>
               </div>
             </div>
             <div className="rounded-lg border p-3">
-              <div className="text-xs text-muted-foreground">{gt("Provider")}</div>
+              <div className="text-xs text-muted-foreground">{gt`Provider`}</div>
               <div className="mt-1 font-medium">
                 {runtimeStatus.providerMode} · {runtimeStatus.model || runtimeStatus.fastModel}
               </div>
               <div className="mt-1 text-xs text-muted-foreground">
                 {runtimeStatus.subscription.detail ??
                   (runtimeStatus.providerMode === "subscription-cli"
-                    ? gt("Subscription provider is ready.")
-                    : gt("API provider mode is in use."))}
+                    ? gt`Subscription provider is ready.`
+                    : gt`API provider mode is in use.`)}
               </div>
             </div>
             <div className="rounded-lg border p-3">
-              <div className="text-xs text-muted-foreground">{gt("Session")}</div>
+              <div className="text-xs text-muted-foreground">{gt`Session`}</div>
               <div className="mt-1 font-medium">{runtimeStatus.session.state}</div>
               <div className="mt-1 text-xs text-muted-foreground">
-                {gt("Messages")}: {runtimeStatus.messageCount}
+                {gt`Messages`}: {runtimeStatus.messageCount}
               </div>
             </div>
             <div className="rounded-lg border p-3">
-              <div className="text-xs text-muted-foreground">{gt("Registered tools")}</div>
+              <div className="text-xs text-muted-foreground">{gt`Registered tools`}</div>
               <div className="mt-1 font-medium">{runtimeStatus.toolNames.length}</div>
             </div>
           </div>
@@ -1069,7 +1050,7 @@ export function TessControlCenter() {
       setRuntimeStatus(next);
       setRuntimeError(null);
     } catch {
-      setRuntimeError(gt("The Tess fast runtime is unreachable."));
+      setRuntimeError(gt`The Tess fast runtime is unreachable.`);
     }
   });
 
@@ -1091,10 +1072,10 @@ export function TessControlCenter() {
   if (environmentId === null) return null;
   const pendingCount = runtimeStatus?.pendingConfirmations.length ?? 0;
   const tabs: Array<{ id: ControlCenterTab; label: string; icon: LucideIcon }> = [
-    { id: "computer", label: gt("Computer use"), icon: MonitorDotIcon },
-    { id: "workspace", label: gt("Workspace"), icon: BotIcon },
-    { id: "browser", label: gt("Browser"), icon: GlobeIcon },
-    { id: "approvals", label: gt("Approvals"), icon: ShieldCheckIcon },
+    { id: "computer", label: gt`Computer use`, icon: MonitorDotIcon },
+    { id: "workspace", label: gt`Workspace`, icon: BotIcon },
+    { id: "browser", label: gt`Browser`, icon: GlobeIcon },
+    { id: "approvals", label: gt`Approvals`, icon: ShieldCheckIcon },
   ];
 
   return (
@@ -1103,24 +1084,22 @@ export function TessControlCenter() {
         <SharedTooltipTrigger
           render={
             <SidebarMenuButton
-              aria-label={gt("Open Tess control center")}
+              aria-label={gt`Open Tess control center`}
               onClick={() => setOpen(true)}
               size="icon"
             >
               <BotIcon />
             </SidebarMenuButton>
           }
-          label={gt("Tess control center")}
+          label={gt`Tess control center`}
         />
       </SidebarMenuItem>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogPopup className="w-[min(68rem,calc(100vw-2rem))] max-w-full">
           <DialogHeader>
-            <DialogTitle>{gt("Tess control center")}</DialogTitle>
+            <DialogTitle>{gt`Tess control center`}</DialogTitle>
             <DialogDescription>
-              {gt(
-                "Control computer-use routing, hidden preparation, browser pairing, and tool approvals.",
-              )}
+              {gt`Control computer-use routing, hidden preparation, browser pairing, and tool approvals.`}
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>

@@ -46,6 +46,7 @@ const makeSuccessfulProcess = (stdout: string) => {
     stderr: Stream.empty,
     all: stdoutStream,
     exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+    exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,
     stdin: Sink.drain,
@@ -57,17 +58,19 @@ const makeSuccessfulProcess = (stdout: string) => {
 
 const makeRunningProcess = (onKill: () => void) => {
   let finish: ((exitCode: ChildProcessSpawner.ExitCode) => void) | null = null;
+  const exitCode = Effect.callback<ChildProcessSpawner.ExitCode>((resume) => {
+    finish = (code) => resume(Effect.succeed(code));
+    return Effect.sync(() => {
+      finish = null;
+    });
+  });
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(123),
     stdout: Stream.empty,
     stderr: Stream.empty,
     all: Stream.empty,
-    exitCode: Effect.callback<ChildProcessSpawner.ExitCode>((resume) => {
-      finish = (exitCode) => resume(Effect.succeed(exitCode));
-      return Effect.sync(() => {
-        finish = null;
-      });
-    }),
+    exitCode,
+    exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited", code })),
     isRunning: Effect.succeed(true),
     kill: () =>
       Effect.sync(() => {
@@ -89,6 +92,7 @@ const hangingHttpClient = HttpClient.make(() => Effect.never);
 
 const testNetService = NetService.NetService.of({
   canListenOnHost: () => Effect.succeed(true),
+  probeListenOnHost: () => Effect.succeed(true),
   isPortAvailableOnLoopback: () => Effect.succeed(true),
   hasListenerOnHost: () => Effect.succeed(true),
   reserveLoopbackPort: () => Effect.succeed(41_773),
@@ -1966,15 +1970,20 @@ describe("SSH launch during desktop update", () => {
   );
 
   it.effect.each(["managed", "external"] as const)(
-    "reuses recorded %s server without runtime metadata or an update wait",
+    "reuses a recorded %s server once its ownership can be verified",
     (recordedKind) =>
       Effect.gen(function* () {
+        const external = recordedKind === "external";
         const result = runLauncher(yield* captureLauncher, {
           marker: { startedAt: 0, expiresAt: 60_000 },
           recordedKind,
+          ...(external ? { readyAt: 2_000 } : {}),
         });
-        assert.deepEqual(result.output, { remotePort: 5999, serverKind: recordedKind });
-        assert.equal(result.now, 0);
+        assert.deepEqual(result.output, {
+          remotePort: external ? 4888 : 5999,
+          serverKind: recordedKind,
+        });
+        assert.equal(result.now, external ? 2_000 : 0);
         assert.isFalse(result.events.some((event) => event.startsWith("kill ")));
         assert.isFalse(result.events.some((event) => event.startsWith("start ")));
       }),

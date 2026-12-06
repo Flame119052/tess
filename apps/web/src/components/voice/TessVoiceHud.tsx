@@ -43,7 +43,7 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
 
   const popOut = useStableCallback(async () => {
     const opened = await openTessPopout({
-      title: gt("Tess"),
+      title: gt`Tess`,
       onClose: () => setPopout(null),
     });
     if (opened) setPopout(opened);
@@ -82,16 +82,16 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
   const micLive = phase === "standby" || phase === "listening";
   const statusLabel =
     phase === "listening"
-      ? gt("Listening…")
+      ? gt`Listening…`
       : phase === "thinking"
-        ? gt("Tess is thinking…")
+        ? gt`Tess is thinking…`
         : phase === "speaking"
-          ? gt("Speaking…")
+          ? gt`Speaking…`
           : phase === "muted"
-            ? gt("Mic muted")
+            ? gt`Mic muted`
             : phase === "standby"
-              ? gt("Listening for “Tess”")
-              : gt("Tess Voice");
+              ? gt`Listening for “Tess”`
+              : gt`Tess Voice`;
 
   const statusDotClass =
     phase === "listening"
@@ -125,7 +125,7 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
               type="button"
               size="xs"
               variant="ghost"
-              aria-label={gt("Dock Tess back into the app")}
+              aria-label={gt`Dock Tess back into the app`}
               onClick={() => popout.close()}
             >
               <PictureInPicture2Icon />
@@ -138,7 +138,7 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
                   type="button"
                   size="icon-xs"
                   variant="ghost"
-                  aria-label={gt("Pop Tess out into a floating window")}
+                  aria-label={gt`Pop Tess out into a floating window`}
                   onClick={() => void popOut()}
                 >
                   <PictureInPicture2Icon />
@@ -148,7 +148,7 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
                 type="button"
                 size="icon-xs"
                 variant="ghost"
-                aria-label={gt("Collapse Tess Voice panel")}
+                aria-label={gt`Collapse Tess Voice panel`}
                 onClick={() => setExpanded(false)}
               >
                 <ChevronDownIcon />
@@ -165,7 +165,7 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
             type="button"
             size="icon-xs"
             variant="ghost"
-            aria-label={gt("Dismiss voice error")}
+            aria-label={gt`Dismiss voice error`}
             onClick={tess.clearError}
           >
             <XIcon />
@@ -183,7 +183,7 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
             type="button"
             size="icon-xs"
             variant="ghost"
-            aria-label={gt("Cancel listening")}
+            aria-label={gt`Cancel listening`}
             onClick={tess.cancelCommandCapture}
           >
             <XIcon />
@@ -303,13 +303,13 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
               type="button"
               size="icon-xs"
               variant="destructive"
-              aria-label={gt("Stop listening and send")}
+              aria-label={gt`Stop listening and send`}
               onClick={tess.stopCommandCapture}
             >
               <SquareIcon />
             </Button>
           }
-          label={gt("Stop listening and send")}
+          label={gt`Stop listening and send`}
         />
       ) : phase === "speaking" ? (
         <SharedTooltipTrigger
@@ -318,13 +318,13 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
               type="button"
               size="icon-xs"
               variant="secondary"
-              aria-label={gt("Stop Tess speaking")}
+              aria-label={gt`Stop Tess speaking`}
               onClick={tess.stopSpeaking}
             >
               <Volume2Icon />
             </Button>
           }
-          label={gt("Stop Tess speaking")}
+          label={gt`Stop Tess speaking`}
         />
       ) : (
         <SharedTooltipTrigger
@@ -333,13 +333,13 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
               type="button"
               size="icon-xs"
               variant="outline"
-              aria-label={gt("Talk to Tess")}
+              aria-label={gt`Talk to Tess`}
               onClick={() => void tess.startCommandCapture()}
             >
               <MicIcon />
             </Button>
           }
-          label={gt("Talk to Tess")}
+          label={gt`Talk to Tess`}
         />
       )}
 
@@ -351,8 +351,8 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
             variant={settings.tessWakeWordEnabled && !tess.state.muted ? "secondary" : "ghost"}
             aria-label={
               settings.tessWakeWordEnabled
-                ? gt("Disable “Tess” wake word")
-                : gt("Enable “Tess” wake word")
+                ? gt`Disable “Tess” wake word`
+                : gt`Enable “Tess” wake word`
             }
             onClick={tess.toggleWakeWord}
           >
@@ -360,9 +360,7 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
           </Button>
         }
         label={
-          settings.tessWakeWordEnabled
-            ? gt("Disable “Tess” wake word")
-            : gt("Enable “Tess” wake word")
+          settings.tessWakeWordEnabled ? gt`Disable “Tess” wake word` : gt`Enable “Tess” wake word`
         }
       />
 
@@ -372,15 +370,13 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
             type="button"
             size="icon-xs"
             variant={tess.state.muted ? "destructive" : "ghost"}
-            aria-label={
-              tess.state.muted ? gt("Unmute Tess microphone") : gt("Privacy mute microphone")
-            }
+            aria-label={tess.state.muted ? gt`Unmute Tess microphone` : gt`Privacy mute microphone`}
             onClick={tess.toggleMute}
           >
             {tess.state.muted || !micLive ? <MicOffIcon /> : <MicIcon />}
           </Button>
         }
-        label={tess.state.muted ? gt("Unmute Tess microphone") : gt("Privacy mute microphone")}
+        label={tess.state.muted ? gt`Unmute Tess microphone` : gt`Privacy mute microphone`}
       />
 
       {popout ? null : (
@@ -390,13 +386,13 @@ export function TessVoiceHud({ hidden = false }: { readonly hidden?: boolean }) 
               type="button"
               size="icon-xs"
               variant="ghost"
-              aria-label={expanded ? gt("Collapse Tess Voice") : gt("Expand Tess Voice")}
+              aria-label={expanded ? gt`Collapse Tess Voice` : gt`Expand Tess Voice`}
               onClick={() => setExpanded((current) => !current)}
             >
               {expanded ? <ChevronDownIcon /> : <ChevronUpIcon />}
             </Button>
           }
-          label={expanded ? gt("Collapse Tess Voice") : gt("Expand Tess Voice")}
+          label={expanded ? gt`Collapse Tess Voice` : gt`Expand Tess Voice`}
         />
       )}
     </>

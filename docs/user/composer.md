@@ -11,10 +11,10 @@ Write a prompt in the composer and add the files or references the agent needs. 
 
 The editor styles your Markdown while you type. Move the cursor into styled text to see the markers. The agent gets the Markdown you entered.
 
-- Turn off live styling under **Settings → Chat → Rich text composer**.
-- Use `- `, `1. `, `- [ ] `, `> `, `# `, `---`, or three backticks followed by Enter to start a Markdown block.
-- In a list or quote, `Shift+Enter` continues the block. On an empty line it exits. Use `Tab` and `Shift+Tab` to move a list item in or out.
-- In code, `Enter` preserves indentation. Use `Tab` or `Shift+Tab` to move the selected lines. Close the fence and press Enter, or enter two blank lines, to leave the block.
+- Disable live styling, list continuation and nesting, and wrapping of selected text in **Settings → Chat → Rich text composer**.
+- Standard Markdown triggers (`- `, `1. `, `- [ ] `, `> `, `# `, `---`, and ` ``` ` + Enter) create lists, quotes, headings, rules, and code blocks.
+- In lists/quotes, `Shift+Enter` continues (or exits on an empty line), and `Tab` / `Shift+Tab` indents or outdents.
+- In code blocks, `Enter` keeps indentation, `Tab` / `Shift+Tab` indents selected lines, and closing ` ``` ` + Enter (or two blank lines) exits the block.
 
 ## Attach files
 
@@ -28,7 +28,12 @@ Attachments begin uploading to the thread's host when you add them. Wait for the
 - **Web and desktop.** Drag, paste, or select files. If you reload before an upload completes, attach the file again.
 - **Mobile.** Select files, use your phone's share sheet, or drag an image in Android split screen.
 
-For playback and download options, see [Images and videos in messages](#images-and-videos-in-messages).
+In the desktop app, when the thread's environment runs on this computer, drag a
+folder onto the composer or choose **Folder…** from the attach button to add its
+path. Nothing is uploaded, so there is no size limit; the agent reads the folder
+in place.
+
+See [images and videos](#images-and-videos-in-messages) for previewing and saving media.
 
 ## Send while the agent is working
 
@@ -39,16 +44,8 @@ Set **Settings → Chat → Follow-up behavior** on each client.
 
 Use these shortcuts while a turn is running.
 
-- For the other action, press `Cmd+Enter` on macOS or `Ctrl+Enter` on Windows or Linux. Add Shift if that shortcut already sends your message. On mobile, hold the send button or use `Cmd/Ctrl+Return` on a hardware keyboard.
-- To steer with the first queued message and keep the current draft, press `Cmd+Shift+Enter` or `Ctrl+Shift+Enter`. Remap `thread.steerQueuedMessage` in **Settings → Keybindings**. This [keybindings file](./keybindings.md#edit-the-configuration-file) rule uses `mod+enter` when the composer is empty:
-
-```json
-{
-  "key": "mod+enter",
-  "command": "thread.steerQueuedMessage",
-  "when": "composerFocus && turnRunning && composerEmpty"
-}
-```
+- **Opposite action**: `Cmd+Enter` (macOS) or `Ctrl+Enter` (Windows/Linux) uses the non-default action. If your send shortcut already requires `Cmd/Ctrl+Enter`, add `Shift`. On mobile, long-press the send button or use `Cmd/Ctrl+Return` on a hardware keyboard.
+- **Send oldest queued message now**: `Ctrl+Enter` sends the first queued message immediately outside the terminal and other text inputs (including while typing in the composer on macOS, or when the composer is empty on Windows/Linux). `Cmd+Shift+Enter` (macOS) or `Ctrl+Shift+Enter` (Windows/Linux) works from anywhere outside the terminal, including while typing in the composer. Remap `thread.steerQueuedMessage` in **Settings → Keybindings**.
 
 - To edit the newest queued message, press `Option+Up` on macOS or `Alt+Up` elsewhere at the start of the composer. The command is `thread.editQueuedMessage`.
 
@@ -77,14 +74,14 @@ The mobile client keeps a local copy of draft attachments for preview and offlin
 
 ## Quote an assistant response
 
-- **Web and desktop.** Select part of an assistant reply and choose **Cite in composer**. Use the chip's pencil to write or revise a comment, or select the chip to go back to the quoted reply.
-- **Mobile.** Long-press the reply, select the text, and tap **Cite**. Tap the quote chip to go to the source, edit its comment, or remove it.
+- **Web and desktop**: Select text in an assistant message or an expanded proposed plan and click **Cite in composer**. Click the pencil on the chip to add or edit a comment; click the chip to jump back to the source.
+- **Mobile**: Long-press an assistant response or proposed plan, select text, and tap **Cite**. Tap a quote chip to edit its comment, remove it, or jump to the source.
 
 Quotes and comments use part of the prompt limit. They survive copy and paste and the [prompt stash](#prompt-stash).
 
 ## Recall a sent prompt
 
-In an empty composer, press `ArrowUp` for earlier prompts in this thread and `ArrowDown` for newer ones. Recall restores the text. To reuse attachments or context chips, add them again. Once you edit the recalled text, it becomes a draft.
+On web and desktop, press `ArrowUp` in an empty composer to recall earlier prompts in the thread. Older prompts load as you reach them. Press `ArrowDown` to move forward. Recall restores prompt text along with thread and machine mentions. Editing a recalled prompt turns it into a normal draft.
 
 ## Suggested next prompt
 
@@ -148,14 +145,17 @@ On Codex, Claude, or OpenCode 2.2.5 or later, send `/goal <criteria>` to have th
 
 Add a file, terminal excerpt, review comment, browser annotation, PR, or thread at the cursor as a chip. Open a chip to inspect it or return to its source. Copy and paste and the [prompt stash](#prompt-stash) keep this context.
 
-- **Pull requests (`#`).** On web and desktop, type `#` to see recent PRs for this repository, with linked PRs first. Enter digits for a number or a word for a text match.
-- **Threads (`@`).** Search by thread title on this server or a linked host. You can also drag a sidebar thread into the composer or paste its copied link. The agent reads the referenced thread on demand. A drag from an unlinked environment attaches a transcript snapshot.
-- **Models (`@`).** Type part of a model or provider name, such as `@opus` or `@opus:opencode`, to reference it for work such as delegation while keeping the thread's selected model.
-- **Images and files.** Images show in a thumbnail shelf and can also have inline chips. Other files appear as chips. Removing the last chip removes that file from the draft.
+- **Pull requests (`#`)**: On web and desktop, type `#` to browse recent PRs in the current repository (linked PRs appear first), type digits to match by number, or type a word to search by text.
+- **Threads (`@`)**: Type `@` and part of a thread title to reference a thread on the same server (or on a linked machine when Linked environments is enabled). You can also drag threads from the sidebar onto the composer, or paste a copied thread link. The prompt carries only a reference—the agent reads the thread on demand. Dropping a thread from an unlinked environment attaches a snapshot transcript file instead.
+- **Projects (`@`)**: Type `@` and part of a project name to insert its folder path. Projects on the thread's machine appear with their full paths, even outside the current workspace. This references the project folder without changing the thread's workspace; the agent's file access permissions still apply.
+- **Models (`@`)**: Type `@` and part of a model or provider name (e.g. `@opus` or `@opus:opencode`) to reference a model in your prompt (such as for delegation) without changing the thread's model.
+- **Images vs. files**: Images keep a thumbnail shelf above the composer plus optional inline chips; files live only as inline chips (deleting the last chip removes the file).
 
 ## Attached files
 
-Open a draft or sent file chip to see its preview. The viewer highlights code and JSON, shows rendered or raw Markdown, HTML, CSV, and TSV, plays audio, and browses ZIP files up to 50 MB. Save large text files to see the parts omitted from the preview.
+Select any file chip in a draft or sent message to preview it (syntax-highlighted code/JSON, rendered/raw Markdown/HTML/CSV/TSV, audio playback, and ZIP folder browsing). Select **Load anyway** when a remote attachment exceeds the preview download limit.
+
+When a preview asks for a file password, enter it and select **Unlock**. Tess uses the password on your device. Web and desktop can unlock supported PDF, ZIP, Office, and OpenDocument files. The mobile app can unlock ZIP attachments, and Android can unlock PDFs. Ebooks protected by DRM need a compatible reader.
 
 ## Images and videos in messages
 

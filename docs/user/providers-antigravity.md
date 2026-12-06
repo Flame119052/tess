@@ -8,9 +8,9 @@ Tess runs Google's Antigravity ACP agent on the selected environment and can man
 2. Install the managed runtime with at least 1.25 GiB available. It supports Apple Silicon or Intel macOS, x64 or ARM64 Linux with glibc or musl, and x64 or ARM64 Windows.
 3. Select **Sign in**, finish in the browser, and wait for the provider card to list models. Once installed, you can also sign in from mobile.
 
-- For remote sign-in, paste Google's temporary code or full completion URL into the code field.
-- To use the [Antigravity CLI](https://antigravity.google/docs/getting-started) you installed, set **Binary path** to `agy`. Leave it blank to use the managed runtime or find the CLI on the server's `PATH`.
-- Update with **Update Antigravity**. Tess needs 1.5 or newer and recommends at least 1.5.12. Active threads keep their original runtime until they finish.
+- **Remote sign-in**: Paste the temporary code (or full URL) from Google's completion page into Tess's code field.
+- **Manual binary**: Install [Antigravity CLI](https://antigravity.google/docs/getting-started) and set **Binary path** to `agy`. Leave blank to use the managed runtime (or `PATH`).
+- **Updates**: An outdated managed runtime updates with your other providers from the sidebar **Update** button (see [Updating](updating.md)), or from **Update Antigravity** in provider settings. Tess requires Antigravity **1.5.1+** (1.5.22+ recommended); running threads finish on their original runtime.
 
 ### Sign-in methods
 
@@ -36,9 +36,10 @@ API keys live outside `settings.json`. `GEMINI_API_KEY` and Google variables in 
 
 ### Skills and attachments
 
-- Search order for project skills is `.gemini/skills`, `.agents/skills`, and `.agent/skills`.
-- Global skills come from `~/.gemini/config/skills` or `~/.gemini/antigravity-cli/skills`. To add `~/.agents/skills`, list it in `~/.gemini/config/skills.json` or `.agents/skills.json`.
-- Images and audio go directly to the model, PDFs and text are documents, and other files use their saved paths. Supported video goes directly to Gemini.
+- **Project skills**: Loaded in priority order from `.gemini/skills`, `.agents/skills`, then `.agent/skills`.
+- **Global skills**: Loaded from `~/.gemini/config/skills` or `~/.gemini/antigravity-cli/skills` (list `~/.agents/skills` in `~/.gemini/config/skills.json` or `.agents/skills.json` to include it).
+- **Global MCP servers**: Servers in `~/.gemini/config/mcp_config.json` are available in Antigravity threads. A new session waits up to 5 seconds for them to start before the first turn, so a broken server delays it. While that file lists servers, Antigravity does not write titles or commit messages, so Tess uses another provider for them when one is ready.
+- **Attachments**: Images and audio go directly to the model; PDFs and text files load as documents; videos and other files pass a saved file path (supported videos go natively to Gemini models).
 
 ## Multiple accounts and removal
 

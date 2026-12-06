@@ -51,7 +51,7 @@ export function BrowserExtensionIndicator() {
           ? "border-warning/30 bg-warning/10 text-warning"
           : "border-primary/30 bg-primary/10 text-primary",
       )}
-      aria-label={gt("Stop Tess browser control")}
+      aria-label={gt`Stop Tess browser control`}
     >
       {session.state === "handoff" ? (
         <HandIcon className="size-3.5" />
@@ -60,8 +60,8 @@ export function BrowserExtensionIndicator() {
       )}
       <span>
         {session.state === "handoff"
-          ? gt("Your browser", { $context: "paired browser status label" })
-          : gt("Browser", { $context: "paired browser status label" })}
+          ? gt({ context: "paired browser status label" })`Your browser`
+          : gt({ context: "paired browser status label" })`Browser`}
       </span>
       <OctagonXIcon className="size-3.5" />
     </button>

@@ -7,12 +7,9 @@ import * as Path from "effect/Path";
 
 import packageJson from "../../package.json" with { type: "json" };
 import { posixLauncherScript } from "../cloud/pinnedRuntime.ts";
-import {
-  hostShellWord,
-  resolveHostCliCommand,
-  resolveRootCliCommand,
-  resolveServerInstallation,
-} from "./invocation.ts";
+import { resolveRootCliCommand, resolveServerInstallation } from "./invocation.ts";
+import { resolveHostCliCommand } from "./invocation.ts";
+import { hostShellWord } from "./invocation.ts";
 
 it.layer(NodeServices.layer)("root CLI commands", (it) => {
   const rootCommand = (input: {
@@ -375,32 +372,6 @@ it.layer(NodeServices.layer)("manual server installation ownership", (it) => {
         launcher,
         baseDir,
       });
-    }),
-  );
-
-  it.effect("leaves local, standalone, missing and unreadable installs unknown", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped();
-      for (const relative of [
-        "project/node_modules/t3/dist/bin.mjs",
-        "project/apps/server/dist/bin.mjs",
-        ".t3/runtime/0.0.45/t3",
-        "missing/dist/bin.mjs",
-      ]) {
-        const entry = path.join(root, relative);
-        if (!relative.startsWith("missing")) {
-          yield* fs.makeDirectory(path.dirname(entry), { recursive: true });
-          yield* fs.writeFileString(entry, "");
-        }
-        expect(
-          yield* resolveServerInstallation.pipe(
-            Effect.provideService(HostProcess.Arguments, ["node", entry]),
-            Effect.provideService(HostProcess.IsExecutable, false),
-          ),
-        ).toBeNull();
-      }
     }),
   );
 });

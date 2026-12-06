@@ -1,26 +1,39 @@
 # Grok Build
 
-Use the [Grok Build CLI](https://x.ai/cli) in Tess with your xAI subscription or `XAI_API_KEY`.
+Run Grok Build locally in Tess through the bundled Cursor SDK.
 
-## Set up Grok Build
+## Prerequisites and sign-in
 
-1. Install `@xai-official/grok` on the environment running the agent.
-2. Set up credentials on that host.
-   - Run `grok login` (or `grok login --device-auth` on a headless/remote host), **or**
-   - Set `XAI_API_KEY` in the Grok instance's **Environment** settings.
-3. Enable **Grok Build** in **Settings → Providers** and refresh. If `grok` is outside the server's `PATH`, specify **Binary path**.
+- **Node.js 22.13+** on the environment's machine.
+- A **paid Grok Build plan** via browser sign-in or `CURSOR_API_KEY`.
+- Open **Settings → Providers → Grok Build** and choose **Sign in** (works on remote environments and configured mobile instances too).
 
-- Set a different `GROK_HOME` on each instance to isolate logins and usage.
-- Use in-app updates where your install method supports them. Use the package manager for Nix and pinned installs. Tess recognizes the standalone script, Homebrew, mise, and Nix.
+Each Grok Build instance keeps its own login separate from the desktop app and CLI. A configured `CURSOR_API_KEY` overrides browser sign-in. **Change account** or **Sign out** stops running threads for that instance while keeping history (to revoke a key early, delete it in your account dashboard).
+
+## Upgrading
+
+Existing Cursor SDK threads, provider settings, and sign-in carry over. If you configure Tess with provider IDs, Grok Build still uses `cursor`. The SDK still uses `CURSOR_API_KEY` and the CLI still accepts `agent` commands.
+
+Threads from the retired Grok Build ACP integration remain readable in Tess. To continue work, choose Grok Build or another provider. Tess can carry conversation context forward, while the new provider starts its own session. Set up Grok Build sign-in if you previously used the Grok CLI or `XAI_API_KEY` with the ACP integration.
 
 ## Capabilities and limits
 
-- Tess reads Grok Build's model and effort options. Enter an unlisted ID under **Custom models**.
-- Use **Supervised**, **Auto**, or **Full access**. In **Auto**, Grok handles routine review and forwards other approvals. **Auto-accept edits** uses Supervised. A file approval can last for the session. Each command needs its own approval.
-- Open `$` in the composer to find Grok skills.
-- **Usage → Limits** needs the login from `grok login`. An API key or custom endpoint cannot report those subscription limits. Usage totals count saved completed turns.
-- Grok does not offer **Edit from here** for rewind or a Plan interaction mode toggle.
+- Supports streaming text, reasoning, tool activity, plans, image attachments, mid-turn text steering (steers with attachments or mode changes restart the run), and **Edit from here** / checkpoint rewind (rewinding to the first message starts a fresh session).
+- **Subagents**: `task` subagents appear as read-only child threads; message the parent thread to interact.
+- **Forking**: Uses a [portable handoff](./portable-handoffs.md) into a fresh Grok Build session.
+- **Cloud agents**: Not yet supported—runs operate locally in your Tess workspace.
+- **Permissions**: **Full access** disables the SDK's sandbox; restricted modes enable it. On Windows, the Cursor SDK has no filesystem sandbox, so **Auto** and **Supervised** run without filesystem isolation when the SDK's Auto-review is enabled, while **Auto-accept edits** cannot start on Windows.
 
-## Troubleshooting
+## MCP servers and plugins
 
-- Readiness probes can take 9 to 14 seconds in large folders. Set `T3CODE_GROK_PROBE_TIMEOUT_MS=60000` and restart if the check times out. [Provider check timeouts](./install.md#provider-check-timeouts)
+The SDK loads MCP servers and plugins from `~/.cursor/mcp.json`, `~/.cursor/plugins`, and (in **Full access** only) the project's `.cursor/mcp.json`.
+
+Grok Build sign-in in Tess does not need a CLI. Only an OAuth MCP server needs one extra step: install the [Cursor Agent CLI](https://cursor.com/install), add the server to an `mcp.json` above, then log in from the project root before starting a session. `<server>` is the server's name in `mcp.json`:
+
+```bash
+agent mcp login <server>
+```
+
+The Grok CLI also installs a command named `agent`, which has no `mcp login`. If both are installed, run `which -a agent` and call the Cursor Agent CLI by its full path (the installer puts it in `~/.local/bin`), for example `~/.local/bin/agent mcp login <server>`.
+
+After adding or changing skills, plugins, or MCP logins, run **Restart agent session** from the command palette.

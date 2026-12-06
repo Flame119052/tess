@@ -6,16 +6,16 @@ Use a scheduled task for a single prompt on a timer or webhook. Choose a workflo
 
 ## Enable workflows
 
-Enable **Settings → Labs → Workflows** on the host that will run them, or set `"workflowsEnabled": true` in `~/.t3/userdata/settings.json` on a headless server. Turning the feature off pauses runs until it is back on.
+Enable **Settings → Labs → Workflows** on the host that will run them, or set `"workflowsEnabled": true` in `~/.tess/userdata/settings.json` on a headless server. Turning the feature off pauses runs until it is back on.
 
 ## Create a workflow
 
-Save `.ts` files under `~/.t3/workflows/` or `T3CODE_WORKFLOWS`. Tess watches the directory and loads valid changes.
+Save `.ts` files under `~/.tess/workflows/` or `T3CODE_WORKFLOWS`. Tess watches the directory and loads valid changes.
 
 - To have an agent write one, copy the [`t3-workflows` skill](../../skills/t3-workflows/SKILL.md) into its skills folder, for example `~/.claude/skills/` or `~/.agents/skills/`, then describe the workflow.
 - Edit the host files directly or choose **Definitions** under **Open workflows** in the palette. Saving or deleting through the app requires terminal access.
 
-For example, save a release approval flow to `~/.t3/workflows/release.ts`.
+For example, save a release approval flow to `~/.tess/workflows/release.ts`.
 
 ```ts
 const { workflow, step, ask, stop, title } = T3;
@@ -36,9 +36,9 @@ export default workflow(
 );
 ```
 
-- Use `T3`, `Effect`, `Schema`, and `Option` without importing them.
-- Use letters, digits, `-`, `_`, or `.` in file names. Tess ignores dotfiles and subdirectories as definitions. Store shared helpers in a subdirectory and restart to reload them after editing.
-- Leave old versions in place while runs still use them. Bump `version` to deploy new steps alongside unfinished runs.
+- `T3`, `Effect`, `Schema`, and `Option` are globals—no imports needed.
+- Filenames may use letters, digits, `-`, `_`, and `.`. Dot-files and subfolders are ignored (put shared helpers in a subfolder; edits to them reload the workflows that import them).
+- **Versioning**: Keep older workflow versions defined while they have unfinished runs; bump `version` to deploy new steps alongside active runs.
 
 ## CLI commands
 
@@ -64,9 +64,9 @@ tess workflow store set <key> '<json>'
 
 ## Questions, tags, and subjects
 
-- To filter questions under **Needs you** or `tess workflow questions --kind <kind>`, declare `asks: { kindKey: "Label" }` in the options and pass `kind` to `ask(...)`. Use `tags([...])` for run filters.
-- Add `links: [{ label, url }]` to a question or use choice objects `{ value, description, requireReason }` to require an explanation. Answers store `answeredAt` and `answeredBy`.
-- Set `subject(issueOrPrOrThreadOrUrl)` or use `{ subject }` in `start(...)`. This links the subject in run lists, issue and PR views, and `tess workflow list --subject <url>`.
+- **Question kinds & tags**: Declare `asks: { kindKey: "Label" }` in workflow options and pass `kind` to `ask(...)` to filter open questions under **Needs you** (and `t3 workflow questions --kind <kind>`). Use `tags([...])` to label runs for filtering.
+- **Rich choices & links**: Pass `links: [{ label, url }]` and choice objects `{ value, description, requireReason }` to require an explanation before answering. Answers record `answeredAt` and `answeredBy`.
+- **Subjects**: Call `subject(issueOrPrOrThreadOrUrl)` (or pass `{ subject }` to `start(...)`) to display and link the target item in run lists, issue/PR views, and `t3 workflow list --subject <url>`. An issue or pull request view, and `--subject`, also show the runs that opened or touched that item, not only the run it is the subject of.
 
 ## Concurrency limits
 
@@ -82,7 +82,7 @@ tess workflow store set <key> '<json>'
 
 ## Follow runs, agent threads, and failures
 
-Choose **Open workflows** from the palette on desktop or web. Filter by **Needs you**, **Running**, or **All**, open agent threads, respond to questions, resume, or cancel.
+Open **Open workflows** from the command palette (web/desktop). **Needs you** lists the questions waiting on you and moves to the next one once you answer; **All runs** lists recent runs, along with any older ones that still need you. Either way, pick a run to answer its question right there (press a number, then Enter), open its linked issue or pull request with L, read its steps and agent threads, or resume or cancel it. J and K move through the list.
 
 - Each `agent` step starts a regular thread hidden from the sidebar. Follow it from the run. Set `workspace`, `runtimeMode`, `interactionMode`, `title`, typed `returns`, or [linked environments](./remote-access.md#link-another-environment) as needed.
 - Code failures retry after 5, 20, and 80 minutes, or immediately on **Resume**. A failed or timed-out agent step pauses for manual resume, except failures to start on an offline host can retry. Cancelling permanently stops active agent turns and child runs.

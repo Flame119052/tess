@@ -114,10 +114,10 @@ export function TessPrivacySettingsSection({
           }
           aborts.push(stream.abort);
           const iterator = stream.events[Symbol.asyncIterator]();
-          while (!cancelled) {
+          for (;;) {
             const next = await iterator.next();
-            if (next.done) break;
-            if (!cancelled) void refresh();
+            if (next.done || cancelled) break;
+            void refresh();
           }
         })
         .catch(() => undefined);
@@ -159,13 +159,13 @@ export function TessPrivacySettingsSection({
         }
       })
       .then(refresh)
-      .catch((error: unknown) => notifyError(gt("Could not send the typed message"), error));
+      .catch((error: unknown) => notifyError(gt`Could not send the typed message`, error));
   };
 
   const previewErase = () => {
     const sessionId = eraseSessionId.trim();
     if (!sessionId) return;
-    run(gt("Could not preview erasure"), async () => {
+    run(gt`Could not preview erasure`, async () => {
       const response = await eraseTessRuntimeIncident(prepared, {
         sessionId,
         tokens: [],
@@ -180,7 +180,7 @@ export function TessPrivacySettingsSection({
 
   const confirmErase = () => {
     if (!eraseToken) return;
-    run(gt("Could not erase the incident"), async () => {
+    run(gt`Could not erase the incident`, async () => {
       const response = await eraseTessRuntimeIncident(prepared, {
         tokens: [],
         phase: { phase: "confirm", token: eraseToken },
@@ -213,12 +213,10 @@ export function TessPrivacySettingsSection({
   };
 
   return (
-    <SettingsSection title={gt("Tess privacy and queues")}>
+    <SettingsSection title={gt`Tess privacy and queues`}>
       <SettingsRow
-        title={gt("Voice memory and disk caps")}
-        description={gt(
-          "How much RAM the local voice models may hold at once, and how much disk the voice tiers may keep between them. Tess unloads idle models past the RAM cap rather than going over it.",
-        )}
+        title={gt`Voice memory and disk caps`}
+        description={gt`How much RAM the local voice models may hold at once, and how much disk the voice tiers may keep between them. Tess unloads idle models past the RAM cap rather than going over it.`}
         control={
           <div className="flex flex-wrap items-center gap-2">
             <Input
@@ -228,12 +226,12 @@ export function TessPrivacySettingsSection({
               min={256}
               max={8_192}
               step={64}
-              aria-label={gt("Voice RAM cap in megabytes")}
+              aria-label={gt`Voice RAM cap in megabytes`}
               value={ramCapDraft}
               onChange={(event) => setRamCapDraft(event.target.value)}
               onBlur={() => commitCap(ramCapDraft, { min: 256, max: 8_192 }, "voiceRamCapMb")}
             />
-            <span className="text-xs text-muted-foreground">{gt("MB of RAM")}</span>
+            <span className="text-xs text-muted-foreground">{gt`MB of RAM`}</span>
             <Input
               className="w-24"
               type="number"
@@ -241,22 +239,20 @@ export function TessPrivacySettingsSection({
               min={256}
               max={65_536}
               step={64}
-              aria-label={gt("Voice disk cap in megabytes")}
+              aria-label={gt`Voice disk cap in megabytes`}
               value={storageCapDraft}
               onChange={(event) => setStorageCapDraft(event.target.value)}
               onBlur={() =>
                 commitCap(storageCapDraft, { min: 256, max: 65_536 }, "voiceStorageCapMb")
               }
             />
-            <span className="text-xs text-muted-foreground">{gt("MB of disk")}</span>
+            <span className="text-xs text-muted-foreground">{gt`MB of disk`}</span>
           </div>
         }
       />
       <SettingsRow
-        title={gt("Typed or voice first")}
-        description={gt(
-          "Tess still runs one turn at a time. Stashed typed messages wait behind voice until you send or unstash them.",
-        )}
+        title={gt`Typed or voice first`}
+        description={gt`Tess still runs one turn at a time. Stashed typed messages wait behind voice until you send or unstash them.`}
         control={
           <Select
             value={priority}
@@ -268,9 +264,9 @@ export function TessPrivacySettingsSection({
               }
             }}
           >
-            <SelectTrigger size="sm" aria-label={gt("Turn priority")}>
+            <SelectTrigger size="sm" aria-label={gt`Turn priority`}>
               <SelectValue>
-                {priority === "voice_first" ? gt("Voice first") : gt("Typed first")}
+                {priority === "voice_first" ? gt`Voice first` : gt`Typed first`}
               </SelectValue>
             </SelectTrigger>
             <SelectPopup>
@@ -288,8 +284,8 @@ export function TessPrivacySettingsSection({
           <Input
             value={typedDraft}
             onChange={(event) => setTypedDraft(event.target.value)}
-            placeholder={gt("Type a message for Tess")}
-            aria-label={gt("Typed Tess message")}
+            placeholder={gt`Type a message for Tess`}
+            aria-label={gt`Typed Tess message`}
           />
           <div className="flex gap-2">
             <Button type="button" size="sm" onClick={() => sendTyped(false)}>
@@ -321,7 +317,7 @@ export function TessPrivacySettingsSection({
                   size="sm"
                   variant="outline"
                   onClick={() =>
-                    run(gt("Could not update the queue"), () =>
+                    run(gt`Could not update the queue`, () =>
                       actOnTessRuntimeTurnQueue(prepared, {
                         queueId: entry.queueId,
                         action: "send_now",
@@ -336,7 +332,7 @@ export function TessPrivacySettingsSection({
                   size="sm"
                   variant="outline"
                   onClick={() =>
-                    run(gt("Could not update the queue"), () =>
+                    run(gt`Could not update the queue`, () =>
                       actOnTessRuntimeTurnQueue(prepared, {
                         queueId: entry.queueId,
                         action: entry.stashed ? "unstash" : "stash",
@@ -351,7 +347,7 @@ export function TessPrivacySettingsSection({
                   size="sm"
                   variant="outline"
                   onClick={() =>
-                    run(gt("Could not update the queue"), () =>
+                    run(gt`Could not update the queue`, () =>
                       actOnTessRuntimeTurnQueue(prepared, {
                         queueId: entry.queueId,
                         action: "move_up",
@@ -366,7 +362,7 @@ export function TessPrivacySettingsSection({
                   size="sm"
                   variant="outline"
                   onClick={() =>
-                    run(gt("Could not update the queue"), () =>
+                    run(gt`Could not update the queue`, () =>
                       actOnTessRuntimeTurnQueue(prepared, {
                         queueId: entry.queueId,
                         action: "move_down",
@@ -381,7 +377,7 @@ export function TessPrivacySettingsSection({
                   size="sm"
                   variant="destructive"
                   onClick={() =>
-                    run(gt("Could not cancel the queued turn"), () =>
+                    run(gt`Could not cancel the queued turn`, () =>
                       actOnTessRuntimeTurnQueue(prepared, {
                         queueId: entry.queueId,
                         action: "cancel",
@@ -398,20 +394,18 @@ export function TessPrivacySettingsSection({
       </SettingsRow>
 
       <SettingsRow
-        title={gt("Delegated-work notifications")}
-        description={gt(
-          "Finished, failed, and blocked background work waits here until Tess can tell you without interrupting.",
-        )}
+        title={gt`Delegated-work notifications`}
+        description={gt`Finished, failed, and blocked background work waits here until Tess can tell you without interrupting.`}
         control={
           notifications ? (
             <Switch
               checked={notifications.muted}
               onCheckedChange={(muted) =>
-                run(gt("Could not change notification mute"), () =>
+                run(gt`Could not change notification mute`, () =>
                   setTessRuntimeNotificationsMuted(prepared, muted),
                 )
               }
-              aria-label={gt("Mute Tess notifications")}
+              aria-label={gt`Mute Tess notifications`}
             />
           ) : null
         }
@@ -424,7 +418,7 @@ export function TessPrivacySettingsSection({
                 size="sm"
                 variant="outline"
                 onClick={() =>
-                  run(gt("Could not mark notifications read"), () =>
+                  run(gt`Could not mark notifications read`, () =>
                     markTessRuntimeNotificationsRead(prepared),
                   )
                 }
@@ -436,7 +430,7 @@ export function TessPrivacySettingsSection({
                 size="sm"
                 variant="outline"
                 onClick={() =>
-                  run(gt("Could not clear notifications"), () =>
+                  run(gt`Could not clear notifications`, () =>
                     clearTessRuntimeNotifications(prepared),
                   )
                 }
@@ -461,19 +455,15 @@ export function TessPrivacySettingsSection({
       </SettingsRow>
 
       <SettingsRow
-        title={gt("Session retention")}
-        description={gt(
-          "Raw voice sessions compact after twenty-four hours. Pin a session to keep its exact transcript.",
-        )}
+        title={gt`Session retention`}
+        description={gt`Raw voice sessions compact after twenty-four hours. Pin a session to keep its exact transcript.`}
         control={
           <Button
             type="button"
             size="sm"
             variant="outline"
             onClick={() =>
-              run(gt("Could not compact sessions"), () =>
-                compactTessRuntimeSessionArchives(prepared),
-              )
+              run(gt`Could not compact sessions`, () => compactTessRuntimeSessionArchives(prepared))
             }
           >
             <T>Compact now</T>
@@ -502,7 +492,7 @@ export function TessPrivacySettingsSection({
                   size="sm"
                   variant="outline"
                   onClick={() =>
-                    run(gt("Could not change session pinning"), () =>
+                    run(gt`Could not change session pinning`, () =>
                       pinTessRuntimeSessionArchive(prepared, {
                         sessionId: session.sessionId,
                         pinned: !session.pinnedRaw,
@@ -519,10 +509,8 @@ export function TessPrivacySettingsSection({
       </SettingsRow>
 
       <SettingsRow
-        title={gt("Overheard speech")}
-        description={gt(
-          "Speech Tess heard but was not meant for her stays quarantined until you choose.",
-        )}
+        title={gt`Overheard speech`}
+        description={gt`Speech Tess heard but was not meant for her stays quarantined until you choose.`}
       >
         <div className="mt-3 space-y-2">
           {overheard.length === 0 ? (
@@ -540,7 +528,7 @@ export function TessPrivacySettingsSection({
                     variant="outline"
                     disabled={item.status !== "pending"}
                     onClick={() =>
-                      run(gt("Could not save overheard content"), () =>
+                      run(gt`Could not save overheard content`, () =>
                         actOnTessRuntimeOverheard(prepared, { id: item.id, action: "save" }),
                       )
                     }
@@ -553,7 +541,7 @@ export function TessPrivacySettingsSection({
                     variant="destructive"
                     disabled={item.status !== "pending"}
                     onClick={() =>
-                      run(gt("Could not erase overheard content"), () =>
+                      run(gt`Could not erase overheard content`, () =>
                         actOnTessRuntimeOverheard(prepared, { id: item.id, action: "erase" }),
                       )
                     }
@@ -571,18 +559,16 @@ export function TessPrivacySettingsSection({
       </SettingsRow>
 
       <SettingsRow
-        title={gt("Erase an incident")}
-        description={gt(
-          "Preview what will disappear, confirm with the token, then keep only a tombstone receipt.",
-        )}
+        title={gt`Erase an incident`}
+        description={gt`Preview what will disappear, confirm with the token, then keep only a tombstone receipt.`}
       >
         <div className="mt-3 space-y-3">
           <div className="flex flex-col gap-2 sm:flex-row">
             <Input
               value={eraseSessionId}
               onChange={(event) => setEraseSessionId(event.target.value)}
-              placeholder={gt("Session id to erase")}
-              aria-label={gt("Session id to erase")}
+              placeholder={gt`Session id to erase`}
+              aria-label={gt`Session id to erase`}
             />
             <Button type="button" size="sm" variant="outline" onClick={previewErase}>
               <T>Preview erase</T>
@@ -602,8 +588,8 @@ export function TessPrivacySettingsSection({
                 <Input
                   value={eraseToken}
                   onChange={(event) => setEraseToken(event.target.value)}
-                  placeholder={gt("Confirmation token")}
-                  aria-label={gt("Erase confirmation token")}
+                  placeholder={gt`Confirmation token`}
+                  aria-label={gt`Erase confirmation token`}
                 />
                 <Button type="button" size="sm" variant="destructive" onClick={confirmErase}>
                   <T>Confirm erase</T>

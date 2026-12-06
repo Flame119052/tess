@@ -63,7 +63,7 @@ export function TessMachinesSettings() {
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const gt = useGT();
-  const notReadyYet = gt("Not ready yet");
+  const notReadyYet = gt`Not ready yet`;
   const moveReadinessId = useId();
   const failoverReadinessId = useId();
 
@@ -129,7 +129,7 @@ export function TessMachinesSettings() {
       });
       setPassword("");
       setTotpSecret("");
-      setAuthNotice(gt("Fallback password saved on Tess's active machine."));
+      setAuthNotice(gt`Fallback password saved on Tess's active machine.`);
     });
 
   const setupPasskey = () =>
@@ -171,10 +171,8 @@ export function TessMachinesSettings() {
       });
       setAuthNotice(
         relyingPartyId.endsWith(".ts.net")
-          ? gt("Passkey registered for this tailnet. Test passkey is ready.")
-          : gt(
-              "Passkey registered for this exact address. To use one passkey across machines, open Tess at her Tailscale machine address and register there.",
-            ),
+          ? gt`Passkey registered for this tailnet. Test passkey is ready.`
+          : gt`Passkey registered for this exact address. To use one passkey across machines, open Tess at her Tailscale machine address and register there.`,
       );
     });
 
@@ -208,7 +206,7 @@ export function TessMachinesSettings() {
       if (verified.approved !== true) {
         throw new Error(verified.refusal ?? "The passkey was not approved.");
       }
-      setAuthNotice(gt("Passkey verified on Tess's active machine."));
+      setAuthNotice(gt`Passkey verified on Tess's active machine.`);
     });
 
   const pairNode = (node: TessEntityTailscaleNode) =>
@@ -243,9 +241,7 @@ export function TessMachinesSettings() {
               kind: "code",
               message:
                 payload.message ??
-                gt(
-                  "Open Connections on the other computer, copy its pairing code, and enter it here.",
-                ),
+                gt`Open Connections on the other computer, copy its pairing code, and enter it here.`,
             },
           }));
           return;
@@ -257,9 +253,7 @@ export function TessMachinesSettings() {
               kind: "install",
               message:
                 payload.install?.message ??
-                gt(
-                  "Tess is not answering on that computer. Install and start Tess there, then pair again.",
-                ),
+                gt`Tess is not answering on that computer. Install and start Tess there, then pair again.`,
               ...(payload.install?.downloadUrl !== undefined
                 ? { downloadUrl: payload.install.downloadUrl }
                 : {}),
@@ -310,7 +304,7 @@ export function TessMachinesSettings() {
         </div>
       ) : null}
 
-      <SettingsSection title={gt("Automatic behavior")}>
+      <SettingsSection title={gt`Automatic behavior`}>
         <div className="flex flex-wrap gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <label className="flex items-center gap-2 text-sm">
@@ -368,7 +362,7 @@ export function TessMachinesSettings() {
               )
             }
           >
-            <option value="">{gt("No dedicated failover box")}</option>
+            <option value="">{gt`No dedicated failover box`}</option>
             {failoverCandidates.map((host) => (
               <option key={host.hostId} value={host.hostId}>
                 {host.label}
@@ -385,10 +379,8 @@ export function TessMachinesSettings() {
           {failoverHost === undefined ? null : (
             <p className="mt-1 text-xs text-muted-foreground">
               {failoverHost.lastStateSyncAt
-                ? gt("Last synced {time}", {
-                    time: new Date(failoverHost.lastStateSyncAt).toLocaleString(),
-                  })
-                : gt("Not synced yet")}
+                ? gt`Last synced ${{ time: new Date(failoverHost.lastStateSyncAt).toLocaleString() }}`
+                : gt`Not synced yet`}
             </p>
           )}
         </div>
@@ -406,7 +398,7 @@ export function TessMachinesSettings() {
         </p>
       </SettingsSection>
 
-      <SettingsSection title={gt("Tailscale")}>
+      <SettingsSection title={gt`Tailscale`}>
         <div className="mb-3 flex items-center gap-3 text-sm">
           <span>{tailscaleConnected ? <T>Connected</T> : <T>Unavailable</T>}</span>
           {tailscaleConnected === false ? (
@@ -436,8 +428,8 @@ export function TessMachinesSettings() {
                   <div>
                     <div className="font-medium">{node.hostName}</div>
                     <div className="text-xs text-muted-foreground">
-                      {node.platform} · {node.online ? gt("online") : gt("offline")} ·{" "}
-                      {node.addresses[0] ?? gt("no tailnet address")}
+                      {node.platform} · {node.online ? gt`online` : gt`offline`} ·{" "}
+                      {node.addresses[0] ?? gt`no tailnet address`}
                     </div>
                   </div>
                   {paired ? (
@@ -464,10 +456,7 @@ export function TessMachinesSettings() {
                     {!node.online ? (
                       <div className="mb-3 rounded-md border bg-background p-2">
                         <p>
-                          {gt(
-                            "Install Tess on {hostName}: download Tess on that machine, install and start it there, then return here. Approving a machine installs or updates Tess there and downloads her local models.",
-                            { hostName: node.hostName },
-                          )}
+                          {gt`Install Tess on ${{ hostName: node.hostName }}: download Tess on that machine, install and start it there, then return here. Approving a machine installs or updates Tess there and downloads her local models.`}
                         </p>
                         <a
                           className="underline"
@@ -498,8 +487,8 @@ export function TessMachinesSettings() {
                               [node.nodeId]: event.target.value,
                             }))
                           }
-                          placeholder={gt("Pairing code from the other machine")}
-                          aria-label={gt("Pairing code from the other machine")}
+                          placeholder={gt`Pairing code from the other machine`}
+                          aria-label={gt`Pairing code from the other machine`}
                         />
                         <Button
                           size="sm"
@@ -539,7 +528,7 @@ export function TessMachinesSettings() {
         </div>
       </SettingsSection>
 
-      <SettingsSection title={gt("Machines")}>
+      <SettingsSection title={gt`Machines`}>
         <div className="space-y-2">
           {hosts.map((host) => {
             const active = status?.activeHostId === host.hostId;
@@ -626,20 +615,20 @@ export function TessMachinesSettings() {
                 <div className="mt-2 grid gap-1 text-xs text-muted-foreground md:grid-cols-3">
                   <span>
                     <T>CPU</T>:{" "}
-                    {host.resources ? `${host.resources.cpuPercent.toFixed(0)}%` : gt("unknown")}
+                    {host.resources ? `${host.resources.cpuPercent.toFixed(0)}%` : gt`unknown`}
                   </span>
                   <span>
                     <T>Memory</T>:{" "}
-                    {host.resources ? `${host.resources.memoryPercent.toFixed(0)}%` : gt("unknown")}
+                    {host.resources ? `${host.resources.memoryPercent.toFixed(0)}%` : gt`unknown`}
                   </span>
                   <span>
-                    <T>Load</T>: {host.resources ? host.resources.load1.toFixed(2) : gt("unknown")}
+                    <T>Load</T>: {host.resources ? host.resources.load1.toFixed(2) : gt`unknown`}
                   </span>
                 </div>
                 <div className="mt-1 text-xs text-muted-foreground">
-                  {host.installState ?? gt("paired")} · {gt("voter")}{" "}
-                  {host.voter === false ? gt("no") : gt("yes")} ·{" "}
-                  {capabilityNames(host) || gt("no interactive devices")}
+                  {host.installState ?? gt`paired`} · {gt`voter`}{" "}
+                  {host.voter === false ? gt`no` : gt`yes`} ·{" "}
+                  {capabilityNames(host) || gt`no interactive devices`}
                 </div>
                 <div className="mt-3 rounded-md bg-muted/40 p-2 text-xs">
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -655,14 +644,13 @@ export function TessMachinesSettings() {
                       )}
                     </span>
                     <span>
-                      <T>Install</T>: {host.machineSetup?.installed ? gt("yes") : gt("no")}
+                      <T>Install</T>: {host.machineSetup?.installed ? gt`yes` : gt`no`}
                     </span>
                     <span>
-                      <T>Compatible</T>:{" "}
-                      {host.machineSetup?.versionCompatible ? gt("yes") : gt("no")}
+                      <T>Compatible</T>: {host.machineSetup?.versionCompatible ? gt`yes` : gt`no`}
                     </span>
                     <span>
-                      <T>Home</T>: {host.machineSetup?.homeCreated ? gt("yes") : gt("no")}
+                      <T>Home</T>: {host.machineSetup?.homeCreated ? gt`yes` : gt`no`}
                     </span>
                     <span>
                       <T>Models</T>:{" "}
@@ -670,19 +658,18 @@ export function TessMachinesSettings() {
                         ? host.machineSetup.models
                             .filter((model) => model.installed)
                             .map((model) => model.label)
-                            .join(", ") || gt("none")
-                        : gt("unknown")}
+                            .join(", ") || gt`none`
+                        : gt`unknown`}
                     </span>
                     <span>
                       <T>TTS tiers</T>:{" "}
                       {host.machineSetup
                         ? host.machineSetup.ttsTiers
                             .map(
-                              (tier) =>
-                                `${tier.label}: ${tier.ready ? gt("ready") : gt("not ready")}`,
+                              (tier) => `${tier.label}: ${tier.ready ? gt`ready` : gt`not ready`}`,
                             )
-                            .join(", ") || gt("unknown")
-                        : gt("unknown")}
+                            .join(", ") || gt`unknown`
+                        : gt`unknown`}
                     </span>
                   </div>
                   {host.machineSetup?.steps.some((step) => step.state !== "pending") ? (
@@ -717,7 +704,7 @@ export function TessMachinesSettings() {
 
       <TessCallerDevicesSection hosts={hosts} />
 
-      <SettingsSection title={gt("Pairing audit")}>
+      <SettingsSection title={gt`Pairing audit`}>
         <p className="mb-3 text-sm text-muted-foreground">
           <T>
             Both machines append pairing and device-key enrollment events locally. This is the audit
@@ -751,7 +738,7 @@ export function TessMachinesSettings() {
         </div>
       </SettingsSection>
 
-      <SettingsSection title={gt("Fallback authentication")}>
+      <SettingsSection title={gt`Fallback authentication`}>
         <p className="mb-3 text-sm text-muted-foreground">
           {auth?.passkeyRegistered ? (
             <T>A passkey is registered.</T>
@@ -776,13 +763,13 @@ export function TessMachinesSettings() {
             type="password"
             value={password}
             onChange={(event) => setPassword(event.target.value)}
-            placeholder={gt("Fallback password, at least 12 characters")}
+            placeholder={gt`Fallback password, at least 12 characters`}
           />
           <input
             className="rounded-md border bg-background px-3 py-2 text-sm"
             value={totpSecret}
             onChange={(event) => setTotpSecret(event.target.value)}
-            placeholder={gt("Optional TOTP base32 secret")}
+            placeholder={gt`Optional TOTP base32 secret`}
           />
           <div className="flex gap-2">
             <Button

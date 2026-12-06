@@ -112,20 +112,20 @@ export function TessMindSettingsPanel() {
   return (
     <SettingsPageContainer>
       <ToggleGroup
-        aria-label={gt("Tess section")}
+        aria-label={gt`Tess section`}
         variant="segmented"
         value={[tab]}
         onValueChange={(next) => {
           if (next[0]) setTab(next[0] as Tab);
         }}
       >
-        <Toggle value="memory">{gt("Memory")}</Toggle>
-        <Toggle value="profile">{gt("Profile")}</Toggle>
-        <Toggle value="dreams">{gt("Dreams")}</Toggle>
-        <Toggle value="models">{gt("Models")}</Toggle>
-        <Toggle value="improve">{gt("Self-improvement")}</Toggle>
-        <Toggle value="home">{gt("Home")}</Toggle>
-        <Toggle value="context">{gt("Context")}</Toggle>
+        <Toggle value="memory">{gt`Memory`}</Toggle>
+        <Toggle value="profile">{gt`Profile`}</Toggle>
+        <Toggle value="dreams">{gt`Dreams`}</Toggle>
+        <Toggle value="models">{gt`Models`}</Toggle>
+        <Toggle value="improve">{gt`Self-improvement`}</Toggle>
+        <Toggle value="home">{gt`Home`}</Toggle>
+        <Toggle value="context">{gt`Context`}</Toggle>
       </ToggleGroup>
       {prepared === null ? (
         <T>
@@ -167,16 +167,16 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
   const instanceEntries = providerInstanceEntriesFor(providers, settings, null);
   const endpoints = localModels.data?.endpoints ?? [];
   const titles: Record<TessMindRole, string> = {
-    dream: gt("Dreaming"),
-    scout: gt("Scouting"),
-    researcher: gt("Research"),
-    reviewer: gt("Reviewing"),
-    judge: gt("Judge"),
+    dream: gt`Dreaming`,
+    scout: gt`Scouting`,
+    researcher: gt`Research`,
+    reviewer: gt`Reviewing`,
+    judge: gt`Judge`,
   };
   const modeLabels = {
-    cloud: gt("Cloud"),
-    local: gt("Local"),
-    off: gt("Off"),
+    cloud: gt`Cloud`,
+    local: gt`Local`,
+    off: gt`Off`,
   } as const;
 
   const saveRole = (role: TessMindRoleConfig, patch: Partial<TessMindRoleConfig>) => {
@@ -217,7 +217,7 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
   };
 
   return (
-    <SettingsSection title={gt("Background models")}>
+    <SettingsSection title={gt`Background models`}>
       <T>
         <p className="text-muted-foreground max-w-3xl text-sm">
           Choose where each background job runs. Cloud jobs use one of your signed-in providers.
@@ -237,18 +237,16 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
           !endpoint.models.includes(role.localModel);
         const description =
           mode === "off"
-            ? gt("This background job is paused.")
+            ? gt`This background job is paused.`
             : mode === "local"
               ? endpoint?.reachable === false
-                ? gt("The local model server is not answering, so this job will not run.")
+                ? gt`The local model server is not answering, so this job will not run.`
                 : localModelMissing
-                  ? gt("This exact local model is missing, so this job will not run.")
-                  : gt("Runs locally on this machine. It never falls back to the cloud.")
+                  ? gt`This exact local model is missing, so this job will not run.`
+                  : gt`Runs locally on this machine. It never falls back to the cloud.`
               : role.backend === "brain"
-                ? gt(
-                    "Uses Tess's main brain. Pick a cloud model here to give this job its own model.",
-                  )
-                : gt("Runs on the selected cloud provider.");
+                ? gt`Uses Tess's main brain. Pick a cloud model here to give this job its own model.`
+                : gt`Runs on the selected cloud provider.`;
         const activeEntry =
           instanceEntries.find((entry) => String(entry.instanceId) === role.providerInstanceId) ??
           instanceEntries[0];
@@ -273,7 +271,7 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
                     else if (value === "off") saveRole(role, { backend: "off" });
                   }}
                 >
-                  <SelectTrigger size="sm" aria-label={gt("Where this job runs")}>
+                  <SelectTrigger size="sm" aria-label={gt`Where this job runs`}>
                     <SelectValue>{modeLabels[mode]}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup align="end" alignItemWithTrigger={false}>
@@ -306,7 +304,7 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
                       size="sm"
                       compact
                       popupAlign="end"
-                      triggerAriaLabel={gt("Background job cloud model")}
+                      triggerAriaLabel={gt`Background job cloud model`}
                       disabled={roles.busy}
                       onInstanceModelChange={(instanceId, model) =>
                         saveRole(role, {
@@ -333,7 +331,7 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
                         if (typeof value === "string") saveRole(role, { localBaseUrl: value });
                       }}
                     >
-                      <SelectTrigger size="sm" aria-label={gt("Local model server")}>
+                      <SelectTrigger size="sm" aria-label={gt`Local model server`}>
                         <SelectValue>{role.localBaseUrl}</SelectValue>
                       </SelectTrigger>
                       <SelectPopup align="end" alignItemWithTrigger={false}>
@@ -356,8 +354,8 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
                         if (typeof value === "string") saveRole(role, { localModel: value });
                       }}
                     >
-                      <SelectTrigger size="sm" aria-label={gt("Local model")}>
-                        <SelectValue>{role.localModel || gt("Choose a local model")}</SelectValue>
+                      <SelectTrigger size="sm" aria-label={gt`Local model`}>
+                        <SelectValue>{role.localModel || gt`Choose a local model`}</SelectValue>
                       </SelectTrigger>
                       <SelectPopup align="end" alignItemWithTrigger={false}>
                         {role.localModel &&
@@ -407,9 +405,9 @@ function MemoryTab({ prepared }: { readonly prepared: Prepared }) {
       if (preview.phase === "preview") setForgetToken({ id, token: preview.token });
     });
   return (
-    <SettingsSection title={gt("What Tess remembers")}>
+    <SettingsSection title={gt`What Tess remembers`}>
       <SettingsRow
-        title={gt("Search")}
+        title={gt`Search`}
         control={
           <form
             className="flex gap-2"
@@ -419,18 +417,18 @@ function MemoryTab({ prepared }: { readonly prepared: Prepared }) {
             }}
           >
             <Input
-              aria-label={gt("Search memories")}
+              aria-label={gt`Search memories`}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
             <Button type="submit" variant="outline" size="sm">
-              {gt("Search")}
+              {gt`Search`}
             </Button>
           </form>
         }
       />
       {memories.data?.memories.length === 0 ? (
-        <SettingsRow title={gt("Nothing remembered yet.")} />
+        <SettingsRow title={gt`Nothing remembered yet.`} />
       ) : null}
       {memories.data?.memories.map((memory) => (
         <SettingsRow
@@ -438,7 +436,7 @@ function MemoryTab({ prepared }: { readonly prepared: Prepared }) {
           title={
             editing?.id === memory.id ? (
               <Textarea
-                aria-label={gt("Memory text")}
+                aria-label={gt`Memory text`}
                 value={editing.text}
                 onChange={(event) => setEditing({ id: memory.id, text: event.target.value })}
               />
@@ -465,10 +463,10 @@ function MemoryTab({ prepared }: { readonly prepared: Prepared }) {
                         .then(() => setEditing(null))
                     }
                   >
-                    {gt("Save")}
+                    {gt`Save`}
                   </Button>
                   <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>
-                    {gt("Cancel")}
+                    {gt`Cancel`}
                   </Button>
                 </>
               ) : (
@@ -477,7 +475,7 @@ function MemoryTab({ prepared }: { readonly prepared: Prepared }) {
                   variant="ghost"
                   onClick={() => setEditing({ id: memory.id, text: memory.text })}
                 >
-                  {gt("Edit")}
+                  {gt`Edit`}
                 </Button>
               )}
               <Button
@@ -490,7 +488,7 @@ function MemoryTab({ prepared }: { readonly prepared: Prepared }) {
                   )
                 }
               >
-                {memory.pinned ? gt("Unpin") : gt("Pin")}
+                {memory.pinned ? gt`Unpin` : gt`Pin`}
               </Button>
               <Button
                 size="sm"
@@ -498,7 +496,7 @@ function MemoryTab({ prepared }: { readonly prepared: Prepared }) {
                 disabled={memories.busy}
                 onClick={() => void forget(memory.id)}
               >
-                {forgetToken?.id === memory.id ? gt("Confirm forget") : gt("Forget")}
+                {forgetToken?.id === memory.id ? gt`Confirm forget` : gt`Forget`}
               </Button>
             </div>
           }
@@ -533,11 +531,8 @@ function ProfileTab({ prepared }: { readonly prepared: Prepared }) {
     if (!entity) {
       toastManager.add({
         type: "success",
-        title: gt("Saved"),
-        description: gt("Tess will link “{said}” to {name} the next time she dreams.", {
-          said,
-          name: target,
-        }),
+        title: gt`Saved`,
+        description: gt`Tess will link “${{ said }}” to ${{ name: target }} the next time she dreams.`,
       });
       return;
     }
@@ -552,23 +547,19 @@ function ProfileTab({ prepared }: { readonly prepared: Prepared }) {
   };
   return (
     <>
-      <SettingsSection title={gt("Profile card")}>
+      <SettingsSection title={gt`Profile card`}>
         <SettingsRow
-          title={state?.card.text || gt("No profile card yet.")}
-          description={state ? gt("{bytes} bytes", { bytes: state.card.bytes }) : undefined}
+          title={state?.card.text || gt`No profile card yet.`}
+          description={state ? gt`${{ bytes: state.card.bytes }} bytes` : undefined}
         />
       </SettingsSection>
-      <SettingsSection title={gt("What Tess infers about you")}>
-        {traits.data?.traits.length === 0 ? <SettingsRow title={gt("No inferences yet.")} /> : null}
+      <SettingsSection title={gt`What Tess infers about you`}>
+        {traits.data?.traits.length === 0 ? <SettingsRow title={gt`No inferences yet.`} /> : null}
         {traits.data?.traits.map((trait) => (
           <SettingsRow
             key={trait.id}
             title={trait.statement}
-            description={gt("{facet} · {status} · confidence {confidence}", {
-              facet: trait.facet,
-              status: trait.status,
-              confidence: trait.confidence.toFixed(2),
-            })}
+            description={gt`${{ facet: trait.facet }} · ${{ status: trait.status }} · confidence ${{ confidence: trait.confidence.toFixed(2) }}`}
             control={
               <div className="flex gap-1">
                 {trait.status === "inferred" ? (
@@ -586,7 +577,7 @@ function ProfileTab({ prepared }: { readonly prepared: Prepared }) {
                       )
                     }
                   >
-                    {gt("That's right")}
+                    {gt`That's right`}
                   </Button>
                 ) : null}
                 <Button
@@ -603,15 +594,15 @@ function ProfileTab({ prepared }: { readonly prepared: Prepared }) {
                     )
                   }
                 >
-                  {gt("Wrong")}
+                  {gt`Wrong`}
                 </Button>
               </div>
             }
           />
         ))}
       </SettingsSection>
-      <SettingsSection title={gt("Aliases")}>
-        {state?.aliases.length === 0 ? <SettingsRow title={gt("No aliases yet.")} /> : null}
+      <SettingsSection title={gt`Aliases`}>
+        {state?.aliases.length === 0 ? <SettingsRow title={gt`No aliases yet.`} /> : null}
         {state?.aliases.map((alias) => (
           <SettingsRow
             key={alias.id}
@@ -628,14 +619,14 @@ function ProfileTab({ prepared }: { readonly prepared: Prepared }) {
                   )
                 }
               >
-                {gt("Remove")}
+                {gt`Remove`}
               </Button>
             }
           />
         ))}
         <SettingsRow
-          title={gt("Add an alias")}
-          description={gt("A phrase you use, and who or what Tess should take it to mean.")}
+          title={gt`Add an alias`}
+          description={gt`A phrase you use, and who or what Tess should take it to mean.`}
           control={
             <form
               className="flex gap-2"
@@ -654,25 +645,25 @@ function ProfileTab({ prepared }: { readonly prepared: Prepared }) {
               }}
             >
               <Input
-                aria-label={gt("When I say")}
-                placeholder={gt("When I say")}
+                aria-label={gt`When I say`}
+                placeholder={gt`When I say`}
                 value={aliasPhrase}
                 onChange={(event) => setAliasPhrase(event.target.value)}
               />
               <Input
-                aria-label={gt("I mean")}
-                placeholder={gt("I mean")}
+                aria-label={gt`I mean`}
+                placeholder={gt`I mean`}
                 value={aliasTarget}
                 onChange={(event) => setAliasTarget(event.target.value)}
               />
               <Button type="submit" size="sm" variant="outline" disabled={personal.busy}>
-                {gt("Add")}
+                {gt`Add`}
               </Button>
             </form>
           }
         />
       </SettingsSection>
-      <SettingsSection title={gt("Never say")}>
+      <SettingsSection title={gt`Never say`}>
         {state?.neverSay.map((rule) => (
           <SettingsRow
             key={rule.id}
@@ -688,13 +679,13 @@ function ProfileTab({ prepared }: { readonly prepared: Prepared }) {
                   )
                 }
               >
-                {gt("Remove")}
+                {gt`Remove`}
               </Button>
             }
           />
         ))}
         <SettingsRow
-          title={gt("Add a phrase Tess must never say")}
+          title={gt`Add a phrase Tess must never say`}
           control={
             <form
               className="flex gap-2"
@@ -720,12 +711,12 @@ function ProfileTab({ prepared }: { readonly prepared: Prepared }) {
               }}
             >
               <Input
-                aria-label={gt("Phrase")}
+                aria-label={gt`Phrase`}
                 value={phrase}
                 onChange={(event) => setPhrase(event.target.value)}
               />
               <Button type="submit" size="sm" variant="outline" disabled={personal.busy}>
-                {gt("Add")}
+                {gt`Add`}
               </Button>
             </form>
           }
@@ -749,7 +740,7 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
   return (
     <>
       <SettingsSection
-        title={gt("Dream journal")}
+        title={gt`Dream journal`}
         headerAction={
           <Button
             size="sm"
@@ -759,11 +750,11 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
               void dreams.act(() => actOnTessDream(prepared, { type: "run", force: true }))
             }
           >
-            {gt("Dream now")}
+            {gt`Dream now`}
           </Button>
         }
       >
-        {dreams.data?.dreams.length === 0 ? <SettingsRow title={gt("No dreams yet.")} /> : null}
+        {dreams.data?.dreams.length === 0 ? <SettingsRow title={gt`No dreams yet.`} /> : null}
         {dreams.data?.dreams.map((dream) => (
           <SettingsRow
             key={dream.id}
@@ -776,7 +767,7 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
                   variant="ghost"
                   onClick={() => void openDream(dream.id).catch(notifyFailure)}
                 >
-                  {gt("Open")}
+                  {gt`Open`}
                 </Button>
                 <Button
                   size="sm"
@@ -788,7 +779,7 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
                     )
                   }
                 >
-                  {gt("Roll back")}
+                  {gt`Roll back`}
                 </Button>
               </div>
             }
@@ -796,7 +787,7 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
         ))}
       </SettingsSection>
       {open ? (
-        <SettingsSection title={gt("Changes from {date}", { date: day(open.created) })}>
+        <SettingsSection title={gt`Changes from ${{ date: day(open.created) }}`}>
           {open.changes.map((change) => (
             <SettingsRow
               key={change.id}
@@ -815,7 +806,7 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
                         )
                       }
                     >
-                      {gt("Accept")}
+                      {gt`Accept`}
                     </Button>
                     <Button
                       size="sm"
@@ -827,7 +818,7 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
                         )
                       }
                     >
-                      {gt("Reject")}
+                      {gt`Reject`}
                     </Button>
                   </div>
                 ) : undefined
@@ -836,10 +827,8 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
           ))}
         </SettingsSection>
       ) : null}
-      <SettingsSection title={gt("Review journal")}>
-        {reviews.data?.entries.length === 0 ? (
-          <SettingsRow title={gt("Nothing to review.")} />
-        ) : null}
+      <SettingsSection title={gt`Review journal`}>
+        {reviews.data?.entries.length === 0 ? <SettingsRow title={gt`Nothing to review.`} /> : null}
         {reviews.data?.entries.map((entry) => {
           const decide = (decision: "accept" | "reject" | "rollback") =>
             void reviews.act(() =>
@@ -864,7 +853,7 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
                         disabled={reviews.busy}
                         onClick={() => decide("accept")}
                       >
-                        {gt("Accept")}
+                        {gt`Accept`}
                       </Button>
                       <Button
                         size="sm"
@@ -872,7 +861,7 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
                         disabled={reviews.busy}
                         onClick={() => decide("reject")}
                       >
-                        {gt("Reject")}
+                        {gt`Reject`}
                       </Button>
                     </>
                   ) : entry.status === "applied" || entry.status === "accepted" ? (
@@ -882,7 +871,7 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
                       disabled={reviews.busy}
                       onClick={() => decide("rollback")}
                     >
-                      {gt("Roll back")}
+                      {gt`Roll back`}
                     </Button>
                   ) : null}
                 </div>
@@ -917,7 +906,7 @@ function TidyLog({
   const log = home.data?.tidyLog ?? [];
   return (
     <SettingsSection
-      title={gt("Scratch tidying")}
+      title={gt`Scratch tidying`}
       headerAction={
         <Button
           size="sm"
@@ -925,11 +914,11 @@ function TidyLog({
           disabled={home.busy}
           onClick={() => act(() => tidyTessHome(prepared))}
         >
-          {gt("Tidy now")}
+          {gt`Tidy now`}
         </Button>
       }
     >
-      {log.length === 0 ? <SettingsRow title={gt("Nothing tidied yet.")} /> : null}
+      {log.length === 0 ? <SettingsRow title={gt`Nothing tidied yet.`} /> : null}
       {log.map((action) => (
         <SettingsRow
           key={action.id}
@@ -937,7 +926,7 @@ function TidyLog({
           description={`${new Date(action.at).toLocaleString()} · ${action.reason}`}
           control={
             action.kind === "restore" || action.kind === "purge" ? null : action.restored ? (
-              <Badge variant="outline">{gt("Restored")}</Badge>
+              <Badge variant="outline">{gt`Restored`}</Badge>
             ) : (
               <Button
                 size="sm"
@@ -945,7 +934,7 @@ function TidyLog({
                 disabled={home.busy}
                 onClick={() => act(() => restoreTessTidy(prepared, { actionId: action.id }))}
               >
-                {gt("Restore")}
+                {gt`Restore`}
               </Button>
             )
           }
@@ -962,27 +951,23 @@ function HomeTab({ prepared }: { readonly prepared: Prepared }) {
   const data = home.data;
   return (
     <>
-      <SettingsSection title={gt("Home repo")}>
+      <SettingsSection title={gt`Home repo`}>
         <SettingsRow
           title={<code className="text-xs">{data?.root ?? ""}</code>}
           description={
             data?.created
-              ? gt("{count} improvements waiting for your approval on their own branches.", {
-                  count: data.pendingProposals.length,
-                })
-              : gt(
-                  "Created the first time Tess proposes an improvement or takes on a one-off task.",
-                )
+              ? gt`${{ count: data.pendingProposals.length }} improvements waiting for your approval on their own branches.`
+              : gt`Created the first time Tess proposes an improvement or takes on a one-off task.`
           }
           control={
             <Badge variant={data?.created ? "success" : "outline"}>
-              {data?.created ? gt("Ready") : gt("Not created yet")}
+              {data?.created ? gt`Ready` : gt`Not created yet`}
             </Badge>
           }
         />
       </SettingsSection>
-      <SettingsSection title={gt("Accepted improvements")}>
-        {(data?.history.length ?? 0) === 0 ? <SettingsRow title={gt("No commits yet.")} /> : null}
+      <SettingsSection title={gt`Accepted improvements`}>
+        {(data?.history.length ?? 0) === 0 ? <SettingsRow title={gt`No commits yet.`} /> : null}
         {data?.history.map((commit) => (
           <SettingsRow
             key={commit.sha}
@@ -990,34 +975,27 @@ function HomeTab({ prepared }: { readonly prepared: Prepared }) {
             description={`${commit.sha.slice(0, 8)} · ${new Date(commit.at).toLocaleString()}`}
             control={
               commit.revertOf ? (
-                <Badge variant="outline">{gt("Rollback")}</Badge>
+                <Badge variant="outline">{gt`Rollback`}</Badge>
               ) : commit.proposalId ? (
-                <Badge variant="success">{gt("Approved")}</Badge>
+                <Badge variant="success">{gt`Approved`}</Badge>
               ) : null
             }
           />
         ))}
       </SettingsSection>
-      <SettingsSection title={gt("Scratch")}>
+      <SettingsSection title={gt`Scratch`}>
         {(data?.scratch.length ?? 0) === 0 ? (
           <SettingsRow
-            title={gt("No scratch folders.")}
-            description={gt(
-              "One-off tasks that belong to no project work here. Scratch is never committed.",
-            )}
+            title={gt`No scratch folders.`}
+            description={gt`One-off tasks that belong to no project work here. Scratch is never committed.`}
           />
         ) : null}
         {data?.scratch.map((folder) => (
           <SettingsRow
             key={folder.name}
             title={folder.title}
-            description={gt("scratch/{name} · {count} files · {size} · {date}", {
-              name: folder.name,
-              count: folder.files,
-              size: kb(folder.bytes),
-              date: new Date(folder.modifiedAt).toLocaleDateString(),
-            })}
-            control={folder.active ? <Badge variant="warning">{gt("In use")}</Badge> : null}
+            description={gt`scratch/${{ name: folder.name }} · ${{ count: folder.files }} files · ${{ size: kb(folder.bytes) }} · ${{ date: new Date(folder.modifiedAt).toLocaleDateString() }}`}
+            control={folder.active ? <Badge variant="warning">{gt`In use`}</Badge> : null}
           />
         ))}
       </SettingsSection>
@@ -1060,13 +1038,13 @@ function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
   const week = weekly.data;
   return (
     <>
-      <SettingsSection title={gt("Self-improvement")}>
+      <SettingsSection title={gt`Self-improvement`}>
         <SettingsRow
-          title={gt("Kill switch")}
-          description={gt("Stops every improvement cycle until you turn it off.")}
+          title={gt`Kill switch`}
+          description={gt`Stops every improvement cycle until you turn it off.`}
           control={
             <Switch
-              aria-label={gt("Kill switch")}
+              aria-label={gt`Kill switch`}
               checked={rsi?.killSwitchEngaged ?? false}
               disabled={rsi === null || page.busy}
               onCheckedChange={(engaged) =>
@@ -1076,10 +1054,8 @@ function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
           }
         />
         <SettingsRow
-          title={gt("Tune memory recall now")}
-          description={gt(
-            "Tries small changes to how Tess picks memories, scored on your own past turns. It only proposes; nothing changes until you approve. Also runs on its own once a day while you're away.",
-          )}
+          title={gt`Tune memory recall now`}
+          description={gt`Tries small changes to how Tess picks memories, scored on your own past turns. It only proposes; nothing changes until you approve. Also runs on its own once a day while you're away.`}
           control={
             <Button
               size="sm"
@@ -1090,30 +1066,23 @@ function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
                   const run = await startTessRsiCycle(prepared, { layer: "tess-memory" });
                   toastManager.add({
                     type: "info",
-                    title: gt("Tuning finished"),
+                    title: gt`Tuning finished`,
                     description:
                       run.cycle.variantsGenerated === 0
-                        ? gt(
-                            "Not enough of your own turns to tune on yet. Talk with Tess a while and try again.",
-                          )
+                        ? gt`Not enough of your own turns to tune on yet. Talk with Tess a while and try again.`
                         : run.proposals.length === 0
-                          ? gt(
-                              "Tried {count} changes; none beat the current setup on your held-back turns.",
-                              {
-                                count: run.cycle.variantsGenerated,
-                              },
-                            )
-                          : gt("Found a better setup. Review it below."),
+                          ? gt`Tried ${{ count: run.cycle.variantsGenerated }} changes; none beat the current setup on your held-back turns.`
+                          : gt`Found a better setup. Review it below.`,
                   });
                 })
               }
             >
-              {gt("Tune now")}
+              {gt`Tune now`}
             </Button>
           }
         />
         {rsi?.pendingProposals.length === 0 ? (
-          <SettingsRow title={gt("No proposals waiting for you.")} />
+          <SettingsRow title={gt`No proposals waiting for you.`} />
         ) : null}
         {rsi?.pendingProposals.map((proposal) => (
           <SettingsRow
@@ -1134,7 +1103,7 @@ function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
                     )
                   }
                 >
-                  {gt("Approve")}
+                  {gt`Approve`}
                 </Button>
                 <Button
                   size="sm"
@@ -1146,14 +1115,14 @@ function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
                     )
                   }
                 >
-                  {gt("Reject")}
+                  {gt`Reject`}
                 </Button>
               </div>
             }
           />
         ))}
       </SettingsSection>
-      <SettingsSection title={gt("Recent changes")}>
+      <SettingsSection title={gt`Recent changes`}>
         {rsi?.recentProposals.map((proposal) => (
           <SettingsRow
             key={proposal.id}
@@ -1173,7 +1142,7 @@ function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
                     )
                   }
                 >
-                  {gt("Roll back")}
+                  {gt`Roll back`}
                 </Button>
               ) : undefined
             }
@@ -1181,28 +1150,25 @@ function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
         ))}
       </SettingsSection>
       {week ? (
-        <SettingsSection title={gt("This week")}>
+        <SettingsSection title={gt`This week`}>
           <SettingsRow
-            title={gt("Corrections from you")}
+            title={gt`Corrections from you`}
             control={<Badge variant="outline">{week.corrections}</Badge>}
           />
           <SettingsRow
-            title={gt("Tasks completed")}
+            title={gt`Tasks completed`}
             control={<Badge variant="outline">{week.tasksCompleted}</Badge>}
           />
           <SettingsRow
-            title={gt("Model calls")}
-            description={gt("{input} tokens in, {output} out", {
-              input: week.modelCalls.inputTokens,
-              output: week.modelCalls.outputTokens,
-            })}
+            title={gt`Model calls`}
+            description={gt`${{ input: week.modelCalls.inputTokens }} tokens in, ${{ output: week.modelCalls.outputTokens }} out`}
             control={<Badge variant="outline">{week.modelCalls.calls}</Badge>}
           />
           <SettingsRow
-            title={gt("Audit log intact")}
+            title={gt`Audit log intact`}
             control={
               <Badge variant={week.ledgerOk ? "success" : "error"}>
-                {week.ledgerOk ? gt("Yes") : gt("No")}
+                {week.ledgerOk ? gt`Yes` : gt`No`}
               </Badge>
             }
           />
@@ -1233,26 +1199,26 @@ function ContextTab({ prepared }: { readonly prepared: Prepared }) {
     void previewTessMindContext(prepared, { input, mode }).then(setPreview).catch(notifyFailure);
   return (
     <>
-      <SettingsSection title={gt("What Tess would see")}>
+      <SettingsSection title={gt`What Tess would see`}>
         <SettingsRow
-          title={gt("A message to Tess")}
+          title={gt`A message to Tess`}
           control={
             <ToggleGroup
-              aria-label={gt("Context mode")}
+              aria-label={gt`Context mode`}
               variant="segmented"
               value={[mode]}
               onValueChange={(next) => {
                 if (next[0] === "voice" || next[0] === "chat") setMode(next[0]);
               }}
             >
-              <Toggle value="voice">{gt("Voice")}</Toggle>
-              <Toggle value="chat">{gt("Chat")}</Toggle>
+              <Toggle value="voice">{gt`Voice`}</Toggle>
+              <Toggle value="chat">{gt`Chat`}</Toggle>
             </ToggleGroup>
           }
         >
           <div className="flex flex-col gap-2 pt-2 pb-2">
             <Textarea
-              aria-label={gt("A message to Tess")}
+              aria-label={gt`A message to Tess`}
               value={input}
               onChange={(event) => setInput(event.target.value)}
             />
@@ -1263,18 +1229,15 @@ function ContextTab({ prepared }: { readonly prepared: Prepared }) {
               disabled={!input.trim()}
               onClick={run}
             >
-              {gt("Preview")}
+              {gt`Preview`}
             </Button>
           </div>
         </SettingsRow>
         {preview ? (
           <>
             <SettingsRow
-              title={gt("Context")}
-              description={gt("{bytes} bytes in {ms} ms", {
-                bytes: preview.bytes,
-                ms: Math.round(preview.ms),
-              })}
+              title={gt`Context`}
+              description={gt`${{ bytes: preview.bytes }} bytes in ${{ ms: Math.round(preview.ms) }} ms`}
             >
               <pre className={POLICY_PRE}>{preview.text}</pre>
             </SettingsRow>
@@ -1285,7 +1248,7 @@ function ContextTab({ prepared }: { readonly prepared: Prepared }) {
                 description={decision.reason}
                 control={
                   <Badge variant={decision.included ? "success" : "outline"}>
-                    {decision.included ? gt("Included") : gt("Left out")}
+                    {decision.included ? gt`Included` : gt`Left out`}
                   </Badge>
                 }
               />
@@ -1293,9 +1256,9 @@ function ContextTab({ prepared }: { readonly prepared: Prepared }) {
           </>
         ) : null}
       </SettingsSection>
-      <SettingsSection title={gt("Context policy")}>
+      <SettingsSection title={gt`Context policy`}>
         <SettingsRow
-          title={gt("Current policy")}
+          title={gt`Current policy`}
           description={
             <T>
               Changes go through the review journal; revision{" "}

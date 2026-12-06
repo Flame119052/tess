@@ -20,9 +20,9 @@ Tess uses the models, login, extensions, skills, and native history of your [Pi]
 
 ## Permission modes
 
-- In **Supervised**, approve commands, edits, or extension tools. Reads proceed.
-- With **Auto-accept edits**, Pi can write or edit. Commands and extension tools still ask.
-- **Full access** lets tools run without prompts.
+- **Supervised**: Asks before commands, file edits, and extension tools (reads proceed).
+- **Auto-accept edits**: Allows verified workspace edits by Pi's built-in edit and write tools. Other edits, commands, and extension tools ask for approval.
+- **Full access**: Allows all tool calls without prompts.
 
 **Auto** behaves as Supervised. Changing mode restarts Pi and resumes the same conversation. These permissions cover Pi tools and do not provide an OS sandbox.
 

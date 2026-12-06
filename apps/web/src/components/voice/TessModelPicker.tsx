@@ -66,7 +66,7 @@ export function TessModelPicker({ target }: { readonly target: Target }) {
       input: { threadId: target.shell.id, modelSelection: next },
     });
     if (result._tag === "Failure") {
-      toastManager.add({ type: "error", title: gt("Could not change Tess's model") });
+      toastManager.add({ type: "error", title: gt`Could not change Tess's model` });
     }
   };
 
@@ -83,7 +83,7 @@ export function TessModelPicker({ target }: { readonly target: Target }) {
         size="sm"
         compact
         popupAlign="end"
-        triggerAriaLabel={gt("Tess model")}
+        triggerAriaLabel={gt`Tess model`}
         onInstanceModelChange={(instanceId, model) => {
           if (instanceId === selection.instanceId && model === selection.model) return;
           void save(pickModelSelection(selection, instanceId, model));

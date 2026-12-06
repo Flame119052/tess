@@ -1,25 +1,12 @@
-import {
-  sourceControlClients,
-  type ChangeRequestTerminology,
-} from "@t3tools/client-runtime/source-control-clients";
+import type { PullRequestAgentTask } from "@t3tools/client-runtime/pull-request-agent-tasks";
+import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import type { MenuAction } from "@react-native-menu/menu";
 import type { PullRequestDetail, PullRequestLinkedThreadsResult } from "@t3tools/contracts";
-import { msg } from "gt-react-native";
+import { msg, select } from "gt-react-native";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
-
-export type PullRequestAgentTask = "ask" | "explain" | "feedback" | "conflicts" | "watch";
-
-export function pullRequestAgentThread(
-  threads: PullRequestLinkedThreadsResult["threads"],
-  threadId?: string,
-) {
-  if (threadId) return threads.find((thread) => thread.id === threadId);
-  return threads.length === 1 && !threads[0]?.settled && !threads[0]?.archivedAt
-    ? threads[0]
-    : undefined;
-}
+import { type ChangeRequestTerminology } from "@t3tools/client-runtime/source-control-clients";
 
 export function pullRequestAgentThreadActions(
   threads: PullRequestLinkedThreadsResult["threads"],
@@ -93,7 +80,7 @@ export function pullRequestAgentActions(
     {
       task: "explain",
       title: resolve(
-        msg("Explain this {term, select, mr {MR} cr {change request} other {PR}}", { term }),
+        msg`Explain this ${select({ term }, { mr: "MR", cr: "change request", other: "PR" })}`,
       ),
       icon: "book",
       disabled: false,
@@ -112,27 +99,11 @@ export function pullRequestAgentActions(
     },
     {
       task: "watch",
-      title: resolve(msg("Watch {term, select, mr {MR} cr {change request} other {PR}}", { term })),
+      title: resolve(
+        msg`Watch ${select({ term }, { mr: "MR", cr: "change request", other: "PR" })}`,
+      ),
       icon: "eye",
       disabled: pr.state !== "open" || !canWatch,
     },
   ] as const;
-}
-
-export function appendPullRequestAgentPrompt(
-  text: string,
-  task: PullRequestAgentTask,
-  terminology: ChangeRequestTerminology,
-  previousPrompt?: string,
-): string {
-  const prompt = pullRequestAgentPrompt(task, terminology);
-  const kept = !previousPrompt
-    ? text
-    : text === previousPrompt
-      ? ""
-      : text.trimEnd().endsWith(`\n\n${previousPrompt}`)
-        ? text.trimEnd().slice(0, -(previousPrompt.length + 2))
-        : text;
-  if (!prompt || kept.trimEnd().endsWith(prompt)) return kept;
-  return kept.trim().length ? `${kept.trimEnd()}\n\n${prompt}` : prompt;
 }

@@ -64,7 +64,7 @@ export function TessVoiceEngineSettings({ prepared }: { readonly prepared: Prepa
     void update({ environmentId, input: { patch: { tessRuntime } } })
       .then((result) => {
         if (result._tag === "Failure") {
-          toastManager.add({ type: "error", title: gt("Could not save voice engine settings") });
+          toastManager.add({ type: "error", title: gt`Could not save voice engine settings` });
         }
       })
       .finally(() => setBusy(false));
@@ -74,26 +74,26 @@ export function TessVoiceEngineSettings({ prepared }: { readonly prepared: Prepa
     void runEnvironmentSpeech(restartEnvironmentVoiceEngine(prepared))
       .then(setStatus)
       .catch(() => {
-        toastManager.add({ type: "error", title: gt("Could not restart the voice engine") });
+        toastManager.add({ type: "error", title: gt`Could not restart the voice engine` });
       })
       .finally(() => setBusy(false));
   };
 
   const states = {
-    stopped: gt("Stopped"),
-    starting: gt("Starting"),
-    running: gt("Running"),
-    crashed: gt("Crashed"),
+    stopped: gt`Stopped`,
+    starting: gt`Starting`,
+    running: gt`Running`,
+    crashed: gt`Crashed`,
   };
   return (
     <>
       <SettingsRow
         {...setting("tess-voice-engine")}
-        title={gt("Voice engine")}
-        description={gt("Uses the environment host’s microphone and speakers.")}
+        title={gt`Voice engine`}
+        description={gt`Uses the environment host’s microphone and speakers.`}
         control={
           <Switch
-            aria-label={gt("Voice engine")}
+            aria-label={gt`Voice engine`}
             checked={runtime?.voiceEngineEnabled ?? false}
             disabled={disabled}
             onCheckedChange={(voiceEngineEnabled) => save({ voiceEngineEnabled })}
@@ -102,10 +102,8 @@ export function TessVoiceEngineSettings({ prepared }: { readonly prepared: Prepa
       />
       {visibleStatus?.overrideAllowed && runtime ? (
         <SettingsRow
-          title={gt("Voice engine entrypoint")}
-          description={gt(
-            "Absolute path to the lab checkout or its tess.sh launcher on the host. Clear it to use the default.",
-          )}
+          title={gt`Voice engine entrypoint`}
+          description={gt`Absolute path to the lab checkout or its tess.sh launcher on the host. Clear it to use the default.`}
           control={
             <form
               onSubmit={(event) => {
@@ -119,7 +117,7 @@ export function TessVoiceEngineSettings({ prepared }: { readonly prepared: Prepa
                 key={runtime.voiceEngineEntrypoint}
                 name="entrypoint"
                 type="text"
-                aria-label={gt("Voice engine entrypoint")}
+                aria-label={gt`Voice engine entrypoint`}
                 defaultValue={runtime.voiceEngineEntrypoint}
                 maxLength={4096}
                 disabled={disabled}
@@ -132,17 +130,17 @@ export function TessVoiceEngineSettings({ prepared }: { readonly prepared: Prepa
         />
       ) : null}
       <SettingsRow
-        title={gt("Voice engine status")}
+        title={gt`Voice engine status`}
         description={
           visibleStatus
             ? visibleStatus.processes
                 .map(({ role, state }) =>
                   role === "engine"
-                    ? gt("Engine · {state}", { state: states[state] })
-                    : gt("Grader · {state}", { state: states[state] }),
+                    ? gt`Engine · ${{ state: states[state] }}`
+                    : gt`Grader · ${{ state: states[state] }}`,
                 )
                 .join("  /  ")
-            : gt("Status unavailable")
+            : gt`Status unavailable`
         }
         control={
           <Button

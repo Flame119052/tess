@@ -7,48 +7,20 @@ import { BearerConnectionTarget } from "./connection/model.ts";
 import type { EnvironmentPresentation } from "./connection/presentation.ts";
 import {
   ANOTHER_ADDRESS,
-  linkableMachines,
   linkedEnvironmentNames,
-  linkRequestAnswerInput,
-  linkRequestDisplay,
-  linkRequestFailureMessage,
+  rankMachinesByHint,
   linkRequestInitialMachine,
+  linkableMachines,
+  linkRequestAnswerInput,
+  linkRequestFailureMessage,
   linkRequestTarget,
   linkRequestTargetName,
-  rankMachinesByHint,
 } from "./linkRequest.ts";
 
 const item = {
   id: TurnItemId.make("turn-item:link-request:1"),
   threadId: ThreadId.make("thread-1"),
 };
-const asked = { url: "https://box.example.ts.net", label: "Box" };
-const accessLabel = (access: string) => `<${access}>`;
-
-describe("linkRequestDisplay", () => {
-  it("names the environment linked and the access the user chose", () => {
-    expect(
-      linkRequestDisplay(
-        { ...asked, linkStatus: "linked", linkedLabel: "Box", linkedAccess: "auto" },
-        "local",
-        accessLabel,
-      ),
-    ).toEqual({ kind: "answered", outcome: "linked", label: "Linked Box · <auto>" });
-  });
-
-  it("shows why a link failed, and never offers the actions outside the asking thread", () => {
-    expect(
-      linkRequestDisplay(
-        { ...asked, linkStatus: "failed", failure: "Pairing code expired." },
-        "local",
-        accessLabel,
-      ),
-    ).toMatchObject({ outcome: "failed", label: "Could not link: Pairing code expired." });
-    expect(
-      linkRequestDisplay({ ...asked, linkStatus: "pending" }, "inherited", accessLabel),
-    ).toMatchObject({ kind: "pending-elsewhere" });
-  });
-});
 
 describe("linkRequestAnswerInput", () => {
   const vps = {
@@ -78,18 +50,6 @@ describe("linkRequestAnswerInput", () => {
         pairingCode: "abc",
       }),
     ).toMatchObject({ answer: { urls: ["https://box.ts.net"] } });
-  });
-
-  it("refuses a blank code, a blank address, or a machine with no address", () => {
-    const blank = (target: Parameters<typeof linkRequestAnswerInput>[1] & { type: "link" }) =>
-      linkRequestAnswerInput(item, target);
-    expect(blank({ type: "link", target: vps, access: "auto", pairingCode: "  " })).toBeNull();
-    expect(
-      blank({ type: "link", target: { url: " " }, access: "auto", pairingCode: "abc" }),
-    ).toBeNull();
-    expect(
-      blank({ type: "link", target: { ...vps, urls: [] }, access: "auto", pairingCode: "abc" }),
-    ).toBeNull();
   });
 });
 

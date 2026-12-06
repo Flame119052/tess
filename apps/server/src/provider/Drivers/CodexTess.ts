@@ -1,4 +1,5 @@
 import type { CodexSettings } from "@t3tools/contracts";
+import { AgentScope } from "@t3tools/shared/AgentScope";
 import {
   feedTessTextToolProtocol,
   flushTessTextToolProtocol,
@@ -111,7 +112,7 @@ export const makeCodexTessProcessClientFactory = (input: {
       ...(input.settings.homePath ? { CODEX_HOME: input.settings.homePath } : {}),
     };
     const open = Effect.gen(function* () {
-      const command = yield* makeCodexAppServerSpawnCommand({
+      const { command, unit } = yield* makeCodexAppServerSpawnCommand({
         command: input.settings.binaryPath || "codex",
         args: codexAppServerArgs(
           resolveCodexLaunchArgs(input.settings.launchArgs, input.environment),
@@ -120,6 +121,10 @@ export const makeCodexTessProcessClientFactory = (input: {
         env: environment,
         threadId: `tess-${sessionId}`,
       });
+      if (unit !== undefined) {
+        const agentScope = yield* AgentScope;
+        yield* Scope.addFinalizer(processScope, agentScope.stop(unit));
+      }
       const handle = yield* input.spawner.spawn(command);
       const context = yield* Layer.build(CodexClient.layerChildProcess(handle));
       const client = yield* Effect.service(CodexClient.CodexAppServerClient).pipe(

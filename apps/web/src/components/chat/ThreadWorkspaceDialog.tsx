@@ -8,10 +8,14 @@ import { FolderXIcon } from "lucide-react";
 import { useState } from "react";
 
 import { m } from "../../i18n/messages";
-import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useProject, useProjects, useThreadShell } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
-import { openThreadWorkspaceDialog, threadWorkspaceDialogAtom } from "../../state/threadWorkspace";
+import {
+  closeThreadWorkspaceDialog,
+  openThreadWorkspaceDialog,
+  threadWorkspaceDialogAtom,
+  type ThreadWorkspaceDialogRequest,
+} from "../../state/threadWorkspace";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import {
@@ -76,7 +80,7 @@ export function MissingWorkspaceWarning({
               </>
             ) : null}
             <Button size="xs" variant="ghost" disabled={checking} onClick={onCheck}>
-              {checking ? gt("Checking…") : gt("Check again")}
+              {checking ? gt`Checking…` : gt`Check again`}
             </Button>
           </div>
         </AlertDescription>
@@ -88,17 +92,12 @@ export function MissingWorkspaceWarning({
 export function ThreadWorkspaceDialogHost() {
   const request = useAtomValue(threadWorkspaceDialogAtom);
   return request === null ? null : (
-    <ThreadWorkspaceDialog key={request.thread.threadId + request.mode} {...request} />
+    <ThreadWorkspaceDialog key={request.thread.threadId + request.mode} request={request} />
   );
 }
 
-function ThreadWorkspaceDialog({
-  thread,
-  mode,
-}: {
-  readonly thread: ScopedThreadRef;
-  readonly mode: "project" | "scratch";
-}) {
+function ThreadWorkspaceDialog({ request }: { readonly request: ThreadWorkspaceDialogRequest }) {
+  const { thread, mode } = request;
   const gt = useGT();
   const shell = useThreadShell(thread);
   const current = useProject(shell ? scopeProjectRef(thread.environmentId, shell.projectId) : null);
@@ -114,7 +113,7 @@ function ThreadWorkspaceDialog({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const source = shell?.worktreePath ?? current?.workspaceRoot;
-  const close = () => appAtomRegistry.set(threadWorkspaceDialogAtom, null);
+  const close = () => closeThreadWorkspaceDialog(request);
   const submit = async () => {
     const target =
       mode === "scratch" || selection === "scratch"
@@ -133,13 +132,13 @@ function ThreadWorkspaceDialog({
     if (result._tag === "Failure") {
       setError(
         errorDisplayMessage(squashAtomCommandFailure(result), m) ??
-          gt("Could not change the workspace."),
+          gt`Could not change the workspace.`,
       );
       return;
     }
     toastManager.add({
       type: "success",
-      title: gt("Thread workspace updated"),
+      title: gt`Thread workspace updated`,
     });
     close();
   };
@@ -159,8 +158,6 @@ function ThreadWorkspaceDialog({
           <DialogDescription>
             {mode === "scratch" ? (
               <T>This thread will continue in an empty folder. Its conversation stays here.</T>
-            ) : shell?.worktreePath != null ? (
-              <T>This thread will leave its worktree. Its files will stay there.</T>
             ) : (
               <T>The conversation stays with the thread. Files stay in their current folder.</T>
             )}
@@ -185,7 +182,7 @@ function ThreadWorkspaceDialog({
             ) : null}
             {mode === "project" ? (
               <RadioGroup
-                aria-label={gt("Destination project")}
+                aria-label={gt`Destination project`}
                 value={selection ?? ""}
                 onValueChange={(value) => setSelection(value as ProjectId | "scratch")}
                 disabled={pending}

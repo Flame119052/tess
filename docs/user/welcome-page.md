@@ -2,8 +2,8 @@
 
 On first launch, the Welcome page helps you set up a provider, import projects and conversations, and pair a phone. You can start work once one provider is ready.
 
-- To open it again, select **Open** under **Settings → About → Welcome page**.
-- If a browser needs to reach a remote host, pair over an HTTPS route it can reach.
+- Reopen it anytime from **Settings → About → Welcome page → Open**.
+- To import more projects later, open **Settings → Projects → Import projects and their threads**. It scans the environment shown there and opens the full project list; pick another environment in Settings to import from it.
 
 ## Agents
 

@@ -68,7 +68,7 @@ export function TessVoiceEngineSection({
     setBusy(true);
     void update({ environmentId, input: { patch: { tessRuntime } } })
       .then((result) => {
-        if (result._tag === "Failure") Dialog.alert(gt("Could not save voice engine settings"));
+        if (result._tag === "Failure") Dialog.alert(gt`Could not save voice engine settings`);
       })
       .finally(() => setBusy(false));
   };
@@ -77,36 +77,36 @@ export function TessVoiceEngineSection({
     void runSpeech(restartEnvironmentVoiceEngine(connection))
       .then(setStatus)
       .catch(() => {
-        Dialog.alert(gt("Could not restart the voice engine"));
+        Dialog.alert(gt`Could not restart the voice engine`);
       })
       .finally(() => setBusy(false));
   };
   const states = {
-    stopped: gt("Stopped"),
-    starting: gt("Starting"),
-    running: gt("Running"),
-    crashed: gt("Crashed"),
+    stopped: gt`Stopped`,
+    starting: gt`Starting`,
+    running: gt`Running`,
+    crashed: gt`Crashed`,
   };
   const processStatus = status?.processes
     .map(({ role, state }) =>
       role === "engine"
-        ? gt("Engine · {state}", { state: states[state] })
-        : gt("Grader · {state}", { state: states[state] }),
+        ? gt`Engine · ${{ state: states[state] }}`
+        : gt`Grader · ${{ state: states[state] }}`,
     )
     .join("  /  ");
 
   return (
     <SettingsSection
-      title={gt("Voice engine on {environment}", { environment: label })}
+      title={gt`Voice engine on ${{ environment: label }}`}
       footer={
         status?.overBudget
-          ? gt("The voice engine stopped because the voice memory limit was exceeded.")
+          ? gt`The voice engine stopped because the voice memory limit was exceeded.`
           : undefined
       }
     >
       <ListToggleRow
-        label={gt("Voice engine")}
-        description={gt("Uses the environment host’s microphone and speakers.")}
+        label={gt`Voice engine`}
+        description={gt`Uses the environment host’s microphone and speakers.`}
         value={runtime.voiceEngineEnabled}
         disabled={disabled}
         onValueChange={(voiceEngineEnabled) => save({ voiceEngineEnabled })}
@@ -115,8 +115,8 @@ export function TessVoiceEngineSection({
         <AppTextInput
           key={runtime.voiceEngineEntrypoint}
           className="px-4 py-3 text-foreground"
-          accessibilityLabel={gt("Voice engine entrypoint")}
-          placeholder={gt("Voice engine entrypoint")}
+          accessibilityLabel={gt`Voice engine entrypoint`}
+          placeholder={gt`Voice engine entrypoint`}
           defaultValue={runtime.voiceEngineEntrypoint}
           autoCapitalize="none"
           autoCorrect={false}
@@ -129,8 +129,8 @@ export function TessVoiceEngineSection({
         />
       ) : null}
       <ListActionRow
-        label={gt("Restart voice engine")}
-        description={processStatus ?? gt("Status unavailable")}
+        label={gt`Restart voice engine`}
+        description={processStatus ?? gt`Status unavailable`}
         icon="arrow.clockwise"
         disabled={disabled || !runtime.voiceEngineEnabled}
         onPress={restart}

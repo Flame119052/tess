@@ -32,15 +32,10 @@ export function ComputerUseKillSwitch() {
       .then((result) => {
         if (result._tag === "Success" && result.value.errors.length > 0) {
           setStopWarning(
-            gt(
-              "{count, plural, one {{count} target did not stop} other {{count} targets did not stop}}",
-              {
-                count: result.value.errors.length,
-              },
-            ),
+            gt`{count, plural, one {${{ count: result.value.errors.length }} target did not stop} other {${{ count: result.value.errors.length }} targets did not stop}}`,
           );
         } else if (result._tag === "Failure") {
-          setStopWarning(gt("Stop failed"));
+          setStopWarning(gt`Stop failed`);
         }
       })
       .finally(() => {
@@ -57,10 +52,10 @@ export function ComputerUseKillSwitch() {
       className={cn(
         "pointer-events-auto fixed left-[calc(var(--workspace-controls-left)+23.5rem)] top-[var(--workspace-controls-top)] z-50 flex h-[var(--workspace-topbar-height)] items-center gap-1.5 rounded-full border border-destructive/40 bg-destructive px-2.5 text-xs font-semibold text-destructive-foreground shadow-sm backdrop-blur",
       )}
-      aria-label={gt("Stop all Tess computer control")}
+      aria-label={gt`Stop all Tess computer control`}
     >
       <OctagonXIcon className="size-3.5" />
-      <span>{stopWarning ?? gt("Stop computer control")}</span>
+      <span>{stopWarning ?? gt`Stop computer control`}</span>
       <span className="rounded-full bg-background/20 px-1.5 py-0.5 text-3xs">{targets.length}</span>
     </button>
   );

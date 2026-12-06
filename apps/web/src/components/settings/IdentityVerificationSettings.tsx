@@ -46,15 +46,15 @@ export function IdentityVerificationSettings(props: {
     const result = await verify({
       environmentId: props.environmentId,
       input: {
-        action: gt("Test identity verification"),
-        reason: gt("Confirm that face or Touch ID verification is working on this machine."),
+        action: gt`Test identity verification`,
+        reason: gt`Confirm that face or Touch ID verification is working on this machine.`,
       },
     });
     if (result._tag !== "Success") return result;
     setMessage(
       result.value.verified
-        ? gt("Verification succeeded using {method}.", { method: result.value.method })
-        : gt("Verification did not pass: {reason}.", { reason: result.value.reason }),
+        ? gt`Verification succeeded using ${{ method: result.value.method }}.`
+        : gt`Verification did not pass: ${{ reason: result.value.reason }}.`,
     );
     return result;
   }
@@ -71,7 +71,7 @@ export function IdentityVerificationSettings(props: {
           });
     if (result._tag === "Success") {
       if (kind !== "verify") {
-        setMessage(kind === "enroll" ? gt("Face profile enrolled.") : gt("Face profile reset."));
+        setMessage(kind === "enroll" ? gt`Face profile enrolled.` : gt`Face profile reset.`);
       }
       status.refresh();
     } else if (!isAtomCommandInterrupted(result)) {
@@ -79,7 +79,7 @@ export function IdentityVerificationSettings(props: {
       setMessage(
         failure instanceof Error
           ? (thrownErrorMessage(failure, resolveMessage) ?? failure.message)
-          : gt("Identity verification action failed."),
+          : gt`Identity verification action failed.`,
       );
     }
     setPending(null);
@@ -88,24 +88,22 @@ export function IdentityVerificationSettings(props: {
   return (
     <SettingsSection
       id="identity-verification"
-      title={gt("Identity verification")}
+      title={gt`Identity verification`}
       icon={<ShieldCheckIcon aria-hidden className="size-4" />}
     >
       <SettingsRow
-        title={gt("On-device requester verification")}
+        title={gt`On-device requester verification`}
         description={
           data === null
-            ? (status.error ?? gt("Checking this machine…"))
+            ? (status.error ?? gt`Checking this machine…`)
             : data.supported
-              ? gt(
-                  "Agents can ask for the device owner before sensitive actions. Camera frames stay in memory; only the encrypted face embedding stays on this machine.",
-                )
-              : gt("Identity verification is currently supported only on macOS servers.")
+              ? gt`Agents can ask for the device owner before sensitive actions. Camera frames stay in memory; only the encrypted face embedding stays on this machine.`
+              : gt`Identity verification is currently supported only on macOS servers.`
         }
         control={
           data?.supported ? (
             <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
-              {data.enrolled ? gt("Enrolled") : gt("Not enrolled")}
+              {data.enrolled ? gt`Enrolled` : gt`Not enrolled`}
             </span>
           ) : undefined
         }
@@ -113,27 +111,23 @@ export function IdentityVerificationSettings(props: {
       {data?.supported ? (
         <>
           <SettingsRow
-            title={gt("Readiness")}
+            title={gt`Readiness`}
             description={
               <span className="flex flex-wrap gap-x-3 gap-y-1">
                 <span className="inline-flex items-center gap-1">
                   <CameraIcon aria-hidden className="size-3" />
                   {readiness(
                     data.cameraAvailable && data.cameraPermission !== "denied",
-                    gt("camera ready"),
-                    gt("camera unavailable"),
+                    gt`camera ready`,
+                    gt`camera unavailable`,
                   )}
                 </span>
                 <span>
-                  {readiness(data.modelAvailable, gt("model ready"), gt("face model missing"))}
+                  {readiness(data.modelAvailable, gt`model ready`, gt`face model missing`)}
                 </span>
                 <span className="inline-flex items-center gap-1">
                   <FingerprintIcon aria-hidden className="size-3" />
-                  {readiness(
-                    data.touchIdAvailable,
-                    gt("Touch ID ready"),
-                    gt("Touch ID unavailable"),
-                  )}
+                  {readiness(data.touchIdAvailable, gt`Touch ID ready`, gt`Touch ID unavailable`)}
                 </span>
               </span>
             }
@@ -150,10 +144,8 @@ export function IdentityVerificationSettings(props: {
             }
           />
           <SettingsRow
-            title={gt("Face profile")}
-            description={gt(
-              "Enroll several live camera frames as this machine's owner profile, or remove the local embedding.",
-            )}
+            title={gt`Face profile`}
+            description={gt`Enroll several live camera frames as this machine's owner profile, or remove the local embedding.`}
             control={
               <div className="flex gap-2">
                 <Button
@@ -162,10 +154,10 @@ export function IdentityVerificationSettings(props: {
                   onClick={() => void run("enroll")}
                 >
                   {pending === "enroll"
-                    ? gt("Enrolling…")
+                    ? gt`Enrolling…`
                     : data.enrolled
-                      ? gt("Re-enroll")
-                      : gt("Enroll")}
+                      ? gt`Re-enroll`
+                      : gt`Enroll`}
                 </Button>
                 <Button
                   size="sm"
@@ -173,20 +165,18 @@ export function IdentityVerificationSettings(props: {
                   disabled={!props.canManage || !data.enrolled || pending !== null}
                   onClick={() => void run("reset")}
                 >
-                  {pending === "reset" ? gt("Resetting…") : gt("Reset")}
+                  {pending === "reset" ? gt`Resetting…` : gt`Reset`}
                 </Button>
               </div>
             }
           />
           <SettingsRow
-            title={gt("Similarity threshold")}
-            description={gt(
-              "Higher values are stricter. Lower values tolerate lighting and camera differences but accept weaker matches.",
-            )}
+            title={gt`Similarity threshold`}
+            description={gt`Higher values are stricter. Lower values tolerate lighting and camera differences but accept weaker matches.`}
             control={
               <div className="flex min-w-48 items-center gap-2">
                 <Input
-                  aria-label={gt("Face similarity threshold")}
+                  aria-label={gt`Face similarity threshold`}
                   type="range"
                   min={0.5}
                   max={0.95}
@@ -206,15 +196,13 @@ export function IdentityVerificationSettings(props: {
             }
           />
           <SettingsRow
-            title={gt("Touch ID fallback")}
-            description={gt(
-              "Allow macOS device-owner authentication when the camera is unavailable, dark, or the person prefers Touch ID.",
-            )}
+            title={gt`Touch ID fallback`}
+            description={gt`Allow macOS device-owner authentication when the camera is unavailable, dark, or the person prefers Touch ID.`}
             control={
               <Switch
                 checked={data.settings.touchIdFallbackEnabled}
                 disabled={!props.canManage}
-                aria-label={gt("Allow Touch ID fallback")}
+                aria-label={gt`Allow Touch ID fallback`}
                 onCheckedChange={(enabled) =>
                   props.updateSettings({ identityTouchIdFallbackEnabled: enabled })
                 }
@@ -222,12 +210,10 @@ export function IdentityVerificationSettings(props: {
             }
           />
           <SettingsRow
-            title={gt("Test verification")}
+            title={gt`Test verification`}
             description={
               message ??
-              gt(
-                "Run the same verification prompt an agent triggers, without approving any other action.",
-              )
+              gt`Run the same verification prompt an agent triggers, without approving any other action.`
             }
             control={
               <Button
@@ -236,7 +222,7 @@ export function IdentityVerificationSettings(props: {
                 disabled={!props.canVerify || pending !== null}
                 onClick={() => void run("verify")}
               >
-                {pending === "verify" ? gt("Verifying…") : gt("Test")}
+                {pending === "verify" ? gt`Verifying…` : gt`Test`}
               </Button>
             }
           />

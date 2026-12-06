@@ -10,7 +10,7 @@ Give each task its own thread. Use **New worktree** for an independent Git branc
 
 ### Start without a project
 
-Select **No project**, or use `mod+alt+n` on web or desktop, to draft in `~/.t3/scratch/<date>-<slug>-<id>`.
+Select **No project**, or use `mod+alt+n` on web or desktop, to draft in `~/.tess/scratch/<date>-<slug>-<id>`.
 
 - Removing the scratch thread leaves its folder on disk.
 - The editor hides Git branch, worktree, and diff controls. Scratch threads require a data directory outside Git.
@@ -18,8 +18,18 @@ Select **No project**, or use `mod+alt+n` on web or desktop, to draft in `~/.t3/
 
 ### Start in the background and multi-model runs
 
-- In a new desktop or web thread, send with `Cmd+Enter` on macOS or `Ctrl+Enter` on Windows or Linux. Tess opens the next draft with the same workspace mode and base branch.
-- For a Git project on web or desktop, `Shift`-click model choices to run one prompt through several models. Sending creates separate threads and worktrees.
+- **Background start** (web/desktop): Press `Cmd+Enter` (macOS) or `Ctrl+Enter` (Windows/Linux) in a new thread to submit it and immediately open another draft with the same workspace mode and base branch.
+- **Send and go to next** (web/desktop): Press the same shortcut in an existing idle thread to send and open the next thread in the list. After the last thread, it opens a new thread. If your send shortcut already requires `Cmd/Ctrl+Enter`, add `Shift`.
+- **Same prompt, multiple models** (web/desktop, Git projects): `Shift`-click models in a new thread's model picker to select several. Sending starts a separate thread and worktree for each model.
+
+## Move a thread on the same machine
+
+Choose **Move to project…** from an idle thread's menu or the command palette. The thread keeps its conversation and link. The next message runs in the destination project folder. Files stay in the folder where you left them.
+
+If a turn fails because its workspace folder is missing, T3 pauses sending and shows recovery options at the end of the conversation. If you restore the folder yourself, use **Check again** to re-enable sending.
+
+- **Change project folder** opens the folder picker on the thread's machine. Threads that use the project folder pick up the new path. For a thread in a missing worktree, **Choose folder** changes that thread's workspace.
+- **Continue without project** moves only this thread to an empty folder managed by Tess. Use **Move to project…** when you want to attach it to a project again.
 
 ## Move a thread on the same machine
 
@@ -66,9 +76,11 @@ Settle a scheduled task's thread to clear it from Active. An archived destinatio
 - An offline settle or snooze shows **Pending** or **Waiting to sync**. It syncs when the host reconnects. If the host changed the thread meanwhile, the host's change wins.
 - To run a project action such as `cargo clean` when a worktree thread settles, enable **Run in the thread's worktree when the thread settles**, or set `"runOnSettle": true` in `t3.json`.
 
+![Dragging down from one thread's Settle button selects the threads below it; releasing settles all of them and the Settled count goes up](./images/drag-to-settle.webp)
+
 ### Snooze options
 
-Add durations such as `3 hours` or times such as `9:00 PM tomorrow` under **Settings → Threads → Snooze options**. Use **Snooze → Custom…** for an exact date or duration. **Wake thread** brings it back early.
+Customize presets in **Settings → Threads → Snooze options** (durations like `3 hours` or times like `9:00 PM tomorrow`), or pick **Snooze → Custom…** for an exact date/time or duration. **Snooze → Indefinitely** keeps a thread snoozed until you wake it (it still wakes early on approvals, questions, errors, or new messages). Choose **Wake thread** to bring a thread back early.
 
 ## Link a pull request
 
@@ -90,10 +102,12 @@ Tess links an open PR if it matches an unsettled thread's branch. On web and des
 
 On web and desktop, [linked threads](./remote-access.md#read-a-linked-machines-threads), side chats, and subagents open in right panel tabs by default.
 
-- To open in the main view, hold `Cmd` or `Ctrl` when clicking or middle-click.
-- Change that default under **Settings → Chat → Open subagents and side chats in**.
-- Move a tab to the main view with **Open in main view**.
-- On mobile, these chats open in the inspector where available and full screen otherwise.
+![The right panel, highlighted, open beside a thread. Its + button opens a new tab: Browser, Terminal, Files, Diff, Pull request, Linked items, Device, or Side chat](./images/right-panel.webp)
+
+- Hold `Cmd`/`Ctrl` while clicking (or middle-click) to open in the main view instead.
+- Change the default in **Settings → Chat → Open subagents and side chats in**.
+- From a right-panel tab, choose **Open in main view** to promote it.
+- On mobile, they open in the inspector where available, or full screen otherwise.
 
 ## Side chats
 

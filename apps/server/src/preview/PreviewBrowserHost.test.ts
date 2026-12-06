@@ -33,6 +33,7 @@ const hostReporting = (output: { readonly version: string; readonly ldd: string 
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(1),
         exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+        exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
         isRunning: Effect.succeed(false),
         kill: () => Effect.void,
         unref: Effect.succeed(Effect.void),
@@ -114,19 +115,6 @@ describe("diagnoseLaunchFailure", () => {
         libraries: ["libglib-2.0.so.0", "libnss3.so", "libX11.so.6"],
       });
       expect(error?.message).toContain("Run `sudo t3 browser setup` on the host");
-    }),
-  );
-
-  it.effect("trusts the browser's own start over ldd", () =>
-    Effect.gen(function* () {
-      // NixOS: ldd lists libraries that nix-ld still provides to the real loader.
-      const { error } = yield* diagnose({
-        platform: "linux",
-        output: "crashed",
-        ldd: LDD_IN_BARE_DEBIAN,
-        version: "Google Chrome for Testing 154.0.8037.92\n",
-      });
-      expect(error).toBeUndefined();
     }),
   );
 });

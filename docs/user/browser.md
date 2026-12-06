@@ -26,6 +26,6 @@ Set tab defaults in **Settings → Browser**.
 
 The agent's `preview_*` tools can open a tab, navigate, type, click, read accessibility snapshots, and capture screenshots.
 
-- Change **Agent browser access** under **Settings → Browser** for the environment or project. The next agent session gets the new setting.
-- Agent tabs float over the conversation by default. Turn off **Settings → Browser → Auto-show floating preview** to open them in the right panel.
-- Choose **Take control** before using the agent's tab. Release it when the agent should resume.
+- Toggle **Settings → Browser → Agent browser access** (per environment or project override; takes effect when the next agent session starts).
+- **Floating preview**: By default, agent-opened tabs float over chat, and closing the right panel floats its browser tab (**Settings → Browser → Auto-show floating preview**). Turn this off to open agent tabs in the right panel instead and to close the panel without a float.
+- **Take control**: Click **Take control** before interacting with an agent's tab, and release control when you want the agent to resume.

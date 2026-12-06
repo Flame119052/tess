@@ -28,7 +28,7 @@ export function IdentityVerificationPrompt() {
     <div className="pointer-events-none fixed inset-x-0 bottom-5 z-50 flex justify-center px-4">
       <section
         aria-live="polite"
-        aria-label={gt("Identity verification in progress")}
+        aria-label={gt`Identity verification in progress`}
         className="pointer-events-auto flex w-full max-w-xl items-start gap-3 rounded-xl border border-border bg-popover/95 p-4 shadow-xl backdrop-blur"
       >
         <span className="mt-0.5 rounded-full bg-primary/10 p-2 text-primary">
@@ -46,8 +46,8 @@ export function IdentityVerificationPrompt() {
           {request.challenge !== "none" && (
             <p className="mt-1 text-xs text-muted-foreground">
               {request.challenge === "blink"
-                ? gt("Challenge: blink naturally")
-                : gt("Challenge: turn your head slightly")}
+                ? gt`Challenge: blink naturally`
+                : gt`Challenge: turn your head slightly`}
             </p>
           )}
           <p className="mt-2 text-xs text-muted-foreground">

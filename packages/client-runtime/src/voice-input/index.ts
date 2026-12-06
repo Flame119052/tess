@@ -58,6 +58,7 @@ export {
   selectEnvironmentSpeechModel,
   selectEnvironmentTtsModel,
   synthesizeEnvironmentTts,
+  unloadEnvironmentSpeechModel,
   transcribeEnvironmentPcm,
   unloadEnvironmentVoiceModels,
   updateEnvironmentSpeechAcceleration,

@@ -118,6 +118,10 @@ export function createEnvironmentPresentationAtoms<E>(input: {
     }).pipe(Atom.withLabel(`environment-presentation:${environmentId}`)),
   );
 
+  const connectionPhaseAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => get(presentationAtom(environmentId))?.connection.phase),
+  );
+
   let previous: ReadonlyMap<EnvironmentId, EnvironmentPresentation> = new Map();
   const presentationsAtom = Atom.make((get) => {
     const next = new Map<EnvironmentId, EnvironmentPresentation>();
@@ -193,6 +197,7 @@ export function createEnvironmentPresentationAtoms<E>(input: {
 
   return {
     presentationAtom,
+    connectionPhaseAtom,
     presentationsAtom,
     serverConfigsAtom,
     providersByEnvironmentAtom,
@@ -210,6 +215,11 @@ export interface EnvironmentConnectionSummary {
   /** `connectionError` as marked text; display sites resolve it with `resolveMarkedText`. */
   readonly i18nConnectionError?: MarkedText;
   readonly connectionErrorTraceId: string | null;
+  /**
+   * A machine that is often offline (`alwaysOn: false`) does not answer. That is its normal
+   * state, so a workspace does not wait for it or report it.
+   */
+  readonly isExpectedOffline?: boolean;
 }
 
 export function projectEnvironmentConnectionSummary(
@@ -227,7 +237,17 @@ export function projectEnvironmentConnectionSummary(
       ? {}
       : { i18nConnectionError: environment.connection.i18nError }),
     connectionErrorTraceId: environment.connection.traceId,
+    isExpectedOffline: isExpectedOffline(environment),
   };
+}
+
+function isExpectedOffline(environment: EnvironmentPresentation): boolean {
+  return (
+    environment.serverConfig?.environment.alwaysOn === false &&
+    (environment.connection.phase === "connecting" ||
+      (environment.connection.phase === "reconnecting" &&
+        environment.connection.awaitingApproval !== true))
+  );
 }
 
 export function createEnvironmentSummaryAtoms(input: {
@@ -277,7 +297,8 @@ export function createEnvironmentSummaryAtoms(input: {
         previous.isEnabled === next.isEnabled &&
         previous.connectionState === next.connectionState &&
         previous.connectionError === next.connectionError &&
-        previous.connectionErrorTraceId === next.connectionErrorTraceId
+        previous.connectionErrorTraceId === next.connectionErrorTraceId &&
+        previous.isExpectedOffline === next.isExpectedOffline
       )
         return previous;
       return next;

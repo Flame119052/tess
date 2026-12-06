@@ -14,7 +14,7 @@ import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import type { EnvironmentPresentation } from "./connection/presentation.ts";
 import { connectionRoutes, routeHttpBaseUrl } from "./connection/routes.ts";
 import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M } from "gt-i18n";
 
 export type LinkRequestItem = Extract<OrchestrationV2TurnItem, { readonly type: "link_request" }>;
 
@@ -70,7 +70,7 @@ export const linkDestination = (address: string): string => originOf(address) ??
 /** What the card calls the other environment: where the address asked for leads, never a name it answers with. */
 export const linkRequestTargetName = (
   item: Pick<LinkRequestItem, "url">,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): string => (item.url === undefined ? resolve(msg("a machine")) : linkDestination(item.url));
 
 /** A machine the user could link a thread's environment to. */
@@ -212,7 +212,7 @@ export function linkRequestTarget(
   item: Pick<LinkRequestItem, "environmentId" | "url">,
   machines: ReadonlyArray<LinkableMachine>,
   choice: string | null,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): LinkRequestTarget {
   const asked = item.url === undefined ? undefined : originOf(item.url);
   // Two machines on separate networks can share a private address.
@@ -257,7 +257,7 @@ export function linkRequestDisplay(
   item: Pick<LinkRequestItem, "linkStatus" | "url" | "linkedLabel" | "linkedAccess" | "failure">,
   visibility: "local" | "inherited" | "synthetic",
   accessLabel: (access: AuthMcpClientAccess) => string,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): LinkRequestDisplay {
   switch (item.linkStatus) {
     case "pending":
@@ -278,10 +278,10 @@ export function linkRequestDisplay(
           access === undefined
             ? target === undefined
               ? resolve(msg("Linked a machine"))
-              : resolve(msg("Linked {target}", { target }))
+              : resolve(msg`Linked ${{ target }}`)
             : target === undefined
-              ? resolve(msg("Linked a machine · {access}", { access }))
-              : resolve(msg("Linked {target} · {access}", { target, access })),
+              ? resolve(msg`Linked a machine · ${{ access }}`)
+              : resolve(msg`Linked ${{ target }} · ${{ access }}`),
       };
     }
     case "declined":
@@ -293,7 +293,7 @@ export function linkRequestDisplay(
         label:
           item.failure === undefined
             ? resolve(msg("Could not link: the other environment refused"))
-            : resolve(msg("Could not link: {failure}", { failure: item.failure })),
+            : resolve(msg`Could not link: ${{ failure: item.failure }}`),
       };
     case "cancelled":
       return { kind: "answered", outcome: "ended", label: resolve(msg("Request ended")) };
@@ -356,10 +356,7 @@ const USER_FACING_FAILURE_TAGS = new Set([
  * through: anything else (transport or encoding failures) gets the generic
  * copy, so the pairing code can never surface in the UI.
  */
-export function linkRequestFailureMessage(
-  failure: unknown,
-  resolve: MFunctionType = mFallback,
-): string {
+export function linkRequestFailureMessage(failure: unknown, resolve: M = mFallback): string {
   if (
     typeof failure === "object" &&
     failure !== null &&
@@ -374,74 +371,3 @@ export function linkRequestFailureMessage(
   }
   return resolve(msg("Could not answer the request. Try again."));
 }
-
-export type HandoffRequestItem = Extract<
-  OrchestrationV2TurnItem,
-  { readonly type: "handoff_request" }
->;
-
-export type HandoffRequestDisplay =
-  | { readonly kind: "pending" }
-  /** Inherited by a fork: only the thread that asked can move. */
-  | { readonly kind: "pending-elsewhere"; readonly label: string }
-  | { readonly kind: "answered"; readonly accepted: boolean; readonly label: string };
-
-export function handoffRequestDisplay(
-  item: Pick<HandoffRequestItem, "handoffStatus" | "acceptedLabel">,
-  visibility: "local" | "inherited" | "synthetic",
-  resolve: MFunctionType = mFallback,
-): HandoffRequestDisplay {
-  switch (item.handoffStatus) {
-    case "pending":
-      return visibility === "local"
-        ? { kind: "pending" }
-        : { kind: "pending-elsewhere", label: resolve(msg("Waiting in the original thread")) };
-    case "accepted":
-      return {
-        kind: "answered",
-        accepted: true,
-        label:
-          item.acceptedLabel === undefined
-            ? resolve(msg("Accepted"))
-            : resolve(msg("Accepted for {machine}", { machine: item.acceptedLabel })),
-      };
-    case "declined":
-      return { kind: "answered", accepted: false, label: resolve(msg("Declined")) };
-    case "cancelled":
-      return { kind: "answered", accepted: false, label: resolve(msg("Closed")) };
-  }
-}
-
-/** What a link made from the move card lets agents here do there, until the user picks. */
-export const HANDOFF_LINK_DEFAULT_ACCESS: AuthMcpClientAccess = "approval-required";
-
-/**
- * Machines the thread's environment has no link to yet, which this client is connected to and
- * knows an address for: it can link them and then move the thread there. Whether its session
- * there may create the link is the caller's check.
- */
-export const handoffLinkCandidates = (
-  machines: ReadonlyArray<LinkableMachine>,
-): ReadonlyArray<LinkableMachine> =>
-  machines.filter((machine) => !machine.linked && machine.connected && machine.urls.length > 0);
-
-/**
- * The machine the card starts on: the user's pick, else the agent's suggestion, while it can
- * take the thread. With neither the choice starts blank, since the card may also offer machines
- * to link.
- */
-export const handoffRequestTarget = <
-  Option extends {
-    readonly environmentId: EnvironmentId;
-    readonly reason: string | null;
-    readonly projectSelectionRequired?: boolean;
-  },
->(
-  options: ReadonlyArray<Option>,
-  wanted: EnvironmentId | null | undefined,
-): Option | undefined =>
-  options.find(
-    (option) =>
-      option.environmentId === wanted &&
-      (option.reason === null || option.projectSelectionRequired),
-  );

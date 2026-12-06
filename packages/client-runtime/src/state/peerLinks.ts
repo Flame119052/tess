@@ -1,7 +1,6 @@
 import {
   type EnvironmentId,
   isMovedThreadId,
-  isThreadMoving,
   linkOriginIsFenced,
   type OrchestrationV2ThreadShell,
   type PeerLinkSummary,
@@ -235,7 +234,7 @@ export const threadAwaitsAdoption = (thread: {
 
 /** A thread can start a move unless one is waiting, under way or done. */
 export const threadCanStartHandoff = (handoff: ThreadHandoff | null | undefined): boolean =>
-  !isThreadMoving(handoff);
+  handoff == null || handoff.state === "failed";
 
 /**
  * The machine a move starts on before the user picks: `preferred` while it can take the thread,

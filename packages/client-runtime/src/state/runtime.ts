@@ -29,6 +29,7 @@ import {
   type EnvironmentSubscriptionRpcTag,
   type EnvironmentUnaryRpcTag,
   EnvironmentRpcUnavailableError,
+  isLostTransportCause,
   requestGuarded,
   RpcPermissionGuard,
   subscribe,
@@ -396,6 +397,11 @@ export function mapAtomCommandResult<A, E, B>(
 
 export function isAtomCommandInterrupted(result: AtomCommandResult<unknown, unknown>): boolean {
   return result._tag === "Failure" && Cause.hasInterruptsOnly(result.cause);
+}
+
+/** The command may have been applied even though its reply was lost with the socket. */
+export function isAtomCommandOutcomeUnknown(result: AtomCommandResult<unknown, unknown>): boolean {
+  return result._tag === "Failure" && isLostTransportCause(result.cause);
 }
 
 export function squashAtomCommandFailure(result: {
@@ -853,16 +859,10 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
                   environmentId: target.environmentId,
                   ...translatableMessage(
                     connectionState.phase === "offline"
-                      ? msg("Environment {environmentId} is offline.", {
-                          environmentId: target.environmentId,
-                        })
+                      ? msg`Environment ${{ environmentId: target.environmentId }} is offline.`
                       : connectionState.phase === "blocked"
-                        ? msg("Environment {environmentId} is blocked.", {
-                            environmentId: target.environmentId,
-                          })
-                        : msg("Environment {environmentId} is not connected.", {
-                            environmentId: target.environmentId,
-                          }),
+                        ? msg`Environment ${{ environmentId: target.environmentId }} is blocked.`
+                        : msg`Environment ${{ environmentId: target.environmentId }} is not connected.`,
                   ),
                 }),
               );
@@ -944,7 +944,7 @@ export function createEnvironmentSubscriptionAtomFamily<R, ER, Input, A, E>(
     Input,
     A,
     E,
-    EnvironmentSupervisor.EnvironmentSupervisor | R
+    EnvironmentSupervisor.EnvironmentSupervisor | AtomRegistry.AtomRegistry | R
   >,
 ) {
   const idleTtlMs = options.idleTtlMs ?? 5 * 60_000;

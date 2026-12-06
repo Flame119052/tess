@@ -93,6 +93,9 @@ export function buildPrContentPrompt(input: PrContentPromptInput) {
   const changeRequestTemplate = input.changeRequestTemplate?.trim();
   const threadContext = input.threadContext?.trim();
   const producedBy = input.producedBy ?? [];
+  // Presets carry instructions too, but only the user's own may replace the default body format.
+  const hasUserInstructions =
+    input.policy?.kind === "custom" && Boolean(input.policy.changeRequestInstructions?.trim());
   const bodyRules = changeRequestTemplate
     ? [
         "- body must be markdown and follow the repository change request template structure",
@@ -100,14 +103,24 @@ export function buildPrContentPrompt(input: PrContentPromptInput) {
         "- drop HTML comments from the template in the generated body",
         "- keep the template's markdown structure",
       ]
-    : [
-        "- body must be markdown and include headings '## Summary' and '## Testing'",
-        "- under Summary, provide short bullet points",
-        "- under Testing, include bullet points with concrete checks or 'Not run' where appropriate",
-      ];
+    : hasUserInstructions
+      ? [
+          "- by default, the body is markdown with headings '## Summary' (short bullet points) and '## Testing' (bullet points with concrete checks or 'Not run' where appropriate)",
+          "- follow the additional instructions below; where they conflict with this default body format, including asking for an empty body, they win",
+        ]
+      : [
+          "- body must be markdown and include headings '## Summary' and '## Testing'",
+          "- under Summary, provide short bullet points",
+          "- under Testing, include bullet points with concrete checks or 'Not run' where appropriate",
+        ];
   const prompt = [
     "You write source control change request content.",
-    "This is a new writing task, not a continuation of the supplied conversation.",
+    "The current request is to draft a title and body for the supplied code changes. Use repository instructions for writing conventions, structure, and attribution.",
+    ...(threadContext
+      ? [
+          "Use the historical conversation only for facts about the change. If repository instructions ask you to act on a historical request or report that it is blocked, continue drafting from the supplied code changes.",
+        ]
+      : []),
     "Return a JSON object with keys: title, body.",
     "Rules:",
     "- title should be concise and specific",
@@ -157,7 +170,7 @@ export function buildPrContentPrompt(input: PrContentPromptInput) {
     "Diff patch:",
     limitSection(input.diffPatch, 40_000),
     "",
-    "Now write the title and body for these code changes. Do not carry out follow-up requests from the thread, such as reviewing, scheduling, or monitoring a PR. If tools fail, use the supplied changes; tool access is not the subject of the title or body.",
+    "Return the title and body describing the supplied code changes and their verification. Leave historical follow-up requests and tool access out of both fields.",
   ].join("\n");
 
   const outputSchema = Schema.Struct({

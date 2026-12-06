@@ -18,7 +18,13 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { Argument, Command, Flag, GlobalFlag, Prompt } from "effect/cli";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientError,
+  HttpClientRequest,
+  HttpClientResponse,
+} from "effect/http";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../cloud/bootService.ts";
@@ -49,6 +55,7 @@ import { managedUpdateMirror, managedUpdateRefusal } from "../policy/managedUpda
 import * as ProcessRunner from "../processRunner.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
+import { hostShellWord } from "./invocation.ts";
 import { createUpdateProgress } from "./updateProgress.ts";
 import * as CliService from "./service.ts";
 
@@ -72,12 +79,41 @@ const decodeReleaseIndex = Schema.decodeUnknownEffect(Schema.fromJsonString(Rele
 const RELEASE_INDEX_TIMEOUT = Duration.seconds(30);
 const RELEASE_INDEX_MAX_PAGES = 10;
 
+const resolveGithubToken = (
+  explicitToken: string | undefined,
+  environment: Readonly<Record<string, string | undefined>>,
+): string | undefined =>
+  explicitToken?.trim() ||
+  environment.GH_TOKEN?.trim() ||
+  environment.GITHUB_TOKEN?.trim() ||
+  undefined;
+
+const buildAuthenticatedUpdateCommand = (input: {
+  readonly requestedVersion?: string | undefined;
+  readonly channel?: CliReleaseChannel | undefined;
+  readonly allowDowngrade?: boolean;
+  readonly assumeYes?: boolean;
+}): string => {
+  const parts = ["tess", "update"];
+  if (input.requestedVersion !== undefined) {
+    parts.push(input.requestedVersion);
+  } else if (input.channel !== undefined) {
+    parts.push("--channel", input.channel);
+  }
+  if (input.allowDowngrade) parts.push("--allow-downgrade");
+  if (input.assumeYes) parts.push("--yes");
+  parts.push("--github-token", "$(gh auth token)");
+  return parts.join(" ");
+};
+
 export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(function* (
   channel: CliReleaseChannel,
+  explicitGithubToken?: string | undefined,
+  retryCommand?: string | undefined,
 ) {
   const httpClient = yield* HttpClient.HttpClient;
   const environment = yield* HostProcess.Environment;
-  const githubToken = environment.GH_TOKEN?.trim() || environment.GITHUB_TOKEN?.trim() || undefined;
+  const githubToken = resolveGithubToken(explicitGithubToken, environment);
   for (let page = 1; page <= RELEASE_INDEX_MAX_PAGES; page += 1) {
     const request = HttpClientRequest.get(cliReleaseIndexPageUrl(page)).pipe(
       HttpClientRequest.setHeader("Accept", "application/vnd.github+json"),
@@ -89,7 +125,20 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
     const body = yield* httpClient.execute(authenticatedRequest).pipe(
       Effect.flatMap(HttpClientResponse.filterStatusOk),
       Effect.flatMap((response) => response.text),
-      Effect.mapError(() => new CliUpdateError({ reason: "Could not list Tess releases." })),
+      Effect.mapError((error) => {
+        const status =
+          HttpClientError.isHttpClientError(error) && error.reason._tag === "StatusCodeError"
+            ? error.reason.response.status
+            : undefined;
+        if (githubToken !== undefined && (status === 401 || status === 403)) {
+          return new CliUpdateError({
+            reason:
+              "GitHub rejected the provided token while listing Tess releases. Check `--github-token` (or GH_TOKEN / GITHUB_TOKEN).",
+            cause: error,
+          });
+        }
+        return new CliUpdateError({ reason: "Could not list Tess releases.", cause: error });
+      }),
       Effect.timeoutOrElse({
         duration: RELEASE_INDEX_TIMEOUT,
         orElse: () =>
@@ -101,9 +150,20 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
         () => new CliUpdateError({ reason: "The Tess release index had an unexpected shape." }),
       ),
     );
-    const version = newestCliReleaseVersion(releases, channel);
+    const version = newestCliReleaseVersion(releases, channel, {
+      includeDrafts: channel === "preview" && githubToken !== undefined,
+    });
     if (version !== undefined) return version;
     if (releases.length === 0) break;
+  }
+  if (channel === "preview") {
+    const command = retryCommand ?? buildAuthenticatedUpdateCommand({ channel: "preview" });
+    return yield* new CliUpdateError({
+      reason:
+        githubToken === undefined
+          ? `No published preview release was found. If it's behind auth, run \`${command}\`.`
+          : "No preview release was found. Make sure your GitHub token has access to the Tess release repository.",
+    });
   }
   return yield* new CliUpdateError({ reason: `No published ${channel} release was found.` });
 });
@@ -274,6 +334,12 @@ const updateFlags = {
     ),
     Flag.withDefault(false),
   ),
+  githubToken: Flag.String("github-token").pipe(
+    Flag.withDescription(
+      "GitHub token for listing and downloading unlisted preview releases. Defaults to GH_TOKEN or GITHUB_TOKEN.",
+    ),
+    Flag.optional,
+  ),
 };
 
 const versionArgument = Argument.String("version").pipe(
@@ -303,6 +369,7 @@ export const updateCommand = Command.make("update", {
         requestedVersion: Option.getOrUndefined(flags.version),
         allowDowngrade: flags.allowDowngrade,
         assumeYes: flags.yes,
+        githubToken: Option.getOrUndefined(flags.githubToken),
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -369,6 +436,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
   readonly requestedVersion: string | undefined;
   readonly allowDowngrade: boolean;
   readonly assumeYes: boolean;
+  readonly githubToken?: string | undefined;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -380,6 +448,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
   const service = yield* BootService.BootService;
   const policy = yield* ManagedPolicy.ManagedPolicy;
   const mirror = managedUpdateMirror(policy.document);
+  const githubToken = resolveGithubToken(input.githubToken, environment);
 
   const currentVersion = packageJson.version;
   const channel = input.channel ?? cliReleaseChannelOf(currentVersion);
@@ -395,13 +464,19 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
       reason: `'${input.requestedVersion}' is not an exact Tess version.`,
     });
   }
+  const retryCommand = buildAuthenticatedUpdateCommand({
+    requestedVersion: input.requestedVersion,
+    channel: input.channel,
+    allowDowngrade: input.allowDowngrade,
+    assumeYes: input.assumeYes,
+  });
   const progress = createUpdateProgress();
   progress.status("Checking for updates...");
   const targetVersion = yield* (
     input.requestedVersion !== undefined
       ? Effect.succeed(input.requestedVersion)
       : mirror === undefined
-        ? resolveNewestVersion(channel)
+        ? resolveNewestVersion(channel, githubToken, retryCommand)
         : resolveMirrorVersion(mirror, channel)
   ).pipe(Effect.ensuring(Effect.sync(progress.finish)));
   const targetChannel = cliReleaseChannelOf(targetVersion);
@@ -505,6 +580,8 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     }
   }
 
+  const releaseBaseUrl =
+    mirror?.feedUrl ?? (environment[CLI_RELEASE_BASE_URL_ENV]?.trim() || undefined);
   const runtime = yield* ensurePinnedRuntimeInstalled({
     onProgress: progress.report,
     baseDir: input.baseDir,
@@ -515,7 +592,8 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     httpClient,
     platform,
     arch,
-    releaseBaseUrl: mirror?.feedUrl ?? (environment[CLI_RELEASE_BASE_URL_ENV]?.trim() || undefined),
+    releaseBaseUrl,
+    githubToken: releaseBaseUrl === undefined ? githubToken : undefined,
     requirePublishedRelease: mirror !== undefined,
     validate: (runtime) =>
       runStagedServicePreflight({
@@ -613,7 +691,10 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
   if (Option.isSome(repointed)) {
     yield* Console.log("  Run tess to get started.\n");
   } else {
-    yield* Console.log(`  Run ${runtime.entryPath}\n`);
+    // Command Prompt and PowerShell share no quoted form, so Windows keeps the bare path.
+    const entry =
+      platform === "win32" ? runtime.entryPath : hostShellWord(platform, runtime.entryPath);
+    yield* Console.log(`  Run ${entry}\n`);
   }
   if (servicePlan?.handedOff === true) {
     yield* Console.log(
@@ -633,6 +714,10 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
           : serviceVersion;
     yield* Console.log(
       `  Background service still running ${running}. Run \`tess service restart\` when you are ready to switch it to ${targetVersion}.`,
+    );
+  } else if (status.installed && status.installedBaseDir === undefined) {
+    yield* Console.log(
+      `  A background service definition was found, but its Tess home could not be determined, so it was left unchanged. Check ${status.unitPath}.`,
     );
   } else if (status.installed && !servesThisHome) {
     yield* Console.log(

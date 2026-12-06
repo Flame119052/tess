@@ -1,6 +1,8 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Option from "effect/Option";
+import { mFallback } from "gt-i18n";
+import type { M } from "gt-i18n";
 
 import {
   BearerConnectionProfile,
@@ -8,7 +10,12 @@ import {
   type ConnectionRoute,
 } from "./catalog.ts";
 import { BearerConnectionTarget } from "./model.ts";
-import { isNearbyAddress, mergeLearnedRoutes, routeKeepsItsHost, upsertRoute } from "./routes.ts";
+import {
+  connectionRouteLabelText,
+  mergeLearnedRoutes,
+  routeKeepsItsHost,
+  upsertRoute,
+} from "./routes.ts";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
 
@@ -55,13 +62,15 @@ describe("connection routes", () => {
     expect(routeKeepsItsHost(direct("http", "http://desk.example.com/"))).toBe(false);
   });
 
-  it("treats only loopback and LAN addresses as nearby", () => {
-    expect(isNearbyAddress("http://127.0.0.1:3773/")).toBe(true);
-    expect(isNearbyAddress("http://192.168.1.10:3773/")).toBe(true);
-    expect(isNearbyAddress("http://100.101.102.103:3773/")).toBe(false);
-    expect(isNearbyAddress("https://desk.tail1234.ts.net/")).toBe(false);
-    expect(isNearbyAddress("https://desk.example.com/")).toBe(false);
-    expect(isNearbyAddress("not a url")).toBe(false);
+  it("translates the Tailscale HTTPS label", () => {
+    const resolve: M = (encodedMsg, options) => {
+      const english = mFallback(encodedMsg, options);
+      return `[${english}]` as typeof english;
+    };
+    expect(connectionRouteLabelText(TAILNET, resolve)).toBe("[Tailscale HTTPS]");
+    expect(
+      connectionRouteLabelText(direct("ts", "http://desk.tail1234.ts.net:3773/"), resolve),
+    ).toBe("Tailscale");
   });
 
   it("keeps a user's order when a saved route is replaced", () => {

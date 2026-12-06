@@ -31,9 +31,11 @@ CODEX_HOME=~/.codex_personal codex login
 | Codex Work     | `~/.codex`      | _(leave empty)_     |
 | Codex Personal | `~/.codex`      | `~/.codex_personal` |
 
-- Give both instances the same **CODEX_HOME path**. Keep the shadow directory fresh and avoid copying the entire main home into it.
-- The shadow account needs file-based storage in `auth.json`. [OpenAI credential storage](https://learn.chatgpt.com/docs/auth#credential-storage)
-- Use different **CODEX_HOME path** values and skip shadow homes if sessions must stay isolated.
+![Settings → Providers with a Codex instance selected; its CODEX_HOME path and Shadow home path fields are highlighted](./images/provider-instance-card.webp)
+
+- Both instances must share the same **CODEX_HOME path**. Keep the shadow directory fresh—don't copy your full Codex home into it.
+- The shadow account needs file-based credential storage (`auth.json`); see [OpenAI's credential storage guide](https://learn.chatgpt.com/docs/auth#credential-storage).
+- Use a separate **CODEX_HOME path** (no shadow home) if you want completely isolated sessions.
 
 To change accounts mid-thread, pick a compatible Codex instance with the same **CODEX_HOME path**.
 

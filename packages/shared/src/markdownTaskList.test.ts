@@ -41,6 +41,7 @@ describe("markdownTaskMarkerOffset", () => {
     for (const text of ["Wrapped", "Wrapped onto two lines"]) {
       expect(markdownTaskMarkerOffset(markdown, 3, text, true)).toBe(markdown.lastIndexOf("[ ]"));
     }
+    expect(markdownTaskMarkerOffset("- [ ]\n  Task", 0, "Task", true)).toBe(2);
   });
 
   it("tells identical labels apart by document index, across code blocks", () => {

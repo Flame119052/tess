@@ -86,51 +86,51 @@ export function TessCallerDevicesSection({
   const deviceName = (operation: TessCallerDeviceOperation) => {
     switch (operation) {
       case "screen_observe":
-        return gt("Screen");
+        return gt`Screen`;
       case "computer_use":
-        return gt("Mouse and keyboard");
+        return gt`Mouse and keyboard`;
       case "browser_use":
-        return gt("Browser");
+        return gt`Browser`;
       case "face_verify":
-        return gt("Face check");
+        return gt`Face check`;
       case "biometric_verify":
-        return gt("Touch ID");
+        return gt`Touch ID`;
       case "voice_input":
-        return gt("Microphone");
+        return gt`Microphone`;
       case "tts_output":
-        return gt("Speakers");
+        return gt`Speakers`;
     }
   };
 
   const inUse = (host: string, operation: TessCallerDeviceOperation) => {
     switch (operation) {
       case "screen_observe":
-        return gt("{host} is looking at this computer's screen", { host });
+        return gt`${{ host }} is looking at this computer's screen`;
       case "computer_use":
-        return gt("{host} is using this computer's mouse and keyboard", { host });
+        return gt`${{ host }} is using this computer's mouse and keyboard`;
       case "browser_use":
-        return gt("{host} is using this computer's browser", { host });
+        return gt`${{ host }} is using this computer's browser`;
       case "face_verify":
-        return gt("{host} is checking your face on this computer", { host });
+        return gt`${{ host }} is checking your face on this computer`;
       case "biometric_verify":
-        return gt("{host} is asking for Touch ID on this computer", { host });
+        return gt`${{ host }} is asking for Touch ID on this computer`;
       case "voice_input":
-        return gt("{host} is using this computer's microphone", { host });
+        return gt`${{ host }} is using this computer's microphone`;
       case "tts_output":
-        return gt("{host} is using this computer's speakers", { host });
+        return gt`${{ host }} is using this computer's speakers`;
     }
   };
 
   const outcomeName = (outcome: TessCallerDeviceState["recentAudit"][number]["outcome"]) => {
     switch (outcome) {
       case "completed":
-        return gt("used");
+        return gt`used`;
       case "failed":
-        return gt("failed");
+        return gt`failed`;
       case "refused":
-        return gt("refused");
+        return gt`refused`;
       case "stopped":
-        return gt("stopped");
+        return gt`stopped`;
     }
   };
 
@@ -146,7 +146,7 @@ export function TessCallerDevicesSection({
     state?.grants.find((grant) => grant.hostEnvironmentId === environmentId);
 
   return (
-    <SettingsSection title={gt("This computer's devices")}>
+    <SettingsSection title={gt`This computer's devices`}>
       <p className="mb-3 text-sm text-muted-foreground">
         <T>
           When Tess runs on another machine, she can borrow this computer's screen, mouse and

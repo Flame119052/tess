@@ -351,7 +351,7 @@ function isChocolateyClaudeCommandPath(commandPath: string, env: NodeJS.ProcessE
 }
 
 /** `choco search --exact --limit-output` prints `<id>|<version>` for a match and nothing otherwise. */
-export function parseChocolateyLatestVersion(output: string, packageId: string): string | null {
+function parseChocolateyLatestVersion(output: string, packageId: string): string | null {
   for (const line of output.split(/\r?\n/)) {
     const [id, version] = line.trim().split("|", 2);
     if (id?.toLowerCase() === packageId.toLowerCase()) return nonEmptyString(version);
@@ -440,7 +440,7 @@ export function parseHomebrewLatestVersion(
   return version === "latest" ? null : version;
 }
 
-export const runProviderMaintenanceProbe = Effect.fn("runProviderMaintenanceProbe")(function* (
+const runProbe = Effect.fn("runProviderMaintenanceProbe")(function* (
   command: string,
   args: ReadonlyArray<string>,
   env: NodeJS.ProcessEnv,
@@ -488,8 +488,6 @@ export const runProviderMaintenanceProbe = Effect.fn("runProviderMaintenanceProb
     ),
   );
 });
-
-const runProbe = runProviderMaintenanceProbe;
 
 const decodeOutdated = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -1321,18 +1319,27 @@ const resolveNpmGlobalPrefix = Effect.fn("resolveNpmGlobalPrefix")(function* (
   }
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const shimDir = path.dirname(context.resolvedCommandPath);
-  const manifestPath = path.join(
-    shimDir,
-    "node_modules",
-    ...packageName.split("/"),
-    "package.json",
-  );
+  const exists = (file: string) => fileSystem.exists(file).pipe(Effect.orElseSucceed(() => false));
+  const hasManifest = (prefix: string) =>
+    exists(path.join(prefix, "node_modules", ...packageName.split("/"), "package.json"));
   // Windows npm shims sit beside node_modules; POSIX project checkouts can mimic this layout.
-  const hasManifest = yield* fileSystem
-    .exists(manifestPath)
-    .pipe(Effect.orElseSucceed(() => false));
-  return hasManifest ? shimDir : null;
+  const shimDir = path.dirname(context.resolvedCommandPath);
+  if (yield* hasManifest(shimDir)) {
+    return shimDir;
+  }
+  // A native binary sits below `<prefix>\node_modules\<pkg>\`. Only a global install also has
+  // npm's root shim; a project dependency keeps its shims in node_modules\.bin.
+  const packageIndex = context.realCommandPath
+    .replaceAll("\\", "/")
+    .toLowerCase()
+    .indexOf(`/node_modules/${packageName.toLowerCase()}/`);
+  if (packageIndex <= 0) {
+    return null;
+  }
+  const prefix = context.realCommandPath.slice(0, packageIndex);
+  const commandName = path.parse(context.realCommandPath).name;
+  const hasRootShim = yield* exists(path.join(prefix, `${commandName}.cmd`));
+  return hasRootShim && (yield* hasManifest(prefix)) ? prefix : null;
 });
 
 export function makePackageManagedProviderMaintenanceResolver(
@@ -1531,7 +1538,12 @@ function canUpdateProviderInstall(capabilities: ProviderMaintenanceCapabilities)
 export function providerUpdateLockKey(
   capabilities: ProviderMaintenanceCapabilities,
 ): string | null {
-  return capabilities.update?.lockKey ?? capabilities.selfUpdate?.lockKey ?? null;
+  return (
+    capabilities.update?.lockKey ??
+    capabilities.selfUpdate?.lockKey ??
+    capabilities.managedUpdate?.lockKey ??
+    null
+  );
 }
 
 function deriveVersionAdvisory(input: {

@@ -98,7 +98,7 @@ export function TessVoiceCalibrationRow({
       if (heard.length === 0) {
         setPhase({
           kind: "failed",
-          message: gt("Tess didn't hear any speech. Try again closer to the mic."),
+          message: gt`Tess didn't hear any speech. Try again closer to the mic.`,
         });
         return;
       }
@@ -171,18 +171,12 @@ export function TessVoiceCalibrationRow({
 
   const profile = settings.tessVoiceProfile;
   const description = profile
-    ? gt(
-        "{count, plural, one {Tuned to your voice. Mic gate {gate}, {count} accepted spelling.} other {Tuned to your voice. Mic gate {gate}, {count} accepted spellings.}}",
-        {
-          gate: tessSpeechGate(settings).toFixed(3),
-          count: profile.wakeAliases.length,
-        },
-      )
-    : gt("Measure your room and your voice so Tess wakes for you and ignores background noise.");
+    ? gt`{count, plural, one {Tuned to your voice. Mic gate ${{ gate: tessSpeechGate(settings).toFixed(3) }}, ${{ count: profile.wakeAliases.length }} accepted spelling.} other {Tuned to your voice. Mic gate ${{ gate: tessSpeechGate(settings).toFixed(3) }}, ${{ count: profile.wakeAliases.length }} accepted spellings.}}`
+    : gt`Measure your room and your voice so Tess wakes for you and ignores background noise.`;
 
   return (
     <SettingsRow
-      title={gt("Train on my voice")}
+      title={gt`Train on my voice`}
       description={description}
       control={
         phase.kind === "quiet" || phase.kind === "samples" ? (

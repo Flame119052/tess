@@ -43,12 +43,6 @@ export class HandoffImport extends Context.Service<
   }
 >()("t3/peer/handoff/HandoffImport") {}
 
-export function handoffWorktreeName(branch: string | null, handoffId: string): string {
-  // The branch keeps its whitespace, but the stored worktree path is trimmed.
-  const trimmed = (branch ?? "").replace(/\//g, "-").trim();
-  return trimmed === "" || trimmed === "." ? `handoff-${handoffId}` : trimmed;
-}
-
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const settings = yield* ServerSettings.ServerSettingsService;
@@ -115,7 +109,10 @@ const make = Effect.gen(function* () {
             "This environment's worktree location is not usable. Fix it in Settings → Storage.",
         });
       }
-      const name = handoffWorktreeName(input.bundle.branch, input.handoffId);
+      // Thread worktree paths are stored trimmed, so the folder must not end in whitespace the branch
+      // keeps. A branch like "\u00a0.\u00a0" trims to ".", which would name the parent itself.
+      const trimmed = (input.bundle.branch ?? "").replace(/\//g, "-").trim();
+      const name = trimmed === "" || trimmed === "." ? `handoff-${input.handoffId}` : trimmed;
       const preferred = path.join(parent, path.basename(input.repoRoot), name);
       // An earlier move of the same branch may still have its checkout there.
       const worktreePath = (yield* fileSystem

@@ -698,3 +698,12 @@ export const clearEnvironmentVoiceProfiles = (prepared: PreparedConnection) =>
     path: (urls) => urls.clearVoiceProfiles(),
     run: ({ client, headers }) => client.clearVoiceProfiles({ headers }),
   });
+
+export const unloadEnvironmentSpeechModel = (prepared: PreparedConnection) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.unloadModel(),
+    run: ({ client, headers }) => client.unloadModel({ headers }),
+  });

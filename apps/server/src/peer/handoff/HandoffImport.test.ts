@@ -36,8 +36,7 @@ it.effect("checks bundle ownership before looking up the upload", () =>
     expect(owners.owns(attachmentId, "client:sender")).toBe(true);
   }).pipe(
     Effect.provide(
-      HandoffImport.layer.pipe(
-        Layer.provideMerge(PendingUploadOwners.layer),
+      Layer.merge(HandoffImport.layer, PendingUploadOwners.layer).pipe(
         Layer.provide(Layer.mock(HandoffGit.HandoffGit)({})),
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-handoff-import-" })),
@@ -46,7 +45,3 @@ it.effect("checks bundle ownership before looking up the upload", () =>
     ),
   ),
 );
-
-it("keeps trailing nonbreaking spaces out of the worktree folder name", () => {
-  expect(HandoffImport.handoffWorktreeName("topic\u00a0", "move")).toBe("topic");
-});

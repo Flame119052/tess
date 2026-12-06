@@ -40,10 +40,10 @@ export function ScreenControlIndicator() {
       className={cn(
         "pointer-events-auto fixed left-[calc(var(--workspace-controls-left)+9.5rem)] top-[var(--workspace-controls-top)] z-50 flex h-[var(--workspace-topbar-height)] items-center gap-1.5 rounded-full border border-destructive/30 bg-destructive/10 px-2.5 text-xs font-medium text-destructive shadow-sm backdrop-blur",
       )}
-      aria-label={gt("Stop Tess screen control")}
+      aria-label={gt`Stop Tess screen control`}
     >
       <ScreenShareIcon className="size-3.5" />
-      <span>{gt("Screen")}</span>
+      <span>{gt`Screen`}</span>
       <MonitorXIcon className="size-3.5" />
     </button>
   );
