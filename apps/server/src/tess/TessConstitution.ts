@@ -1,3 +1,4 @@
+import { T3_CODE_PRECEDENCE_NOTE } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildTessRuntimeInstructions } from "@t3tools/tess-kernel";
 
 export interface TessSystemPromptOptions {
@@ -16,16 +17,19 @@ export interface TessSystemPromptOptions {
 
 /** Builds Tess's concise voice-first system prompt with extension hooks for memory and prosody. */
 export function buildTessSystemPrompt(options?: TessSystemPromptOptions): string {
-  const sections: string[] = [buildTessRuntimeInstructions({ toolNames: options?.toolNames })];
+  const sections = [
+    T3_CODE_PRECEDENCE_NOTE,
+    buildTessRuntimeInstructions({ toolNames: options?.toolNames }),
+  ];
 
   const override = options?.override?.trim();
   if (override) {
-    sections.push(`Additional instructions:\n${override}`);
+    sections.push(`Configured Tess defaults:\n${override}`);
   }
 
   const personality = options?.personalityContext?.trim();
   if (personality) {
-    sections.push(`Personality:\n${personality}`);
+    sections.push(`Tess personality defaults:\n${personality}`);
   }
 
   const memory = options?.memoryContext?.trim();
