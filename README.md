@@ -26,6 +26,6 @@ Browse the [Tess docs](./docs/README.md) for setup and everyday use. Report bugs
 
 ## Credits
 
-Built on T3 Code by T3 Tools (Theo, Julius and contributors). [Upstream source](https://github.com/pingdotgg/t3code) · [T3 Code website](https://t3.codes)
+Built on T3 Code by T3 Tools (Theo, Julius and contributors). [Upstream source](https://github.com/pingdotgg/t3code)
 
 Tess is distributed under the [MIT License](./LICENSE). Upstream trademarks and branding are covered by the [T3 Tools trademark policy](./TRADEMARK.md).
