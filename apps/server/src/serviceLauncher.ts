@@ -282,10 +282,14 @@ function repointServiceUnit(contents: string, version: string, executable: strin
     if (isExactServiceVersion(current) && compareExactServiceVersions(current, version) >= 0) {
       return contents;
     }
-    return contents.replace(
-      program,
-      () => `${prefix}${version}${suffix.replace(/(?:tess|t3)(?:\.exe)?/, executable)}`,
-    );
+    return contents.replace(program, () => {
+      // The unit's own platform decides the extension: a Windows task names `t3.exe` even
+      // when this launcher runs elsewhere.
+      const name = suffix.replace(/(?:tess|t3)(?:\.exe)?/, (matched) =>
+        matched.endsWith(".exe") ? `${executable}.exe` : executable,
+      );
+      return `${prefix}${version}${name}`;
+    });
   }
   return contents;
 }

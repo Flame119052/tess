@@ -309,6 +309,43 @@ it.layer(NodeServices.layer)("t3 install", (it) => {
     }),
   );
 
+  it.effect("turns a legacy t3 launcher it owns into one that forwards to tess", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { runtimeDir, executable, link, provide } = yield* setup;
+      const legacy = path.join(path.dirname(link), "t3");
+      const older = path.join(runtimeDir, "versions/0.0.1/t3");
+      yield* fs.makeDirectory(path.dirname(older), { recursive: true });
+      yield* fs.writeFileString(older, "");
+      yield* fs.makeDirectory(path.dirname(legacy), { recursive: true });
+      yield* fs.writeFileString(legacy, posixLauncherScript(older));
+
+      yield* provide(installCli());
+
+      assert.equal(yield* fs.readFileString(link), posixLauncherScript(executable));
+      // One release of compatibility: typing `t3` runs `tess`.
+      assert.equal(yield* fs.readLink(legacy), "tess");
+    }),
+  );
+
+  it.effect("leaves a t3 launcher it did not write alone", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { link, provide } = yield* setup;
+      const legacy = path.join(path.dirname(link), "t3");
+      const foreign = '#!/bin/sh\nexec /usr/bin/true "$@"\n';
+      yield* fs.makeDirectory(path.dirname(legacy), { recursive: true });
+      yield* fs.writeFileString(legacy, foreign);
+
+      yield* provide(installCli());
+
+      // Someone else's t3 keeps running: no alias replaces it.
+      assert.equal(yield* fs.readFileString(legacy), foreign);
+    }),
+  );
+
   it.effect("reads the terminal's foreground group from /proc and ps", () =>
     Effect.sync(() => {
       // The command name can hold spaces and parentheses.
