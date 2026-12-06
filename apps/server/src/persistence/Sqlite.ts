@@ -134,8 +134,129 @@ const makeLayerFromPath = <E, R>(makeSetup: (dbPath: string) => Layer.Layer<neve
 
 export const layerFromPath = makeLayerFromPath(() => layerSetup);
 
+interface SeedTableRows {
+  readonly insertSql: string;
+  readonly rows: ReadonlyArray<ReadonlyArray<unknown>>;
+}
+
+interface MemorySchemaSnapshot {
+  readonly tableStatements: ReadonlyArray<string>;
+  readonly postTableStatements: ReadonlyArray<string>;
+  readonly seedTables: ReadonlyArray<SeedTableRows>;
+}
+
+const MAX_CACHED_SEED_ROWS_PER_TABLE = 500;
+
+let cachedMemorySchema: MemorySchemaSnapshot | undefined;
+
+const quoteSqliteIdentifier = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`;
+
+const captureMemorySchema = Effect.fn("SqlitePersistence.captureMemorySchema")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const entries = yield* sql<{
+    readonly type: string;
+    readonly name: string;
+    readonly sql: string | null;
+  }>`
+    SELECT type, name, sql
+    FROM sqlite_schema
+    WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
+    ORDER BY
+      CASE type
+        WHEN 'table' THEN 0
+        WHEN 'view' THEN 1
+        WHEN 'index' THEN 2
+        WHEN 'trigger' THEN 3
+        ELSE 4
+      END,
+      rowid
+  `;
+  const virtualTables = entries.flatMap((entry) =>
+    entry.type === "table" && entry.sql !== null && /^CREATE\s+VIRTUAL\s+TABLE\b/i.test(entry.sql)
+      ? [entry.name]
+      : [],
+  );
+  const isShadowTable = (name: string) =>
+    virtualTables.some((vtable) => name.startsWith(`${vtable}_`));
+
+  const tableStatements: Array<string> = [];
+  const postTableStatements: Array<string> = [];
+  const seedTableNames: Array<string> = [];
+
+  for (const entry of entries) {
+    if (entry.sql === null) continue;
+    if (entry.type === "table") {
+      if (isShadowTable(entry.name)) continue;
+      tableStatements.push(entry.sql);
+      if (!virtualTables.includes(entry.name)) {
+        seedTableNames.push(entry.name);
+      }
+    } else {
+      postTableStatements.push(entry.sql);
+    }
+  }
+
+  // Capture seed rows written by migrations (e.g. effect_sql_migrations, orchestration_v2_projection_metadata).
+  const seedTables: Array<SeedTableRows> = [];
+  for (const tableName of seedTableNames) {
+    const quotedTable = quoteSqliteIdentifier(tableName);
+    const rows = yield* sql.unsafe<Record<string, unknown>>(`SELECT * FROM ${quotedTable}`);
+    if (rows.length === 0) continue;
+    if (rows.length > MAX_CACHED_SEED_ROWS_PER_TABLE) return undefined;
+    const firstRow = rows[0];
+    if (firstRow === undefined) continue;
+    const columns = Object.keys(firstRow);
+    if (columns.length === 0) continue;
+    const insertSql = `INSERT INTO ${quotedTable} (${columns.map(quoteSqliteIdentifier).join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`;
+    seedTables.push({
+      insertSql,
+      rows: rows.map((row) => columns.map((column) => row[column])),
+    });
+  }
+
+  return { tableStatements, postTableStatements, seedTables } satisfies MemorySchemaSnapshot;
+});
+
+const applyMemorySchema = Effect.fn("SqlitePersistence.applyMemorySchema")(function* (
+  snapshot: MemorySchemaSnapshot,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      for (const statement of snapshot.tableStatements) {
+        yield* sql.unsafe(statement);
+      }
+      yield* sql`PRAGMA defer_foreign_keys = ON;`;
+      for (const seed of snapshot.seedTables) {
+        for (const values of seed.rows) {
+          yield* sql.unsafe(seed.insertSql, values);
+        }
+      }
+      for (const statement of snapshot.postTableStatements) {
+        yield* sql.unsafe(statement);
+      }
+    }),
+  );
+});
+
+const layerMemorySetup = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`PRAGMA busy_timeout = 5000;`;
+    yield* sql`PRAGMA foreign_keys = ON;`;
+    yield* sql`PRAGMA auto_vacuum = INCREMENTAL;`;
+    yield* sql`PRAGMA temp_store = MEMORY;`;
+    if (cachedMemorySchema !== undefined) {
+      yield* applyMemorySchema(cachedMemorySchema);
+      return;
+    }
+    yield* runMigrations();
+    cachedMemorySchema = yield* captureMemorySchema();
+  }).pipe(Effect.withSpan("Sqlite.setup")),
+);
+
 export const layerMemory = Layer.provideMerge(
-  layerSetup,
+  layerMemorySetup,
   NodeSqliteClient.layer({ filename: ":memory:" }),
 );
 

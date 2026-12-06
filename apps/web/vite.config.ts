@@ -84,6 +84,7 @@ const unitTestProject = {
   extends: true,
   test: {
     name: "unit",
+    pool: "threads",
     include: ["src/**/*.test.{ts,tsx}"],
     exclude: ["src/**/*.browser.test.{ts,tsx}"],
     hookTimeout: 15_000,
@@ -108,6 +109,8 @@ const browserTestApiPort = 20_000 + ((Hash.string(import.meta.dirname) >>> 0) % 
 
 const browserTestProject = {
   extends: true,
+  // Browser tests assert React Compiler memoization and Tailwind layout; unit tests skip both.
+  plugins: [react({ compiler: true }), ...tailwindPlugins(false)],
   // Pre-bundle lazy browser and worker dependencies to avoid mid-run reloads.
   optimizeDeps: {
     include: [
@@ -387,6 +390,7 @@ const configuredAllowedHosts = (process.env.T3CODE_DEV_ALLOWED_HOSTS ?? "")
 const allowedHosts = [".ts.net", ...configuredAllowedHosts];
 
 export default defineConfig(({ command, mode }) => {
+  const isTest = mode === "test";
   // `vp dev` and `--built` dev pair this client with a server run from source, which reports the
   // manifest version. Only a production build is paired with a packed server.
   const configuredAppVersion =
@@ -405,31 +409,34 @@ export default defineConfig(({ command, mode }) => {
       },
     },
     assetsInclude: ["**/*.wasm"],
-    plugins: [
-      bootstrapTitlePlugin(),
-      devCompressionPlugin(),
-      chunkCycleGuardPlugin(),
-      dropUnreferencedAssetsPlugin(),
-      wholeCjkFontsOnlyPlugin(),
-      builtDev
-        ? undefined
-        : thirdPartyLicensesPlugin({
-            bundleName: "web",
-            configFile: new URL("../../third-party-licenses.config.json", import.meta.url),
-            packageManifests: [
-              { bundle: "web", path: new URL("./package.json", import.meta.url) },
-              { bundle: "server", path: new URL("../server/package.json", import.meta.url) },
-              { bundle: "desktop", path: new URL("../desktop/package.json", import.meta.url) },
-            ],
-          }),
-      tanstackRouter({ autoCodeSplitting: true }),
-      // Hashes each <T> and message template before React Compiler reads the file. Builds only until generaltranslation/gt#3093: it doubles dev start, and the runtime computes the same hashes.
-      { ...gtCompiler(), apply: "build" },
-      react({ compiler: true }),
-      tailwindPlugins(bundledDev),
-      warmBundledDevPlugin(),
-      bundledDev ? bundledDevStableNamesPlugin() : undefined,
-    ],
+    plugins: isTest
+      ? // Keep route code-splitting so route-level tests do not eagerly pull every screen module.
+        [tanstackRouter({ autoCodeSplitting: true })]
+      : [
+          bootstrapTitlePlugin(),
+          devCompressionPlugin(),
+          chunkCycleGuardPlugin(),
+          dropUnreferencedAssetsPlugin(),
+          wholeCjkFontsOnlyPlugin(),
+          builtDev
+            ? undefined
+            : thirdPartyLicensesPlugin({
+                bundleName: "web",
+                configFile: new URL("../../third-party-licenses.config.json", import.meta.url),
+                packageManifests: [
+                  { bundle: "web", path: new URL("./package.json", import.meta.url) },
+                  { bundle: "server", path: new URL("../server/package.json", import.meta.url) },
+                  { bundle: "desktop", path: new URL("../desktop/package.json", import.meta.url) },
+                ],
+              }),
+          tanstackRouter({ autoCodeSplitting: true }),
+          // Hashes each <T> and message template before React Compiler reads the file. Builds only until generaltranslation/gt#3093: it doubles dev start, and the runtime computes the same hashes.
+          { ...gtCompiler(), apply: "build" },
+          react({ compiler: true }),
+          tailwindPlugins(bundledDev),
+          warmBundledDevPlugin(),
+          bundledDev ? bundledDevStableNamesPlugin() : undefined,
+        ],
     optimizeDeps: {
       include: [
         "@pierre/diffs",
@@ -467,10 +474,15 @@ export default defineConfig(({ command, mode }) => {
       strictPort: true,
       allowedHosts,
       // Warm the module graph before first request to avoid serial import transforms over tailnet.
-      // Bundled dev ignores this; warmBundledDevPlugin handles it there.
-      warmup: {
-        clientFiles: ["./src/main.tsx"],
-      },
+      // Bundled dev ignores this; warmBundledDevPlugin handles it there. Tests skip it so Vitest
+      // does not compile the whole app entry (including ChatView) before running unrelated suites.
+      ...(isTest
+        ? {}
+        : {
+            warmup: {
+              clientFiles: ["./src/main.tsx"],
+            },
+          }),
       watch: { exclude: rolldownWatchExclude },
       // Tests render against an in-process fake environment; a session's T3CODE_PORT would route them to a live server.
       ...(devProxyTarget && mode !== "test"
