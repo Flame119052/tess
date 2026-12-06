@@ -12,16 +12,9 @@ A CI gate on wire size, plus a startup profiler:
 Payload budgets are enforced in
 [`transferBudgetV2.integration.test.ts`](../../apps/server/integration/transferBudgetV2.integration.test.ts)
 (whose opt-in objects are typed `Required` against contracts so new client opt-ins must be tested)
-and reported on PRs by `TransferBudgetReport.integration.ts`. Broad bidirectional (RX + TX) wire
-transfer across real HTTP, SSE, and WebSocket handlers (in both `remote` compressed and
-`uncompressed` modes) is enforced in
-[`wireTransferBenchmark.integration.test.ts`](../../apps/server/integration/wireTransferBenchmark.integration.test.ts),
-and client-side subscription, prefetch, Ack, and refetch efficiency is enforced in
-[`wireEfficiency.test.ts`](../../packages/client-runtime/src/state/wireEfficiency.test.ts). Run
-`vp run report:wire run --out <path>` and `vp run report:wire compare <before> <after>` locally
-whenever changing wire schemas, RPC streaming, compression, config/settings/shell sync, or client
-query/subscription wiring; CI publishes all three measurements in the single PR comment managed by
-[`thread-transfer-report.yml`](../../.github/workflows/thread-transfer-report.yml).
+and reported in CI by `TransferBudgetReport.integration.ts`. Client-side subscription, prefetch,
+Ack, and refetch efficiency is enforced in
+[`wireEfficiency.test.ts`](../../packages/client-runtime/src/state/wireEfficiency.test.ts).
 
 Core wire invariants:
 
