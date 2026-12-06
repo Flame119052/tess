@@ -650,10 +650,6 @@ export function useTessVoiceCoordinator() {
             callingDevice,
             ...(emotionCue ? { emotionCue } : {}),
             ...(speakerSubject ? { speakerSubject } : {}),
-            speaker:
-              speakerSubject?.startsWith("guest:") === true
-                ? { type: "guest", profileId: speakerSubject.slice(6) }
-                : { type: "voice", isOwner: speakerSubject === "owner", source: "host_mic" },
           },
         });
       } catch {

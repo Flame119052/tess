@@ -255,7 +255,7 @@ import {
   type TessRuntimeRoleModelOverrideRole,
   type TessRuntimeSetRoleModelRequest,
   type TessRuntimeStatus,
-  type TessRuntimeTurnRequest,
+  TessRuntimeTurnHttpRequest,
   type TessSessionArchiveDeleteRequest,
   type TessSessionArchiveDeleteResponse,
   type TessSessionArchiveListResponse,
@@ -309,6 +309,7 @@ export class TessRuntimeClientError extends Schema.TaggedError<
 export type TessRuntimeClientErrorCode = TessRuntimeClientError["code"];
 
 const isTessRuntimeClientError = Schema.is(TessRuntimeClientError);
+const encodeTurnRequest = Schema.encodeSync(Schema.fromJsonString(TessRuntimeTurnHttpRequest));
 const decodeEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TessRuntimeStreamEvent));
 const decodeSessionEvent = Schema.decodeUnknownOption(
   Schema.fromJsonString(TessRuntimeSessionEvent),
@@ -646,10 +647,11 @@ async function* readEvents<Event>(
  */
 export const streamTessRuntimeTurn = async (input: {
   readonly prepared: PreparedConnection;
-  readonly request: TessRuntimeTurnRequest;
+  readonly request: TessRuntimeTurnHttpRequest;
   readonly signal?: AbortSignal;
   readonly fetch?: Fetch;
 }): Promise<TessRuntimeTurnStream> => {
+  const body = encodeTurnRequest(input.request);
   const fetchFn = input.fetch ?? globalThis.fetch;
   const controller = new AbortController();
   const onAbort = () => controller.abort();
@@ -663,7 +665,7 @@ export const streamTessRuntimeTurn = async (input: {
       ...requestInit,
       method: "POST",
       headers: { ...requestInit.headers, "content-type": "application/json" },
-      body: JSON.stringify(input.request),
+      body,
       signal: controller.signal,
     });
   } catch (cause) {

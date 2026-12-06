@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 import {
   IdentityDeviceKeyStorage,
@@ -1079,6 +1080,12 @@ export const TessRuntimeTurnRequest = Schema.Struct({
   callingDevice: Schema.optionalKey(TessCallingDeviceCapabilities),
 });
 export type TessRuntimeTurnRequest = typeof TessRuntimeTurnRequest.Type;
+
+/** HTTP callers may supply context, but only trusted server input paths supply speaker evidence. */
+export const TessRuntimeTurnHttpRequest = TessRuntimeTurnRequest.mapFields(
+  Struct.omit(["speaker"]),
+);
+export type TessRuntimeTurnHttpRequest = typeof TessRuntimeTurnHttpRequest.Type;
 
 const TessRuntimeFallbackPasskeyAssertion = Schema.Struct({
   credentialId: TrimmedNonEmptyString,

@@ -438,6 +438,30 @@ describe("Tess runtime client", () => {
     expect(events.map((event) => event.type)).toEqual(["sentence", "done"]);
   });
 
+  it("sends voice context without forwarding client speaker verification", async () => {
+    const voiceTurn = {
+      input: "What time is it?",
+      sessionId: "voice-1",
+      channel: "voice",
+      preferFast: true,
+      speakerSubject: "guest:alex",
+    } as const;
+    const webRequest = {
+      ...voiceTurn,
+      speaker: { type: "guest", profileId: "alex" },
+    } as const;
+    const fetchMock = vi.fn<Fetch>(async (_url, init) =>
+      "speaker" in JSON.parse(String(init?.body))
+        ? new Response(JSON.stringify({ error: "untrusted_speaker_signal" }), { status: 400 })
+        : sseResponse([]),
+    );
+
+    await expect(
+      streamTessRuntimeTurn({ prepared: prepared(bearer), request: webRequest, fetch: fetchMock }),
+    ).resolves.toMatchObject({ events: expect.anything() });
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual(voiceTurn);
+  });
+
   it("sends credentials instead of a header when the client signs in with a cookie", async () => {
     const fetchMock = vi.fn<Fetch>(async () => sseResponse([]));
     await streamTessRuntimeTurn({
