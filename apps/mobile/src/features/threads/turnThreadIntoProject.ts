@@ -1,3 +1,4 @@
+import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,
@@ -18,7 +19,7 @@ import { readEnvironmentScope } from "../../state/session";
 
 /** A No project thread that already has its own folder, on a server that can promote it. */
 export function canTurnThreadIntoProject(thread: EnvironmentThreadShell): boolean {
-  if (thread.worktreePath === null) return false;
+  if (thread.worktreePath === null || !threadCanStartHandoff(thread.handoff)) return false;
   const config = appAtomRegistry.get(environmentServerConfigsAtom).get(thread.environmentId);
   if (config?.environment.capabilities.threadProjectFromScratch !== true) return false;
   const project = appAtomRegistry.get(
