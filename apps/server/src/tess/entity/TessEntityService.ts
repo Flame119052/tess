@@ -67,15 +67,16 @@ import {
 } from "./TessEntityStore.ts";
 import { TessEntityTransport, TessEntityTransportError } from "./TessEntityTransport.ts";
 
-/**
- * `lastStateSyncAt` records when this host last pushed state to that peer. Only this host observes
- * it, so a peer's heartbeat or a fresh tailnet record must not erase it.
- */
-const withKnownStateSync = (hosts: ReadonlyArray<TessEntityHost>, host: TessEntityHost) => {
-  const known = hostById(hosts, host.hostId)?.lastStateSyncAt;
-  if (known === undefined || known === null) return host;
-  if (host.lastStateSyncAt !== undefined && host.lastStateSyncAt !== null) return host;
-  return { ...host, lastStateSyncAt: known };
+// Heartbeats omit the recipient's discovery ID and the time it last copied state to this peer.
+const withKnownHostMetadata = (hosts: ReadonlyArray<TessEntityHost>, host: TessEntityHost) => {
+  const known = hostById(hosts, host.hostId);
+  const lastStateSyncAt = host.lastStateSyncAt ?? known?.lastStateSyncAt;
+  const tailscaleNodeId = host.tailscaleNodeId ?? known?.tailscaleNodeId;
+  return {
+    ...host,
+    ...(lastStateSyncAt ? { lastStateSyncAt } : {}),
+    ...(tailscaleNodeId ? { tailscaleNodeId } : {}),
+  };
 };
 
 export class TessEntityError extends Schema.TaggedError<
@@ -2096,7 +2097,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       yield* write(
         store.update(fallback, (state) => ({
           ...state,
-          hosts: upsertHost(state.hosts, withKnownStateSync(state.hosts, host)),
+          hosts: upsertHost(state.hosts, withKnownHostMetadata(state.hosts, host)),
         })),
       );
       yield* publishStatus;
@@ -2132,7 +2133,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
                 : state.migrations,
             hosts: upsertHost(
               state.hosts,
-              withKnownStateSync(state.hosts, { ...heartbeat.host, reachable: true }),
+              withKnownHostMetadata(state.hosts, { ...heartbeat.host, reachable: true }),
             ),
           };
         }),

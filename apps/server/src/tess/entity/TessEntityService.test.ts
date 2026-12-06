@@ -662,6 +662,7 @@ describe("TessEntityService", () => {
         const dell = cluster.byId("dell");
         yield* activateImac(cluster);
         expect((yield* imac.service.getStatus).policy?.failoverHostId).toBeNull();
+        yield* imac.service.registerHost({ ...host("vps"), tailscaleNodeId: "node-vps" });
         const policy = yield* imac.service.setPolicy({ failoverHostId: "vps" });
         expect(policy.policy.failoverHostId).toBe("vps");
         yield* replicate(imac, "state copied to the box");
@@ -674,6 +675,7 @@ describe("TessEntityService", () => {
           (host) => host.hostId === "vps",
         );
         expect(syncedBoxAfterHeartbeat?.lastStateSyncAt).toBe(syncedBox?.lastStateSyncAt);
+        expect(syncedBoxAfterHeartbeat?.tailscaleNodeId).toBe("node-vps");
         yield* TestClock.adjust("900 millis");
         cluster.network.services.delete("imac");
         yield* vps.service.heartbeatNow;
