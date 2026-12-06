@@ -151,12 +151,14 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     failResolution: boolean;
     beforeAcquire: Effect.Effect<void>;
     latestVersion: string | null;
+    installedVersion: string | null;
     updateChecks: number;
   } = {
     selected: first,
     failResolution: false,
     beforeAcquire: Effect.void,
     latestVersion: null,
+    installedVersion: null,
     updateChecks: 0,
   };
   const acquisitions: Array<{ binaryPath: string | undefined; path: string | undefined }> = [];
@@ -182,7 +184,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     downloadedBytes: 0,
     totalBytes: null,
     version: controls.latestVersion,
-    installedVersion: phase === "succeeded" ? controls.latestVersion : null,
+    installedVersion: phase === "succeeded" ? controls.latestVersion : controls.installedVersion,
     canRemove: false,
     message: null,
   });
@@ -191,6 +193,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     checkForUpdate: Effect.sync(() => {
       controls.updateChecks += 1;
     }),
+    invalidateUpdateCheck: Effect.void,
     state: Effect.sync(() => installState("idle")),
     start: Effect.sync(() => installState("downloading")),
     changes: Stream.fromIterable(["downloading", "verifying", "succeeded"] as const).pipe(
@@ -390,6 +393,27 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           canUpdate: true,
         });
       }),
+  );
+
+  it.effect("offers a managed replacement when the active Antigravity build cannot start", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      h.controls.installedVersion = "2.0.0";
+      h.controls.latestVersion = "1.5.22";
+      h.controls.failResolution = true;
+      const published = yield* h.instance.snapshot.streamChanges.pipe(
+        Stream.filter((snapshot) => snapshot.versionAdvisory?.status === "behind_latest"),
+        Stream.runHead,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* h.instance.snapshot.refresh;
+      const snapshot = Option.getOrThrow(yield* Fiber.join(published));
+      expect(snapshot).toMatchObject({
+        installed: true,
+        installedVersion: "2.0.0",
+        versionAdvisory: { latestVersion: "1.5.22", canUpdate: true },
+      });
+    }),
   );
 
   it.effect("keeps a custom Antigravity executable manual", () =>

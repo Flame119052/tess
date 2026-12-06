@@ -138,9 +138,16 @@ function UpdateEverythingDialogContent({
       <AlertDialogHeader className="shrink-0">
         <AlertDialogTitle>
           {title ??
-            gt("{count, plural, one {Update {count} machine?} other {Update {count} machines?}}", {
-              count: updating.length,
-            })}
+            (updating.length === 0
+              ? checking
+                ? gt("Checking for updates…")
+                : gt("Up to date")
+              : gt(
+                  "{count, plural, one {Update {count} machine?} other {Update {count} machines?}}",
+                  {
+                    count: updating.length,
+                  },
+                ))}
         </AlertDialogTitle>
         <AlertDialogDescription>
           {version !== null ? (
@@ -294,7 +301,12 @@ function UpdateEverythingDialogContent({
         <AlertDialogClose ref={cancelRef} render={<Button variant="outline" disabled={busy} />}>
           <T>Cancel</T>
         </AlertDialogClose>
-        <Button disabled={disabledReason !== null || busy} onClick={onConfirm}>
+        <Button
+          disabled={
+            disabledReason !== null || busy || (title === undefined && updating.length === 0)
+          }
+          onClick={onConfirm}
+        >
           {confirmLabel ?? gt("Update", { $context: "verb, confirms the update" })}
         </Button>
       </AlertDialogFooter>
