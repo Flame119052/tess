@@ -12,7 +12,9 @@ import {
   displayLimitWindows,
   hubRoutes,
   instanceHubs,
+  newestNativeUsageLimitReading,
   type LimitPoolWindow,
+  type LimitPresentations,
 } from "@t3tools/shared/usageLimits";
 import { limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 
@@ -29,13 +31,24 @@ export function resolveThreadDetailsLimits(
   providers: readonly ServerProvider[],
   sources: UsageLimitSourceSnapshots,
   now: number,
+  presentations?: LimitPresentations,
+  environmentId?: EnvironmentId,
 ): ThreadDetailsLimits | null {
-  const provider = providers.find((entry) => entry.instanceId === providerInstanceId);
+  const activeProviders =
+    presentations !== undefined && environmentId !== undefined
+      ? (presentations.get(environmentId)?.serverConfig?.providers ?? providers)
+      : providers;
+  const provider = activeProviders.find((entry) => entry.instanceId === providerInstanceId);
   if (!provider) return null;
   const report = collectProviderUsageLimits(provider.instanceId, providers, sources, now, model);
-  // Only this instance's data: the report keeps one instance per login, and any other entry may be
-  // a different login or workspace, so fall back to the instance's own snapshot.
+  const newestAccountReading =
+    presentations === undefined
+      ? undefined
+      : newestNativeUsageLimitReading(provider, presentations);
+  // The usage page keeps the newest read of one login across environments; the thread card uses
+  // that same read and falls back to this instance only when the login has no readable row.
   const own =
+    newestAccountReading ??
     report?.accounts.find((entry) => entry.instanceId === provider.instanceId)?.limits ??
     provider.usageLimits;
   const hubs = instanceHubs(provider, sources);

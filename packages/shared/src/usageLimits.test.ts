@@ -403,6 +403,47 @@ describe("pools", () => {
     expect(accounts[0]?.limits.windows[0]?.usedPercent).toBe(55);
   });
 
+  it("matches Codex accounts across machines by the ChatGPT account id when email is missing", () => {
+    const workspaceId = "6f413719-5038-4bd2-a46f-9f4e92978f9a";
+    const signedIn = provider({
+      instanceId: ProviderInstanceId.make("codex-mac"),
+      auth: { status: "authenticated", email: "same@example.com", workspaceId },
+      usageLimits: { checkedAt, windows: [{ ...window, usedPercent: 10 }] },
+    });
+    const withoutEmail = provider({
+      instanceId: ProviderInstanceId.make("codex-vps"),
+      auth: { status: "unauthenticated", workspaceId },
+      usageLimits: {
+        checkedAt: "2026-09-03T11:30:00.000Z",
+        windows: [{ ...window, usedPercent: 4 }],
+      },
+    });
+    const input = new Map([
+      [EnvironmentId.make("env-a"), { ...laptop, serverConfig: { providers: [signedIn] } }],
+      [
+        EnvironmentId.make("env-b"),
+        { entry: { target: { label: "VPS" } }, serverConfig: { providers: [withoutEmail] } },
+      ],
+    ]);
+    const accounts = collectLimitAccounts(input);
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]?.limits.windows[0]?.usedPercent).toBe(4);
+    expect(accounts[0]?.environments.map((environment) => environment.label)).toEqual([
+      "Laptop",
+      "VPS",
+    ]);
+
+    const otherAccount = {
+      ...withoutEmail,
+      auth: { status: "unauthenticated" as const, workspaceId: "other-account" },
+    };
+    input.set(EnvironmentId.make("env-b"), {
+      entry: { target: { label: "VPS" } },
+      serverConfig: { providers: [otherAccount] },
+    });
+    expect(collectLimitAccounts(input)).toHaveLength(2);
+  });
+
   it("uses the freshest reported plan even when the newest quota has no plan", () => {
     const snapshot = (label: string | undefined, checkedAt: string, usedPercent: number) =>
       provider({
