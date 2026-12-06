@@ -620,6 +620,20 @@ run_install_self_case() {
     case_failed "$root" "$name" "install_self failed when the tools were already current"
     return 1
   fi
+  local changed_flags
+  changed_flags=$(HOME="$root/home" /bin/zsh -c 'source "$1"; REPO_DIR="$2"; install_self >/dev/null; print -n $INSTALLED_CHANGED' \
+      zsh "$SCRIPT" "$repo" 2>>"$root/output")
+  [[ "$changed_flags" == 0 ]] ||
+    { case_failed "$root" "$name" "an unchanged install must not ask merge to re-exec"; return 1; }
+  print -r -- 'newer tool' >"$repo/scripts/fork/tess-ship"
+  git -C "$repo" -c user.name=Tess -c user.email=tess@example.com commit -qam newer
+  changed_flags=$(HOME="$root/home" /bin/zsh -c 'source "$1"; REPO_DIR="$2"; install_self >/dev/null; print -n $INSTALLED_CHANGED' \
+      zsh "$SCRIPT" "$repo" 2>>"$root/output")
+  [[ "$changed_flags" == 1 ]] ||
+    { case_failed "$root" "$name" "a changed install must ask merge to re-exec"; return 1; }
+  print -r -- 'new tool' >"$repo/scripts/fork/tess-ship"
+  git -C "$repo" -c user.name=Tess -c user.email=tess@example.com commit -qam back
+  HOME="$root/home" /bin/zsh -c 'source "$1"; REPO_DIR="$2"; install_self' zsh "$SCRIPT" "$repo" >>"$root/output" 2>&1
   [[ -x "$root/home/.local/bin/tess-ship" && -x "$root/home/.local/bin/t3-ship" ]] ||
     { case_failed "$root" "$name" "both tools were not installed executable"; return 1; }
   [[ "$(cat "$root/home/.local/bin/tess-ship")" == "new tool" &&
@@ -629,6 +643,21 @@ run_install_self_case() {
   return 0
 }
 
+
+run_lock_same_pid_case() {
+  local name="take-lock-adopts-a-lock-held-by-its-own-pid"
+  local root="$TEST_ROOT/$name"
+  mkdir -p "$root/home" "$root/state/lock"
+  # After exec the new tess-ship has the old one's pid, so a lock naming $$ is its own.
+  if ! HOME="$root/home" TESS_SHIP_STATE="$root/state" /bin/zsh -c \
+      'source "$1"; print $$ >"$STATE/lock/pid"; take_lock && (( OWN_LOCK ))' \
+      zsh "$SCRIPT" >"$root/output" 2>&1; then
+    case_failed "$root" "$name" "take_lock refused a lock its own pid holds"
+    return 1
+  fi
+  print -r -- "ok - $name"
+  return 0
+}
 
 run_state_env_case() {
   local name="tess-ship-state-env-wins-over-the-legacy-fallback"
@@ -790,6 +819,7 @@ run_state_move_case || failed=1
 run_both_state_dirs_case || failed=1
 run_shim_case || failed=1
 run_install_self_case || failed=1
+run_lock_same_pid_case || failed=1
 run_state_env_case || failed=1
 run_newest_release_assets_case || failed=1
 run_download_release_asset_case || failed=1

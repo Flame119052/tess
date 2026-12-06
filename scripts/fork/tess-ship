@@ -148,6 +148,11 @@ take_lock() {
   local lock="$STATE/lock"
   while ! mkdir "$lock" 2>/dev/null; do
     local owner; owner=$(cat "$lock/pid" 2>/dev/null || true)
+    # 'merge' re-execs the newly installed tess-ship under the same pid; that lock is already ours.
+    if [[ "$owner" == "$$" ]]; then
+      OWN_LOCK=1
+      return 0
+    fi
     if [[ -n "$owner" ]] && kill -0 "$owner" 2>/dev/null; then
       case "${1:-}" in
         wait) sleep 5 ;;
@@ -170,7 +175,7 @@ release_lock() {
 }
 
 # zsh runs a trap set inside a function when that function returns, so the one EXIT trap lives at top level.
-OWN_LOCK=0 WAITER=0 RELEASE_DIR=""
+OWN_LOCK=0 WAITER=0 RELEASE_DIR="" INSTALLED_CHANGED=0
 on_exit() {
   local code=$?
   if [[ -n "$RELEASE_DIR" ]]; then rm -rf "$RELEASE_DIR"; fi
@@ -215,6 +220,7 @@ install_self() {
     changed=1
   fi
   (( changed )) && say "installed $BIN and $LEGACY_BIN."
+  INSTALLED_CHANGED=$changed
   return 0
 }
 
@@ -263,6 +269,8 @@ cmd_merge() {
     say "merged '$branch' into main ($(git_main rev-parse --short "$new"))."
   fi
   install_self
+  # The release must run the tess-ship just installed from main, not this older copy.
+  (( INSTALLED_CHANGED )) && exec "$BIN" release
   cmd_release
 }
 
