@@ -156,6 +156,7 @@ export const OrchestratorMcpDelegatedTaskStatus = Schema.Literals([
   "failed",
   "cancelled",
   "interrupted",
+  "folded",
 ]);
 export type OrchestratorMcpDelegatedTaskStatus = typeof OrchestratorMcpDelegatedTaskStatus.Type;
 
@@ -164,6 +165,7 @@ export const OrchestratorMcpTerminalDelegatedTaskStatus = Schema.Literals([
   "failed",
   "cancelled",
   "interrupted",
+  "folded",
 ]);
 export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
@@ -225,6 +227,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   link: Schema.optional(Schema.String),
   childRunId: Schema.NullOr(RunId),
   childNodeId: NodeId,
+  foldedIntoRunId: Schema.optional(RunId),
   status: OrchestratorMcpDelegatedTaskStatus.annotate({
     description:
       "starting means the child's provider has not started its turn yet, so no work has begun.",
@@ -271,7 +274,10 @@ export type OrchestratorMcpTaskCancelInput = typeof OrchestratorMcpTaskCancelInp
 
 export const OrchestratorMcpTaskCancelResult = Schema.Struct({
   taskId: NodeId,
-  status: Schema.Literals(["cancel_requested", "completed", "failed", "cancelled", "interrupted"]),
+  status: Schema.Union([
+    Schema.Literal("cancel_requested"),
+    OrchestratorMcpTerminalDelegatedTaskStatus,
+  ]),
 });
 export type OrchestratorMcpTaskCancelResult = typeof OrchestratorMcpTaskCancelResult.Type;
 
@@ -508,7 +514,8 @@ export type OrchestratorMcpThreadDetail = typeof OrchestratorMcpThreadDetail.Typ
 export const OrchestratorMcpThreadRun = Schema.Struct({
   runId: RunId,
   ordinal: PositiveInt,
-  status: OrchestrationV2RunStatus,
+  status: Schema.Union([OrchestrationV2RunStatus, Schema.Literal("folded")]),
+  foldedIntoRunId: Schema.optional(RunId),
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
@@ -579,6 +586,7 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   taskId: Schema.optional(NodeId),
   status: OrchestrationV2RunStatus,
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
+  detail: Schema.optional(Schema.String),
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
 
@@ -606,6 +614,7 @@ export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
   status: OrchestratorMcpThreadStatus,
+  foldedIntoRunId: Schema.optional(RunId),
   timedOut: Schema.Boolean,
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
   /** With untilDelegatedWorkSettled, once settled: the run whose reply is the thread's result. */

@@ -8004,7 +8004,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (dispatchMode.type === "steer_active") {
       const targetRunId = dispatchMode.targetRunId;
       const target = projection.runs.find((run) => run.id === targetRunId);
+      if (command.creationSource === "mcp" && target !== undefined && isActiveRun(target)) {
+        const turns =
+          providerTurnCapabilities(projection, target) ??
+          (yield* providerAdapters.get(target.providerInstanceId).pipe(
+            Effect.flatMap((adapter) => adapter.getCapabilities()),
+            mapDispatchError(command),
+          )).turns;
+        if (!turns.supportsActiveSteering || target.status === "waiting") {
+          dispatchMode = { type: "queue_after_active" };
+        }
+      }
       if (
+        dispatchMode.type === "steer_active" &&
         (target?.status === "preparing" ||
           target?.status === "starting" ||
           (target?.status === "running" &&
@@ -10456,6 +10468,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = message.createdAt;
     const adapter = yield* providerAdapters.get(run.providerInstanceId);
     const taskId = idAllocator.derive.delegatedTaskNode({ commandId: command.commandId });
+    const silent =
+      command.creationSource === "mcp" &&
+      (run.status === "queued" ||
+        command.explicitQueue === true ||
+        command.steerFollowUpOfRunId !== undefined);
     const task: OrchestrationV2Subagent = {
       ...original,
       createdBy: command.createdBy,
@@ -10469,8 +10486,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       modelSelection: run.modelSelection,
       prompt: command.text,
       title: child.title,
-      completionWake: "always",
-      completionDelivery: { state: "pending", observedByRunId: null },
+      completionWake: silent ? "never" : "always",
+      completionDelivery: { state: silent ? "disposed" : "pending", observedByRunId: null },
       status: run.status === "queued" ? (run.queueHeld === true ? "idle" : "pending") : "running",
       progress: undefined,
       cancelledRunId: undefined,
@@ -10666,7 +10683,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         title: command.title ?? null,
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
-        ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
+        ...(command.silentCompletion === true
+          ? {
+              completionWake: "never",
+              completionDelivery: { state: "disposed", observedByRunId: null },
+            }
+          : command.completionWake === undefined
+            ? {}
+            : { completionWake: command.completionWake }),
         status: "running",
         result: null,
         startedAt: now,
@@ -10799,6 +10823,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       remoteChild,
       status: command.status,
       result: command.result,
+      ...(command.foldedIntoRunId === undefined
+        ? {}
+        : {
+            foldedIntoRunId: command.foldedIntoRunId,
+            completionDelivery: { state: "disposed", observedByRunId: null },
+          }),
       ...(command.executedModel === undefined ? {} : { executedModel: command.executedModel }),
       completedAt: now,
       updatedAt: now,
@@ -12233,6 +12263,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       payload: {
         ...queuedRun,
         status: "cancelled",
+        foldedIntoRunId: command.targetRunId,
         queuePosition: null,
         completedAt: now,
       },
@@ -15350,7 +15381,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : delegatedTaskResultRun(taskRuns);
       if (childRun === undefined) return;
       let outcome = runOutcome(childRun);
-      let terminalStatus = delegatedTaskTerminalStatus(outcome);
+      const foldedIntoRunId = childRun.foldedIntoRunId;
+      let terminalStatus =
+        foldedIntoRunId === undefined
+          ? delegatedTaskTerminalStatus(outcome)
+          : ("completed" as const);
       if (terminalStatus === null) {
         if (childRun.delegatedTaskId === undefined || childRun.id !== options.syncRunId) return;
         const task = options.task;
@@ -15495,6 +15530,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // provider turn and interrupted nothing.
       const cancelled = task.cancelledRunId === childRun.id;
       const stopped =
+        task.completionWake !== "never" &&
         task.completionDelivery?.state === "disposed" &&
         childResult.turnItems.some(
           (item) =>
@@ -15537,6 +15573,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         result: result.text,
         completedAt: now,
         updatedAt: now,
+        ...(foldedIntoRunId === undefined
+          ? {}
+          : {
+              foldedIntoRunId,
+              completionDelivery: { state: "disposed" as const, observedByRunId: null },
+            }),
         // The cancelling parent gets no wake, and the task records the run it settled from.
         ...(cancelled
           ? {

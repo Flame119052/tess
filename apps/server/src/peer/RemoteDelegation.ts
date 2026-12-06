@@ -108,7 +108,7 @@ export class RemoteDelegation extends Context.Service<
     readonly followUp: (
       scope: McpInvocationContext.McpInvocationScope,
       environmentId: EnvironmentId,
-      request: Pick<OrchestratorMcpThreadSendInput, "message" | "clientRequestId">,
+      request: Pick<OrchestratorMcpThreadSendInput, "message" | "mode" | "clientRequestId">,
       sent: OrchestratorMcpThreadSendResult,
     ) => Effect.Effect<OrchestratorMcpThreadSendResult, OrchestratorMcpFailure>;
     /**
@@ -507,6 +507,9 @@ const make = Effect.gen(function* () {
             label: finished.remoteChild.label,
             runId: sent.runId,
           },
+          ...(request.mode === "queue" || sent.delivery === "queued"
+            ? { silentCompletion: true as const }
+            : {}),
           completionWake: "always",
         })
         .pipe(
@@ -562,6 +565,7 @@ const make = Effect.gen(function* () {
     stoppedThere: "ran-out" | "stopped" | undefined,
     stopCount?: number,
     executedModel?: string,
+    foldedIntoRunId?: RunId,
   ) {
     const attempt = yield* random.uuidV4();
     yield* threads
@@ -575,6 +579,7 @@ const make = Effect.gen(function* () {
         ...(stoppedThere === undefined ? {} : { stoppedThere }),
         ...(stopCount === undefined ? {} : { stopCount }),
         ...(executedModel === undefined ? {} : { executedModel }),
+        ...(foldedIntoRunId === undefined ? {} : { foldedIntoRunId }),
       })
       .pipe(
         Effect.catch((error) =>
@@ -887,6 +892,19 @@ const make = Effect.gen(function* () {
       return yield* settled(parentThreadId, taskId);
     }
     if (!isTerminal(waited.status)) return false;
+    if (waited.foldedIntoRunId !== undefined) {
+      yield* complete(
+        parentThreadId,
+        taskId,
+        "completed",
+        `Folded into run ${waited.foldedIntoRunId}.`,
+        "ran-out",
+        undefined,
+        undefined,
+        waited.foldedIntoRunId,
+      );
+      return yield* settled(parentThreadId, taskId);
+    }
     // A later run's answer there may be another open follow-up's, or its restart, which no run id
     // here names; concurrent sends may record here out of their order there. Then this task's
     // answer is its own run's latest restart, the one waited on.

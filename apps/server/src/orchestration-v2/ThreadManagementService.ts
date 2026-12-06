@@ -919,7 +919,10 @@ const make = Effect.gen(function* () {
         problem: schemaProblem,
       });
     }
-    const steerableRun = latestSteerableRun(target);
+    const steerableRun =
+      input.creationSource === "mcp" && input.mode === "steer"
+        ? latestActiveRun(target)
+        : latestSteerableRun(target);
     // A fresh send, or one that asks for a result, never joins a running turn.
     const mode =
       (input.freshContext || input.outputSchema !== undefined) &&

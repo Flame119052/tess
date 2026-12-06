@@ -4493,61 +4493,71 @@ it.effect("a side chat that opens with /goal gets its context on the next questi
   }),
 );
 
-it.effect("an agent's auto send steers past its own explicitly queued message", () =>
-  Effect.gen(function* () {
-    const name = "agent-auto-after-explicit-queue";
-    const { started, steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(name);
-    yield* Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-      const manager = yield* ThreadManagementService.ThreadManagementService;
-      const threadId = yield* startFirstTurn;
-      const send = (text: string, mode: "auto" | "queue") =>
-        manager.sendToThread({
-          projectId: ProjectId.make(`project:${name}`),
-          threadId,
-          commandId: CommandId.make(text),
-          messageId: MessageId.make(text),
-          text,
-          attachments: [],
-          mode,
-          createdBy: "agent",
-          creationSource: "mcp",
-          senderThreadId: ThreadId.make("thread:sender"),
-        });
-      const later = yield* send("later", "queue");
-      const now = yield* send("now", "auto");
-      yield* worker.drain();
-
-      const projection = yield* orchestrator.getThreadProjection(threadId);
-      assert.deepEqual(
-        {
-          later: later.delivery,
-          now: now.delivery,
-          targetsRunningTurn: now.run.id === started[0]?.runId,
-          adapterReceived: steered.map((text) => text.split("\n").at(-1)),
-          queuedRunIds: projection.runs
-            .filter((run) => run.status === "queued")
-            .map((run) => run.id),
-        },
-        {
-          later: "queued",
-          now: "steered",
-          targetsRunningTurn: true,
-          adapterReceived: ["now"],
-          queuedRunIds: [later.run.id],
-        },
+it.effect.each([
+  { mode: "auto", supportsSteer: true, delivery: "steered" },
+  { mode: "steer", supportsSteer: true, delivery: "steered" },
+  { mode: "steer", supportsSteer: false, delivery: "queued" },
+] as const)(
+  "an agent's $mode send with native steering=$supportsSteer is $delivery",
+  ({ mode, supportsSteer, delivery }) =>
+    Effect.gen(function* () {
+      const name = "agent-auto-after-explicit-queue";
+      const { started, steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+        name,
+        true,
+        supportsSteer,
       );
-    }).pipe(
-      Effect.provide(
-        ThreadManagementService.layer.pipe(
-          Layer.provideMerge(layer),
-          Layer.provide(ServerSettings.layerTest()),
-          Layer.provide(
-            CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const manager = yield* ThreadManagementService.ThreadManagementService;
+        const threadId = yield* startFirstTurn;
+        const send = (text: string, mode: "auto" | "queue" | "steer") =>
+          manager.sendToThread({
+            projectId: ProjectId.make(`project:${name}`),
+            threadId,
+            commandId: CommandId.make(text),
+            messageId: MessageId.make(text),
+            text,
+            attachments: [],
+            mode,
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: ThreadId.make("thread:sender"),
+          });
+        const later = yield* send("later", "queue");
+        const now = yield* send("now", mode);
+        yield* worker.drain();
+
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          {
+            later: later.delivery,
+            now: now.delivery,
+            targetsRunningTurn: now.run.id === started[0]?.runId,
+            adapterReceived: steered.map((text) => text.split("\n").at(-1)),
+            queuedRunIds: projection.runs
+              .filter((run) => run.status === "queued")
+              .map((run) => run.id),
+          },
+          {
+            later: "queued",
+            now: delivery,
+            targetsRunningTurn: supportsSteer,
+            adapterReceived: supportsSteer ? ["now"] : [],
+            queuedRunIds: supportsSteer ? [later.run.id] : [later.run.id, now.run.id],
+          },
+        );
+      }).pipe(
+        Effect.provide(
+          ThreadManagementService.layer.pipe(
+            Layer.provideMerge(layer),
+            Layer.provide(ServerSettings.layerTest()),
+            Layer.provide(
+              CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+            ),
           ),
         ),
-      ),
-    );
-  }),
+      );
+    }),
 );

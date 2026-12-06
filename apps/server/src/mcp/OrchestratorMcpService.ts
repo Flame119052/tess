@@ -174,7 +174,7 @@ interface ResolvedTarget {
 
 type TerminalTaskStatus = Extract<
   OrchestratorMcpDelegateTaskResult["status"],
-  "completed" | "failed" | "cancelled" | "interrupted"
+  "completed" | "failed" | "cancelled" | "interrupted" | "folded"
 >;
 
 export interface OrchestratorMcpServiceShape {
@@ -549,8 +549,11 @@ export const validateModelOptions = (
 };
 
 function taskStatusForRun(
-  run: Pick<OrchestrationV2Run, "status" | "restartCancelledBackgroundWork"> | undefined,
+  run:
+    | Pick<OrchestrationV2Run, "status" | "restartCancelledBackgroundWork" | "foldedIntoRunId">
+    | undefined,
 ): OrchestratorMcpDelegateTaskResult["status"] {
+  if (run?.foldedIntoRunId !== undefined) return "folded";
   switch (run === undefined ? undefined : runOutcome(run)) {
     case "queued":
       return "queued";
@@ -613,7 +616,8 @@ function isTerminalTaskStatus(
     status === "completed" ||
     status === "failed" ||
     status === "cancelled" ||
-    status === "interrupted"
+    status === "interrupted" ||
+    status === "folded"
   );
 }
 
@@ -1129,7 +1133,9 @@ function threadRun(
   return {
     runId: run.id,
     ordinal: run.ordinal,
-    status: run.status,
+    ...(run.foldedIntoRunId === undefined
+      ? { status: run.status }
+      : { status: "folded", foldedIntoRunId: run.foldedIntoRunId }),
     providerInstanceId: run.modelSelection.instanceId,
     model: run.modelSelection.model,
     executedModel: runExecutedModel(projection, run),
@@ -1975,23 +1981,25 @@ const make = Effect.gen(function* () {
       task.result !== null ? "result_available" : heldForRestart ? "working" : taskWorkState;
     const runStatus = taskStatusForRun(taskResultRun ?? childRun);
     const status =
-      task.result !== null
-        ? taskStatusForRun(
-            task.status === "completed" ||
-              task.status === "failed" ||
-              task.status === "cancelled" ||
-              task.status === "interrupted"
-              ? { status: task.status }
-              : childRun,
-          )
-        : workState === "result_available"
-          ? // A cancelled task's finished turn settles it as interrupted.
-            task.cancelledRunId !== undefined && runStatus === "completed"
-            ? "interrupted"
-            : runStatus
-          : runStatus === "queued" || runStatus === "starting"
-            ? runStatus
-            : "running";
+      runStatus === "folded"
+        ? runStatus
+        : task.result !== null
+          ? taskStatusForRun(
+              task.status === "completed" ||
+                task.status === "failed" ||
+                task.status === "cancelled" ||
+                task.status === "interrupted"
+                ? { status: task.status }
+                : childRun,
+            )
+          : workState === "result_available"
+            ? // A cancelled task's finished turn settles it as interrupted.
+              task.cancelledRunId !== undefined && runStatus === "completed"
+              ? "interrupted"
+              : runStatus
+            : runStatus === "queued" || runStatus === "starting"
+              ? runStatus
+              : "running";
     const derivedResult =
       task.result !== null
         ? task.result
@@ -2040,6 +2048,9 @@ const make = Effect.gen(function* () {
       ),
       childRunId: childRun?.id ?? null,
       childNodeId: task.id,
+      ...(taskResultRun?.foldedIntoRunId === undefined
+        ? {}
+        : { foldedIntoRunId: taskResultRun.foldedIntoRunId }),
       status,
       workState,
       hasPendingChildRuns: hasPendingChildRuns(childProjection, childRun),
@@ -2184,16 +2195,18 @@ const make = Effect.gen(function* () {
     acknowledgeTerminal: boolean,
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
     const status: OrchestratorMcpDelegateTaskResult["status"] =
-      task.result === null
-        ? (yield* remoteDelegation.runStatus(scope, task)) === "starting"
-          ? "starting"
-          : "running"
-        : task.status === "completed" ||
-            task.status === "failed" ||
-            task.status === "cancelled" ||
-            task.status === "interrupted"
-          ? task.status
-          : "completed";
+      task.foldedIntoRunId !== undefined
+        ? "folded"
+        : task.result === null
+          ? (yield* remoteDelegation.runStatus(scope, task)) === "starting"
+            ? "starting"
+            : "running"
+          : task.status === "completed" ||
+              task.status === "failed" ||
+              task.status === "cancelled" ||
+              task.status === "interrupted"
+            ? task.status
+            : "completed";
     const terminal = isTerminalTaskStatus(status);
     if (
       acknowledgeTerminal &&
@@ -2239,6 +2252,7 @@ const make = Effect.gen(function* () {
           }),
       childRunId: null,
       childNodeId: task.id,
+      ...(task.foldedIntoRunId === undefined ? {} : { foldedIntoRunId: task.foldedIntoRunId }),
       status,
       workState: terminal ? "result_available" : "working",
       hasPendingChildRuns: false,
@@ -3812,6 +3826,14 @@ const make = Effect.gen(function* () {
         ...(result.run.delegatedTaskId === undefined ? {} : { taskId: result.run.delegatedTaskId }),
         status: result.run.status,
         delivery: result.delivery,
+        ...(result.delivery !== "queued"
+          ? {}
+          : {
+              detail:
+                result.run.steerWhenReadyRunId === undefined
+                  ? "Queued for a separate turn."
+                  : "Queued to steer when the active turn starts.",
+            }),
       } satisfies OrchestratorMcpThreadSendResult;
     }),
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {
@@ -3864,6 +3886,9 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
         runId: result.run?.id ?? null,
         status,
+        ...(result.run?.foldedIntoRunId === undefined
+          ? {}
+          : { foldedIntoRunId: result.run.foldedIntoRunId }),
         timedOut: result.timedOut,
         ...(wakesCaller ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : {}),
         ...(result.resultRun === undefined
