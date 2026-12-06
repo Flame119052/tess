@@ -604,7 +604,7 @@ describe("orchestrator MCP toolkit", () => {
         expect(
           finishedParent.subagents.find((task) => task.id === followupTasks[1]!.id)
             ?.completionDelivery?.state,
-        ).toBe("claimed");
+        ).toBe("disposed");
         const finalStatusCall = yield* invoke("task_status", {
           taskId: delegated.taskId,
         });

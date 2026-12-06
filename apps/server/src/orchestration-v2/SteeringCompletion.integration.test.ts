@@ -2995,6 +2995,10 @@ it.effect("steers a promoted queued message with the selection it was queued wit
 
       const projection = yield* orchestrator.getThreadProjection(threadId);
       assert.deepEqual(steered, ["queued"]);
+      assert.equal(
+        projection.runs.find((run) => run.id === queuedRun.id)?.foldedIntoRunId,
+        started[0]!.runId,
+      );
       assert.deepEqual(projection.thread.modelSelection, composerSelection);
     }).pipe(Effect.provide(layer));
   }),
