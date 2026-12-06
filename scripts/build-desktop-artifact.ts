@@ -662,6 +662,17 @@ export class MissingDesktopBuildInputError extends Schema.TaggedError<MissingDes
   }
 }
 
+class TessVoiceBundleError extends Schema.TaggedError<TessVoiceBundleError>()(
+  "TessVoiceBundleError",
+  { reason: Schema.Literals(["signing-required", "incomplete-bundle"]) },
+) {
+  override get message(): string {
+    return this.reason === "signing-required"
+      ? "T3CODE_DESKTOP_TESS_VOICE_BUNDLE_DIR requires a signed macOS build."
+      : "The Tess voice bundle must include tess.sh, python/bin/python3 and bin/aec_mic.";
+  }
+}
+
 export class MacProvisioningProfileNotFoundError extends Schema.TaggedError<MacProvisioningProfileNotFoundError>()(
   "MacProvisioningProfileNotFoundError",
   {
@@ -999,6 +1010,8 @@ export const DESKTOP_FILE_EXCLUSIONS = [
   "!apps/desktop/prod-resources/browser-secret/**/*",
   "!apps/desktop/prod-resources/apple-speech",
   "!apps/desktop/prod-resources/apple-speech/**/*",
+  "!apps/desktop/prod-resources/tess-voice",
+  "!apps/desktop/prod-resources/tess-voice/**/*",
   "!apps/desktop/prod-resources/windows-server",
   "!apps/desktop/prod-resources/windows-server/**/*",
   "!apps/desktop/prod-resources/wsl-runtime.tar.gz",
@@ -2818,6 +2831,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     | undefined,
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
+  tessVoiceBundled = false,
 ) {
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
@@ -2852,6 +2866,9 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       ...(platform === "linux" ? LINUX_CAPTURE_EXTRA_RESOURCES : []),
       ...(platform === "linux" ? LINUX_BROWSER_SECRET_EXTRA_RESOURCES : []),
       ...(platform === "mac" ? MAC_APPLE_SPEECH_EXTRA_RESOURCES : []),
+      ...(platform === "mac" && signed && tessVoiceBundled
+        ? [{ from: "apps/desktop/prod-resources/tess-voice", to: "tess-voice" }]
+        : []),
       ...(platform === "win" ? WINDOWS_SERVER_EXTRA_RESOURCES : []),
       ...(platform === "win" && wslRuntimeBundled ? WSL_RUNTIME_EXTRA_RESOURCES : []),
     ],
@@ -3747,6 +3764,22 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     prefix: `t3code-desktop-${options.platform}-stage-`,
   });
 
+  // TODO: Assemble the relocatable runtime and helper from pinned lab inputs in the release job.
+  const tessVoiceBundle = yield* Config.option(
+    Config.String("T3CODE_DESKTOP_TESS_VOICE_BUNDLE_DIR"),
+  );
+  if (Option.isSome(tessVoiceBundle)) {
+    if (options.platform !== "mac" || !options.signed) {
+      return yield* new TessVoiceBundleError({ reason: "signing-required" });
+    }
+    const files = yield* Effect.forEach(["tess.sh", "python/bin/python3", "bin/aec_mic"], (file) =>
+      fs.stat(path.join(tessVoiceBundle.value, file)).pipe(Effect.option),
+    );
+    if (files.some((file) => Option.isNone(file) || file.value.type !== "File")) {
+      return yield* new TessVoiceBundleError({ reason: "incomplete-bundle" });
+    }
+  }
+
   const stageAppDir = path.join(stageRoot, "app");
   const stageResourcesDir = path.join(stageAppDir, "apps/desktop/resources");
   const distDirs = {
@@ -3906,6 +3939,9 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   // electron-builder is filtering out stageResourcesDir directory in the AppImage for production
   const stageProdResourcesDir = path.join(stageAppDir, "apps/desktop/prod-resources");
   yield* fs.copy(stageResourcesDir, stageProdResourcesDir);
+  if (Option.isSome(tessVoiceBundle)) {
+    yield* fs.copy(tessVoiceBundle.value, path.join(stageProdResourcesDir, "tess-voice"));
+  }
 
   const configuredMacPasskeySigning =
     options.platform === "mac" && options.signed
@@ -3994,6 +4030,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         : undefined,
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
+      Option.isSome(tessVoiceBundle),
     ),
     dependencies: stageDependencies,
     devDependencies: {

@@ -572,6 +572,28 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }),
   );
 
+  it.effect("includes the Tess voice payload only in signed macOS artifacts", () =>
+    Effect.gen(function* () {
+      const resource = { from: "apps/desktop/prod-resources/tess-voice", to: "tess-voice" };
+      const build = (signed: boolean, bundled: boolean) =>
+        createBuildConfig(
+          "mac",
+          "dmg",
+          "0.0.33",
+          signed,
+          false,
+          undefined,
+          undefined,
+          false,
+          undefined,
+          bundled,
+        );
+      assert.deepInclude((yield* build(true, true)).extraResources, resource);
+      assert.notDeepInclude((yield* build(false, true)).extraResources, resource);
+      assert.notDeepInclude((yield* build(true, false)).extraResources, resource);
+    }),
+  );
+
   it.effect("packages every platform with Node inspector flags off and run-as-Node left on", () =>
     Effect.gen(function* () {
       const fuses = (platform: "mac" | "linux" | "win", target: string, signed: boolean) =>

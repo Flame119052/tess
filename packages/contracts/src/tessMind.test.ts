@@ -81,3 +81,17 @@ describe("voice caps in the runtime settings", () => {
     expect(ram.voiceRamCapMb).toBe(768);
   });
 });
+
+const encodeRuntimeConfig = Schema.encodeSync(TessRuntimeConfig);
+const encodeVoicePatch = Schema.encodeSync(TessRuntimeConfigPatch);
+
+it("defaults the voice engine off for old settings and round-trips both keys", () => {
+  const previous = decodeRuntimeConfig({});
+  expect(previous.voiceEngineEnabled).toBe(false);
+  expect(previous.voiceEngineEntrypoint).toBe("");
+
+  const patch = { voiceEngineEnabled: true, voiceEngineEntrypoint: "/lab/tess.sh" };
+  expect(decodePatch(encodeVoicePatch(patch))).toEqual(patch);
+  const settings = { ...previous, ...patch };
+  expect(decodeRuntimeConfig(encodeRuntimeConfig(settings))).toEqual(settings);
+});
