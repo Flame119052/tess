@@ -7,9 +7,12 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
 import { DevinDriver } from "./driver.ts";
+import { resolveDevinExecutable } from "./executable.ts";
 import { devinUsageReader } from "./devinUsageScan.ts";
 import { devinQuotaWindows } from "./devinUsageLimits.ts";
 import {
@@ -66,6 +69,75 @@ const modeState = {
 } satisfies EffectAcpSchema.SessionModeState;
 
 describe("Devin driver", () => {
+  it.effect.each(["standalone", ".tess", ".t3"] as const)(
+    "keeps the pool wrapper with a %s Devin install",
+    (install) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped();
+        const pool = path.join(home, ".local", "bin", "devin-pool");
+        const cli =
+          install === "standalone"
+            ? path.join(home, ".local", "bin", "devin")
+            : path.join(
+                home,
+                install,
+                "tools",
+                "devin",
+                "3000.15.14",
+                "darwin-arm64",
+                "bin",
+                "devin",
+              );
+        for (const file of [cli, pool]) {
+          yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+          yield* fs.writeFileString(file, "");
+        }
+        assert.deepEqual(yield* resolveDevinExecutable({ binaryPath: "" }, home, "darwin"), {
+          command: pool,
+          versionCommand: cli,
+        });
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("retains the pooled models and options when ACP advertises a smaller catalog", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cacheDir = yield* fs.makeTempDirectoryScoped();
+      const input = {
+        cacheDir,
+        instanceId: ProviderInstanceId.make("devin-pooled"),
+        settings: DevinDriver.defaultConfig(),
+      };
+      const store = yield* makeDevinModelCatalogStore(input);
+      const full = normalizeDevinLiveConfiguration(configOptions, modeState);
+      yield* store.learn(full);
+      yield* store.learn(
+        normalizeDevinLiveConfiguration([
+          {
+            ...configOptions[0],
+            options: [configOptions[0].options[0]],
+          },
+        ]),
+      );
+      const reloaded = yield* makeDevinModelCatalogStore(input);
+      const state = yield* reloaded.get;
+      assert.deepEqual(
+        state.selectableModelIds,
+        full.models.map((model) => model.id),
+      );
+      assert.deepEqual(
+        state.modelOptions["swe-2-1"]?.map((option) => option.id),
+        ["thought_level", "speed"],
+      );
+      assert.deepEqual(
+        state.sharedOptions.map((option) => option.id),
+        ["_t3/session-mode"],
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it("owns Devin metadata, settings defaults, and the scan usage reader", () => {
     assert.equal(DevinDriver.driverKind, "devin");
     assert.deepEqual(DevinDriver.metadata, {

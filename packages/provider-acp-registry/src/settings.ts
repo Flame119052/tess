@@ -28,8 +28,8 @@ export const AcpRegistrySettings = makeProviderSettingsSchema(
       Schema.withDecodingDefault(Effect.succeed("")),
       Schema.annotateKey({
         title: "Registry agent ID",
-        description: "Agent identifier from the official ACP Registry, for example 'devin'.",
-        providerSettingsForm: { placeholder: "devin", clearWhenEmpty: "persist" },
+        description: "Agent identifier from the official ACP Registry, for example 'cline'.",
+        providerSettingsForm: { placeholder: "cline", clearWhenEmpty: "persist" },
       }),
     ),
     commandPath: TrimmedString.pipe(

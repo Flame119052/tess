@@ -208,7 +208,9 @@ export const DevinDriver: ProviderDriver<DevinSettings, DevinDriverEnv> = {
           snapshot.installed && snapshot.auth.status !== "unauthenticated"
             ? nativeProbe.pipe(
                 Effect.andThen(probeDevinLiveConfiguration(probeInput)),
-                Effect.tap((configuration) => modelCatalog.learn(configuration)),
+                Effect.tap((configurations) =>
+                  Effect.forEach(configurations, modelCatalog.learn, { discard: true }),
+                ),
                 Effect.andThen(publishCurrent),
                 Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                 Effect.provideService(SecureRandom.SecureRandom, random),
