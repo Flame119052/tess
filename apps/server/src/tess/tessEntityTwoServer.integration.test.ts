@@ -8,6 +8,9 @@ import * as NodeUtil from "node:util";
 import * as NodeURL from "node:url";
 
 import {
+  ORCHESTRATION_PROTOCOL_QUERY_PARAM,
+  ORCHESTRATION_PROTOCOL_VERSION,
+  WS_METHODS,
   TESS_ENTITY_HOSTS_PATH,
   TESS_ENTITY_HOST_APPROVE_PATH,
   TESS_ENTITY_HOST_UNAPPROVE_PATH,
@@ -378,6 +381,53 @@ async function api<A = unknown>(
   return payload as A;
 }
 
+async function updateSettings(server: RunningServer, patch: Record<string, unknown>) {
+  const { ticket } = await api<{ ticket: string }>(server, "/api/auth/websocket-ticket/rpc", {
+    method: "POST",
+  });
+  const url = new URL("/ws", server.origin);
+  url.protocol = "ws:";
+  url.searchParams.set(ORCHESTRATION_PROTOCOL_QUERY_PARAM, String(ORCHESTRATION_PROTOCOL_VERSION));
+  url.searchParams.set("wsTicket", ticket);
+  const socket = new WebSocket(url);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timeout = AbortSignal.timeout(10_000);
+      timeout.addEventListener("abort", () => reject(new Error("Settings RPC timed out.")), {
+        once: true,
+      });
+      socket.addEventListener("error", () => reject(new Error("Settings socket failed.")), {
+        once: true,
+      });
+      socket.addEventListener(
+        "open",
+        () => {
+          socket.send(
+            JSON.stringify({
+              _tag: "Request",
+              id: "1",
+              tag: WS_METHODS.serverUpdateSettings,
+              payload: { patch },
+              headers: [],
+            }),
+          );
+        },
+        { once: true },
+      );
+      socket.addEventListener("message", (event) => {
+        if (typeof event.data !== "string") return;
+        const message = JSON.parse(event.data) as { _tag: string; exit?: { _tag: string } };
+        if (message._tag === "Exit" && message.exit?._tag === "Success") resolve();
+        else if (message._tag === "Exit" || message._tag === "Defect") {
+          reject(new Error("Settings RPC failed."));
+        }
+      });
+    });
+  } finally {
+    socket.close();
+  }
+}
+
 const entityStatus = (server: RunningServer) =>
   api<TessEntityStatus>(server, TESS_ENTITY_STATUS_PATH);
 
@@ -578,50 +628,38 @@ describe("Tess entity two real servers", () => {
         await NodeFSP.readFile(targetSettingsPath, "utf8"),
       ) as Record<string, unknown>;
       const targetPreviewTunnel = targetInitialSettings.enablePreviewTunnel as boolean;
-      targetInitialSettings.tessEnvironmentOverrides = {
-        ttsRate: 0.85,
-        tessWakeWordSensitivity: "high",
-      };
-      await NodeFSP.writeFile(
-        targetSettingsPath,
-        `${JSON.stringify(targetInitialSettings, null, 2)}\n`,
-      );
+      await updateSettings(standby, {
+        tessEnvironmentOverrides: { ttsRate: 0.85, tessWakeWordSensitivity: "high" },
+      });
 
-      const activeSettingsPath = NodePath.join(active.home, "userdata/settings.json");
-      const activeSettings = JSON.parse(
-        await NodeFSP.readFile(activeSettingsPath, "utf8"),
-      ) as Record<string, unknown>;
-      activeSettings.ttsRate = 1.4;
-      activeSettings.tessWakeWordEnabled = true;
-      activeSettings.tessAutoSpeakResponses = false;
       const connectorKey = "integration-move-openai-key-9f27c1";
       const fixtureConnectorId = "migration-fixture";
       const fixtureConnectorKey = "fixture-connector-credential";
       const fixtureConnectorSlot = `tess-connector-${Buffer.from(fixtureConnectorId).toString("base64url")}-bearer-token`;
-      activeSettings.tessConnectors = [
-        {
-          id: fixtureConnectorId,
-          label: "Migration fixture",
-          transport: "http",
-          enabled: false,
-          capabilities: [],
-          toolAllowlist: [],
-          requiredSecrets: [],
-          args: [],
-          env: {},
-          url: "https://mcp.example.test/",
-          headers: {},
-          auth: { type: "bearer", token: fixtureConnectorKey },
-          createdAt: "2026-01-01T00:00:00Z",
-          updatedAt: "2026-01-01T00:00:00Z",
-        },
-      ];
-      const existingTessRuntime =
-        typeof activeSettings.tessRuntime === "object" && activeSettings.tessRuntime !== null
-          ? (activeSettings.tessRuntime as Record<string, unknown>)
-          : {};
-      activeSettings.tessRuntime = { ...existingTessRuntime, apiKey: connectorKey };
-      await NodeFSP.writeFile(activeSettingsPath, `${JSON.stringify(activeSettings, null, 2)}\n`);
+      await updateSettings(active, {
+        ttsRate: 1.4,
+        tessWakeWordEnabled: true,
+        tessAutoSpeakResponses: false,
+        tessRuntime: { apiKey: connectorKey },
+        tessConnectors: [
+          {
+            id: fixtureConnectorId,
+            label: "Migration fixture",
+            transport: "http",
+            enabled: false,
+            capabilities: [],
+            toolAllowlist: [],
+            requiredSecrets: [],
+            args: [],
+            env: {},
+            url: "https://mcp.example.test/",
+            headers: {},
+            auth: { type: "bearer", token: fixtureConnectorKey },
+            createdAt: "2026-01-01T00:00:00Z",
+            updatedAt: "2026-01-01T00:00:00Z",
+          },
+        ],
+      });
       const connectorSecretName = tessRuntimeSecretName("apiKey");
       await waitFor("the connector key to enter the active host secret store", async () => {
         try {
@@ -663,11 +701,16 @@ describe("Tess entity two real servers", () => {
       });
       expect(moved.status.activeHostId).toBe(targetHostId);
 
-      await waitFor("both servers to agree on the moved owner", async () => {
-        const a = await entityStatus(imac);
-        const b = await entityStatus(vps);
-        return a.activeHostId === targetHostId && b.activeHostId === targetHostId ? true : null;
-      });
+      const [sourceStatus, targetStatus] = await Promise.all([
+        entityStatus(active),
+        entityStatus(standby),
+      ]);
+      for (const status of [moved.status, sourceStatus, targetStatus]) {
+        expect(status).toMatchObject({
+          activeHostId: targetHostId,
+          migration: { phase: "completed", targetHostId },
+        });
+      }
       const targetSettings = await waitFor(
         "Tess settings to arrive on the move target",
         async () => {
