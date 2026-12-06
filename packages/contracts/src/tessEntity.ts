@@ -509,6 +509,10 @@ export const TessEntityKernelDatabaseSnapshot = Schema.Struct({
 export type TessEntityKernelDatabaseSnapshot = typeof TessEntityKernelDatabaseSnapshot.Type;
 
 /** A file beneath Tess's durable state directory, encoded for snapshot/log shipping. */
+// Total byte cap for the home files a migration snapshot can carry. Capture enforces it,
+// and the offline merge validates the union against it before mutating anything.
+export const TESS_ENTITY_HOME_TOTAL_LIMIT_BYTES = 24 * 1024 * 1024;
+
 export const TessEntityArtifact = Schema.Struct({
   path: TrimmedNonEmptyString.check(Schema.isMaxLength(500)),
   sha256: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),

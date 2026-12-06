@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDateInEffect:off -- migration artifacts are byte-for-byte files, so their checksums use Node crypto.
 import {
+  TESS_ENTITY_HOME_TOTAL_LIMIT_BYTES,
   TESS_ENTITY_PERSONALITY_ARTIFACTS,
   TESS_ENTITY_VOICE_STORE_ARTIFACT_PREFIX,
   type TessEntityArtifact,
@@ -63,7 +64,6 @@ const safeArtifactPath = (value: string) =>
 
 const HOME_ARTIFACT_PREFIX = "home/";
 const HOME_FILE_LIMIT_BYTES = 8 * 1024 * 1024;
-const HOME_TOTAL_LIMIT_BYTES = 24 * 1024 * 1024;
 
 const localOnlyHomeEntry = (name: string) =>
   name === "scratch" ||
@@ -159,7 +159,7 @@ export const prepareRestoredTessHome = (homeRoot: string, incoming: ReadonlySet<
       for (const relative of managed) {
         const source = NodePath.join(homeRoot, relative);
         const size = NodeFS.lstatSync(source).size;
-        if (backedUpBytes + size > HOME_TOTAL_LIMIT_BYTES) break;
+        if (backedUpBytes + size > TESS_ENTITY_HOME_TOTAL_LIMIT_BYTES) break;
         const destination = NodePath.join(staged, relative);
         NodeFS.mkdirSync(NodePath.dirname(destination), { recursive: true });
         NodeFS.copyFileSync(source, destination, NodeFS.constants.COPYFILE_FICLONE);
@@ -277,7 +277,7 @@ export const layerRuntimeStateProvider = Layer.effect(
       }
       const voiceStoreRoot = path.join(tessDir, "voice-stores");
       const voiceStoreFiles = yield* Effect.try({
-        try: () => listManagedFiles(voiceStoreRoot, HOME_TOTAL_LIMIT_BYTES),
+        try: () => listManagedFiles(voiceStoreRoot, TESS_ENTITY_HOME_TOTAL_LIMIT_BYTES),
         catch: (cause) => providerError("capture", cause),
       });
       for (const relativePath of voiceStoreFiles) {
@@ -288,7 +288,7 @@ export const layerRuntimeStateProvider = Layer.effect(
       }
       const homeRoot = tessHomeRootFor(config.baseDir);
       const homeFiles = yield* Effect.try({
-        try: () => listManagedFiles(homeRoot, HOME_TOTAL_LIMIT_BYTES),
+        try: () => listManagedFiles(homeRoot, TESS_ENTITY_HOME_TOTAL_LIMIT_BYTES),
         catch: (cause) => providerError("capture", cause),
       });
       for (const relativePath of homeFiles) {

@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off effectFnOpportunity:off -- the migration state machine closes over one scoped store/transport pair.
 import {
+  TESS_ENTITY_HOME_TOTAL_LIMIT_BYTES,
   emptyTessEntityPortableState,
   tessEntityMachineReady,
   type TessEntityActivateRequest,
@@ -1031,6 +1032,22 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         reason: "The offline branch is already represented.",
       } satisfies TessEntityMergeOfflineResponse;
     }
+    // Validate before mutating anything: if the union of disjoint home artifacts exceeds the
+    // 24 MiB capture cap, restoring would rewrite the active home and every recapture would
+    // then fail forever. Rejecting as a terminal no-op (accepted, no merged sequence) drops
+    // the batch so the peer stops retrying it.
+    const mergedHomeBytes = merged.artifacts
+      .filter((artifact) => artifact.path.startsWith("home/"))
+      .reduce((total, artifact) => total + Math.ceil((artifact.bytesBase64.length * 3) / 4), 0);
+    if (mergedHomeBytes > TESS_ENTITY_HOME_TOTAL_LIMIT_BYTES) {
+      return {
+        accepted: true,
+        mergedSequence: null,
+        reason:
+          "The offline branch is too large to merge without exceeding the home snapshot limit.",
+      } satisfies TessEntityMergeOfflineResponse;
+    }
+
     // Offline branches never contribute settings or the kernel database, and the committed
     // capture is only a snapshot: restoring it would overwrite writes that landed after the
     // capture and garbage-collect the secrets the settings snapshot references.

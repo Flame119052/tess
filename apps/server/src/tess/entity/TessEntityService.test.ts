@@ -1097,6 +1097,58 @@ describe("TessEntityService", () => {
       ),
   );
 
+  it.effect(
+    "rejects an offline merge whose artifact union exceeds the home cap without mutating",
+    () =>
+      withCluster((cluster) =>
+        Effect.gen(function* () {
+          const imac = cluster.byId("imac");
+          yield* imac.service.recoverNow;
+          yield* imac.service.setMembership({
+            voters: ["imac", "vps"],
+            reason: "Merge two formerly independent machines.",
+          });
+          const bigArtifact = (path: string, sizeBytes: number) => ({
+            path,
+            sha256: "a".repeat(64),
+            bytesBase64: Buffer.alloc(sizeBytes, 1).toString("base64"),
+            updatedAt: "1970-01-01T00:00:00.000Z",
+          });
+          // Each home fits the 24 MiB capture cap alone; their disjoint union does not.
+          const committed = {
+            ...portable("committed mind"),
+            artifacts: [bigArtifact("home/a.bin", 13 * 1024 * 1024)],
+          };
+          yield* Ref.set(imac.provider.state, committed);
+          const before = yield* Ref.get(imac.provider.state);
+          const response = yield* imac.service.peerMergeOfflineChanges({
+            batchId: "offline-batch-oversize",
+            sourceHostId: "vps",
+            createdAt: "1970-01-01T00:00:00.000Z",
+            changes: [
+              {
+                sequence: 1,
+                generation: 1,
+                hostId: "vps",
+                createdAt: "1970-01-01T00:00:00.000Z",
+                kind: "state",
+                state: {
+                  ...portable("offline divergent"),
+                  artifacts: [bigArtifact("home/b.bin", 13 * 1024 * 1024)],
+                },
+              },
+            ],
+          });
+          expect(response.accepted).toBe(true);
+          expect(response.mergedSequence).toBeNull();
+          expect(response.reason).toContain("too large");
+          // No mutation: the active home is byte-identical to before the merge attempt.
+          const after = yield* Ref.get(imac.provider.state);
+          expect(after).toEqual(before);
+        }),
+      ),
+  );
+
   it.effect("waits for local recovery to finish before moving to a named machine", () =>
     withCluster((cluster) =>
       Effect.gen(function* () {
