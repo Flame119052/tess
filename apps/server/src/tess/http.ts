@@ -2291,11 +2291,27 @@ interface TailscaleTessProbe {
 
 const decodeEnvironmentDescriptor = Schema.decodeUnknownEffect(ExecutionEnvironmentDescriptor);
 
-export const tailscaleTessProbeBaseUrls = (node: {
-  readonly tailscaleName: string;
-}): ReadonlyArray<string> => {
+export const tailscaleTessProbeBaseUrls = (
+  node: {
+    readonly tailscaleName: string;
+  },
+  probePortsRaw: string | undefined = process.env.TESS_ENTITY_TAILSCALE_PROBE_PORTS ??
+    process.env.T3_TESS_TAILSCALE_PROBE_PORTS,
+): ReadonlyArray<string> => {
   const name = node.tailscaleName.trim().replace(/\.$/u, "").toLowerCase();
   if (!name.includes(".")) return [];
+  const configured = probePortsRaw?.trim();
+  if (configured) {
+    const urls: string[] = [];
+    const seen = new Set<number>();
+    for (const part of configured.split(",")) {
+      const port = Number(part.trim());
+      if (!Number.isInteger(port) || port < 1 || port > 65535 || seen.has(port)) continue;
+      seen.add(port);
+      urls.push(port === 443 ? `https://${name}` : `http://${name}:${port}`);
+    }
+    if (urls.length > 0) return urls;
+  }
   // Tailscale Serve terminates TLS at the node name. The plain-http candidates never leave
   // WireGuard, and using the MagicDNS hostname (rather than a raw 100.x address) is also what
   // PeerLinks accepts as an encrypted tailnet route.
@@ -2374,8 +2390,9 @@ const tailnetHost = (input: {
 const enrollTailscaleNode = Effect.fn("TessHttp.enrollTailscaleNode")(function* (
   entity: TessEntityServiceModule.TessEntityService["Service"],
   node: TailscalePeerNode,
+  existingProbe?: TailscaleTessProbe,
 ) {
-  const probe = yield* probeTailscaleTess(node);
+  const probe = existingProbe ?? (yield* probeTailscaleTess(node));
   if (probe === null) return { host: null, membership: null, probe: null } as const;
   const host = tailnetHost({ node, probe });
   yield* entity.registerHost(host);
@@ -2830,7 +2847,7 @@ const entityTailscalePairRoute = (
           peerEnrolled = Option.isSome(enrollAckDecoded) && enrollAckDecoded.value.enrolled;
         }
 
-        const enrolled = yield* enrollTailscaleNode(entity, node);
+        const enrolled = yield* enrollTailscaleNode(entity, node, probe);
         if (enrolled.host === null) {
           return HttpServerResponse.jsonUnsafe(
             { error: "tess_not_running", install: installHint(node) },

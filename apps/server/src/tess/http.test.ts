@@ -624,6 +624,18 @@ describe("Tailscale Tess discovery", () => {
       "http://paperclip-vps.tail56a61a.ts.net:13773",
     ]);
   });
+
+  it("limits probing to configured ports when TESS_ENTITY_TAILSCALE_PROBE_PORTS is set", () => {
+    expect(
+      TessHttp.tailscaleTessProbeBaseUrls(
+        { tailscaleName: "paperclip-vps.tail56a61a.ts.net." },
+        "18773, 443, invalid, 18773",
+      ),
+    ).toEqual([
+      "http://paperclip-vps.tail56a61a.ts.net:18773",
+      "https://paperclip-vps.tail56a61a.ts.net",
+    ]);
+  });
 });
 
 describe("Tess runtime routes", () => {
