@@ -74,7 +74,7 @@ export const buildInitialDevinProviderSnapshot = Effect.fn(
     auth: { status: "unknown" },
     message: settings.enabled
       ? "Checking Devin CLI availability..."
-      : "Devin is disabled in T3 Code settings.",
+      : "Devin is disabled in Tess settings.",
   });
 });
 
@@ -124,7 +124,7 @@ export const checkDevinProviderStatus = Effect.fn("checkDevinProviderStatus")(fu
       version: null,
       status: "warning",
       auth: { status: "unknown" },
-      message: "Devin is disabled in T3 Code settings.",
+      message: "Devin is disabled in Tess settings.",
     });
   }
 

@@ -15,7 +15,7 @@ it.effect.each(["t3code", "T3 Code (Alpha)"])(
       const path = yield* Path.Path;
       const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-v2-profile-" });
       const source = path.join(directory, sourceName);
-      const destination = path.join(directory, "t3code-v2");
+      const destination = path.join(directory, "tess-v2");
       const state = '{"os_crypt":{"encrypted_key":"test-encrypted-key"}}';
       yield* fs.makeDirectory(path.join(directory, "T3 Code (Alpha)"), { recursive: true });
       yield* fs.makeDirectory(path.join(source, "IndexedDB"), { recursive: true });
@@ -40,6 +40,123 @@ it.effect.each(["t3code", "T3 Code (Alpha)"])(
         "existing V2 state",
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("renames a valid t3code-v2 profile to tess-v2 without copying it", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-profile-rename-" });
+    const previous = path.join(directory, "t3code-v2");
+    const destination = path.join(directory, "tess-v2");
+    yield* fs.makeDirectory(path.join(previous, "Local Storage", "leveldb"), { recursive: true });
+    yield* fs.writeFileString(path.join(previous, "Local State"), "encrypted-key");
+    yield* fs.writeFileString(
+      path.join(previous, "Local Storage", "leveldb", "000003.log"),
+      "local-storage",
+    );
+
+    const resolved = yield* resolveUserDataPath({
+      appDataDirectory: directory,
+      isDevelopment: false,
+      platform: "darwin",
+    });
+
+    assert.equal(resolved, destination);
+    assert.equal(yield* fs.realPath(previous), yield* fs.realPath(destination));
+    assert.equal(yield* fs.readFileString(path.join(destination, "Local State")), "encrypted-key");
+    assert.equal(
+      yield* fs.readFileString(path.join(destination, "Local Storage", "leveldb", "000003.log")),
+      "local-storage",
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("uses the valid old profile when a fresh empty tess-v2 profile already exists", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-profile-collision-" });
+    const previous = path.join(directory, "t3code-v2");
+    const destination = path.join(directory, "tess-v2");
+    yield* fs.makeDirectory(destination, { recursive: true });
+    yield* fs.makeDirectory(path.join(previous, "Local Storage"), { recursive: true });
+    yield* fs.writeFileString(path.join(previous, "Local State"), "real-profile");
+
+    const resolved = yield* resolveUserDataPath({
+      appDataDirectory: directory,
+      isDevelopment: false,
+      platform: "darwin",
+    });
+
+    assert.equal(resolved, destination);
+    assert.equal(yield* fs.realPath(previous), yield* fs.realPath(destination));
+    assert.equal(yield* fs.readFileString(path.join(destination, "Local State")), "real-profile");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("keeps both real profiles untouched when tess-v2 is already valid", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-profile-both-valid-" });
+    const previous = path.join(directory, "t3code-v2");
+    const destination = path.join(directory, "tess-v2");
+    yield* fs.makeDirectory(previous, { recursive: true });
+    yield* fs.makeDirectory(destination, { recursive: true });
+    yield* fs.writeFileString(path.join(previous, "Local State"), "old-profile");
+    yield* fs.writeFileString(path.join(destination, "Local State"), "new-profile");
+
+    const resolved = yield* resolveUserDataPath({
+      appDataDirectory: directory,
+      isDevelopment: false,
+      platform: "darwin",
+    });
+
+    assert.equal(resolved, destination);
+    assert.equal(yield* fs.readFileString(path.join(previous, "Local State")), "old-profile");
+    assert.equal(yield* fs.readFileString(path.join(destination, "Local State")), "new-profile");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("renames the t3code-dev profile to tess-dev", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-dev-profile-rename-" });
+    const previous = path.join(directory, "t3code-dev");
+    const destination = path.join(directory, "tess-dev");
+    yield* fs.makeDirectory(previous, { recursive: true });
+    yield* fs.writeFileString(path.join(previous, "Local State"), "dev-profile");
+
+    const resolved = yield* resolveUserDataPath({
+      appDataDirectory: directory,
+      isDevelopment: true,
+      platform: "darwin",
+    });
+
+    assert.equal(resolved, destination);
+    assert.equal(yield* fs.realPath(previous), yield* fs.realPath(destination));
+    assert.equal(yield* fs.readFileString(path.join(destination, "Local State")), "dev-profile");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("uses tess-dev instead of the legacy spaced development profile", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-dev-profile-name-" });
+    yield* fs.makeDirectory(path.join(directory, "T3 Code (Dev)"), { recursive: true });
+
+    const resolve = resolveUserDataPath({
+      appDataDirectory: directory,
+      isDevelopment: true,
+      platform: "darwin",
+    });
+
+    assert.equal(yield* resolve, path.join(directory, "tess-dev"));
+    assert.equal(yield* resolve, path.join(directory, "tess-dev"));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 const gpuCacheDirectories = [
@@ -98,7 +215,7 @@ it.effect("keeps GPU caches built on the first launch of a fresh install", () =>
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const appData = yield* fs.makeTempDirectoryScoped({ prefix: "t3-v2-fresh-" });
-    const userDataPath = path.join(appData, "t3code-v2");
+    const userDataPath = path.join(appData, "tess-v2");
 
     yield* clearStaleGpuCaches({ userDataPath, electronVersion: "44.10.1" });
     yield* fs.makeDirectory(path.join(userDataPath, "GPUCache"));

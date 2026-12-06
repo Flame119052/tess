@@ -130,7 +130,7 @@ export const CHATGPT_WORKSPACE_USAGE_LIMIT_CODE =
   "subscription_sharing_workplace_individual_usage_limit_exceeded";
 /** OpenAI's partner guidelines fix this wording; the user sends it to their admin themselves. */
 export const CHATGPT_WORKSPACE_ADMIN_REQUEST =
-  "I've reached the limit for using my ChatGPT plan in T3 Code. Could you increase our workspace's usage limits so I can continue?\n\nGo to admin.openai.com → Workspace → Usage limits. Thank you!";
+  "I've reached the limit for using my ChatGPT plan in Tess. Could you increase our workspace's usage limits so I can continue?\n\nGo to admin.openai.com → Workspace → Usage limits. Thank you!";
 
 export function usesChatGptSharing(provider: ServerProvider | null | undefined): boolean {
   return provider?.auth.status === "authenticated" && provider.auth.subscriptionSharing === true;
@@ -980,6 +980,11 @@ export function isUsageLimitsCommand(prompt: string): boolean {
   return prompt.trim().toLowerCase() === "/usage-limits";
 }
 
+// A hub that could not be read may route any driver. An HTTP quota source never lists accounts
+// here, so its failure says nothing about which providers have limits.
+const unreadableHub = (source: UsageLimitSourceSnapshots[number]) =>
+  source.kind === "cliproxy" && source.error !== undefined && source.accounts.length === 0;
+
 export function hasProviderUsageLimits(
   driver: ServerProvider["driver"],
   providers: readonly ServerProvider[],
@@ -991,8 +996,7 @@ export function hasProviderUsageLimits(
     ) ||
     sources.some(
       (source) =>
-        source.accounts.some((account) => account.driver === driver) ||
-        (source.error !== undefined && source.accounts.length === 0),
+        source.accounts.some((account) => account.driver === driver) || unreadableHub(source),
     )
   );
 }
@@ -1004,9 +1008,7 @@ export function sameUsageLimitCommandCoverage(
   const coverage = (sources: UsageLimitSourceSnapshots) =>
     new Set(
       sources.flatMap((source) =>
-        source.error !== undefined && source.accounts.length === 0
-          ? ["*"]
-          : source.accounts.map((account) => String(account.driver)),
+        unreadableHub(source) ? ["*"] : source.accounts.map((account) => String(account.driver)),
       ),
     );
   const before = coverage(previous);
@@ -1023,9 +1025,7 @@ export function withUsageLimitsCommands(
     ...providersWithLimits(providers).map(usageLimitDriver),
     ...sources.flatMap((source) => source.accounts.map((account) => account.driver)),
   ]);
-  const unreadableSource = sources.some(
-    (source) => source.error !== undefined && source.accounts.length === 0,
-  );
+  const unreadableSource = sources.some(unreadableHub);
   return providers.map((provider) => {
     if (!unreadableSource && !supportedDrivers.has(usageLimitDriver(provider))) return provider;
     const commands = (items: readonly ServerProviderSlashCommand[]) => [

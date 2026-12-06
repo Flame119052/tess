@@ -1,24 +1,24 @@
 # Keyboard focus
 
-Navigate T3 Code's workspace, sidebar, and settings entirely from the keyboard on web and desktop. See [Keybindings](./keybindings.md) to customize shortcuts.
+Use your keyboard to move between the sidebar, workspace, and settings on web or desktop. [Change keybindings](./keybindings.md)
 
 ## Move between workspace areas
 
-Press `F6` or `Shift+F6` to cycle between visible workspace areas—the Threads sidebar, conversation, composer, and open panels (or the section list and content pane in Settings). Each area remembers its last focused control, and hidden areas are skipped.
+Use `F6` or `Shift+F6` to step through visible areas, including the sidebar, conversation, composer, and panels, or the list and content in Settings. Each area remembers its last control.
 
-In a web browser, plain `F6` may focus the browser toolbar. Use `mod+F6` and `mod+Shift+F6` instead (`Cmd` on macOS, `Ctrl` elsewhere), or run **Focus Next / Previous Workspace Area** from the command palette.
+If `F6` goes to the browser toolbar, use `mod+F6` or `mod+Shift+F6` with Command on macOS or Control elsewhere. The palette offers **Focus Next / Previous Workspace Area**.
 
 ## Browse threads and settings
 
-- `Tab`: Moves through each thread row and its actions.
-- `Up` / `Down`: Moves between threads (or Settings sections) without opening them.
-- `Enter`: Opens the focused thread or toggles a group.
-- `Right` / `Left`: Expands and collapses groups.
-- `F2`: Renames the focused thread.
-- `Shift+F10` (or Context Menu key): Opens the focused thread's menu (`Esc` closes it).
+- Press `Tab` to move across a thread row and its actions.
+- Use `Up` or `Down` to focus a thread or Settings section without opening it.
+- Press `Enter` to open the focused thread or toggle the group.
+- Press `Right` to expand a group or `Left` to collapse it.
+- Press `F2` to rename the focused thread.
+- Open the focused row's menu with `Shift+F10` or the Context Menu key. Press `Esc` to close it.
 
 ## Focus behavior
 
-- Closing the command palette returns focus to the composer in chat (or the previous control elsewhere).
-- While the command palette or model picker is open, number shortcuts select its entries instead of switching threads.
-- If you resume typing in the composer while a terminal is starting, the composer keeps focus when the terminal finishes loading.
+- Close the palette to return to the composer or the previous control.
+- When the palette or model picker is open, number keys select its entries. Otherwise their thread shortcuts apply.
+- If you resume typing while a terminal loads, focus stays in the composer once the terminal is ready.

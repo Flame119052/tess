@@ -14,6 +14,7 @@ import {
   RunId,
   ThreadId,
   type AntigravitySettings,
+  type ProviderInstallState,
   type ServerProvider,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -150,12 +151,14 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     failResolution: boolean;
     beforeAcquire: Effect.Effect<void>;
     latestVersion: string | null;
+    installedVersion: string | null;
     updateChecks: number;
   } = {
     selected: first,
     failResolution: false,
     beforeAcquire: Effect.void,
     latestVersion: null,
+    installedVersion: null,
     updateChecks: 0,
   };
   const acquisitions: Array<{ binaryPath: string | undefined; path: string | undefined }> = [];
@@ -174,22 +177,28 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     handle: ChildProcessSpawner.ChildProcessHandle;
   }> = [];
 
+  const installState = (phase: ProviderInstallState["phase"]): ProviderInstallState => ({
+    driver: ProviderDriverKind.make("antigravity"),
+    operationId: phase === "idle" ? null : "fixture-install",
+    phase,
+    downloadedBytes: 0,
+    totalBytes: null,
+    version: controls.latestVersion,
+    installedVersion: phase === "succeeded" ? controls.latestVersion : controls.installedVersion,
+    canRemove: false,
+    message: null,
+  });
   const layerInstallation = Layer.mock(AntigravityInstallation.AntigravityInstallation)({
     managedDirectory: root,
     checkForUpdate: Effect.sync(() => {
       controls.updateChecks += 1;
     }),
-    state: Effect.sync(() => ({
-      driver: ProviderDriverKind.make("antigravity"),
-      operationId: null,
-      phase: "idle" as const,
-      downloadedBytes: 0,
-      totalBytes: null,
-      version: controls.latestVersion,
-      installedVersion: null,
-      canRemove: false,
-      message: null,
-    })),
+    invalidateUpdateCheck: Effect.void,
+    state: Effect.sync(() => installState("idle")),
+    start: Effect.sync(() => installState("downloading")),
+    changes: Stream.fromIterable(["downloading", "verifying", "succeeded"] as const).pipe(
+      Stream.map(installState),
+    ),
     compatibility: (version) =>
       Effect.succeed(
         resolveProviderCompatibility(
@@ -347,7 +356,7 @@ const layerTest = ProviderHostLive.layer.pipe(
 );
 
 it.layer(layerTest)("AntigravityDriver", (it) => {
-  it.effect("uses the Antigravity release check as the manual latest-version source", () =>
+  it.effect("waits for the built-in installer when the executable is selected automatically", () =>
     Effect.gen(function* () {
       const h = yield* makeHarness();
       h.controls.latestVersion = "1.5.22";
@@ -355,12 +364,15 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
 
       expect(yield* resolveLatestProviderVersion(capabilities)).toBe("1.5.22");
       expect(h.controls.updateChecks).toBe(1);
-      expect(capabilities.update).toBeNull();
+      expect(capabilities.selfUpdate?.command).toBe("antigravity install");
+      if (capabilities.selfUpdate) {
+        expect(yield* capabilities.selfUpdate.run).toMatchObject({ exitCode: 0 });
+      }
     }),
   );
 
   it.effect.skipIf(windowsHost)(
-    "publishes the Antigravity release check as a manual version advisory",
+    "offers the built-in updater for an older automatically selected CLI",
     () =>
       Effect.gen(function* () {
         const h = yield* makeHarness();
@@ -374,17 +386,43 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         yield* h.refresh();
         const snapshot = yield* Fiber.join(published);
 
-        expect(Option.isSome(snapshot)).toBe(true);
-        if (Option.isSome(snapshot)) {
-          expect(snapshot.value.versionAdvisory).toMatchObject({
-            status: "behind_latest",
-            currentVersion: "1.5.12",
-            latestVersion: "1.5.22",
-            canUpdate: false,
-            updateCommand: null,
-          });
-        }
+        expect(Option.getOrThrow(snapshot).versionAdvisory).toMatchObject({
+          status: "behind_latest",
+          currentVersion: "1.5.12",
+          latestVersion: "1.5.22",
+          canUpdate: true,
+        });
       }),
+  );
+
+  it.effect("offers a managed replacement when the active Antigravity build cannot start", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      h.controls.installedVersion = "2.0.0";
+      h.controls.latestVersion = "1.5.22";
+      h.controls.failResolution = true;
+      const published = yield* h.instance.snapshot.streamChanges.pipe(
+        Stream.filter((snapshot) => snapshot.versionAdvisory?.status === "behind_latest"),
+        Stream.runHead,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* h.instance.snapshot.refresh;
+      const snapshot = Option.getOrThrow(yield* Fiber.join(published));
+      expect(snapshot).toMatchObject({
+        installed: true,
+        installedVersion: "2.0.0",
+        versionAdvisory: { latestVersion: "1.5.22", canUpdate: true },
+      });
+    }),
+  );
+
+  it.effect("keeps a custom Antigravity executable manual", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ config: { binaryPath: "/opt/agy" } });
+      const capabilities = yield* h.instance.snapshot.resolveMaintenance();
+      expect(capabilities.selfUpdate).toBeUndefined();
+      expect(capabilities.installPath).toBe("/opt/agy");
+    }),
   );
 
   it.effect.skipIf(windowsHost)(
@@ -636,7 +674,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
             yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
           }),
         ).pipe(Effect.flip);
-        const message = `Antigravity 1.4.5 does not work with this T3 Code release. Update the Antigravity executable at ${old.executablePath} to >=1.5.12 <2, then retry.`;
+        const message = `Antigravity 1.4.5 does not work with this Tess release. Update the Antigravity executable at ${old.executablePath} to >=1.5.12 <2, then retry.`;
         expect(knownProviderFailureMessage(error)).toBe(message);
         expect((yield* h.refresh().pipe(Effect.flip)).detail).toBe(message);
         const methods = (yield* h.readRequests).map((request) => request.method);

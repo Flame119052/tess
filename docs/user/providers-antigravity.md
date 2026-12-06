@@ -1,20 +1,20 @@
 # Antigravity
 
-T3 Code runs Google's official Antigravity ACP agent on your selected environment, with a T3-managed CLI installation and sign-in separate from your terminal or IDE.
+Tess runs Google's Antigravity ACP agent on the selected environment and can manage its runtime and sign-in separately from your shell or IDE.
 
 ## Set up Antigravity
 
-1. Open **Settings → Providers** (web or desktop), choose your environment, and enable **Antigravity**.
-2. Install the managed runtime (requires 1.25+ GiB free disk space; supports macOS Apple Silicon/Intel, Linux x64/ARM64 glibc/musl, and Windows x64/ARM64).
-3. Click **Sign in** and complete browser sign-in. Wait for T3 Code to confirm access and load models. (Once installed, you can also sign in from mobile.)
+1. Pick a host in **Settings → Providers** on desktop or web and turn on **Antigravity**.
+2. Install the managed runtime with at least 1.25 GiB available. It supports Apple Silicon or Intel macOS, x64 or ARM64 Linux with glibc or musl, and x64 or ARM64 Windows.
+3. Select **Sign in**, finish in the browser, and wait for the provider card to list models. Once installed, you can also sign in from mobile.
 
-- **Remote sign-in**: Paste the temporary code (or full URL) from Google's completion page into T3 Code's code field.
-- **Manual binary**: Install [Antigravity CLI](https://antigravity.google/docs/getting-started) and set **Binary path** to `agy`. Leave blank to use the managed runtime (or `PATH`).
-- **Updates**: Click **Update Antigravity** in provider settings. T3 Code requires Antigravity **1.5+** (1.5.12+ recommended); running threads finish on their original runtime.
+- For remote sign-in, paste Google's temporary code or full completion URL into the code field.
+- To use the [Antigravity CLI](https://antigravity.google/docs/getting-started) you installed, set **Binary path** to `agy`. Leave it blank to use the managed runtime or find the CLI on the server's `PATH`.
+- Update with **Update Antigravity**. Tess needs 1.5 or newer and recommends at least 1.5.12. Active threads keep their original runtime until they finish.
 
 ### Sign-in methods
 
-Choose **Sign-in method** in the Antigravity instance settings:
+Configure the instance's **Sign-in method**.
 
 | Method                         | Credentials                                                             |
 | ------------------------------ | ----------------------------------------------------------------------- |
@@ -23,26 +23,26 @@ Choose **Sign-in method** in the Antigravity instance settings:
 | **Gemini API key**             | API key (no browser required)                                           |
 | **Agent Platform / Vertex AI** | API key, or GCP project + location with Application Default Credentials |
 
-API keys are stored outside `settings.json`, and ambient `GEMINI_API_KEY` / Google env vars do not override the instance's configured method.
+API keys live outside `settings.json`. `GEMINI_API_KEY` and Google variables in the host's environment do not replace the configured sign-in method.
 
 ## Models, planning, and goals
 
-- Models (including Claude and GPT when included in your plan) and thinking levels come from your Antigravity account.
-- Use `/plan` for planning, `/compact` to summarize (if supported by your runtime), or `/clear` for a fresh session.
-- **Edit from here** starts a fresh Antigravity session with the kept conversation history.
-- **Native goals**: Send `/goal <objective>` when supported by your runtime. Use **Stop** to interrupt, then tell Antigravity to stop pursuing it before starting new work (`pause`/`resume`/`clear` are not supported).
-- **Subagents**: Batched subagent activity is inspectable read-only via **Subagent work** (**Work** on mobile).
-- Antigravity creates empty `.gemini/skills` and `.agents/skills` directories in workspaces on start (untracked by Git).
+- The account supplies models and thinking levels. Claude and GPT appear when included in the plan.
+- Send `/plan` for planning, `/compact` to summarize where supported, or `/clear` to start a new session.
+- **Edit from here** starts a new session with the retained conversation.
+- Send `/goal <objective>` with a runtime that supports goals. To interrupt, click **Stop**, then ask Antigravity to stop pursuing the goal. Goal pause, resume, and clear are unavailable.
+- Inspect batched subagents in **Subagent work** or **Work** on mobile. The activity is read-only.
+- On startup, Antigravity may leave empty, untracked `.gemini/skills` and `.agents/skills` folders.
 
 ### Skills and attachments
 
-- **Project skills**: Loaded in priority order from `.gemini/skills`, `.agents/skills`, then `.agent/skills`.
-- **Global skills**: Loaded from `~/.gemini/config/skills` or `~/.gemini/antigravity-cli/skills` (list `~/.agents/skills` in `~/.gemini/config/skills.json` or `.agents/skills.json` to include it).
-- **Attachments**: Images and audio go directly to the model; PDFs and text files load as documents; videos and other files pass a saved file path (supported videos go natively to Gemini models).
+- Search order for project skills is `.gemini/skills`, `.agents/skills`, and `.agent/skills`.
+- Global skills come from `~/.gemini/config/skills` or `~/.gemini/antigravity-cli/skills`. To add `~/.agents/skills`, list it in `~/.gemini/config/skills.json` or `.agents/skills.json`.
+- Images and audio go directly to the model, PDFs and text are documents, and other files use their saved paths. Supported video goes directly to Gemini.
 
 ## Multiple accounts and removal
 
-Add a separate Antigravity instance in **Settings → Providers** for each Google account (runtimes are shared on disk).
+Create a distinct instance for each Google account under **Settings → Providers**. Instances can share one installed runtime.
 
 | Action                              | Effect                                                                  |
 | ----------------------------------- | ----------------------------------------------------------------------- |
@@ -52,6 +52,6 @@ Add a separate Antigravity instance in **Settings → Providers** for each Googl
 
 ## Usage and troubleshooting
 
-- Check 5-hour and weekly Gemini / shared Claude & GPT quotas under **Usage → Limits**.
-- Use **Refresh provider status** (web/desktop) or **Refresh models** (mobile) to reload models and access.
-- For `SUBSCRIPTION_REQUIRED` or account restriction errors, see [Google's account plans](https://antigravity.google/docs/plans).
+- Look under **Usage → Limits** for five-hour and weekly Gemini limits and shared Claude or GPT limits.
+- Refresh the model list and access with **Refresh provider status** on web or desktop, or **Refresh models** on mobile.
+- If you see `SUBSCRIPTION_REQUIRED` or a restriction, check [Google's account plans](https://antigravity.google/docs/plans).

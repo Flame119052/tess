@@ -1,17 +1,17 @@
 # Import browser sessions
 
-Import cookies from another browser into the desktop app's [preview browser](./browser.md) so you can reuse existing signed-in sessions.
+Copy cookies into a desktop [preview browser](./browser.md) profile to reuse site sign-ins.
 
 ## Import a profile
 
-1. Close the source browser.
-2. Open **Settings → Browser → Browser profiles → Add profile** and choose a browser under **Import from**.
-3. Allow any OS keyring unlock prompt.
+1. Quit the browser you want to copy.
+2. In **Settings → Browser → Browser profiles**, choose **Add profile**, then select the source in **Import from**.
+3. If the OS asks to unlock the keyring, approve the prompt.
 
-This is a one-time copy—later login changes stay separate, and some sites may still require signing in again.
+Tess copies cookies once. Later changes to sign-ins stay in the browser where you make them. Some sites may ask you to sign in again.
 
 ## Platform notes
 
-- **macOS (Safari)**: Requires temporary **Full Disk Access** (grant in System Settings, quit/reopen T3 Code if macOS requires it, then reopen the import wizard). You can revoke Full Disk Access afterward.
-- **Windows**: Supports Firefox, Zen, and Helium profiles using standard encryption. Other Chromium browsers use app-bound encryption and cannot be imported.
-- Partitioned cookies are skipped on all platforms. Administrators can disable cookie import via [managed policy](./managed-policy.md#other-capabilities).
+- **Safari on macOS.** Grant temporary **Full Disk Access** in System Settings. Quit and reopen Tess if macOS asks, then reopen the wizard. Revoke the permission afterward.
+- **Windows.** Firefox, Zen, and Helium profiles can import standard-encrypted cookies. Chromium profiles with app-bound encryption cannot be imported.
+- Tess skips partitioned cookies on every platform. Administrators can turn off imports with a [managed policy](./managed-policy.md#other-capabilities).

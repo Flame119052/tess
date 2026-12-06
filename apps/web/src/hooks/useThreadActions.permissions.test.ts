@@ -88,21 +88,40 @@ vi.mock("../state/use-atom-command", () => ({
     },
 }));
 vi.mock("../state/use-atom-query-runner", () => ({
-  useAtomQueryRunner: (family: unknown) => async (environmentId: string) =>
-    family === "threadFamily"
-      ? state.familyLookupFails
-        ? AsyncResult.failure(Cause.fail(new Error("Family lookup failed")))
-        : AsyncResult.success({ threads: state.familyThreads })
-      : state.sessionLookupFails
-        ? AsyncResult.failure(Cause.fail(new Error("Session lookup failed")))
-        : AsyncResult.success({
-            authenticated: true,
-            scopes: [...(state.scopes.get(environmentId) ?? [])],
-            auth: { serverUpdateScope: "environment:maintain" },
-          }),
+  useAtomQueryRunner:
+    (family: unknown) =>
+    async (request: string | { environmentId: string; input: { worktreePath: string } }) => {
+      if (family === "worktreeThreadIds" && typeof request !== "string") {
+        const threadIds = state.threads
+          .filter(
+            (thread) =>
+              thread.environmentId === request.environmentId &&
+              thread.worktreePath === request.input.worktreePath,
+          )
+          .map((thread) => thread.id);
+        return AsyncResult.success({ threadIds });
+      }
+      if (family === "threadFamily") {
+        return state.familyLookupFails
+          ? AsyncResult.failure(Cause.fail(new Error("Family lookup failed")))
+          : AsyncResult.success({ threads: state.familyThreads });
+      }
+      if (state.sessionLookupFails) {
+        return AsyncResult.failure(Cause.fail(new Error("Session lookup failed")));
+      }
+      const environmentId = typeof request === "string" ? request : request.environmentId;
+      return AsyncResult.success({
+        authenticated: true,
+        scopes: [...(state.scopes.get(environmentId) ?? [])],
+        auth: { serverUpdateScope: "environment:maintain" },
+      });
+    },
 }));
 vi.mock("../state/orchestration", () => ({
-  orchestrationEnvironment: { threadFamily: "threadFamily" },
+  orchestrationEnvironment: {
+    threadFamily: "threadFamily",
+    worktreeThreadIds: "worktreeThreadIds",
+  },
 }));
 vi.mock("../state/server", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../state/server")>();

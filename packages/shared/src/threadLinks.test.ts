@@ -8,7 +8,9 @@ import {
   formatThreadLink,
   guessThreadLinkRef,
   hostedThreadLink,
+  hasThreadLinks,
   parseThreadLinkHref,
+  replaceThreadLinks,
   threadLinkCandidates,
   threadLinkRefs,
 } from "./threadLinks.ts";
@@ -68,6 +70,12 @@ describe("thread link destinations", () => {
 
 describe("thread links", () => {
   it("takes the ids verbatim, percent escapes included", () => {
+    expect(parseThreadLinkHref("tess-thread://v1/mcp:1234")).toEqual(v1("mcp:1234"));
+    expect(parseThreadLinkHref("tess-thread://v2/env-1/thread:a/b%3A1")).toEqual(
+      parseThreadLinkHref("t3-thread://v2/env-1/thread:a/b%3A1"),
+    );
+    expect(hasThreadLinks("[Task](tess-thread://v1/task)")).toBe(true);
+    expect(replaceThreadLinks("[Task](tess-thread://v1/task)", () => "opened")).toBe("opened");
     expect(parseThreadLinkHref("t3-thread://v1/mcp:1234")).toEqual(v1("mcp:1234"));
     expect(parseThreadLinkHref("t3-thread://v1/thread:delegated-task:mcp%3A1")).toEqual(
       v1("thread:delegated-task:mcp%3A1"),

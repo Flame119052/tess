@@ -104,6 +104,7 @@ export const restartStopRequested = Effect.fn("RestartContinuation.restartStopRe
     const { turnItems } = yield* getThreadRecords(thread.id, ["turnItems"], {
       turnItemRunIds: [source.id],
       turnItemTypes: ["run_interrupt_request"],
+      turnItemStatuses: ["completed"],
     });
     if (turnItems.some((item) => item.runId === source.id && item.type === "run_interrupt_request"))
       return true;
@@ -130,6 +131,7 @@ export const restartStopRequested = Effect.fn("RestartContinuation.restartStopRe
     return (
       (yield* getThreadRecords(lineage.parentThreadId, ["turnItems"], {
         turnItemTypes: ["run_interrupt_request"],
+        turnItemStatuses: ["completed"],
         turnItemRunIds: [task.runId],
       })).turnItems.length > 0
     );
@@ -346,8 +348,8 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
             input.cause === "provider_exit"
               ? "The agent runtime exited and stopped background work"
               : note.settled
-                ? "T3 Code restarted and stopped background work"
-                : "T3 Code restarted and resumed this turn",
+                ? "Tess restarted and stopped background work"
+                : "Tess restarted and resumed this turn",
           detail: text,
         },
         attachments: [],

@@ -1,34 +1,34 @@
-# T3 Code User Guide
+# Tess user guide
 
-Welcome to T3 Code. This guide explains how T3 Code works, what you need before starting, what to expect, and where to find documentation for every feature.
+Start here to understand where your agents run and find the guide for what you want to do.
 
-## How T3 Code works
+## How Tess works
 
-T3 Code is an open-source control plane for coding agents. It gives the coding agents already installed on your computer (or server) one fast, unified interface across **desktop**, **web** (`app.t3.codes` or local), and **mobile** (iOS and Android).
+Tess connects desktop, web, and mobile clients to the computer that runs your coding agents. The host can be your own desktop, laptop, or server.
 
 ### Core concepts
 
-- **Host (Environment) vs. Clients**: A T3 Code **server** runs on the machine that holds your code and provider CLIs (your laptop, desktop, workstation, or VPS). Your desktop app, browser, and phone are **clients** connected to one or more environments.
-- **T3 Code is not a harness**: It drives the agent harnesses you already have—Claude Code, Codex, Cursor, Grok Build, Google Antigravity, OpenCode, Kiro, Pi, Muse Code, fx, or any [ACP](./providers-acp.md) agent. You can switch providers or models mid-thread and even let one agent delegate tasks to another.
-- **Projects**: A project points to a folder on an environment (a single Git repo, a [multi-repo folder](./multi-repo-projects.md), or a plain folder). You can also start scratch threads [without a project](./thread-sidebar.md#start-without-a-project).
-- **Threads & Worktrees**: Each task gets its own **thread**. Run a thread in the project's main checkout, or choose **New worktree** to give it an isolated Git branch and working directory so multiple agents can work in parallel without stepping on each other.
-- **Permission modes**: Control per thread whether an agent asks before acting (**Supervised**), auto-approves file edits (**Auto-accept edits**), uses provider auto-review (**Auto**), or runs without prompts (**Full access**).
+- **Environment and clients.** An environment is the server that has your code and provider CLIs. The browser, desktop, or phone opens a client connection. A single client can connect to multiple environments.
+- **Coding agents.** Use Claude Code, Codex, Cursor, Grok Build, Antigravity, OpenCode, Kiro, Pi, Muse Code, fx, or an [ACP agent](./providers-acp.md). Switch providers or models mid-thread, or have an agent delegate work to another.
+- **Projects.** Point a project to a Git checkout, a [folder with several repositories](./multi-repo-projects.md), or a plain folder on the environment. Use a [scratch thread](./thread-sidebar.md#start-without-a-project) for work without a project.
+- **Threads and worktrees.** Use a thread for each task. Open it in the existing checkout or choose **New worktree** so concurrent tasks can use separate branches and directories.
+- **Permissions.** Set a mode for each thread. **Supervised** asks for approval, **Auto-accept edits** can approve edits, **Auto** uses provider review where supported, and **Full access** runs without routine approval prompts.
 
 ## Prerequisites and expectations
 
-- **Bring your own subscription or API keys**: T3 Code is free and does not resell tokens. You need at least **one installed, authenticated provider** on the host machine before starting a thread (Codex via ChatGPT and Google Antigravity can install and sign in directly from T3 Code).
-- **Code stays on your machine**: Your code and prompts go directly from your host machine to your chosen provider—never through T3 Code servers.
-- **Your host must stay awake**: Your phone and `app.t3.codes` are remote controls. If the host machine sleeps or shuts down, agents pause until it wakes. Use the [background service](./background-service.md) for always-on hosts.
-- **Git is optional but unlocks the best features**: Branching, isolated worktrees, turn diffs, and one-click PRs require a Git repository (and a signed-in host CLI or token for PRs/issues).
-- **No local-model focus**: T3 Code is designed for frontier coding agents (though OpenAI-compatible local endpoints like Ollama can be used for lightweight [text generation](./text-generation.md) like thread titles).
-- **Device vs. server settings**: Appearance, keybinding preferences, and saved PR views live per device; provider configs, thread rules, worktree cleanup, and scheduled tasks live on each server environment (with per-project overrides).
+- Connect your own subscription or API key. Install and sign in to at least one provider on the host. The Codex ChatGPT and Antigravity setup flows can do that from Tess.
+- The host's agent talks directly to its provider when you send code or prompts. [Data and privacy](../fork/data-and-privacy.md)
+- Keep the host awake while working remotely. If it sleeps or shuts down, agents cannot continue. On an always-on host, use the [background service](./background-service.md).
+- Use Git for branches, worktrees, turn diffs, and PR actions. For issues and PRs, sign in with a supported CLI or token.
+- Provider support depends on the installed coding agent. A compatible local endpoint such as Ollama can generate short text like titles. [Text generation](./text-generation.md)
+- Appearance, keybinding preferences, and saved PR views are per device. Provider configuration, thread rules, cleanup, and scheduled tasks live on the server, with project overrides where supported.
 
 ## Quickstart
 
-1. **Install T3 Code** on the machine where your agents will run ([Install T3 Code](./install.md)).
-2. **Set up at least one agent** via the [Welcome page](./welcome-page.md) or **Settings → Providers** (for example, `claude auth login` or `codex login`).
-3. **Open or clone a project** and start a thread ([Working with threads](./thread-sidebar.md)).
-4. **Optional — connect your phone or another computer**: Run `tess up --lan` on the host and pair it over LAN, Tailscale, or SSH ([Remote access](./remote-access.md)).
+1. [Install Tess](./install.md) on the environment that will run the agent.
+2. Set up one agent on the [Welcome page](./welcome-page.md) or in **Settings → Providers**. For example, run `claude auth login` or `codex login` on the host.
+3. Open or clone a project and [start a thread](./thread-sidebar.md).
+4. To work from another device, start direct pairing with `tess up --lan` or connect with Tailscale or managed SSH. [Remote access](./remote-access.md)
 
 ---
 
@@ -36,10 +36,10 @@ T3 Code is an open-source control plane for coding agents. It gives the coding a
 
 ### Getting started
 
-- [Install T3 Code](./install.md) — Desktop app, `tess` CLI, mobile app, WSL, and provider setup.
+- [Install Tess](./install.md) — Desktop app, `tess` CLI, mobile app, WSL, and provider setup.
 - [Welcome page](./welcome-page.md) — First-run setup and importing existing Claude, Codex, and Pi sessions.
 - [FAQ](./faq.md) — Common questions on pricing, subscriptions, privacy, limits, and troubleshooting.
-- [Threads from older T3 Code versions](./thread-migration.md) — V1 → V2 database migration and recovery backups.
+- [Threads from older Tess versions](./thread-migration.md) — V1 → V2 database migration and recovery backups.
 
 ### Everyday workflow
 
@@ -49,7 +49,7 @@ T3 Code is an open-source control plane for coding agents. It gives the coding a
 - [Diffs and workspace files](./diffs.md) — Turn diffs, branch comparisons, commits view, file editor, and inline review comments.
 - [Source control](./source-control.md) — GitHub, GitLab, Forgejo/Gitea, Bitbucket, Azure DevOps, GitCafe, Cursor Origin, Linear issues, PR review guides, stacks, and PR watching.
 - [Activity log](./activity-log.md) — Inspecting tool calls, hiding work logs / Zen mode, and screen reader announcements.
-- [Subagents and delegation](./subagents.md) — Parallel T3-delegated and provider-native subagents.
+- [Subagents and delegation](./subagents.md) — Delegated Tess child threads and provider-native subagents.
 - [Context in portable handoffs](./portable-handoffs.md) — How conversation context transfers across provider switches and forks.
 - [Files in question answers](./question-attachments.md) — Attaching files and images when answering agent questions.
 - [Terminal](./terminal.md) — Integrated host terminals, scrollback limits, custom shells, and fish config.
@@ -58,7 +58,7 @@ T3 Code is an open-source control plane for coding agents. It gives the coding a
 
 - [Built-in browser](./browser.md) — Preview tabs, profiles, viewports, element picker, annotations, recordings, and agent browser access.
 - [Import browser sessions](./browser-import.md) — Copying cookies from Chrome, Safari, Firefox, Zen, or Helium into the desktop preview browser.
-- [Use T3 Code as your default browser](./default-browser.md) — Opening links and HTML files in T3 Code on macOS.
+- [Use Tess as your default browser](./default-browser.md) — Opening links and HTML files in Tess on macOS.
 - [Devices](./devices.md) — Live iOS Simulators, Android Emulators, physical Android devices, SSH device hosts, and Simlock pools.
 - [Visual replies and MCP apps](./html-renders.md) — Inline HTML charts/diagrams/mockups and interactive MCP Apps.
 - [SnapShots](./snap-shot.md) — Desktop window capture with accessibility text attached to drafts.
@@ -93,19 +93,19 @@ T3 Code is an open-source control plane for coding agents. It gives the coding a
 ### Remote, mobile & integrations
 
 - [Remote access](./remote-access.md) — LAN/Tailscale pairing, desktop SSH, multi-route failover, load balancing, and linked environments.
-- [Mobile notifications](./mobile-notifications.md) — Push alerts, iOS Live Activities/widgets, and Android Live Updates.
-- [Outside agents](./outside-agents.md) — Connecting Claude Code, Codex, ChatGPT, or bots to T3 Code over MCP, plus `tess thread` host scripting.
+- [Mobile notifications](./mobile-notifications.md) — iOS Live Activities and widgets, plus Android Live Updates.
+- [Outside agents](./outside-agents.md) — Connecting Claude Code, Codex, ChatGPT, or bots to Tess over MCP, plus `tess thread` host scripting.
 - [Secrets](./secrets.md) — 1Password CLI references and private in-thread agent secret cards.
 - [1Password service account](./secrets-1password-service-account.md) — Headless 1Password setup with a service account token.
 - [1Password Connect](./secrets-1password-connect.md) — Headless 1Password setup with a Connect server.
 
 ### Operations, monitoring & admin
 
-- [Running T3 Code in the background](./background-service.md) — Background user service, `service.env`, Linux OOM protection, and `tess doctor`.
-- [Updating T3 Code](./updating.md) — Updating desktop, servers, providers, Stable/Nightly tracks, and restart continuation.
+- [Running Tess in the background](./background-service.md) — Background user service, `service.env`, Linux OOM protection, and `tess doctor`.
+- [Updating Tess](./updating.md) — Updating desktop, servers, providers, Nightly releases, and restart continuation.
 - [Usage and limits](./usage.md) — Token/cost tracking, custom model pricing, pooled subscription quotas, CLIProxyAPI hubs, and HTTP quota sources.
 - [Maintenance, power, and diagnostics](./diagnostics.md) — Background activity profiles, keep awake, Diagnostics UI, and `tess trace`.
 - [CLI reference (`tess`)](./cli.md) — Complete overview of `tess` subcommands.
-- [Product usage data and diagnostics](./telemetry.md) — Telemetry opt-outs, mobile diagnostics, and OTLP export.
+- [Data and privacy](../fork/data-and-privacy.md) and [OpenTelemetry export](./diagnostics.md#export-diagnostics-to-your-own-opentelemetry-receiver)
 - [Managed policy](./managed-policy.md) — Machine-wide enterprise configuration via JSON, macOS profiles, and Windows GPO/registry.
 - [Open source licenses](./open-source-licenses.md) — Viewing third-party license notices in the app.

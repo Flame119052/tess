@@ -1,21 +1,21 @@
 # Subagents and delegation
 
-T3 Code supports running parallel agents—either spawned natively by a provider or delegated through T3 Code's orchestration tools—so a parent thread can split up research, implementation, or reviews across models, worktrees, or machines.
+A thread can split research, edits, or review into parallel work across models, worktrees, and hosts. The provider can create a native subagent or the agent can ask Tess to start a child thread.
 
 ## Two kinds of subagents
 
-| Type                         | How it starts                                                                                                                                                        | Interactive?                                | Where approvals go                                       |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- | -------------------------------------------------------- |
-| **T3-delegated subagent**    | Agent calls `delegate_task` (supports choosing another provider/model, an isolated git worktree, or a [linked machine](./remote-access.md#link-another-environment)) | Yes—has its own composer                    | In the child thread (and surfaced via parent)            |
-| **Provider-native subagent** | Spawned internally by Claude, Codex, Cursor, Antigravity, fx, or Pi                                                                                                  | Read-only—message the parent thread instead | Bubbles up to the parent thread with the subagent's name |
+| Type                         | How it starts                                                                                                                                                         | Interactive?                   | Where approvals go                                       |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ | -------------------------------------------------------- |
+| **Tess-delegated subagent**  | An agent calls `delegate_task`, optionally with a different provider and model, a separate worktree, or a [linked host](./remote-access.md#link-another-environment). | Yes, in its own composer.      | In the child thread (and surfaced via parent)            |
+| **Provider-native subagent** | Spawned internally by Claude, Codex, Cursor, Antigravity, fx, or Pi                                                                                                   | Read-only. Message the parent. | Bubbles up to the parent thread with the subagent's name |
 
-> Tip: Type `@` and part of a model name (such as `@opus` or `@opus:opencode`) in your prompt to tell the agent which model to delegate to without changing the current thread's model.
+Mention a model such as `@opus` or `@opus:opencode` in the prompt to suggest a model for delegation while keeping the current thread's selection.
 
 ## Follow and manage subagents
 
-- **Inspect**: Click a subagent card in the conversation or open **Agents** in the thread to view its timeline.
-- **Side panel vs. main view**: On web and desktop, subagents open as a tab in the right panel by default (`Cmd`/`Ctrl`-click or middle-click opens in the main view). Change the default in **Settings → Chat → Open subagents and side chats in**.
-- **Stopping & archiving**: Pressing **Stop** on a parent thread also stops its delegated subagents. Wait for or cancel active delegated tasks before archiving the parent thread.
-- **Permissions**: A delegated subagent can never exceed its parent thread's [permission mode](./permission-modes.md).
-- **PR watching**: Subagents cannot watch pull requests—the parent thread watches PRs instead.
-- **Linked machines**: Delegating to a linked machine runs a regular thread on that host and wakes the parent when done; you can watch it live (read-only) without pairing directly ([Read a linked machine's threads](./remote-access.md#read-a-linked-machines-threads)).
+- Select a card or open **Agents** to inspect the child timeline.
+- On web or desktop, children open in the right panel. Open one in the main view with `Cmd` or `Ctrl`-click or middle-click. Change the default under **Settings → Chat → Open subagents and side chats in**.
+- **Stop** on the parent also stops delegated work. Finish or cancel active tasks before archiving the parent.
+- The parent's [permission mode](./permission-modes.md) is the ceiling on a delegated task.
+- Watch a pull request from the parent thread. Child tasks cannot watch it.
+- A task on a linked host uses a thread there and wakes the parent when done. Follow it read-only before pairing with the other host. [Read a linked machine's threads](./remote-access.md#read-a-linked-machines-threads)

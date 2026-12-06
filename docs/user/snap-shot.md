@@ -1,25 +1,25 @@
 # SnapShots
 
-Capture any window on your desktop—along with its app name, window title, and accessibility text/controls—and attach it directly to your current draft so agents can reason about what's on screen.
+Attach a desktop window to your draft so the agent can inspect the screenshot, app name, window title, and any accessibility text or controls that the app exposes.
 
-Available in the desktop app on **macOS**, **Windows**, and **Linux (Wayland)** (X11 is not supported). Off by default.
+SnapShots starts off disabled. Desktop supports it on macOS, Windows, and Wayland Linux. X11 is unsupported.
 
 ## Setup and usage
 
-1. Enable **Settings → SnapShots** and complete the platform permission and shortcut steps.
+1. Turn on **Settings → SnapShots** and complete the setup for your platform.
    - **macOS**: Requires Screen Recording (and Accessibility only if **Include app text** is enabled).
    - **Windows**: No extra permissions required.
    - **Linux (Wayland)**: Uses a compositor-specific helper/extension (see below).
-2. Switch to any window and press the shortcut (default on macOS/Windows: **both Shift keys together**). T3 Code attaches the capture to your active draft (or starts a new draft) and brings itself to the front.
+2. Focus the window and press the shortcut. On macOS and Windows, the default is both Shift keys together. Tess comes forward with the capture in your active or a new draft.
 
-- **Include app text**: Toggle in **Settings → SnapShots** to include or omit accessibility tree data (not every app exposes document/terminal contents; slow apps fall back to screenshot-only).
-- **Sound, flash, and animation**: Each can be toggled independently in Settings.
-- **Customize shortcut**: Pick a modifier pair (macOS/Windows) or key chord in Settings (Linux uses key chords only).
+- Use **Include app text** in SnapShots settings to choose whether to include accessibility data. Apps can omit document or terminal text. Slow apps fall back to a screenshot.
+- Toggle sound, flash, and animation separately in Settings.
+- Change the shortcut to a modifier pair or chord on macOS or Windows. Linux requires a chord.
 
 ## Linux Wayland desktops
 
-- **GNOME**: Installs the per-user **T3 Code SnapShots** extension (sign out and back in once to enable it; revoke via GNOME Extensions).
-- **KDE Plasma 6**: Installs the bundled capture helper (manage shortcuts in **System Settings → Keyboard → Shortcuts**; remove via **Manage capture → Access → Advanced**).
-- **Hyprland / Omarchy**: Installs the helper and previews the exact config binding before saving a backup and reloading (approve screen-sharing if prompted).
-- **Niri**: Previews, validates, and adds the binding to your Niri config (requires `gdbus`).
-- **Other Wayland desktops**: Uses the screenshot portal or falls back to a manual window picker (without accessibility data). XWayland windows inside Wayland are supported.
+- Run the per-user GNOME extension setup. Sign out and back in once, or remove it through GNOME Extensions.
+- Install the bundled helper. Set keys in **System Settings → Keyboard → Shortcuts**. Remove it through **Manage capture → Access → Advanced**.
+- Review the exact binding the helper proposes to back up and reload in your Hyprland or Omarchy config. Approve screen sharing if prompted.
+- With `gdbus` installed, preview and validate the binding before the helper adds it to the Niri config.
+- Other Wayland desktops use the screenshot portal or a manual picker without accessibility data. XWayland windows inside a Wayland session are supported.

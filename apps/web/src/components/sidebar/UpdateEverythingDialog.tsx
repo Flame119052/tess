@@ -1,3 +1,4 @@
+import { APP_BASE_NAME } from "~/branding";
 import { useAtomValue } from "@effect/atom-react";
 import { EnvironmentId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
@@ -137,14 +138,21 @@ function UpdateEverythingDialogContent({
       <AlertDialogHeader className="shrink-0">
         <AlertDialogTitle>
           {title ??
-            gt("{count, plural, one {Update {count} machine?} other {Update {count} machines?}}", {
-              count: updating.length,
-            })}
+            (updating.length === 0
+              ? checking
+                ? gt("Checking for updates…")
+                : gt("Up to date")
+              : gt(
+                  "{count, plural, one {Update {count} machine?} other {Update {count} machines?}}",
+                  {
+                    count: updating.length,
+                  },
+                ))}
         </AlertDialogTitle>
         <AlertDialogDescription>
           {version !== null ? (
             <>
-              T3 Code <span className="font-mono text-xs">{version}</span>
+              {APP_BASE_NAME} <span className="font-mono text-xs">{version}</span>
             </>
           ) : null}
           {version !== null && providerCount > 0 ? " · " : null}
@@ -178,7 +186,7 @@ function UpdateEverythingDialogContent({
               <span role="columnheader">
                 <T>Machine</T>
               </span>
-              <span role="columnheader">T3 Code</span>
+              <span role="columnheader">{APP_BASE_NAME}</span>
               <span role="columnheader">
                 <T>Providers</T>
               </span>
@@ -293,7 +301,12 @@ function UpdateEverythingDialogContent({
         <AlertDialogClose ref={cancelRef} render={<Button variant="outline" disabled={busy} />}>
           <T>Cancel</T>
         </AlertDialogClose>
-        <Button disabled={disabledReason !== null || busy} onClick={onConfirm}>
+        <Button
+          disabled={
+            disabledReason !== null || busy || (title === undefined && updating.length === 0)
+          }
+          onClick={onConfirm}
+        >
           {confirmLabel ?? gt("Update", { $context: "verb, confirms the update" })}
         </Button>
       </AlertDialogFooter>

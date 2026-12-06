@@ -1142,12 +1142,12 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
     }),
   );
 
-  it.effect("uses the registry inspection as the manual latest-version source", () =>
+  it.effect("uses the registry version for agents installed by Tess", () =>
     Effect.gen(function* () {
       const inspection: AcpRegistrySupport.AcpRegistryInspection = {
         status: "ready",
         agentId: "devin",
-        version: null,
+        version: "3000.16.11",
         registryVersion: "3000.16.11",
         distribution: "npx",
         launchIdentity: "registry-launch",
@@ -1157,7 +1157,7 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
         displayName: identity.displayName,
         enabled: false,
         environment: [],
-        config: decodeSettings({ agentId: "devin", commandPath: "/opt/devin/bin/devin-pool" }),
+        config: decodeSettings({ agentId: "devin" }),
       }).pipe(
         Effect.provideService(
           AcpRegistrySupport.AcpRegistryCatalog,
@@ -1168,18 +1168,18 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
 
       expect(yield* resolveLatestProviderVersion(capabilities)).toBe("3000.16.11");
       expect(capabilities.update).toBeNull();
-      expect(capabilities.installPath).toBe("/opt/devin/bin/devin-pool");
+      expect(capabilities.selfUpdate?.command).toBe("devin (installed by Tess)");
     }),
   );
 
-  it.effect("publishes the registry version as a manual version advisory", () =>
+  it.effect("does not compare a custom ACP command's reported version to the registry", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "acp-driver-" });
       const agentPath = path.join(directory, "agent.mjs");
       const modelsPath = path.join(directory, "models.json");
-      yield* fileSystem.writeFileString(agentPath, fakeAgentSource);
+      yield* fileSystem.writeFileString(agentPath, fakeAgentSource.replace("1.5.9", "0.0.0-dev"));
       yield* fileSystem.writeFileString(modelsPath, JSON.stringify(["model-a"]));
       const inspection: AcpRegistrySupport.AcpRegistryInspection = {
         status: "ready",
@@ -1206,7 +1206,7 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
         }),
       );
       const published = yield* instance.snapshot.streamChanges.pipe(
-        Stream.filter((snapshot) => snapshot.version === "1.5.9"),
+        Stream.filter((snapshot) => snapshot.version === "0.0.0-dev"),
         Stream.runHead,
         Effect.forkScoped({ startImmediately: true }),
       );
@@ -1214,17 +1214,7 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
       yield* instance.snapshot.refresh;
       const snapshot = yield* Fiber.join(published);
 
-      expect(Option.isSome(snapshot)).toBe(true);
-      if (Option.isSome(snapshot)) {
-        expect(snapshot.value.version).toBe("1.5.9");
-        expect(snapshot.value.versionAdvisory).toMatchObject({
-          status: "behind_latest",
-          currentVersion: "1.5.9",
-          latestVersion: "3000.16.11",
-          canUpdate: false,
-          updateCommand: null,
-        });
-      }
+      expect(Option.getOrThrow(snapshot).versionAdvisory).toBeUndefined();
     }),
   );
 
