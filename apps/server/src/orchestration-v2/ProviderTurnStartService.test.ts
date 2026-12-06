@@ -2980,7 +2980,7 @@ effectIt.effect.each(["cleanup-first", "startup-first"])(
       yield* Fiber.join(startup);
       if (laterCleanup !== undefined) yield* Fiber.join(laterCleanup);
       if (order === "cleanup-first") {
-        expect(harness.createWorktree).toHaveBeenCalledWith({
+        expect(harness.createWorktree.mock.calls[0]?.[0]).toEqual({
           cwd: "/tmp/native-account-project",
           refName: "feature/restore",
           path: worktreePath,
