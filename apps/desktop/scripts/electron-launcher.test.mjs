@@ -54,6 +54,20 @@ describe("electron development launcher", () => {
     );
   });
 
+  it("hands a launch without the dev runner to an optional dock-launch hook", () => {
+    const script = makeDevelopmentLauncherScript({
+      electronBinaryPath: "/repo/node_modules/electron/Electron",
+      mainEntryPath: "/repo/apps/desktop/dist-electron/main.cjs",
+      desktopRoot: "/repo/apps/desktop",
+      environmentFilePath: "/repo/apps/desktop/.electron-runtime/dev-environment.sh",
+    });
+    const hookLine =
+      "if [ -z \"${TESS_PORT:-${T3CODE_PORT:-}}\" ] && [ -x '/repo/apps/desktop/.electron-runtime/dock-launch' ]; then exec '/repo/apps/desktop/.electron-runtime/dock-launch'; fi";
+
+    assert.include(script, hookLine);
+    assert.isBelow(script.indexOf(hookLine), script.indexOf("dev-environment.sh"));
+  });
+
   it("repairs Electron before loading the package entrypoint", () => {
     const calls = [];
     const electronPath = resolveElectronBinaryPath({

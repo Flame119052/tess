@@ -125,6 +125,56 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     );
   });
 
+  it.effect("moves the default home before deriving server paths", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-home-move-" });
+      yield* fs.makeDirectory(path.join(home, ".t3", "userdata"), { recursive: true });
+
+      const config = yield* resolveServerConfig(
+        { ...minimalDesktopFlags(""), baseDir: Option.none() },
+        Option.none(),
+      ).pipe(
+        Effect.provide(NetService.layer),
+        Effect.provideService(HostProcess.HomeDirectory, home),
+        Effect.provideService(HostProcess.Platform, "linux"),
+      );
+
+      assert.equal(config.baseDir, path.join(home, ".tess"));
+      assert.equal(NodeFS.readlinkSync(path.join(home, ".t3")), ".tess");
+      assert.isTrue(yield* fs.exists(path.join(home, ".tess", "userdata")));
+    }),
+  );
+
+  it.effect("does not move a legacy home when TESS_HOME chooses another directory", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-home-override-" });
+      const chosen = path.join(home, "chosen");
+      yield* fs.makeDirectory(path.join(home, ".t3", "userdata"), { recursive: true });
+
+      const config = yield* resolveServerConfig(
+        { ...minimalDesktopFlags(""), baseDir: Option.none() },
+        Option.none(),
+      ).pipe(
+        Effect.provide(
+          Layer.merge(
+            NetService.layer,
+            ConfigProvider.layer(ConfigProvider.fromEnv({ env: { TESS_HOME: chosen } })),
+          ),
+        ),
+        Effect.provideService(HostProcess.HomeDirectory, home),
+        Effect.provideService(HostProcess.Platform, "linux"),
+      );
+
+      assert.equal(config.baseDir, chosen);
+      assert.isTrue(NodeFS.statSync(path.join(home, ".t3")).isDirectory());
+      assert.isFalse(NodeFS.lstatSync(path.join(home, ".t3")).isSymbolicLink());
+    }),
+  );
+
   it.effect("keeps stale records and supervised startup out of the manual launch preflight", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -282,7 +332,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       assert(child.pid !== undefined);
       for (const source of ["flag", "T3CODE_HOME", "default"] as const) {
         const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-preflight-pair-" });
-        const baseDir = source === "default" ? path.join(home, ".t3") : home;
+        const baseDir = source === "default" ? path.join(home, ".tess") : home;
         const stateDir = path.join(baseDir, "userdata");
         yield* fs.makeDirectory(stateDir, { recursive: true });
         yield* fs.writeFileString(
@@ -295,6 +345,9 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
             startedAt: "2026-10-01T00:00:00.000Z",
           }),
         );
+        if (source === "default") {
+          yield* fs.symlink(".tess", path.join(home, ".t3"));
+        }
         const error = yield* resolveServerConfig(
           {
             ...minimalWebFlags(baseDir),

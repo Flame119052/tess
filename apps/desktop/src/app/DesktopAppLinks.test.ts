@@ -96,7 +96,7 @@ beforeEach(() => {
 });
 
 describe("DesktopAppLinks", () => {
-  it("owns the single-instance lock and both link channels before startup yields", () => {
+  it("sets userData before any profile read and owns the single-instance lock before startup yields", () => {
     const events: string[] = [];
     // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- The assertion IS that the layer builds synchronously; it.effect would mask a regression to async.
     Effect.runSync(
@@ -106,7 +106,7 @@ describe("DesktopAppLinks", () => {
     );
 
     assert.deepEqual(events, [
-      "setPath:userData:/tmp/app-data/t3code-v2",
+      "setPath:userData:/tmp/app-data/tess-v2",
       "requestSingleInstanceLock",
       "on:second-instance",
       "on:open-url",
@@ -132,7 +132,7 @@ describe("DesktopAppLinks", () => {
 
         assert.isTrue(Exit.hasInterrupts(exit));
         assert.deepEqual(events, [
-          "setPath:userData:/tmp/app-data/t3code-v2",
+          "setPath:userData:/tmp/app-data/tess-v2",
           "requestSingleInstanceLock",
           "quit",
         ]);

@@ -12,17 +12,17 @@ previous=0.1.12-nightly.20261128.1
 version=0.1.12-nightly.20261128.2
 
 make_bundle() {
-  local bundle="$1"
+  local bundle="$1" id="${3:-$BUNDLE_ID}" executable="${4:-${APP_NAME:r}}"
   mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
-  cp /usr/bin/true "$bundle/Contents/MacOS/${APP_NAME:r}"
+  cp /usr/bin/true "$bundle/Contents/MacOS/$executable"
   touch "$bundle/Contents/Resources/framework-fixture"
   cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
+<key>CFBundleIdentifier</key><string>$id</string>
 <key>CFBundleShortVersionString</key><string>$2</string>
-<key>CFBundleExecutable</key><string>${APP_NAME:r}</string>
+<key>CFBundleExecutable</key><string>$executable</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>
 PLIST
@@ -65,3 +65,23 @@ print 'PASS recovery after the swap records a healthy install and keeps rollback
 swap_bundles "$APP" "$STATE/previous/$APP_NAME"
 verify_bundle "$APP" "$previous"
 print 'PASS rollback restores the previous complete app'
+
+
+legacy="$tmp/$LEGACY_APP_NAME"
+rm -rf "$APP"
+make_bundle "$legacy" "$previous" "$LEGACY_BUNDLE_ID" "${LEGACY_APP_NAME:r}"
+mkdir "$PENDING"
+make_bundle "$PENDING/$APP_NAME" "$version"
+print -r -- "commit=fixture
+version=$version
+since=0
+inode=$(bundle_inode "$PENDING/$APP_NAME")" >"$PENDING/info"
+replace_bundle "$legacy" "$PENDING/$APP_NAME"
+verify_bundle "$APP" "$version"
+[[ ! -e "$legacy" ]]
+recover_pending
+app_running() { return 1; }
+restore_previous "$STATE/previous"
+verify_bundle "$legacy" "$previous"
+[[ ! -e "$APP" ]]
+print 'PASS the renamed bundle adopts the old install and rollback restores its old path'

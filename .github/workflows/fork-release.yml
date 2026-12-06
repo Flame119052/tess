@@ -14,6 +14,10 @@ on:
         description: "Exact source commit on the fork's main branch"
         required: true
         type: string
+      rename_guard:
+        description: "Rename safety interlock; must exactly match the version"
+        required: true
+        type: string
 
 permissions:
   actions: read
@@ -56,9 +60,11 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           SOURCE_COMMIT: ${{ inputs.commit }}
+          RENAME_GUARD: ${{ inputs.rename_guard }}
           GH_TOKEN: ${{ github.token }}
         run: |
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+$ ]] || { echo "Not a nightly version: $VERSION" >&2; exit 1; }
+          [[ "$RENAME_GUARD" == "$VERSION" ]] || { echo "Rename guard does not match the version; this release must be dispatched by tess-ship." >&2; exit 1; }
 
           [[ "$SOURCE_COMMIT" =~ ^[a-f0-9]{40}$ ]] || { echo "Expected a full source commit SHA." >&2; exit 1; }
           ancestry=$(gh api "repos/$GITHUB_REPOSITORY/compare/$SOURCE_COMMIT...$GITHUB_SHA" --jq .status)
@@ -172,15 +178,23 @@ jobs:
           merge-multiple: true
           path: release-assets
 
-      # tess-ship checks the Mac update zip against this file before it stages it.
-      - name: Write Mac update checksum
+      # Tess is the primary asset name; the T3 Code copy keeps older tess-ship installs able to update.
+      - name: Publish both asset names and write Mac update checksums
         working-directory: release-assets
         run: |
           shopt -s nullglob
-          zips=(T3-Code-*-arm64.zip)
+          tess_assets=(Tess-*)
+          [[ ${#tess_assets[@]} -gt 0 ]] || { echo "No Tess desktop assets were produced." >&2; exit 1; }
+          for asset in "${tess_assets[@]}"; do
+            cp -p "$asset" "T3-Code-${asset#Tess-}"
+          done
+
+          zips=(Tess-*-arm64.zip)
           [[ ${#zips[@]} -eq 1 ]] || { echo "Expected one Mac update zip, found ${#zips[@]}." >&2; exit 1; }
+          legacy_zip="T3-Code-${zips[0]#Tess-}"
           sha256sum "${zips[0]}" >"${zips[0]}.sha256"
-          cat "${zips[0]}.sha256"
+          sha256sum "$legacy_zip" >"$legacy_zip.sha256"
+          cat "${zips[0]}.sha256" "$legacy_zip.sha256"
 
       # The Mac app reads this manifest from the release to learn which version is on offer.
       - name: Check the Mac update feed is published
@@ -250,6 +264,6 @@ jobs:
           gh release create "$tag" "${files[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
-            --title "T3 Code $VERSION" \
+            --title "Tess $VERSION" \
             --prerelease \
             --notes-file notes.md
