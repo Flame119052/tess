@@ -4,5 +4,16 @@
     "types": ["node"],
     "lib": ["ESNext", "esnext.disposable"]
   },
-  "include": ["src", "vite.config.ts", "scripts", "integration", "../../scripts/lib"]
+  "include": [
+    "src",
+    "vite.config.ts",
+    "scripts",
+    "integration",
+    "../../scripts/lib/brand-assets.ts",
+    "../../scripts/lib/cli-assets.ts",
+    "../../scripts/lib/cli-executable-imports.ts",
+    "../../scripts/lib/cli-external-packages.ts",
+    "../../scripts/lib/linux-arm64-sea.ts",
+    "../../scripts/lib/tagged-source-version.ts"
+  ]
 }
