@@ -24,6 +24,7 @@ import {
   normalizeDevinLiveConfiguration,
 } from "./devinModelDiscovery.ts";
 
+const NATIVE_CATALOG_TIMEOUT_MS = 15_000;
 const PROBE_TIMEOUT_MS = 45_000;
 const MODEL_ADVERTISEMENT_GRACE = "5 seconds";
 const PROBE_SESSION_DELETE_TIMEOUT = "5 seconds";
@@ -62,7 +63,11 @@ export const probeDevinNativeCatalog = Effect.fn("probeDevinNativeCatalog")(
   Effect.scoped,
   (effect, input) =>
     Effect.timeoutOrElse(effect, {
-      duration: resolveProviderProbeTimeoutMs("devin", PROBE_TIMEOUT_MS, input.environment),
+      duration: resolveProviderProbeTimeoutMs(
+        "devin",
+        NATIVE_CATALOG_TIMEOUT_MS,
+        input.environment,
+      ),
       orElse: () => Effect.fail(new DevinProbeTimeoutError()),
     }),
 );
