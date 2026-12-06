@@ -70,6 +70,7 @@ import { ThreadPullRequestsSheet } from "./features/threads/ThreadPullRequestsSh
 import { ThreadAgentsSheet } from "./features/threads/ThreadAgentsSheet";
 import { LinkedThreadSheet } from "./features/threads/LinkedThreadSheet";
 import { ThreadGuestShareSheet } from "./features/threads/ThreadGuestShareSheet";
+import { ThreadWorkspaceSheet } from "./features/threads/ThreadWorkspaceSheet";
 import { ThreadBackgroundWorkSheet } from "./features/threads/ThreadBackgroundWorkSheet";
 import { ThreadQueueSheet } from "./features/threads/ThreadQueueControl";
 import {
@@ -801,6 +802,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
     ThreadGuestShare: createNativeStackScreen({
       screen: ThreadGuestShareSheet,
       options: sheetRoute({ detent: 0.5 }),
+    }),
+    ThreadWorkspace: createNativeStackScreen({
+      screen: ThreadWorkspaceSheet,
+      options: sheetRoute({ detent: 0.62, androidMaxDetent: 0.9 }),
     }),
     GitOverview: createNativeStackScreen({
       screen: GitOverviewSheet,

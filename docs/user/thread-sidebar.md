@@ -21,6 +21,10 @@ Select **No project**, or use `mod+alt+n` on web or desktop, to draft in `~/.t3/
 - In a new desktop or web thread, send with `Cmd+Enter` on macOS or `Ctrl+Enter` on Windows or Linux. Tess opens the next draft with the same workspace mode and base branch.
 - For a Git project on web or desktop, `Shift`-click model choices to run one prompt through several models. Sending creates separate threads and worktrees.
 
+## Move a thread on the same machine
+
+Choose **Move to project…** from an idle thread's menu or the command palette. The thread keeps its conversation and link. The next message runs in the destination project folder. Files stay in the folder where you left them.
+
 ## Sidebar layout and organization
 
 - To hide the sidebar on web or desktop, drag its right edge past the minimum width. Hover the left window edge and use the handle to bring it back.
