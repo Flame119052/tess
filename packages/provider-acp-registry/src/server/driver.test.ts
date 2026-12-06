@@ -1142,7 +1142,7 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
     }),
   );
 
-  it.effect("uses the registry version for agents installed by T3 Code", () =>
+  it.effect("uses the registry version for agents installed by Tess", () =>
     Effect.gen(function* () {
       const inspection: AcpRegistrySupport.AcpRegistryInspection = {
         status: "ready",
@@ -1168,7 +1168,7 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
 
       expect(yield* resolveLatestProviderVersion(capabilities)).toBe("3000.16.11");
       expect(capabilities.update).toBeNull();
-      expect(capabilities.selfUpdate?.command).toBe("devin (installed by T3 Code)");
+      expect(capabilities.selfUpdate?.command).toBe("devin (installed by Tess)");
     }),
   );
 

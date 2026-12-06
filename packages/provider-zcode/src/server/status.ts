@@ -54,7 +54,7 @@ export const buildInitialZCodeProviderSnapshot = Effect.fn(
     auth: { status: "unknown" },
     message: settings.enabled
       ? "Checking ZCode availability..."
-      : "ZCode is disabled in T3 Code settings.",
+      : "ZCode is disabled in Tess settings.",
   });
 });
 
@@ -156,7 +156,7 @@ export const checkZCodeProviderStatus = Effect.fn("checkZCodeProviderStatus")(fu
       version: null,
       status: "warning",
       auth: { status: "unknown" },
-      message: "ZCode is disabled in T3 Code settings.",
+      message: "ZCode is disabled in Tess settings.",
     });
   }
 
