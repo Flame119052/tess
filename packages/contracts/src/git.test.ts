@@ -139,3 +139,9 @@ describe("Git ref names", () => {
     expect(() => decodeCreateWorktreeInput({ cwd: "/repo", refName: " \t", path: null })).toThrow();
   });
 });
+
+it("round-trips literal worktree paths and rejects blank paths", () => {
+  const input = { cwd: "/repo ", path: " checkout ", refName: "main" };
+  expect(encodeCreateWorktreeInput(decodeCreateWorktreeInput(input))).toEqual(input);
+  expect(() => decodeCreateWorktreeInput({ ...input, path: " " })).toThrow();
+});

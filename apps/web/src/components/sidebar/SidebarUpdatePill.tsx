@@ -372,6 +372,7 @@ function SidebarUpdateControl() {
   };
 
   const runEverything = async () => {
+    if (!everything.hasUpdates && localUpdateVersion === null) return;
     const bridge = window.desktopBridge;
     setIsConfirmingEverything(false);
     setIsActionPending(true);
@@ -410,7 +411,9 @@ function SidebarUpdateControl() {
     );
   };
 
-  if (!isElectron && !runsEverything && !isRunningEverything) return null;
+  if (!isElectron && !runsEverything && !isRunningEverything && !isConfirmingEverything) {
+    return null;
+  }
 
   const statusIcon = (
     <DesktopUpdateStatusIcon

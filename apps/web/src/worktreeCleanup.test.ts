@@ -74,6 +74,12 @@ describe("getOrphanedWorktreePathForThread", () => {
     );
   });
 
+  it("returns the exact path to remove when the worktree name ends in a space", () => {
+    const worktreePath = "/tmp/repo/worktrees/feature ";
+    const thread = makeThread({ worktreePath });
+    expect(getOrphanedWorktreePathForThread([thread], thread.id)).toBe(worktreePath);
+  });
+
   it("ignores threads linked to different worktrees", () => {
     const threads = [
       makeThread({

@@ -26,6 +26,8 @@ const isNonBlank = Schema.makeFilter((value: string) => value.trim().length > 0,
   toJsonSchema: () => [{ minLength: 1 }, true],
   arbitraryConstraint: { minLength: 1 },
 });
+// Keep the wire schema a plain string while validating the exact value.
+export const NonBlankString = Schema.String.pipe(Schema.decodeTo(Schema.String.check(isNonBlank)));
 export const TrimmedNonEmptyString = TrimmedString.check(isNonBlank);
 
 // Git forbids ASCII space and control characters in ref names but allows Unicode whitespace such
