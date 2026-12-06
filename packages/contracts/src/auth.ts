@@ -123,7 +123,10 @@ export function authScopeRequiredResponse(requiredPermission: AuthEnvironmentSco
     requiredScope:
       requiredPermission === AuthRelayConfigureScope
         ? AuthRelayWriteScope
-        : (legacyParents[requiredPermission] ?? requiredPermission),
+        : (legacyParents[requiredPermission] ??
+          (requiredPermission === AuthTessVoiceScope
+            ? AuthOrchestrationOperateScope
+            : requiredPermission)),
     requiredPermission,
   };
 }
