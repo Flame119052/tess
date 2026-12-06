@@ -17,7 +17,9 @@ import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { m, type MessageResolver } from "../../i18n/messages";
 
 export function formatDesktopSshTarget(target: DesktopSshEnvironmentTarget): string {
-  const authority = target.username ? `${target.username}@${target.hostname}` : target.hostname;
+  const host =
+    target.port && target.hostname.includes(":") ? `[${target.hostname}]` : target.hostname;
+  const authority = target.username ? `${target.username}@${host}` : host;
   return target.port ? `${authority}:${target.port}` : authority;
 }
 
@@ -38,7 +40,7 @@ export function environmentTransportLabel(
           );
     return active === undefined
       ? connectionRouteLabelText(routes[0]!, resolve)
-      : resolve(msg("via {route}", { route: connectionRouteLabelText(active, resolve) }));
+      : resolve(msg`via ${{ route: connectionRouteLabelText(active, resolve) }}`);
   }
   if (isDesktopLocalConnectionTarget(entry.target)) return "WSL";
   if (

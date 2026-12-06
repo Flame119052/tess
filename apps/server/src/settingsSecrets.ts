@@ -19,7 +19,6 @@ import * as Predicate from "effect/Predicate";
 import { acpRegistryClient } from "@t3tools/provider-acp-registry/client";
 import { cursorClient } from "@t3tools/provider-cursor/client";
 import { devinClient } from "@t3tools/provider-devin/client";
-import { grokClient } from "@t3tools/provider-grok/client";
 import { kiroClient } from "@t3tools/provider-kiro/client";
 import { mistralClient } from "@t3tools/provider-mistral/client";
 import { museClient } from "@t3tools/provider-muse/client";
@@ -42,7 +41,6 @@ const providerSecretFields = new Map([
   ...[
     cursorClient,
     devinClient,
-    grokClient,
     kiroClient,
     mistralClient,
     museClient,

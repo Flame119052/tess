@@ -113,7 +113,7 @@ const checkCommand = Command.make("check", {
 const SAMPLE_POLICY: ManagedPolicyDocument = {
   schemaVersion: 1,
   organization: "Example Corp",
-  limits: { maxRuntimeMode: "auto-accept-edits", clients: ["desktop"], telemetry: false },
+  limits: { maxRuntimeMode: "auto-accept-edits", clients: ["desktop"] },
 };
 
 const templatesCommand = Command.make("templates", {
@@ -130,6 +130,13 @@ const templatesCommand = Command.make("templates", {
   ),
   Command.withHandler(
     Effect.fn("cli.policy.templates")(function* ({ directory, policy }) {
+      // path.join("", ...) writes into the current folder, which the user did not name.
+      if (directory.trim().length === 0) {
+        return yield* new CliError.UserError({
+          cause: directory,
+          userMessage: "The output directory cannot be empty.",
+        });
+      }
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       let document = SAMPLE_POLICY;

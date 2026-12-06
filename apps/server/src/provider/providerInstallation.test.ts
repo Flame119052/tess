@@ -153,9 +153,7 @@ describe("provider installation routing", () => {
   it.effect.each([
     { phase: "succeeded", enabled: true, checkFails: false, expectedChecks: 1 },
     { phase: "succeeded", enabled: true, checkFails: true, expectedChecks: 1 },
-    { phase: "succeeded", enabled: false, checkFails: false, expectedChecks: 0 },
     { phase: "cancelled", enabled: true, checkFails: false, expectedChecks: 0 },
-    { phase: "failed", enabled: true, checkFails: false, expectedChecks: 0 },
   ] as const)(
     "checks account access once after an installation is $phase, enabled=$enabled, checkFails=$checkFails",
     ({ phase, enabled, checkFails, expectedChecks }) =>

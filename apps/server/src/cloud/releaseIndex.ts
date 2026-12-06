@@ -48,7 +48,7 @@ export const resolveLatestPublishedChannelRelease = Effect.fn(
       Effect.option,
     );
     if (Option.isNone(releases)) return undefined;
-    const version = newestCliReleaseVersion(releases.value, channel, maximumVersion);
+    const version = newestCliReleaseVersion(releases.value, channel, { maximumVersion });
     if (version !== undefined) return version;
     if (releases.value.length === 0) break;
   }

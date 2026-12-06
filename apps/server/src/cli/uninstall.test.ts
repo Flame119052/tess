@@ -1,5 +1,4 @@
 // @effect-diagnostics nodeBuiltinImport:off - The test observes a real cleanup-shell spawn failure.
-import * as NodeChildProcess from "node:child_process";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -11,7 +10,7 @@ import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
-import { afterEach, expect, vi } from "vite-plus/test";
+import { afterEach, vi } from "vite-plus/test";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../cloud/bootService.ts";
@@ -22,6 +21,8 @@ import {
   spawnWindowsRemoval,
   uninstallCommand,
 } from "./uninstall.ts";
+import * as NodeChildProcess from "node:child_process";
+import { expect } from "vite-plus/test";
 
 vi.mock("node:child_process", { spy: true });
 
@@ -107,6 +108,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("tess uninstall c
   it.effect.each([
     {
       label: "names another home's service it leaves installed",
+      installedBaseDir: "/home/me/.t3",
       otherFromRead: 1,
       removed: [],
       output: "--base-dir '/home/me/.t3'",
@@ -131,7 +133,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("tess uninstall c
               supported: true,
               installed: true,
               current: true,
-              installedBaseDir: "/home/me/.t3",
+              ...(input.installedBaseDir === undefined
+                ? {}
+                : { installedBaseDir: input.installedBaseDir }),
               ...(++reads >= input.otherFromRead ? { otherBaseDir: "/home/me/.t3" } : {}),
               unitPath: "/home/me/.config/systemd/user/t3code.service",
               logPath: "/home/me/.t3/userdata/logs/boot-service.log",

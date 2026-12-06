@@ -12,9 +12,14 @@ import {
   type ConnectionCatalogEntry,
   type ConnectionRoute,
 } from "./catalog.ts";
-import { BearerConnectionTarget, type ConnectionTarget } from "./model.ts";
+import {
+  BearerConnectionTarget,
+  type ConnectionTarget,
+  PrimaryConnectionTarget,
+  SshConnectionTarget,
+} from "./model.ts";
 import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M } from "gt-i18n";
 
 export type ConnectionRouteKind = "loopback" | "lan" | "tailnet" | "vpn" | "public" | "ssh";
 
@@ -54,6 +59,17 @@ export function routeEntry(
   route: ConnectionRoute,
 ): ConnectionCatalogEntry {
   return entryWithRoutes(entry, [route]);
+}
+
+export function targetWithLabel(target: ConnectionTarget, label: string): ConnectionTarget {
+  switch (target._tag) {
+    case "PrimaryConnectionTarget":
+      return new PrimaryConnectionTarget({ ...target, label });
+    case "BearerConnectionTarget":
+      return new BearerConnectionTarget({ ...target, label });
+    case "SshConnectionTarget":
+      return new SshConnectionTarget({ ...target, label });
+  }
 }
 
 export function routeHttpBaseUrl(route: ConnectionRoute): string | null {
@@ -174,18 +190,17 @@ function routeAddressKey(route: ConnectionRoute): string | null {
   }
 }
 
-/** The route's label in English. Display sites use `connectionRouteLabelText`. */
-function connectionRouteLabel(route: ConnectionRoute): string {
+export function connectionRouteLabelText(route: ConnectionRoute, resolve: M = mFallback): string {
   switch (connectionRouteKind(route)) {
     case "loopback":
-      return msg("This device");
+      return resolve(msg("This device"));
     case "lan":
       return "LAN";
     case "tailnet":
       // Tailscale Serve answers over HTTPS on the machine's name; the same machine's
       // plain address is another route, so the two are told apart.
       return routeHttpBaseUrl(route)?.startsWith("https:") === true
-        ? msg("Tailscale HTTPS")
+        ? resolve(msg("Tailscale HTTPS"))
         : "Tailscale";
     case "vpn":
       return "VPN";
@@ -196,22 +211,7 @@ function connectionRouteLabel(route: ConnectionRoute): string {
         : "SSH";
     }
     case "public":
-      return routeHostname(route) ?? msg("Remote link");
-  }
-}
-
-/** @public */
-export function connectionRouteLabelText(
-  route: ConnectionRoute,
-  resolve: MFunctionType = mFallback,
-): string {
-  switch (connectionRouteKind(route)) {
-    case "loopback":
-      return resolve(msg("This device"));
-    case "public":
       return routeHostname(route) ?? resolve(msg("Remote link"));
-    default:
-      return connectionRouteLabel(route);
   }
 }
 
@@ -414,6 +414,15 @@ export function credentialConnectionId(connectionId: string): string {
 export function isLearned(route: ConnectionRoute): boolean {
   const profile = Option.getOrNull(route.profile);
   return profile?._tag === "BearerConnectionProfile" && profile.learned === true;
+}
+
+export function isRelayLearnedRoute(route: ConnectionRoute): boolean {
+  const profile = Option.getOrNull(route.profile);
+  return (
+    profile?._tag === "BearerConnectionProfile" &&
+    profile.learned === true &&
+    profile.authorization === "t3-connect"
+  );
 }
 
 /**

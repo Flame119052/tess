@@ -7,7 +7,7 @@ import type {
   SupervisorConnectionState,
 } from "./model.ts";
 import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M } from "gt-i18n";
 
 export type ConnectionHopResult = "ok" | "failed" | "unchecked";
 
@@ -64,23 +64,23 @@ function headline(
   host: string,
   located: Located,
   failure: ConnectionAttemptError | null,
-  resolve: MFunctionType,
+  resolve: M,
 ): string {
   switch (located.cause) {
     case "offline":
       return resolve(msg("This device is offline"));
     case "outdated":
-      return resolve(msg("{host} runs an older Tess", { host }));
+      return resolve(msg`${{ host }} runs an older Tess`);
     case "clock_skew":
       return resolve(msg("This device's clock is off"));
     case "timeout":
-      return resolve(msg("{host} did not answer in time", { host }));
+      return resolve(msg`${{ host }} did not answer in time`);
     case "dns":
-      return resolve(msg("{host}'s address did not resolve", { host }));
+      return resolve(msg`${{ host }}'s address did not resolve`);
     case "tls":
-      return resolve(msg("Secure connection to {host} failed", { host }));
+      return resolve(msg`Secure connection to ${{ host }} failed`);
     case "refused":
-      return resolve(msg("{host} refused the connection", { host }));
+      return resolve(msg`${{ host }} refused the connection`);
     case null:
       break;
   }
@@ -89,8 +89,8 @@ function headline(
       return resolve(msg("This device could not prepare the connection"));
     case "server":
       return failure?.reason === "authentication" || failure?.reason === "permission"
-        ? resolve(msg("Tess on {host} did not accept this device", { host }))
-        : resolve(msg("Tess on {host} did not answer", { host }));
+        ? resolve(msg`Tess on ${{ host }} did not accept this device`)
+        : resolve(msg`Tess on ${{ host }} did not answer`);
   }
 }
 
@@ -98,19 +98,17 @@ function steps(
   host: string,
   located: Located,
   failure: ConnectionAttemptError | null,
-  resolve: MFunctionType,
+  resolve: M,
 ): string[] {
   switch (located.cause) {
     case "offline":
       return [resolve(msg("Connect this device to the internet. Tess reconnects on its own."))];
     case "outdated":
-      return [resolve(msg("Update Tess on {host}.", { host }))];
+      return [resolve(msg`Update Tess on ${{ host }}.`)];
     case "clock_skew":
       return [
         resolve(
-          msg("Turn on automatic date and time on this device and on {host}, then retry.", {
-            host,
-          }),
+          msg`Turn on automatic date and time on this device and on ${{ host }}, then retry.`,
         ),
       ];
     case "timeout":
@@ -118,7 +116,7 @@ function steps(
     case "tls":
     case "refused":
       return [
-        resolve(msg("Make sure {host} is awake and Tess is running on it.", { host })),
+        resolve(msg`Make sure ${{ host }} is awake and Tess is running on it.`),
         resolve(msg("A VPN or firewall can block this address. Try another route.")),
       ];
     case null:
@@ -128,22 +126,17 @@ function steps(
     case "device":
       return [
         resolve(msg("Restart Tess on this device.")),
-        resolve(
-          msg("If it keeps failing, remove {host} from this device and add it again.", { host }),
-        ),
+        resolve(msg`If it keeps failing, remove ${{ host }} from this device and add it again.`),
       ];
     case "server":
       return failure?.reason === "authentication"
         ? [
             resolve(
-              msg(
-                "This device's sign-in to {host} expired or was revoked. Pair it again with a new pairing link from {host}.",
-                { host },
-              ),
+              msg`This device's sign-in to ${{ host }} expired or was revoked. Pair it again with a new pairing link from ${{ host }}.`,
             ),
           ]
         : [
-            resolve(msg("Make sure Tess is running on {host}.", { host })),
+            resolve(msg`Make sure Tess is running on ${{ host }}.`),
             resolve(msg("Retry. If it keeps failing, copy the diagnostics.")),
           ];
   }
@@ -151,12 +144,12 @@ function steps(
 
 const HOP_ORDER = ["device", "server"] as const;
 
-function hopLabel(hop: ConnectionHop, host: string, resolve: MFunctionType): string {
+function hopLabel(hop: ConnectionHop, host: string, resolve: M): string {
   switch (hop) {
     case "device":
       return resolve(msg("This device"));
     case "server":
-      return resolve(msg("Tess on {host}", { host }));
+      return resolve(msg`Tess on ${{ host }}`);
   }
 }
 
@@ -166,7 +159,7 @@ function hopLabel(hop: ConnectionHop, host: string, resolve: MFunctionType): str
  */
 export function presentConnectionDiagnosis(
   input: ConnectionDiagnosisInput,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): ConnectionDiagnosis | null {
   const located = locate(input);
   if (located === null) return null;
@@ -191,12 +184,12 @@ export function presentConnectionDiagnosis(
     if (value !== null && value !== undefined && value !== "") facts.push([label, String(value)]);
   };
   add(
-    resolve(msg("Cause", { $context: "diagnostics field label" })),
+    resolve(msg({ context: "diagnostics field label" })`Cause`),
     located.cause ?? failure?.reason,
   );
   add(resolve(msg("HTTP status")), httpStatus);
   add(
-    resolve(msg("Attempts", { $context: "diagnostics field label" })),
+    resolve(msg({ context: "diagnostics field label" })`Attempts`),
     input.state.attempt > 0 ? input.state.attempt : null,
   );
   add(
@@ -206,12 +199,12 @@ export function presentConnectionDiagnosis(
       : DateTime.formatIso(DateTime.makeUnsafe(input.state.retryAt)),
   );
   add(
-    resolve(msg("Route", { $context: "diagnostics field label" })),
-    resolve(msg("Direct", { $context: "connection route" })),
+    resolve(msg({ context: "diagnostics field label" })`Route`),
+    resolve(msg({ context: "connection route" })`Direct`),
   );
   add(resolve(msg("App version")), input.clientVersion);
   add(resolve(msg("Host version")), input.serverVersion);
-  add(resolve(msg("Error", { $context: "diagnostics field label" })), failure?.detail);
+  add(resolve(msg({ context: "diagnostics field label" })`Error`), failure?.detail);
   add(resolve(msg("Trace ID")), failure?.traceId);
 
   return {

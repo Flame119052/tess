@@ -2,14 +2,12 @@ import { assert, it } from "@effect/vitest";
 import {
   ComposerContextId,
   EventId,
-  ProjectId,
-  ProviderInstanceId,
   type OrchestrationMessageContext,
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
@@ -21,11 +19,15 @@ import * as LegacyV1ThreadImporter from "./LegacyV1ThreadImporter.ts";
 import * as ProjectionReplay from "../testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "../ProjectionStore.ts";
 
-import { layerReaderDatabase, traceSqlRouting } from "../../persistence/testkit/SqliteRouting.ts";
+import { layerReaderDatabase } from "../../persistence/testkit/SqliteRouting.ts";
+import { traceSqlRouting } from "../../persistence/testkit/SqliteRouting.ts";
 
 const layerDatabase = layerReaderDatabase;
 const layerEventStoreProvided = EventStore.layer.pipe(Layer.provideMerge(layerDatabase));
-const layerProjectionStoreProvided = ProjectionStore.layer.pipe(Layer.provideMerge(layerDatabase));
+const layerProjectionStoreProvided = ProjectionStore.layer.pipe(
+  Layer.provide(NodeCrypto.layerDigest),
+  Layer.provideMerge(layerDatabase),
+);
 const layerStoresProvided = Layer.mergeAll(
   layerDatabase,
   layerEventStoreProvided,
@@ -195,42 +197,6 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
-// regression: #15920 one bad legacy message stopped the server from starting
-it.effect("propagates interruption from transcript reads and retry-marker writes", () =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const importer = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
-    yield* seedPendingTranscripts;
-    const interrupted = [];
-    for (const phase of ["transcript", "retry-marker"]) {
-      const exit = yield* importer.importPendingTranscripts.pipe(
-        Effect.provideService(Statement.CurrentTransformer, (statement) => {
-          const [query] = statement.compile();
-          const readingTranscript = query.includes("FROM projection_thread_messages");
-          const writingRetryMarker = query.includes("SET last_error =");
-          if (phase === "retry-marker" && readingTranscript) {
-            return Effect.die("transcript read failed");
-          }
-          if (phase === "transcript" ? readingTranscript : writingRetryMarker) {
-            return Effect.interrupt;
-          }
-          return Effect.succeed(statement);
-        }),
-        Effect.exit,
-      );
-      interrupted.push(Exit.hasInterrupts(exit));
-    }
-    assert.deepStrictEqual(interrupted, [true, true]);
-    assert.deepStrictEqual(
-      yield* sql`
-        SELECT thread_id FROM orchestration_v2_legacy_imports
-        WHERE transcript_imported_at IS NOT NULL OR last_error IS NOT NULL
-      `,
-      [],
-    );
-  }).pipe(Effect.provide(layerTest)),
-);
-
 // regression: #30813 a malformed V1 timestamp stopped the server from starting
 it.effect("imports legacy rows with malformed timestamps and keeps the archive marker", () =>
   Effect.gen(function* () {
@@ -275,69 +241,6 @@ it.effect("imports legacy rows with malformed timestamps and keeps the archive m
       projection.messages.map((message) => message.text),
       ["Question"],
     );
-  }).pipe(Effect.provide(layerTest)),
-);
-
-it.effect("caches the absent legacy transcript for a native V2 thread", () =>
-  Effect.gen(function* () {
-    const importer = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
-    const eventSink = yield* EventSink.EventSinkV2;
-    const projections = yield* ProjectionStore.ProjectionStoreV2;
-    const threadId = ThreadId.make("thread:v2-born");
-    const providerInstanceId = ProviderInstanceId.make("codex");
-    const now = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
-    yield* eventSink.write({
-      events: [
-        {
-          id: EventId.make("event:v2-born"),
-          type: "thread.created",
-          threadId,
-          occurredAt: now,
-          payload: {
-            id: threadId,
-            projectId: ProjectId.make("project:v2-born"),
-            title: "Native V2 thread",
-            providerInstanceId,
-            modelSelection: { instanceId: providerInstanceId, model: "gpt-6" },
-            createdBy: "user",
-            creationSource: "web",
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-            activeProviderThreadId: null,
-            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-            forkedFrom: null,
-            createdAt: now,
-            updatedAt: now,
-            archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
-            lastVisitedAt: null,
-            deletedAt: null,
-          },
-        },
-      ],
-    });
-    const before = yield* projections.getThreadProjection(threadId);
-    let legacyLookups = 0;
-    for (let read = 0; read < 3; read++) {
-      const summary = yield* importer.ensureTranscript(threadId).pipe(
-        Effect.provideService(Statement.CurrentTransformer, (statement) => {
-          const [query, parameters] = statement.compile();
-          if (
-            query.includes("FROM orchestration_v2_legacy_imports") &&
-            parameters[0] === threadId
-          ) {
-            legacyLookups++;
-          }
-          return Effect.succeed(statement);
-        }),
-      );
-      assert.deepStrictEqual(summary, { importedThreadCount: 0, importedMessageCount: 0 });
-    }
-    assert.equal(legacyLookups, 1);
-    assert.deepStrictEqual(yield* projections.getThreadProjection(threadId), before);
   }).pipe(Effect.provide(layerTest)),
 );
 

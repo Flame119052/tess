@@ -28,7 +28,7 @@ The sidebar, right panel, and terminal drawer open without a transition by defau
 
 ## Custom themes
 
-On web or desktop, select **Create theme** under **Settings → Appearance** to edit the palette, import a compatible Tess or VS Code theme, or export JSON.
+On web and desktop, choose **Create theme** in **Settings → Appearance** to edit a palette, import a Tess or VS Code theme, or export your theme as JSON. An imported VS Code theme also colors code with its syntax colors.
 
 ### Custom CSS
 
@@ -59,7 +59,7 @@ tess theme show            # List the default and all published themes
 
 ### Publish a theme
 
-Put exported JSON in `~/.t3/userdata/themes/` or in `themes/` under the custom state directory. The file name supplies the ID, so `nightfall.json` is selected with `tess theme set nightfall`. Avoid `system`, `light`, `dark`, and built-in IDs.
+Put exported JSON in `~/.tess/userdata/themes/` or in `themes/` under the custom state directory. The file name supplies the ID, so `nightfall.json` is selected with `tess theme set nightfall`. Avoid `system`, `light`, `dark`, and built-in IDs.
 
 Tess fills in the remaining tokens if you supply a minimal palette.
 

@@ -82,6 +82,7 @@ effectIt.live("rejects oversized chunked audio without invoking transcription", 
         Layer.succeed(SpeechService.SpeechService, {
           status: Effect.succeed({ supported: false as const, reason: "test" }),
           prepareModel: Effect.void,
+          unloadModel: () => Effect.void,
           models: () => Effect.succeed({ models: [] }),
           downloadModel: () => Effect.succeed({ models: [], cancelled: false }),
           linkModels: () => Effect.succeed({ models: [] }),
@@ -336,6 +337,7 @@ effectIt.effect.each([
       const service = Layer.succeed(SpeechService.SpeechService, {
         status: Effect.succeed({ supported: false as const, reason: "test" }),
         prepareModel: Effect.void,
+        unloadModel: () => Effect.void,
         models: () => Effect.succeed({ models: [] }),
         downloadModel: () => Effect.fail(error),
         linkModels: () => Effect.fail(error),

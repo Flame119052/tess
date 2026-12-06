@@ -9,6 +9,7 @@ import {
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import {
   exchangeRemoteDpopAccessToken,
+  resolveDirectBearerWebSocketConnection,
   resolveRemoteDpopWebSocketConnectionUrl,
   resolveRemoteWebSocketConnectionUrl,
 } from "./remote.ts";
@@ -48,6 +49,7 @@ export interface AuthorizedRemoteEnvironment {
   readonly label: string;
   readonly httpBaseUrl: string;
   readonly socketUrl: string;
+  readonly socketHeaders?: Readonly<Record<string, string>>;
   readonly httpAuthorization: PreparedHttpAuthorization;
   readonly descriptor?: ExecutionEnvironmentDescriptor;
 }
@@ -119,7 +121,13 @@ const fetchDescriptor = Effect.fn("clientRuntime.connection.remote.fetchDescript
   }).pipe(Effect.mapError((error) => mapRemoteEnvironmentError(error)));
 });
 
-const make = Effect.gen(function* () {
+export interface RemoteEnvironmentAuthorizationOptions {
+  readonly directWebSocketHeaders?: boolean;
+}
+
+const makeWithOptions = Effect.fnUntraced(function* (
+  options: RemoteEnvironmentAuthorizationOptions = {},
+) {
   const signer = yield* DpopSigner.DpopSigner;
   const presentation = yield* ClientCapabilities.ClientPresentation;
   const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
@@ -178,21 +186,27 @@ const make = Effect.gen(function* () {
       readonly connectionMethod: ClientConnectionMethod;
     }) {
       const descriptor = yield* verifyDirectEndpoint(input);
-      const socketUrl = yield* resolveRemoteWebSocketConnectionUrl({
+      const connection = {
         wsBaseUrl: input.wsBaseUrl,
         httpBaseUrl: input.httpBaseUrl,
         bearerToken: input.bearerToken,
         clientMetadata: presentation.metadata,
         connectionMethod: input.connectionMethod,
-      }).pipe(
-        Effect.mapError(mapRemoteEnvironmentError),
-        Effect.provideService(HttpClient.HttpClient, httpClient),
-      );
+      };
+      const socket =
+        options.directWebSocketHeaders === true
+          ? yield* resolveDirectBearerWebSocketConnection(connection)
+          : {
+              socketUrl: yield* resolveRemoteWebSocketConnectionUrl(connection).pipe(
+                Effect.mapError(mapRemoteEnvironmentError),
+                Effect.provideService(HttpClient.HttpClient, httpClient),
+              ),
+            };
       return {
         environmentId: descriptor.environmentId,
         label: descriptor.label,
         httpBaseUrl: input.httpBaseUrl,
-        socketUrl,
+        ...socket,
         descriptor,
         httpAuthorization: {
           _tag: "Bearer" as const,
@@ -372,4 +386,7 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(RemoteEnvironmentAuthorization, make);
+export const layerWithOptions = (options: RemoteEnvironmentAuthorizationOptions) =>
+  Layer.effect(RemoteEnvironmentAuthorization, makeWithOptions(options));
+
+export const layer = layerWithOptions({});

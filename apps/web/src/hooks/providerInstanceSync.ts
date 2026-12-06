@@ -166,10 +166,8 @@ function announceProviderInstanceSync(
     toastManager.add(
       stackedThreadToast({
         type: "info",
-        title: m(msg("Providers added on {machine}", { machine })),
-        description: m(
-          msg("{providers}. Sign in there if it asks.", { providers: names.join(", ") }),
-        ),
+        title: m(msg`Providers added on ${{ machine }}`),
+        description: m(msg`${{ providers: names.join(", ") }}. Sign in there if it asks.`),
         actionProps: {
           children: m(msg("Open")),
           onClick: () => {

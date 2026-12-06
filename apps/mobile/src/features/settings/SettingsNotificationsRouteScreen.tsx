@@ -7,10 +7,10 @@ import { SettingsScreen } from "./components/SettingsScreen";
 export function SettingsNotificationsRouteScreen() {
   const gt = useGT();
   return (
-    <SettingsScreen title={gt("Notifications")}>
+    <SettingsScreen title={gt`Notifications`}>
       <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerClassName="px-5 pt-4">
         <Text className="text-base text-foreground-muted">
-          {gt("Notifications are unavailable in this app build.")}
+          {gt`Notifications are unavailable in this app build.`}
         </Text>
       </ScrollView>
     </SettingsScreen>

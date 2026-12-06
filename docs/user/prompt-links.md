@@ -6,9 +6,9 @@ Review the draft and send it yourself. The link leaves permissions, branch, and 
 
 ## Create a link
 
-- In the composer, use the command palette's **Copy prompt link**. On a GitHub project, **Copy prompt link with repo and model** includes those choices.
-- To reuse a sent message, choose its **Copy prompt link** action.
-- To build a desktop link yourself, encode the prompt with `encodeURIComponent` or an equivalent URL encoder.
+- **From the composer**: Open the command palette and choose **Copy prompt link** (or **Copy prompt link with repo and model** in a project with a recognized source control host).
+- **From a sent message**: Click **Copy prompt link**.
+- **By hand** (URL-encode the prompt, e.g. with `encodeURIComponent`):
 
 ```text
 tess://new?prompt=Explain%20the%20test
@@ -19,10 +19,10 @@ tess://new?pr=owner/name/123&prompt=Fix%20the%20failing%20check
 | Parameter  | Description                                                       |
 | ---------- | ----------------------------------------------------------------- |
 | `prompt`   | Draft text (up to 8,000 characters). Required unless `pr` is set. |
-| `repo`     | GitHub repository (`owner/name` or URL).                          |
+| `repo`     | Repository: `owner/name` on GitHub, or a repository URL.          |
 | `provider` | Provider ID (e.g. `codex`, `claude`).                             |
 | `model`    | Model ID or name for that provider.                               |
-| `pr`       | GitHub pull request (`owner/name/123` or URL).                    |
+| `pr`       | Pull request: `owner/name/123` on GitHub, or a pull request URL.  |
 
 ## How links open
 
@@ -32,7 +32,15 @@ tess://new?pr=owner/name/123&prompt=Fix%20the%20failing%20check
 - `pr` opens the linked thread. If there is none, confirm checkout to prepare a worktree draft for the PR branch.
 - Add `?prompt=…` to a supported thread link to fill that thread's composer. Tess asks before replacing an existing draft.
 
-Tess removes invisible characters such as zero-width or hidden tag characters and warns if the linked prompt included them.
+- **No `repo`**: Opens a no-project draft on your last-used machine.
+- **`repo`**: Opens in your most recent project for that repo (or offers **Clone** / **Use without project**).
+- **`provider` / `model`**: Applied if configured; otherwise falls back to your default with a notice.
+- **`pr`**: Opens the thread linked to that PR, or prepares a new worktree draft on the PR branch after you confirm checkout.
+- **Thread prompt link** (`tess://threads/<environment>/<thread>?prompt=…`): Prefills that thread's composer (asks before overwriting an existing draft).
+
+`repo` and `pr` URLs work on any source control host Tess supports, such as GitLab or Bitbucket Cloud. Links to other hosts are refused, and a repository off GitHub is always shown with its host.
+
+Tess strips invisible characters (such as zero-width and hidden tag characters) and warns you if a prompt contained them.
 
 ## Share a thread
 

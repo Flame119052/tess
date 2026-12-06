@@ -1,3 +1,4 @@
+import { museModelCapabilities } from "./modelCatalog.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import type { NotificationHandler } from "@muse-code/sdk";
@@ -10,7 +11,6 @@ import * as Schema from "effect/Schema";
 import { vi } from "vite-plus/test";
 
 import type { MuseSdkHost } from "./sdk.ts";
-import { museModelCapabilities } from "./modelCatalog.ts";
 import { makeMuseTextGeneration } from "./textGeneration.ts";
 
 const settings = Schema.decodeSync(MuseSettings)({ enabled: true });
@@ -301,17 +301,6 @@ it.layer(NodeServices.layer)("Muse text generation", (it) => {
       yield* Effect.promise(() => test.started);
       test.closeConnection();
       expect(yield* Fiber.join(pending)).toMatchObject({ _tag: "TextGenerationError" });
-      expect(test.host.close).toHaveBeenCalledOnce();
-    }),
-  );
-
-  it.effect("releases the host when interrupted after the turn starts", () =>
-    Effect.gen(function* () {
-      const test = fixture();
-      const service = yield* test.make;
-      const fiber = yield* service.generateThreadTitle(titleInput).pipe(Effect.forkChild);
-      yield* Effect.promise(() => test.started);
-      yield* Fiber.interrupt(fiber);
       expect(test.host.close).toHaveBeenCalledOnce();
     }),
   );

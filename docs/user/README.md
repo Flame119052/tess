@@ -6,22 +6,23 @@ Start here to understand where your agents run and find the guide for what you w
 
 Tess connects desktop, web, and mobile clients to the computer that runs your coding agents. The host can be your own desktop, laptop, or server.
 
+![Desktop, web, and phone clients connect to the Tess server on your host, which drives the coding agents installed there; agents talk directly to your provider](./images/how-it-works.svg)
+
 ### Core concepts
 
-- **Environment and clients.** An environment is the server that has your code and provider CLIs. The browser, desktop, or phone opens a client connection. A single client can connect to multiple environments.
-- **Coding agents.** Use Claude Code, Codex, Cursor, Grok Build, Antigravity, OpenCode, Kiro, Pi, Muse Code, fx, or an [ACP agent](./providers-acp.md). Switch providers or models mid-thread, or have an agent delegate work to another.
-- **Projects.** Point a project to a Git checkout, a [folder with several repositories](./multi-repo-projects.md), or a plain folder on the environment. Use a [scratch thread](./thread-sidebar.md#start-without-a-project) for work without a project.
-- **Threads and worktrees.** Use a thread for each task. Open it in the existing checkout or choose **New worktree** so concurrent tasks can use separate branches and directories.
-- **Permissions.** Set a mode for each thread. **Supervised** asks for approval, **Auto-accept edits** can approve edits, **Auto** uses provider review where supported, and **Full access** runs without routine approval prompts.
+- **Host (Environment) vs. Clients**: A Tess **server** runs on the machine that holds your code and provider CLIs (your laptop, desktop, workstation, or VPS). Your desktop app, browser, and phone are **clients** connected to one or more environments.
+- **Tess is not a harness on its own**: It drives the agent harnesses you already have—Claude Code, Codex, Grok Build, Google Antigravity, OpenCode, Kiro, Pi, Muse Code, fx, or any [ACP](./providers-acp.md) agent. You can switch providers or models mid-thread and even let one agent delegate tasks to another.
+- **Projects**: A project points to a folder on an environment (a single Git repo, a [multi-repo folder](./multi-repo-projects.md), or a plain folder). You can also start scratch threads [without a project](./thread-sidebar.md#start-without-a-project).
+- **Threads & Worktrees**: Each task gets its own **thread**. Run a thread in the project's main checkout, or choose **New worktree** to give it an isolated Git branch and working directory so multiple agents can work in parallel without stepping on each other.
+- **Permission modes**: Control per thread whether an agent asks before acting (**Supervised**), auto-approves file edits (**Auto-accept edits**), uses provider auto-review (**Auto**), or runs without prompts (**Full access**).
 
 ## Prerequisites and expectations
 
-- Connect your own subscription or API key. Install and sign in to at least one provider on the host. The Codex ChatGPT and Antigravity setup flows can do that from Tess.
-- The host's agent talks directly to its provider when you send code or prompts. [Data and privacy](../fork/data-and-privacy.md)
-- Keep the host awake while working remotely. If it sleeps or shuts down, agents cannot continue. On an always-on host, use the [background service](./background-service.md).
-- Use Git for branches, worktrees, turn diffs, and PR actions. For issues and PRs, sign in with a supported CLI or token.
-- Provider support depends on the installed coding agent. A compatible local endpoint such as Ollama can generate short text like titles. [Text generation](./text-generation.md)
-- Appearance, keybinding preferences, and saved PR views are per device. Provider configuration, thread rules, cleanup, and scheduled tasks live on the server, with project overrides where supported.
+- **Bring your own subscription or API keys**: Tess does not resell tokens. You need at least **one installed, authenticated provider** on the host machine before starting a thread (Codex via ChatGPT and Google Antigravity can install and sign in directly from Tess).
+- **Code stays on your machine**: Your code and prompts go directly from your host machine to your chosen provider—never through Tess servers.
+- **Git is optional but unlocks the best features**: Branching, isolated worktrees, turn diffs, and one-click PRs require a Git repository (and a signed-in host CLI or token for PRs/issues).
+- **No local-model focus**: Tess is designed for frontier coding agents (though OpenAI-compatible local endpoints like Ollama can be used for lightweight [text generation](./text-generation.md) like thread titles).
+- **Device vs. server settings**: Appearance, keybinding preferences, and saved PR views live per device; provider configs, thread rules, worktree cleanup, and scheduled tasks live on each server environment (with per-project overrides).
 
 ## Quickstart
 
@@ -47,7 +48,7 @@ Tess connects desktop, web, and mobile clients to the computer that runs your co
 - [Messages and context](./composer.md) — Composer formatting, attachments, queueing/steering, `@` threads/models, `#` PRs, `/goal`, stash, and rewind.
 - [Permission modes](./permission-modes.md) — Supervised, Auto-accept edits, Auto, Full access, push-hook prompts, and provider differences.
 - [Diffs and workspace files](./diffs.md) — Turn diffs, branch comparisons, commits view, file editor, and inline review comments.
-- [Source control](./source-control.md) — GitHub, GitLab, Forgejo/Gitea, Bitbucket, Azure DevOps, GitCafe, Cursor Origin, Linear issues, PR review guides, stacks, and PR watching.
+- [Source control](./source-control.md) — GitHub, GitLab, Forgejo/Gitea, Bitbucket, Azure DevOps, GitCafe, Cursor Origin, Linear and Jira issues, PR review guides, stacks, and PR watching.
 - [Activity log](./activity-log.md) — Inspecting tool calls, hiding work logs / Zen mode, and screen reader announcements.
 - [Subagents and delegation](./subagents.md) — Delegated Tess child threads and provider-native subagents.
 - [Context in portable handoffs](./portable-handoffs.md) — How conversation context transfers across provider switches and forks.
@@ -72,6 +73,7 @@ Tess connects desktop, web, and mobile clients to the computer that runs your co
 - [Projects with several repositories](./multi-repo-projects.md) — Multi-repo folders, external folders, submodules, and custom worktree layouts.
 - [Workflows](./workflows.md) — Durable multi-stage TypeScript workflows (Labs) with schedules, webhooks, and approvals.
 - [Text generation models](./text-generation.md) — Fast/cheap API models for titles, commits, PR descriptions, and voice cleanup.
+- [MCP servers and skills](./tools.md) — Adding MCP servers to agent sessions and hiding skills, in `settings.json`.
 - [Appearance and themes](./appearance.md) — Built-in themes, custom palettes/CSS, background images, LaTeX math, and environment themes.
 - [Keybindings](./keybindings.md) — Shortcuts, `keybindings.json` syntax, `when` conditions, and hardware keyboards.
 - [Keyboard focus](./keyboard-focus.md) — Full keyboard workspace navigation (`F6`, sidebar, and settings).
@@ -80,8 +82,7 @@ Tess connects desktop, web, and mobile clients to the computer that runs your co
 
 - [Codex](./providers-codex.md) — ChatGPT sign-in, CLI/shadow-home multi-account, image generation, async questions, Daybreak.
 - [Claude](./providers-claude.md) — Multi-account `CLAUDE_CONFIG_DIR`, idle compaction, skills, MCP OAuth, Claude in Chrome, OpenRouter.
-- [Cursor](./cursor.md) — Local Cursor SDK sign-in, MCP/plugins, and Windows sandbox notes.
-- [Grok Build](./providers-grok.md) — Grok CLI setup, `XAI_API_KEY`, `GROK_HOME`, and permissions.
+- [Grok Build](./providers-grok.md) — SDK sign-in, existing threads, MCP/plugins, and permissions.
 - [Antigravity](./providers-antigravity.md) — Managed runtime, Google/Vertex sign-in methods, skills, and quotas.
 - [OpenCode](./providers-opencode.md) — OpenCode 1.x/2.x, local vs. external servers, compaction, and approvals.
 - [Kiro](./providers-kiro.md) — Kiro CLI V3, custom agents, and permissions.

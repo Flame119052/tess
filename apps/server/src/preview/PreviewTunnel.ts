@@ -202,10 +202,11 @@ const handler = Effect.gen(function* () {
         Effect.succeed(
           HttpServerResponse.text(error.message, { status: 403, headers: PORT_REFUSED_HEADERS }),
         ),
-      // Not 502: an edge proxy in front of a remote environment may swap an origin 502 for its own page.
+      // Desktop dials a dead port to check for a shared machine, and intrusion filters block on 403.
+      // Not 502: a reverse proxy can swap an origin 502 for its own page.
       PreviewTunnelConnectError: (error) =>
         Effect.succeed(
-          HttpServerResponse.text(error.message, { status: 403, headers: PORT_REFUSED_HEADERS }),
+          HttpServerResponse.text(error.message, { status: 404, headers: PORT_REFUSED_HEADERS }),
         ),
     }),
   );

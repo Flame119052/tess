@@ -4,10 +4,10 @@ A thread can split research, edits, or review into parallel work across models, 
 
 ## Two kinds of subagents
 
-| Type                         | How it starts                                                                                                                                                         | Interactive?                   | Where approvals go                                       |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ | -------------------------------------------------------- |
-| **Tess-delegated subagent**  | An agent calls `delegate_task`, optionally with a different provider and model, a separate worktree, or a [linked host](./remote-access.md#link-another-environment). | Yes, in its own composer.      | In the child thread (and surfaced via parent)            |
-| **Provider-native subagent** | Spawned internally by Claude, Codex, Cursor, Antigravity, fx, or Pi                                                                                                   | Read-only. Message the parent. | Bubbles up to the parent thread with the subagent's name |
+| Type                         | How it starts                                                                                                                                                        | Interactive?                                | Where approvals go                                       |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- | -------------------------------------------------------- |
+| **T3-delegated subagent**    | Agent calls `delegate_task` (supports choosing another provider/model, an isolated git worktree, or a [linked machine](./remote-access.md#link-another-environment)) | Yes—has its own composer                    | In the child thread (and surfaced via parent)            |
+| **Provider-native subagent** | Spawned internally by Claude, Codex, Grok Build, Antigravity, fx, or Pi                                                                                              | Read-only—message the parent thread instead | Bubbles up to the parent thread with the subagent's name |
 
 Mention a model such as `@opus` or `@opus:opencode` in the prompt to suggest a model for delegation while keeping the current thread's selection.
 

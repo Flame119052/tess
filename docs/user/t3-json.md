@@ -64,16 +64,16 @@ The example combines setup, preview, and cleanup actions with worktree settings.
 
 In **Settings → Projects → Actions**, import `t3.json` scripts or define local actions. Run one from thread details, the command palette, or a [keybinding](./keybindings.md) for `script.<id>.run`.
 
-| Field                 | Description                                                                                                                       |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `name`                | Display name in the actions menu.                                                                                                 |
-| `command`             | Command to run in the project's Tess terminal.                                                                                    |
-| `icon`                | `"play"` (default), `"test"`, `"lint"`, `"configure"`, `"build"`, or `"debug"`.                                                   |
-| `runOnWorktreeCreate` | Start during worktree creation. Agent-created worktrees below **Full access** skip it.                                            |
-| `async`               | With `runOnWorktreeCreate`, the default `true` starts the agent immediately. Set `false` to wait for the action.                  |
-| `stopOnSettle`        | End the action's terminal and subprocesses when the thread settles.                                                               |
-| `runOnSettle`         | Run on settlement in a worktree. Main checkouts skip the action. Keep the terminal open after failure and close it after success. |
-| `previewUrl`          | Opens this URL in the in-app browser when the script runs (desktop only).                                                         |
-| `autoOpenPreview`     | Automatically opens the browser panel at `previewUrl` on script start.                                                            |
+| Field                 | Description                                                                                                                                                                                   |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`                | Display name in the actions menu.                                                                                                                                                             |
+| `command`             | Shell command run in a T3 terminal at the project root.                                                                                                                                       |
+| `icon`                | `"play"` (default), `"test"`, `"lint"`, `"configure"`, `"build"`, or `"debug"`.                                                                                                               |
+| `runOnWorktreeCreate` | Runs automatically when a new worktree is created. Skipped for agent-initiated worktrees below **Full access**.                                                                               |
+| `async`               | For `runOnWorktreeCreate` only: `true` (default) starts the agent immediately; `false` waits for the script to finish first.                                                                  |
+| `stopOnSettle`        | Stops this action's terminal and child processes when its thread settles.                                                                                                                     |
+| `runOnSettle`         | Runs in the thread's worktree whenever the thread settles (skipped in main checkouts). Settle scripts run one at a time across the server. Terminal closes on success, stays open on failure. |
+| `previewUrl`          | Opens this URL in the in-app browser when the script runs (desktop only).                                                                                                                     |
+| `autoOpenPreview`     | Automatically opens the browser panel at `previewUrl` on script start.                                                                                                                        |
 
 For several repositories in one project, Tess reads the one `t3.json` in the project folder.

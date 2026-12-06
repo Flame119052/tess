@@ -7,11 +7,13 @@ Open Usage to compare tokens, cache hits, estimated API costs, and subscription 
 
 ## Understand your usage
 
-Tess combines history from selected hosts for Codex, Claude Code, Grok Build, OpenCode, Antigravity, Pi, Muse Code, and Cursor. Costs use API-equivalent rates. **Premium** shows the Fast or Ultrafast surcharge, and **Other** holds costs the provider did not itemize.
+Usage aggregates history across Codex, Claude Code, Grok Build, OpenCode, Antigravity, Pi, and Muse Code from your selected environments. Estimates reflect API-equivalent rates (not your subscription bill); **Premium** shows Fast/Ultrafast surcharge, and **Other** shows unsplit provider-reported costs.
 
-- A host retains scanned history for 92 days by default, even after Claude clears files after 30 days. Change `usageHistoryRetentionDays` in `<t3-home>/userdata/settings.json` to a number such as `365` or to `"unlimited"`. Views show up to 90 days.
-- Use absolute or `~/` paths for `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, `OPENCODE_DATA_DIR`, `ANTIGRAVITY_DATA_DIR`, and Muse's `XDG_DATA_HOME`. Set `T3CODE_HOST_ID` to keep a container's host identity stable.
-- Tess omits text generation (titles, commits, PR text, and review guides) from Codex or Claude Code 2.0.63 and later. Grok turns need a saved completion record.
+- **Usage access**: Tess reads an agent's local history only for agents you have turned on and allowed. The first time you open Usage, it asks which agents to include; change your answer per agent in **Settings → Providers → Usage access** (web/desktop). Grok Build and OpenCode Go limits, Claude reset credits, and matching Claude limits to your account read the agent's sign-in, so they also wait for this permission.
+- **Retention**: Servers keep scanned usage history for **92 days** by default (preserving Claude history after Claude's 30-day cleanup). Change `usageHistoryRetentionDays` in `<t3-home>/userdata/settings.json` (e.g. `365` or `"unlimited"`; views show up to 90 days).
+- **Legacy Grok Build ACP**: Usage history stays visible for instances previously granted usage access.
+- **Custom data directories**: Honors `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `PI_CODING_AGENT_DIR` / `PI_CODING_AGENT_SESSION_DIR`, `OPENCODE_DATA_DIR`, `ANTIGRAVITY_DATA_DIR`, and `XDG_DATA_HOME` (Muse). Use absolute or `~/` paths. Set `T3CODE_HOST_ID` to pin a container's host identity.
+- **Exclusions**: Codex and Claude Code 2.0.63+ text-generation runs (titles, commits, PR text, review guides) are not included.
 
 ## Custom model prices and filtering
 
@@ -31,12 +33,12 @@ Tess combines history from selected hosts for Codex, Claude Code, Grok Build, Op
 
 Open **Usage → Limits** for provider quotas across environments and configured hubs. Tess counts a recognized account once even when signed in on several hosts.
 
-- Use `/usage-limits` to see the current model's snapshot without starting a turn. On web or desktop you can also enable **Settings → Appearance → Thread details → Usage limits**.
-- Select an account segment or row and use **Use reset** when Codex or Claude offers banked reset credits. Claude's macOS Keychain logins do not support resets.
+- **In chat**: Run `/usage-limits` in the composer to view the current model's snapshot without running the agent, or enable **Settings → Appearance → Thread details → Usage limits** (web/desktop). Drag the grip at an item's left edge to move it on the thread details card.
+- **Reset credits**: Click an account segment/row to inspect plan details and redeem banked Codex/Claude reset credits via **Use reset** (Claude resets unavailable on macOS Keychain logins).
 - **Provider notes**:
   - **OpenCode**: OpenCode 2 servers with usage reporting show Go allowances and Console budgets for the connected workspace. Local servers can also report Go usage from a Go API key (`OPENCODE_API_KEY`).
-  - **Cursor**: Reports monthly Auto + API quotas via `CURSOR_AUTH_TOKEN` or default-endpoint sign-in/`CURSOR_API_KEY`.
-  - **Grok**: Reports billing-period quotas for `grok login` (not `XAI_API_KEY`).
+  - **Grok Build**: Reports monthly Auto + API quotas via `CURSOR_AUTH_TOKEN` or default-endpoint sign-in/`CURSOR_API_KEY`.
+  - **Antigravity**: Google sign-ins report the Gemini and Claude/GPT 5-hour and weekly limits through `agy usage`, which needs Antigravity 1.5.22 or newer. The same Google account is not matched across environments, so it can appear once per environment.
   - **Muse Code**: Reports session/weekly limits after running in a thread (not persisted across restarts).
   - Pure API-key accounts generally do not report subscription limits.
 - On iOS or Android, add the **Subscription usage** widget for Codex and Claude quotas.

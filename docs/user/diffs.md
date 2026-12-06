@@ -19,8 +19,8 @@ For a [multi-repo project](./multi-repo-projects.md), choose the repository besi
 
 Open a file from an agent link, the file picker, or a diff. You can read or edit beside the conversation. A remote connection needs `filesystem:write` to edit.
 
-- The viewer highlights code and JSON, shows raw or rendered Markdown, HTML, CSV, and TSV, previews PDF, and browses ZIP archives up to 50 MB.
-- A file outside the workspace is read-only.
+- Supports syntax-highlighted code/JSON, rendered and raw views for Markdown, HTML, CSV, and TSV, PDF previews, and ZIP browsing. Large files open automatically when the app and environment run on the same machine. If a remote file exceeds the preview download limit, select **Load anyway**.
+- Files outside the workspace open read-only.
 
 ## Inline review comments
 

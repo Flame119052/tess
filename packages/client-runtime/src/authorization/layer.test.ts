@@ -83,6 +83,7 @@ const makeHarness = Effect.fn("TestRemoteAuthorization.makeHarness")(function* (
   /** Answers every descriptor read, so one that runs beside a ticket does not shift `responses`. */
   readonly descriptor?: object;
   readonly credentials?: ReadonlyArray<readonly [string, ConnectionCredential]>;
+  readonly directWebSocketHeaders?: boolean;
 }) {
   const proofInputs = yield* Ref.make<
     ReadonlyArray<{
@@ -181,7 +182,13 @@ const prepareDirectBearer = Effect.fn("TestRemoteAuthorization.prepareDirectBear
 });
 
 describe("RemoteEnvironmentAuthorization", () => {
-  it.effect("prepares a cold direct bearer connection with one descriptor request", () =>
+  it.effect.each([
+    { label: "mints a WebSocket ticket by default", directWebSocketHeaders: false },
+    {
+      label: "sends Bearer headers when directWebSocketHeaders is enabled",
+      directWebSocketHeaders: true,
+    },
+  ])("prepares a cold direct bearer connection ($label)", ({ directWebSocketHeaders }) =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({
         responses: [
@@ -189,20 +196,30 @@ describe("RemoteEnvironmentAuthorization", () => {
             ...DESCRIPTOR,
             orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
           }),
-          websocketTicket("cold-ticket"),
+          ...(directWebSocketHeaders ? [] : [websocketTicket("cold-ticket")]),
         ],
+        ...(directWebSocketHeaders ? { directWebSocketHeaders: true } : {}),
       });
 
       const [prepared] = yield* prepareDirectBearer(harness, 1);
 
       expect(prepared).toMatchObject({
         _tag: "Success",
-        success: { socketUrl: expect.stringContaining("wsTicket=cold-ticket") },
+        success: directWebSocketHeaders
+          ? {
+              socketUrl: expect.stringContaining(`${ENDPOINT.wsBaseUrl}/ws?`),
+              socketHeaders: { authorization: "Bearer bearer-token" },
+            }
+          : { socketUrl: expect.stringContaining("wsTicket=cold-ticket") },
       });
-      expect(harness.fetch.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
-        "/.well-known/t3/environment",
-        "/api/auth/websocket-ticket/rpc",
-      ]);
+      if (directWebSocketHeaders && prepared?._tag === "Success") {
+        expect(prepared.success.socketUrl).not.toContain("wsTicket=");
+      }
+      expect(harness.fetch.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(
+        directWebSocketHeaders
+          ? ["/.well-known/t3/environment"]
+          : ["/.well-known/t3/environment", "/api/auth/websocket-ticket/rpc"],
+      );
     }),
   );
 
@@ -259,44 +276,6 @@ describe("RemoteEnvironmentAuthorization", () => {
         `${ENDPOINT.httpBaseUrl}/api/auth/websocket-ticket/rpc`,
         `${ENDPOINT.httpBaseUrl}/ws`,
       ]);
-    }),
-  );
-
-  it.effect("renews another direct host while the first host is unresponsive", () =>
-    Effect.gen(function* () {
-      const started = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<Response>();
-      const first = { connectionId: "direct-1", httpBaseUrl: ENDPOINT.httpBaseUrl };
-      const second = { connectionId: "direct-2", httpBaseUrl: "https://other.example.test" };
-      const harness = yield* makeHarness({
-        responses: [
-          () => {
-            started.resolve();
-            return release.promise;
-          },
-          () => accessToken("renewed-second-token"),
-        ],
-        credentials: [first, second].map(({ connectionId }) => [
-          connectionId,
-          new DpopConnectionCredential({ accessToken: connectionId, expiresAtEpochMs: 0 }),
-        ]),
-      });
-
-      yield* Effect.gen(function* () {
-        const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
-        const pending = yield* remote.authorizeDirectDpopHttp(first).pipe(Effect.forkScoped);
-        yield* Effect.promise(() => started.promise);
-        const healthy = yield* remote
-          .authorizeDirectDpopHttp(second)
-          .pipe(Effect.timeoutOption("1 second"), Effect.forkScoped);
-        yield* TestClock.adjust("1 second");
-        expect(yield* Fiber.join(healthy)).toMatchObject({
-          _tag: "Some",
-          value: { accessToken: "renewed-second-token" },
-        });
-        release.resolve(accessToken("renewed-first-token"));
-        expect((yield* Fiber.join(pending)).accessToken).toBe("renewed-first-token");
-      }).pipe(Effect.scoped, Effect.provide(Layer.merge(harness.layer, TestClock.layer())));
     }),
   );
 

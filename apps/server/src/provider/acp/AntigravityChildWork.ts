@@ -738,7 +738,7 @@ function transcriptToolCallToAcpState(input: {
  * timeline entries (thinking, typed tool calls paired with their results, follow-up user messages,
  * assistant messages, and errors).
  */
-function transcriptToSubagentEntries(
+export function transcriptToSubagentEntries(
   contents: string,
   options: {
     readonly prompt: string;

@@ -6,9 +6,9 @@ Ask an agent to render self-contained HTML, such as a chart, diagram, table, ima
 
 For example, ask for a chart of the results or a collage of screenshots. The render appears above the reply, follows your light or dark theme, and runs separately from the Tess session.
 
-- Tess embeds local images at publication so they still appear if the originals move or are deleted.
-- Agents can check the visual in bundled headless Chromium. It shares its roughly 120 MB first-use download with [remote browser tabs](./remote-access.md#browser-host-setup).
-- The preview allows public CDN files and blocks private or local addresses. If Clash or Mihomo fake-IP DNS breaks a CDN asset, inline it, add a `fake-ip-filter` entry, or use `redir-host` for proxy DNS.
+- **Local images**: Embedded when published so they stay intact even if the original files move or are deleted. Only threads with Full access can reference a local image by path; other threads embed it as a `data:` URI.
+- **Preview browser**: Before publishing, agents verify their visual with Tess's bundled headless Chromium (~120 MB one-time download, shared with [remote browser tabs](./remote-access.md#browser-host-setup)).
+- **Network restrictions**: Previews can load public CDN assets but block private/local-network IPs. If Clash/Mihomo fake-IP DNS causes CDN loads to fail, inline the resource, add the host to `fake-ip-filter`, or switch proxy DNS to `redir-host`.
 
 ## MCP apps
 

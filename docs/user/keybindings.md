@@ -8,18 +8,19 @@ Use `mod` for Command on macOS and Control on Windows or Linux.
 
 ## Common composer shortcuts
 
-| Action                      | Default           | Notes                                                                       |
-| --------------------------- | ----------------- | --------------------------------------------------------------------------- |
-| Start / finish dictation    | `mod+shift+d`     | `Esc` discards. See [Voice input](./voice-input.md).                        |
-| Opposite queue/steer action | `mod+Enter`       | During a turn, chooses the other follow-up action.                          |
-| Start thread in background  | `mod+Alt+Enter`   | In a new thread, `mod+Enter` also sends and opens another draft.            |
-| Send first queued message   | `mod+Shift+Enter` | Sends a steer during a turn or starts a turn when idle.                     |
-| Pick model                  | `mod+shift+m`     | Use `mod+shift+up/down` to change providers in that picker.                 |
-| Pick host / environment     | `mod+shift+h`     | Assign **Composer: Cycle Host** to change hosts without opening the picker. |
-| Pick effort                 | `mod+shift+e`     | Assign **Increase/Decrease Effort** to adjust directly.                     |
-| Pick permissions            | `mod+shift+a`     |                                                                             |
-| Pick workspace mode         | `mod+shift+x`     | Use `mod+shift+l` to return to the last worktree.                           |
-| Pick Git branch             | `mod+shift+g`     |                                                                             |
+| Action                      | Default         | Notes                                                                                                                                    |
+| --------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Start / finish dictation    | `mod+shift+d`   | `Esc` discards. See [Voice input](./voice-input.md).                                                                                     |
+| Opposite queue/steer action | `mod+Enter`     | Uses the non-default follow-up behavior while a turn runs.                                                                               |
+| Start thread in background  | `mod+Alt+Enter` | Also `mod+Enter` in a new thread; opens a fresh draft immediately.                                                                       |
+| Send and go to next thread  | `mod+Enter`     | In an idle thread. Add `Shift` if sending needs `mod+Enter`.                                                                             |
+| Send first queued message   | `Ctrl+Enter`    | Empty or unfocused composer on Windows/Linux; `mod+Shift+Enter` also works while typing. Steers if running, or starts a turn if stopped. |
+| Pick model                  | `mod+shift+m`   | `mod+shift+up/down` switches providers inside the picker.                                                                                |
+| Pick host / environment     | `mod+shift+h`   | Bind **Composer: Cycle Host** to step without a menu.                                                                                    |
+| Pick effort                 | `mod+shift+e`   | Bind **Increase/Decrease Effort** to step without a menu.                                                                                |
+| Pick permissions            | `mod+shift+a`   |                                                                                                                                          |
+| Pick workspace mode         | `mod+shift+x`   | `mod+shift+l` reuses the previous worktree directly.                                                                                     |
+| Pick Git branch             | `mod+shift+g`   |                                                                                                                                          |
 
 Under **Settings → Chat → Send shortcut**, choose `Enter` or `mod+Enter` for send. `Shift+Enter` inserts a newline in either case.
 
@@ -34,9 +35,10 @@ Change those shortcuts under **Copy Link or Thread** and **Copy Number** in **Se
 
 ## Find
 
-- **Current thread.** `chat.find` uses `mod+f` outside terminals and browser previews. On an up-to-date server, it searches messages and plans. Step through matches with `Enter` or `Shift+Enter` and close with `Esc`.
-- **Diffs.** Use `mod+f` in a diff or the PR's **Code** tab. Matching files unfold automatically. Very large diffs may load incrementally, so the search covers the files loaded so far. This shortcut is fixed.
-- **Browser page.** `preview.find` defaults to `mod+f` in a desktop browser tab. If the page captures the shortcut, open the tab's **⋮** menu. This search is available in native desktop tabs.
+- **Current thread** (`chat.find`, default `mod+f` outside terminals/previews): Searches all messages and plans in the thread (requires an up-to-date server). Use `Enter` / `Shift+Enter` to step through matches and `Esc` to close.
+- **Diffs** (`mod+f` inside a diff or PR Code tab): Searches all loaded files in the diff, unfolding matching files. Not configurable. Very large uncommitted diffs only search files loaded so far.
+- **PDF** (`preview.find`, default `mod+f`): Search the loaded document with the PDF pane focused. Press Esc to close Find.
+- **Browser page** (`preview.find`, default `mod+f` in a desktop browser tab): Searches the open page. If a page handles `mod+f` itself, use the browser's **⋮** menu. Not supported in web clients or streamed browser tabs.
 
 ## Hardware keyboards on iPad and Android
 
@@ -45,7 +47,7 @@ Change those shortcuts under **Copy Link or Thread** and **Copy Number** in **Se
 
 ## Edit the configuration file
 
-On the environment's machine, edit the JSON array in `~/.t3/userdata/keybindings.json`.
+On the environment's machine, edit the JSON array in `~/.tess/userdata/keybindings.json`.
 
 ```json
 [
@@ -64,7 +66,7 @@ Use `+` between modifiers and a key. Accepted modifiers include `mod`, `cmd` or 
 
 ### When conditions
 
-A condition can test `terminalFocus`, `terminalOpen`, `previewFocus`, `previewOpen`, `rightPanelOpen`, `modelPickerOpen`, `usagePageOpen`, `composerFocus`, `draftThreadRoute`, `turnRunning`, `composerEmpty`, `editableFocus`, `isWeb`, or `isDesktop`. Unrecognized keys are false.
+Available context keys: `terminalFocus`, `terminalOpen`, `previewFocus`, `previewOpen`, `rightPanelOpen`, `modelPickerOpen`, `usagePageOpen`, `composerFocus`, `draftThreadRoute`, `turnRunning`, `composerEmpty`, `editableFocus`, `isMac`, `isWeb`, `isDesktop`. Unknown keys evaluate to `false`.
 
 Use `!`, `&&`, `||`, and parentheses to combine context checks.
 
@@ -88,9 +90,9 @@ When rules overlap, the final matching entry in `keybindings.json` takes precede
 
 ## Reserved and platform shortcuts
 
-- On desktop, `mod+w` closes the focused terminal or active right-panel tab and keeps the window open. Browsers keep `mod+w` for themselves. Set a key such as `alt+w` for `rightPanel.close` and `terminal.close` on web.
-- Press `mod+shift+t` to reopen recently closed file, diff, PR, browser, or device tabs in reverse closure order. Browser tabs reopen with new sessions. Assign another key if the browser captures this one.
-- Keep `!terminalFocus` on bindings that should leave terminal keystrokes alone. Inside the terminal, `sidebar.toggle` leaves `Ctrl+B` to `tmux`. `Cmd+B` still works on macOS.
+- `mod+w` (desktop) closes the focused terminal, the selected range of right-panel tabs, or the active tab if there is no range. On web, browsers intercept `mod+w`. Rebind `rightPanel.close` and `terminal.close` to a shortcut such as `alt+w`.
+- `mod+shift+t`: Reopens the last closed panel tab (files, diffs, PRs, browsers, devices) in order. Browser tabs reopen as fresh sessions. Rebind on web if your browser intercepts it.
+- Keep `!terminalFocus` when remapping shortcuts that shouldn't intercept terminal input. `sidebar.toggle` ignores `Ctrl+B` inside terminals so `tmux` keeps its prefix (`Cmd+B` still works on macOS).
 
 ## Desktop quit shortcut
 

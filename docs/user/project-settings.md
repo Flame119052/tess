@@ -27,11 +27,13 @@ Use **Applying settings for …** at the top of desktop or web Settings, or the 
 
 Set worktree behavior in **Settings → Worktrees** for the environment or a project override.
 
-- Use a fixed prefix, `t3/` by default, let a model choose a semantic prefix such as `feat/` or `fix/`, or enter custom instructions. A failed or conflicting name falls back to the temporary one.
-- Under **Advanced**, submodules default to recursive. Choose **Top level only** or **Skip** for nested repos if needed. Projects can also set `worktreeSubmodules` in `t3.json`.
-- Point `worktreeSparsePatternsPath` in `t3.json` at a repository-relative file of non-cone patterns. This needs Git 2.35 or later and turns on `extensions.worktreeConfig`. Choose **Skip** for submodules to avoid initializing them under excluded paths.
-- To move future worktrees, enter an absolute path such as `D:\worktrees` or `~/worktrees` on that host. Existing worktrees stay put. Cleanup checks both locations.
-- On macOS with Git 2.42 or later, **Settings → Labs → Fast worktree checkout** uses APFS copy-on-write from a local cache. Cross-drive layouts, sparse worktrees, and Git LFS or filter repos fall back to normal checkout.
+- **Projects inside another repository**: A project folder that sits inside a repository without being committed to it can't start a worktree; Tess names that repository's root instead of checking out the whole parent tree. Add the repository root as the project, or run `git init` in the folder and create an initial commit.
+
+- **Branch naming**: Choose a static prefix (default `t3/`), model-selected semantic prefix (`feat/`, `fix/`), or custom instructions. Falls back to the temporary branch name if generation fails or collides.
+- **Submodules** (under Advanced): Defaults to recursive checkout; set to **Top level only** or **Skip** (or `"worktreeSubmodules"` in `t3.json`) for repos with heavy nested submodules.
+- **Sparse checkout**: Set `"worktreeSparsePatternsPath"` in `t3.json` to a repo-relative file of Git sparse-checkout patterns (non-cone syntax; requires Git 2.35+; enables `extensions.worktreeConfig`). Set Submodules to **Skip** if you don't want submodules initialized under excluded paths.
+- **Worktree location** (per machine): Set an absolute path (e.g. `D:\worktrees` or `~/worktrees`) to store new worktrees elsewhere. Existing worktrees stay where they are; cleanup covers both folders.
+- **Fast worktree checkout (macOS beta)**: Enable **Settings → Labs → Fast worktree checkout** (Git 2.42+) to clone new worktrees via APFS copy-on-write from a local cache. Falls back to normal checkout for cross-drive paths, sparse checkouts, or Git LFS/filter repos.
 
 ### Storage cleanup
 

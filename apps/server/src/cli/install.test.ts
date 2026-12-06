@@ -10,7 +10,9 @@ import * as TestClock from "effect/testing/TestClock";
 
 import packageJson from "../../package.json" with { type: "json" };
 import { posixLauncherScript } from "../cloud/pinnedRuntime.ts";
-import { installCli, isForegroundProcStat, isForegroundPs, offerCliInstall } from "./install.ts";
+import { installCli, offerCliInstall } from "./install.ts";
+import { isForegroundProcStat } from "./install.ts";
+import { isForegroundPs } from "./install.ts";
 
 const VERSION = packageJson.version;
 
@@ -230,6 +232,7 @@ it.layer(NodeServices.layer)("t3 install", (it) => {
       yield* offer(false, { args: ["status", "--json"] });
       yield* offer(false, { args: ["up", "--yes"] });
       yield* offer(false, { args: ["status", "--json=true"] });
+      yield* offer(false, { args: ["auth", "session", "issue", "--token-only"] });
       const globalBin = path.join(root, "global-bin");
       yield* fs.makeDirectory(globalBin);
       yield* fs.writeFileString(path.join(globalBin, "tess"), "");
