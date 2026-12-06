@@ -299,6 +299,7 @@ function layerFailingLatestLookupAfterFirst() {
         }
         return yield* lookup;
       }),
+    lastKnown: () => Effect.succeed(null),
     invalidate: () => Effect.void,
     invalidateAll: Effect.void,
   });
@@ -617,6 +618,42 @@ describe("providerMaintenanceRunner", () => {
     },
   );
 
+  it.effect("an update that leaves the provider unable to start reports the probe's reason", () => {
+    const probeMessage =
+      "Codex app-server provider probe failed: Codex App Server process exited with code 1: Error: Missing optional dependency @openai/codex-linux-x64. Reinstall Codex: npm install -g @openai/codex@latest.";
+    return Effect.gen(function* () {
+      const { registry, providersRef } = yield* makeRegistry(baseProvider);
+      const updater = yield* makeTestRunner({
+        ...registry,
+        refreshAfterUpdate: () =>
+          Ref.updateAndGet(providersRef, (providers) =>
+            providers.map((provider) => ({
+              ...provider,
+              installed: true,
+              version: null,
+              status: "error" as const,
+              auth: { status: "unknown" as const },
+              message: probeMessage,
+            })),
+          ),
+      });
+
+      const result = yield* updater.updateProvider(CODEX_DRIVER);
+      assert.include(
+        result.providers[0]?.updateState?.message ?? "",
+        "Missing optional dependency",
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner(() => ({ stdout: "updated" })),
+        ),
+      ),
+    );
+  });
+
   it.effect("spawns the updater with the environment its capabilities declare", () => {
     const seen: Array<NodeJS.ProcessEnv | undefined> = [];
     return Effect.gen(function* () {
@@ -676,7 +713,7 @@ describe("providerMaintenanceRunner", () => {
         // The registry reports no new version, so a command that exits 0 ends as "unchanged".
         assert.strictEqual(
           result.providers[0]?.updateState?.message,
-          "Update command completed, but T3 Code still detects an outdated provider version.",
+          "Update command completed, but Tess still detects an outdated provider version.",
         );
       }).pipe(
         Effect.provide(

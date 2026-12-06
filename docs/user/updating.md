@@ -1,29 +1,30 @@
-# Updating T3 Code
+# Updating Tess
 
-T3 Code clients and servers can run on different machines and must share a compatible orchestration protocol. When a server or provider is behind, the sidebar update button and **Settings → Environments** handle updates.
+Clients and hosts must use compatible protocol versions. Tess's Nightly releases publish desktop builds, the Linux CLI archive, and the macOS update feed in this repository.
 
 ## Update everything at once
 
-Click the **Update** button at the bottom of the sidebar (web or desktop) to update outdated providers, behind servers, and the desktop app in one step.
+Use the **Update** button in the web or desktop sidebar to update eligible providers, connected servers, and the app together.
 
-- Hover to preview what will update; click while running to view per-machine progress or retry failures.
-- Confirmation dialogs show which machines are skipped (offline or manual-only) and how many active threads will pause/resume.
-- Choose **Later** on the desktop restart countdown to restart when ready.
+- Hover to see the planned updates. Click while updates run to check progress by machine or retry an error.
+- The confirmation shows what is offline or manual-only and how many threads will pause or resume.
+- Use **Later** on a desktop restart countdown to restart when ready.
 
-## Switch between Stable and Nightly
+## Use the Nightly release feed
 
-In the desktop app, change **Settings → About → Update track** to switch connected machines together.
+Tess publishes Nightly builds on [GitHub Releases](https://github.com/Flame119052/tess/releases). On a Mac configured with `tess-ship`, the app stages the offered update and installs it when you quit. Otherwise, open the new disk image after quitting and replace the app. Linux users can also download the new AppImage from the same release.
 
-- Moving a background service to an older Stable release requires running `tess update --channel stable --allow-downgrade` on that host.
-- A switch is blocked if the machine's database has schema changes the target track doesn't support yet. macOS desktop apps must switch on that Mac.
+Use **Settings → About → Update track** to select among channels the desktop and connected installations can use. The standard Tess feed publishes Nightly. On a service with a compatible Stable archive available, an explicit downgrade uses `tess update --channel stable --allow-downgrade` on that host.
+
+A database with schema changes unavailable on the target track blocks the switch. Change the track for a Mac desktop app on that Mac.
 
 ## Continue threads after restarts
 
-**Settings → Maintenance → Continue threads after restarts** is enabled by default. After an update, crash, or reboot (once T3 Code starts again), supported active threads automatically resume—and threads waiting on subagents or monitors are woken and notified that background work stopped.
+**Settings → Maintenance → Continue threads after restarts** starts enabled. When the server comes back after an update, crash, or reboot, Tess resumes supported active threads. It also wakes threads waiting for subagents or monitors and tells them that background work stopped.
 
-- Threads waiting for your approval/answer/secret—or archived, snoozed, or settled—are not auto-resumed.
-- After 3 consecutive crash recoveries of an unfinished turn, the thread waits for your next message.
-- Updating from V1? Read [Threads from older T3 Code versions](./thread-migration.md).
+- A thread that needs approval, an answer, or a secret waits for you, as do archived, snoozed, or settled threads.
+- After three consecutive crash recoveries of an unfinished turn, send a new message to continue.
+- For V1 data, see [Thread migration](./thread-migration.md).
 
 ## Update a connected server manually
 
@@ -31,22 +32,22 @@ In the desktop app, change **Settings → About → Update track** to switch con
 | ----------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | Background service / desktop server | Click **Update server** in **Settings → Environments** (desktop hosts relaunch automatically).            |
 | Installed `tess` CLI                | Run `tess update <version>` on the host (then `tess service restart` if you declined the restart prompt). |
-| Package manager (Nix, AUR)          | Update via your package manager.                                                                          |
+| External package manager (Nix, AUR) | Update via your package manager.                                                                          |
 
-The installed CLI checks for Tess releases on GitHub or on the update mirror configured on the host.
+Providers that use npm, Homebrew, or pnpm are checked from their host. Those checks use the host's own registry and proxy settings.
 
 ## Update providers
 
-Open **Settings → Providers** and click **Update now** on individual providers or **Update all** across connected environments. Running chats keep using their current CLI until they end; new sessions and model catalogs refresh automatically. (Provider update checks in **Settings → Maintenance** must be enabled to fetch model catalog updates.)
+Under **Settings → Providers**, choose **Update now** on one card or **Update all** across environments. Active chats keep their running CLIs until they end. New sessions use refreshed models and runtimes. For automatic catalog refresh, enable **Settings → Maintenance → Provider update checks**.
 
 ## Mobile updates
 
-- Update connected environments and providers from **Settings → Environments** on mobile.
-- Update the mobile app via the App Store or Google Play (background over-the-air updates apply on next app switch and preserve drafts/queued messages).
+- On mobile, open **Settings → Environments** to update connected hosts and their providers.
+- Update the mobile client through its own distribution channel. Compatible over-the-air updates apply on the next app switch and keep drafts and queued messages.
 
 ## Troubleshooting
 
-- **Version mismatch**: Update whichever side (app or server) the connection notice names.
-- **Failed update**: Retry once; confirm you updated the host machine (not just the client) and that only one server owns the T3 home directory.
-- **macOS Alpha → Beta**: Open `/Applications/T3 Code (Beta).app` manually and re-pin it to the Dock.
-- **Desktop won't start**: Use the recovery window's **Update** button, install the linked last-working version, or **Copy details** for a bug report.
+- For a connection version mismatch, update the client or server named in the notice.
+- Retry a failed update once. Check that the intended host updated and that only one server uses its data directory.
+- If you replaced the Mac app manually, open the new bundle from **Applications** and update the Dock shortcut if it still points to the old one.
+- If desktop fails to start, use **Update** in the recovery window, reinstall the last working build, or select **Copy details** for a report.

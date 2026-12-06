@@ -1,5 +1,7 @@
 import type { ProjectId, ProjectScript, ServerSettings } from "@t3tools/contracts";
 
+import { withTessEnvAliases } from "./tessEnvironment.ts";
+
 type ProjectScriptSettings = Pick<
   ServerSettings,
   | "defaultProjectScripts"
@@ -46,10 +48,7 @@ export function projectScriptRuntimeEnv(
   if (input.worktreePath) {
     env.T3CODE_WORKTREE_PATH = input.worktreePath;
   }
-  if (input.extraEnv) {
-    return { ...env, ...input.extraEnv };
-  }
-  return env;
+  return withTessEnvAliases({ ...env, ...input.extraEnv }) as Record<string, string>;
 }
 
 export function setupProjectScript(scripts: readonly ProjectScript[]): ProjectScript | null {

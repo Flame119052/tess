@@ -1391,6 +1391,7 @@ const server = http.createServer((request, response) => {
   // Closes the listener but stays up, like a server stuck in its teardown.
   if (request.url === "/stop") {
     server.close();
+    process.on("SIGTERM", () => {});
     setInterval(() => {}, 1 << 30);
     response.setHeader("connection", "close");
   }
@@ -1517,14 +1518,18 @@ server.listen(Number(flag("--port") ?? 0), "127.0.0.1", () => {
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
-  it.live("a reconnect names the previous server while it is still shutting down", () =>
+  it.live("only its owner can reconnect by replacing a server stuck shutting down", () =>
     Effect.gen(function* () {
       const { fs, fakeServer, sshAsLocalShell, stateDir } = yield* prepare("an unrelated process");
-      const launch = SshTunnel.launchOrReuseRemoteServer(target, undefined, {
-        nodeScriptPath: fakeServer,
-      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell));
-
-      const first = yield* launch;
+      const launch = (launcherId: string) =>
+        SshTunnel.launchOrReuseRemoteServer(
+          target,
+          undefined,
+          { nodeScriptPath: fakeServer },
+          launcherId,
+        ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell));
+      const owner = "a".repeat(32);
+      const first = yield* launch(owner);
       const pid = Number((yield* fs.readFileString(`${stateDir}/pid`)).trim());
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
@@ -1538,12 +1543,25 @@ server.listen(Number(flag("--port") ?? 0), "127.0.0.1", () => {
         Effect.provide(FetchHttpClient.layer),
       );
 
-      const error = yield* Effect.flip(launch);
+      const error = yield* Effect.flip(launch("b".repeat(32)));
       assert.include(
         error.message,
-        `The previous remote T3 server (PID ${pid}) is still shutting down.`,
+        `The previous remote Tess server (PID ${pid}) is still shutting down.`,
       );
-      assert.isTrue(yield* isRunning(pid), "the launcher signalled the stopping server");
+      assert.isTrue(yield* isRunning(pid), "a different launcher signalled the stopping server");
+
+      const reconnected = yield* launch(owner);
+      const nextPid = Number((yield* fs.readFileString(`${stateDir}/pid`)).trim());
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          try {
+            process.kill(nextPid, "SIGKILL");
+          } catch {}
+        }),
+      );
+      assert.equal(reconnected.remoteServerKind, "managed");
+      assert.notEqual(nextPid, pid);
+      assert.isFalse(yield* isRunning(pid));
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 

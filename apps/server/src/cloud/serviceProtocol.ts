@@ -16,7 +16,8 @@ export const SERVICE_ENV_FILE = "service.env";
 export const SERVICE_STATE_FILE = "service-state.json";
 /** Set by the unit or launch agent to its own file name, so the launcher can
     find the definition that started it. */
-export const SERVICE_UNIT_ENV = "T3_BOOT_SERVICE_UNIT";
+export const SERVICE_UNIT_ENV = "TESS_BOOT_SERVICE_UNIT";
+export const LEGACY_SERVICE_UNIT_ENV = "T3_BOOT_SERVICE_UNIT";
 /** Written before explicit stop to distinguish shutdown from update handoff. */
 export const SERVICE_STOP_MARKER_FILE = ".service-stopping";
 /** Marks a repointed unit whose service still runs the old version; launcher startup clears it. */
@@ -61,7 +62,7 @@ export const disabledServiceTask = (taskXml: string): string =>
 
 export function serviceUnitEnvironmentValueOf(
   contents: string,
-  name: "T3CODE_HOME" | "T3CODE_INSTALL_BIN_DIR",
+  name: "TESS_HOME" | "TESS_INSTALL_BIN_DIR" | "T3CODE_HOME" | "T3CODE_INSTALL_BIN_DIR",
 ): string | undefined {
   const systemd = new RegExp(`^Environment=${name}=(.*)$`, "m").exec(contents)?.[1];
   if (systemd !== undefined) return unquoteSystemdValue(systemd.trim());
@@ -70,7 +71,9 @@ export function serviceUnitEnvironmentValueOf(
 }
 
 export function serviceUnitBaseDirOf(contents: string): string | undefined {
-  const unix = serviceUnitEnvironmentValueOf(contents, "T3CODE_HOME");
+  const unix =
+    serviceUnitEnvironmentValueOf(contents, "TESS_HOME") ??
+    serviceUnitEnvironmentValueOf(contents, "T3CODE_HOME");
   if (unix !== undefined) return unix;
   const task = /<Arguments>[^<]* "--base-dir" "([^"]*)"/.exec(contents)?.[1];
   return task === undefined ? undefined : unquoteWindowsArgument(task);

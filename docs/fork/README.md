@@ -7,7 +7,7 @@ Krish.
 
 **A ticket is done when the fix is in the app Krish uses, not when it is on a branch.**
 
-Use **T3 Code (Nightly)** for day-to-day work. It lives in `/Applications` on the iMac and stores the
+Use **Tess (Nightly)** for day-to-day work. It lives in `/Applications` on the iMac and stores the
 working threads in `~/.t3/userdata`. GitHub builds it: every fork release publishes an arm64 Mac app,
 and the Mac downloads it and swaps it in the next time Nightly quits.
 
@@ -194,7 +194,7 @@ dialog does the same for that machine. A machine updates in whichever of these w
 | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
 | The desktop app's own backend (the iMac)                                            | the desktop app's update, on its track                                             |
 | omarchy's desktop app                                                               | `tess-omarchy-update --install-and-restart`, named by `T3CODE_SELF_UPDATE_COMMAND` |
-| `tess service install` on Linux — the unit runs `~/.t3/bin/tess __service-launcher` | T3 Code's service launcher, which restarts the server itself                       |
+| `tess service install` on Linux — the unit runs `~/.tess/bin/tess __service-launcher` | T3 Code's service launcher, which restarts the server itself                       |
 | Any other install that sets `T3CODE_SELF_UPDATE_COMMAND`                            | that command, after T3 Code stages the release and points `tess` at it             |
 | Anything else                                                                       | nothing: the row says "needs a manual update" and why                              |
 
@@ -277,7 +277,7 @@ feature to a Connect file, port the part that does not need Connect, and drop th
 
 ## Testing a fix
 
-Krish uses one app: **T3 Code (Nightly)**. His real threads live only there, in `~/.t3/userdata`.
+Krish uses one app: **Tess (Nightly)**. His real threads live only there, in `~/.t3/userdata`.
 There is no standing Dev app and no copy of his threads.
 
 - Test in your own worktree with throwaway data: unit tests, `vp run dev` against an empty

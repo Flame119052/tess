@@ -521,6 +521,7 @@ const verifyFileKeyDocuments = Effect.fnUntraced(function* (
   catalogPath: string,
   environmentsPath: string,
   safeStorage: ElectronSafeStorage["Service"],
+  mode: "allow-legacy" | "require-file-key",
 ) {
   const invalid = () =>
     new ElectronSafeStorageDecryptError({
@@ -531,6 +532,7 @@ const verifyFileKeyDocuments = Effect.fnUntraced(function* (
       return yield* invalid();
     }
     const encrypted = Buffer.from(encoded, "base64");
+    if (mode === "allow-legacy" && hasLegacyElectronPayload(encrypted)) return;
     if (!hasFileKeyMagic(encrypted)) {
       return yield* invalid();
     }
@@ -588,6 +590,13 @@ export const migrateLegacyDocuments = Effect.gen(function* () {
     if (yield* fileSystem.exists(keyPath)) {
       yield* readExistingFileKey(fileSystem, keyPath);
     }
+    yield* verifyFileKeyDocuments(
+      fileSystem,
+      catalogPath,
+      environmentsPath,
+      safeStorage,
+      "allow-legacy",
+    );
 
     yield* migratePreparedDocument(
       fileSystem,
@@ -620,7 +629,13 @@ export const migrateLegacyDocuments = Effect.gen(function* () {
       ),
     );
 
-    yield* verifyFileKeyDocuments(fileSystem, catalogPath, environmentsPath, safeStorage);
+    yield* verifyFileKeyDocuments(
+      fileSystem,
+      catalogPath,
+      environmentsPath,
+      safeStorage,
+      "require-file-key",
+    );
     yield* fileSystem.makeDirectory(stateDir, { recursive: true });
     const tempPath = `${markerPath}.${migrationTempSuffix()}.tmp`;
     yield* Effect.gen(function* () {

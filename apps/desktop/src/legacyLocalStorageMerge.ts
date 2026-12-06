@@ -3,12 +3,15 @@ interface MergeStorage {
   setItem(key: string, value: string): void;
 }
 
-const PROMPT_STASH_KEY = "t3code:prompt-stash:v2";
-const COMPOSER_DRAFTS_KEY = "t3code:composer-drafts:v1";
+const PROMPT_STASH_KEY = "tess:prompt-stash:v2";
+const COMPOSER_DRAFTS_KEY = "tess:composer-drafts:v1";
+const LEGACY_KEY_PREFIX = "t3code:";
+const TESS_KEY_PREFIX = "tess:";
 const NOT_IMPORTED_KEYS = new Set([
   // Identifies one running install to the server; two apps must not share it.
   "t3.backgroundActivity.clientId",
   "t3code:snap-shot-setup-resume:v1",
+  "tess:snap-shot-setup-resume:v1",
 ]);
 /** Matches MAX_STASH_ENTRIES in apps/web/src/promptStashStore.ts. */
 const MAX_STASH_ENTRIES = 20;
@@ -76,6 +79,11 @@ function mergeValue(key: string, current: string, legacy: string): string | null
   return merged === null ? null : JSON.stringify(merged);
 }
 
+const importedKeyFor = (key: string) =>
+  key.startsWith(LEGACY_KEY_PREFIX)
+    ? `${TESS_KEY_PREFIX}${key.slice(LEGACY_KEY_PREFIX.length)}`
+    : key;
+
 export function mergeLegacyLocalStorage(
   storage: MergeStorage,
   legacyItems: Readonly<Record<string, string>>,
@@ -83,16 +91,20 @@ export function mergeLegacyLocalStorage(
   let complete = true;
   // Stash and drafts first, so a full quota costs layout state rather than prompts.
   const keys = Object.keys(legacyItems).sort(
-    (left, right) => Number(isMergedKey(right)) - Number(isMergedKey(left)),
+    (left, right) =>
+      Number(isMergedKey(importedKeyFor(right))) - Number(isMergedKey(importedKeyFor(left))),
   );
   for (const key of keys) {
     if (NOT_IMPORTED_KEYS.has(key)) continue;
+    const importedKey = importedKeyFor(key);
+    if (NOT_IMPORTED_KEYS.has(importedKey)) continue;
+    if (importedKey !== key && legacyItems[importedKey] !== undefined) continue;
     const legacy = legacyItems[key]!;
-    const current = storage.getItem(key);
-    const next = current === null ? legacy : mergeValue(key, current, legacy);
+    const current = storage.getItem(importedKey);
+    const next = current === null ? legacy : mergeValue(importedKey, current, legacy);
     if (next === null || next === current) continue;
     try {
-      storage.setItem(key, next);
+      storage.setItem(importedKey, next);
     } catch {
       complete = false;
     }

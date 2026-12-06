@@ -1,19 +1,19 @@
 # CLI reference (`tess`)
 
-The `tess` command runs and manages Tess servers, background services, remote access, threads, workflows, and diagnostics. Run `tess --help` or `tess <command> --help` for full flags.
+Use `tess` to start a server, connect to it, or manage work on the host. Run `tess --help` or `tess <command> --help` for every argument.
 
-See [Install T3 Code](./install.md#command-line) for installation (`curl -fsSL https://raw.githubusercontent.com/Flame119052/tess/main/scripts/install.sh | sh`, `irm https://raw.githubusercontent.com/Flame119052/tess/main/scripts/install.ps1 | iex`).
+Get the launcher with the desktop app or follow [command-line setup](./install.md#command-line).
 
 ## Running and connecting
 
-| Command                      | Description                                                                                                  |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `tess [path]` / `tess start` | Start a foreground server and open the web app (optionally in a project directory).                          |
-| `tess serve`                 | Start the server without opening a browser (`--lan`, `--tailscale-serve`, `--host`, `--port`, `--base-dir`). |
-| `tess app [path]`            | Open a directory as a project/thread in the running desktop app.                                             |
-| `tess up`                    | Interactive setup for LAN remote access plus background service (`--lan`, `--no-lan`, `--yes`).              |
-| `tess status`                | Show how other devices can reach this host (`--json`).                                                       |
-| `tess pair`                  | Generate a one-time pairing URL / QR code (`--tailscale`, `--scope <scope>`).                                |
+| Command                      | Description                                                                                                 |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `tess [path]` / `tess start` | Serve the web app and open it in a browser, optionally in a project.                                        |
+| `tess serve`                 | Serve in the foreground without a browser (`--lan`, `--tailscale-serve`, `--host`, `--port`, `--base-dir`). |
+| `tess app [path]`            | Open a folder in the running desktop app.                                                                   |
+| `tess up`                    | Set up a background service and choose LAN access (`--lan`, `--no-lan`, `--yes`).                           |
+| `tess status`                | List the host's connection options (`--json`).                                                              |
+| `tess pair`                  | Generate a pairing link or QR code (`--tailscale`, `--scope <scope>`).                                      |
 
 ## Background service and updates
 
@@ -46,4 +46,4 @@ See [Install T3 Code](./install.md#command-line) for installation (`curl -fsSL h
 | -------------------- | -------------------------------------------------------------------------------------------------------- |
 | `tess doctor`        | Inspect database size and reclaim disk space (`--dry-run`, `--fix`).                                     |
 | `tess browser setup` | One-time Linux host setup (AppArmor sandbox profile, libraries, fonts) for the headless preview browser. |
-| `tess trace summary` | Summarize local server trace latency and errors (`--since 30m`, `--limit 50`).                           |
+| `tess trace summary` | Read a summary of latency and errors from local traces (`--since 30m`, `--limit 50`).                    |

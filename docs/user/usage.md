@@ -1,22 +1,22 @@
 # Usage and limits
 
-Track token usage, cache hit rates, estimated API-equivalent costs, and pooled subscription quotas across all connected environments.
+Open Usage to compare tokens, cache hits, estimated API costs, and subscription quota windows across connected hosts.
 
-- **Open Usage**: Click **Usage** in the sidebar, press `mod+u` (web/desktop outside terminals), or pick **Usage** on mobile.
-- **Quick shortcuts** (web/desktop on Usage): `C` (Cost), `T` (Tokens), `L` (Limits), `mod+Shift+1/2/3/4` (24h / 7d / 30d / 90d), `Esc` (back).
+- Use **Usage** in the sidebar or on mobile. On web or desktop, `mod+u` works when the terminal is not focused.
+- Within Usage on web or desktop, press `C` for Cost, `T` for Tokens, `L` for Limits, or `mod+Shift+1/2/3/4` for 24 hours, 7 days, 30 days, or 90 days. `Esc` goes back.
 
 ## Understand your usage
 
-Usage aggregates history across Codex, Claude Code, Grok Build, OpenCode, Antigravity, Pi, Muse Code, and Cursor from your selected environments. Estimates reflect API-equivalent rates (not your subscription bill); **Premium** shows Fast/Ultrafast surcharge, and **Other** shows unsplit provider-reported costs.
+Tess combines history from selected hosts for Codex, Claude Code, Grok Build, OpenCode, Antigravity, Pi, Muse Code, and Cursor. Costs use API-equivalent rates. **Premium** shows the Fast or Ultrafast surcharge, and **Other** holds costs the provider did not itemize.
 
-- **Retention**: Servers keep scanned usage history for **92 days** by default (preserving Claude history after Claude's 30-day cleanup). Change `usageHistoryRetentionDays` in `<t3-home>/userdata/settings.json` (e.g. `365` or `"unlimited"`; views show up to 90 days).
-- **Custom data directories**: Honors `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `PI_CODING_AGENT_DIR` / `PI_CODING_AGENT_SESSION_DIR`, `OPENCODE_DATA_DIR`, `ANTIGRAVITY_DATA_DIR`, and `XDG_DATA_HOME` (Muse). Use absolute or `~/` paths. Set `T3CODE_HOST_ID` to pin a container's host identity.
-- **Exclusions**: Codex and Claude Code 2.0.63+ text-generation runs (titles, commits, PR text, review guides) and Grok turns without a saved completed-turn record are not included.
+- A host retains scanned history for 92 days by default, even after Claude clears files after 30 days. Change `usageHistoryRetentionDays` in `<t3-home>/userdata/settings.json` to a number such as `365` or to `"unlimited"`. Views show up to 90 days.
+- Use absolute or `~/` paths for `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, `OPENCODE_DATA_DIR`, `ANTIGRAVITY_DATA_DIR`, and Muse's `XDG_DATA_HOME`. Set `T3CODE_HOST_ID` to keep a container's host identity stable.
+- Tess omits text generation (titles, commits, PR text, and review guides) from Codex or Claude Code 2.0.63 and later. Grok turns need a saved completion record.
 
 ## Custom model prices and filtering
 
-- **Custom prices & model mapping**: Open the environment dropdown on **Usage → Model prices** (or click **Set price** on an unpriced model) to set USD per million input/output/cache tokens, or set **Map to** to merge a preview/alias model ID into a target model's totals.
-- **Filter models**: Add `usageModelFilter` to `<t3-home>/userdata/settings.json` (applied before **Map to**):
+- In **Usage → Model prices**, pick a host or choose **Set price** on an unpriced model. Prices are USD per million input, output, and cache tokens. With **Map to**, group a preview or alias model under its main ID.
+- Set `usageModelFilter` in `<t3-home>/userdata/settings.json` to include or exclude models before **Map to** takes effect.
 
 ```json
 {
@@ -29,25 +29,25 @@ Usage aggregates history across Codex, Claude Code, Grok Build, OpenCode, Antigr
 
 ## Subscription limits
 
-**Usage → Limits** pools subscription quotas per provider across connected environments and hubs (deduplicating the same account signed in on multiple machines).
+Open **Usage → Limits** for provider quotas across environments and configured hubs. Tess counts a recognized account once even when signed in on several hosts.
 
-- **In chat**: Run `/usage-limits` in the composer to view the current model's snapshot without running the agent, or enable **Settings → Appearance → Thread details → Usage limits** (web/desktop).
-- **Reset credits**: Click an account segment/row to inspect plan details and redeem banked Codex/Claude reset credits via **Use reset** (Claude resets unavailable on macOS Keychain logins).
+- Use `/usage-limits` to see the current model's snapshot without starting a turn. On web or desktop you can also enable **Settings → Appearance → Thread details → Usage limits**.
+- Select an account segment or row and use **Use reset** when Codex or Claude offers banked reset credits. Claude's macOS Keychain logins do not support resets.
 - **Provider notes**:
   - **OpenCode**: OpenCode 2 servers with usage reporting show Go allowances and Console budgets for the connected workspace. Local servers can also report Go usage from a Go API key (`OPENCODE_API_KEY`).
   - **Cursor**: Reports monthly Auto + API quotas via `CURSOR_AUTH_TOKEN` or default-endpoint sign-in/`CURSOR_API_KEY`.
   - **Grok**: Reports billing-period quotas for `grok login` (not `XAI_API_KEY`).
   - **Muse Code**: Reports session/weekly limits after running in a thread (not persisted across restarts).
   - Pure API-key accounts generally do not report subscription limits.
-- **Mobile widget**: Add the **Subscription usage** widget on iOS or Android to monitor Codex and Claude quotas from your home screen.
+- On iOS or Android, add the **Subscription usage** widget for Codex and Claude quotas.
 
 ## Connect a CLIProxyAPI hub
 
-Open **Settings → Providers → Usage providers → Add hub**, choose the environment, and enter the hub URL and management key. Pools Codex, Claude, and Grok accounts under **Usage → Limits** (including Codex **Use reset**). Configure the provider's endpoint to the same URL if you want threads to display that hub's limits.
+Choose **Add hub** under **Settings → Providers → Usage providers**, then enter its URL and management key for the selected environment. **Usage → Limits** pools its Codex, Claude, and Grok accounts and can offer **Use reset** for Codex. Set the same URL on the provider so a thread can show the hub's limits.
 
 ## Connect an HTTP quota source
 
-Open **Settings → Providers → Usage providers → Add HTTP source** with a GET endpoint (and optional bearer token) returning:
+Use **Add HTTP source** under **Settings → Providers → Usage providers** and supply a GET endpoint and optional bearer token. The endpoint returns a versioned payload like this.
 
 ```json
 {
@@ -71,4 +71,4 @@ Open **Settings → Providers → Usage providers → Add HTTP source** with a G
 }
 ```
 
-`kind` is `session`, `weekly`, `monthly`, or `other`. Setting `providerInstanceId` binds the quota windows to that instance's thread details card.
+Choose `session`, `weekly`, `monthly`, or `other` for `kind`. With `providerInstanceId`, its windows also appear in that instance's thread details.

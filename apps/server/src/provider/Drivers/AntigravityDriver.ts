@@ -16,7 +16,6 @@ import {
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
-import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -599,35 +598,39 @@ export const AntigravityDriver: ProviderDriver<
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     );
 
-    // An instance that names its own binary keeps it; otherwise T3 Code installs and updates its own.
-    const ownsInstallation = settings.binaryPath === undefined;
     const maintenanceCapabilities = {
-      ...(ownsInstallation
+      ...(settings.binaryPath.trim() === ""
         ? makeSelfUpdateProviderMaintenanceCapabilities({
             provider: DRIVER,
             packageName: null,
             selfUpdate: {
               command: "antigravity install",
               lockKey: "antigravity-install",
-              run: installation.start.pipe(
-                Effect.map((state) =>
-                  state.phase === "succeeded"
-                    ? { exitCode: 0 as number | null, stdout: "", stderr: "" }
-                    : {
-                        exitCode: 1 as number | null,
-                        stdout: "",
-                        stderr: state.message ?? "The Antigravity install did not finish.",
-                      },
+              run: Effect.gen(function* () {
+                const started = yield* installation.start;
+                const result = yield* installation.changes.pipe(
+                  Stream.filter(
+                    (state) =>
+                      state.operationId !== started.operationId ||
+                      state.phase === "succeeded" ||
+                      state.phase === "failed" ||
+                      state.phase === "cancelled",
+                  ),
+                  Stream.runHead,
+                );
+                const state = Option.getOrUndefined(result);
+                const completed = state?.operationId === started.operationId ? state : undefined;
+                return completed?.phase === "succeeded"
+                  ? { exitCode: 0, stdout: "", stderr: "" }
+                  : {
+                      exitCode: 1,
+                      stdout: "",
+                      stderr: completed?.message ?? "The Antigravity install did not finish.",
+                    };
+              }).pipe(
+                Effect.catch((error) =>
+                  Effect.succeed({ exitCode: 1, stdout: "", stderr: error.detail }),
                 ),
-                Effect.catchCause((cause) => {
-                  const error = Cause.squash(cause);
-                  return Effect.succeed({
-                    exitCode: 1 as number | null,
-                    stdout: "",
-                    stderr:
-                      error instanceof Error ? error.message : "The Antigravity install failed.",
-                  });
-                }),
               ),
             },
           })
@@ -636,6 +639,10 @@ export const AntigravityDriver: ProviderDriver<
             packageName: null,
             ...(settings.binaryPath ? { installPath: settings.binaryPath } : {}),
           })),
+      // Managed releases are replaced by the selected compatible release, including legacy builds.
+      ...(settings.binaryPath.trim() === ""
+        ? { compareVersions: (current: string, latest: string) => (current === latest ? 0 : -1) }
+        : {}),
       latestVersionCacheKey: "antigravity-native-release",
       lookupLatestVersion: installation.checkForUpdate.pipe(
         Effect.andThen(installation.state),
@@ -643,18 +650,27 @@ export const AntigravityDriver: ProviderDriver<
         Effect.orElseSucceed(() => null),
       ),
     };
+    const enrichVersionAdvisory = Effect.fn("AntigravityDriver.enrichVersionAdvisory")(function* (
+      snapshot: Parameters<typeof enrichProviderSnapshotWithVersionAdvisory>[0],
+      enableProviderUpdateChecks: boolean | undefined,
+    ) {
+      const installedVersion =
+        settings.binaryPath.trim() === "" ? (yield* installation.state).installedVersion : null;
+      return yield* enrichProviderSnapshotWithVersionAdvisory(
+        installedVersion === null ? snapshot : { ...snapshot, installed: true, installedVersion },
+        maintenanceCapabilities,
+        { enableProviderUpdateChecks },
+      ).pipe(
+        Effect.provideService(HttpClient.HttpClient, httpClient),
+        Effect.provideService(ProviderLatestVersions.ProviderLatestVersions, latestVersions),
+      );
+    });
     const provider = yield* makeAntigravityProvider(settings, {
       environment: processEnvironment,
       stampIdentity: classifyModels,
       probe,
       maintenanceCapabilities,
-      enrichVersionAdvisory: (snapshot, enableProviderUpdateChecks) =>
-        enrichProviderSnapshotWithVersionAdvisory(snapshot, maintenanceCapabilities, {
-          enableProviderUpdateChecks,
-        }).pipe(
-          Effect.provideService(HttpClient.HttpClient, httpClient),
-          Effect.provideService(ProviderLatestVersions.ProviderLatestVersions, latestVersions),
-        ),
+      enrichVersionAdvisory,
       probeUsage: usage.probe,
       clearUsage: usage.clear,
       auth: { type: auth.authMethod, label: antigravityAuthLabel(auth.authMethod) },
@@ -811,6 +827,7 @@ export const AntigravityDriver: ProviderDriver<
       textGeneration,
       auth: authFlow.controller,
       refreshModels,
+      invalidateCaches: installation.invalidateUpdateCheck,
     } satisfies ProviderInstance;
   }),
 };

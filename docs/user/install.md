@@ -1,26 +1,23 @@
-# Install T3 Code
+# Install Tess
 
-T3 Code runs coding agents on your computer (or server) and lets you control them from the desktop app, web app, or mobile app. Install T3 Code on the machine where your agents will run first.
+Install Tess where the agents and repositories live. Then work in the desktop app or browser, or connect a compatible mobile client.
 
 ## Requirements
 
-You need at least one installed, authenticated coding agent (provider) before starting a thread. You can launch T3 Code first and set up providers from the [Welcome page](./welcome-page.md) or **Settings → Providers**.
+A thread needs an installed, signed-in provider. Open Tess first if you want to set it up on the [Welcome page](./welcome-page.md) or in **Settings → Providers**.
 
 ## Command line
 
-Install the `tess` command to `~/.local/bin`:
+For a Linux x86-64 server, install `tess` to `~/.local/bin` from the fork's GitHub releases.
 
 ```bash
-# macOS / Linux
+# Linux x86-64
 curl -fsSL https://raw.githubusercontent.com/Flame119052/tess/main/scripts/install.sh | sh
 ```
 
-```powershell
-# Windows (PowerShell)
-irm https://raw.githubusercontent.com/Flame119052/tess/main/scripts/install.ps1 | iex
-```
+The current release workflow publishes the standalone CLI for Linux x86-64. macOS users get the launcher with the desktop app.
 
-The installer follows the nightly train, because that is what this fork publishes. Set `T3CODE_VERSION=<ver>` to pin a version.
+The installer defaults to Nightly. Set `T3CODE_VERSION=<ver>` to install a specific published version.
 
 | Task                          | Command                                                                   |
 | ----------------------------- | ------------------------------------------------------------------------- |
@@ -32,11 +29,11 @@ The installer follows the nightly train, because that is what this fork publishe
 | Reclaim database space        | `tess doctor` ([Details](./background-service.md#reclaim-database-space)) |
 | Uninstall                     | `tess uninstall`                                                          |
 
-If `tess` reports a server is already running, connect with `tess pair` or pass a separate `--base-dir`. Run `tess --help` for all commands.
+If a server is already using the data directory, use `tess pair` to reach it or start another with a different `--base-dir`. Use `tess --help` to list commands.
 
 ### Intel Macs
 
-There is no standalone `tess` binary for Intel Macs—use the desktop app, or build a server from source with `vp` ([development runbook](../operations/00_development.md#first-checkout)):
+The fork's Mac releases target Apple Silicon. On an Intel Mac, build the server from source. [Development setup](../operations/00_development.md#first-checkout)
 
 ```bash
 git clone https://github.com/Flame119052/tess
@@ -46,33 +43,33 @@ node apps/server/dist/bin.mjs
 
 ## Desktop app
 
-Download from [Releases](https://github.com/Flame119052/tess/releases). This fork publishes an arm64 Mac build, a Linux `x86_64` AppImage, and a Debian/Ubuntu `.deb`; there are no Homebrew, winget, scoop, AUR, or Nix packages for it, because those names install upstream's builds.
+Download an Apple Silicon disk image or Linux x86-64 AppImage from [Tess releases](https://github.com/Flame119052/tess/releases). Use those artifacts for this fork.
 
-- **Debian / Ubuntu**: `sudo apt install ./T3-Code-*.deb`. It self-updates with a password prompt.
-- **Linux AppImage**: `chmod +x ./T3-Code-*.AppImage && ./T3-Code-*.AppImage` (x86_64).
+- **Apple Silicon.** Open the `.dmg`, drag Tess into **Applications**, and launch it.
+- **Linux x86-64.** Mark the downloaded `.AppImage` executable and open it.
 
 ### The `tess` command
 
-For one release, existing launchers owned by the app or installer also accept `t3`. Regenerate shell completions with `tess --completions zsh` for zsh or substitute your shell name.
+During the launcher transition, existing launchers owned by the app or installer can also accept `t3`. Regenerate your completions with `tess --completions zsh`, substituting your shell if needed.
 
-The desktop app bundles `tess` and sets it up on first launch (manage anytime under **Settings → About → tess command**). Use **Add to PATH** if needed, then open a new terminal.
+The desktop app sets up its bundled `tess` launcher when you first run it. Manage it under **Settings → About → tess command**. If you use **Add to PATH**, open a new terminal.
 
-- **Open a folder in the running desktop app**: Run `tess app` (or `tess app ../my-project`) from a terminal, or drag folders from your file manager onto the desktop sidebar.
+- Run `tess app` or `tess app ../my-project` to open a folder in desktop. You can also drop folders on the app's sidebar.
 
 ### Windows Subsystem for Linux
 
-Select a WSL distro in **Settings → Sharing & access** to run agents and projects inside WSL (install provider CLIs inside that distro). T3 Code manages its own server runtime inside WSL automatically.
+For a source-built Windows desktop, select a WSL distro under **Settings → Sharing & access** to run projects and agents inside it. Install their CLIs in that distro. Tess sets up its server runtime in WSL.
 
 ## Mobile app
 
-Install from the [App Store](https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824) or [Google Play](https://play.google.com/store/apps/details?id=com.t3tools.t3code) (QR codes are also in **Settings → About → Mobile app**). The mobile app connects to a server on another machine via [remote access](./remote-access.md).
+This repository includes iOS and Android clients. To connect a compatible mobile build, use direct [remote pairing](./remote-access.md). The About page has mobile setup information.
 
-- Store builds work with both Stable and Nightly servers.
-- If the mobile app crashes on launch, open **Settings → Diagnostics** on the next launch to copy recent startup crash reports.
+- The phone and host need compatible protocol versions. GitHub releases for this fork provide desktop and server assets.
+- If the client crashes on startup, reopen it and use **Settings → Diagnostics** to copy recent startup reports.
 
 ## Providers
 
-Open **Settings → Providers** (web or desktop), select the environment, and enable the providers you use. Installation and sign-in always happen on the **environment's machine**.
+Select the host in **Settings → Providers** on web or desktop and enable the providers you want. Install and authenticate on that host.
 
 | Provider         | Install and authenticate                                                                                                 | Guide                                     |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------- |
@@ -88,13 +85,13 @@ Open **Settings → Providers** (web or desktop), select the environment, and en
 | **fx**           | Install [fx](https://fx.sh) and run `fx login`.                                                                          | [fx](./providers-fx.md)                   |
 | **ACP Registry** | Add GitHub Copilot and other agents in **Settings → Providers → Add provider → Show more**.                              | [ACP](./providers-acp.md)                 |
 
-- **Binary path**: If a CLI isn't on the server's `PATH` (common with version managers), set **Binary path** in the provider's settings.
-- **Updates**: Click **Update now** on outdated provider cards (supports Homebrew, mise `latest`, npm/pnpm/Yarn/Bun/Volta/Vite+, or the CLI's own updater; update Nix, Chocolatey, or pinned mise installs manually).
-- **Multiple instances**: Add extra provider instances for separate accounts, API keys, or custom endpoints (mark secret env vars as sensitive).
+- If a version manager or other install puts the executable outside the server's `PATH`, set **Binary path** on the provider instance.
+- Use **Update now** on outdated cards when Tess recognizes the install. Supported sources include Homebrew, mise `latest`, npm, pnpm, Yarn, Bun, Volta, Vite+, and supported CLI updaters. Update Nix, Chocolatey, or pinned mise installs manually.
+- Add an instance for each separate login, key, or endpoint. Mark credential environment variables as sensitive.
 
 ### Provider check timeouts
 
-If a working CLI times out during T3 Code's readiness check, increase its probe deadline (in milliseconds) in the server's environment (or systemd override / `service.env`) and restart:
+To let a slow provider take longer to report ready, set its probe deadline in milliseconds in the environment, systemd override, or `service.env`, then restart. For example:
 
 ```bash
 T3CODE_CODEX_PROBE_TIMEOUT_MS=60000 T3CODE_CLAUDE_PROBE_TIMEOUT_MS=60000 tess serve
@@ -116,8 +113,8 @@ T3CODE_CODEX_PROBE_TIMEOUT_MS=60000 T3CODE_CLAUDE_PROBE_TIMEOUT_MS=60000 tess se
 
 ## Next steps
 
-- [User guide index](./README.md): overview of how T3 Code works.
+- [User guide](./README.md) for how Tess connects clients to an environment.
 - [Working with threads](./thread-sidebar.md): start tasks and organize parallel work.
 - [Permission modes](./permission-modes.md): control when agents ask before acting.
 - [Remote access](./remote-access.md): connect from another device.
-- [Updating T3 Code](./updating.md): keep apps, servers, and providers up to date.
+- [Updating Tess](./updating.md) for desktop, server, and agent updates.

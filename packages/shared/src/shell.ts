@@ -225,18 +225,18 @@ export function mergePathEntries(
 }
 
 function envCaptureStart(name: string): string {
-  return `__T3CODE_ENV_${name}_START__`;
+  return `__TESS_ENV_${name}_START__`;
 }
 
 function envCaptureEnd(name: string): string {
-  return `__T3CODE_ENV_${name}_END__`;
+  return `__TESS_ENV_${name}_END__`;
 }
 
 const DEBUG_TRAP_SHELLS = new Set(["bash", "zsh", "sh", "ksh", "ksh93"]);
-const POSIX_CAPTURE_SYNTAX = { assignment: "__T3CODE_PRINTENV=$(", orElse: " || " };
+const POSIX_CAPTURE_SYNTAX = { assignment: "__TESS_PRINTENV=$(", orElse: " || " };
 const PRINTENV_CAPTURE_SYNTAX = new Map(
   [...DEBUG_TRAP_SHELLS, "dash", "ash"].map((shell) => [shell, POSIX_CAPTURE_SYNTAX] as const),
-).set("fish", { assignment: "set -l __T3CODE_PRINTENV (", orElse: "; or " });
+).set("fish", { assignment: "set -l __TESS_PRINTENV (", orElse: "; or " });
 // Network PATH entries must be probed inside the shell's deadline, away from the desktop thread.
 const PRINTENV_LOOKUP_COMMAND = `/bin/sh -c 'command -v printenv || { [ -n "$1" ] && PATH="$1" command -v printenv; } || printf %s /usr/bin/printenv' t3`;
 
@@ -287,7 +287,7 @@ export function buildEnvironmentCaptureCommand(
       return [
         `printf '%s\\n' '${envCaptureStart(name)}'`,
         supportsFallback
-          ? `printenv ${name}${orElse}"$__T3CODE_PRINTENV" ${name}${orElse}true`
+          ? `printenv ${name}${orElse}"$__TESS_PRINTENV" ${name}${orElse}true`
           : `printenv ${name} || true`,
         `printf '%s\\n' '${envCaptureEnd(name)}'`,
       ].join("; ");
@@ -344,21 +344,24 @@ function buildWindowsEnvironmentCaptureCommand(names: ReadonlyArray<string>): st
 }
 
 function extractEnvironmentValue(output: string, name: string): string | undefined {
-  const startMarker = envCaptureStart(name);
-  const endMarker = envCaptureEnd(name);
-  const startIndex = output.indexOf(startMarker);
-  if (startIndex === -1) return undefined;
+  for (const prefix of ["__TESS_ENV_", "__T3CODE_ENV_"] as const) {
+    const startMarker = `${prefix}${name}_START__`;
+    const endMarker = `${prefix}${name}_END__`;
+    const startIndex = output.indexOf(startMarker);
+    if (startIndex === -1) continue;
 
-  const valueStartIndex = startIndex + startMarker.length;
-  const endIndex = output.indexOf(endMarker, valueStartIndex);
-  if (endIndex === -1) return undefined;
+    const valueStartIndex = startIndex + startMarker.length;
+    const endIndex = output.indexOf(endMarker, valueStartIndex);
+    if (endIndex === -1) continue;
 
-  const value = output
-    .slice(valueStartIndex, endIndex)
-    .replace(/^\r?\n/, "")
-    .replace(/\r?\n$/, "");
+    const value = output
+      .slice(valueStartIndex, endIndex)
+      .replace(/^\r?\n/, "")
+      .replace(/\r?\n$/, "");
 
-  return value.length > 0 ? value : undefined;
+    if (value.length > 0) return value;
+  }
+  return undefined;
 }
 
 /** Reads the values `buildEnvironmentCaptureCommand` printed; unset or empty names are omitted. */

@@ -1328,26 +1328,20 @@ it.effect("restarts the turn for an image when native steering takes text only",
       const before = yield* orchestrator.getThreadProjection(threadId);
       const originalStart = before.runs[0]!.startedAt;
       assert.isNotNull(originalStart);
-      // A feedback card the run showed before the restart, still waiting for the user.
+      // A secret request the run showed before the restart, still waiting for the user.
       const card = {
-        type: "feedback_request.record" as const,
+        type: "secret_request.record" as const,
         threadId,
         runId: before.runs[0]!.id,
         nodeId: before.runs[0]!.rootNodeId!,
-        turnItemId: TurnItemId.make("turn-item:feedback-request:steer"),
-        preview: {
-          kind: "bug" as const,
-          subject: "general",
-          expected: "a",
-          actual: "b",
-          workaround: "",
-          trace: null,
-        },
+        turnItemId: TurnItemId.make("turn-item:secret-request:steer"),
+        label: "API token",
+        reason: "The suite needs it.",
       };
       yield* orchestrator.dispatch({
         ...card,
-        commandId: CommandId.make("feedback-pending"),
-        feedbackStatus: "pending",
+        commandId: CommandId.make("secret-pending"),
+        secretStatus: "pending",
       });
       yield* TestClock.adjust("10 seconds");
       yield* orchestrator.dispatch({
@@ -1393,15 +1387,15 @@ it.effect("restarts the turn for an image when native steering takes text only",
       assert.notEqual(after.runs[0]?.rootNodeId, card.nodeId);
       yield* orchestrator.dispatch({
         ...card,
-        commandId: CommandId.make("feedback-sent"),
-        feedbackStatus: "sent",
+        commandId: CommandId.make("secret-saved"),
+        secretStatus: "saved",
       });
       const closed = (yield* orchestrator.getThreadProjection(threadId)).turnItems.find(
         (item) => item.id === card.turnItemId,
       );
       assert.deepInclude(closed, {
         status: "completed",
-        feedbackStatus: "sent",
+        secretStatus: "saved",
         nodeId: card.nodeId,
       });
     }).pipe(Effect.provide(layer));
@@ -3050,7 +3044,7 @@ it.effect("steers a promoted scheduled delivery with the thread's current select
 
         const projection = yield* orchestrator.getThreadProjection(threadId);
         assert.deepEqual(steered, [
-          '[T3 Code: scheduled task "task:scheduled" sent this prompt, not the user typing in this chat.]\n\nscheduled',
+          '[Tess: scheduled task "task:scheduled" sent this prompt, not the user typing in this chat.]\n\nscheduled',
         ]);
         assert.deepEqual(projection.thread.modelSelection, composerSelection);
       }).pipe(Effect.provide(layer));
@@ -3948,7 +3942,7 @@ it.effect("starts a restart that stops the running turn ahead of an older held q
             "first",
             ...["second", "do this instead"].map(
               (text) =>
-                `[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\n${text}`,
+                `[Tess: this message came through Tess's tools, not from the user typing in this chat.]\n\n${text}`,
             ),
           ],
         },
@@ -4072,7 +4066,7 @@ it.effect("replays an accepted steer after its target turn completes", () =>
       assert.equal(fresh._tag, "ThreadManagementNoSteerableRunError");
       yield* worker.drain();
       assert.deepEqual(steered, [
-        `[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\n${input.text}`,
+        `[Tess: this message came through Tess's tools, not from the user typing in this chat.]\n\n${input.text}`,
       ]);
       assert.lengthOf(started, 1);
     }).pipe(

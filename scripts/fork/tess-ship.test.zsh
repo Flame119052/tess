@@ -6,7 +6,7 @@ SELF_TEST=${0:A}
 SCRIPT="${0:A:h}/tess-ship"
 
 make_bundle() {
-  local target="$1" version="$2"
+  local target="$1" version="$2" id="${3:-$BUNDLE_ID}" executable="${4:-${APP_NAME:r}}"
   mkdir -p "$target/Contents/MacOS"
   cat >"$target/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -14,24 +14,39 @@ make_bundle() {
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key>
-  <string>${3:-$BUNDLE_ID}</string>
+  <string>$id</string>
+  <key>CFBundleName</key>
+  <string>$executable</string>
+  <key>CFBundleExecutable</key>
+  <string>$executable</string>
   <key>CFBundleShortVersionString</key>
   <string>$version</string>
 </dict>
 </plist>
 PLIST
-  print -r -- '#!/bin/zsh' >"$target/Contents/MacOS/${APP_NAME:r}"
-  chmod 755 "$target/Contents/MacOS/${APP_NAME:r}"
+  print -r -- '#!/bin/zsh' >"$target/Contents/MacOS/$executable"
+  chmod 755 "$target/Contents/MacOS/$executable"
 }
 
 setup_case() {
   local root="$1"
-  mkdir -p "$root/home" "$root/state"
+  mkdir -p "$root/home" "$root/state" "$root/apps"
   APP="$root/apps/$APP_NAME"
   APP_EXEC="$APP/Contents/MacOS/${APP_NAME:r}"
   USERDATA="$root/home/.t3/userdata"
   mkdir -p "$USERDATA"
   make_bundle "$APP" "1.0.0"
+}
+
+setup_legacy_case() {
+  local root="$1"
+  mkdir -p "$root/home" "$root/state" "$root/apps"
+  APP="$root/apps/$APP_NAME"
+  APP_EXEC="$APP/Contents/MacOS/${APP_NAME:r}"
+  USERDATA="$root/home/.t3/userdata"
+  mkdir -p "$USERDATA"
+  make_bundle "$root/apps/$LEGACY_APP_NAME" "1.0.0" "$LEGACY_BUNDLE_ID" "${LEGACY_APP_NAME:r}"
+  print -r -- '{"version":1,"verifiedAt":"2026-12-05T00:00:00.000Z"}' >"$USERDATA/.safe-storage-verified"
 }
 
 prepare_staged_update() {
@@ -59,11 +74,15 @@ install_test_doubles() {
     return 1
   }
   open_app() {
-    print -r -- "$APP" >>"$CASE_ROOT/opens"
+    local opened name executable
+    opened=$(installed_app)
+    print -r -- "$opened" >>"$CASE_ROOT/opens"
     APP_OPENED=1
     if [[ "$INSTALL_MODE" == success || "$INSTALL_MODE" == running-unhealthy ]]; then
+      name=$(bundle_name_for_id "$opened")
+      executable="$opened/Contents/MacOS/${name:r}"
       /usr/bin/python3 -c 'import os,sys; os.execv("/bin/sleep", [sys.argv[1], sys.argv[2]])' \
-        "$APP_EXEC" 120 </dev/null >/dev/null 2>&1 &
+        "$executable" 120 </dev/null >/dev/null 2>&1 &
       print $! >>"$CASE_PIDS"
     fi
     return 0
@@ -102,7 +121,7 @@ scenario_unverified_logins() {
   setup_case "$root"
   prepare_staged_update
   install_test_doubles "$root" success
-  /usr/libexec/PlistBuddy -c "Add :CFBundleName string Before Rename" "$APP/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleName Before Rename" "$APP/Contents/Info.plist"
   cmd_wait_and_install >"$root/output" 2>&1 && return 1
   [[ "$(plist "$APP" CFBundleShortVersionString)" == 1.0.0 && ! -e "$PENDING" ]]
   [[ ! -e "$root/opens" ]]
@@ -115,7 +134,7 @@ scenario_identity_change_with_verified_logins() {
   setup_case "$root"
   prepare_staged_update
   install_test_doubles "$root" success
-  /usr/libexec/PlistBuddy -c "Add :CFBundleName string Before Rename" "$APP/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleName Before Rename" "$APP/Contents/Info.plist"
   print -r -- '{"version":1,"verifiedAt":"2026-12-05T00:00:00.000Z"}' >"$USERDATA/.safe-storage-verified"
   APP_OPENED=0
   APP_POLLS=0
@@ -171,6 +190,76 @@ scenario_manual_rollback() {
   cmd_rollback >>"$root/output" 2>&1
 }
 
+scenario_adoption() {
+  local root="$1"
+  setup_legacy_case "$root"
+  prepare_staged_update
+  install_test_doubles "$root" success
+  APP_OPENED=0
+  APP_POLLS=0
+  copy_bundle() {
+    print -r -- "$APP_POLLS" >"$CASE_ROOT/copy-polls"
+    /bin/cp -Rcp "$1" "$2"
+  }
+  app_running() {
+    (( APP_OPENED )) && return 0
+    APP_POLLS=$(( APP_POLLS + 1 ))
+    (( APP_POLLS == 1 ))
+  }
+  cmd_wait_and_install >"$root/output" 2>&1
+}
+
+scenario_rename_rollback() {
+  local root="$1"
+  setup_legacy_case "$root"
+  prepare_staged_update
+  install_test_doubles "$root" running-unhealthy
+  cmd_wait_and_install >"$root/output" 2>&1
+
+  local first_pid
+  first_pid=$(head -1 "$root/pids")
+  kill "$first_pid" 2>/dev/null || true
+  wait "$first_pid" 2>/dev/null || true
+  cmd_rollback >>"$root/output" 2>&1
+}
+
+scenario_dual_installed_refusal() {
+  local root="$1"
+  setup_case "$root"
+  make_bundle "$root/apps/$LEGACY_APP_NAME" "1.0.0" "$LEGACY_BUNDLE_ID" "${LEGACY_APP_NAME:r}"
+  check_for_update >"$root/output" 2>&1
+}
+
+scenario_neither_app() {
+  local root="$1"
+  mkdir -p "$root/home" "$root/state" "$root/apps"
+  APP="$root/apps/$APP_NAME"
+  APP_EXEC="$APP/Contents/MacOS/${APP_NAME:r}"
+  USERDATA="$root/home/.t3/userdata"
+  mkdir -p "$USERDATA"
+  notify() { print -r -- "$1" >>"$root/notifications"; }
+  check_for_update >"$root/output" 2>&1
+}
+
+scenario_app_pids_both_names() {
+  local root="$1"
+  setup_case "$root"
+  local legacy_exec="$root/apps/$LEGACY_APP_NAME/Contents/MacOS/${LEGACY_APP_NAME:r}"
+  /usr/bin/python3 -c 'import os,sys; pid=os.posix_spawn("/bin/sleep", [sys.argv[1], "30"], os.environ); print(pid, flush=True)' \
+    "$APP_EXEC" >"$root/current.pid"
+  /usr/bin/python3 -c 'import os,sys; pid=os.posix_spawn("/bin/sleep", [sys.argv[1], "30"], os.environ); print(pid, flush=True)' \
+    "$legacy_exec" >"$root/legacy.pid"
+  local current_pid legacy_pid
+  current_pid=$(<"$root/current.pid")
+  legacy_pid=$(<"$root/legacy.pid")
+  print -r -- "$current_pid" >"$root/expected"
+  print -r -- "$legacy_pid" >>"$root/expected"
+  /usr/bin/sort -n "$root/expected" >"$root/expected.sorted"
+  mv "$root/expected.sorted" "$root/expected"
+  app_pids | /usr/bin/sort -n >"$root/matched"
+  kill "$current_pid" "$legacy_pid" 2>/dev/null || true
+}
+
 if [[ "${1:-}" == __scenario ]]; then
   scenario_name="$2"
   scenario_root="$3"
@@ -182,6 +271,11 @@ if [[ "${1:-}" == __scenario ]]; then
     missing-staged) scenario_missing_staged "$scenario_root" ;;
     refused) scenario_refused "$scenario_root" ;;
     manual-rollback) scenario_manual_rollback "$scenario_root" ;;
+    adoption) scenario_adoption "$scenario_root" ;;
+    rename-rollback) scenario_rename_rollback "$scenario_root" ;;
+    dual-installed-refusal) scenario_dual_installed_refusal "$scenario_root" ;;
+    neither-app) scenario_neither_app "$scenario_root" ;;
+    app-pids-both-names) scenario_app_pids_both_names "$scenario_root" ;;
     unverified) scenario_unverified "$scenario_root" ;;
     unverified-logins) scenario_unverified_logins "$scenario_root" ;;
     identity-change-with-verified-logins) scenario_identity_change_with_verified_logins "$scenario_root" ;;
@@ -199,6 +293,10 @@ line_count() {
   else
     print 0
   fi
+}
+
+plist_value() {
+  /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null || true
 }
 
 case_app_running() {
@@ -336,6 +434,61 @@ validate_manual_rollback_case() {
   return 0
 }
 
+validate_adoption_case() {
+  local root="$1" name="$2" case_status="$3"
+  validate_success_case "$root" "$name" "$case_status" || return 1
+  [[ -d "$root/apps/Tess (Nightly).app" && ! -e "$root/apps/T3 Code (Nightly).app" ]] ||
+    { case_failed "$root" "$name" "the new bundle did not replace the legacy path"; return 1; }
+  local -a archived
+  archived=( "$root/state/previous/"*.app(N) )
+  [[ ${#archived[@]} -eq 1 ]] ||
+    { case_failed "$root" "$name" "the legacy bundle was not archived in previous"; return 1; }
+  [[ "$(plist_value "${archived[1]}" CFBundleIdentifier)" == com.t3tools.t3code &&
+     "$(plist_value "${archived[1]}" CFBundleShortVersionString)" == 1.0.0 ]] ||
+    { case_failed "$root" "$name" "the archived bundle is not the legacy app"; return 1; }
+  return 0
+}
+
+validate_rename_rollback_case() {
+  local root="$1" name="$2" case_status="$3"
+  (( case_status == 0 )) || { case_failed "$root" "$name" "the scenario exited with status $case_status"; return 1; }
+  local output_text
+  output_text=$(cat "$root/output")
+  [[ "$output_text" == *"restored 1.0.0"* ]] ||
+    { case_failed "$root" "$name" "the legacy app was not restored"; return 1; }
+  [[ -d "$root/apps/T3 Code (Nightly).app" && ! -e "$root/apps/Tess (Nightly).app" ]] ||
+    { case_failed "$root" "$name" "rollback did not restore the legacy bundle path"; return 1; }
+  [[ "$(plist_value "$root/apps/T3 Code (Nightly).app" CFBundleIdentifier)" == com.t3tools.t3code ]] ||
+    { case_failed "$root" "$name" "rollback did not restore the legacy bundle id"; return 1; }
+  return 0
+}
+
+validate_dual_installed_refusal_case() {
+  local root="$1" name="$2" case_status="$3"
+  (( case_status != 0 )) || { case_failed "$root" "$name" "two installed identities were accepted"; return 1; }
+  [[ "$(cat "$root/output")" == *"both Tess and T3 Code are installed"* ]] ||
+    { case_failed "$root" "$name" "the refusal did not name both identities"; return 1; }
+  return 0
+}
+
+validate_neither_app_case() {
+  local root="$1" name="$2" case_status="$3"
+  (( case_status != 0 )) || { case_failed "$root" "$name" "a missing app was accepted"; return 1; }
+  [[ "$(cat "$root/output")" == *"neither Tess nor T3 Code was found"* ]] ||
+    { case_failed "$root" "$name" "the missing app error is not loud"; return 1; }
+  [[ "$(cat "$root/notifications" 2>/dev/null)" == *"could not find the installed app"* ]] ||
+    { case_failed "$root" "$name" "the missing app did not notify"; return 1; }
+  return 0
+}
+
+validate_app_pids_both_names_case() {
+  local root="$1" name="$2" case_status="$3"
+  (( case_status == 0 )) || { case_failed "$root" "$name" "the scenario exited with status $case_status"; return 1; }
+  /usr/bin/cmp -s "$root/expected" "$root/matched" ||
+    { case_failed "$root" "$name" "app_pids did not match both the Tess and T3 Code executables"; return 1; }
+  return 0
+}
+
 run_case() {
   local name="$1" scenario="$2" validate="$3"
   local root="$TEST_ROOT/$name" case_status result=0
@@ -467,6 +620,20 @@ run_install_self_case() {
     case_failed "$root" "$name" "install_self failed when the tools were already current"
     return 1
   fi
+  local changed_flags
+  changed_flags=$(HOME="$root/home" /bin/zsh -c 'source "$1"; REPO_DIR="$2"; install_self >/dev/null; print -n $INSTALLED_CHANGED' \
+      zsh "$SCRIPT" "$repo" 2>>"$root/output")
+  [[ "$changed_flags" == 0 ]] ||
+    { case_failed "$root" "$name" "an unchanged install must not ask merge to re-exec"; return 1; }
+  print -r -- 'newer tool' >"$repo/scripts/fork/tess-ship"
+  git -C "$repo" -c user.name=Tess -c user.email=tess@example.com commit -qam newer
+  changed_flags=$(HOME="$root/home" /bin/zsh -c 'source "$1"; REPO_DIR="$2"; install_self >/dev/null; print -n $INSTALLED_CHANGED' \
+      zsh "$SCRIPT" "$repo" 2>>"$root/output")
+  [[ "$changed_flags" == 1 ]] ||
+    { case_failed "$root" "$name" "a changed install must ask merge to re-exec"; return 1; }
+  print -r -- 'new tool' >"$repo/scripts/fork/tess-ship"
+  git -C "$repo" -c user.name=Tess -c user.email=tess@example.com commit -qam back
+  HOME="$root/home" /bin/zsh -c 'source "$1"; REPO_DIR="$2"; install_self' zsh "$SCRIPT" "$repo" >>"$root/output" 2>&1
   [[ -x "$root/home/.local/bin/tess-ship" && -x "$root/home/.local/bin/t3-ship" ]] ||
     { case_failed "$root" "$name" "both tools were not installed executable"; return 1; }
   [[ "$(cat "$root/home/.local/bin/tess-ship")" == "new tool" &&
@@ -476,6 +643,21 @@ run_install_self_case() {
   return 0
 }
 
+
+run_lock_same_pid_case() {
+  local name="take-lock-adopts-a-lock-held-by-its-own-pid"
+  local root="$TEST_ROOT/$name"
+  mkdir -p "$root/home" "$root/state/lock"
+  # After exec the new tess-ship has the old one's pid, so a lock naming $$ is its own.
+  if ! HOME="$root/home" TESS_SHIP_STATE="$root/state" /bin/zsh -c \
+      'source "$1"; print $$ >"$STATE/lock/pid"; take_lock && (( OWN_LOCK ))' \
+      zsh "$SCRIPT" >"$root/output" 2>&1; then
+    case_failed "$root" "$name" "take_lock refused a lock its own pid holds"
+    return 1
+  fi
+  print -r -- "ok - $name"
+  return 0
+}
 
 run_state_env_case() {
   local name="tess-ship-state-env-wins-over-the-legacy-fallback"
@@ -493,6 +675,125 @@ run_state_env_case() {
   return 0
 }
 
+
+run_newest_release_assets_case() {
+  local name="newest-release-accepts-tess-or-legacy-assets-only"
+  local root="$TEST_ROOT/$name"
+  local version="0.1.12-nightly.20261205.1"
+  mkdir -p "$root"
+  /usr/bin/python3 - "$root" "$version" <<'PYASSETS'
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+version = sys.argv[2]
+tess = f"Tess-{version}-arm64.zip"
+legacy = f"T3-Code-{version}-arm64.zip"
+
+def release(names):
+    return [{
+        "draft": False,
+        "tag_name": f"v{version}",
+        "assets": [{"name": name} for name in names],
+    }]
+
+cases = {
+    "both": [tess, f"{tess}.sha256", legacy, f"{legacy}.sha256"],
+    "tess-only": [tess, f"{tess}.sha256"],
+    "legacy-only": [legacy, f"{legacy}.sha256"],
+    "neither": ["unrelated.zip", "unrelated.zip.sha256"],
+}
+for name, assets in cases.items():
+    (root / f"{name}.json").write_text(json.dumps(release(assets)))
+PYASSETS
+
+  local case output
+  for case in both tess-only legacy-only neither; do
+    output=$(/bin/zsh -c 'source "$1"; cat "$2" | newest_release' zsh "$SCRIPT" "$root/$case.json" 2>/dev/null)
+    case "$case" in
+      both|tess-only|legacy-only)
+        [[ "$output" == "$version" ]] ||
+          { case_failed "$root" "$name" "$case assets did not select $version"; return 1; }
+        ;;
+      neither)
+        [[ -z "$output" ]] ||
+          { case_failed "$root" "$name" "a release with neither asset name was selected"; return 1; }
+        ;;
+    esac
+  done
+  print -r -- "ok - $name"
+  return 0
+}
+
+run_download_release_asset_case() {
+  local name="download-release-prefers-tess-and-falls-back-to-t3-code"
+  local root="$TEST_ROOT/$name"
+  mkdir -p "$root/preferred" "$root/fallback"
+
+  if ! CALLS="$root/preferred-calls" DOWNLOAD_DIR="$root/preferred" /bin/zsh -c '
+    source "$1"
+    download_asset_pair() {
+      print -r -- "$1" >>"$CALLS"
+      [[ "$1" == Tess-* ]] || return 1
+      : >"$3/$1"
+      : >"$3/$1.sha256"
+    }
+    download_release "1.2.3" "$DOWNLOAD_DIR"
+  ' zsh "$SCRIPT" >"$root/preferred-output" 2>&1; then
+    case_failed "$root" "$name" "the Tess download failed"
+    return 1
+  fi
+  [[ "$(cat "$root/preferred-calls")" == "Tess-1.2.3-arm64.zip" &&
+     -f "$root/preferred/Tess-1.2.3-arm64.zip" &&
+     ! -e "$root/preferred/T3-Code-1.2.3-arm64.zip" ]] ||
+    { case_failed "$root" "$name" "the Tess asset was not preferred"; return 1; }
+
+  if ! CALLS="$root/fallback-calls" DOWNLOAD_DIR="$root/fallback" /bin/zsh -c '
+    source "$1"
+    download_asset_pair() {
+      print -r -- "$1" >>"$CALLS"
+      if [[ "$1" == Tess-* ]]; then
+        : >"$3/$1"
+        return 1
+      fi
+      : >"$3/$1"
+      : >"$3/$1.sha256"
+    }
+    download_release "1.2.3" "$DOWNLOAD_DIR"
+  ' zsh "$SCRIPT" >"$root/fallback-output" 2>&1; then
+    case_failed "$root" "$name" "the legacy fallback download failed"
+    return 1
+  fi
+  [[ "$(cat "$root/fallback-calls")" == $'Tess-1.2.3-arm64.zip\nT3-Code-1.2.3-arm64.zip' &&
+     ! -e "$root/fallback/Tess-1.2.3-arm64.zip" &&
+     -f "$root/fallback/T3-Code-1.2.3-arm64.zip" ]] ||
+    { case_failed "$root" "$name" "the legacy asset was not used after the Tess asset failed"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
+
+run_userdata_resolution_case() {
+  local name="tess-ship-userdata-resolves-either-home"
+  local root="$TEST_ROOT/$name"
+  mkdir -p "$root/legacy-only/home/.t3/userdata" "$root/both/home/.tess/userdata" "$root/fresh/home"
+  ln -s .tess "$root/both/home/.t3"
+
+  local legacy both fresh
+  legacy=$(HOME="$root/legacy-only/home" /bin/zsh -c 'source "$1"; print -r -- "$USERDATA"' zsh "$SCRIPT") || return 1
+  both=$(HOME="$root/both/home" /bin/zsh -c 'source "$1"; print -r -- "$USERDATA"' zsh "$SCRIPT") || return 1
+  fresh=$(HOME="$root/fresh/home" /bin/zsh -c 'source "$1"; print -r -- "$USERDATA"' zsh "$SCRIPT") || return 1
+  [[ "$legacy" == "$root/legacy-only/home/.t3/userdata" ]] ||
+    { case_failed "$root" "$name" "a legacy-only home did not resolve to .t3: $legacy"; return 1; }
+  [[ "$both" == "$root/both/home/.tess/userdata" ]] ||
+    { case_failed "$root" "$name" "a migrated home did not prefer .tess: $both"; return 1; }
+  [[ "$fresh" == "$root/fresh/home/.tess/userdata" ]] ||
+    { case_failed "$root" "$name" "a fresh home did not default to .tess: $fresh"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
 failed=0
 run_case "rolled-back-install-stays-closed" failure validate_failure_case || failed=1
 run_case "successful-install-reopens" success validate_success_case || failed=1
@@ -500,6 +801,11 @@ run_case "aborted-install-stays-closed" missing-staged validate_missing_staged_c
 run_case "refused-install-stays-closed" refused validate_refused_case || failed=1
 run_case "failed-install-says-so" unverified validate_unverified_case || failed=1
 run_case "manual-rollback-still-reopens" manual-rollback validate_manual_rollback_case || failed=1
+run_case "legacy-install-adopts-the-tess-name" adoption validate_adoption_case || failed=1
+run_case "rollback-across-the-rename-restores-t3-code" rename-rollback validate_rename_rollback_case || failed=1
+run_case "two-installed-app-identities-are-refused" dual-installed-refusal validate_dual_installed_refusal_case || failed=1
+run_case "neither-installed-app-name-is-a-loud-error" neither-app validate_neither_app_case || failed=1
+run_case "app-pids-matches-both-bundle-executables" app-pids-both-names validate_app_pids_both_names_case || failed=1
 test_root=$(mktemp -d)
 if /bin/zsh "$SELF_TEST" __scenario unverified-logins "$test_root"; then
   print 'PASS a prepared identity change is refused without verified logins'
@@ -513,6 +819,10 @@ run_state_move_case || failed=1
 run_both_state_dirs_case || failed=1
 run_shim_case || failed=1
 run_install_self_case || failed=1
+run_lock_same_pid_case || failed=1
 run_state_env_case || failed=1
+run_newest_release_assets_case || failed=1
+run_download_release_asset_case || failed=1
+run_userdata_resolution_case || failed=1
 
 exit "$failed"

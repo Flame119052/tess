@@ -1,0 +1,270 @@
+import { assert, it } from "@effect/vitest";
+import * as Config from "effect/Config";
+import * as ConfigProvider from "effect/ConfigProvider";
+import * as Effect from "effect/Effect";
+
+import {
+  legacyT3EnvName,
+  readTessEnv,
+  tessConfig,
+  tessEnvName,
+  normalizeTessEnvAliases,
+  withTessEnvAliases,
+} from "./tessEnvironment.ts";
+
+it.effect("reads aliased variables new-then-old", () =>
+  Effect.gen(function* () {
+    const cases = [
+      "T3CODE_HOME",
+      "T3CODE_INSTALL_BIN_DIR",
+      "T3CODE_RELEASE_BASE_URL",
+      "T3CODE_SELF_UPDATE_COMMAND",
+      "T3_BOOT_SERVICE_UNIT",
+      "T3CODE_FEATURE_FLAGS",
+    ] as const;
+    for (const legacy of cases) {
+      const tess = tessEnvName(legacy);
+      assert.notEqual(tess, legacy);
+      assert.equal(legacyT3EnvName(tess), legacy);
+      assert.equal(readTessEnv({ [tess]: "new", [legacy]: "old" }, legacy), "new");
+      assert.equal(readTessEnv({ [legacy]: "old" }, legacy), "old");
+    }
+  }),
+);
+
+it.effect("uses the new Config name first and validates it when present", () =>
+  Effect.gen(function* () {
+    const config = tessConfig("T3CODE_PORT", (name) => Config.Port(name));
+    const both = yield* config.parse(
+      ConfigProvider.fromEnv({ env: { TESS_PORT: "3774", T3CODE_PORT: "3773" } }),
+    );
+    assert.equal(both, 3774);
+    const legacyOnly = yield* config.parse(
+      ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } }),
+    );
+    assert.equal(legacyOnly, 3773);
+    const invalid = yield* Effect.exit(
+      config.parse(
+        ConfigProvider.fromEnv({ env: { TESS_PORT: "not-a-port", T3CODE_PORT: "3773" } }),
+      ),
+    );
+    assert.equal(invalid._tag, "Failure");
+  }),
+);
+
+it.effect("marshals child environments in both directions", () =>
+  Effect.gen(function* () {
+    assert.deepEqual(withTessEnvAliases({ TESS_HOME: "/new" }), {
+      TESS_HOME: "/new",
+      T3CODE_HOME: "/new",
+    });
+    assert.deepEqual(withTessEnvAliases({ T3CODE_HOME: "/old" }), {
+      T3CODE_HOME: "/old",
+      TESS_HOME: "/old",
+    });
+    assert.deepEqual(withTessEnvAliases({ T3_BOOT_SERVICE_UNIT: "t3code.service" }), {
+      T3_BOOT_SERVICE_UNIT: "t3code.service",
+      TESS_BOOT_SERVICE_UNIT: "t3code.service",
+    });
+    assert.deepEqual(withTessEnvAliases({ TESS_HOME: "/new", T3CODE_HOME: "/old" }), {
+      TESS_HOME: "/new",
+      T3CODE_HOME: "/new",
+    });
+    const mutable: Record<string, string> = { T3CODE_RELEASE_BASE_URL: "https://legacy.example" };
+    normalizeTessEnvAliases(mutable);
+    assert.deepEqual(mutable, {
+      T3CODE_RELEASE_BASE_URL: "https://legacy.example",
+      TESS_RELEASE_BASE_URL: "https://legacy.example",
+    });
+  }),
+);
+
+it.each([
+  "T3CODE_ANDROID_GOOGLE_SERVICES_FILE",
+  "T3CODE_APPLE_TEAM_ID",
+  "T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD",
+  "T3CODE_BITBUCKET_ACCESS_TOKEN",
+  "T3CODE_BITBUCKET_API_BASE_URL",
+  "T3CODE_BITBUCKET_API_TOKEN",
+  "T3CODE_BITBUCKET_EMAIL",
+  "T3CODE_BOOTSTRAP_FD",
+  "T3CODE_BUILD_CHANNEL__",
+  "T3CODE_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__",
+  "T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__",
+  "T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_DATASET__",
+  "T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_TOKEN__",
+  "T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_URL__",
+  "T3CODE_BUILD_RELAY_URL__",
+  "T3CODE_BUILT_DEV",
+  "T3CODE_BUNDLED_DEV",
+  "T3CODE_CHANNEL",
+  "T3CODE_CLAUDE_PROBE_TIMEOUT_MS",
+  "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID",
+  "T3CODE_CLERK_JWT_TEMPLATE",
+  "T3CODE_CLERK_PASSKEY_RP_DOMAINS",
+  "T3CODE_CLERK_PUBLISHABLE_KEY",
+  "T3CODE_CLI_ASSET_DIR",
+  "T3CODE_CLI_MAC_SIGN_IDENTITY",
+  "T3CODE_CLI_PATH",
+  "T3CODE_CLOUDFLARED_PATH",
+  "T3CODE_CODEX_LAUNCH_ARGS",
+  "T3CODE_CODEX_LAUNCH_ARGS_ENV",
+  "T3CODE_CODEX_PROBE_TIMEOUT_MS",
+  "T3CODE_COMMIT_HASH",
+  "T3CODE_CONTEXT_HANDOFF_TOKEN_CAP",
+  "T3CODE_CURSOR_ENABLED",
+  "T3CODE_CURSOR_PROBE_TIMEOUT_MS",
+  "T3CODE_DESKTOP_APP_USER_MODEL_ID",
+  "T3CODE_DESKTOP_ARCH",
+  "T3CODE_DESKTOP_CLI_LAUNCHER",
+  "T3CODE_DESKTOP_DEV",
+  "T3CODE_DESKTOP_HOST_SCOPE",
+  "T3CODE_DESKTOP_HTTPS_ENDPOINTS",
+  "T3CODE_DESKTOP_KEEP_STAGE",
+  "T3CODE_DESKTOP_LAN_HOST",
+  "T3CODE_DESKTOP_LAUNCHER_PATH",
+  "T3CODE_DESKTOP_MOCK_UPDATES",
+  "T3CODE_DESKTOP_MOCK_UPDATE_SERVER_PORT",
+  "T3CODE_DESKTOP_MOCK_UPDATE_SERVER_ROOT",
+  "T3CODE_DESKTOP_OUTPUT_DIR",
+  "T3CODE_DESKTOP_PLATFORM",
+  "T3CODE_DESKTOP_PROTOCOL_REGISTRATION_MANAGED",
+  "T3CODE_DESKTOP_REMOTE_DEBUGGING_PORT",
+  "T3CODE_DESKTOP_REUSE_LINUX_CAPTURE_HELPERS",
+  "T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR",
+  "T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING",
+  "T3CODE_DESKTOP_SIGNED",
+  "T3CODE_DESKTOP_SKIP_BUILD",
+  "T3CODE_DESKTOP_TARGET",
+  "T3CODE_DESKTOP_UNTRUSTED_BUNDLE",
+  "T3CODE_DESKTOP_UPDATE_REPOSITORY",
+  "T3CODE_DESKTOP_VERBOSE",
+  "T3CODE_DESKTOP_VERSION",
+  "T3CODE_DESKTOP_WSL_RUNTIME",
+  "T3CODE_DESKTOP_WS_URL",
+  "T3CODE_DEV_ALLOWED_HOSTS",
+  "T3CODE_DEV_ALLOWED_ORIGINS",
+  "T3CODE_DEV_AUTH_TOKEN",
+  "T3CODE_DEV_INSTANCE",
+  "T3CODE_DEV_MANAGED_POLICY_PATH",
+  "T3CODE_DEV_MEMORY_LIMIT_GB",
+  "T3CODE_DEV_REMOTE_T3_SERVER_ENTRY_PATH",
+  "T3CODE_DEV_SEED",
+  "T3CODE_DISABLE_AUTO_UPDATE",
+  "T3CODE_ENVIRONMENT_LABEL",
+  "T3CODE_ENVIRONMENT_MACHINE_KIND",
+  "T3CODE_ENV_CUSTOM_VAR_END__",
+  "T3CODE_ENV_CUSTOM_VAR_START__",
+  "T3CODE_ENV_FNM_DIR_END__",
+  "T3CODE_ENV_FNM_DIR_START__",
+  "T3CODE_ENV_FNM_MULTISHELL_PATH_END__",
+  "T3CODE_ENV_FNM_MULTISHELL_PATH_START__",
+  "T3CODE_ENV_JAVA_HOME_END__",
+  "T3CODE_ENV_JAVA_HOME_START__",
+  "T3CODE_ENV_PATH_END__",
+  "T3CODE_ENV_PATH_START__",
+  "T3CODE_ENV_SSH_AUTH_SOCK_END__",
+  "T3CODE_ENV_SSH_AUTH_SOCK_START__",
+  "T3CODE_ENV_T3CODE_FEATURE_FLAGS_END__",
+  "T3CODE_ENV_T3CODE_FEATURE_FLAGS_START__",
+  "T3CODE_ENV___MISE_DIFF_END__",
+  "T3CODE_ENV___MISE_DIFF_START__",
+  "T3CODE_FALSE",
+  "T3CODE_FEATURE_FLAGS",
+  "T3CODE_HOME",
+  "T3CODE_HOST",
+  "T3CODE_HOSTED_APP_URL",
+  "T3CODE_HOST_ID",
+  "T3CODE_INSTALL_BIN_DIR",
+  "T3CODE_INSTALL_SCRIPT",
+  "T3CODE_IOS_PERSONAL_TEAM",
+  "T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID",
+  "T3CODE_JSIGN",
+  "T3CODE_LAN",
+  "T3CODE_LINEAR_API_URL",
+  "T3CODE_LOG_LEVEL",
+  "T3CODE_LOG_WS_EVENTS",
+  "T3CODE_MACOS_PROVISIONING_PROFILE",
+  "T3CODE_MCP_WEBHOOK_ALLOWED_HOSTS",
+  "T3CODE_MOBILE_OTLP_TRACES_DATASET",
+  "T3CODE_MOBILE_OTLP_TRACES_TOKEN",
+  "T3CODE_MOBILE_OTLP_TRACES_URL",
+  "T3CODE_MOBILE_UPDATES_ENABLED",
+  "T3CODE_MOBILE_VERSION",
+  "T3CODE_MODE",
+  "T3CODE_NO_BROWSER",
+  "T3CODE_NPM_LAUNCHER_PATH",
+  "T3CODE_OTEL_SDK_DISABLED",
+  "T3CODE_OTHER_PROBE_TIMEOUT_MS",
+  "T3CODE_OTLP_EXPORT_INTERVAL_MS",
+  "T3CODE_OTLP_HEADERS",
+  "T3CODE_OTLP_LOGS_URL",
+  "T3CODE_OTLP_METRICS_URL",
+  "T3CODE_OTLP_PROTOCOL",
+  "T3CODE_OTLP_TRACES_URL",
+  "T3CODE_PACK_EXE",
+  "T3CODE_PACK_EXE_TARGET",
+  "T3CODE_PORT",
+  "T3CODE_PORT_DISCOVERY",
+  "T3CODE_PORT_OFFSET",
+  "T3CODE_PRINTENV",
+  "T3CODE_PROJECT_ROOT",
+  "T3CODE_PROTECT",
+  "T3CODE_PROVIDER_COMMIT_BATCHING",
+  "T3CODE_RELAY_CLIENT_OTLP_TRACES_DATASET",
+  "T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN",
+  "T3CODE_RELAY_CLIENT_OTLP_TRACES_URL",
+  "T3CODE_RELAY_URL",
+  "T3CODE_RELEASE_BASE_URL",
+  "T3CODE_REPOSITORY_URL",
+  "T3CODE_RESOURCE_MONITOR_PATH",
+  "T3CODE_SECRET",
+  "T3CODE_SELECT_SCRIPT",
+  "T3CODE_SELF_UPDATE_COMMAND",
+  "T3CODE_SERVER_BROWSER_SANDBOX",
+  "T3CODE_SINGLE_ORIGIN_DEV",
+  "T3CODE_SMOKE_STEP_TIMEOUT_MS",
+  "T3CODE_STARTUP_PROFILE_DIR",
+  "T3CODE_TAILSCALE_SERVE",
+  "T3CODE_TAILSCALE_SERVE_PORT",
+  "T3CODE_TELEMETRY_CHANNEL",
+  "T3CODE_TELEMETRY_ENABLED",
+  "T3CODE_TELEMETRY_FLUSH_BATCH_SIZE",
+  "T3CODE_TELEMETRY_HOST",
+  "T3CODE_TELEMETRY_KEY",
+  "T3CODE_TELEMETRY_MAX_BUFFERED_EVENTS",
+  "T3CODE_TERMINAL_SHELL",
+  "T3CODE_TEST_AGENT_COMMAND",
+  "T3CODE_TEST_CALLS",
+  "T3CODE_TEST_HEADLESS_SHELL",
+  "T3CODE_TEST_KEEP_PROVIDER_ENV",
+  "T3CODE_TEST_NON_ASCII_PATH",
+  "T3CODE_TEST_READY",
+  "T3CODE_TEST_SERVICE_TOKEN",
+  "T3CODE_TEST_TERM",
+  "T3CODE_THREAD_ID",
+  "T3CODE_TOKEN",
+  "T3CODE_TRACE_BATCH_WINDOW_MS",
+  "T3CODE_TRACE_FILE",
+  "T3CODE_TRACE_MAX_BYTES",
+  "T3CODE_TRACE_MAX_FILES",
+  "T3CODE_TRACE_MIN_LEVEL",
+  "T3CODE_TRACE_TIMING_ENABLED",
+  "T3CODE_TRANSFER_BUDGET_REPORT_PATH",
+  "T3CODE_TRANSFER_BUDGET_RESULT_PATH",
+  "T3CODE_TRANSFER_BUDGET_SCENARIOS_PATH",
+  "T3CODE_TRUE",
+  "T3CODE_VERSION",
+  "T3CODE_WEB_ROUTER_URL",
+  "T3CODE_WEB_SOURCEMAP",
+  "T3CODE_WORKFLOWS",
+  "T3CODE_WORKTREE_PATH",
+] as const)("appendix A variables read TESS before T3CODE: %s", (legacyName) => {
+  const tessName = tessEnvName(legacyName);
+  assert.equal(readTessEnv({ [tessName]: "new", [legacyName]: "old" }, legacyName), "new");
+  assert.equal(readTessEnv({ [legacyName]: "old" }, legacyName), "old");
+  assert.deepEqual(withTessEnvAliases({ [legacyName]: "old" }), {
+    [legacyName]: "old",
+    [tessName]: "old",
+  });
+});

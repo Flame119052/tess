@@ -1,46 +1,46 @@
 # Messages and context
 
-Use the composer to send prompts, attach files, reference threads or pull requests, invoke skills, and steer or queue follow-ups.
+Write a prompt in the composer and add the files or references the agent needs. You can also use it to run a skill, queue another turn, or send a follow-up to an active turn.
 
 ## Limits and large pastes
 
-- **Message length**: Up to 120,000 characters.
-- **Large pastes**: Pasting 32 KiB+ of text (or any paste that would exceed the message limit) turns it into a text-file attachment so it doesn't bloat the prompt. Use `Cmd+Shift+V` (Apple) or `Ctrl+Shift+V` (Windows/Linux) to paste inline instead.
+- **Message length.** A prompt can contain up to 120,000 characters.
+- **Large pastes.** Tess attaches the text as a file at 32 KiB or above, or when pasting would exceed the message limit. Use `Cmd+Shift+V` on Apple devices or `Ctrl+Shift+V` on Windows or Linux to paste inline.
 
 ## Formatting
 
-The composer renders Markdown live as you type and reveals raw markers when your cursor enters styled text. The agent receives the exact Markdown you typed.
+The editor styles your Markdown while you type. Move the cursor into styled text to see the markers. The agent gets the Markdown you entered.
 
-- Disable live styling in **Settings → Chat → Rich text composer**.
-- Standard Markdown triggers (`- `, `1. `, `- [ ] `, `> `, `# `, `---`, and ` ``` ` + Enter) create lists, quotes, headings, rules, and code blocks.
-- In lists/quotes, `Shift+Enter` continues (or exits on an empty line), and `Tab` / `Shift+Tab` indents or outdents.
-- In code blocks, `Enter` keeps indentation, `Tab` / `Shift+Tab` indents selected lines, and closing ` ``` ` + Enter (or two blank lines) exits the block.
+- Turn off live styling under **Settings → Chat → Rich text composer**.
+- Use `- `, `1. `, `- [ ] `, `> `, `# `, `---`, or three backticks followed by Enter to start a Markdown block.
+- In a list or quote, `Shift+Enter` continues the block. On an empty line it exits. Use `Tab` and `Shift+Tab` to move a list item in or out.
+- In code, `Enter` preserves indentation. Use `Tab` or `Shift+Tab` to move the selected lines. Close the fence and press Enter, or enter two blank lines, to leave the block.
 
 ## Attach files
 
-Attach up to **100 files** per message:
+A message can carry up to **100 files**.
 
-- **Images**: Up to 10 MiB each, 80 MiB total per message. HEIC/HEIF photos are converted to JPEG, and oversized photos are resized automatically.
-- **Other files (including videos)**: Up to 50 MiB each (subject to environment limits). Video attachments pass a file path; only [Antigravity](./providers-antigravity.md#skills-and-attachments) sends supported videos natively to Gemini models.
+- **Images.** Each image can be up to 10 MiB, with an 80 MiB total per message. Tess converts HEIC and HEIF photos to JPEG and resizes large photos.
+- **Other files, including video.** Each file can be up to 50 MiB, subject to the environment's limits. The agent receives video as a file path. [Antigravity](./providers-antigravity.md#skills-and-attachments) can send a supported video directly to Gemini.
 
-Files upload to the environment's machine as soon as you attach them, and all uploads must finish before sending. Provider and model limits still apply.
+Attachments begin uploading to the thread's host when you add them. Wait for the uploads to complete before sending. The provider and model may have their own limits.
 
-- **Web and desktop**: Drag, paste, or pick files. Reloading before an upload finishes requires re-attaching.
-- **Mobile**: Pick files, share into T3 Code via the system share sheet, or drag images in Android split screen.
+- **Web and desktop.** Drag, paste, or select files. If you reload before an upload completes, attach the file again.
+- **Mobile.** Select files, use your phone's share sheet, or drag an image in Android split screen.
 
-See [images and videos](#images-and-videos-in-messages) for previewing and saving media.
+For playback and download options, see [Images and videos in messages](#images-and-videos-in-messages).
 
 ## Send while the agent is working
 
-Choose your default follow-up behavior in **Settings → Chat → Follow-up behavior** (per client):
+Set **Settings → Chat → Follow-up behavior** on each client.
 
-- **Queue**: Holds the message on the server for the next turn.
-- **Steer**: Injects the message into the running turn (when supported by the agent).
+- **Queue** saves the message on the server for a later turn.
+- **Steer** delivers the message to the active turn when the provider supports it.
 
-Shortcuts while a turn is running:
+Use these shortcuts while a turn is running.
 
-- **Opposite action**: `Cmd+Enter` (macOS) or `Ctrl+Enter` (Windows/Linux) uses the non-default action. If your send shortcut already requires `Cmd/Ctrl+Enter`, add `Shift`. On mobile, long-press the send button or use `Cmd/Ctrl+Return` on a hardware keyboard.
-- **Steer oldest queued message**: `Cmd+Shift+Enter` (macOS) or `Ctrl+Shift+Enter` (Windows/Linux) sends the first queued message as a steer without touching your current draft. Remap `thread.steerQueuedMessage` in **Settings → Keybindings**, or add a rule in your [keybindings file](./keybindings.md#edit-the-configuration-file) to trigger it on `mod+enter` when the composer is empty:
+- For the other action, press `Cmd+Enter` on macOS or `Ctrl+Enter` on Windows or Linux. Add Shift if that shortcut already sends your message. On mobile, hold the send button or use `Cmd/Ctrl+Return` on a hardware keyboard.
+- To steer with the first queued message and keep the current draft, press `Cmd+Shift+Enter` or `Ctrl+Shift+Enter`. Remap `thread.steerQueuedMessage` in **Settings → Keybindings**. This [keybindings file](./keybindings.md#edit-the-configuration-file) rule uses `mod+enter` when the composer is empty:
 
 ```json
 {
@@ -50,19 +50,19 @@ Shortcuts while a turn is running:
 }
 ```
 
-- **Edit most recently queued message**: `Option+Up` (macOS) or `Alt+Up` (Windows/Linux) at the start of the composer (`thread.editQueuedMessage`).
+- To edit the newest queued message, press `Option+Up` on macOS or `Alt+Up` elsewhere at the start of the composer. The command is `thread.editQueuedMessage`.
 
-Slash commands (such as `/compact` or `/context`) wait for the current turn to finish rather than steering into it. [Goal](#goals) commands are the exception.
+Commands such as `/compact` and `/context` run after the active turn finishes. [Goal commands](#goals) can run during it.
 
 ## Queue messages offline on mobile
 
-Mobile keeps local copies of draft attachments so you can preview them and queue messages offline. Uploads resume on reconnect, and drafts/queued messages survive app restarts.
+The mobile client keeps a local copy of draft attachments for preview and offline queueing. Reconnecting resumes uploads. Restarting the app retains drafts and the messages you queued.
 
 ## Custom models and defaults
 
-- **Remembered defaults**: T3 Code remembers your last provider, model, and options for new threads. A project's configured model overrides this. Leaving reasoning level or service tier unset uses the provider's default.
-- **Custom models**: Add unlisted models in **Settings → Providers → Models** (web and desktop; not supported for Antigravity, which uses its account catalog).
-- **Rename a built-in model across all clients**: Add an entry in the server's `userdata/settings.json`:
+- **New threads.** Tess remembers your last provider, model, and options. A model set by the project takes precedence. Unset reasoning and service-tier options use the provider's defaults.
+- **Unlisted models.** Add them under **Settings → Providers → Models** on web or desktop. Antigravity uses its account catalog.
+- **Rename a built-in model on every client.** Set the name on the environment in `userdata/settings.json`:
 
 ```json
 {
@@ -77,99 +77,99 @@ Mobile keeps local copies of draft attachments so you can preview them and queue
 
 ## Quote an assistant response
 
-- **Web and desktop**: Select text in an assistant message and click **Cite in composer**. Click the pencil on the chip to add or edit a comment; click the chip to jump back to the source.
-- **Mobile**: Long-press an assistant response, select text, and tap **Cite**. Tap a quote chip to edit its comment, remove it, or jump to the source message.
+- **Web and desktop.** Select part of an assistant reply and choose **Cite in composer**. Use the chip's pencil to write or revise a comment, or select the chip to go back to the quoted reply.
+- **Mobile.** Long-press the reply, select the text, and tap **Cite**. Tap the quote chip to go to the source, edit its comment, or remove it.
 
-Quoted text and comments count toward the message length limit and are preserved across copy/paste and [stashed prompts](#prompt-stash).
+Quotes and comments use part of the prompt limit. They survive copy and paste and the [prompt stash](#prompt-stash).
 
 ## Recall a sent prompt
 
-Press `ArrowUp` in an empty composer to cycle backward through earlier prompts in the thread, and `ArrowDown` to move forward. Only prompt text is restored (not attachments or context chips). Editing a recalled prompt turns it into a normal draft.
+In an empty composer, press `ArrowUp` for earlier prompts in this thread and `ArrowDown` for newer ones. Recall restores the text. To reuse attachments or context chips, add them again. Once you edit the recalled text, it becomes a draft.
 
 ## Suggested next prompt
 
-Enable **Settings → Labs → Suggest next prompt** (web and desktop) to show a predicted next message in the empty composer after a Claude or Codex turn completes.
+On web and desktop, switch on **Settings → Labs → Suggest next prompt** to see a suggestion in the empty composer after Claude or Codex finishes a turn.
 
-- Press `Tab` to accept or `Escape` to dismiss.
-- Each suggestion uses one cached request against your plan's usage. Claude skips suggestions on the first turn and near usage limits.
-- Codex requires CLI version 0.165+ (update in **Settings → Providers**). Open Claude threads pick up the setting after restarting.
+- Accept with `Tab` or dismiss with `Escape`.
+- A suggestion costs one cached request on your plan. Claude skips the first turn and skips suggestions when usage is near the limit.
+- Use Codex CLI 0.165 or later. Check **Settings → Providers** for updates. Restart open Claude threads to apply the setting.
 
 ## Edit an earlier prompt
 
-On web and desktop, select **Edit from here** under a sent message to rewind the conversation to before that message and return it to the composer:
+Choose **Edit from here** below a sent message on web or desktop. Tess rewinds to just before that message and puts it back in the composer.
 
-- **Revert and keep changes**: Rewinds the conversation only.
-- **Revert files too**: Restores workspace files to the checkpoint before that message (including your own edits). Only available for worktree threads when no other thread or active session shares that directory.
+- **Revert and keep changes** rewinds the conversation.
+- **Revert files too** returns the workspace to the earlier checkpoint, including any of your own edits. This requires a worktree with no other thread or active session using that directory.
 
-Rewinding removes later messages from the active thread and provider history (requires provider rewind support), but cannot undo external actions or separate provider memory.
+When the provider supports rewind, later messages leave both its history and the active thread. External actions and separate provider memory are outside the rewind.
 
 ## Prompt stash
 
-On web and desktop, press `Cmd+S` (macOS) or `Ctrl+S` (Windows/Linux) to stash the current draft and its attachments (wait for uploads to finish first). Press the same shortcut in an empty composer to restore the stash (or open the stash menu if you have multiple).
+On web or desktop, use `Cmd+S` or `Ctrl+S` to put away your draft with its files once uploads finish. Press it again in an empty composer to restore the draft. If several drafts are saved, choose from the stash menu.
 
-- Holds up to 100 prompts in browser storage; stashes are never auto-deleted.
-- Stashes with uploaded files must be restored in their original environment. Uploads expire after 24 hours; use **Attach again** or remove expired files before sending.
+- The browser keeps up to 100 prompts and leaves them there until you remove them.
+- Restore an uploaded file in the environment that received it. Uploads expire after 24 hours. Use **Attach again** or remove an expired file to send the draft.
 
 ## Voice input
 
-Dictate into the composer with the microphone button or `mod+shift+d` (web and desktop). Audio stays on-device or goes only to an environment/provider you explicitly choose in **Settings → Voice**. See [Voice input](./voice-input.md) for setup, mobile dictation, and microphone priority.
+Use the microphone or `mod+shift+d` on web and desktop. Your choice in **Settings → Voice** determines whether audio stays on the device or goes to an environment or service. [Voice input setup and microphone priority](./voice-input.md)
 
 ## Queued messages
 
-Queued messages appear at the end of the thread (web/desktop) or above the composer (mobile). From a queued message you can:
+Look for the queue at the end of the conversation on web or desktop, or above the composer on mobile. Each queued item has three actions.
 
-- **Send now**: Injects it immediately into a running turn (or moves a slash command to the front of the queue).
-- **Edit**: Opens the message and its attachments in the composer without losing your existing draft.
-- **Remove**: Cancels the queued message.
+- **Send now** steers a running turn or puts a slash command first in the queue.
+- **Edit** brings back the queued text and files and keeps the draft you were already writing.
+- **Remove** cancels that item.
 
-If you stop the agent or the server restarts, queued messages pause in order. Click **Resume** in an empty composer (or send a new message) to continue. When the provider supports native continuation, **Resume** continues without sending a new prompt.
+Stopping the agent or restarting the server leaves the queue paused in order. Select **Resume** in an empty composer or send something new. Providers with native continuation can resume without receiving a new prompt.
 
 ## Commands and skills
 
-Type `/` for commands or `$` for skills from the selected environment and provider.
+Type `/` for commands and `$` for skills available to the current provider and environment.
 
-- Skills also appear in the `/` menu unless you disable **Settings → Chat → Show skills in slash menu** (under Advanced).
-- Provider commands must start the message; T3 Code commands (like `/model`) and `$` skills work on any line.
-- `/compact` reduces context usage when supported by the provider.
-- `/clear` starts a fresh provider session in the same thread (earlier messages and diffs stay visible above a **New session** divider).
-- After adding or changing skills, plugins, or MCP servers, run **Restart agent session** from the command palette so your next message picks up the new config.
-- Turn on **Settings → Appearance → Thread details → Context window** to view reported context usage. For automatic idle compaction on Claude, see [compact long conversations](./providers-claude.md#compact-long-conversations).
+- To keep skills out of the slash menu, turn off **Settings → Chat → Show skills in slash menu** under Advanced.
+- Put provider commands at the start of the message. Tess commands such as `/model` and `$` skills can appear on any line.
+- Run `/compact` to reduce context usage on providers that support it.
+- Run `/clear` to start a provider session inside this thread. Earlier messages and diffs remain above the **New session** divider.
+- After editing skills, plugins, or MCP servers, run **Restart agent session** from the command palette before sending again.
+- Show context usage with **Settings → Appearance → Thread details → Context window**. For Claude's automatic idle cleanup, see [Compact long conversations](./providers-claude.md#compact-long-conversations).
 
 ## Goals
 
-With Codex, Claude, and OpenCode 2.2.5+, send `/goal <criteria>` (for example, `/goal all tests in packages/api pass`) so the agent keeps working across turns until the goal is met.
+On Codex, Claude, or OpenCode 2.2.5 or later, send `/goal <criteria>` to have the agent work across turns until it meets your criteria. For example, send `/goal all tests in packages/api pass`.
 
-- `/goal` shows the current goal; `/goal clear` removes it.
-- Codex and OpenCode support `/goal pause` and `/goal resume` (stopping pauses the goal).
-- On Claude, stopping ends the current turn but keeps the goal active for your next message.
-- Sending a new goal or `/goal resume` while working interrupts the current turn unless queued; `/goal clear` and `/goal pause` interrupt only when the agent is actively working on the goal.
+- Use `/goal` by itself to see the goal or `/goal clear` to remove it.
+- On Codex and OpenCode you can use `/goal pause` or `/goal resume`. Stopping pauses the goal.
+- Stopping Claude ends the turn and keeps the goal active for your next message.
+- A new goal or `/goal resume` interrupts the turn unless queued. Clearing or pausing interrupts only while the agent is acting on that goal.
 
 ## Context in your message
 
-Attached context—files, terminal excerpts, diff/file review comments, preview annotations, pull requests, and threads—appears as inline chips at your cursor. Click a chip to inspect or open its source; copy/paste and [Prompt stash](#prompt-stash) preserve chips across drafts.
+Add a file, terminal excerpt, review comment, browser annotation, PR, or thread at the cursor as a chip. Open a chip to inspect it or return to its source. Copy and paste and the [prompt stash](#prompt-stash) keep this context.
 
-- **Pull requests (`#`)**: On web and desktop, type `#` to browse recent PRs in the current repository (linked PRs appear first), type digits to match by number, or type a word to search by text.
-- **Threads (`@`)**: Type `@` and part of a thread title to reference a thread on the same server (or on a linked machine when Linked environments is enabled). You can also drag threads from the sidebar onto the composer, or paste a copied thread link. The prompt carries only a reference—the agent reads the thread on demand. Dropping a thread from an unlinked environment attaches a snapshot transcript file instead.
-- **Models (`@`)**: Type `@` and part of a model or provider name (e.g. `@opus` or `@opus:opencode`) to reference a model in your prompt (such as for delegation) without changing the thread's model.
-- **Images vs. files**: Images keep a thumbnail shelf above the composer plus optional inline chips; files live only as inline chips (deleting the last chip removes the file).
+- **Pull requests (`#`).** On web and desktop, type `#` to see recent PRs for this repository, with linked PRs first. Enter digits for a number or a word for a text match.
+- **Threads (`@`).** Search by thread title on this server or a linked host. You can also drag a sidebar thread into the composer or paste its copied link. The agent reads the referenced thread on demand. A drag from an unlinked environment attaches a transcript snapshot.
+- **Models (`@`).** Type part of a model or provider name, such as `@opus` or `@opus:opencode`, to reference it for work such as delegation while keeping the thread's selected model.
+- **Images and files.** Images show in a thumbnail shelf and can also have inline chips. Other files appear as chips. Removing the last chip removes that file from the draft.
 
 ## Attached files
 
-Select any file chip in a draft or sent message to preview it (syntax-highlighted code/JSON, rendered/raw Markdown/HTML/CSV/TSV, audio playback, and ZIP folder browsing up to 50 MB). Large text files show a truncated preview—save the file to read it in full.
+Open a draft or sent file chip to see its preview. The viewer highlights code and JSON, shows rendered or raw Markdown, HTML, CSV, and TSV, plays audio, and browses ZIP files up to 50 MB. Save large text files to see the parts omitted from the preview.
 
 ## Images and videos in messages
 
-Select an image or video attachment or link to preview it.
+Select an attachment or link to preview media.
 
-- **Web and desktop**: Right-click media to save it or copy its path/URL.
-- **Mobile**: Long-press a thumbnail and choose **Save or share**.
+- On web and desktop, right-click to save it or copy its path or URL.
+- On mobile, hold the thumbnail and select **Save or share**.
 
-File links point to the file on the environment's machine, so moving or deleting the original breaks the preview—save a copy if you need to keep it.
+A link points to the original file on the host. If the file moves or is removed, its preview stops working. Save a copy to keep it.
 
 ## Files outside the workspace
 
-Following an agent's file link to a file outside the workspace opens it read-only. External HTML files cannot load neighboring scripts, styles, or images.
+Agent links to files outside the workspace open read-only. An external HTML file cannot load scripts, styles, or images from its neighboring files.
 
 ## HTML and PDF files in the file viewer
 
-On web and desktop, HTML and PDF files open rendered (HTML previews are sandboxed from your T3 Code session; line-specific HTML links open source view). On mobile, PDFs open in the native iOS viewer or an installed Android viewer.
+Web and desktop render HTML and PDF. HTML runs in a sandbox, and links to a specific line open the source. On iOS, PDFs open in the native viewer. Android uses an installed PDF viewer.

@@ -1,25 +1,15 @@
-import type { AgentFeedbackMode } from "@t3tools/contracts";
-
 import type { ProviderAdapterV2RuntimePolicy } from "./ProviderAdapter.ts";
 import { T3_CODE_PRECEDENCE_NOTE } from "./orchestrationInstructions.ts";
 
-/** None while agent feedback is off, so users who never opt in pay no context for it. */
-export const AGENT_FEEDBACK_INSTRUCTIONS = {
-  off: "",
-  "on-request": "Use `t3_feedback` only when the user asks you to send T3 feedback.",
-  auto: "`t3_feedback` reports need the user's explicit ask each time. Send one only when the user asks, then continue. Only about T3 Code, never the user's code or other tools.",
-} satisfies Record<AgentFeedbackMode, string>;
-
 /** Session-invariant; harnesses with a native system-prompt append can carry it once per session. */
 export const PULL_REQUEST_LINKING_INSTRUCTIONS = `<pull_request_linking>
-Link each PR you create, take over, or push to: link_pull_request, or link_pull_requests for several, full URL, every stack layer, as your next call. Host tools don't link for you. If linking fails, say so. Skip PRs you only read or review and PRs named only as background. Call watch_pull_request when asked to monitor or babysit, or when work you were asked to do, such as a merge, still waits on checks or reviews, even after an earlier unwatch. Finish any needed branch update and push first, then watch and end your turn. Otherwise act now or hand back. Delegated children watch only when their brief says to. After PR work, a child's last line is: PR <full URL>, head <SHA>, checks and reviews <state>. Links and watches persist across pushes. For PR waits, use watch_pull_request unless asked to poll. Before handback, call unwatch_pull_request on any PR you watch. Prefer pull_request_* tools and ci_logs/ci_rerun; use gh, cafe, glab or src when the user asks, setup requires it, or a T3 tool fails. pull_request_create links for you.
+Link each PR you create, take over, or push to: link_pull_request, or link_pull_requests for several, full URL, every stack layer, as your next call. Host tools don't link for you. If linking fails, say so. Skip PRs you only read or review and PRs named only as background. Call watch_pull_request when asked to monitor or babysit, or when work you were asked to do, such as a merge, still waits on checks or reviews, even after an earlier unwatch. Finish any needed branch update and push first, then watch and end your turn. Otherwise act now or hand back. Delegated children watch only when their brief says to. After PR work, a child's last line is: PR <full URL>, head <SHA>, checks and reviews <state>. Links and watches persist across pushes. For PR waits, use watch_pull_request unless asked to poll. Before handback, call unwatch_pull_request on any PR you watch. Prefer pull_request_* tools and ci_logs/ci_rerun; use gh, cafe, glab or src when the user asks, setup requires it, or a Tess tool fails. pull_request_create links for you.
 Use \`link_issue\` for issues you take on or file unless the user objects; skip ones you only read.
 </pull_request_linking>`;
 
 /** Omit model and effort when the harness manages them dynamically. */
 export function buildRuntimeInstructions(runtime: {
   readonly harness: string;
-  readonly agentFeedback?: AgentFeedbackMode;
   readonly model?: string | undefined;
   readonly modelName?: string | undefined;
   readonly reasoningEffort?: string | undefined;
@@ -36,20 +26,14 @@ export function buildRuntimeInstructions(runtime: {
     modelName && modelName !== model ? `${modelName} (model slug: ${model})` : model;
   const modelInfo = model && model !== "auto" && model !== "default" ? `, as ${modelLabel}` : "";
   const effortInfo = effort ? ` with ${effort} reasoning effort` : "";
-  const runtimeInfo = `<runtime_info>In case you're asked: you are running in T3 Code through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in T3 Code's files viewer.</runtime_info>`;
-  const feedbackLine = AGENT_FEEDBACK_INSTRUCTIONS[runtime.agentFeedback ?? "off"];
-  const feedback = feedbackLine ? `\n${feedbackLine}` : "";
+  const runtimeInfo = `<runtime_info>In case you're asked: you are running in Tess through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in Tess's files viewer.</runtime_info>`;
   const workspace =
     runtime.runtimePolicy === undefined ? "" : buildWorkspaceInstructions(runtime.runtimePolicy);
   const linked =
     runtime.pullRequestLinking === false
       ? runtimeInfo
       : `${runtimeInfo}\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`;
-  return [
-    T3_CODE_PRECEDENCE_NOTE,
-    linked + feedback,
-    ...(workspace === "" ? [] : [workspace]),
-  ].join("\n\n");
+  return [T3_CODE_PRECEDENCE_NOTE, linked, ...(workspace === "" ? [] : [workspace])].join("\n\n");
 }
 
 function toSingleLine(value: string): string {

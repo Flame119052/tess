@@ -46,6 +46,7 @@ import {
 import {
   enrichProviderSnapshotWithVersionAdvisory,
   makeManualOnlyProviderMaintenanceCapabilities,
+  makeSelfUpdateProviderMaintenanceCapabilities,
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import {
@@ -442,7 +443,7 @@ const buildInitialAcpRegistrySnapshot = Effect.fn("AcpRegistryDriver.buildInitia
       auth: { status: "unknown" },
       message: input.settings.enabled
         ? "Checking ACP Registry agent readiness..."
-        : "ACP Registry is disabled in T3 Code settings.",
+        : "ACP Registry is disabled in Tess settings.",
     });
   },
 );
@@ -471,7 +472,7 @@ export function buildCheckedAcpRegistrySnapshot(
       ? `Sign in in provider settings using "${advertisedAuthMethod.name}". The login terminal runs on this environment.`
       : advertisedAuthMethod.type === "env_var" &&
           (advertisedAuthMethod.envVarNames?.length ?? 0) > 0
-        ? `Set ${advertisedAuthMethod.envVarNames!.join(", ")} under this instance's environment variables in provider settings. T3 Code will detect it on the next provider refresh.`
+        ? `Set ${advertisedAuthMethod.envVarNames!.join(", ")} under this instance's environment variables in provider settings. Tess will detect it on the next provider refresh.`
         : `Sign in in provider settings using "${advertisedAuthMethod.name}".`
     : undefined;
   return baseSnapshot({
@@ -878,12 +879,31 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     const hasConfiguredRegistryAgent =
       effectiveConfig.source !== "local" && effectiveConfig.agentId.trim().length > 0;
     const hasRegistryAgent = effectiveConfig.enabled && hasConfiguredRegistryAgent;
-    const maintenanceCapabilities = hasConfiguredRegistryAgent
+    const usesRegistryDistribution =
+      hasConfiguredRegistryAgent && effectiveConfig.commandPath.trim().length === 0;
+    const maintenanceCapabilities = usesRegistryDistribution
       ? {
-          ...makeManualOnlyProviderMaintenanceCapabilities({
+          ...makeSelfUpdateProviderMaintenanceCapabilities({
             provider: DRIVER_KIND,
             packageName: null,
-            ...(effectiveConfig.commandPath ? { installPath: effectiveConfig.commandPath } : {}),
+            selfUpdate: {
+              command: `${effectiveConfig.agentId} (installed by Tess)`,
+              lockKey: `acp-registry\0${effectiveConfig.agentId}`,
+              run: catalog.updateAction(effectiveConfig, processEnvironment).pipe(
+                Effect.flatMap((action) =>
+                  action === undefined
+                    ? Effect.succeed({
+                        exitCode: 1,
+                        stdout: "",
+                        stderr: "This ACP Registry agent is not installed by Tess.",
+                      })
+                    : action.run,
+                ),
+                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                Effect.provideService(FileSystem.FileSystem, fileSystem),
+                Effect.provideService(Path.Path, path),
+              ),
+            },
           }),
           latestVersionCacheKey: `acp-registry\0${effectiveConfig.agentId}`,
           lookupLatestVersion: catalog.inspect(effectiveConfig, processEnvironment).pipe(
@@ -894,33 +914,10 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
             ),
             Effect.orElseSucceed(() => null),
           ),
-          // A command override is the user's own install, so only T3's managed copy updates here.
-          ...(effectiveConfig.commandPath
-            ? {}
-            : {
-                selfUpdate: {
-                  command: `${effectiveConfig.agentId} (installed by T3 Code)`,
-                  lockKey: `acp-registry\0${effectiveConfig.agentId}`,
-                  run: catalog.updateAction(effectiveConfig, processEnvironment).pipe(
-                    Effect.flatMap((action) =>
-                      action === undefined
-                        ? Effect.succeed({
-                            exitCode: 1 as number | null,
-                            stdout: "",
-                            stderr: "This ACP Registry agent is not installed by T3 Code.",
-                          })
-                        : action.run,
-                    ),
-                    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-                    Effect.provideService(FileSystem.FileSystem, fileSystem),
-                    Effect.provideService(Path.Path, path),
-                  ),
-                },
-              }),
         }
       : MAINTENANCE;
     const withVersionAdvisory = (provider: ServerProvider, enableProviderUpdateChecks: boolean) =>
-      hasConfiguredRegistryAgent
+      usesRegistryDistribution
         ? enrichProviderSnapshotWithVersionAdvisory(provider, maintenanceCapabilities, {
             enableProviderUpdateChecks,
           }).pipe(

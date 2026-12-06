@@ -7,7 +7,14 @@ import * as Schema from "effect/Schema";
 export class DesktopUserDataInitializationError extends Schema.TaggedError<DesktopUserDataInitializationError>()(
   "DesktopUserDataInitializationError",
   {
-    operation: Schema.Literals(["inspect", "read", "create-directory", "write"]),
+    operation: Schema.Literals([
+      "inspect",
+      "read",
+      "create-directory",
+      "write",
+      "rename",
+      "remove",
+    ]),
     resourcePath: Schema.String,
     category: Schema.String,
     cause: Schema.Defect(),
@@ -40,8 +47,8 @@ export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPa
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const names = input.isDevelopment
-      ? { current: "t3code-dev", legacy: "T3 Code (Dev)" }
-      : { current: "t3code-v2", legacy: "T3 Code (Alpha)" };
+      ? { current: "tess-dev", previous: "t3code-dev", legacy: "T3 Code (Dev)" }
+      : { current: "tess-v2", previous: "t3code-v2", legacy: "T3 Code (Alpha)" };
     const destinationPath = path.join(input.appDataDirectory, names.current);
     const legacyPath = path.join(input.appDataDirectory, names.legacy);
     const inspect = (resourcePath: string) =>
@@ -52,8 +59,57 @@ export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPa
             DesktopUserDataInitializationError.fromFileSystem(cause, "inspect", resourcePath),
           ),
         );
-    if (input.isDevelopment) {
-      return (yield* inspect(legacyPath)) ? legacyPath : destinationPath;
+
+    const previousPath =
+      input.isDevelopment && (yield* inspect(legacyPath))
+        ? legacyPath
+        : path.join(input.appDataDirectory, names.previous);
+    const destinationExists = yield* inspect(destinationPath);
+    const previousExists = yield* inspect(previousPath);
+    const resolvesToSameProfile =
+      previousExists &&
+      destinationExists &&
+      (yield* Effect.zipWith(
+        fs.realPath(previousPath),
+        fs.realPath(destinationPath),
+        (a, b) => a === b,
+      ).pipe(
+        Effect.mapError((cause) =>
+          DesktopUserDataInitializationError.fromFileSystem(cause, "inspect", previousPath),
+        ),
+      ));
+    if (previousExists && !resolvesToSameProfile) {
+      const destinationEntries = destinationExists
+        ? yield* fs
+            .readDirectory(destinationPath)
+            .pipe(
+              Effect.mapError((cause) =>
+                DesktopUserDataInitializationError.fromFileSystem(
+                  cause,
+                  "inspect",
+                  destinationPath,
+                ),
+              ),
+            )
+        : [];
+      if (!destinationExists || destinationEntries.length === 0) {
+        yield* fs
+          .rename(previousPath, destinationPath)
+          .pipe(
+            Effect.mapError((cause) =>
+              DesktopUserDataInitializationError.fromFileSystem(cause, "rename", previousPath),
+            ),
+          );
+        if (input.platform !== "win32") {
+          yield* fs
+            .symlink(names.current, previousPath)
+            .pipe(
+              Effect.mapError((cause) =>
+                DesktopUserDataInitializationError.fromFileSystem(cause, "rename", previousPath),
+              ),
+            );
+        }
+      }
     }
     // Chromium databases require their own profile for each running version.
     if (input.platform !== "win32") return destinationPath;

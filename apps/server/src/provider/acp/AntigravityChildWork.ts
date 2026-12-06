@@ -361,6 +361,7 @@ const TranscriptLine = Schema.Struct({
   status: Schema.optional(Schema.String),
   content: Schema.optional(Schema.String),
   error: Schema.optional(Schema.String),
+  model: Schema.optional(Schema.String),
   tool_calls: Schema.optional(
     Schema.Array(Schema.Struct({ name: Schema.String, args: Schema.optional(Schema.Unknown) })),
   ),
@@ -845,6 +846,7 @@ async function hasUnreadWakingInboxMessage(
 async function readLastTranscriptLine(
   profileRoot: string,
   sessionId: string,
+  matches?: (step: Schema.Schema.Type<typeof TranscriptLine>) => boolean,
 ): Promise<Schema.Schema.Type<typeof TranscriptLine> | undefined> {
   const transcript = await antigravityManagedPath(
     profileRoot,
@@ -859,10 +861,22 @@ async function readLastTranscriptLine(
   try {
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size === 0) return undefined;
-    for (const byteCap of [PENDING_REPLY_TAIL_BYTES, TRANSCRIPT_BYTE_CAP]) {
+    const byteCaps =
+      matches === undefined
+        ? [PENDING_REPLY_TAIL_BYTES, TRANSCRIPT_BYTE_CAP]
+        : [TRANSCRIPT_BYTE_CAP];
+    for (const byteCap of byteCaps) {
       const start = Math.max(0, stat.size - byteCap);
       const buffer = Buffer.alloc(stat.size - start);
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
+      if (matches !== undefined) {
+        const lines = buffer.toString("utf8", 0, bytesRead).split("\n");
+        for (let index = lines.length - 1; index >= (start === 0 ? 0 : 1); index -= 1) {
+          const step = Option.getOrUndefined(decodeTranscriptLine(lines[index]!));
+          if (step !== undefined && matches(step)) return step;
+        }
+        return undefined;
+      }
       let end = bytesRead;
       while (end > 0 && (buffer[end - 1] === 0x0a || buffer[end - 1] === 0x0d)) {
         end -= 1;
@@ -882,6 +896,32 @@ async function readLastTranscriptLine(
     await handle.close();
   }
 }
+
+/**
+ * The model named on the latest `PLANNER_RESPONSE` since the last user prompt in the session's
+ * `transcript.jsonl` tail. agy reports the model it ran only there, not over ACP.
+ */
+export const readAntigravityExecutedModel = Effect.fn("readAntigravityExecutedModel")(
+  function* (input: { readonly profileDirectory: string; readonly sessionId: string }) {
+    if (!NATIVE_ID.test(input.sessionId)) return undefined;
+    const read = async (): Promise<string | undefined> => {
+      const profileRoot = await antigravityProfileRoot(input.profileDirectory);
+      if (profileRoot === undefined) return undefined;
+      const step = await readLastTranscriptLine(
+        profileRoot,
+        input.sessionId,
+        (entry) =>
+          entry.type === "USER_INPUT" ||
+          (entry.type === "PLANNER_RESPONSE" && Boolean(entry.model?.trim())),
+      );
+      return step?.type === "PLANNER_RESPONSE" ? step.model?.trim() : undefined;
+    };
+    return yield* Effect.tryPromise({
+      try: read,
+      catch: (cause) => new AntigravityChildWorkReadError({ cause }),
+    }).pipe(Effect.orElseSucceed(() => undefined));
+  },
+);
 
 /**
  * True when `agy` has a high-priority wake queued in the session's inbox or already dequeued as

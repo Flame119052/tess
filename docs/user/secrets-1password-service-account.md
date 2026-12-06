@@ -1,17 +1,17 @@
 # 1Password service account on a remote server
 
-Use a 1Password service account so a headless, VM, or [background-service](./background-service.md) T3 Code server can read secrets via `op` without desktop approval prompts. See [Secrets](./secrets.md) for basics, or [1Password Connect](./secrets-1password-connect.md) for self-hosted Connect.
+Let a Tess VM, headless server, or [background service](./background-service.md) read secrets with `op` without desktop approval. [Secrets](./secrets.md) · [Self-hosted 1Password Connect](./secrets-1password-connect.md)
 
 ## Set it up
 
-1. In 1Password (**Developer → Service Accounts**), create a service account with read access **only** to the vaults T3 Code needs (cannot access Personal/Private/Employee vaults). Copy the one-time token.
-2. Install the [1Password CLI](https://developer.1password.com/docs/cli/get-started/) (`op`) on the T3 Code server machine.
-3. Set `OP_SERVICE_ACCOUNT_TOKEN` in the server's environment (for a background service, add it to [`service.env`](./background-service.md#configure-the-service-environment) and run `tess service restart`). Do not set `OP_CONNECT_HOST` / `OP_CONNECT_TOKEN` in the same environment.
-4. In **Settings → Secrets → Add provider**, enter any sign-in address (e.g. `my.1password.com`; `op` ignores it while the token is set), then use `op://vault/item/field` references.
+1. Under **1Password → Developer → Service Accounts**, create a service account with read access to the needed vaults and copy its one-time token. Personal, Private, and Employee vaults are unavailable to this account.
+2. Install the [1Password CLI](https://developer.1password.com/docs/cli/get-started/) (`op`) on the host.
+3. Set `OP_SERVICE_ACCOUNT_TOKEN` in the environment and leave `OP_CONNECT_HOST` and `OP_CONNECT_TOKEN` unset. For a background service, set it in [`service.env`](./background-service.md#configure-the-service-environment) and run `tess service restart`.
+4. Use **Settings → Secrets → Add provider** and enter an address such as `my.1password.com`. With a token, `op` ignores the address. Set credential fields using `op://vault/item/field` references.
 
 ## Verify
 
-On the server machine, test with a clean environment:
+Test that the service account can read the intended item on the host, with a clean environment.
 
 ```bash
 env -i PATH="$PATH" HOME="$(mktemp -d)" OP_SERVICE_ACCOUNT_TOKEN="$OP_SERVICE_ACCOUNT_TOKEN" \
@@ -20,6 +20,6 @@ env -i PATH="$PATH" HOME="$(mktemp -d)" OP_SERVICE_ACCOUNT_TOKEN="$OP_SERVICE_AC
 
 ## Notes
 
-- **Agent scope**: Agents inherit the server's environment and can read any vault accessible to the service account—grant only vaults you're comfortable exposing to agents.
-- **Reference names**: Use item IDs if an item title contains characters outside letters, digits, spaces, `.`, `_`, and `-`.
-- T3 Code times out secret reads after 45 seconds.
+- Agents inherit the server's environment, so grant only vault access you intend to give them.
+- For names containing anything other than letters, digits, spaces, `.`, `_`, or `-`, use the item ID.
+- Tess stops waiting for a secret read after 45 seconds.
