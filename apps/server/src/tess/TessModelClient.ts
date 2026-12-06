@@ -20,19 +20,21 @@ import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { readLocalTessEntityState } from "./entityStateFile.ts";
 
-export class TessModelClientError extends Schema.TaggedError<TessModelClientError>()(
-  "TessModelClientError",
-  {
-    providerMode: Schema.Literals(["openai-compatible", "anthropic", "subscription-cli"]),
-    detail: Schema.String,
-    status: Schema.optional(Schema.Int),
-    cause: Schema.optional(Schema.Defect()),
-  },
-) {
+export class TessModelClientError extends Schema.TaggedError<
+  TessModelClientError,
+  { readonly brand: unique symbol }
+>()("TessModelClientError", {
+  providerMode: Schema.Literals(["openai-compatible", "anthropic", "subscription-cli"]),
+  detail: Schema.String,
+  status: Schema.optional(Schema.Int),
+  cause: Schema.optional(Schema.Defect()),
+}) {
   override get message(): string {
     return this.detail;
   }
 }
+
+export type TessApiProviderMode = "openai-compatible" | "anthropic";
 
 export interface TessModelToolSpec {
   readonly name: string;
@@ -53,7 +55,7 @@ export type TessModelStreamChunk =
   | { readonly type: "finish"; readonly finishReason: string | null };
 
 export interface TessModelChatRequest {
-  readonly providerMode: TessRuntimeProviderMode;
+  readonly providerMode: TessApiProviderMode;
   readonly baseUrl: string;
   readonly apiKey: string;
   readonly model: string;
@@ -658,9 +660,7 @@ const make = Effect.gen(function* () {
     );
 
   const streamChat: TessModelClient["Service"]["streamChat"] = (request) =>
-    request.disableOffload === true || request.providerMode === "subscription-cli"
-      ? streamDirect(request)
-      : streamRemotePeer(request);
+    request.disableOffload === true ? streamDirect(request) : streamRemotePeer(request);
 
   return TessModelClient.of({ streamChat });
 });

@@ -1,9 +1,11 @@
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
   type AuthEnvironmentScope,
   ExecutionEnvironmentDescriptor,
   TESS_RUNTIME_ABORT_PATH,
+  TESS_RUNTIME_BRAIN_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
   TESS_RUNTIME_CALLING_DEVICE_PATH,
   TESS_RUNTIME_CONTEXT_PREVIEW_PATH,
@@ -36,7 +38,14 @@ import {
   TESS_RUNTIME_PROACTIVE_EVENTS_PATH,
   TESS_RUNTIME_PROACTIVE_RESTORE_PATH,
   TESS_RUNTIME_PROACTIVE_SUGGESTIONS_PATH,
+  TESS_RUNTIME_CONNECTOR_REMOVE_PATH,
+  TESS_RUNTIME_CONNECTOR_ENABLED_PATH,
+  TESS_RUNTIME_CONNECTOR_SCOPE_PATH,
+  TESS_RUNTIME_CONNECTOR_AUTHORIZE_PATH,
+  TESS_RUNTIME_CONNECTORS_EVENTS_PATH,
+  TESS_RUNTIME_CONNECTORS_PATH,
   TESS_RUNTIME_RESET_PATH,
+  TESS_RUNTIME_ROLE_MODELS_PATH,
   TESS_RUNTIME_SESSION_EVENTS_PATH,
   TESS_RUNTIME_SESSION_MAINTAIN_PATH,
   TESS_RUNTIME_SESSION_RESPOND_PATH,
@@ -139,8 +148,16 @@ import {
   TessLiveActivitySetEnabledRequest,
   TessProfileEvent,
   TessProfileUpdateRequest,
+  TessConnectorScopeRequest,
+  TessConnectorRemoveRequest,
+  TessConnectorEvent,
+  TessConnectorEnabledRequest,
+  TessConnectorAuthorizeRequest,
+  TessConnectorAddRequest,
+  TessRuntimeBrainSelection,
   TessRuntimeConfirmRequest,
   TessRuntimeResetRequest,
+  TessRuntimeSetRoleModelRequest,
   TessRuntimeSessionEvent,
   TessRuntimeSessionMaintainRequest,
   TessRuntimeSessionRespondRequest,
@@ -243,6 +260,8 @@ import * as TessPersonalMemoryService from "./TessPersonalMemoryService.ts";
 import * as TessDreamService from "./TessDreamService.ts";
 import * as TessProactiveService from "./TessProactiveService.ts";
 import * as TessProfileService from "./TessProfileService.ts";
+import * as TessBrainService from "./TessBrainService.ts";
+import * as TessConnectorService from "./TessConnectorService.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
 import * as TessRsiService from "./rsi/TessRsiService.ts";
 import * as TessSessionArchiveService from "./TessSessionArchiveService.ts";
@@ -294,6 +313,13 @@ const encodePeerModelStreamEvent = Schema.encodeEffect(
 );
 const decodeConfirm = Schema.decodeUnknownEffect(TessRuntimeConfirmRequest);
 const decodeAbort = Schema.decodeUnknownEffect(TessRuntimeAbortRequest);
+const decodeBrainSelection = Schema.decodeUnknownEffect(TessRuntimeBrainSelection);
+const decodeSetRoleModel = Schema.decodeUnknownEffect(TessRuntimeSetRoleModelRequest);
+const decodeConnectorAdd = Schema.decodeUnknownEffect(TessConnectorAddRequest);
+const decodeConnectorAuthorize = Schema.decodeUnknownEffect(TessConnectorAuthorizeRequest);
+const decodeConnectorScope = Schema.decodeUnknownEffect(TessConnectorScopeRequest);
+const decodeConnectorEnabled = Schema.decodeUnknownEffect(TessConnectorEnabledRequest);
+const decodeConnectorRemove = Schema.decodeUnknownEffect(TessConnectorRemoveRequest);
 const decodeReset = Schema.decodeUnknownEffect(TessRuntimeResetRequest);
 const decodeMaintain = Schema.decodeUnknownEffect(TessRuntimeSessionMaintainRequest);
 const decodeRespond = Schema.decodeUnknownEffect(TessRuntimeSessionRespondRequest);
@@ -374,6 +400,9 @@ const encodeErasureEvent = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(TessErasureEvent)),
 );
 
+const encodeConnectorEvent = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.toCodecJson(TessConnectorEvent)),
+);
 const decodeLimit = Schema.decodeUnknownOption(
   Schema.NumberFromString.check(Schema.isBetween({ minimum: 1, maximum: 500 })),
 );
@@ -423,7 +452,10 @@ const invalidBody = (error: string) => refusal(400, error);
 /**
  * Operate access still implies read access for compatibility with existing owner sessions.
  */
-const admitWithScope = Effect.fn("admitWithScope")(function* (requiredScope: AuthEnvironmentScope) {
+const admitWithScope = Effect.fn("admitWithScope")(function* (
+  requiredScope: AuthEnvironmentScope,
+  additionalScope?: AuthEnvironmentScope,
+) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
   const session = yield* auth.authenticateHttpRequest(request).pipe(Effect.option);
@@ -434,11 +466,13 @@ const admitWithScope = Effect.fn("admitWithScope")(function* (requiredScope: Aut
       ? scopes.includes(AuthOrchestrationReadScope) ||
         scopes.includes(AuthOrchestrationOperateScope)
       : scopes.includes(requiredScope);
-  if (!admitted) return refusal(403, "scope_required");
+  if (!admitted || (additionalScope !== undefined && !scopes.includes(additionalScope)))
+    return refusal(403, "scope_required");
   return null;
 });
 const admitRead = admitWithScope(AuthOrchestrationReadScope);
 const admitOperate = admitWithScope(AuthOrchestrationOperateScope);
+const admitSettingsChange = admitWithScope(AuthOrchestrationOperateScope, AuthSettingsWriteScope);
 
 const admitEntityOperation = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
@@ -505,6 +539,73 @@ const readEntityBody = <A>(
     Effect.option,
     Effect.map(Option.getOrUndefined),
   );
+
+const brainRefusal = (status: number, error: TessBrainService.TessBrainError) =>
+  HttpServerResponse.jsonUnsafe(
+    { error: error.code, detail: error.detail },
+    { status, headers: NO_STORE },
+  );
+
+// Which connected provider/model is Tess's brain, and the supported choices a picker can offer.
+const brainRoutes = Layer.mergeAll(
+  HttpRouter.add(
+    "GET",
+    TESS_RUNTIME_BRAIN_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitRead;
+      if (refused) return refused;
+      const brain = yield* TessBrainService.TessBrainService;
+      return yield* brain.catalog.pipe(
+        Effect.map((catalog) => HttpServerResponse.jsonUnsafe(catalog, { headers: NO_STORE })),
+        Effect.catch((error) => Effect.succeed(brainRefusal(500, error))),
+      );
+    }),
+  ),
+  HttpRouter.add(
+    "POST",
+    TESS_RUNTIME_BRAIN_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitSettingsChange;
+      if (refused) return refused;
+      const body = yield* readBody(decodeBrainSelection);
+      if (body === undefined) return invalidBody("invalid_request");
+      const brain = yield* TessBrainService.TessBrainService;
+      return yield* brain.setBrain(body).pipe(
+        Effect.map((catalog) => HttpServerResponse.jsonUnsafe(catalog, { headers: NO_STORE })),
+        Effect.catch((error) =>
+          Effect.succeed(
+            brainRefusal(
+              error.code === "settings_failed" || error.code === "catalog_failed" ? 500 : 409,
+              error,
+            ),
+          ),
+        ),
+      );
+    }),
+  ),
+  HttpRouter.add(
+    "POST",
+    TESS_RUNTIME_ROLE_MODELS_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitSettingsChange;
+      if (refused) return refused;
+      const body = yield* readBody(decodeSetRoleModel);
+      if (body === undefined) return invalidBody("invalid_request");
+      const brain = yield* TessBrainService.TessBrainService;
+      return yield* brain.setRoleModel(body).pipe(
+        Effect.map((catalog) => HttpServerResponse.jsonUnsafe(catalog, { headers: NO_STORE })),
+        Effect.catch((error) =>
+          Effect.succeed(
+            brainRefusal(
+              error.code === "settings_failed" || error.code === "catalog_failed" ? 500 : 409,
+              error,
+            ),
+          ),
+        ),
+      );
+    }),
+  ),
+);
 
 const statusRoute = HttpRouter.add(
   "GET",
@@ -3590,6 +3691,125 @@ const tessRuntimeMiddleware = HttpRouter.middleware<{
   ),
 ).layer;
 
+const connectorRefusal = (error: TessConnectorService.TessConnectorError) =>
+  HttpServerResponse.jsonUnsafe(
+    { error: error.code, detail: error.detail },
+    {
+      status:
+        error.code === "connector_unknown"
+          ? 404
+          : error.code === "invalid_request" || error.code === "invalid_transport"
+            ? 400
+            : error.code === "settings_failed" || error.code === "credentials_unresolved"
+              ? 500
+              : 409,
+      headers: NO_STORE,
+    },
+  );
+
+const connectorMutationResponse = Effect.fn("http.tess.connectorMutationResponse")(function* (
+  mutate: Effect.Effect<
+    import("@t3tools/contracts").TessConnectorSummary,
+    TessConnectorService.TessConnectorError
+  >,
+) {
+  const connectors = yield* TessConnectorService.TessConnectorService;
+  return yield* mutate.pipe(
+    Effect.flatMap((connector) =>
+      Effect.map(connectors.list, (all) =>
+        HttpServerResponse.jsonUnsafe({ connector, connectors: all }, { headers: NO_STORE }),
+      ),
+    ),
+    Effect.catch((error) => Effect.succeed(connectorRefusal(error))),
+  );
+});
+
+const connectorRoutes = Layer.mergeAll(
+  HttpRouter.add(
+    "GET",
+    TESS_RUNTIME_CONNECTORS_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitRead;
+      if (refused) return refused;
+      const connectors = yield* TessConnectorService.TessConnectorService;
+      return yield* Effect.all({ connectors: connectors.list, catalog: connectors.catalog }).pipe(
+        Effect.map((body) => HttpServerResponse.jsonUnsafe(body, { headers: NO_STORE })),
+        Effect.catch((error) => Effect.succeed(connectorRefusal(error))),
+      );
+    }),
+  ),
+  HttpRouter.add(
+    "POST",
+    TESS_RUNTIME_CONNECTORS_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitSettingsChange;
+      if (refused) return refused;
+      const body = yield* readBody(decodeConnectorAdd);
+      if (body === undefined) return invalidBody("invalid_request");
+      const connectors = yield* TessConnectorService.TessConnectorService;
+      return yield* connectorMutationResponse(connectors.add(body));
+    }),
+  ),
+  HttpRouter.add(
+    "POST",
+    TESS_RUNTIME_CONNECTOR_AUTHORIZE_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitSettingsChange;
+      if (refused) return refused;
+      const body = yield* readBody(decodeConnectorAuthorize);
+      if (body === undefined) return invalidBody("invalid_request");
+      const connectors = yield* TessConnectorService.TessConnectorService;
+      return yield* connectorMutationResponse(connectors.authorize(body.id, body.secrets));
+    }),
+  ),
+  HttpRouter.add(
+    "POST",
+    TESS_RUNTIME_CONNECTOR_SCOPE_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitSettingsChange;
+      if (refused) return refused;
+      const body = yield* readBody(decodeConnectorScope);
+      if (body === undefined) return invalidBody("invalid_request");
+      const connectors = yield* TessConnectorService.TessConnectorService;
+      return yield* connectorMutationResponse(connectors.updateScope(body));
+    }),
+  ),
+  HttpRouter.add(
+    "POST",
+    TESS_RUNTIME_CONNECTOR_ENABLED_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitSettingsChange;
+      if (refused) return refused;
+      const body = yield* readBody(decodeConnectorEnabled);
+      if (body === undefined) return invalidBody("invalid_request");
+      const connectors = yield* TessConnectorService.TessConnectorService;
+      return yield* connectorMutationResponse(connectors.setEnabled(body.id, body.enabled));
+    }),
+  ),
+  HttpRouter.add(
+    "POST",
+    TESS_RUNTIME_CONNECTOR_REMOVE_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitSettingsChange;
+      if (refused) return refused;
+      const body = yield* readBody(decodeConnectorRemove);
+      if (body === undefined) return invalidBody("invalid_request");
+      const connectors = yield* TessConnectorService.TessConnectorService;
+      return yield* connectorMutationResponse(connectors.remove(body.id));
+    }),
+  ),
+  HttpRouter.add(
+    "GET",
+    TESS_RUNTIME_CONNECTORS_EVENTS_PATH,
+    Effect.gen(function* () {
+      const refused = yield* admitRead;
+      if (refused) return refused;
+      const connectors = yield* TessConnectorService.TessConnectorService;
+      return eventStreamResponse(connectors.events, encodeConnectorEvent);
+    }),
+  ),
+);
+
 const runtimeRoutes = Layer.mergeAll(
   statusRoute,
   turnRoute,
@@ -3675,6 +3895,8 @@ const runtimeRoutes = Layer.mergeAll(
   rsiRollbackRoute,
   rsiCapabilitiesRoute,
   rsiEventsRoute,
+  brainRoutes,
+  connectorRoutes,
 ).pipe(Layer.provide(tessRuntimeMiddleware));
 
 /** Tess's fast server-side agent runtime: status, turns as server-sent events, confirmations. */

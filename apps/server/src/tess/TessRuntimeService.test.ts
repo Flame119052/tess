@@ -14,6 +14,7 @@ import {
   type IdentityVerificationStatus,
   type OrchestrationV2ThreadShellSnapshot,
   ProjectId,
+  type ServerSettingsError,
   ThreadId,
   type TessRuntimeSessionEvent,
   type TessNotificationEvent,
@@ -29,6 +30,7 @@ import {
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
+import * as PlatformError from "effect/PlatformError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as PlatformError from "effect/PlatformError";
@@ -39,6 +41,7 @@ import * as Ref from "effect/Ref";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Queue from "effect/Queue";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import {
@@ -67,6 +70,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TessMindService from "./mind/TessMindService.ts";
 import * as TessContextService from "./TessContextService.ts";
 import * as TessEntityAuthService from "./entity/TessEntityAuthService.ts";
+import * as TessBrainService from "./TessBrainService.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessNotificationService from "./TessNotificationService.ts";
 import * as TessRuntimeService from "./TessRuntimeService.ts";
@@ -149,7 +153,7 @@ const makeFakeCli = (options?: {
           instanceId: providerInstanceId,
           driverKind: "claude",
           enabled: true,
-          modelIds: ["claude-sonnet-4"],
+          modelIds: ["claude-sonnet-4", "claude-haiku-5-5"],
         }),
       openSession: (request) =>
         Effect.gen(function* () {
@@ -444,6 +448,8 @@ interface RuntimeOptions {
   readonly deviceLayer?: Layer.Layer<
     TessDeviceToolRouter.TessDeviceToolRouter | TessCallerDeviceBridge.TessCallerDeviceBridge
   >;
+  /** Brain resolution the runtime applies before deciding whether subscription mode is configured. */
+  readonly brainLayer?: Layer.Layer<TessBrainService.TessBrainService>;
 }
 
 /** A driver that would reach a real CLI; tests that do not name one must never call it. */
@@ -477,6 +483,7 @@ const layerRuntime = (options: RuntimeOptions, requests: Requests) =>
     Layer.provideMerge(TessSessionArchiveService.layerWithDirectory(options.archiveDirectory)),
     Layer.provide(TessSessionLifecycle.layerWithConfig(Effect.succeed(lifecycleConfig))),
     Layer.provide(TessSubscriptionAdapter.layerWithDriver(options.driver ?? unavailableDriver)),
+    Layer.provideMerge(options.brainLayer ?? TessBrainService.layerTest),
     Layer.provide(
       Layer.succeed(TessSpeakerIdentityPolicy.TessSpeakerIdentityPolicy, {
         evaluate: (input) =>
@@ -502,6 +509,7 @@ const layerRuntime = (options: RuntimeOptions, requests: Requests) =>
       ServerSettings.layerTest({
         tessRuntime: {
           enabled: options.enabled ?? true,
+          providerMode: "openai-compatible",
           baseUrl: "https://api.test/v1",
           model: "test-model",
           ...options.settings,
@@ -1765,6 +1773,28 @@ describe("TessRuntimeService", () => {
     ),
   );
 
+  it.effect("never lets a turn override the brain saved in settings", () =>
+    withRuntime(
+      {
+        steps: [step(text("One."), finish), step(text("Two."), finish)],
+        settings: { fastModel: "fast-test-model" },
+      },
+      ({ runtime, requests }) =>
+        Effect.gen(function* () {
+          const legacyOverride = {
+            input: "First.",
+            modelOverride: "override-model",
+            preferFast: true,
+          } as never;
+          yield* runtime.runTurn(legacyOverride).pipe(Stream.runDrain);
+          yield* runtime.runTurn({ input: "Second." }).pipe(Stream.runDrain);
+
+          const sent = yield* Ref.get(requests);
+          expect(sent.map((request) => request.model)).toEqual(["test-model", "test-model"]);
+        }),
+    ),
+  );
+
   it.effect("refuses a turn while the runtime setting is off", () =>
     withRuntime({ enabled: false, steps: [] }, ({ runtime }) =>
       Effect.gen(function* () {
@@ -1774,6 +1804,43 @@ describe("TessRuntimeService", () => {
         expect(status).toBe(false);
       }),
     ),
+  );
+
+  it.effect("does not warm a provider CLI while the runtime setting is off", () =>
+    Effect.gen(function* () {
+      const cli = yield* makeFakeCli();
+      yield* withRuntime(
+        { enabled: false, steps: [], settings: subscriptionSettings, driver: cli.driver },
+        () =>
+          Effect.gen(function* () {
+            yield* awaitSettled;
+            expect(yield* Ref.get(cli.opened)).toEqual([]);
+          }),
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("never reads an API key credential for a subscription-cli turn", () =>
+    Effect.gen(function* () {
+      const cli = yield* makeFakeCli();
+      yield* withRuntime(
+        {
+          steps: [],
+          settings: {
+            ...subscriptionSettings,
+            apiKey: { provider: "keychain", reference: "Tess/OpenAI" },
+          },
+          driver: cli.driver,
+        },
+        ({ runtime }) =>
+          Effect.gen(function* () {
+            const events: TessRuntimeStreamEvent[] = [];
+            yield* runtime.runTurn({ input: "Hi" }).pipe(Stream.runForEach(collect(events)));
+            expect(doneOf(events).outcome).toBe("completed");
+            expect(yield* Ref.get(cli.spoken)).toEqual(["Hi"]);
+          }),
+      );
+    }).pipe(Effect.scoped),
   );
 
   it.effect("runs a subscription turn on the warm CLI session and speaks it in sentences", () =>
@@ -1822,6 +1889,47 @@ describe("TessRuntimeService", () => {
           }),
       );
     }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "uses the brain service's automatic provider and model before judging configuration",
+    () =>
+      Effect.gen(function* () {
+        const cli = yield* makeFakeCli();
+        const brainLayer = Layer.mock(TessBrainService.TessBrainService)({
+          resolveConfig: (config) =>
+            Effect.succeed({
+              ...config,
+              providerMode: "subscription-cli" as const,
+              subscriptionProviderInstanceId: "claude-main",
+              subscriptionModel: "claude-haiku-5-5",
+            }),
+        });
+        yield* withRuntime(
+          {
+            steps: [],
+            driver: cli.driver,
+            brainLayer,
+            settings: {
+              providerMode: "subscription-cli",
+              subscriptionProviderInstanceId: "",
+              subscriptionModel: "",
+            },
+          },
+          ({ runtime }) =>
+            Effect.gen(function* () {
+              const events: TessRuntimeStreamEvent[] = [];
+              yield* runtime.runTurn({ input: "Hi" }).pipe(Stream.runForEach(collect(events)));
+
+              expect(doneOf(events).outcome).toBe("completed");
+              const opened = yield* Ref.get(cli.opened);
+              expect(opened[0]).toMatchObject({
+                providerInstanceId: "claude-main",
+                model: "claude-haiku-5-5",
+              });
+            }),
+        );
+      }),
   );
 
   it.effect("reports the subscription instance and its warm sessions in status", () =>
@@ -2139,23 +2247,21 @@ describe("TessRuntimeService", () => {
 });
 
 it.effect("refuses quarantined input before model, memory, archive, or trace context paths", () =>
-  withRuntime(
-    { enabled: false, steps: [] },
-    ({ runtime, archives, requests, fs, tracesPath }) =>
-      Effect.gen(function* () {
-        const result = yield* runtime
-          .runTurn({
-            input: "private overheard secret plans",
-            channel: "voice",
-            quarantined: true,
-          })
-          .pipe(Stream.runCollect, Effect.flip);
-        expect(result).toMatchObject({ code: "quarantined" });
-        expect(yield* Ref.get(requests)).toEqual([]);
-        expect(yield* archives.list).toEqual([]);
-        const traceText = yield* fs.readFileString(tracesPath).pipe(Effect.orElseSucceed(() => ""));
-        expect(traceText).not.toContain("private overheard secret plans");
-      }),
+  withRuntime({ enabled: false, steps: [] }, ({ runtime, archives, requests, fs, tracesPath }) =>
+    Effect.gen(function* () {
+      const result = yield* runtime
+        .runTurn({
+          input: "private overheard secret plans",
+          channel: "voice",
+          quarantined: true,
+        })
+        .pipe(Stream.runCollect, Effect.flip);
+      expect(result).toMatchObject({ code: "quarantined" });
+      expect(yield* Ref.get(requests)).toEqual([]);
+      expect(yield* archives.list).toEqual([]);
+      const traceText = yield* fs.readFileString(tracesPath).pipe(Effect.orElseSucceed(() => ""));
+      expect(traceText).not.toContain("private overheard secret plans");
+    }),
   ),
 );
 

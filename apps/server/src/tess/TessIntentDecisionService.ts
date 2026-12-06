@@ -146,6 +146,7 @@ export const layerTessIntentModel = Layer.effect(
               systemPrompt:
                 "You classify whether speech is meant for Tess. Answer only compact JSON.",
               tools: [],
+              mcpServers: [],
               text: prompt,
             }),
           ).pipe(

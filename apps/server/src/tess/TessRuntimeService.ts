@@ -51,6 +51,7 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -73,6 +74,7 @@ import { buildTessSystemPrompt } from "./TessConstitution.ts";
 import * as TessContextService from "./TessContextService.ts";
 import * as TessMemoryService from "./TessMemoryService.ts";
 import { TessSpeechDirectionExtractor } from "./speechDirection.ts";
+import * as TessBrainService from "./TessBrainService.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessNotificationService from "./TessNotificationService.ts";
 import { TessNeverSayFilter } from "./TessNeverSayFilter.ts";
@@ -101,6 +103,7 @@ export class TessRuntimeError extends Schema.TaggedError<
     "cancelled",
     "quarantined",
     "migrating",
+    "session_failed",
   ]),
   detail: Schema.String,
   cause: Schema.optional(Schema.Defect()),
@@ -250,13 +253,13 @@ const summarizeSessionMessages = (messages: ReadonlyArray<TessTraceMessage>) => 
     .slice(0, 420);
 };
 
-const modelStepError = (
-  cause: TessModelClient.TessModelClientError | TessSubscriptionAdapter.TessSubscriptionError,
+const asRuntimeError = (
+  error: TessModelClient.TessModelClientError | TessSubscriptionAdapter.TessSubscriptionError,
 ) =>
   new TessRuntimeError({
-    code: "model_failed",
-    detail: cause.message,
-    cause,
+    code: error._tag === "TessSubscriptionError" ? "session_failed" : "model_failed",
+    detail: error.message,
+    cause: error,
   });
 
 function parseToolArgs(raw: string): Readonly<Record<string, unknown>> {
@@ -310,9 +313,9 @@ function isRuntimeConfigured(config: TessRuntimeConfig): boolean {
   );
 }
 
-/** The model subscription turns run on: the CLI instance's own pick, else the primary model. */
+/** The model subscription turns run on. The brain service fills it when it selects automatically. */
 function subscriptionModel(config: TessRuntimeConfig): string {
-  return config.subscriptionModel.trim() || config.model.trim() || config.fastModel.trim();
+  return config.subscriptionModel.trim();
 }
 
 const compactSessionMessages = (messages: ReadonlyArray<TessTraceMessage>) => {
@@ -358,6 +361,7 @@ const make = Effect.gen(function* () {
     TessCallerDeviceBridge.TessCallerDeviceBridge,
   );
   const deviceToolRouter = yield* Effect.serviceOption(TessDeviceToolRouter.TessDeviceToolRouter);
+  const brain = yield* TessBrainService.TessBrainService;
   const clock = yield* Clock.Clock;
 
   const sessionsRef = yield* Ref.make(new Map<string, SessionHistory>());
@@ -603,12 +607,22 @@ const make = Effect.gen(function* () {
           }),
       ),
     );
-    return resolveTessEnvironmentSettings(settings).tessRuntime;
+    return yield* brain.resolveConfig(resolveTessEnvironmentSettings(settings).tessRuntime).pipe(
+      Effect.mapError(
+        (cause) =>
+          new TessRuntimeError({
+            code: "settings_failed",
+            detail: "Could not resolve Tess brain settings.",
+            cause,
+          }),
+      ),
+    );
   });
 
   const resolveApiKey = Effect.fn("TessRuntimeService.resolveApiKey")(function* (
     config: TessRuntimeConfig,
   ) {
+    if (config.providerMode === "subscription-cli") return "";
     if (!config.apiKey) return "";
     return yield* requireSettingsSecret(secretResolver, config.apiKey).pipe(
       Effect.mapError(
@@ -647,7 +661,7 @@ const make = Effect.gen(function* () {
 
   /** Warms (or reuses) the persistent CLI session behind a Tess session id. */
   const warmSubscriptionSession = (sessionId: string, config: TessRuntimeConfig) =>
-    config.providerMode !== "subscription-cli" || !isRuntimeConfigured(config)
+    !config.enabled || config.providerMode !== "subscription-cli" || !isRuntimeConfigured(config)
       ? Effect.succeed(false)
       : subscriptionSessionRequest(sessionId, config).pipe(
           Effect.flatMap((request) => subscription.prewarm(request)),
@@ -669,7 +683,11 @@ const make = Effect.gen(function* () {
       ? Effect.succeed(false)
       : subscription
           .closeSession(sessionId)
-          .pipe(Effect.andThen(warmSubscriptionSession(sessionId, config)));
+          .pipe(
+            Effect.andThen(
+              config.enabled ? warmSubscriptionSession(sessionId, config) : Effect.succeed(false),
+            ),
+          );
 
   const clearSessionHistory = (sessionId: string) =>
     Ref.modify(sessionsRef, (current) => {
@@ -1261,16 +1279,7 @@ const make = Effect.gen(function* () {
         const routed =
           config.providerMode === "subscription-cli"
             ? { model: subscriptionModel(config), route: "primary" as const }
-            : TessModelClient.selectModelForTurn(
-                {
-                  input: request.input,
-                  ...(request.modelOverride !== undefined
-                    ? { modelOverride: request.modelOverride }
-                    : {}),
-                  ...(request.preferFast !== undefined ? { preferFast: request.preferFast } : {}),
-                },
-                config,
-              );
+            : TessModelClient.selectModelForTurn(request, config);
 
         const channel = request.channel ?? (request.speaker?.type === "voice" ? "voice" : "typed");
         yield* enqueueTurnGate({
@@ -1483,7 +1492,7 @@ const make = Effect.gen(function* () {
                 mode === "subscription-cli"
                   ? subscription
                       .streamTurn({ ...subscriptionWarmRequest, text })
-                      .pipe(Stream.mapError(modelStepError))
+                      .pipe(Stream.mapError(asRuntimeError))
                   : modelClient
                       .streamChat({
                         providerMode: mode,
@@ -1494,7 +1503,7 @@ const make = Effect.gen(function* () {
                         messages: workingMessages,
                         tools: modelTools,
                       })
-                      .pipe(Stream.mapError(modelStepError));
+                      .pipe(Stream.mapError(asRuntimeError));
 
               const sentenceStream = createTessSentenceStream();
               const forbiddenPhrases = yield* memoryService.neverSay.pipe(
@@ -2396,7 +2405,6 @@ const make = Effect.gen(function* () {
                 abort: abortEffect,
               }),
             );
-            return abortEffect;
           }),
         );
       }),

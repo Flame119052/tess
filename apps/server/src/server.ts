@@ -64,6 +64,8 @@ import { wakeWordStreamRouteLayer } from "./speech/wakeStream.ts";
 import { ttsEventsRouteLayer } from "./speech/ttsEvents.ts";
 import { voiceProfileEventsRouteLayer } from "./speech/voiceProfileEvents.ts";
 // tess: Tess's fast server-side agent runtime
+import * as TessBrainService from "./tess/TessBrainService.ts";
+import * as TessConnectorService from "./tess/TessConnectorService.ts";
 import * as TessHttp from "./tess/http.ts";
 import * as TessActiveHostHttp from "./tess/activeHostHttp.ts";
 import * as TessActiveHostProxy from "./tess/activeHostProxy.ts";
@@ -684,6 +686,14 @@ const layerProviderInstallationRefresh = Layer.effectDiscard(
   }),
 );
 
+// tess: the fast runtime with its model client, tools, trace log, idle-session lifecycle, and the
+// subscription adapter that runs turns through an already-connected provider CLI.
+const layerTessConnectors = TessConnectorService.layer;
+const layerTessSubscription = TessSubscriptionAdapter.layerFromProviderInstanceRegistry.pipe(
+  Layer.provideMerge(layerTessConnectors),
+);
+const layerTessBrain = TessBrainService.layer.pipe(Layer.provideMerge(layerTessSubscription));
+
 // The desktop app and the background service start the server again after it exits.
 const layerServerRestart = Layer.effect(
   DatabaseStorage.ServerRestart,
@@ -900,14 +910,14 @@ const layerTessMind = TessMindService.layer.pipe(
   Layer.provide(TessKernel.layer),
   Layer.provide(layerTessLive),
   Layer.provide(TessModelClient.layer),
-  Layer.provide(TessSubscriptionAdapter.layerFromProviderInstanceRegistry),
+  Layer.provide(layerTessBrain),
 );
 const layerTessDream = TessDreamService.layer.pipe(
   Layer.provide(TessKernel.layer),
   Layer.provide(layerTessMind),
   Layer.provide(layerTessMemory),
   Layer.provide(TessModelClient.layer),
-  Layer.provide(TessSubscriptionAdapter.layerFromProviderInstanceRegistry),
+  Layer.provide(layerTessBrain),
   Layer.provide(TessSessionLifecycle.layer),
   Layer.provide(layerTessSessionArchives),
   Layer.provide(layerHostPowerMonitor),
@@ -991,7 +1001,7 @@ const layerTessRuntimeCore = Layer.mergeAll(
   Layer.provide(layerTessToolRegistry),
   Layer.provide(TessTraceRecorder.layer),
   Layer.provide(TessSessionLifecycle.layer),
-  Layer.provide(TessSubscriptionAdapter.layerFromProviderInstanceRegistry),
+  Layer.provide(layerTessBrain),
   Layer.provide(layerTessContext),
   Layer.provide(layerTessMemory),
   Layer.provide(layerTessProfile),
@@ -1007,7 +1017,7 @@ const layerTessRuntimeCore = Layer.mergeAll(
 );
 const layerTessIntentModel = TessIntentDecisionService.layerTessIntentModel.pipe(
   Layer.provide(TessModelClient.layer),
-  Layer.provide(TessSubscriptionAdapter.layerFromProviderInstanceRegistry),
+  Layer.provide(layerTessBrain),
 );
 const layerTessIntent = TessIntentDecisionService.layer.pipe(
   Layer.provide(layerTessIntentModel),
@@ -1036,6 +1046,8 @@ const layerTessMindIdle = TessMindIdleScheduler.layer.pipe(
 const layerTessRuntime = Layer.mergeAll(
   TessKernel.layer,
   layerTessRuntimeCore,
+  layerTessBrain,
+  layerTessConnectors,
   layerTessMind,
   layerTessCallerDeviceBridge,
   layerTessCallerDeviceGrants,

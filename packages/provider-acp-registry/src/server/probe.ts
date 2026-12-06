@@ -450,7 +450,9 @@ export interface AcpRegistryConfigurationProbeInput {
   readonly modelDiscovery?: AcpRegistryModelDiscovery;
 }
 
-type AcpRegistryManagementInput = AcpRegistryConfigurationProbeInput;
+type AcpRegistryManagementInput = AcpRegistryConfigurationProbeInput & {
+  readonly mcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
+};
 
 export interface AcpRegistryConfigurationProbeResult {
   readonly probe: AcpRegistryProbeResult;
@@ -836,6 +838,7 @@ export const makeAcpRegistryManagementRuntime = Effect.fn("AcpRegistryProbe.make
         },
         clientInfo: { name: "t3-code-session-manager", version: "0.0.0" },
         authenticateOnAuthRequired: false,
+        ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
         ...(input.settings.authMethodId ? { authMethodId: input.settings.authMethodId } : {}),
       }).pipe(
         Layer.provide(

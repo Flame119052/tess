@@ -95,6 +95,7 @@ import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 import { ServerConfig } from "../../config.ts";
+import { resolveTessEnvironmentSettings } from "@t3tools/shared/serverSettings";
 import * as ServerSettings from "../../serverSettings.ts";
 import { TessKernelService } from "../TessKernelService.ts";
 import { TessLiveAwarenessService } from "../TessLiveAwarenessService.ts";
@@ -103,7 +104,12 @@ import { TessVoiceSidecar } from "../../speech/TessVoiceSidecar.ts";
 import { configuredCallEval, scoreVoiceCalls } from "./CallEval.ts";
 import { TessEmbedder } from "./TessEmbedder.ts";
 import { TessReranker } from "./TessReranker.ts";
-import { defaultRoles, judgeFamilyConflict, makeRoleCaller } from "./TessMindModels.ts";
+import {
+  defaultRoles,
+  judgeFamilyConflict,
+  makeRoleCaller,
+  rolesFromRuntimeConfig,
+} from "./TessMindModels.ts";
 
 export class TessMindError extends Schema.TaggedError<TessMindError>()("TessMindError", {
   code: TessMindErrorCode,
@@ -340,6 +346,7 @@ export const layer = Layer.effect(
     const { stateDir } = yield* ServerConfig;
     const liveOption = yield* Effect.serviceOption(TessLiveAwarenessService);
     const callRole = yield* makeRoleCaller;
+    const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
     const httpClientOption = yield* Effect.serviceOption(HttpClient.HttpClient);
     const sidecar = yield* Effect.serviceOption(TessVoiceSidecar);
     const externalGrader = yield* configuredCallEval;
@@ -638,15 +645,27 @@ export const layer = Layer.effect(
       };
     });
 
-    const roles = run((mind) => {
-      const stored = mind.kv.get(KV_ROLES);
-      if (!stored) return defaultRoles();
-      const parsed = JSON.parse(stored.value) as TessMindRoles["roles"];
-      const byRole = new Map(parsed.map((r) => [r.role, r]));
-      return {
-        revision: stored.revision,
-        roles: defaultRoles().roles.map((d) => byRole.get(d.role) ?? d),
-      };
+    const roles = Effect.gen(function* () {
+      const defaults = yield* Option.match(serverSettings, {
+        onNone: () => Effect.succeed(defaultRoles()),
+        onSome: (service) =>
+          service.getSettings.pipe(
+            Effect.map((current) =>
+              rolesFromRuntimeConfig(resolveTessEnvironmentSettings(current).tessRuntime),
+            ),
+            Effect.orElseSucceed(defaultRoles),
+          ),
+      });
+      return yield* run((mind) => {
+        const stored = mind.kv.get(KV_ROLES);
+        if (!stored) return defaults;
+        const parsed = JSON.parse(stored.value) as TessMindRoles["roles"];
+        const byRole = new Map(parsed.map((role) => [role.role, role]));
+        return {
+          revision: stored.revision,
+          roles: defaults.roles.map((role) => byRole.get(role.role) ?? role),
+        };
+      });
     });
 
     const dayOf = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms)).slice(0, 10);

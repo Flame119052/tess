@@ -1135,6 +1135,7 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
           inspect: () => Effect.die("inspected during creation"),
         }),
       );
+      expect(instance.tess).toBeDefined();
       expect(yield* instance.snapshot.getSnapshot).toMatchObject({
         installed: false,
         message: "Checking ACP Registry agent readiness...",

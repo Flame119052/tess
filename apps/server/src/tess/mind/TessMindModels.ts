@@ -1,7 +1,17 @@
 // @effect-diagnostics nodeBuiltinImport:off -- a stable hash for per-role session ids; no Effect API is needed for it.
 import * as NodeCrypto from "node:crypto";
 
-import type { TessMindRole, TessMindRoleConfig, TessMindRoles } from "@t3tools/contracts";
+import {
+  TESS_MIND_SWE_MODEL,
+  TESS_MIND_SWE_PROVIDER_INSTANCE_ID,
+  TESS_MIND_TERRA_MODEL,
+  TESS_MIND_TERRA_PROVIDER_INSTANCE_ID,
+  type TessMindRole,
+  type TessMindRoleConfig,
+  type TessMindRoles,
+  type TessRuntimeConfig,
+} from "@t3tools/contracts";
+import { resolveTessEnvironmentSettings } from "@t3tools/shared/serverSettings";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -9,13 +19,29 @@ import * as Stream from "effect/Stream";
 
 import { requireSettingsSecret } from "../../secrets/settingsSecretValue.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import * as TessBrainService from "../TessBrainService.ts";
 import { TessModelClient, type TessModelStreamChunk } from "../TessModelClient.ts";
 import { TessSubscriptionAdapter } from "../TessSubscriptionAdapter.ts";
 
 const DEFAULT_LOCAL_BASE_URL = "http://127.0.0.1:18431/v1";
 
-const TERRA = { providerInstanceId: "codex", model: "gpt-6.1-terra" };
-const SWE = { providerInstanceId: "acpRegistry_devin", model: "swe-2-1-medium" };
+const TERRA = {
+  providerInstanceId: TESS_MIND_TERRA_PROVIDER_INSTANCE_ID,
+  model: TESS_MIND_TERRA_MODEL,
+};
+const SWE = {
+  providerInstanceId: TESS_MIND_SWE_PROVIDER_INSTANCE_ID,
+  model: TESS_MIND_SWE_MODEL,
+};
+const MIND_ROLE_ORDER = ["dream", "scout", "researcher", "reviewer", "judge"] as const;
+
+const defaultRoleConfig = (role: TessMindRole): TessMindRoleConfig => ({
+  role,
+  backend: "subscription",
+  ...(role === "judge" ? SWE : TERRA),
+  localBaseUrl: role === "judge" ? "http://127.0.0.1:18432/v1" : DEFAULT_LOCAL_BASE_URL,
+  localModel: "",
+});
 
 /**
  * Frontier roles on the owner's subscriptions, with loopback models as the last resort. The judge
@@ -23,13 +49,7 @@ const SWE = { providerInstanceId: "acpRegistry_devin", model: "swe-2-1-medium" }
  */
 export const defaultRoles = (): TessMindRoles => ({
   revision: 0,
-  roles: (["dream", "scout", "researcher", "reviewer", "judge"] as const).map((role) => ({
-    role,
-    backend: "subscription",
-    ...(role === "judge" ? SWE : TERRA),
-    localBaseUrl: role === "judge" ? "http://127.0.0.1:18432/v1" : DEFAULT_LOCAL_BASE_URL,
-    localModel: "",
-  })),
+  roles: MIND_ROLE_ORDER.map(defaultRoleConfig),
 });
 
 /** Why a role list breaks the judge rule, or null when the judge's family is its own. */
@@ -46,6 +66,35 @@ export function judgeFamilyConflict(roles: ReadonlyArray<TessMindRoleConfig>): s
     (r) => r.role !== "judge" && r.backend !== "off" && family(r) === family(judge),
   );
   return clash ? `The judge must not be the same model as the ${clash.role} role it grades.` : null;
+}
+
+const runtimeRoleByMindRole = {
+  dream: "dreaming",
+  scout: "selfImprovementScout",
+  researcher: "selfImprovementResearcher",
+  reviewer: "selfImprovementReviewer",
+  judge: "evalJudge",
+} as const;
+
+/**
+ * Projects the runtime's sparse role overrides into the Personality contract. A cleared override
+ * is backend `brain`; an explicit override is the role's own subscription provider and model.
+ */
+export function rolesFromRuntimeConfig(config: TessRuntimeConfig): TessMindRoles {
+  return {
+    revision: 0,
+    roles: MIND_ROLE_ORDER.map((role) => {
+      const fallback = defaultRoleConfig(role);
+      const override = config.roleModels[runtimeRoleByMindRole[role]];
+      if (override === null) return { ...fallback, backend: "brain" as const };
+      return {
+        ...fallback,
+        backend: "subscription" as const,
+        providerInstanceId: override.instanceId,
+        model: override.model,
+      };
+    }),
+  };
 }
 
 export interface RoleCompletion {
@@ -74,6 +123,7 @@ const collectText = <E, R>(stream: Stream.Stream<TessModelStreamChunk, E, R>) =>
  * Unavailable roles return null for deterministic handling. Roles never get tools.
  */
 export const makeRoleCaller = Effect.gen(function* () {
+  const brainOption = yield* Effect.serviceOption(TessBrainService.TessBrainService);
   const settingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const secretsOption = yield* Effect.serviceOption(SecretResolver.SecretResolver);
   const clientOption = yield* Effect.serviceOption(TessModelClient);
@@ -92,6 +142,7 @@ export const makeRoleCaller = Effect.gen(function* () {
       clientOption.value.streamChat({
         providerMode: "openai-compatible",
         baseUrl: config.localBaseUrl,
+        disableOffload: true,
         apiKey: "",
         model: localModel,
         systemPrompt: system,
@@ -128,6 +179,7 @@ export const makeRoleCaller = Effect.gen(function* () {
         model,
         systemPrompt: system,
         tools: [],
+        mcpServers: [],
         text: user,
       }),
     ).pipe(Effect.option);
@@ -152,7 +204,12 @@ export const makeRoleCaller = Effect.gen(function* () {
     if (Option.isNone(settingsOption)) return null;
     const settings = yield* settingsOption.value.getSettings.pipe(Effect.option);
     if (Option.isNone(settings)) return null;
-    const config = settings.value.tessRuntime;
+    const configured = resolveTessEnvironmentSettings(settings.value).tessRuntime;
+    const resolved = yield* Option.isSome(brainOption)
+      ? brainOption.value.resolveConfig(configured).pipe(Effect.option)
+      : Effect.succeedSome(configured);
+    if (Option.isNone(resolved)) return null;
+    const config = resolved.value;
     const started = performance.now();
     if (config.providerMode === "subscription-cli") {
       const model = config.subscriptionModel.trim() || config.model.trim();
@@ -167,6 +224,7 @@ export const makeRoleCaller = Effect.gen(function* () {
           model,
           systemPrompt: system,
           tools: [],
+          mcpServers: [],
           text: user,
         }),
       ).pipe(Effect.option);

@@ -7,11 +7,15 @@ export const TessMindSubject = Schema.String.check(
   Schema.isPattern(/^(owner|unknown|guest:[^\s:]+)$/),
 );
 export type TessMindSubject = typeof TessMindSubject.Type;
+export const TESS_MIND_TERRA_PROVIDER_INSTANCE_ID = "codex";
+export const TESS_MIND_TERRA_MODEL = "gpt-6.1-terra";
+export const TESS_MIND_SWE_PROVIDER_INSTANCE_ID = "acpRegistry_devin";
+export const TESS_MIND_SWE_MODEL = "swe-2-1-medium";
 
 export const TessMindRole = Schema.Literals(["dream", "scout", "researcher", "reviewer", "judge"]);
 export type TessMindRole = typeof TessMindRole.Type;
 
-/** `brain` = whatever brain Krish configured (API or subscription CLI); `local` = loopback model. */
+/** `brain` = whatever brain the owner configured; `local` = a loopback model. */
 /** `subscription` runs the role on its own provider instance and model, e.g. Codex or Devin ACP. */
 export const TessMindRoleBackend = Schema.Literals(["subscription", "brain", "local", "off"]);
 export type TessMindRoleBackend = typeof TessMindRoleBackend.Type;
@@ -456,3 +460,4 @@ export const TESS_MIND_SETTINGS_PATH = "/api/tess/mind/settings";
 export const TESS_MIND_DREAM_PATH = "/api/tess/mind/dream";
 export const TESS_MIND_WEEKLY_PATH = "/api/tess/mind/weekly";
 export const TESS_MIND_EVENTS_PATH = "/api/tess/mind/events";
+export type TessMindRolesUpdateRequest = typeof TessMindRolesUpdateRequest.Type;

@@ -222,6 +222,7 @@ export const layer = Layer.effect(
             model: config.subscriptionModel.trim(),
             systemPrompt: DREAM_MODEL_SYSTEM_PROMPT,
             tools: [],
+            mcpServers: [],
             text: `${prompt}\n\nLimit the response to ${input.outputTokens} tokens.`,
           })
           .pipe(

@@ -194,6 +194,10 @@
     "./server/usageLimits": {
       "types": "./src/server/usageLimits.ts",
       "import": "./src/server/usageLimits.ts"
+    },
+    "./server/tess": {
+      "types": "./src/server/tess.ts",
+      "import": "./src/server/tess.ts"
     }
   },
   "scripts": {

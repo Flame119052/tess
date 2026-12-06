@@ -11,14 +11,14 @@ import * as Semaphore from "effect/Semaphore";
 import * as ServerConfig from "../config.ts";
 import { scrubTessText, scrubTessTrace } from "./TessTracePrivacy.ts";
 
-export class TessTraceRecorderError extends Schema.TaggedError<TessTraceRecorderError>()(
-  "TessTraceRecorderError",
-  {
-    operation: Schema.Literals(["record", "list"]),
-    path: Schema.String,
-    cause: Schema.Defect(),
-  },
-) {
+export class TessTraceRecorderError extends Schema.TaggedError<
+  TessTraceRecorderError,
+  { readonly brand: unique symbol }
+>()("TessTraceRecorderError", {
+  operation: Schema.Literals(["record", "list"]),
+  path: Schema.String,
+  cause: Schema.Defect(),
+}) {
   override get message(): string {
     return `Tess trace recorder ${this.operation} failed.`;
   }

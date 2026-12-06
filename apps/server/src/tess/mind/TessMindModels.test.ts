@@ -1,3 +1,11 @@
+import {
+  DEFAULT_TESS_RUNTIME_CONFIG,
+  ProviderInstanceId,
+  TESS_MIND_SWE_MODEL,
+  TESS_MIND_SWE_PROVIDER_INSTANCE_ID,
+  TESS_MIND_TERRA_MODEL,
+  TESS_MIND_TERRA_PROVIDER_INSTANCE_ID,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -5,7 +13,12 @@ import * as Stream from "effect/Stream";
 
 import { TessModelClient } from "../TessModelClient.ts";
 import { TessSubscriptionAdapter } from "../TessSubscriptionAdapter.ts";
-import { defaultRoles, judgeFamilyConflict, makeRoleCaller } from "./TessMindModels.ts";
+import {
+  defaultRoles,
+  judgeFamilyConflict,
+  makeRoleCaller,
+  rolesFromRuntimeConfig,
+} from "./TessMindModels.ts";
 
 async function runEffect<A>(effect: Effect.Effect<A, never, never>): Promise<A> {
   // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- @effect/vitest is not initialized reliably in isolated vite-plus server runs.
@@ -174,5 +187,40 @@ describe("TessMindModels roles", () => {
     );
     expect(subscriptionCalls).toBe(1);
     expect(localCalls).toBe(0);
+  });
+});
+
+describe("Tess runtime role overrides", () => {
+  it("projects runtime overrides into the Personality role contract without forking it", () => {
+    const projected = rolesFromRuntimeConfig({
+      ...DEFAULT_TESS_RUNTIME_CONFIG,
+      roleModels: {
+        ...DEFAULT_TESS_RUNTIME_CONFIG.roleModels,
+        dreaming: null,
+        selfImprovementScout: {
+          instanceId: ProviderInstanceId.make("opencode-main"),
+          model: "opencode/deepseek-v4.1-flash-free",
+        },
+      },
+    });
+
+    expect(projected.roles.find((role) => role.role === "dream")).toMatchObject({
+      backend: "brain",
+    });
+    expect(projected.roles.find((role) => role.role === "scout")).toMatchObject({
+      backend: "subscription",
+      providerInstanceId: "opencode-main",
+      model: "opencode/deepseek-v4.1-flash-free",
+    });
+    expect(projected.roles.find((role) => role.role === "researcher")).toMatchObject({
+      backend: "subscription",
+      providerInstanceId: TESS_MIND_TERRA_PROVIDER_INSTANCE_ID,
+      model: TESS_MIND_TERRA_MODEL,
+    });
+    expect(projected.roles.find((role) => role.role === "judge")).toMatchObject({
+      backend: "subscription",
+      providerInstanceId: TESS_MIND_SWE_PROVIDER_INSTANCE_ID,
+      model: TESS_MIND_SWE_MODEL,
+    });
   });
 });

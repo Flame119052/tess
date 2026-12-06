@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { BearerConnectionTarget } from "../connection/model.ts";
 import type { PreparedConnection } from "../connection/model.ts";
@@ -68,6 +68,14 @@ import {
   getTessRuntimeStatus,
   getTessRuntimeCapabilities,
   getTessPersonalMemory,
+  addTessRuntimeConnector,
+  authorizeTessRuntimeConnector,
+  getTessRuntimeBrain,
+  listTessRuntimeConnectors,
+  listTessRuntimeTraces,
+  removeTessRuntimeConnector,
+  resetTessRuntimeConversation,
+  setTessRuntimeConnectorEnabled,
   interpretTessSessionReply,
   includeTessRuntimeActivityApp,
   listTessRuntimeActivity,
@@ -97,6 +105,11 @@ import {
   streamTessRuntimeProactiveEvents,
   streamTessRuntimeSessionEvents,
   streamTessRuntimeSessionArchiveEvents,
+  streamTessRuntimeConnectorEvents,
+  updateTessRuntimeConnectorScope,
+  setTessRuntimeBrain,
+  setTessRuntimeRoleModel,
+  clearTessRuntimeRoleModel,
   streamTessRuntimeTurn,
   updateTessRuntimeProfile,
   updateTessPersonalMemory,
@@ -539,6 +552,159 @@ describe("Tess runtime client", () => {
     expect(init?.method).toBe("GET");
   });
 
+  it("posts conversation reset and reads traces with their limit", async () => {
+    const fetchMock = vi.fn<Fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes("/reset")) return Response.json({ cleared: true });
+      return Response.json({ traces: [] });
+    });
+
+    await expect(
+      resetTessRuntimeConversation(prepared(bearer), { sessionId: "default" }, fetchMock),
+    ).resolves.toEqual({ cleared: true });
+    await expect(listTessRuntimeTraces(prepared(bearer), 25, fetchMock)).resolves.toEqual({
+      traces: [],
+    });
+
+    expect(fetchMock.mock.calls[0]![0]).toBe("https://tess.example.test/api/tess/runtime/reset");
+    expect(fetchMock.mock.calls[0]![1]).toMatchObject({
+      method: "POST",
+      body: JSON.stringify({ sessionId: "default" }),
+    });
+    expect(fetchMock.mock.calls[1]![0]).toBe(
+      "https://tess.example.test/api/tess/runtime/traces?limit=25",
+    );
+    expect(fetchMock.mock.calls[1]![1]).toMatchObject({ method: "GET" });
+  });
+
+  it("reads Tess's brain catalog as JSON", async () => {
+    const catalog = {
+      brain: {
+        providerMode: "subscription-cli",
+        providerInstanceId: "claude-main",
+        model: "claude-haiku-5-5",
+        automatic: true,
+      },
+      providers: [
+        {
+          instanceId: "claude-main",
+          driverKind: "claudeAgent",
+          displayName: "Claude",
+          enabled: true,
+          supported: true,
+          detail: null,
+          models: [
+            {
+              id: "claude-haiku-5-5",
+              name: "Claude Haiku 5.5",
+              isDefault: false,
+              isCustom: false,
+              isLegacy: false,
+            },
+          ],
+        },
+      ],
+    };
+    const fetchMock = vi.fn<Fetch>(async () => Response.json(catalog));
+
+    await expect(getTessRuntimeBrain(prepared(bearer), fetchMock)).resolves.toEqual(catalog);
+    expect(fetchMock.mock.calls[0]![0]).toBe("https://tess.example.test/api/tess/runtime/brain");
+  });
+
+  it("posts Tess's brain selection and returns the effective catalog", async () => {
+    const catalog = {
+      brain: {
+        providerMode: "subscription-cli",
+        providerInstanceId: "claude-main",
+        model: "claude-haiku-5-5",
+        automatic: false,
+      },
+      providers: [],
+    };
+    const fetchMock = vi.fn<Fetch>(async () => Response.json(catalog));
+
+    await expect(
+      setTessRuntimeBrain(
+        prepared(bearer),
+        {
+          providerMode: "subscription-cli",
+          providerInstanceId: "claude-main",
+          model: "claude-haiku-5-5",
+        },
+        fetchMock,
+      ),
+    ).resolves.toEqual(catalog);
+
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("https://tess.example.test/api/tess/runtime/brain");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      providerMode: "subscription-cli",
+      providerInstanceId: "claude-main",
+      model: "claude-haiku-5-5",
+    });
+  });
+
+  it("posts a role model override and clears it through the reverse helper", async () => {
+    const catalog = { brain: {}, roleModels: {}, providers: [] };
+    const fetchMock = vi.fn<Fetch>(async () => Response.json(catalog));
+
+    await expect(
+      setTessRuntimeRoleModel(
+        prepared(bearer),
+        {
+          role: "selfImprovementScout",
+          selection: {
+            instanceId: ProviderInstanceId.make("opencode-main"),
+            model: "opencode/deepseek-v4.1-flash-free",
+          },
+        },
+        fetchMock,
+      ),
+    ).resolves.toEqual(catalog);
+    await expect(
+      clearTessRuntimeRoleModel(prepared(bearer), "selfImprovementScout", fetchMock),
+    ).resolves.toEqual(catalog);
+
+    expect(fetchMock.mock.calls[0]![0]).toBe(
+      "https://tess.example.test/api/tess/runtime/role-models",
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[0]![1]?.body))).toEqual({
+      role: "selfImprovementScout",
+      selection: {
+        instanceId: "opencode-main",
+        model: "opencode/deepseek-v4.1-flash-free",
+      },
+    });
+    expect(JSON.parse(String(fetchMock.mock.calls[1]![1]?.body))).toEqual({
+      role: "selfImprovementScout",
+      selection: null,
+    });
+  });
+
+  it("keeps the server's plain-language brain error in the client error", async () => {
+    const failure = await setTessRuntimeBrain(
+      prepared(bearer),
+      { providerMode: "subscription-cli", providerInstanceId: "missing" },
+      vi.fn<Fetch>(async () =>
+        Response.json(
+          {
+            error: "provider_unknown",
+            detail: 'No connected provider instance is named "missing".',
+          },
+          { status: 409 },
+        ),
+      ),
+    ).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(TessRuntimeClientError);
+    expect(failure).toMatchObject({
+      code: "rejected",
+      status: 409,
+      detail: 'No connected provider instance is named "missing".',
+    });
+  });
+
   it("pins a session open through the maintain route", async () => {
     const answer = {
       sessionId: "default",
@@ -827,6 +993,117 @@ describe("Tess runtime client", () => {
       "https://tess.example.test/api/tess/runtime/memory/events",
       "https://tess.example.test/api/tess/runtime/proactive/events",
     ]);
+  });
+
+  it("calls every connector lifecycle helper with its route and payload", async () => {
+    const connector = {
+      id: "github",
+      presetId: "github",
+      label: "GitHub",
+      transport: "http" as const,
+      enabled: true,
+      authorization: "authorized" as const,
+      capabilities: ["read" as const, "search" as const],
+      toolAllowlist: [],
+      requiredSecrets: ["token"],
+      args: [],
+      env: {},
+      url: "https://api.githubcopilot.com/mcp/",
+      headers: {},
+      authConfigured: true,
+      createdAt: "2026-05-01T10:00:00.000Z",
+      updatedAt: "2026-05-01T10:00:00.000Z",
+    };
+    const mutation = { connector, connectors: [connector] };
+    const fetchMock = vi.fn<Fetch>(async () =>
+      Response.json({
+        catalog: [
+          {
+            presetId: "github",
+            label: "GitHub",
+            description: "GitHub MCP",
+            transport: "http",
+            capabilities: ["read", "search"],
+            requiredSecrets: ["token"],
+            configurableRoots: false,
+          },
+        ],
+        ...mutation,
+      }),
+    );
+
+    await listTessRuntimeConnectors(prepared(bearer), fetchMock);
+    await addTessRuntimeConnector(prepared(bearer), { presetId: "github" }, fetchMock);
+    await authorizeTessRuntimeConnector(
+      prepared(bearer),
+      { id: "github", secrets: { token: "github-secret" } },
+      fetchMock,
+    );
+    await updateTessRuntimeConnectorScope(
+      prepared(bearer),
+      { id: "github", capabilities: ["read"], toolAllowlist: ["get_issue"] },
+      fetchMock,
+    );
+    await setTessRuntimeConnectorEnabled(
+      prepared(bearer),
+      { id: "github", enabled: false },
+      fetchMock,
+    );
+    await removeTessRuntimeConnector(prepared(bearer), { id: "github" }, fetchMock);
+
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://tess.example.test/api/tess/runtime/connectors",
+      "https://tess.example.test/api/tess/runtime/connectors",
+      "https://tess.example.test/api/tess/runtime/connectors/authorize",
+      "https://tess.example.test/api/tess/runtime/connectors/scope",
+      "https://tess.example.test/api/tess/runtime/connectors/enabled",
+      "https://tess.example.test/api/tess/runtime/connectors/remove",
+    ]);
+    expect(JSON.parse(String(fetchMock.mock.calls[2]![1]?.body))).toEqual({
+      id: "github",
+      secrets: { token: "github-secret" },
+    });
+  });
+
+  it("reads connector lifecycle events as they arrive", async () => {
+    const fetchMock = vi.fn<Fetch>(async () =>
+      sseResponse([
+        {
+          type: "connector_added",
+          connector: {
+            id: "github",
+            presetId: "github",
+            label: "GitHub",
+            transport: "http",
+            enabled: true,
+            authorization: "authorized",
+            capabilities: ["read"],
+            toolAllowlist: [],
+            requiredSecrets: ["token"],
+            args: [],
+            env: {},
+            url: "https://api.githubcopilot.com/mcp/",
+            headers: {},
+            authConfigured: true,
+            createdAt: "2026-05-01T10:00:00.000Z",
+            updatedAt: "2026-05-01T10:00:00.000Z",
+          },
+        },
+        { type: "connector_removed", id: "github", label: "GitHub" },
+      ]),
+    );
+
+    const stream = await streamTessRuntimeConnectorEvents({
+      prepared: prepared(bearer),
+      fetch: fetchMock,
+    });
+    expect(await collect(stream.events)).toEqual([
+      expect.objectContaining({ type: "connector_added" }),
+      { type: "connector_removed", id: "github", label: "GitHub" },
+    ]);
+    expect(fetchMock.mock.calls[0]![0]).toBe(
+      "https://tess.example.test/api/tess/runtime/connectors/events",
+    );
   });
 
   it("recognizes when a spoken keep answer pins the session", () => {

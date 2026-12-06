@@ -30,6 +30,7 @@ import {
   type SpeechModelUnloadTimeout,
   type VoiceShortcutMode,
 } from "@t3tools/contracts";
+
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { resolveSpeechPostProcessingModelSelection } from "@t3tools/shared/serverSettings";
 import {
@@ -143,6 +144,7 @@ import { languageLabel, SpeechLanguageSelect } from "./SpeechLanguageSelect";
 import { filterSpeechModels, type SpeechModelSort } from "./speechModelBrowser";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { TessPrivacySettingsSection } from "./TessPrivacySettingsSection";
+import { TessRuntimeSettingsSection } from "./TessRuntimeSettingsSection";
 import { TessVoiceSettingsSection } from "./TessVoiceSettingsSection";
 import {
   SETTINGS_PICKER_TRIGGER_CLASSNAME,
@@ -1947,6 +1949,7 @@ export function VoiceSettingsPanel() {
         enginePrepared={tessHost.prepared ?? enginePrepared}
       />
       <TessPrivacySettingsSection prepared={tessHost.prepared ?? enginePrepared} />
+      <TessRuntimeSettingsSection prepared={tessHost.prepared ?? enginePrepared} />
     </SettingsPageContainer>
   );
 }

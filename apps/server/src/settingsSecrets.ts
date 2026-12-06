@@ -11,6 +11,7 @@ import {
   SimlockDeviceHostConfig,
   // tess: redact and isolate Tess runtime API key in server secret store
   TessRuntimeConfig,
+  type TessConnectorConfig,
   TextGeneratorConfig,
   UsageLimitSourceConfig,
   type UsageLimitSourceId,
@@ -170,6 +171,73 @@ export function mapSettingsSecretValues(
   });
 }
 
+type TessConnectorSecretLeaf = {
+  readonly field: string;
+  readonly secretName: string;
+  readonly value: unknown;
+} & ({ readonly kind: "env" | "header"; readonly key: string } | { readonly kind: "bearer-token" });
+
+const tessConnectorSecretLeaves = (
+  connector: TessConnectorConfig,
+): ReadonlyArray<TessConnectorSecretLeaf> => {
+  const prefix = `tess-connector-${encode(connector.id)}`;
+  return [
+    ...Object.entries(connector.env).map(([key, value], index): TessConnectorSecretLeaf => ({
+      field: `env-${index}`,
+      kind: "env",
+      key,
+      value,
+      secretName: `${prefix}-env-${encode(key)}`,
+    })),
+    ...Object.entries(connector.headers).map(([key, value], index): TessConnectorSecretLeaf => ({
+      field: `header-${index}`,
+      kind: "header",
+      key,
+      value,
+      secretName: `${prefix}-header-${encode(key)}`,
+    })),
+    ...(connector.auth?.type === "bearer"
+      ? [
+          {
+            field: "bearer-token",
+            kind: "bearer-token" as const,
+            value: connector.auth.token,
+            secretName: `${prefix}-bearer-token`,
+          },
+        ]
+      : []),
+  ];
+};
+
+/** Maps every credential leaf in one connector while keeping connector ids and keys stable. */
+const mapTessConnectorSecrets = (
+  connector: TessConnectorConfig,
+  mapFields: SecretFieldsMapper,
+): TessConnectorConfig => {
+  const leaves = tessConnectorSecretLeaves(connector);
+  if (leaves.length === 0) return connector;
+  const names = new Map(leaves.map((leaf) => [leaf.field, leaf.secretName]));
+  const mapped = mapFields(
+    Object.fromEntries(leaves.map((leaf) => [leaf.field, leaf.value])),
+    leaves.map((leaf) => leaf.field),
+    (field) => names.get(field) ?? `tess-connector-${encode(connector.id)}-${encode(field)}`,
+  );
+  const env = { ...connector.env };
+  const headers = { ...connector.headers };
+  let auth = connector.auth;
+  for (const leaf of leaves) {
+    const value = mapped[leaf.field] as SettingsSecretValue;
+    if (leaf.kind === "env") {
+      env[leaf.key] = value;
+    } else if (leaf.kind === "header") {
+      headers[leaf.key] = value;
+    } else if (auth?.type === "bearer") {
+      auth = { type: "bearer", token: value };
+    }
+  }
+  return { ...connector, env, headers, auth };
+};
+
 function mapSecretFieldGroups(
   settings: ServerSettings,
   mapFields: SecretFieldsMapper,
@@ -264,8 +332,13 @@ function mapSecretFieldGroups(
       ) as SimlockDeviceHostConfig,
   );
 
+  const tessConnectors = settings.tessConnectors.map((connector) =>
+    mapTessConnectorSecrets(connector, mapFields),
+  );
+
   return {
     ...settings,
+    tessConnectors,
     cloudSpeechCredentials: mapFields(
       settings.cloudSpeechCredentials,
       voiceSecretFields,

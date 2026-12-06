@@ -5,11 +5,17 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodePath from "@effect/platform-node/NodePath";
 import {
   AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
   AuthOrchestrationOperateScope,
   AuthSessionId,
   type AuthEnvironmentScope,
   emptyTessEntityPortableState,
+  TessConnectorListResponse,
+  TessConnectorMutationResponse,
+  type TessRuntimeEffectiveRoleModel,
+  type TessRuntimeRoleModels,
   TESS_RUNTIME_ABORT_PATH,
+  TESS_RUNTIME_BRAIN_PATH,
   TESS_RUNTIME_CONFIRM_PATH,
   TESS_RUNTIME_CONTEXT_PREVIEW_PATH,
   TESS_RUNTIME_INTENT_PATH,
@@ -30,7 +36,13 @@ import {
   TESS_RUNTIME_PROFILE_RESET_PATH,
   TESS_RUNTIME_PROACTIVE_EVALUATE_PATH,
   TESS_RUNTIME_PROACTIVE_SUGGESTIONS_PATH,
+  TESS_RUNTIME_CONNECTOR_AUTHORIZE_PATH,
+  TESS_RUNTIME_CONNECTOR_ENABLED_PATH,
+  TESS_RUNTIME_CONNECTOR_REMOVE_PATH,
+  TESS_RUNTIME_CONNECTOR_SCOPE_PATH,
+  TESS_RUNTIME_CONNECTORS_PATH,
   TESS_RUNTIME_RESET_PATH,
+  TESS_RUNTIME_ROLE_MODELS_PATH,
   TESS_RUNTIME_SESSION_EVENTS_PATH,
   TESS_RUNTIME_SESSION_MAINTAIN_PATH,
   TESS_RUNTIME_SESSION_RESPOND_PATH,
@@ -71,7 +83,9 @@ import {
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as PlatformError from "effect/PlatformError";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as PlatformError from "effect/PlatformError";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
@@ -88,6 +102,8 @@ import * as TessEntityAuthService from "./entity/TessEntityAuthService.ts";
 import * as TessEntityService from "./entity/TessEntityService.ts";
 import * as TessEntityTransport from "./entity/TessEntityTransport.ts";
 import * as TessMachineSetupServiceModule from "./TessMachineSetupService.ts";
+import * as TessBrainService from "./TessBrainService.ts";
+import * as TessConnectorService from "./TessConnectorService.ts";
 import * as TessHttp from "./http.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TessNotificationService from "./TessNotificationService.ts";
@@ -200,6 +216,26 @@ const layerFacePassIdentity = Layer.succeed(
       }),
   }),
 );
+const testRoleModels = (
+  brain: Omit<TessRuntimeEffectiveRoleModel, "inherited">,
+  overrides: Partial<Omit<TessRuntimeRoleModels, "brain">> = {},
+): TessRuntimeRoleModels => {
+  const inherited = { ...brain, inherited: true };
+  return {
+    brain: { ...brain, inherited: false },
+    dreaming: overrides.dreaming ?? inherited,
+    selfImprovementScout: overrides.selfImprovementScout ?? inherited,
+    selfImprovementResearcher: overrides.selfImprovementResearcher ?? inherited,
+    selfImprovementReviewer: overrides.selfImprovementReviewer ?? inherited,
+    evalJudge: overrides.evalJudge ?? inherited,
+  };
+};
+
+const testBrainCore = {
+  providerMode: "openai-compatible" as const,
+  providerInstanceId: "",
+  model: "test-model",
+};
 
 const layerAuth = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
   Layer.mock(EnvironmentAuth.EnvironmentAuth)({
@@ -340,6 +376,9 @@ const layerProvider = (replies: ReadonlyArray<Reply>) =>
 
 type StreamEvent = Record<string, unknown> & { readonly type: string };
 
+const decodeConnectorList = Schema.decodeUnknownSync(TessConnectorListResponse);
+const decodeConnectorMutation = Schema.decodeUnknownSync(TessConnectorMutationResponse);
+
 /** Reads `data:` frames from a turn response, one call at a time. */
 const readSse = (response: Response) => {
   const reader = response.body!.getReader();
@@ -413,6 +452,55 @@ const withServer = <A, E>(
           Effect.succeed({ inactivityTimeoutMs: 900_000, endPromptGraceMs: 25_000 }),
         ),
       ),
+      Layer.provideMerge(
+        Layer.mock(TessBrainService.TessBrainService)({
+          catalog: Effect.succeed({
+            brain: {
+              providerMode: "openai-compatible",
+              providerInstanceId: "",
+              model: "test-model",
+              automatic: false,
+            },
+            roleModels: testRoleModels(testBrainCore),
+            providers: [],
+          }),
+          setBrain: (selection) =>
+            Effect.succeed({
+              brain: {
+                providerMode: selection.providerMode,
+                providerInstanceId: selection.providerInstanceId ?? "",
+                model: selection.model ?? "test-model",
+                automatic: false,
+              },
+              roleModels: testRoleModels(testBrainCore),
+              providers: [],
+            }),
+          setRoleModel: (request) =>
+            Effect.succeed({
+              brain: {
+                providerMode: "openai-compatible",
+                providerInstanceId: "",
+                model: "test-model",
+                automatic: false,
+              },
+              roleModels: testRoleModels(
+                testBrainCore,
+                request.selection === null
+                  ? {}
+                  : {
+                      [request.role]: {
+                        providerMode: "subscription-cli" as const,
+                        providerInstanceId: request.selection.instanceId,
+                        model: request.selection.model,
+                        inherited: false,
+                      },
+                    },
+              ),
+              providers: [],
+            }),
+          resolveConfig: (config) => Effect.succeed(config),
+        }),
+      ),
       Layer.provide(
         TessSubscriptionAdapter.layerWithDriver({
           describe: () =>
@@ -435,6 +523,7 @@ const withServer = <A, E>(
         ServerSettings.layerTest({
           tessRuntime: {
             enabled: input.enabled ?? true,
+            providerMode: "openai-compatible",
             baseUrl: "https://api.test/v1",
             model: "test-model",
             fastModel: "test-fast-model",
@@ -450,6 +539,7 @@ const withServer = <A, E>(
       Layer.provideMerge(layerEntityTest(directory)),
       Layer.provideMerge(TessEntityAuthService.layerWithStateDir(directory)),
       Layer.provideMerge(layerRuntime),
+      Layer.provideMerge(TessConnectorService.layerTest()),
       Layer.provideMerge(
         makeTessRuntimeTestSupport(
           input.activity === undefined ? undefined : { activity: input.activity },
@@ -461,7 +551,7 @@ const withServer = <A, E>(
       Layer.provideMerge(
         input.unauthenticated === true
           ? layerUnauthenticated
-          : layerAuth(input.scopes ?? [AuthOrchestrationOperateScope]),
+          : layerAuth(input.scopes ?? [AuthOrchestrationOperateScope, AuthSettingsWriteScope]),
       ),
       Layer.provideMerge(layerProvider(input.replies)),
       // Entity routes capture host services at layer build; the peer/pair/tailscale paths
@@ -676,6 +766,107 @@ describe("Tess runtime routes", () => {
     ),
   );
 
+  it.effect("reads Tess's brain catalog through its route", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() => call(TESS_RUNTIME_BRAIN_PATH));
+        expect(response.status).toBe(200);
+        expect(yield* Effect.promise(() => response.json())).toEqual({
+          brain: {
+            providerMode: "openai-compatible",
+            providerInstanceId: "",
+            model: "test-model",
+            automatic: false,
+          },
+          roleModels: testRoleModels(testBrainCore),
+          providers: [],
+        });
+      }),
+    ),
+  );
+
+  it.effect("saves Tess's brain through its route", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() =>
+          postJson(
+            TESS_RUNTIME_BRAIN_PATH,
+            {
+              providerMode: "subscription-cli",
+              providerInstanceId: "claude-main",
+              model: "claude-haiku-5-5",
+            },
+            call,
+          ),
+        );
+        expect(response.status).toBe(200);
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({
+          brain: {
+            providerMode: "subscription-cli",
+            providerInstanceId: "claude-main",
+            model: "claude-haiku-5-5",
+            automatic: false,
+          },
+        });
+      }),
+    ),
+  );
+
+  it.effect("saves and clears a Tess role model through its route", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() =>
+          postJson(
+            TESS_RUNTIME_ROLE_MODELS_PATH,
+            {
+              role: "selfImprovementScout",
+              selection: {
+                instanceId: "opencode-main",
+                model: "opencode/deepseek-v4.1-flash-free",
+              },
+            },
+            call,
+          ),
+        );
+        expect(response.status).toBe(200);
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({
+          roleModels: {
+            selfImprovementScout: {
+              providerMode: "subscription-cli",
+              providerInstanceId: "opencode-main",
+              model: "opencode/deepseek-v4.1-flash-free",
+              inherited: false,
+            },
+          },
+        });
+
+        const cleared = yield* Effect.promise(() =>
+          postJson(
+            TESS_RUNTIME_ROLE_MODELS_PATH,
+            { role: "selfImprovementScout", selection: null },
+            call,
+          ),
+        );
+        expect(cleared.status).toBe(200);
+        expect(yield* Effect.promise(() => cleared.json())).toMatchObject({
+          roleModels: {
+            selfImprovementScout: {
+              providerMode: "openai-compatible",
+              providerInstanceId: "",
+              model: "test-model",
+              inherited: true,
+            },
+          },
+        });
+
+        const invalid = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_ROLE_MODELS_PATH, { role: "planner", selection: null }, call),
+        );
+        expect(invalid.status).toBe(400);
+      }),
+    ),
+  );
+
   it.effect("allows reads but refuses mutations for a read-only client", () =>
     withServer({ replies: [], scopes: [AuthOrchestrationReadScope] }, ({ call }) =>
       Effect.gen(function* () {
@@ -753,7 +944,7 @@ describe("Tess runtime routes", () => {
           ).toEqual(["Checking.", "It is 3:15 PM."]);
           expect(events.at(-1)).toMatchObject({
             type: "done",
-            model: "test-fast-model",
+            model: "test-model",
             outcome: "completed",
             metrics: { firstSentenceMs: expect.any(Number) },
           });
@@ -906,7 +1097,7 @@ describe("Tess runtime routes", () => {
           );
           // "Hi" is a simple utterance, so the fast route answers it with the fast model.
           expect(traces).toMatchObject({
-            traces: [{ meta: { model: "test-fast-model", outcome: "completed" } }],
+            traces: [{ meta: { model: "test-model", outcome: "completed" } }],
           });
           expect((yield* fs.readFileString(tracesPath)).trim().split("\n")).toHaveLength(1);
 
@@ -1449,6 +1640,295 @@ describe("Tess runtime routes", () => {
           ),
         );
         expect(replayed.status).toBe(403);
+      }),
+    ),
+  );
+
+  it.effect("refuses unauthenticated connector access before reading connector state", () =>
+    withServer({ replies: [], unauthenticated: true }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() => call(TESS_RUNTIME_CONNECTORS_PATH));
+        expect(response.status).toBe(401);
+        expect(yield* Effect.promise(() => response.json())).toEqual({ error: "unauthorized" });
+      }),
+    ),
+  );
+
+  it.effect("requires settings write scope to authorize a connector", () =>
+    withServer({ replies: [], scopes: [AuthOrchestrationOperateScope] }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_CONNECTOR_AUTHORIZE_PATH, { id: "github", secrets: {} }, call),
+        );
+        expect(response.status).toBe(403);
+        expect(yield* Effect.promise(() => response.json())).toEqual({ error: "scope_required" });
+      }),
+    ),
+  );
+
+  it.effect("rejects malformed connector payloads and streams connector lifecycle events", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const malformed = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_CONNECTORS_PATH, { presetId: "github", enabled: "yes" }, call),
+        );
+        expect(malformed.status).toBe(400);
+        expect(yield* Effect.promise(() => malformed.json())).toEqual({
+          error: "invalid_request",
+        });
+
+        const incomplete = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_CONNECTORS_PATH, {}, call),
+        );
+        expect(incomplete.status).toBe(400);
+        expect(yield* Effect.promise(() => incomplete.json())).toMatchObject({
+          error: "invalid_request",
+        });
+
+        const eventsResponse = yield* Effect.promise(() =>
+          call(`${TESS_RUNTIME_CONNECTORS_PATH}/events`),
+        );
+        expect(eventsResponse.status).toBe(200);
+        expect(eventsResponse.headers.get("content-type")).toContain("text/event-stream");
+        yield* Effect.promise(() => eventsResponse.body?.cancel() ?? Promise.resolve());
+      }),
+    ),
+  );
+
+  it.effect("manages Tess connectors without exposing credential material", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const empty = yield* Effect.promise(() => call(TESS_RUNTIME_CONNECTORS_PATH));
+        expect(empty.status).toBe(200);
+        const emptyBody = decodeConnectorList(yield* Effect.promise(() => empty.json()));
+        expect(emptyBody.connectors).toEqual([]);
+        expect(emptyBody.catalog.map((entry) => entry.presetId)).toEqual([
+          "filesystem",
+          "github",
+          "brave-search",
+        ]);
+
+        const addedFile = decodeConnectorMutation(
+          yield* Effect.promise(() =>
+            postJson(
+              TESS_RUNTIME_CONNECTORS_PATH,
+              { presetId: "filesystem", filesystemRoots: ["/notes", "/notes"] },
+              call,
+            ).then((response) => response.json()),
+          ),
+        );
+        expect(addedFile.connector).toMatchObject({
+          id: "filesystem",
+          authorization: "not_required",
+          enabled: true,
+        });
+        expect(addedFile.connector.args).toEqual([
+          "-y",
+          "@modelcontextprotocol/server-filesystem",
+          "/notes",
+        ]);
+
+        const scoped = decodeConnectorMutation(
+          yield* Effect.promise(() =>
+            postJson(
+              TESS_RUNTIME_CONNECTOR_SCOPE_PATH,
+              {
+                id: "filesystem",
+                capabilities: ["read"],
+                toolAllowlist: ["read_file"],
+                filesystemRoots: ["/notes/review"],
+              },
+              call,
+            ).then((response) => response.json()),
+          ),
+        );
+        expect(scoped.connector.args).toEqual([
+          "-y",
+          "@modelcontextprotocol/server-filesystem",
+          "/notes/review",
+        ]);
+
+        yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_CONNECTORS_PATH, { presetId: "github" }, call).then((response) =>
+            response.json(),
+          ),
+        );
+        const authorized = decodeConnectorMutation(
+          yield* Effect.promise(() =>
+            postJson(
+              TESS_RUNTIME_CONNECTOR_AUTHORIZE_PATH,
+              { id: "github", secrets: { token: "github-secret" } },
+              call,
+            ).then((response) => response.json()),
+          ),
+        );
+        expect(authorized.connector).toMatchObject({
+          id: "github",
+          authorization: "authorized",
+          authConfigured: true,
+        });
+        expect(JSON.stringify(authorized)).not.toContain("github-secret");
+
+        const disabled = decodeConnectorMutation(
+          yield* Effect.promise(() =>
+            postJson(
+              TESS_RUNTIME_CONNECTOR_ENABLED_PATH,
+              { id: "github", enabled: false },
+              call,
+            ).then((response) => response.json()),
+          ),
+        );
+        expect(disabled.connector.enabled).toBe(false);
+
+        yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_CONNECTOR_REMOVE_PATH, { id: "github" }, call).then((response) =>
+            response.json(),
+          ),
+        );
+        const listed = decodeConnectorList(
+          yield* Effect.promise(() =>
+            call(TESS_RUNTIME_CONNECTORS_PATH).then((response) => response.json()),
+          ),
+        );
+        expect(listed.connectors.map((connector) => connector.id)).toEqual(["filesystem"]);
+      }),
+    ),
+  );
+  it.effect("refuses unauthenticated connector access before reading connector state", () =>
+    withServer({ replies: [], unauthenticated: true }, ({ call }) =>
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() => call(TESS_RUNTIME_CONNECTORS_PATH));
+        expect(response.status).toBe(401);
+        expect(yield* Effect.promise(() => response.json())).toEqual({ error: "unauthorized" });
+      }),
+    ),
+  );
+
+  it.effect("rejects malformed connector payloads and streams connector lifecycle events", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const malformed = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_CONNECTORS_PATH, { presetId: "github", enabled: "yes" }, call),
+        );
+        expect(malformed.status).toBe(400);
+        expect(yield* Effect.promise(() => malformed.json())).toEqual({
+          error: "invalid_request",
+        });
+
+        const incomplete = yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_CONNECTORS_PATH, {}, call),
+        );
+        expect(incomplete.status).toBe(400);
+        expect(yield* Effect.promise(() => incomplete.json())).toMatchObject({
+          error: "invalid_request",
+        });
+
+        const eventsResponse = yield* Effect.promise(() =>
+          call(`${TESS_RUNTIME_CONNECTORS_PATH}/events`),
+        );
+        expect(eventsResponse.status).toBe(200);
+        expect(eventsResponse.headers.get("content-type")).toContain("text/event-stream");
+        yield* Effect.promise(() => eventsResponse.body?.cancel() ?? Promise.resolve());
+      }),
+    ),
+  );
+
+  it.effect("manages Tess connectors without exposing credential material", () =>
+    withServer({ replies: [] }, ({ call }) =>
+      Effect.gen(function* () {
+        const empty = yield* Effect.promise(() => call(TESS_RUNTIME_CONNECTORS_PATH));
+        expect(empty.status).toBe(200);
+        const emptyBody = decodeConnectorList(yield* Effect.promise(() => empty.json()));
+        expect(emptyBody.connectors).toEqual([]);
+        expect(emptyBody.catalog.map((entry) => entry.presetId)).toEqual([
+          "filesystem",
+          "github",
+          "brave-search",
+        ]);
+
+        const addedFile = decodeConnectorMutation(
+          yield* Effect.promise(() =>
+            postJson(
+              TESS_RUNTIME_CONNECTORS_PATH,
+              { presetId: "filesystem", filesystemRoots: ["/notes", "/notes"] },
+              call,
+            ).then((response) => response.json()),
+          ),
+        );
+        expect(addedFile.connector).toMatchObject({
+          id: "filesystem",
+          authorization: "not_required",
+          enabled: true,
+        });
+        expect(addedFile.connector.args).toEqual([
+          "-y",
+          "@modelcontextprotocol/server-filesystem",
+          "/notes",
+        ]);
+
+        const scoped = decodeConnectorMutation(
+          yield* Effect.promise(() =>
+            postJson(
+              TESS_RUNTIME_CONNECTOR_SCOPE_PATH,
+              {
+                id: "filesystem",
+                capabilities: ["read"],
+                toolAllowlist: ["read_file"],
+                filesystemRoots: ["/notes/review"],
+              },
+              call,
+            ).then((response) => response.json()),
+          ),
+        );
+        expect(scoped.connector.args).toEqual([
+          "-y",
+          "@modelcontextprotocol/server-filesystem",
+          "/notes/review",
+        ]);
+
+        yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_CONNECTORS_PATH, { presetId: "github" }, call).then((response) =>
+            response.json(),
+          ),
+        );
+        const authorized = decodeConnectorMutation(
+          yield* Effect.promise(() =>
+            postJson(
+              TESS_RUNTIME_CONNECTOR_AUTHORIZE_PATH,
+              { id: "github", secrets: { token: "github-secret" } },
+              call,
+            ).then((response) => response.json()),
+          ),
+        );
+        expect(authorized.connector).toMatchObject({
+          id: "github",
+          authorization: "authorized",
+          authConfigured: true,
+        });
+        expect(JSON.stringify(authorized)).not.toContain("github-secret");
+
+        const disabled = decodeConnectorMutation(
+          yield* Effect.promise(() =>
+            postJson(
+              TESS_RUNTIME_CONNECTOR_ENABLED_PATH,
+              { id: "github", enabled: false },
+              call,
+            ).then((response) => response.json()),
+          ),
+        );
+        expect(disabled.connector.enabled).toBe(false);
+
+        yield* Effect.promise(() =>
+          postJson(TESS_RUNTIME_CONNECTOR_REMOVE_PATH, { id: "github" }, call).then((response) =>
+            response.json(),
+          ),
+        );
+        const listed = decodeConnectorList(
+          yield* Effect.promise(() =>
+            call(TESS_RUNTIME_CONNECTORS_PATH).then((response) => response.json()),
+          ),
+        );
+        expect(listed.connectors.map((connector) => connector.id)).toEqual(["filesystem"]);
       }),
     ),
   );

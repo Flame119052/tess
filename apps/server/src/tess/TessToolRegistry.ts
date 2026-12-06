@@ -27,25 +27,25 @@ import { TessKernelService } from "./TessKernelService.ts";
 import { TessMindService } from "./mind/TessMindService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 
-export class TessToolNotFoundError extends Schema.TaggedError<TessToolNotFoundError>()(
-  "TessToolNotFoundError",
-  {
-    toolName: Schema.String,
-  },
-) {
+export class TessToolNotFoundError extends Schema.TaggedError<
+  TessToolNotFoundError,
+  { readonly brand: unique symbol }
+>()("TessToolNotFoundError", {
+  toolName: Schema.String,
+}) {
   override get message(): string {
     return `Tess tool "${this.toolName}" is not registered.`;
   }
 }
 
-export class TessToolExecutionError extends Schema.TaggedError<TessToolExecutionError>()(
-  "TessToolExecutionError",
-  {
-    toolName: Schema.String,
-    detail: Schema.String,
-    cause: Schema.optional(Schema.Defect()),
-  },
-) {
+export class TessToolExecutionError extends Schema.TaggedError<
+  TessToolExecutionError,
+  { readonly brand: unique symbol }
+>()("TessToolExecutionError", {
+  toolName: Schema.String,
+  detail: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
+}) {
   override get message(): string {
     return `Tess tool "${this.toolName}" failed: ${this.detail}`;
   }
