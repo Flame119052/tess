@@ -1,5 +1,4 @@
 import { describe, expect, it } from "@effect/vitest";
-import * as Context from "effect/Context";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodePath from "@effect/platform-node/NodePath";

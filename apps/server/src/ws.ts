@@ -1499,7 +1499,6 @@ export const layerWsRpc = (
         );
       });
       const identityVerification = yield* IdentityVerification.IdentityVerificationService;
-      const hostEnvironment = yield* HostProcess.Environment;
       const secretResolver = yield* SecretResolver.SecretResolver;
       const peerLinks = yield* PeerLinks.PeerLinks;
       const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;

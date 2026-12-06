@@ -670,6 +670,17 @@ const make = Effect.gen(function* () {
         });
         if (adaptedAudio !== undefined) return adaptedAudio;
       }
+      if (isExternalMlxTtsEngine(definition.engine)) {
+        return yield* synthesizeWithExpressiveEngine(definition, {
+          text,
+          voiceId,
+          rate,
+          ...(settings.ttsDirectionEnabled && request.direction !== undefined
+            ? { direction: request.direction }
+            : {}),
+        });
+      }
+
       const installedModelPath =
         definition.engine === "system" || !definition.modelFile
           ? undefined

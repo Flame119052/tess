@@ -39,7 +39,6 @@ import * as Ref from "effect/Ref";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Queue from "effect/Queue";
-import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import {

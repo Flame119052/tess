@@ -3,7 +3,6 @@ import {
   TessPeerModelStreamEvent,
   type TessPeerModelStreamRequest,
   type TessRuntimeConfig,
-  type TessRuntimeProviderMode,
   type TessTraceMessage,
 } from "@t3tools/contracts";
 import { decideTessModelPlacement } from "@t3tools/shared/tessModelPlacement";
