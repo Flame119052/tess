@@ -557,7 +557,11 @@ export const TessEntityLiveState = Schema.Struct({
 export type TessEntityLiveState = typeof TessEntityLiveState.Type;
 
 export const TessEntityMigrationPolicy = Schema.Struct({
-  /** Preferred always-on standby. Null keeps failover open to every approved voter. */
+  /**
+   * Preferred always-on standby. Null keeps failover open to every approved voter; for
+   * connector-secret sync the single other approved voter is then the implicit failover
+   * host, and with two or more no secrets sync until a failover machine is picked.
+   */
   failoverHostId: Schema.NullOr(TessEntityHostId).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -739,6 +743,9 @@ export const TessEntityStatus = Schema.Struct({
   // Count of divergent offline settings/kernel copies the merge could not take
   // (committed wins); the discarded copies are kept on the active host.
   offlineMergeConflicts: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  // Set when connector secrets sync nowhere because no failover host is configured and
+  // several approved voters make the target ambiguous.
+  failoverSecretsWarning: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type TessEntityStatus = typeof TessEntityStatus.Type;
 

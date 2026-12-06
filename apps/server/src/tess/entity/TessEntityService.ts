@@ -533,6 +533,20 @@ export const make = Effect.fn("TessEntityService.make")(function* (
     };
   };
 
+  // The sync target for connector secrets: the configured failover host, or — when none is
+  // configured and exactly one other approved voter exists — that voter, which is the only
+  // standby a two-machine setup can fail over to. Returns null when the target is ambiguous.
+  const secretSyncFailoverHostId = (state: TessEntityStoredState): string | null => {
+    if (state.policy.failoverHostId !== null) return state.policy.failoverHostId;
+    const otherApprovedVoters = state.hosts.filter(
+      (host) =>
+        host.hostId !== config.localHost.hostId &&
+        state.membership.voters.includes(host.hostId) &&
+        tessEntityMachineReady(host.machineSetup),
+    );
+    return otherApprovedVoters.length === 1 ? otherApprovedVoters[0]!.hostId : null;
+  };
+
   const statusFrom = (state: TessEntityStoredState, nowMs: number): TessEntityStatus => {
     const leaseLive =
       state.lease !== null &&
@@ -573,7 +587,21 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       Ref.get(heartbeatErrorRef),
     ]);
     const offlineMergeConflicts = (yield* Ref.get(offlineMergeConflictsRef)).length;
-    const status = { ...statusFrom(state, nowMs), offlineMergeConflicts };
+    const ambiguousFailover =
+      state.policy.failoverHostId === null &&
+      state.hosts.filter(
+        (host) =>
+          host.hostId !== config.localHost.hostId &&
+          state.membership.voters.includes(host.hostId) &&
+          tessEntityMachineReady(host.machineSetup),
+      ).length > 1;
+    const status = {
+      ...statusFrom(state, nowMs),
+      offlineMergeConflicts,
+      failoverSecretsWarning: ambiguousFailover
+        ? "failover without connector secrets: pick a failover machine"
+        : null,
+    };
     if (
       status.localRole === "active" &&
       status.lease !== null &&
@@ -1863,7 +1891,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       (host) =>
         sendReplicationTo(host, change?.sequence).pipe(
           Effect.tap(() =>
-            host.hostId === refreshed.policy.failoverHostId &&
+            host.hostId === secretSyncFailoverHostId(refreshed) &&
             refreshed.membership.voters.includes(host.hostId) &&
             tessEntityMachineReady(host.machineSetup)
               ? syncConnectorSecrets(host)

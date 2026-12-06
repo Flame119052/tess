@@ -619,6 +619,53 @@ describe("TessEntityService", () => {
     ),
   );
 
+  it.effect(
+    "syncs secrets to the single other approved voter when no failover host is configured",
+    () =>
+      withCluster((cluster) =>
+        Effect.gen(function* () {
+          const imac = cluster.byId("imac");
+          const vps = cluster.byId("vps");
+          yield* activateImac(cluster);
+          yield* imac.service.setMembership({ voters: ["imac", "vps"] });
+          const connectorSecret = {
+            secretName: "tess-runtime-YXBpS2V5",
+            valueBase64: Buffer.from("test-openai-key", "utf8").toString("base64"),
+          } satisfies TessEntityConnectorSecret;
+          yield* Ref.set(imac.provider.connectorSecrets, [connectorSecret]);
+
+          yield* imac.service.heartbeatNow;
+
+          expect(yield* Ref.get(vps.provider.connectorSecrets)).toEqual([connectorSecret]);
+          expect((yield* imac.service.getStatus).failoverSecretsWarning ?? null).toBeNull();
+        }),
+      ),
+  );
+
+  it.effect("syncs secrets nowhere and warns when failover is ambiguous", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        const vps = cluster.byId("vps");
+        const dell = cluster.byId("dell");
+        yield* activateImac(cluster);
+        const connectorSecret = {
+          secretName: "tess-runtime-YXBpS2V5",
+          valueBase64: Buffer.from("test-openai-key", "utf8").toString("base64"),
+        } satisfies TessEntityConnectorSecret;
+        yield* Ref.set(imac.provider.connectorSecrets, [connectorSecret]);
+
+        yield* imac.service.heartbeatNow;
+
+        expect(yield* Ref.get(vps.provider.connectorSecrets)).toEqual([]);
+        expect(yield* Ref.get(dell.provider.connectorSecrets)).toEqual([]);
+        expect((yield* imac.service.getStatus).failoverSecretsWarning).toContain(
+          "pick a failover machine",
+        );
+      }),
+    ),
+  );
+
   it.effect("keeps Tess on the source and surfaces a failed connector-secret handoff", () =>
     withCluster(
       (cluster) =>
