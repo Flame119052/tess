@@ -57,7 +57,7 @@ No. T3 Code focuses on frontier coding agents.
 
 No. Code and prompts go directly from your machine to your chosen provider. Remote traffic goes directly between your client and host over the route you configured (LAN, Tailscale, SSH forwarding, or your HTTPS endpoint).
 
-T3 Code sends basic product usage events (provider, model, token totals—no prompts or file contents). Disable with `T3CODE_TELEMETRY_ENABLED=false` or `DO_NOT_TRACK=1`. See [Product usage data](./telemetry.md).
+This build sends no usage events at all. See [Data and privacy](./telemetry.md).
 
 ## Worktrees are eating my disk. How do I clean them up?
 
