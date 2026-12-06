@@ -190,16 +190,16 @@ The fork release also includes the Linux server archive and AppImage.
 "Update everything" on the Mac moves every machine here that is behind, and each machine's own row in the update
 dialog does the same for that machine. A machine updates in whichever of these ways applies:
 
-| How the server runs                                            | What updates it                                                                    |
-| -------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| The desktop app's own backend (the iMac)                       | the desktop app's update, on its track                                             |
-| omarchy's desktop app                                          | `tess-omarchy-update --install-and-restart`, named by `T3CODE_SELF_UPDATE_COMMAND` |
-| `tess service install` — the unit runs `t3 __service-launcher` | T3 Code's service launcher, which restarts the server itself                       |
-| Any other install that sets `T3CODE_SELF_UPDATE_COMMAND`       | that command, after T3 Code stages the release and points `tess` at it             |
-| Anything else                                                  | nothing: the row says "needs a manual update" and why                              |
+| How the server runs                                                                   | What updates it                                                                    |
+| ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| The desktop app's own backend (the iMac)                                              | the desktop app's update, on its track                                             |
+| omarchy's desktop app                                                                 | `tess-omarchy-update --install-and-restart`, named by `T3CODE_SELF_UPDATE_COMMAND` |
+| `tess service install` on Linux — the unit runs `~/.tess/bin/tess __service-launcher` | T3 Code's service launcher, which restarts the server itself                       |
+| Any other install that sets `T3CODE_SELF_UPDATE_COMMAND`                              | that command, after T3 Code stages the release and points `tess` at it             |
+| Anything else                                                                         | nothing: the row says "needs a manual update" and why                              |
 
 `T3CODE_SELF_UPDATE_COMMAND` is for an install T3 Code cannot restart by itself, such as a hand-written unit that
-runs `~/.local/bin/t3` directly. T3 Code downloads and verifies the release, moves the `tess` launcher to it, runs the
+runs `~/.local/bin/tess` directly. T3 Code downloads and verifies the release, moves the `tess` launcher to it, runs the
 command with the version as its last argument, and the app that reconnects is what proves the new version came up.
 The command must restart the service, e.g. `systemctl --user --no-block restart t3code.service`. Machines on another
 track or on a preview build still skip, with the reason on the row.
@@ -220,8 +220,9 @@ track or on a preview build still skip, with the reason on the row.
   without it a remote update fetches upstream's server archive, which has no fork version) and runs the app with `Restart=on-failure`: an OOM kill or a crash brings it
   back within seconds, quitting the app (exit 0) stays quit, and a remote update runs
   `tess-omarchy-update --install-and-restart <version>` so the machine swaps `current` and restarts into that exact
-  release. `tess-omarchy-update` is not inside the release, so it is installed by hand: copy it to
-  `~/.local/bin/tess-omarchy-update` after changing it here.
+  release. Copy the updated script to `~/.local/bin/tess-omarchy-update` before installing the first release with a
+  `tess` executable. It writes the unit for the executable in the selected AppImage and can still select an older
+  AppImage with a `t3code` executable.
 
 ## Providers
 
