@@ -112,7 +112,7 @@ When `maxRuntimeMode` is set, users cannot modify provider launch settings (`bin
 - `browserCookieImport: false`: Disables importing cookies from other browsers.
 - `previewTunnel: false`: Disables remote `localhost` tunneling and port forwarding (streams tabs instead).
 - `worktreeLayoutCommands: false`: Disables `t3.json` `worktreeLayout` `create`/`remove` commands.
-- `telemetry: false`: Disables product usage data and connection tracing for the server, desktop app, and server-opened browsers (does not control `app.t3.codes` or mobile).
+- `telemetry: false`: Kept so older policy files still load. This build sends no product usage data or connection traces, so it switches nothing off; see [Data and privacy](../fork/data-and-privacy.md).
 
 ### Providers
 

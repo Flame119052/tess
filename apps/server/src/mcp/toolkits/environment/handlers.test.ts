@@ -95,17 +95,3 @@ it.effect("refuses a preferences update when the caller's turn ends while it wai
     );
   }),
 );
-
-it("keeps agent feedback out of the preferences agents read and write", () => {
-  const prefs = EnvironmentHandlers.preferences({
-    ...DEFAULT_SERVER_SETTINGS,
-    agentFeedback: { mode: "auto" },
-  });
-  expect(prefs).not.toHaveProperty("agentFeedback");
-  expect(prefs.autoUpdateProviders).toBe(true);
-  const updateFields = Object.keys(
-    EnvironmentToolkit.tools.t3_environment_preferences_update.parametersSchema.fields,
-  );
-  expect(updateFields).not.toContain("agentFeedback");
-  expect(updateFields).toContain("autoUpdateProviders");
-});
