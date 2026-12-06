@@ -139,7 +139,7 @@ export function TessMachinesSettings() {
       const credential = (await navigator.credentials.create({
         publicKey: {
           challenge: challengeBytes,
-          rp: { name: "T3 Code", id: relyingPartyId },
+          rp: { name: "Tess", id: relyingPartyId },
           user: {
             id: crypto.getRandomValues(new Uint8Array(32)),
             name: "tess-owner",
@@ -254,7 +254,7 @@ export function TessMachinesSettings() {
               message:
                 payload.install?.message ??
                 gt(
-                  "Tess is not answering on that computer. Install and start T3 Code there, then pair again.",
+                  "Tess is not answering on that computer. Install and start Tess there, then pair again.",
                 ),
               ...(payload.install?.downloadUrl !== undefined
                 ? { downloadUrl: payload.install.downloadUrl }
@@ -383,9 +383,9 @@ export function TessMachinesSettings() {
           <T>
             Shutdown guarantees: macOS can delay termination and show the Tess handoff prompt, but
             the user or OS can still force quit. Windows can be asked to wait at query-session-end
-            and shows T3 Code as the blocking app; Electron cannot provide Tess's custom block
-            reason, and Windows may force the session closed. Linux uses a best-effort inhibitor
-            where the desktop honors it. No operating system guarantees a graceful handoff.
+            and shows Tess as the blocking app; Electron cannot provide Tess's custom block reason,
+            and Windows may force the session closed. Linux uses a best-effort inhibitor where the
+            desktop honors it. No operating system guarantees a graceful handoff.
           </T>
         </p>
       </SettingsSection>
@@ -449,24 +449,24 @@ export function TessMachinesSettings() {
                       <div className="mb-3 rounded-md border bg-background p-2">
                         <p>
                           {gt(
-                            "Install Tess on {hostName}: download T3 Code on that machine, install and start it there, then return here. Approving a machine installs or updates Tess there and downloads her local models.",
+                            "Install Tess on {hostName}: download Tess on that machine, install and start it there, then return here. Approving a machine installs or updates Tess there and downloads her local models.",
                             { hostName: node.hostName },
                           )}
                         </p>
                         <a
                           className="underline"
-                          href="https://github.com/pingdotgg/t3code/releases"
+                          href="https://github.com/Flame119052/tess/releases"
                           target="_blank"
                           rel="noreferrer"
                         >
-                          <T>Download T3 Code for that machine</T>
+                          <T>Download Tess for that machine</T>
                         </a>
                       </div>
                     ) : null}
                     <p>
                       <T>
-                        Pairing is confirmed on both machines. On the other computer, open T3 Code's
-                        Connections settings or run `t3 pair`, copy the pairing code, and enter it
+                        Pairing is confirmed on both machines. On the other computer, open Tess's
+                        Connections settings or run `tess pair`, copy the pairing code, and enter it
                         here. Approving a machine installs or updates Tess there and downloads her
                         local models.
                       </T>
@@ -505,7 +505,7 @@ export function TessMachinesSettings() {
                             target="_blank"
                             rel="noreferrer"
                           >
-                            <T>Download T3 Code for that machine</T>
+                            <T>Download Tess for that machine</T>
                           </a>
                         ) : null}
                       </div>

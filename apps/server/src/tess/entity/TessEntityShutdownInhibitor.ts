@@ -26,7 +26,7 @@ export class TessEntityShutdownInhibitor {
         "systemd-inhibit",
         [
           "--what=shutdown",
-          "--who=T3 Code",
+          "--who=Tess",
           "--why=Tess is active here and is moving her state to another computer",
           "--mode=delay",
           "sleep",

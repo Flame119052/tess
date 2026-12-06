@@ -2589,8 +2589,8 @@ const readEntityAudit = Effect.gen(function* () {
 
 /** Where to send a tailnet machine that has no Tess answering. */
 const installHint = (node: { readonly hostName: string; readonly platform: string }) => ({
-  message: `Tess is not answering on ${node.hostName}. Install and start T3 Code there, then pair again.`,
-  downloadUrl: "https://github.com/pingdotgg/t3code/releases",
+  message: `Tess is not answering on ${node.hostName}. Install and start Tess there, then pair again.`,
+  downloadUrl: "https://github.com/Flame119052/tess/releases",
   platform: node.platform,
 });
 
