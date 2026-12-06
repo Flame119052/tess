@@ -435,7 +435,7 @@ it.layer(layerTest)("makeAntigravityUsageProbe", (it) => {
           profileDirectory,
           authMethod: "oauth-personal",
           resolveExecutable,
-          readKeychainTokenFile: Effect.succeed(undefined),
+          readKeychainTokenFile: Effect.undefined,
         });
         const signedOutLimits = yield* personal.probe;
         expect(signedOutLimits.windows).toEqual([]);
