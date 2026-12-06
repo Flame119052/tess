@@ -44,7 +44,11 @@ APP="/Applications/$APP_NAME"
 APP_EXEC="$APP/Contents/MacOS/${APP_NAME:r}"
 BUNDLE_ID=codes.tess.app
 LEGACY_BUNDLE_ID=com.t3tools.t3code
-USERDATA="$HOME/.t3/userdata"
+if [[ -L "$HOME/.t3" || ! -e "$HOME/.t3" ]]; then
+  USERDATA="$HOME/.tess/userdata"
+else
+  USERDATA="$HOME/.t3/userdata"
+fi
 LOG="$STATE/tess-ship.log"
 PENDING="$STATE/pending"
 PREPARED="$STATE/prepared"
@@ -69,6 +73,11 @@ require_verified_logins() { # $1=installed bundle, $2=candidate bundle
         "$(plist "$1" CFBundleName)" == "$(plist "$2" CFBundleName)" &&
         "$(plist "$1" CFBundleExecutable)" == "$(plist "$2" CFBundleExecutable)" ]]; then
     return 0
+  fi
+  if [[ -d "$HOME/.t3" && ! -L "$HOME/.t3" && -d "$HOME/.tess" ]]; then
+    say "Both .t3 and .tess contain data. Tess left them in place and paused the update." | /usr/bin/tee -a "$LOG"
+    notify "Both .t3 and .tess contain data. Run tess-ship status before updating."
+    return 1
   fi
   [[ -f "$USERDATA/.safe-storage-verified" && ! -L "$USERDATA/.safe-storage-verified" ]] && return 0
   local message="Open Tess once on this version so it can move your saved logins, then quit again."
@@ -276,7 +285,7 @@ dispatch_release() {
     gh workflow enable fork-release.yml -R "$GH_REPO" >>"$LOG" 2>&1 || true
     say "turned the fork release workflow back on."
   fi
-  if gh workflow run fork-release.yml -R "$GH_REPO" --ref main -f version="$1" -f commit="$2" >>"$LOG" 2>&1; then
+  if gh workflow run fork-release.yml -R "$GH_REPO" --ref main -f version="$1" -f commit="$2" -f rename_guard="$1" >>"$LOG" 2>&1; then
     say "building $1 on GitHub. The Mac stages it by itself once it is published."
   else
     die "could not start the fork release. Details: $LOG"
@@ -323,10 +332,20 @@ api_releases() {
 api_tag() {
   /usr/bin/curl -fsSL --max-time 30 "https://api.github.com/repos/$GH_REPO/git/ref/tags/v$1"
 }
+download_asset_pair() { # $1=asset $2=version $3=dir
+  /usr/bin/curl -fsSL --max-time 900 -o "$3/$1" "https://github.com/$GH_REPO/releases/download/v$2/$1" &&
+    /usr/bin/curl -fsSL --max-time 30 -o "$3/$1.sha256" "https://github.com/$GH_REPO/releases/download/v$2/$1.sha256"
+}
+
 download_release() { # $1=version $2=dir
-  local asset="T3-Code-$1-arm64.zip"
-  /usr/bin/curl -fsSL --max-time 900 -o "$2/$asset" "https://github.com/$GH_REPO/releases/download/v$1/$asset" &&
-    /usr/bin/curl -fsSL --max-time 30 -o "$2/$asset.sha256" "https://github.com/$GH_REPO/releases/download/v$1/$asset.sha256"
+  local asset
+  for asset in "Tess-$1-arm64.zip" "T3-Code-$1-arm64.zip"; do
+    if download_asset_pair "$asset" "$1" "$2"; then
+      return 0
+    fi
+    rm -f "$2/$asset" "$2/$asset.sha256"
+  done
+  return 1
 }
 
 # $1 newer than $2, compared as numbers so 20261129.905 beats 20261128.2115.
@@ -361,9 +380,11 @@ for release in json.load(sys.stdin):
     if not match:
         continue
     names = {asset.get("name") for asset in release.get("assets") or []}
-    if f"T3-Code-{version}-arm64.zip" not in names:
-        continue
-    if f"T3-Code-{version}-arm64.zip.sha256" not in names:
+    tess_zip = f"Tess-{version}-arm64.zip"
+    legacy_zip = f"T3-Code-{version}-arm64.zip"
+    has_tess = tess_zip in names and f"{tess_zip}.sha256" in names
+    has_legacy = legacy_zip in names and f"{legacy_zip}.sha256" in names
+    if not (has_tess or has_legacy):
         continue
     key = tuple(int(part) for part in match.groups())
     if best is None or key > best[0]:
@@ -455,11 +476,20 @@ check_for_update() {
 
   local dir; dir=$(mktemp -d "$STATE/download.XXXXXXXX")
   RELEASE_DIR="$dir"
-  local asset="T3-Code-$candidate-arm64.zip" commit=""
+  local asset="" commit=""
   # Every failure removes the download: a refused update leaves nothing behind.
   if ! download_release "$candidate" "$dir"; then
     rm -rf "$dir"; RELEASE_DIR=""
     die "could not download $candidate; nothing was staged."
+  fi
+  if [[ -f "$dir/Tess-$candidate-arm64.zip" ]]; then
+    asset="Tess-$candidate-arm64.zip"
+  elif [[ -f "$dir/T3-Code-$candidate-arm64.zip" ]]; then
+    asset="T3-Code-$candidate-arm64.zip"
+  fi
+  if [[ -z "$asset" ]]; then
+    rm -rf "$dir"; RELEASE_DIR=""
+    die "the download for $candidate had neither a Tess nor a T3 Code update zip; nothing was staged."
   fi
   if ! (cd "$dir" && /usr/bin/shasum -a 256 -c "$asset.sha256") >>"$LOG" 2>&1; then
     rm -rf "$dir"; RELEASE_DIR=""

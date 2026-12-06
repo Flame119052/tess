@@ -415,6 +415,39 @@ describe("ElectronSafeStorage", () => {
     ),
   );
 
+  it.effect("does not migrate other logins with a wrong key of the expected length", () =>
+    withSafeStorage((baseDir) =>
+      Effect.gen(function* () {
+        const safeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const stateDir = path.join(baseDir, "userdata");
+        const catalogPath = path.join(stateDir, "connection-catalog.json");
+        const environmentsPath = path.join(stateDir, "saved-environments.json");
+        const keyPath = path.join(stateDir, ".safe-storage-key");
+        const encrypted = yield* safeStorage.encryptString("already migrated");
+        const originalKey = yield* fs.readFile(keyPath);
+        const wrongKey = Uint8Array.from(originalKey, (byte) => byte ^ 0xff);
+        const catalog = JSON.stringify({
+          encryptedCatalog: legacyElectronPayload("still legacy").toString("base64"),
+        });
+        const environments = JSON.stringify({
+          records: [{ encryptedBearerToken: Buffer.from(encrypted).toString("base64") }],
+        });
+        yield* fs.writeFile(keyPath, wrongKey);
+        yield* fs.writeFileString(catalogPath, catalog);
+        yield* fs.writeFileString(environmentsPath, environments);
+
+        yield* ElectronSafeStorage.migrateLegacyDocuments;
+
+        assert.equal(yield* fs.readFileString(catalogPath), catalog);
+        assert.equal(yield* fs.readFileString(environmentsPath), environments);
+        assert.isFalse(yield* fs.exists(path.join(stateDir, ".safe-storage-verified")));
+        assert.equal(electronSafeStorage.decryptString.mock.calls.length, 0);
+      }),
+    ),
+  );
+
   it.effect("retries a failed saved-login migration once in a launch and then stops", () =>
     withSafeStorage((baseDir) =>
       Effect.gen(function* () {
