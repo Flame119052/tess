@@ -121,6 +121,15 @@ interface MemoryProvider {
   readonly captureHook: Ref.Ref<
     ((call: number, state: TessEntityPortableState) => TessEntityPortableState) | null
   >;
+  readonly offlineMergeConflicts: Ref.Ref<
+    ReadonlyArray<{
+      readonly id: string;
+      readonly at: string;
+      readonly kind: "settings" | "kernelDatabase";
+      readonly sizeBytes: number;
+      readonly contentJson: string;
+    }>
+  >;
 }
 
 const makeMemoryProvider = (options?: {
@@ -133,6 +142,15 @@ const makeMemoryProvider = (options?: {
     const mode = yield* Ref.make<"active" | "standby" | "quiesced">("standby");
     const quiesceGate = options?.holdQuiesce === true ? yield* Deferred.make<void>() : null;
     const connectorSecrets = yield* Ref.make<ReadonlyArray<TessEntityConnectorSecret>>([]);
+    const offlineMergeConflicts = yield* Ref.make<
+      ReadonlyArray<{
+        readonly id: string;
+        readonly at: string;
+        readonly kind: "settings" | "kernelDatabase";
+        readonly sizeBytes: number;
+        readonly contentJson: string;
+      }>
+    >([]);
     const captureHook = yield* Ref.make<
       ((call: number, state: TessEntityPortableState) => TessEntityPortableState) | null
     >(null);
@@ -179,6 +197,30 @@ const makeMemoryProvider = (options?: {
         activate: Ref.set(mode, "active"),
         deactivate: Ref.set(mode, "standby"),
         exportConnectorSecrets: Ref.get(connectorSecrets),
+        recordOfflineMergeConflict: (input) =>
+          Ref.update(offlineMergeConflicts, (records) => {
+            const id = `${input.kind}:${input.contentJson.length}`;
+            return records.some((record) => record.id === id)
+              ? records
+              : [
+                  ...records,
+                  {
+                    id,
+                    at: input.at,
+                    kind: input.kind,
+                    sizeBytes: input.contentJson.length,
+                    contentJson: input.contentJson,
+                  },
+                ].slice(-5);
+          }),
+        listOfflineMergeConflicts: Ref.get(offlineMergeConflicts).pipe(
+          Effect.map((records) => records.map(({ contentJson: _drop, ...metadata }) => metadata)),
+        ),
+        readOfflineMergeConflict: (id) =>
+          Effect.map(
+            Ref.get(offlineMergeConflicts),
+            (records) => records.find((record) => record.id === id)?.contentJson ?? null,
+          ),
         importConnectorSecrets: (secrets) =>
           options?.failSecretImport === true
             ? Effect.fail(
@@ -198,6 +240,7 @@ const makeMemoryProvider = (options?: {
       connectorSecrets,
       failCapture,
       captureHook,
+      offlineMergeConflicts,
     } satisfies MemoryProvider;
   });
 
@@ -1131,7 +1174,12 @@ describe("TessEntityService", () => {
           });
           expect(response.accepted).toBe(true);
           // The divergent branch's settings lose to committed-wins; the discard is not silent.
-          expect((yield* imac.service.getStatus).offlineMergeConflicts).toBe(1);
+          const conflicts = (yield* imac.service.getStatus).offlineMergeConflicts ?? [];
+          expect(conflicts).toHaveLength(1);
+          expect(conflicts[0]).toMatchObject({ kind: "settings" });
+          expect(conflicts[0]!.sizeBytes).toBeGreaterThan(0);
+          const exported = yield* imac.service.exportOfflineMergeConflict(conflicts[0]!.id);
+          expect(exported?.contentJson).toContain("ttsRate");
           // What a standby pulls is what replication ships: it must carry the live settings,
           // never the merge-time capture that predates the concurrent write.
           const replicated = yield* imac.service.peerChangesSince(0);

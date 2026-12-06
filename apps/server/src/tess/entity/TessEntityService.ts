@@ -135,6 +135,25 @@ export class TessEntityStateProvider extends Context.Service<
     readonly importConnectorSecrets: (
       secrets: ReadonlyArray<TessEntityConnectorSecret>,
     ) => Effect.Effect<void, TessEntityStateProviderError>;
+    /** Persists one discarded divergent copy in a local-only folder inside the Tess home. */
+    readonly recordOfflineMergeConflict: (input: {
+      readonly at: string;
+      readonly sourceHostId: string;
+      readonly kind: "settings" | "kernelDatabase";
+      readonly contentJson: string;
+    }) => Effect.Effect<void, TessEntityStateProviderError>;
+    readonly listOfflineMergeConflicts: Effect.Effect<
+      ReadonlyArray<{
+        readonly id: string;
+        readonly at: string;
+        readonly kind: "settings" | "kernelDatabase";
+        readonly sizeBytes: number;
+      }>,
+      TessEntityStateProviderError
+    >;
+    readonly readOfflineMergeConflict: (
+      id: string,
+    ) => Effect.Effect<string | null, TessEntityStateProviderError>;
   }
 >()("t3/tess/entity/TessEntityService/TessEntityStateProvider") {}
 
@@ -147,6 +166,9 @@ export const layerEmptyStateProvider = Layer.succeed(
     activate: Effect.void,
     deactivate: Effect.void,
     exportConnectorSecrets: Effect.succeed([]),
+    recordOfflineMergeConflict: () => Effect.void,
+    listOfflineMergeConflicts: Effect.succeed([]),
+    readOfflineMergeConflict: () => Effect.succeed(null),
     importConnectorSecrets: () => Effect.void,
   }),
 );
@@ -374,6 +396,9 @@ export class TessEntityService extends Context.Service<
       changes: ReadonlyArray<TessEntityChange>,
       sender?: string,
     ) => Effect.Effect<void, TessEntityError | TessEntityStateProviderError>;
+    readonly exportOfflineMergeConflict: (
+      id: string,
+    ) => Effect.Effect<{ readonly contentJson: string } | null, TessEntityError>;
     readonly peerChangesSince: (
       sequence: number,
     ) => Effect.Effect<
@@ -476,16 +501,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   const heartbeatErrorRef = yield* Ref.make<string | null>(null);
   // Discarded divergent settings/kernel copies from offline merges, newest last.
   // Bounded: at most 5 records, each serialized content capped at 256 KiB.
-  const offlineMergeConflictsRef = yield* Ref.make<
-    ReadonlyArray<{
-      readonly at: string;
-      readonly sourceHostId: string;
-      readonly kind: "settings" | "kernelDatabase";
-      readonly contentJson: string | null;
-    }>
-  >([]);
-  const OFFLINE_MERGE_CONFLICT_LIMIT = 5;
-  const OFFLINE_MERGE_CONFLICT_CONTENT_BYTES = 256 * 1024;
+
   const secretHandoffReceivers = new Map<
     string,
     {
@@ -586,7 +602,9 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       Clock.currentTimeMillis,
       Ref.get(heartbeatErrorRef),
     ]);
-    const offlineMergeConflicts = (yield* Ref.get(offlineMergeConflictsRef)).length;
+    const offlineMergeConflicts = yield* provider.listOfflineMergeConflicts.pipe(
+      Effect.orElseSucceed(() => []),
+    );
     const ambiguousFailover =
       state.policy.failoverHostId === null &&
       state.hosts.filter(
@@ -1035,24 +1053,6 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       }
       merged = mergeTessEntityPortableStates(merged, change.state);
     }
-    if (discarded.length > 0) {
-      const at = yield* nowIso;
-      yield* Ref.update(offlineMergeConflictsRef, (records) =>
-        [
-          ...records,
-          ...discarded.map((entry) => {
-            const serialized = conflictJsonString(entry.content);
-            return {
-              at,
-              sourceHostId: batch.sourceHostId,
-              kind: entry.kind,
-              contentJson:
-                serialized.length <= OFFLINE_MERGE_CONFLICT_CONTENT_BYTES ? serialized : null,
-            };
-          }),
-        ].slice(-OFFLINE_MERGE_CONFLICT_LIMIT),
-      );
-    }
     if (encodePortableState(merged) === before) {
       return {
         accepted: true,
@@ -1091,6 +1091,20 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       ),
     );
     const change = yield* appendLocalState(recaptured);
+    if (discarded.length > 0) {
+      const at = yield* nowIso;
+      yield* Effect.forEach(
+        discarded,
+        (entry) =>
+          provider.recordOfflineMergeConflict({
+            at,
+            sourceHostId: batch.sourceHostId,
+            kind: entry.kind,
+            contentJson: conflictJsonString(entry.content),
+          }),
+        { concurrency: 1, discard: true },
+      ).pipe(Effect.orElseSucceed(() => null));
+    }
     return {
       accepted: true,
       mergedSequence: change.sequence,
@@ -2565,6 +2579,13 @@ export const make = Effect.fn("TessEntityService.make")(function* (
         yield* acceptChanges(changes, sender);
       },
     ),
+    exportOfflineMergeConflict: (id) =>
+      provider.readOfflineMergeConflict(id).pipe(
+        Effect.map((contentJson) => (contentJson === null ? null : { contentJson })),
+        Effect.mapError((error) =>
+          entityError("invalid_state", error.message, { hostId: config.localHost.hostId }),
+        ),
+      ),
     peerChangesSince: replicationPack,
     peerMergeOfflineChanges: applyOfflineMergeBatch,
     peerWriteLease: Effect.fn("TessEntityService.peerWriteLease")(function* (lease, sender) {

@@ -294,6 +294,9 @@ const runChild = async (options: ChildOptions) => {
     }),
     exportConnectorSecrets: Effect.succeed([]),
     importConnectorSecrets: () => Effect.void,
+    recordOfflineMergeConflict: () => Effect.void,
+    listOfflineMergeConflicts: Effect.succeed([]),
+    readOfflineMergeConflict: () => Effect.succeed(null),
   });
   const localUrl = `http://127.0.0.1:${options.port}`;
   const peerUrl = `http://127.0.0.1:${options.peerPort}`;

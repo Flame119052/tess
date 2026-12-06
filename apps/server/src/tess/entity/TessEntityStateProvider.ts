@@ -67,6 +67,7 @@ const HOME_FILE_LIMIT_BYTES = 8 * 1024 * 1024;
 
 const localOnlyHomeEntry = (name: string) =>
   name === "scratch" ||
+  name === ".tess-merge-conflicts" ||
   name === "node_modules" ||
   name === ".cache" ||
   name === ".DS_Store" ||
@@ -203,6 +204,74 @@ const conversationsWithPartialReplies = (
     conversation.updatedAt = reply.interruptedAt;
   }
   return next;
+};
+
+const MERGE_CONFLICT_DIR = ".tess-merge-conflicts";
+const MERGE_CONFLICT_KEEP = 5;
+const MERGE_CONFLICT_TOTAL_BYTES = 64 * 1024 * 1024;
+
+interface MergeConflictFile {
+  readonly id: string;
+  readonly at: string;
+  readonly sourceHostId: string;
+  readonly kind: "settings" | "kernelDatabase";
+  readonly sizeBytes: number;
+  readonly contentJson: string;
+}
+
+const mergeConflictDirFor = (homeRoot: string) => NodePath.join(homeRoot, MERGE_CONFLICT_DIR);
+
+const listMergeConflictFiles = (homeRoot: string): MergeConflictFile[] => {
+  const dir = mergeConflictDirFor(homeRoot);
+  let names: string[];
+  try {
+    names = NodeFS.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const records: MergeConflictFile[] = [];
+  for (const name of names) {
+    if (!name.endsWith(".json")) continue;
+    try {
+      records.push(JSON.parse(NodeFS.readFileSync(NodePath.join(dir, name), "utf8")));
+    } catch {
+      // A partially written conflict file is ignored, never fatal.
+    }
+  }
+  return records.sort((left, right) => left.at.localeCompare(right.at));
+};
+
+const writeMergeConflict = (
+  homeRoot: string,
+  input: Omit<MergeConflictFile, "id" | "sizeBytes">,
+) => {
+  const id = NodeCrypto.createHash("sha256")
+    .update(`${input.kind}:${input.contentJson}`)
+    .digest("hex");
+  const record: MergeConflictFile = { ...input, id, sizeBytes: input.contentJson.length };
+  NodeFS.mkdirSync(mergeConflictDirFor(homeRoot), { recursive: true, mode: 0o700 });
+  const file = NodePath.join(mergeConflictDirFor(homeRoot), `${id}.json`);
+  // De-dupe by content hash: a retried merge of the same branch records nothing twice.
+  if (!NodeFS.existsSync(file)) {
+    NodeFS.writeFileSync(file, JSON.stringify(record), { mode: 0o600 });
+  }
+  // Keep the newest five within a 64 MiB total budget.
+  const records = listMergeConflictFiles(homeRoot);
+  let total = records.reduce((sum, entry) => sum + entry.sizeBytes, 0);
+  const kept = records.slice(-MERGE_CONFLICT_KEEP);
+  for (const stale of records.slice(0, Math.max(0, records.length - MERGE_CONFLICT_KEEP))) {
+    NodeFS.rmSync(NodePath.join(mergeConflictDirFor(homeRoot), `${stale.id}.json`), {
+      force: true,
+    });
+    total -= stale.sizeBytes;
+  }
+  for (const entry of kept) {
+    if (total <= MERGE_CONFLICT_TOTAL_BYTES) break;
+    NodeFS.rmSync(NodePath.join(mergeConflictDirFor(homeRoot), `${entry.id}.json`), {
+      force: true,
+    });
+    total -= entry.sizeBytes;
+  }
 };
 
 /** The production bridge: runtime memory-in-motion, one consistent kernel database snapshot, and file-backed traces/archives. */
@@ -617,6 +686,35 @@ export const layerRuntimeStateProvider = Layer.effect(
       deactivate: runtime
         .setMigrationMode(true)
         .pipe(Effect.mapError((cause) => providerError("deactivate", cause))),
+      recordOfflineMergeConflict: (input) =>
+        Effect.try({
+          try: () => writeMergeConflict(tessHomeRootFor(config.baseDir), input),
+          catch: (cause) => providerError("capture", cause),
+        }),
+      listOfflineMergeConflicts: Effect.try({
+        try: () =>
+          listMergeConflictFiles(tessHomeRootFor(config.baseDir)).map(
+            ({ contentJson: _drop, sourceHostId: _source, ...metadata }) => metadata,
+          ),
+        catch: (cause) => providerError("capture", cause),
+      }),
+      readOfflineMergeConflict: (id) =>
+        Effect.try({
+          try: () => {
+            if (!/^[a-f0-9]{64}$/.test(id)) return null;
+            const file = NodePath.join(
+              mergeConflictDirFor(tessHomeRootFor(config.baseDir)),
+              `${id}.json`,
+            );
+            try {
+              const parsed = JSON.parse(NodeFS.readFileSync(file, "utf8")) as MergeConflictFile;
+              return parsed.contentJson;
+            } catch {
+              return null;
+            }
+          },
+          catch: (cause) => providerError("capture", cause),
+        }),
       exportConnectorSecrets: Effect.gen(function* () {
         const settings = yield* serverSettings.getSettings;
         const slots: Array<{ secretName: string; value: string }> = [];

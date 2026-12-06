@@ -43,6 +43,8 @@ export const TESS_ENTITY_TAILSCALE_PATH = "/api/tess/entity/tailscale";
 export const TESS_ENTITY_TAILSCALE_CONNECT_PATH = "/api/tess/entity/tailscale/connect";
 export const TESS_ENTITY_TAILSCALE_PAIR_PATH = "/api/tess/entity/tailscale/pair";
 export const TESS_ENTITY_POLICY_PATH = "/api/tess/entity/policy";
+export const TESS_ENTITY_OFFLINE_MERGE_CONFLICT_EXPORT_PATH =
+  "/api/tess/entity/offline-merge-conflict-export";
 export const TESS_ENTITY_HOST_APPROVE_PATH = "/api/tess/entity/host/approve";
 export const TESS_ENTITY_HOST_UNAPPROVE_PATH = "/api/tess/entity/host/unapprove";
 export const TESS_ENTITY_MEMBERSHIP_PATH = "/api/tess/entity/membership";
@@ -742,7 +744,16 @@ export const TessEntityStatus = Schema.Struct({
   policy: Schema.optionalKey(TessEntityMigrationPolicy),
   // Count of divergent offline settings/kernel copies the merge could not take
   // (committed wins); the discarded copies are kept on the active host.
-  offlineMergeConflicts: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  offlineMergeConflicts: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        at: Schema.String,
+        kind: Schema.Literals(["settings", "kernelDatabase"]),
+        sizeBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      }),
+    ),
+  ),
   // Set when connector secrets sync nowhere because no failover host is configured and
   // several approved voters make the target ambiguous.
   failoverSecretsWarning: Schema.optionalKey(Schema.NullOr(Schema.String)),

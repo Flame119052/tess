@@ -97,6 +97,7 @@ import {
   TESS_ENTITY_HOSTS_PATH,
   TESS_ENTITY_MOVE_PATH,
   TESS_ENTITY_PIN_PATH,
+  TESS_ENTITY_OFFLINE_MERGE_CONFLICT_EXPORT_PATH,
   TESS_ENTITY_POLICY_PATH,
   TESS_ENTITY_HOST_APPROVE_PATH,
   TESS_ENTITY_HOST_UNAPPROVE_PATH,
@@ -2157,6 +2158,33 @@ const entityPinRoute = (
     }).pipe(Effect.provide(hostServices)),
   );
 
+const entityOfflineMergeConflictExportRoute = (
+  entity: TessEntityServiceModule.TessEntityService["Service"],
+  hostServices: EntityRouteHostServices,
+) =>
+  HttpRouter.add(
+    "GET",
+    TESS_ENTITY_OFFLINE_MERGE_CONFLICT_EXPORT_PATH,
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const id = queryParams(request.url).get("id");
+      if (id === null || id.length === 0) return invalidBody("invalid_request");
+      return yield* entity.exportOfflineMergeConflict(id).pipe(
+        Effect.map((exported) =>
+          exported === null
+            ? HttpServerResponse.jsonUnsafe(
+                { error: "not_found", message: "No offline merge conflict with that id." },
+                { status: 404, headers: NO_STORE },
+              )
+            : HttpServerResponse.jsonUnsafe(exported, { headers: NO_STORE }),
+        ),
+        Effect.catchTags({
+          TessEntityError: (error) => Effect.succeed(entityErrorResponse(error)),
+        }),
+      );
+    }).pipe(Effect.provide(hostServices)),
+  );
+
 const entityPolicyRoute = (
   entity: TessEntityServiceModule.TessEntityService["Service"],
   hostServices: EntityRouteHostServices,
@@ -3763,6 +3791,7 @@ const entityRoutes = Layer.unwrap(
       entityMoveRoute(entity, hostServices),
       entityPinRoute(entity, hostServices),
       entityPolicyRoute(entity, hostServices),
+      entityOfflineMergeConflictExportRoute(entity, hostServices),
       entityMembershipRoute(entity, hostServices),
       entityHostApprovalRoute(entity, hostServices, true, TESS_ENTITY_HOST_APPROVE_PATH),
       entityHostApprovalRoute(entity, hostServices, false, TESS_ENTITY_HOST_UNAPPROVE_PATH),
