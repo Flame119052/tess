@@ -1,5 +1,6 @@
 import {
   ACP_REGISTRY_MAX_AGENTS,
+  isRetiredAcpRegistryAgent,
   AcpRegistryOperationError,
   AcpRegistryOperationErrorReason,
   TrimmedNonEmptyString,
@@ -943,7 +944,10 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
     if (discarded > 0) {
       yield* Effect.logWarning("ignored invalid ACP Registry entries", { discarded });
     }
-    return { version: envelope.version, agents } satisfies AcpRegistryIndex;
+    return {
+      version: envelope.version,
+      agents: agents.filter((agent) => !isRetiredAcpRegistryAgent(agent.id)),
+    } satisfies AcpRegistryIndex;
   });
 
   const readCachedRegistry = fileSystem

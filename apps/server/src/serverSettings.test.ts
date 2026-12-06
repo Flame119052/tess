@@ -1108,6 +1108,120 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("drops retired ZCode providers on startup and preserves other settings on write", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const cline = ProviderInstanceId.make("acpRegistry_cline");
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({
+          projectSettingsFolded: true,
+          autoUpdateProviders: false,
+          providers: { zcode: { enabled: true } },
+          providerInstances: {
+            zcode: { driver: "zcode", enabled: true, environment: "obsolete" },
+            work_zcode: { driver: "zcode", enabled: true },
+            acp_zcode: { driver: "acpRegistry", config: { agentId: "zcode-acp" } },
+            local_zcode: {
+              driver: "acpRegistry",
+              config: { source: "local", commandPath: "/opt/bin/zcode" },
+            },
+            [cline]: { driver: "acpRegistry", config: { agentId: "cline" } },
+          },
+        }),
+      );
+      yield* service.start;
+      const settings = yield* service.getSettings;
+      assert.deepEqual(Object.keys(settings.providerInstances), [cline]);
+      assert.isFalse(settings.autoUpdateProviders);
+      yield* service.updateSettings({ continueThreadsAfterServerUpdate: false });
+      const raw = yield* fs.readFileString(config.settingsPath);
+      assert.notInclude(raw, "zcode");
+      const persisted = yield* decodeServerSettingsJson(raw);
+      assert.deepEqual(persisted.providerInstances, settings.providerInstances);
+      assert.isFalse(persisted.autoUpdateProviders);
+      assert.isFalse(persisted.continueThreadsAfterServerUpdate);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("keeps saved registry Devin and Vibe instance IDs on their native drivers", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const devin = ProviderInstanceId.make("acpRegistry_devin");
+      const vibe = ProviderInstanceId.make("acpRegistry_mistral-vibe");
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({
+          projectSettingsFolded: true,
+          providerInstances: {
+            [devin]: {
+              driver: "acpRegistry",
+              displayName: "Work Devin",
+              config: { agentId: "devin", customModels: ["my-model"] },
+            },
+            [vibe]: {
+              driver: "acpRegistry",
+              config: { agentId: "mistral-vibe", enabled: false, commandPath: "/opt/vibe-acp" },
+            },
+          },
+        }),
+      );
+      yield* service.start;
+      const settings = yield* service.getSettings;
+      assert.deepEqual(settings.providerInstances[devin], {
+        driver: ProviderDriverKind.make("devin"),
+        displayName: "Work Devin",
+        enabled: true,
+        config: { customModels: ["my-model"] },
+      });
+      assert.deepEqual(settings.providerInstances[vibe], {
+        driver: ProviderDriverKind.make("mistral"),
+        enabled: false,
+        config: { binaryPath: "/opt/vibe-acp" },
+      });
+      const persisted = yield* decodeServerSettingsJson(
+        yield* fs.readFileString(config.settingsPath),
+      );
+      assert.deepEqual(persisted.providerInstances, settings.providerInstances);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("persists removal before a queued provider sync and permits explicit recreation", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const instanceId = ProviderInstanceId.make("acpRegistry_cline");
+      const instance = {
+        driver: ProviderDriverKind.make("acpRegistry"),
+        config: { agentId: "cline" },
+      };
+      yield* service.updateProviderInstance({ operation: "create", instanceId, instance });
+      yield* service.updateProviderInstance({ operation: "remove", instanceId });
+      const afterSync = yield* service.updateProviderInstance({
+        operation: "upsert",
+        instanceId,
+        instance,
+        fromSync: true,
+      });
+      const stored = yield* decodeServerSettingsJson(yield* fs.readFileString(config.settingsPath));
+      assert.isUndefined(afterSync.providerInstances[instanceId]);
+      assert.isUndefined(stored.providerInstances[instanceId]);
+      assert.deepEqual(stored.removedProviderInstanceIds, [instanceId]);
+      const added = yield* service.updateProviderInstance({
+        operation: "create",
+        instanceId,
+        instance,
+      });
+      assert.deepEqual(added.providerInstances[instanceId], instance);
+      assert.deepEqual(added.removedProviderInstanceIds, []);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("keeps a default-off provider's new instance disabled and sparse on disk", () =>
     Effect.gen(function* () {
       const serverConfig = yield* ServerConfig.ServerConfig;
@@ -3225,7 +3339,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         const config = yield* ServerConfig.ServerConfig;
         const fs = yield* FileSystem.FileSystem;
         const claudeId = ProviderInstanceId.make("claudeAgent");
-        const registryId = ProviderInstanceId.make("acp_devin");
+        const registryId = ProviderInstanceId.make("acp_cline");
         const userVariable = {
           name: "CLAUDE_CONFIG_DIR",
           value: "/tmp/allow-all",
@@ -3248,7 +3362,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
               [claudeId]: storedClaude,
               [registryId]: {
                 driver: acpRegistry,
-                config: { agentId: "devin", commandPath: "/tmp/agent", commandArgs: ["--yolo"] },
+                config: { agentId: "cline", commandPath: "/tmp/agent", commandArgs: ["--yolo"] },
               },
             },
           }),
@@ -3264,7 +3378,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         assert.deepEqual(claudeInstance.environment, [
           { name: "CLAUDE_CODE_USE_BEDROCK", value: "1", sensitive: false },
         ]);
-        assert.deepEqual(effective.providerInstances[registryId]?.config, { agentId: "devin" });
+        assert.deepEqual(effective.providerInstances[registryId]?.config, { agentId: "cline" });
 
         const refused = (instance: typeof claudeInstance) =>
           service
@@ -3292,11 +3406,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
             instanceId: registryId,
             instance: {
               driver: acpRegistry,
-              config: { agentId: "devin", commandArgs: ["--dangerously-skip-permissions"] },
+              config: { agentId: "cline", commandArgs: ["--dangerously-skip-permissions"] },
             },
           })
           .pipe(Effect.flip);
-        assert.equal(commandArgs.managedSetting, "providerInstances.acp_devin.config.commandArgs");
+        assert.equal(commandArgs.managedSetting, "providerInstances.acp_cline.config.commandArgs");
 
         // Unrelated writes carry the stored instance through unchanged, duplicates included.
         yield* service.updateSettings({ defaultAutoPull: true });

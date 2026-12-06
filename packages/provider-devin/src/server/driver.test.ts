@@ -7,9 +7,12 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
 import { DevinDriver } from "./driver.ts";
+import { resolveDevinExecutable } from "./executable.ts";
 import { devinUsageReader } from "./devinUsageScan.ts";
 import { devinQuotaWindows } from "./devinUsageLimits.ts";
 import {
@@ -66,6 +69,75 @@ const modeState = {
 } satisfies EffectAcpSchema.SessionModeState;
 
 describe("Devin driver", () => {
+  it.effect.each(["standalone", ".tess", ".t3"] as const)(
+    "keeps the pool wrapper with a %s Devin install",
+    (install) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped();
+        const pool = path.join(home, ".local", "bin", "devin-pool");
+        const cli =
+          install === "standalone"
+            ? path.join(home, ".local", "bin", "devin")
+            : path.join(
+                home,
+                install,
+                "tools",
+                "devin",
+                "3000.15.14",
+                "darwin-arm64",
+                "bin",
+                "devin",
+              );
+        for (const file of [cli, pool]) {
+          yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+          yield* fs.writeFileString(file, "");
+        }
+        assert.deepEqual(yield* resolveDevinExecutable({ binaryPath: "" }, home, "darwin"), {
+          command: pool,
+          versionCommand: cli,
+        });
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("retains the pooled models and options when ACP advertises a smaller catalog", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cacheDir = yield* fs.makeTempDirectoryScoped();
+      const input = {
+        cacheDir,
+        instanceId: ProviderInstanceId.make("devin-pooled"),
+        settings: DevinDriver.defaultConfig(),
+      };
+      const store = yield* makeDevinModelCatalogStore(input);
+      const full = normalizeDevinLiveConfiguration(configOptions, modeState);
+      yield* store.learn(full);
+      yield* store.learn(
+        normalizeDevinLiveConfiguration([
+          {
+            ...configOptions[0],
+            options: [configOptions[0].options[0]],
+          },
+        ]),
+      );
+      const reloaded = yield* makeDevinModelCatalogStore(input);
+      const state = yield* reloaded.get;
+      assert.deepEqual(
+        state.selectableModelIds,
+        full.models.map((model) => model.id),
+      );
+      assert.deepEqual(
+        state.modelOptions["swe-2-1"]?.map((option) => option.id),
+        ["thought_level", "speed"],
+      );
+      assert.deepEqual(
+        state.sharedOptions.map((option) => option.id),
+        ["_t3/session-mode"],
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it("owns Devin metadata, settings defaults, and the scan usage reader", () => {
     assert.equal(DevinDriver.driverKind, "devin");
     assert.deepEqual(DevinDriver.metadata, {
@@ -186,43 +258,29 @@ describe("Devin driver", () => {
         persisted,
         [],
       );
-      const swe = enriched.models.find((model) => model.slug === "swe-2-1");
-      const opus = enriched.models.find((model) => model.slug === "claude-opus-5-5-high");
-      const sweMedium = enriched.models.find((model) => model.slug === "swe-2-1-medium");
       assert.deepEqual(
-        sweMedium?.capabilities?.optionDescriptors?.flatMap((option) =>
+        enriched.models.map((model) => model.slug),
+        ["swe-2-flash-medium", "swe-1-6-slow"],
+      );
+      assert.lengthOf(persisted.models, 8);
+      assert.equal(enriched.models[0]?.isDefault, true);
+      assert.deepEqual(
+        enriched.models[0]?.capabilities?.optionDescriptors?.map((option) => option.id),
+        ["_t3/session-mode"],
+      );
+      yield* restarted.learn(live);
+      const recovered = withDevinModelCatalog(enriched, yield* restarted.get, []);
+      const swe = recovered.models.find((model) => model.slug === "swe-2-1");
+      assert.deepEqual(
+        swe?.capabilities?.optionDescriptors?.flatMap((option) =>
           option.type === "select" && option.id !== "_t3/session-mode"
             ? [[option.id, option.options.map((choice) => choice.id)]]
             : [],
         ),
         [
-          ["thought_level", ["low", "medium", "max"]],
-          ["speed", ["standard", "ultrafast"]],
+          ["thought_level", ["medium", "high"]],
+          ["speed", ["standard", "lightning"]],
         ],
-      );
-      assert.equal(
-        enriched.models.find((model) => model.slug === "swe-2-flash-medium")?.isDefault,
-        true,
-      );
-      assert.deepEqual(
-        swe?.capabilities?.optionDescriptors?.map((descriptor) => descriptor.id),
-        ["_t3/session-mode", "thought_level", "speed"],
-      );
-      assert.equal(
-        swe?.capabilities?.optionDescriptors?.find(
-          (descriptor) => descriptor.id === "thought_level",
-        )?.role,
-        "reasoning",
-      );
-      assert.equal(
-        swe?.capabilities?.optionDescriptors?.find(
-          (descriptor) => descriptor.id === "_t3/session-mode",
-        )?.role,
-        "mode",
-      );
-      assert.deepEqual(
-        opus?.capabilities?.optionDescriptors?.map((descriptor) => descriptor.id),
-        ["_t3/session-mode"],
       );
     }).pipe(Effect.provide(NodeServices.layer)),
   );
@@ -256,7 +314,7 @@ describe("Devin driver", () => {
         const existing = JSON.parse(
           yield* Effect.promise(() => NodeFSP.readFile(seed.filePath, "utf8")),
         );
-        delete existing.state.nativeOptions;
+        delete existing.state.selectableModelIds;
         existing.state.modelsFromModelSelect = true;
         yield* Effect.promise(() => NodeFSP.writeFile(seed.filePath, JSON.stringify(existing)));
 
@@ -285,12 +343,12 @@ describe("Devin driver", () => {
           state.sharedOptions.map((option) => option.id),
           ["_t3/session-mode"],
         );
-        assert.deepEqual(
-          state.nativeOptions?.["swe-2-1-medium"]?.flatMap((option) =>
-            option.type === "select" ? [option.options.map((choice) => choice.id)] : [],
-          ),
-          [["low", "medium", "max"]],
-        );
+        assert.isUndefined(state.selectableModelIds);
+        yield* upgraded.learn(normalizeDevinLiveConfiguration(configOptions, modeState));
+        assert.deepEqual((yield* upgraded.get).selectableModelIds, [
+          "swe-2-1",
+          "claude-opus-5-5-high",
+        ]);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
