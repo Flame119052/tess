@@ -112,6 +112,7 @@ export class TessEntityStore {
         reason: "Bootstrap membership.",
       },
       policy: decoded.policy ?? defaultTessEntityMigrationPolicy,
+      changes: decoded.changes.slice(-MAX_RETAINED_CHANGES),
       pendingOfflineMerges: decoded.pendingOfflineMerges ?? [],
     };
   }
@@ -185,10 +186,14 @@ export const upsertMigration = (
   return next.slice(0, 200);
 };
 
+const MAX_RETAINED_CHANGES = 16;
+
 export const appendChange = (
   changes: ReadonlyArray<TessEntityChange>,
   change: TessEntityChange,
 ): ReadonlyArray<TessEntityChange> => {
   if (changes.some((existing) => existing.sequence === change.sequence)) return changes;
-  return [...changes, change].sort((left, right) => left.sequence - right.sequence).slice(-1_000);
+  return [...changes, change]
+    .sort((left, right) => left.sequence - right.sequence)
+    .slice(-MAX_RETAINED_CHANGES);
 };

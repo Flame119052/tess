@@ -4,8 +4,35 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { describe, expect, it } from "vite-plus/test";
+import { emptyTessEntityPortableState } from "@t3tools/contracts";
 
+import { appendChange } from "./TessEntityStore.ts";
 import { prepareRestoredTessHome } from "./TessEntityStateProvider.ts";
+
+describe("appendChange retention", () => {
+  it("caps retained full-state changes so entity-store.json does not grow unboundedly", () => {
+    let changes: ReadonlyArray<{
+      readonly sequence: number;
+      readonly generation: number;
+      readonly hostId: string;
+      readonly createdAt: string;
+      readonly kind: "state";
+      readonly state: typeof emptyTessEntityPortableState;
+    }> = [];
+    for (let i = 1; i <= 30; i += 1) {
+      changes = appendChange(changes, {
+        sequence: i,
+        generation: 1,
+        hostId: "host-a",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        kind: "state",
+        state: emptyTessEntityPortableState,
+      });
+    }
+    expect(changes.length).toBeLessThanOrEqual(16);
+    expect(changes.at(-1)?.sequence).toBe(30);
+  });
+});
 
 describe("prepareRestoredTessHome", () => {
   it("preserves scratch directory and keeps at most one pre-migration backup across repeated restores", () => {

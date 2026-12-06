@@ -241,11 +241,18 @@ export const layerRuntimeStateProvider = Layer.effect(
         const bytes = yield* fs
           .readFile(file.absolutePath)
           .pipe(Effect.mapError((cause) => providerError("capture", cause)));
+        const mtimeIso = yield* Effect.try({
+          try: () =>
+            DateTime.formatIso(
+              DateTime.makeUnsafe(Math.floor(NodeFS.statSync(file.absolutePath).mtimeMs)),
+            ),
+          catch: () => nowIso,
+        }).pipe(Effect.orElseSucceed(() => nowIso));
         artifacts.push({
           path: file.relativePath,
           sha256: NodeCrypto.createHash("sha256").update(bytes).digest("hex"),
           bytesBase64: Buffer.from(bytes).toString("base64"),
-          updatedAt: nowIso,
+          updatedAt: mtimeIso,
         });
       }
       return artifacts;
