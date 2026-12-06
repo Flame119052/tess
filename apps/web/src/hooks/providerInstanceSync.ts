@@ -30,6 +30,7 @@ interface ProviderInstanceSyncTarget {
   /** Readable machines still seed the others; only these may be written to. */
   readonly writable: boolean;
   readonly instances: ProviderInstanceConfigMap;
+  readonly removedProviderInstanceIds: ReadonlyArray<ProviderInstanceId>;
 }
 
 const providerInstanceSyncTargetsAtom = Atom.make((get) =>
@@ -53,6 +54,7 @@ const providerInstanceSyncTargetsAtom = Atom.make((get) =>
               AuthProvidersManageScope,
             ),
             instances: settings.providerInstances,
+            removedProviderInstanceIds: settings.removedProviderInstanceIds,
           } satisfies ProviderInstanceSyncTarget,
         ];
   }),
@@ -65,11 +67,8 @@ const writeKey = (generation: number, write: ProviderInstanceSyncWrite): string 
   `${generation}\n${write.environmentId}\n${write.instanceId}`;
 
 /** The target's settings as they are now, so a write never sends a state it has already moved past. */
-function readTargetInstances(environmentId: EnvironmentId): ProviderInstanceConfigMap | null {
-  return (
-    appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId))?.providerInstances ??
-    null
-  );
+function readTargetSettings(environmentId: EnvironmentId) {
+  return appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId));
 }
 
 /**
@@ -98,12 +97,18 @@ export async function syncProviderInstances(): Promise<ReadonlyArray<ProviderIns
   await Promise.all(
     writes.map(async (write) => {
       const key = writeKey(generations.get(write.environmentId) ?? 0, write);
-      const instances = readTargetInstances(write.environmentId);
-      if (instances === null) return;
+      const settings = readTargetSettings(write.environmentId);
+      if (settings === null) return;
       // The target can have moved since the plan was made, so plan again against what it has now.
       const current = planProviderInstanceSync(
         targets.map((target) =>
-          target.environmentId === write.environmentId ? { ...target, instances } : target,
+          target.environmentId === write.environmentId
+            ? {
+                ...target,
+                instances: settings.providerInstances,
+                removedProviderInstanceIds: settings.removedProviderInstanceIds,
+              }
+            : target,
         ),
         writable,
       ).find(
@@ -124,12 +129,17 @@ export async function syncProviderInstances(): Promise<ReadonlyArray<ProviderIns
               operation: "upsert",
               instanceId: current.instanceId,
               instance: current.instance,
+              fromSync: true,
             },
           },
         },
         { reportFailure: false },
       );
-      if (result._tag === "Success") written.push(current);
+      if (result._tag === "Success") {
+        if (result.value.providerInstances[current.instanceId]?.enabled === true) {
+          written.push(current);
+        }
+      }
       // A refusal or a lost connection may clear up, so leave that instance retryable.
       else attemptedWrites.delete(key);
     }),

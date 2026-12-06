@@ -3851,6 +3851,22 @@ it.effect("lists every thread in the shell snapshot past SQLite's bound variable
 );
 
 it.layer(layerTest)("ProjectionStoreV2", (it) => {
+  it.effect("loads history whose saved provider instance was ZCode", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = yield* addRolledBackRecoveryCandidate("retired-provider");
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.providerInstanceId', 'zcode',
+          '$.modelSelection.instanceId', 'zcode')
+        WHERE thread_id = ${threadId}
+      `;
+      const { thread } = yield* store.getThreadProjection(threadId);
+      assert.equal(thread.modelSelection.instanceId, "zcode");
+    }),
+  );
+
   // regression: #21969 keep corrupt plan JSON in the typed read error
   it.effect("returns a typed read error for malformed stored plan JSON", () =>
     Effect.gen(function* () {
