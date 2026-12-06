@@ -57,6 +57,7 @@ import {
   UnlinkIcon,
   XIcon,
 } from "lucide-react";
+import * as Option from "effect/Option";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react";
 
@@ -86,8 +87,12 @@ import {
   resolveAppModelSelectionState,
 } from "../../modelSelection";
 import { useTextGenerationTargets } from "../../textGenerators";
-import { useEnvironmentProviders, useEnvironments } from "../../state/environments";
-import { useEnvironmentScope } from "../../state/session";
+import {
+  useEnvironmentProviders,
+  useEnvironments,
+  usePrimaryEnvironmentId,
+} from "../../state/environments";
+import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
 import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
 import {
   useEnvironmentSpeechInput,
@@ -137,6 +142,7 @@ import { ModelBenchmarks, orderSpeechLanguages } from "./SpeechModelComparison";
 import { languageLabel, SpeechLanguageSelect } from "./SpeechLanguageSelect";
 import { filterSpeechModels, type SpeechModelSort } from "./speechModelBrowser";
 import { AdvancedSettings } from "./AdvancedSettings";
+import { TessPrivacySettingsSection } from "./TessPrivacySettingsSection";
 import { TessVoiceSettingsSection } from "./TessVoiceSettingsSection";
 import {
   SETTINGS_PICKER_TRIGGER_CLASSNAME,
@@ -1348,6 +1354,10 @@ export function VoiceSettingsPanel() {
   const settings = useClientSettings();
   const settingsScope = useOptionalSettingsScope();
   const destination = useVoiceTranscriptionDestination();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const enginePrepared = Option.getOrNull(
+    usePreparedConnection(settingsScope?.target?.environmentId ?? primaryEnvironmentId),
+  );
   const appleSpeechLocales = useAppleSpeechLocales();
   const appleSpeechLanguages =
     !appleSpeechLocales.includes(settings.speechLanguage) &&
@@ -1930,7 +1940,8 @@ export function VoiceSettingsPanel() {
         ) : null}
       </SettingsSection>
 
-      <TessVoiceSettingsSection prepared={prepared} />
+      <TessVoiceSettingsSection prepared={prepared} enginePrepared={enginePrepared} />
+      <TessPrivacySettingsSection prepared={prepared} />
     </SettingsPageContainer>
   );
 }

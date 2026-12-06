@@ -13,8 +13,8 @@ import {
   requestPinsSessionOpen,
 } from "@t3tools/shared/tessSessionReply";
 import * as Clock from "effect/Clock";
-import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -42,7 +42,7 @@ export function buildSessionEndPrompt(inactivityTimeoutMs: number): string {
   return `We've been quiet for ${quiet}. Alright if I end this session and start fresh next time?`;
 }
 
-/** What the runtime does when a session closes: clear its history and warm a fresh session. */
+/** What the runtime does when a session closes: archive it, rotate memory, and warm a fresh session. */
 export interface TessSessionEndedOutcome {
   readonly sessionId: string;
   readonly reason: TessSessionEndReason;
@@ -75,6 +75,7 @@ export class TessSessionLifecycle extends Context.Service<
   {
     /** The current window for a session: state, idle time, and any open end prompt. */
     readonly status: (sessionId?: string) => Effect.Effect<TessSessionStatus>;
+    readonly minimumIdleMs: Effect.Effect<number>;
     /** A turn, a spoken word, anything that proves the owner is still here. */
     readonly noteActivity: (sessionId?: string) => Effect.Effect<TessSessionStatus>;
     /** "keep this session open" pins the session: no prompt, no inactivity end. */
@@ -122,6 +123,16 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
   yield* Effect.addFinalizer(() => PubSub.shutdown(changes));
 
   const nowMs = () => clock.currentTimeMillisUnsafe();
+  const startedAtMs = nowMs();
+  const minimumIdleMs = Effect.gen(function* () {
+    const sessions = yield* Ref.get(sessionsRef);
+    const active = [...sessions.values()].filter((session) => session.state !== "ended");
+    const lastActivityMs =
+      active.length === 0
+        ? startedAtMs
+        : Math.max(...active.map((session) => session.lastActivityMs));
+    return Math.max(0, nowMs() - lastActivityMs);
+  });
 
   const put = (current: ReadonlyMap<string, SessionRecord>, record: SessionRecord) =>
     new Map(current).set(record.sessionId, record);
@@ -173,7 +184,7 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
     } satisfies TessSessionStatus;
   });
 
-  /** Closes a session, publishes the event, then runs the runtime's cleanup in place. */
+  /** Closes a session, runs the runtime's archive and rotation cleanup, then publishes the event. */
   const endRecord = Effect.fn("TessSessionLifecycle.endRecord")(function* (input: {
     readonly sessionId: string;
     readonly reason: TessSessionEndReason;
@@ -197,11 +208,6 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
     });
     if (ended === undefined) return false;
     yield* cancelTimer(input.sessionId);
-    yield* PubSub.publish(changes, {
-      type: "session_ended",
-      sessionId: input.sessionId,
-      reason: input.reason,
-    });
     const handler = yield* Ref.get(endedHandlerRef);
     yield* handler({
       sessionId: input.sessionId,
@@ -209,6 +215,18 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
       startedAtMs: ended.record.startedAtMs,
       endedAtMs: ended.endedAt,
       durationMs: Math.max(0, ended.endedAt - ended.record.startedAtMs),
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Tess session close handler failed.", {
+          cause,
+          sessionId: input.sessionId,
+        }),
+      ),
+    );
+    yield* PubSub.publish(changes, {
+      type: "session_ended",
+      sessionId: input.sessionId,
+      reason: input.reason,
     });
     return true;
   });
@@ -400,8 +418,15 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
     } satisfies TessSessionRespondResult;
   });
 
+  const registerEndedHandler = Effect.fn("TessSessionLifecycle.registerEndedHandler")(function* (
+    handler: TessSessionEndedHandler,
+  ) {
+    yield* Ref.set(endedHandlerRef, handler);
+  });
+
   return TessSessionLifecycle.of({
     status,
+    minimumIdleMs,
     noteActivity,
     setMaintainSession,
     respond,
@@ -409,9 +434,7 @@ const make = Effect.fn("TessSessionLifecycle.make")(function* (
     get events() {
       return Stream.fromPubSub(changes);
     },
-    registerEndedHandler: Effect.fn("TessSessionLifecycle.registerEndedHandler")((handler) =>
-      Ref.set(endedHandlerRef, handler),
-    ),
+    registerEndedHandler,
   });
 });
 

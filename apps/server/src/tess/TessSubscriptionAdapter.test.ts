@@ -277,6 +277,10 @@ describe("Tess subscription driver over the provider registry", () => {
       const error = yield* driver.openSession(sessionRequest()).pipe(Effect.flip);
       expect(error.code).toBe("transport_unavailable");
       expect(error.detail).toContain("claude");
+      const statusError = yield* driver
+        .describe({ providerInstanceId: "claude-main", model: "claude-sonnet-4" })
+        .pipe(Effect.flip);
+      expect(statusError.code).toBe("transport_unavailable");
     }),
   );
 

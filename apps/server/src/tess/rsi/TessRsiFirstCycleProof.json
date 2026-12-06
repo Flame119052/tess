@@ -1,0 +1,701 @@
+{
+  "proof": "first deterministic Tess RSI improvement cycle",
+  "note": "Synthetic replay only. No real user data, traces, product files, kstack files, or voice models were read or changed.",
+  "startedAt": "2026-12-03T20:00:00.000Z",
+  "maxVariants": 6,
+  "replayCaseCount": 52,
+  "baseline": {
+    "descriptions": {
+      "get_current_time": "Returns the current local date, time, weekday, ISO timestamp, and timezone.",
+      "list_active_threads": "Lists live T3 Code threads and their current status (running, waiting, idle, errored) across projects.",
+      "read_thread_summary": "Reads the status and most recent messages of a specific T3 thread by threadId."
+    },
+    "cheap": {
+      "totalCases": 8,
+      "passedCases": 5,
+      "passRate": 0.625,
+      "checksPassed": 19,
+      "checksTotal": 22,
+      "costUnits": 2.55,
+      "latencyMs": 16,
+      "failureClasses": [
+        "negative-boundary:get_current_time",
+        "negative-boundary:list_active_threads",
+        "negative-boundary:read_thread_summary"
+      ]
+    },
+    "expensive": {
+      "totalCases": 31,
+      "passedCases": 22,
+      "passRate": 0.7096774193548387,
+      "checksPassed": 77,
+      "checksTotal": 86,
+      "costUnits": 2.55,
+      "latencyMs": 62,
+      "failureClasses": [
+        "negative-boundary:get_current_time",
+        "negative-boundary:list_active_threads",
+        "negative-boundary:read_thread_summary"
+      ]
+    },
+    "heldout": {
+      "totalCases": 13,
+      "passedCases": 10,
+      "passRate": 0.7692307692307693,
+      "checksPassed": 29,
+      "checksTotal": 32,
+      "costUnits": 2.55,
+      "latencyMs": 26,
+      "failureClasses": [
+        "negative-boundary:get_current_time",
+        "negative-boundary:list_active_threads",
+        "negative-boundary:read_thread_summary"
+      ]
+    },
+    "full": {
+      "totalCases": 52,
+      "passedCases": 37,
+      "passRate": 0.7115384615384616,
+      "checksPassed": 125,
+      "checksTotal": 140,
+      "costUnits": 2.55,
+      "latencyMs": 104,
+      "failureClasses": [
+        "negative-boundary:get_current_time",
+        "negative-boundary:list_active_threads",
+        "negative-boundary:read_thread_summary"
+      ]
+    }
+  },
+  "bestVariant": {
+    "id": "variant-e57668df5f2440fd",
+    "parentId": null,
+    "generation": 1,
+    "layer": "tess-tool-descriptions",
+    "target": "starter-tool-descriptions",
+    "createdAt": "2026-12-03T20:00:00.000Z",
+    "artifact": {
+      "kind": "tool-description",
+      "toolName": "get_current_time",
+      "before": "Returns the current local date, time, weekday, ISO timestamp, and timezone.",
+      "after": "Returns the current local date, time, weekday, ISO timestamp, and timezone. Do not use it to list active threads, inspect a specific thread, report thread status, read thread messages, list project threads."
+    },
+    "mutationSummary": "Adds explicit negative routing boundaries for get_current_time.",
+    "noveltyKey": "boundary:get_current_time:list active threads, inspect a specific thread, report thread status, read thread messages, list project threads",
+    "status": "proposal_pending",
+    "cheapScore": {
+      "totalCases": 8,
+      "passedCases": 6,
+      "passRate": 0.75,
+      "checksPassed": 20,
+      "checksTotal": 22,
+      "costUnits": 3.86,
+      "latencyMs": 16,
+      "failureClasses": [
+        "negative-boundary:list_active_threads",
+        "negative-boundary:read_thread_summary"
+      ]
+    },
+    "expensiveScore": {
+      "totalCases": 31,
+      "passedCases": 25,
+      "passRate": 0.8064516129032258,
+      "checksPassed": 80,
+      "checksTotal": 86,
+      "costUnits": 3.86,
+      "latencyMs": 62,
+      "failureClasses": [
+        "negative-boundary:list_active_threads",
+        "negative-boundary:read_thread_summary"
+      ]
+    },
+    "heldoutScore": {
+      "totalCases": 13,
+      "passedCases": 11,
+      "passRate": 0.8461538461538461,
+      "checksPassed": 30,
+      "checksTotal": 32,
+      "costUnits": 3.86,
+      "latencyMs": 26,
+      "failureClasses": [
+        "negative-boundary:list_active_threads",
+        "negative-boundary:read_thread_summary"
+      ]
+    },
+    "baselineDelta": 0.09677419354838701,
+    "costUnits": 4.2459999999999996,
+    "latencyMs": 78,
+    "failureClasses": [
+      "negative-boundary:list_active_threads",
+      "negative-boundary:read_thread_summary"
+    ],
+    "reviewerVerdict": "accept",
+    "reviewerReasons": [],
+    "proposalId": "proposal-3e979d8b2896f7bc",
+    "rollbackToken": "rollback:proposal-3e979d8b2896f7bc",
+    "replaySetHash": "293cdfd4e4e495eaf9493570780f3799ceaad8e0e40eb4c525c4712f8d78b9b8",
+    "scorerHash": "d2a88a1a139cab82d92390ead6293b59eca544d469ddd3e1b11c6ba662f338a5",
+    "inputHash": "80a8aa8dae63db8a71224a6f473ff49a7ea110a627544b34a4560537558d82dc"
+  },
+  "bestCandidate": {
+    "descriptions": {
+      "get_current_time": "Returns the current local date, time, weekday, ISO timestamp, and timezone. Do not use it to list active threads, inspect a specific thread, report thread status, read thread messages, list project threads.",
+      "list_active_threads": "Lists live T3 Code threads and their current status (running, waiting, idle, errored) across projects.",
+      "read_thread_summary": "Reads the status and most recent messages of a specific T3 thread by threadId."
+    },
+    "cheap": {
+      "totalCases": 8,
+      "passedCases": 6,
+      "passRate": 0.75,
+      "checksPassed": 20,
+      "checksTotal": 22,
+      "costUnits": 3.86,
+      "latencyMs": 16,
+      "failureClasses": [
+        "negative-boundary:list_active_threads",
+        "negative-boundary:read_thread_summary"
+      ]
+    },
+    "expensive": {
+      "totalCases": 31,
+      "passedCases": 25,
+      "passRate": 0.8064516129032258,
+      "checksPassed": 80,
+      "checksTotal": 86,
+      "costUnits": 3.86,
+      "latencyMs": 62,
+      "failureClasses": [
+        "negative-boundary:list_active_threads",
+        "negative-boundary:read_thread_summary"
+      ]
+    },
+    "heldout": {
+      "totalCases": 13,
+      "passedCases": 11,
+      "passRate": 0.8461538461538461,
+      "checksPassed": 30,
+      "checksTotal": 32,
+      "costUnits": 3.86,
+      "latencyMs": 26,
+      "failureClasses": [
+        "negative-boundary:list_active_threads",
+        "negative-boundary:read_thread_summary"
+      ]
+    },
+    "full": {
+      "totalCases": 52,
+      "passedCases": 42,
+      "passRate": 0.8076923076923077,
+      "checksPassed": 130,
+      "checksTotal": 140,
+      "costUnits": 3.86,
+      "latencyMs": 104,
+      "failureClasses": [
+        "negative-boundary:list_active_threads",
+        "negative-boundary:read_thread_summary"
+      ]
+    }
+  },
+  "cycle": {
+    "id": "cycle-73d53852283aa576",
+    "startedAt": "2026-12-03T20:00:00.000Z",
+    "completedAt": "2026-12-03T20:00:00.000Z",
+    "layer": "tess-tool-descriptions",
+    "target": "starter-tool-descriptions",
+    "variantsGenerated": 6,
+    "proposalsCreated": 3,
+    "bestVariantId": "variant-e57668df5f2440fd",
+    "baselineScore": {
+      "totalCases": 31,
+      "passedCases": 22,
+      "passRate": 0.7096774193548387,
+      "checksPassed": 77,
+      "checksTotal": 86,
+      "costUnits": 2.55,
+      "latencyMs": 62,
+      "failureClasses": [
+        "negative-boundary:get_current_time",
+        "negative-boundary:list_active_threads",
+        "negative-boundary:read_thread_summary"
+      ]
+    },
+    "bestScore": {
+      "totalCases": 31,
+      "passedCases": 25,
+      "passRate": 0.8064516129032258,
+      "checksPassed": 80,
+      "checksTotal": 86,
+      "costUnits": 3.86,
+      "latencyMs": 62,
+      "failureClasses": [
+        "negative-boundary:list_active_threads",
+        "negative-boundary:read_thread_summary"
+      ]
+    },
+    "stoppedByKillSwitch": false
+  },
+  "variants": [
+    {
+      "id": "variant-e57668df5f2440fd",
+      "parentId": null,
+      "generation": 1,
+      "layer": "tess-tool-descriptions",
+      "target": "starter-tool-descriptions",
+      "createdAt": "2026-12-03T20:00:00.000Z",
+      "artifact": {
+        "kind": "tool-description",
+        "toolName": "get_current_time",
+        "before": "Returns the current local date, time, weekday, ISO timestamp, and timezone.",
+        "after": "Returns the current local date, time, weekday, ISO timestamp, and timezone. Do not use it to list active threads, inspect a specific thread, report thread status, read thread messages, list project threads."
+      },
+      "mutationSummary": "Adds explicit negative routing boundaries for get_current_time.",
+      "noveltyKey": "boundary:get_current_time:list active threads, inspect a specific thread, report thread status, read thread messages, list project threads",
+      "status": "proposal_pending",
+      "cheapScore": {
+        "totalCases": 8,
+        "passedCases": 6,
+        "passRate": 0.75,
+        "checksPassed": 20,
+        "checksTotal": 22,
+        "costUnits": 3.86,
+        "latencyMs": 16,
+        "failureClasses": [
+          "negative-boundary:list_active_threads",
+          "negative-boundary:read_thread_summary"
+        ]
+      },
+      "expensiveScore": {
+        "totalCases": 31,
+        "passedCases": 25,
+        "passRate": 0.8064516129032258,
+        "checksPassed": 80,
+        "checksTotal": 86,
+        "costUnits": 3.86,
+        "latencyMs": 62,
+        "failureClasses": [
+          "negative-boundary:list_active_threads",
+          "negative-boundary:read_thread_summary"
+        ]
+      },
+      "heldoutScore": {
+        "totalCases": 13,
+        "passedCases": 11,
+        "passRate": 0.8461538461538461,
+        "checksPassed": 30,
+        "checksTotal": 32,
+        "costUnits": 3.86,
+        "latencyMs": 26,
+        "failureClasses": [
+          "negative-boundary:list_active_threads",
+          "negative-boundary:read_thread_summary"
+        ]
+      },
+      "baselineDelta": 0.09677419354838701,
+      "costUnits": 4.2459999999999996,
+      "latencyMs": 78,
+      "failureClasses": [
+        "negative-boundary:list_active_threads",
+        "negative-boundary:read_thread_summary"
+      ],
+      "reviewerVerdict": "accept",
+      "reviewerReasons": [],
+      "proposalId": "proposal-3e979d8b2896f7bc",
+      "rollbackToken": "rollback:proposal-3e979d8b2896f7bc",
+      "replaySetHash": "293cdfd4e4e495eaf9493570780f3799ceaad8e0e40eb4c525c4712f8d78b9b8",
+      "scorerHash": "d2a88a1a139cab82d92390ead6293b59eca544d469ddd3e1b11c6ba662f338a5",
+      "inputHash": "80a8aa8dae63db8a71224a6f473ff49a7ea110a627544b34a4560537558d82dc"
+    },
+    {
+      "id": "variant-978849e6cb8e1c4e",
+      "parentId": null,
+      "generation": 1,
+      "layer": "tess-tool-descriptions",
+      "target": "starter-tool-descriptions",
+      "createdAt": "2026-12-03T20:00:00.000Z",
+      "artifact": {
+        "kind": "tool-description",
+        "toolName": "list_active_threads",
+        "before": "Lists live T3 Code threads and their current status (running, waiting, idle, errored) across projects.",
+        "after": "Lists live T3 Code threads and their current status (running, waiting, idle, errored) across projects. Do not use it to inspect one known thread, answer clock questions, read one thread's messages, answer date questions, summarize one thread."
+      },
+      "mutationSummary": "Adds explicit negative routing boundaries for list_active_threads.",
+      "noveltyKey": "boundary:list_active_threads:inspect one known thread, answer clock questions, read one thread's messages, answer date questions, summarize one thread",
+      "status": "proposal_pending",
+      "cheapScore": {
+        "totalCases": 8,
+        "passedCases": 6,
+        "passRate": 0.75,
+        "checksPassed": 20,
+        "checksTotal": 22,
+        "costUnits": 3.95,
+        "latencyMs": 16,
+        "failureClasses": [
+          "negative-boundary:get_current_time",
+          "negative-boundary:read_thread_summary"
+        ]
+      },
+      "expensiveScore": {
+        "totalCases": 31,
+        "passedCases": 25,
+        "passRate": 0.8064516129032258,
+        "checksPassed": 80,
+        "checksTotal": 86,
+        "costUnits": 3.95,
+        "latencyMs": 62,
+        "failureClasses": [
+          "negative-boundary:get_current_time",
+          "negative-boundary:read_thread_summary"
+        ]
+      },
+      "heldoutScore": {
+        "totalCases": 13,
+        "passedCases": 11,
+        "passRate": 0.8461538461538461,
+        "checksPassed": 30,
+        "checksTotal": 32,
+        "costUnits": 3.95,
+        "latencyMs": 26,
+        "failureClasses": [
+          "negative-boundary:get_current_time",
+          "negative-boundary:read_thread_summary"
+        ]
+      },
+      "baselineDelta": 0.09677419354838701,
+      "costUnits": 4.345000000000001,
+      "latencyMs": 78,
+      "failureClasses": [
+        "negative-boundary:get_current_time",
+        "negative-boundary:read_thread_summary"
+      ],
+      "reviewerVerdict": "accept",
+      "reviewerReasons": [],
+      "proposalId": "proposal-ff6844e1061df77e",
+      "rollbackToken": "rollback:proposal-ff6844e1061df77e",
+      "replaySetHash": "293cdfd4e4e495eaf9493570780f3799ceaad8e0e40eb4c525c4712f8d78b9b8",
+      "scorerHash": "d2a88a1a139cab82d92390ead6293b59eca544d469ddd3e1b11c6ba662f338a5",
+      "inputHash": "a3b214110666f9ed0f22d7ccde91a00a93a8c88ed6f9470bd56706f6e5e8799a"
+    },
+    {
+      "id": "variant-1b67585b63077f99",
+      "parentId": null,
+      "generation": 1,
+      "layer": "tess-tool-descriptions",
+      "target": "starter-tool-descriptions",
+      "createdAt": "2026-12-03T20:00:00.000Z",
+      "artifact": {
+        "kind": "tool-description",
+        "toolName": "read_thread_summary",
+        "before": "Reads the status and most recent messages of a specific T3 thread by threadId.",
+        "after": "Reads the status and most recent messages of a specific T3 thread by threadId. Do not use it to list all active threads, answer clock questions, list every waiting thread, answer date questions, list project work."
+      },
+      "mutationSummary": "Adds explicit negative routing boundaries for read_thread_summary.",
+      "noveltyKey": "boundary:read_thread_summary:list all active threads, answer clock questions, list every waiting thread, answer date questions, list project work",
+      "status": "proposal_pending",
+      "cheapScore": {
+        "totalCases": 8,
+        "passedCases": 6,
+        "passRate": 0.75,
+        "checksPassed": 20,
+        "checksTotal": 22,
+        "costUnits": 3.9,
+        "latencyMs": 16,
+        "failureClasses": [
+          "negative-boundary:get_current_time",
+          "negative-boundary:list_active_threads"
+        ]
+      },
+      "expensiveScore": {
+        "totalCases": 31,
+        "passedCases": 25,
+        "passRate": 0.8064516129032258,
+        "checksPassed": 80,
+        "checksTotal": 86,
+        "costUnits": 3.9,
+        "latencyMs": 62,
+        "failureClasses": [
+          "negative-boundary:get_current_time",
+          "negative-boundary:list_active_threads"
+        ]
+      },
+      "heldoutScore": {
+        "totalCases": 13,
+        "passedCases": 11,
+        "passRate": 0.8461538461538461,
+        "checksPassed": 30,
+        "checksTotal": 32,
+        "costUnits": 3.9,
+        "latencyMs": 26,
+        "failureClasses": [
+          "negative-boundary:get_current_time",
+          "negative-boundary:list_active_threads"
+        ]
+      },
+      "baselineDelta": 0.09677419354838701,
+      "costUnits": 4.29,
+      "latencyMs": 78,
+      "failureClasses": [
+        "negative-boundary:get_current_time",
+        "negative-boundary:list_active_threads"
+      ],
+      "reviewerVerdict": "accept",
+      "reviewerReasons": [],
+      "proposalId": "proposal-727bac1eb0f75dbf",
+      "rollbackToken": "rollback:proposal-727bac1eb0f75dbf",
+      "replaySetHash": "293cdfd4e4e495eaf9493570780f3799ceaad8e0e40eb4c525c4712f8d78b9b8",
+      "scorerHash": "d2a88a1a139cab82d92390ead6293b59eca544d469ddd3e1b11c6ba662f338a5",
+      "inputHash": "e6c4d00f6f1bddd05844c642ebe7ba5a854ed4d9072a5494ef375a0671ca5331"
+    },
+    {
+      "id": "variant-7670b6cf071bce9a",
+      "parentId": null,
+      "generation": 1,
+      "layer": "tess-tool-descriptions",
+      "target": "starter-tool-descriptions",
+      "createdAt": "2026-12-03T20:00:00.000Z",
+      "artifact": {
+        "kind": "tool-description",
+        "toolName": "get_current_time",
+        "before": "Returns the current local date, time, weekday, ISO timestamp, and timezone.",
+        "after": "Returns the current local date, time, weekday, ISO timestamp, and timezo."
+      },
+      "mutationSummary": "Compacts the get_current_time description to test whether shorter routing text preserves enough signal.",
+      "noveltyKey": "compact:get_current_time",
+      "status": "expensive_rejected",
+      "cheapScore": {
+        "totalCases": 8,
+        "passedCases": 5,
+        "passRate": 0.625,
+        "checksPassed": 19,
+        "checksTotal": 22,
+        "costUnits": 2.53,
+        "latencyMs": 16,
+        "failureClasses": [
+          "negative-boundary:get_current_time",
+          "negative-boundary:list_active_threads",
+          "negative-boundary:read_thread_summary"
+        ]
+      },
+      "expensiveScore": {
+        "totalCases": 31,
+        "passedCases": 22,
+        "passRate": 0.7096774193548387,
+        "checksPassed": 77,
+        "checksTotal": 86,
+        "costUnits": 2.53,
+        "latencyMs": 62,
+        "failureClasses": [
+          "negative-boundary:get_current_time",
+          "negative-boundary:list_active_threads",
+          "negative-boundary:read_thread_summary"
+        ]
+      },
+      "heldoutScore": null,
+      "baselineDelta": 0,
+      "costUnits": 2.783,
+      "latencyMs": 78,
+      "failureClasses": [
+        "negative-boundary:get_current_time",
+        "negative-boundary:list_active_threads",
+        "negative-boundary:read_thread_summary"
+      ],
+      "reviewerVerdict": null,
+      "reviewerReasons": [],
+      "proposalId": null,
+      "rollbackToken": null,
+      "replaySetHash": "293cdfd4e4e495eaf9493570780f3799ceaad8e0e40eb4c525c4712f8d78b9b8",
+      "scorerHash": "d2a88a1a139cab82d92390ead6293b59eca544d469ddd3e1b11c6ba662f338a5",
+      "inputHash": "356bf0425a8d56fe87e7599751130a5dc30f956f573a2b6b066f67ac3ee1cabd"
+    },
+    {
+      "id": "variant-243f6b1438cf9485",
+      "parentId": null,
+      "generation": 1,
+      "layer": "tess-tool-descriptions",
+      "target": "starter-tool-descriptions",
+      "createdAt": "2026-12-03T20:00:00.000Z",
+      "artifact": {
+        "kind": "tool-description",
+        "toolName": "list_active_threads",
+        "before": "Lists live T3 Code threads and their current status (running, waiting, idle, errored) across projects.",
+        "after": "Lists live T3 Code threads and their current status (running, waiting, i."
+      },
+      "mutationSummary": "Compacts the list_active_threads description to test whether shorter routing text preserves enough signal.",
+      "noveltyKey": "compact:list_active_threads",
+      "status": "cheap_rejected",
+      "cheapScore": {
+        "totalCases": 8,
+        "passedCases": 4,
+        "passRate": 0.5,
+        "checksPassed": 18,
+        "checksTotal": 22,
+        "costUnits": 2.26,
+        "latencyMs": 16,
+        "failureClasses": [
+          "negative-boundary:get_current_time",
+          "negative-boundary:list_active_threads",
+          "negative-boundary:read_thread_summary",
+          "positive-routing:list_active_threads"
+        ]
+      },
+      "expensiveScore": null,
+      "heldoutScore": null,
+      "baselineDelta": null,
+      "costUnits": 2.36,
+      "latencyMs": 16,
+      "failureClasses": [
+        "negative-boundary:get_current_time",
+        "negative-boundary:list_active_threads",
+        "negative-boundary:read_thread_summary",
+        "positive-routing:list_active_threads"
+      ],
+      "reviewerVerdict": null,
+      "reviewerReasons": [],
+      "proposalId": null,
+      "rollbackToken": null,
+      "replaySetHash": "293cdfd4e4e495eaf9493570780f3799ceaad8e0e40eb4c525c4712f8d78b9b8",
+      "scorerHash": "d2a88a1a139cab82d92390ead6293b59eca544d469ddd3e1b11c6ba662f338a5",
+      "inputHash": "695f64e97ae82b6cc8efdbd5694a37ca83c8fb36ec6281eca12cd579b38e0383"
+    },
+    {
+      "id": "variant-faccd537b9c283d9",
+      "parentId": null,
+      "generation": 1,
+      "layer": "tess-tool-descriptions",
+      "target": "starter-tool-descriptions",
+      "createdAt": "2026-12-03T20:00:00.000Z",
+      "artifact": {
+        "kind": "tool-description",
+        "toolName": "read_thread_summary",
+        "before": "Reads the status and most recent messages of a specific T3 thread by threadId.",
+        "after": "Reads the status and most recent messages of a specific T3 thread by thr."
+      },
+      "mutationSummary": "Compacts the read_thread_summary description to test whether shorter routing text preserves enough signal.",
+      "noveltyKey": "compact:read_thread_summary",
+      "status": "expensive_rejected",
+      "cheapScore": {
+        "totalCases": 8,
+        "passedCases": 5,
+        "passRate": 0.625,
+        "checksPassed": 19,
+        "checksTotal": 22,
+        "costUnits": 2.5,
+        "latencyMs": 16,
+        "failureClasses": [
+          "negative-boundary:get_current_time",
+          "negative-boundary:list_active_threads",
+          "negative-boundary:read_thread_summary"
+        ]
+      },
+      "expensiveScore": {
+        "totalCases": 31,
+        "passedCases": 22,
+        "passRate": 0.7096774193548387,
+        "checksPassed": 77,
+        "checksTotal": 86,
+        "costUnits": 2.5,
+        "latencyMs": 62,
+        "failureClasses": [
+          "negative-boundary:get_current_time",
+          "negative-boundary:list_active_threads",
+          "negative-boundary:read_thread_summary"
+        ]
+      },
+      "heldoutScore": null,
+      "baselineDelta": 0,
+      "costUnits": 2.75,
+      "latencyMs": 78,
+      "failureClasses": [
+        "negative-boundary:get_current_time",
+        "negative-boundary:list_active_threads",
+        "negative-boundary:read_thread_summary"
+      ],
+      "reviewerVerdict": null,
+      "reviewerReasons": [],
+      "proposalId": null,
+      "rollbackToken": null,
+      "replaySetHash": "293cdfd4e4e495eaf9493570780f3799ceaad8e0e40eb4c525c4712f8d78b9b8",
+      "scorerHash": "d2a88a1a139cab82d92390ead6293b59eca544d469ddd3e1b11c6ba662f338a5",
+      "inputHash": "686855dbe6273d86eddc8c5628a22ccbc617cd74b725a32b0499b9e82978a576"
+    }
+  ],
+  "proposals": [
+    {
+      "id": "proposal-3e979d8b2896f7bc",
+      "variantId": "variant-e57668df5f2440fd",
+      "layer": "tess-tool-descriptions",
+      "target": "starter-tool-descriptions",
+      "title": "Improve get_current_time routing description",
+      "summary": "Adds explicit negative routing boundaries for get_current_time.",
+      "evidence": [
+        "expensive pass rate 71.0% -> 80.6%",
+        "expensive cases 22/31 -> 25/31",
+        "cost units 2.55 -> 3.86"
+      ],
+      "artifact": {
+        "kind": "tool-description",
+        "toolName": "get_current_time",
+        "before": "Returns the current local date, time, weekday, ISO timestamp, and timezone.",
+        "after": "Returns the current local date, time, weekday, ISO timestamp, and timezone. Do not use it to list active threads, inspect a specific thread, report thread status, read thread messages, list project threads."
+      },
+      "status": "pending",
+      "requiresOwnerApproval": true,
+      "reviewerReasons": [],
+      "rollbackCommand": "tess-rsi rollback proposal-3e979d8b2896f7bc",
+      "createdAt": "2026-12-03T20:00:00.000Z",
+      "resolvedAt": null,
+      "approver": null
+    },
+    {
+      "id": "proposal-ff6844e1061df77e",
+      "variantId": "variant-978849e6cb8e1c4e",
+      "layer": "tess-tool-descriptions",
+      "target": "starter-tool-descriptions",
+      "title": "Improve list_active_threads routing description",
+      "summary": "Adds explicit negative routing boundaries for list_active_threads.",
+      "evidence": [
+        "expensive pass rate 71.0% -> 80.6%",
+        "expensive cases 22/31 -> 25/31",
+        "cost units 2.55 -> 3.95"
+      ],
+      "artifact": {
+        "kind": "tool-description",
+        "toolName": "list_active_threads",
+        "before": "Lists live T3 Code threads and their current status (running, waiting, idle, errored) across projects.",
+        "after": "Lists live T3 Code threads and their current status (running, waiting, idle, errored) across projects. Do not use it to inspect one known thread, answer clock questions, read one thread's messages, answer date questions, summarize one thread."
+      },
+      "status": "pending",
+      "requiresOwnerApproval": true,
+      "reviewerReasons": [],
+      "rollbackCommand": "tess-rsi rollback proposal-ff6844e1061df77e",
+      "createdAt": "2026-12-03T20:00:00.000Z",
+      "resolvedAt": null,
+      "approver": null
+    },
+    {
+      "id": "proposal-727bac1eb0f75dbf",
+      "variantId": "variant-1b67585b63077f99",
+      "layer": "tess-tool-descriptions",
+      "target": "starter-tool-descriptions",
+      "title": "Improve read_thread_summary routing description",
+      "summary": "Adds explicit negative routing boundaries for read_thread_summary.",
+      "evidence": [
+        "expensive pass rate 71.0% -> 80.6%",
+        "expensive cases 22/31 -> 25/31",
+        "cost units 2.55 -> 3.90"
+      ],
+      "artifact": {
+        "kind": "tool-description",
+        "toolName": "read_thread_summary",
+        "before": "Reads the status and most recent messages of a specific T3 thread by threadId.",
+        "after": "Reads the status and most recent messages of a specific T3 thread by threadId. Do not use it to list all active threads, answer clock questions, list every waiting thread, answer date questions, list project work."
+      },
+      "status": "pending",
+      "requiresOwnerApproval": true,
+      "reviewerReasons": [],
+      "rollbackCommand": "tess-rsi rollback proposal-727bac1eb0f75dbf",
+      "createdAt": "2026-12-03T20:00:00.000Z",
+      "resolvedAt": null,
+      "approver": null
+    }
+  ]
+}

@@ -413,19 +413,27 @@ export const createProviderRegistryDriver = (input: {
     return instance;
   });
 
+  const requireTransport = (instance: TessSubscriptionInstanceSummary) =>
+    input.transport === undefined
+      ? Effect.fail(
+          new TessSubscriptionError({
+            code: "transport_unavailable",
+            detail: `No provider driver has registered a Tess CLI transport for "${instance.driverKind}".`,
+          }),
+        )
+      : Effect.succeed(input.transport);
+
   return {
-    describe: resolve,
+    describe: (request) =>
+      resolve(request).pipe(
+        Effect.flatMap((instance) => requireTransport(instance).pipe(Effect.as(instance))),
+      ),
     openSession: Effect.fn("TessSubscriptionAdapter.openSession")(function* (
       request: TessSubscriptionSessionRequest,
     ) {
       const instance = yield* resolve(request);
-      if (input.transport === undefined) {
-        return yield* new TessSubscriptionError({
-          code: "transport_unavailable",
-          detail: `No provider driver has registered a Tess CLI transport for "${instance.driverKind}".`,
-        });
-      }
-      return yield* input.transport.openSession({
+      const transport = yield* requireTransport(instance);
+      return yield* transport.openSession({
         ...request,
         driverKind: instance.driverKind,
       });

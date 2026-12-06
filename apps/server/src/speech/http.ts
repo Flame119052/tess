@@ -30,6 +30,7 @@ import {
 import * as SpeechPostProcessing from "./postProcessing.ts";
 import * as CloudSpeech from "./CloudSpeech.ts";
 import * as SpeechService from "./SpeechService.ts";
+import * as TessVoiceSidecar from "./TessVoiceSidecar.ts";
 import * as TtsService from "./TtsService.ts";
 import * as VoiceMemoryCoordinator from "./VoiceMemoryCoordinator.ts";
 import * as VoiceModulesService from "./VoiceModulesService.ts";
@@ -103,6 +104,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
     const voiceModules = yield* VoiceModulesService.VoiceModulesService;
     const voiceProfiles = yield* VoiceProfileService.VoiceProfileService;
     const wake = yield* WakeWordService.WakeWordService;
+    const engine = yield* TessVoiceSidecar.TessVoiceSidecar;
     const guard = Effect.fnUntraced(function* (
       endpoint: string,
       scope: AuthEnvironmentScope = AuthOrchestrationOperateScope,
@@ -111,6 +113,21 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
       yield* requireEnvironmentScope(scope);
     });
     return handlers
+      .handle(
+        "voiceEngineStatus",
+        Effect.fn("environment.voice.engineStatus")(function* (args) {
+          yield* guard(args.endpoint.name);
+          return yield* engine.status;
+        }),
+      )
+      .handle(
+        "restartVoiceEngine",
+        Effect.fn("environment.voice.restartEngine")(function* (args) {
+          yield* guard(args.endpoint.name, AuthSettingsWriteScope);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          return yield* engine.restart;
+        }),
+      )
       .handle(
         "cloudKeys",
         Effect.fn("environment.voice.cloudKeys")(function* (args) {

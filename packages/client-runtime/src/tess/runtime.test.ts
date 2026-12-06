@@ -3,12 +3,90 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { BearerConnectionTarget } from "../connection/model.ts";
 import type { PreparedConnection } from "../connection/model.ts";
 import {
+  decideTessRuntimeIntent,
+  correctTessRuntimeMemory,
+  actOnTessDream,
+  getTessDream,
+  getTessDreamSettings,
+  decideTessMindReview,
+  appraiseTessMindPersona,
+  decideTessMindTrait,
+  getTessMindGraph,
+  getTessMindPersona,
+  getTessMindLocalModels,
+  getTessMindRoles,
+  getTessMindSettings,
+  getTessMindSceneThresholds,
+  getTessMindSceneTolerance,
+  getTessMindWeekly,
+  getTessRsiApprovalPage,
+  decideTessRsiProposal,
+  setTessRsiKillSwitch,
+  rollbackTessRsiProposal,
+  recordTessMindSceneDecision,
+  listTessMindSkills,
+  listTessMindTraits,
+  reportTessMindVoiceAffect,
+  retireTessMindSkill,
+  runTessMindDream,
+  searchTessMind,
+  setTessMindExpressiveness,
+  setTessMindRoles,
+  updateTessMindSettings,
+  listTessMindReviews,
+  previewTessMindContext,
+  streamTessMindEvents,
+  listTessDreams,
+  setTessDreamSettings,
+  streamTessDreamEvents,
+  deepLookTessRuntimeActivity,
+  deleteTessRuntimeActivity,
+  deleteTessRuntimeSession,
+  dismissTessRuntimeLiveActivity,
+  excludeTessRuntimeActivityApp,
+  dismissTessRuntimeProactiveSuggestion,
+  editTessRuntimeMemory,
+  evaluateTessRuntimeProactive,
+  exportTessRuntimeMemory,
+  forgetTessRuntimeMemory,
+  getTessRuntimeActivity,
+  getTessRuntimeLiveActivity,
+  getTessRuntimeProfile,
   getTessRuntimeStatus,
+  getTessRuntimeCapabilities,
+  getTessPersonalMemory,
   interpretTessSessionReply,
+  includeTessRuntimeActivityApp,
+  listTessRuntimeActivity,
+  listTessRuntimeMemories,
+  listTessRuntimeProactiveSuggestions,
+  listTessRuntimeSessions,
   maintainTessRuntimeSession,
+  pauseTessRuntimeActivity,
+  parkTessVoiceNotification,
+  pinTessRuntimeMemory,
+  previewTessRuntimeContext,
+  readTessRuntimeSession,
+  requestPinsSessionOpen,
   respondToTessRuntimeSession,
+  resetTessRuntimeProfile,
+  resumeTessRuntimeActivity,
+  rollupTessRuntimeActivity,
+  restoreTessRuntimeLiveActivity,
+  restoreTessRuntimeProactiveSuggestion,
+  saveTessRuntimeMemory,
+  setTessRuntimeLiveActivityEnabled,
+  streamTessRuntimeActivityEvents,
+  streamTessRuntimeLiveActivityEvents,
+  streamTessRuntimeMemoryEvents,
+  streamTessRuntimeProfileEvents,
+  streamTessPersonalMemoryEvents,
+  streamTessRuntimeProactiveEvents,
   streamTessRuntimeSessionEvents,
+  streamTessRuntimeSessionArchiveEvents,
   streamTessRuntimeTurn,
+  updateTessRuntimeProfile,
+  updateTessPersonalMemory,
   TessRuntimeClientError,
 } from "./index.ts";
 
@@ -56,6 +134,246 @@ const collect = async (events: AsyncIterable<{ readonly type: string }>) => {
 };
 
 describe("Tess runtime client", () => {
+  it("gets and updates dream settings", async () => {
+    const settings = {
+      enabled: true,
+      allowRemote: false,
+      idleMs: 60000,
+      intervalMs: 60000,
+      dailyInputBytes: 1000,
+      outputTokens: 64,
+    };
+    const state = {
+      settings,
+      status: "idle",
+      usedInputBytes: 0,
+      lastStarted: null,
+      lastModel: null,
+    };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(Response.json(state))
+      .mockResolvedValueOnce(Response.json(state));
+    expect(await getTessDreamSettings(prepared(bearer), fetchMock)).toEqual(state);
+    expect(await setTessDreamSettings(prepared(bearer), settings, fetchMock)).toEqual(state);
+  });
+  it("loads dream journals, takes review actions and listens for updates", async () => {
+    const journal = { id: "dream-1", created: 1, model: "test", status: "ready", changes: [] };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(Response.json({ dreams: [journal] }))
+      .mockResolvedValueOnce(Response.json({ dream: journal }))
+      .mockResolvedValueOnce(Response.json({ updated: true }))
+      .mockResolvedValueOnce(sseResponse([{ type: "dream_changed" }]));
+    const connection = prepared(bearer);
+    expect((await listTessDreams(connection, fetchMock)).dreams).toHaveLength(1);
+    expect((await getTessDream(connection, "dream-1", fetchMock)).dream.id).toBe("dream-1");
+    expect(
+      await actOnTessDream(connection, { type: "rollback", dreamId: "dream-1" }, fetchMock),
+    ).toEqual({ updated: true });
+    const events = await streamTessDreamEvents({ prepared: connection, fetch: fetchMock });
+    expect(await collect(events.events)).toEqual([{ type: "dream_changed" }]);
+  });
+  it("drives the mind routes and listens for mind events", async () => {
+    const entry = { id: "r1", system: "graph", refId: "f1", summary: "s", status: "rolled_back" };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(Response.json({ entries: [] }))
+      .mockResolvedValueOnce(Response.json(entry))
+      .mockResolvedValueOnce(Response.json({ text: "", bytes: 0, decisions: [], ms: 1 }))
+      .mockResolvedValueOnce(sseResponse([{ type: "settings_changed", revision: 2 }]));
+    const connection = prepared(bearer);
+    await listTessMindReviews(connection, "applied", fetchMock);
+    expect(String(fetchMock.mock.calls[0]![0])).toContain("/api/tess/mind/reviews?status=applied");
+    const decided = await decideTessMindReview(
+      connection,
+      { id: "r1", decision: "rollback", expectedRevision: 0 },
+      fetchMock,
+    );
+    expect(decided.status).toBe("rolled_back");
+    expect(JSON.parse(String(fetchMock.mock.calls[1]![1]!.body))).toMatchObject({
+      decision: "rollback",
+    });
+    expect(
+      (await previewTessMindContext(connection, { input: "hi", mode: "voice" }, fetchMock)).bytes,
+    ).toBe(0);
+    const events = await streamTessMindEvents({ prepared: connection, fetch: fetchMock });
+    expect(await collect(events.events)).toEqual([{ type: "settings_changed", revision: 2 }]);
+  });
+  it.each([
+    ["GET", "/api/tess/mind/roles", (c: PreparedConnection, f: Fetch) => getTessMindRoles(c, f)],
+    [
+      "GET",
+      "/api/tess/mind/local-models",
+      (c: PreparedConnection, f: Fetch) => getTessMindLocalModels(c, f),
+    ],
+    [
+      "POST",
+      "/api/tess/mind/scene-decisions",
+      (c: PreparedConnection, f: Fetch) =>
+        recordTessMindSceneDecision(
+          c,
+          {
+            moment_id: "moment-1",
+            scene_state: "owner_alone",
+            decision: "answer",
+            reaction: "engaged",
+            topic: "builds",
+            app: "Terminal",
+          },
+          f,
+        ),
+    ],
+    [
+      "GET",
+      "/api/tess/mind/scene-decisions/thresholds",
+      (c: PreparedConnection, f: Fetch) => getTessMindSceneThresholds(c, f),
+    ],
+    [
+      "GET",
+      "/api/tess/mind/scene-decisions/tolerance?scene_state=owner_alone",
+      (c: PreparedConnection, f: Fetch) => getTessMindSceneTolerance(c, "owner_alone", f),
+    ],
+    [
+      "POST",
+      "/api/tess/runtime/notifications/park",
+      (c: PreparedConnection, f: Fetch) =>
+        parkTessVoiceNotification(c, { text: "Park this", moment_id: "moment-1" }, f),
+    ],
+    [
+      "POST",
+      "/api/tess/mind/roles",
+      (c: PreparedConnection, f: Fetch) =>
+        setTessMindRoles(c, { roles: [], expectedRevision: 0 }, f),
+    ],
+    [
+      "GET",
+      "/api/tess/mind/traits?subject=owner&all=1",
+      (c: PreparedConnection, f: Fetch) => listTessMindTraits(c, { includeRetired: true }, f),
+    ],
+    [
+      "POST",
+      "/api/tess/mind/traits/decide",
+      (c: PreparedConnection, f: Fetch) =>
+        decideTessMindTrait(c, { id: "t", decision: "reject", expectedRevision: 1 }, f),
+    ],
+    [
+      "POST",
+      "/api/tess/mind/graph",
+      (c: PreparedConnection, f: Fetch) => getTessMindGraph(c, { entity: "mum" }, f),
+    ],
+    ["GET", "/api/tess/mind/skills", (c: PreparedConnection, f: Fetch) => listTessMindSkills(c, f)],
+    [
+      "POST",
+      "/api/tess/mind/skills/retire",
+      (c: PreparedConnection, f: Fetch) => retireTessMindSkill(c, { id: "s" }, f),
+    ],
+    [
+      "GET",
+      "/api/tess/mind/persona",
+      (c: PreparedConnection, f: Fetch) => getTessMindPersona(c, f),
+    ],
+    [
+      "POST",
+      "/api/tess/mind/persona/appraise",
+      (c: PreparedConnection, f: Fetch) =>
+        appraiseTessMindPersona(c, { event: "praise", reason: "r" }, f),
+    ],
+    [
+      "POST",
+      "/api/tess/mind/persona/expressiveness",
+      (c: PreparedConnection, f: Fetch) => setTessMindExpressiveness(c, { value: 0.5 }, f),
+    ],
+    [
+      "POST",
+      "/api/tess/mind/voice-affect",
+      (c: PreparedConnection, f: Fetch) =>
+        reportTessMindVoiceAffect(c, { subject: "owner", features: {} }, f),
+    ],
+    [
+      "POST",
+      "/api/tess/mind/search",
+      (c: PreparedConnection, f: Fetch) => searchTessMind(c, { query: "q" }, f),
+    ],
+    [
+      "GET",
+      "/api/tess/mind/settings",
+      (c: PreparedConnection, f: Fetch) => getTessMindSettings(c, f),
+    ],
+    [
+      "POST",
+      "/api/tess/mind/settings",
+      (c: PreparedConnection, f: Fetch) =>
+        updateTessMindSettings(c, { reset: true, expectedRevision: 0 }, f),
+    ],
+    [
+      "POST",
+      "/api/tess/mind/dream",
+      (c: PreparedConnection, f: Fetch) => runTessMindDream(c, {}, f),
+    ],
+    ["GET", "/api/tess/mind/weekly", (c: PreparedConnection, f: Fetch) => getTessMindWeekly(c, f)],
+    [
+      "GET",
+      "/api/tess/rsi/approval-page",
+      (c: PreparedConnection, f: Fetch) => getTessRsiApprovalPage(c, f),
+    ],
+    [
+      "POST",
+      "/api/tess/rsi/approval-decision",
+      (c: PreparedConnection, f: Fetch) =>
+        decideTessRsiProposal(c, { proposalId: "p1", approved: false }, f),
+    ],
+    [
+      "POST",
+      "/api/tess/rsi/kill-switch",
+      (c: PreparedConnection, f: Fetch) => setTessRsiKillSwitch(c, { engaged: true }, f),
+    ],
+    [
+      "POST",
+      "/api/tess/rsi/rollback",
+      (c: PreparedConnection, f: Fetch) => rollbackTessRsiProposal(c, { proposalId: "p1" }, f),
+    ],
+  ] as const)("%s %s", async (method, path, invoke) => {
+    const fetchMock = vi.fn<Fetch>().mockResolvedValueOnce(Response.json({}));
+    await invoke(prepared(bearer), fetchMock);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toMatch(new RegExp(`${path.replace(/[?]/g, "\\?")}$`));
+    expect(init?.method).toBe(method);
+  });
+  it("submits a revision-bound correction", async () => {
+    const fetchMock = vi.fn<Fetch>().mockResolvedValueOnce(Response.json({ id: "new-memory" }));
+    const input = {
+      id: "old-memory",
+      text: "coffee",
+      provenance: "synthetic:1",
+      expectedRevision: 2,
+    };
+    await expect(correctTessRuntimeMemory(prepared(bearer), input, fetchMock)).resolves.toEqual({
+      id: "new-memory",
+    });
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      "https://tess.example.test/api/tess/runtime/memory/correct",
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual(input);
+  });
+  it("loads, updates, and subscribes to personal memory", async () => {
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ card: { text: "", bytes: 0 }, aliases: [], neverSay: [] }),
+      )
+      .mockResolvedValueOnce(Response.json({ updated: true }))
+      .mockResolvedValueOnce(sseResponse([{ type: "personal_memory_changed" }]));
+    const connection = prepared(bearer);
+    await expect(getTessPersonalMemory(connection, fetchMock)).resolves.toMatchObject({
+      aliases: [],
+    });
+    await expect(
+      updateTessPersonalMemory(connection, { type: "alias_remove", id: "alias-1" }, fetchMock),
+    ).resolves.toEqual({ updated: true });
+    const events = await streamTessPersonalMemoryEvents({ prepared: connection, fetch: fetchMock });
+    await expect(collect(events.events)).resolves.toEqual([{ type: "personal_memory_changed" }]);
+  });
   it("posts a turn with the session's bearer and reads its events", async () => {
     const fetchMock = vi.fn<Fetch>(async () =>
       sseResponse([
@@ -278,11 +596,493 @@ describe("Tess runtime client", () => {
     expect(new Headers(init?.headers).get("authorization")).toBeNull();
   });
 
+  it("calls Tess memory capability routes", async () => {
+    const memory = {
+      id: "mem_1",
+      kind: "semantic",
+      text: "Krish calls the control center Lira.",
+      scope: "global",
+      projectId: null,
+      threadId: null,
+      provenance: "owner_explicit",
+      confidence: 1,
+      pinned: false,
+      created: 1,
+      updatedAt: null,
+      lastAccessed: null,
+      supersededBy: null,
+      revision: 1,
+      subject: "owner",
+      layer: "semantic",
+      archived: false,
+    };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(Response.json({ memories: [memory], count: 1 }))
+      .mockResolvedValueOnce(Response.json({ id: memory.id }))
+      .mockResolvedValueOnce(Response.json({ updated: true }))
+      .mockResolvedValueOnce(Response.json({ updated: true }))
+      .mockResolvedValueOnce(
+        Response.json({
+          phase: "preview",
+          token: "token",
+          count: 1,
+          matches: [{ id: memory.id, snippet: memory.text }],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          generatedAt: 2,
+          memories: [memory],
+          personalMemory: { card: { text: "", bytes: 0 }, aliases: [], neverSay: [] },
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          capabilities: [
+            {
+              id: "memory.export",
+              description: "Export memory.",
+              method: "GET",
+              path: "/api/tess/runtime/memory/export",
+              reverseAction: null,
+              destructive: false,
+            },
+          ],
+        }),
+      );
+    const connection = prepared(bearer);
+
+    await expect(
+      listTessRuntimeMemories(
+        connection,
+        { query: "Lira", subject: "owner", includeArchived: true },
+        fetchMock,
+      ),
+    ).resolves.toMatchObject({ memories: [memory] });
+    await expect(
+      saveTessRuntimeMemory(
+        connection,
+        { text: "Krish calls the control center Lira.", scope: "global" },
+        fetchMock,
+      ),
+    ).resolves.toMatchObject({ id: memory.id });
+    await expect(
+      editTessRuntimeMemory(
+        connection,
+        { id: "mem_1", text: "Lira is the control center." },
+        fetchMock,
+      ),
+    ).resolves.toMatchObject({ updated: true });
+    await expect(
+      pinTessRuntimeMemory(connection, { id: "mem_1", pinned: true }, fetchMock),
+    ).resolves.toMatchObject({ updated: true });
+    await expect(
+      forgetTessRuntimeMemory(
+        connection,
+        { selector: { type: "all" }, phase: { phase: "preview" } },
+        fetchMock,
+      ),
+    ).resolves.toMatchObject({ phase: "preview", token: "token" });
+
+    await expect(exportTessRuntimeMemory(connection, fetchMock)).resolves.toMatchObject({
+      memories: [memory],
+    });
+    await expect(getTessRuntimeCapabilities(connection, fetchMock)).resolves.toMatchObject({
+      capabilities: [{ id: "memory.export" }],
+    });
+
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://tess.example.test/api/tess/runtime/memory?query=Lira&subject=owner&includeArchived=true",
+      "https://tess.example.test/api/tess/runtime/memory",
+      "https://tess.example.test/api/tess/runtime/memory/edit",
+      "https://tess.example.test/api/tess/runtime/memory/pin",
+      "https://tess.example.test/api/tess/runtime/memory/forget",
+      "https://tess.example.test/api/tess/runtime/memory/export",
+      "https://tess.example.test/api/tess/runtime/capabilities",
+    ]);
+    expect(JSON.parse(String(fetchMock.mock.calls[4]![1]?.body))).toEqual({
+      selector: { type: "all" },
+      phase: { phase: "preview" },
+    });
+  });
+
+  it("calls Tess decision and proactive capability routes", async () => {
+    const suggestion = {
+      id: "sug_1",
+      text: "The build may be failing.",
+      createdAt: "2026-05-01T10:00:00.000Z",
+      source: "default",
+      dismissedAt: null,
+    };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ decision: "act", reason: "Tess was addressed.", confidence: 0.9 }),
+      )
+      .mockResolvedValueOnce(Response.json({ enabled: true, rateLimited: false, suggestion }))
+      .mockResolvedValueOnce(
+        Response.json({ enabled: true, suggestions: [suggestion], rateLimitedUntil: null }),
+      )
+      .mockResolvedValueOnce(Response.json({ suggestion: { ...suggestion, dismissedAt: "x" } }))
+      .mockResolvedValueOnce(Response.json({ suggestion }));
+    const connection = prepared(bearer);
+
+    await expect(
+      decideTessRuntimeIntent(
+        connection,
+        { input: "Tess, check the build", wakeWordDetected: true, transcript: [] },
+        fetchMock,
+      ),
+    ).resolves.toMatchObject({ decision: "act" });
+    await expect(
+      evaluateTessRuntimeProactive(connection, { input: "the build is failing" }, fetchMock),
+    ).resolves.toMatchObject({ suggestion });
+    await expect(
+      listTessRuntimeProactiveSuggestions(connection, { includeDismissed: true }, fetchMock),
+    ).resolves.toMatchObject({ suggestions: [suggestion] });
+    await expect(
+      dismissTessRuntimeProactiveSuggestion(connection, "sug_1", fetchMock),
+    ).resolves.toMatchObject({ suggestion: expect.objectContaining({ dismissedAt: "x" }) });
+    await expect(
+      restoreTessRuntimeProactiveSuggestion(connection, "sug_1", fetchMock),
+    ).resolves.toMatchObject({ suggestion });
+
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://tess.example.test/api/tess/runtime/intent",
+      "https://tess.example.test/api/tess/runtime/proactive/evaluate",
+      "https://tess.example.test/api/tess/runtime/proactive/suggestions?includeDismissed=true",
+      "https://tess.example.test/api/tess/runtime/proactive/dismiss",
+      "https://tess.example.test/api/tess/runtime/proactive/restore",
+    ]);
+  });
+
+  it("reads Tess memory and proactive event streams", async () => {
+    const memoryEvent = {
+      type: "memories_changed",
+      reason: "saved",
+      memoryId: "mem_1",
+    };
+    const proactiveEvent = {
+      type: "suggestion_created",
+      suggestion: {
+        id: "sug_1",
+        text: "The build may be failing.",
+        createdAt: "2026-05-01T10:00:00.000Z",
+        source: "default",
+        dismissedAt: null,
+      },
+    };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(sseResponse([memoryEvent]))
+      .mockResolvedValueOnce(sseResponse([proactiveEvent]));
+
+    const memoryStream = await streamTessRuntimeMemoryEvents({
+      prepared: prepared(bearer),
+      fetch: fetchMock,
+    });
+    const proactiveStream = await streamTessRuntimeProactiveEvents({
+      prepared: prepared(bearer),
+      fetch: fetchMock,
+    });
+
+    await expect(collect(memoryStream.events)).resolves.toEqual([memoryEvent]);
+    await expect(collect(proactiveStream.events)).resolves.toEqual([proactiveEvent]);
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://tess.example.test/api/tess/runtime/memory/events",
+      "https://tess.example.test/api/tess/runtime/proactive/events",
+    ]);
+  });
+
+  it("recognizes when a spoken keep answer pins the session", () => {
+    expect(requestPinsSessionOpen("Keep this session open.")).toBe(true);
+    expect(requestPinsSessionOpen("Keep answering.")).toBe(false);
+  });
+
   it("reads a spoken answer the same way the server does", () => {
     expect(interpretTessSessionReply("Yes, keep this session open.")).toBe("keep");
     expect(interpretTessSessionReply("Don't end it yet.")).toBe("keep");
     expect(interpretTessSessionReply("You can wrap up when idle.")).toBe("end");
     expect(interpretTessSessionReply("Yes, go ahead.")).toBe("end");
     expect(interpretTessSessionReply("What's the weather like?")).toBeNull();
+  });
+
+  it("calls Tess profile, live awareness, and context preview routes", async () => {
+    const storedProfile = {
+      profile: {
+        preferredAnswerLength: "short",
+        tone: "direct",
+        names: { "study app": "Lira" },
+        vocabulary: ["Lira"],
+        likes: ["plain language"],
+        dislikes: [],
+      },
+      revision: 2,
+      updatedAt: "2026-05-01T10:00:00.000Z",
+    };
+    const activity = {
+      id: "live_1",
+      kind: "ci_failing",
+      summary: "CI is failing on pull request #12.",
+      threadId: "thread-1",
+      projectId: "project-1",
+      occurredAt: "2026-05-01T10:00:00.000Z",
+      sequence: 1,
+      dismissedAt: null,
+    };
+    const liveState = {
+      enabled: true,
+      focusedThreadId: "thread-1",
+      focusedProjectId: "project-1",
+      runningAgents: 1,
+      items: [activity],
+    };
+    const preview = {
+      text: "Memory: Lira",
+      retentionOk: true,
+      memoryIds: ["mem_1"],
+      projectIds: ["project-1"],
+      threadIds: ["thread-1"],
+      assemblyMs: 1,
+      sourceBytes: 12,
+    };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(Response.json({ profile: storedProfile }))
+      .mockResolvedValueOnce(Response.json({ profile: storedProfile }))
+      .mockResolvedValueOnce(Response.json({ profile: storedProfile }))
+      .mockResolvedValueOnce(Response.json({ state: liveState }))
+      .mockResolvedValueOnce(Response.json({ state: { ...liveState, enabled: false } }))
+      .mockResolvedValueOnce(
+        Response.json({ updated: true, item: { ...activity, dismissedAt: "x" } }),
+      )
+      .mockResolvedValueOnce(Response.json({ updated: true, item: activity }))
+      .mockResolvedValueOnce(Response.json(preview))
+      .mockResolvedValueOnce(
+        sseResponse([{ type: "profile_changed", reason: "updated", profile: storedProfile }]),
+      )
+      .mockResolvedValueOnce(sseResponse([{ type: "activity_created", item: activity }]));
+    const connection = prepared(bearer);
+
+    await expect(getTessRuntimeProfile(connection, fetchMock)).resolves.toMatchObject({
+      profile: storedProfile,
+    });
+    await expect(
+      updateTessRuntimeProfile(connection, { tone: "direct" }, fetchMock),
+    ).resolves.toMatchObject({ profile: storedProfile });
+    await expect(resetTessRuntimeProfile(connection, fetchMock)).resolves.toMatchObject({
+      profile: storedProfile,
+    });
+    await expect(getTessRuntimeLiveActivity(connection, fetchMock)).resolves.toMatchObject({
+      state: liveState,
+    });
+    await expect(
+      setTessRuntimeLiveActivityEnabled(connection, false, fetchMock),
+    ).resolves.toMatchObject({ state: expect.objectContaining({ enabled: false }) });
+    await expect(
+      dismissTessRuntimeLiveActivity(connection, activity.id, fetchMock),
+    ).resolves.toMatchObject({ updated: true });
+    await expect(
+      restoreTessRuntimeLiveActivity(connection, activity.id, fetchMock),
+    ).resolves.toMatchObject({ updated: true });
+    await expect(
+      previewTessRuntimeContext(connection, { input: "what just failed?" }, fetchMock),
+    ).resolves.toMatchObject(preview);
+
+    const profileEvents = await streamTessRuntimeProfileEvents({
+      prepared: connection,
+      fetch: fetchMock,
+    });
+    const liveEvents = await streamTessRuntimeLiveActivityEvents({
+      prepared: connection,
+      fetch: fetchMock,
+    });
+    await expect(collect(profileEvents.events)).resolves.toEqual([
+      expect.objectContaining({ type: "profile_changed" }),
+    ]);
+    await expect(collect(liveEvents.events)).resolves.toEqual([
+      expect.objectContaining({ type: "activity_created" }),
+    ]);
+
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://tess.example.test/api/tess/runtime/profile",
+      "https://tess.example.test/api/tess/runtime/profile",
+      "https://tess.example.test/api/tess/runtime/profile/reset",
+      "https://tess.example.test/api/tess/runtime/live",
+      "https://tess.example.test/api/tess/runtime/live/enabled",
+      "https://tess.example.test/api/tess/runtime/live/dismiss",
+      "https://tess.example.test/api/tess/runtime/live/restore",
+      "https://tess.example.test/api/tess/runtime/context/preview",
+      "https://tess.example.test/api/tess/runtime/profile/events",
+      "https://tess.example.test/api/tess/runtime/live/events",
+    ]);
+  });
+
+  it("calls Tess activity routes and reads activity events", async () => {
+    const status = {
+      settings: { enabled: true, pausedUntil: null, excludedApps: [], retentionDays: 7 },
+      recording: true,
+      permission: "granted",
+      permissionDetail: null,
+      storageBytes: 128,
+      eventCount: 1,
+      lastEventAt: "2026-05-01T10:00:00.000Z",
+      lastWriteAt: "2026-05-01T10:00:01.000Z",
+      latestActivity: null,
+      nowText: "Now: Safari · 2m",
+      recentText: null,
+      lastRollupAt: null,
+      rollupCount: 0,
+    };
+    const entry = {
+      id: "activity-1",
+      occurredAt: "2026-05-01T10:00:00.000Z",
+      lastSeenAt: "2026-05-01T10:02:00.000Z",
+      dwellMs: 120_000,
+      appName: "Safari",
+      bundleId: "com.apple.Safari",
+      windowTitle: "Tess",
+      urlHost: "github.com",
+      urlPath: "/Flame119052/t3code",
+      source: "accessibility",
+    };
+    const capture = {
+      capturedAt: "2026-05-01T10:03:00.000Z",
+      appName: "Safari",
+      bundleId: "com.apple.Safari",
+      windowTitle: "Tess",
+      urlHost: "github.com",
+      urlPath: "/Flame119052/t3code",
+      source: "accessibility",
+      accessibilityText: "captured text",
+      ocrText: null,
+      screenshotUsed: false,
+      secureInputSkipped: false,
+      permission: "granted",
+      truncated: false,
+    };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(Response.json({ status }))
+      .mockResolvedValueOnce(Response.json({ entries: [entry] }))
+      .mockResolvedValueOnce(Response.json({ status }))
+      .mockResolvedValueOnce(Response.json({ status }))
+      .mockResolvedValueOnce(Response.json({ status }))
+      .mockResolvedValueOnce(Response.json({ status }))
+      .mockResolvedValueOnce(Response.json({ deleted: 1 }))
+      .mockResolvedValueOnce(Response.json({ capture, kept: false, memoryId: null }))
+      .mockResolvedValueOnce(
+        Response.json({ created: true, summary: "summary", memoryId: "memory-1", eventCount: 1 }),
+      )
+      .mockResolvedValueOnce(sseResponse([{ type: "activity_recorded", entry }]));
+    const connection = prepared(bearer);
+
+    await expect(getTessRuntimeActivity(connection, fetchMock)).resolves.toEqual({ status });
+    await expect(listTessRuntimeActivity(connection, { limit: 5 }, fetchMock)).resolves.toEqual({
+      entries: [entry],
+    });
+    await expect(
+      pauseTessRuntimeActivity(connection, { durationMs: 60_000 }, fetchMock),
+    ).resolves.toEqual({ status });
+    await expect(resumeTessRuntimeActivity(connection, fetchMock)).resolves.toEqual({ status });
+    await expect(
+      excludeTessRuntimeActivityApp(connection, { app: "Safari" }, fetchMock),
+    ).resolves.toEqual({ status });
+    await expect(
+      includeTessRuntimeActivityApp(connection, { app: "Safari" }, fetchMock),
+    ).resolves.toEqual({ status });
+    await expect(deleteTessRuntimeActivity(connection, { all: true }, fetchMock)).resolves.toEqual({
+      deleted: 1,
+    });
+    await expect(
+      deepLookTessRuntimeActivity(connection, { keep: false, maxChars: 500 }, fetchMock),
+    ).resolves.toEqual({ capture, kept: false, memoryId: null });
+    await expect(rollupTessRuntimeActivity(connection, fetchMock)).resolves.toEqual({
+      created: true,
+      summary: "summary",
+      memoryId: "memory-1",
+      eventCount: 1,
+    });
+    const events = await streamTessRuntimeActivityEvents({
+      prepared: connection,
+      fetch: fetchMock,
+    });
+    await expect(collect(events.events)).resolves.toEqual([
+      expect.objectContaining({ type: "activity_recorded" }),
+    ]);
+
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://tess.example.test/api/tess/runtime/activity",
+      "https://tess.example.test/api/tess/runtime/activity/list",
+      "https://tess.example.test/api/tess/runtime/activity/pause",
+      "https://tess.example.test/api/tess/runtime/activity/resume",
+      "https://tess.example.test/api/tess/runtime/activity/exclude",
+      "https://tess.example.test/api/tess/runtime/activity/include",
+      "https://tess.example.test/api/tess/runtime/activity/delete",
+      "https://tess.example.test/api/tess/runtime/activity/deep-look",
+      "https://tess.example.test/api/tess/runtime/activity/rollup",
+      "https://tess.example.test/api/tess/runtime/activity/events",
+    ]);
+  });
+
+  it("calls Tess session archive routes and reads archive events", async () => {
+    const summary = {
+      sessionId: "default-archive",
+      logicalSessionId: "default",
+      state: "ended",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:15:00.000Z",
+      endedAt: "2026-01-01T00:15:00.000Z",
+      endReason: "grace_expired",
+      summary: "Previous Tess session summary: Krish discussed Tess.",
+      messageCount: 2,
+      traceCount: 1,
+    };
+    const record = {
+      ...summary,
+      messages: [
+        { role: "user", content: "What were we doing?" },
+        { role: "assistant", content: "Tess." },
+      ],
+      traces: [],
+    };
+    const fetchMock = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(Response.json({ sessions: [summary] }))
+      .mockResolvedValueOnce(Response.json({ session: record }))
+      .mockResolvedValueOnce(Response.json({ deleted: true }))
+      .mockResolvedValueOnce(sseResponse([{ type: "session_archived", session: summary }]));
+    const connection = prepared(bearer);
+
+    await expect(listTessRuntimeSessions(connection, fetchMock)).resolves.toEqual({
+      sessions: [summary],
+    });
+    await expect(
+      readTessRuntimeSession(connection, { sessionId: summary.sessionId }, fetchMock),
+    ).resolves.toEqual({ session: record });
+    await expect(
+      deleteTessRuntimeSession(connection, { sessionId: summary.sessionId }, fetchMock),
+    ).resolves.toEqual({ deleted: true });
+    const events = await streamTessRuntimeSessionArchiveEvents({
+      prepared: connection,
+      fetch: fetchMock,
+    });
+    await expect(collect(events.events)).resolves.toEqual([
+      expect.objectContaining({ type: "session_archived" }),
+    ]);
+
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://tess.example.test/api/tess/runtime/sessions",
+      "https://tess.example.test/api/tess/runtime/sessions/read",
+      "https://tess.example.test/api/tess/runtime/sessions/delete",
+      "https://tess.example.test/api/tess/runtime/sessions/events",
+    ]);
+    expect(JSON.parse(String(fetchMock.mock.calls[1]![1]?.body))).toEqual({
+      sessionId: summary.sessionId,
+    });
+    expect(JSON.parse(String(fetchMock.mock.calls[2]![1]?.body))).toEqual({
+      sessionId: summary.sessionId,
+    });
   });
 });

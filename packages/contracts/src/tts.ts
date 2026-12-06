@@ -102,11 +102,14 @@ export const VoiceMemoryTelemetry = Schema.Struct({
   sttRssBytes: Schema.Finite,
   vadRssBytes: Schema.Finite,
   ttsRssBytes: Schema.Finite,
+  /** The sidecar's whole process tree: the engine plus its helpers. */
+  sidecarRssBytes: Schema.Finite.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
   totalRssBytes: Schema.Finite,
   budgetBytes: Schema.Finite,
   sttLoaded: Schema.Boolean,
   vadLoaded: Schema.Boolean,
   ttsLoaded: Schema.Boolean,
+  sidecarLoaded: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   underBudget: Schema.Boolean,
 });
 export type VoiceMemoryTelemetry = typeof VoiceMemoryTelemetry.Type;

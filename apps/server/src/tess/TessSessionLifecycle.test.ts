@@ -48,6 +48,20 @@ const withLifecycle = <A, E>(
   );
 
 describe("TessSessionLifecycle", () => {
+  it.effect("reports the least idle active session and startup idle time", () =>
+    withLifecycle(({ lifecycle }) =>
+      Effect.gen(function* () {
+        yield* TestClock.adjust("2 minutes");
+        expect(yield* lifecycle.minimumIdleMs).toBe(120_000);
+        yield* lifecycle.noteActivity("other");
+        yield* TestClock.adjust("1 minute");
+        yield* lifecycle.noteActivity("default");
+        expect(yield* lifecycle.minimumIdleMs).toBe(0);
+        yield* TestClock.adjust("1 minute");
+        expect(yield* lifecycle.minimumIdleMs).toBe(60_000);
+      }),
+    ),
+  );
   it.effect("asks to end after fifteen quiet minutes, then ends when the grace window passes", () =>
     Effect.gen(function* () {
       const lifecycle = yield* TessSessionLifecycle.TessSessionLifecycle;

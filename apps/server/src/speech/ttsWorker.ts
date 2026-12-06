@@ -147,6 +147,15 @@ let session;
 let engineKind;
 const voiceCache = new Map();
 let npzVoices = null;
+// A render's workspace is freed before it replies, so one reading is optimistic. Keep the high
+// water mark: the memory coordinator decides whether to unload from it.
+let peakRssBytes = 0;
+
+function reportRssBytes() {
+  const rss = process.memoryUsage().rss;
+  if (rss > peakRssBytes) peakRssBytes = rss;
+  return peakRssBytes;
+}
 
 async function loadPackage(name) {
   const pkgPath = findPackageJSON(name, baseUrl);
@@ -337,15 +346,17 @@ process.on("message", async (message) => {
         intraOpNumThreads: 2,
         interOpNumThreads: 1,
         graphOptimizationLevel: "all",
-        enableMemPattern: true,
-        enableCpuMemArena: false,
+        // The arena reuses one workspace; without it every segment asks for a fresh one and peak
+        // RSS climbs to ~510 MB instead of ~377 MB. The audio is byte-identical either way.
+        enableMemPattern: false,
+        enableCpuMemArena: true,
       });
       process.send({
         type: "t3-tts-reply",
         ok: true,
         inputNames: session.inputNames,
         outputNames: session.outputNames,
-        rssBytes: process.memoryUsage().rss,
+        rssBytes: reportRssBytes(),
       });
     } else if (message.kind === "synthesize") {
       let pcm;
@@ -379,7 +390,7 @@ process.on("message", async (message) => {
         ok: true,
         pcm,
         sampleRate: SAMPLE_RATE,
-        rssBytes: process.memoryUsage().rss,
+        rssBytes: reportRssBytes(),
       });
     }
   } catch (error) {
@@ -417,8 +428,21 @@ export type LoadedTtsWorker = {
 };
 
 /**
+ * The highest RSS reported so far. A render's workspace is released before it answers, so the
+ * latest reading under-reports what the process is charged for; unload decisions use the peak.
+ */
+export const peakRssBytes = (current: number, reported: number | undefined) =>
+  typeof reported === "number" && reported > current ? reported : current;
+
+/**
+ * The child-process source for the ONNX worker, as it is spawned. Exported so its session options
+ * and peak-RSS reporting are checked without loading a model.
+ */
+export const ttsWorkerSource = ttsWorkerEntry;
+
+/**
  * Loads an ONNX TTS model (Kokoro-82M or KittenTTS Nano) inside an isolated child process.
- * Uses `enableCpuMemArena: false` and bounded thread count to keep RSS well under budget.
+ * Uses the CPU memory arena and a bounded thread count to keep peak RSS well under budget.
  */
 export async function loadNativeTtsWorker(input: {
   readonly engine: Exclude<TtsEngineKind, "system">;
@@ -465,7 +489,7 @@ export async function loadNativeTtsWorker(input: {
       return;
     }
     const reply = message as TtsReply;
-    if (typeof reply.rssBytes === "number") lastRssBytes = reply.rssBytes;
+    lastRssBytes = peakRssBytes(lastRssBytes, reply.rssBytes);
     const request = pending;
     pending = undefined;
     if (reply.ok) request?.resolve(reply);

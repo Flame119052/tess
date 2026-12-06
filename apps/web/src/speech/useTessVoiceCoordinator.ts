@@ -8,7 +8,13 @@ import {
 import {
   abortTessRuntimeTurn,
   confirmTessRuntimeAction,
+  decideTessRuntimeIntent,
+  quarantineTessRuntimeOverheard,
   getTessRuntimeStatus,
+  maintainTessRuntimeSession,
+  respondToTessRuntimeSession,
+  streamTessRuntimeNotificationEvents,
+  streamTessRuntimeSessionEvents,
   streamTessRuntimeTurn,
 } from "@t3tools/client-runtime/tess-runtime";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
@@ -70,6 +76,10 @@ import {
 } from "./tessVoiceProfile";
 import { matchTessConfirmation } from "./tessConfirmation";
 import { INITIAL_TESS_HUD_STATE, transitionTessHudState } from "./tessVoiceState";
+import {
+  interpretTessSessionReply,
+  requestPinsSessionOpen,
+} from "@t3tools/shared/tessSessionReply";
 import { playWakeChime, TtsPlaybackController, type TtsSentenceStream } from "./ttsPlayback";
 import { useVoiceTranscriptionDestination } from "./useEnvironmentSpeechInput";
 import { chooseAudioDestination, useAudioChoice } from "./voiceConsent";
@@ -392,6 +402,8 @@ export function useTessVoiceCoordinator() {
   const [hudState, dispatch] = useReducer(transitionTessHudState, INITIAL_TESS_HUD_STATE);
   const [level, setLevel] = useState(0);
   const [ttsStatus, setTtsStatus] = useState<EnvironmentTtsStatus | null>(null);
+  // Narrowed once for the effect dependency lists, which key on the voice id itself.
+  const ttsVoiceId = ttsStatus?.supported ? ttsStatus.voiceId : undefined;
 
   const ttsRef = useRef<TtsPlaybackController | null>(null);
   const wakeListenerRef = useRef<WakeWordListenerHandle | null>(null);
@@ -402,6 +414,7 @@ export function useTessVoiceCoordinator() {
   const settingsRef = useRef(settings);
   // The fast runtime's reply while it streams, so the next command can barge in on it.
   const fastTurnRef = useRef<{ readonly abort: () => void } | null>(null);
+  const pendingSessionEndRef = useRef<string | null>(null);
   const fastSpeechRef = useRef<TtsSentenceStream | null>(null);
   const fastStatusRef = useRef<TessRuntimeStatus | null>(null);
   // A destructive action Tess asked about; the next yes or no answers it.
@@ -525,8 +538,13 @@ export function useTessVoiceCoordinator() {
             input: command,
             sessionId: DEFAULT_TESS_SESSION_ID,
             preferFast: true,
+            channel: "voice",
             ...(emotionCue ? { emotionCue } : {}),
             ...(speakerSubject ? { speakerSubject } : {}),
+            speaker:
+              speakerSubject?.startsWith("guest:") === true
+                ? { type: "guest", profileId: speakerSubject.slice(6) }
+                : { type: "voice", isOwner: speakerSubject === "owner", source: "host_mic" },
           },
         });
       } catch {
@@ -570,6 +588,27 @@ export function useTessVoiceCoordinator() {
         return;
       }
 
+      const pendingSessionEnd = pendingSessionEndRef.current;
+      if (pendingSessionEnd !== null && runtimeConnection !== null) {
+        const action = interpretTessSessionReply(command);
+        if (action !== null) {
+          pendingSessionEndRef.current = null;
+          dispatch({ type: "COMMAND_CAPTURED", command });
+          void respondToTessRuntimeSession(runtimeConnection, {
+            sessionId: pendingSessionEnd,
+            action,
+            utterance: command,
+          }).catch(() => undefined);
+          if (action === "keep" && requestPinsSessionOpen(command)) {
+            void maintainTessRuntimeSession(runtimeConnection, {
+              sessionId: pendingSessionEnd,
+              maintainSession: true,
+            }).catch(() => undefined);
+          }
+          return;
+        }
+      }
+
       // A spoken yes or no answers the destructive action Tess paused on.
       const awaitingConfirmation = fastConfirmationRef.current;
       if (awaitingConfirmation !== null) {
@@ -581,6 +620,23 @@ export function useTessVoiceCoordinator() {
             confirmationId: awaitingConfirmation.confirmationId,
             approved: decision === "approve",
           }).catch(() => undefined);
+          return;
+        }
+      }
+
+      if (runtimeConnection !== null) {
+        const intent = await decideTessRuntimeIntent(runtimeConnection, {
+          input: command,
+          transcript: [],
+          wakeWordDetected: true,
+        }).catch(() => null);
+        if (intent?.decision === "ignore") {
+          await quarantineTessRuntimeOverheard(runtimeConnection, {
+            sessionId: DEFAULT_TESS_SESSION_ID,
+            text: command,
+            provenance: "voice",
+          }).catch(() => undefined);
+          dispatch({ type: "COMMAND_CAPTURED", command });
           return;
         }
       }
@@ -873,6 +929,106 @@ export function useTessVoiceCoordinator() {
     settings.ttsRate,
     ttsStatus,
     visibleItems,
+  ]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- owns the server-sent session lifecycle subscription
+  useEffect(() => {
+    if (!prepared || !settings.tessFastRuntimeEnabled) return;
+    let disposed = false;
+    let abortStream: (() => void) | undefined;
+    void streamTessRuntimeSessionEvents({ prepared })
+      .then(async (stream) => {
+        if (disposed) {
+          stream.abort();
+          return;
+        }
+        abortStream = stream.abort;
+        const iterator = stream.events[Symbol.asyncIterator]();
+        while (!disposed) {
+          const next = await iterator.next();
+          if (next.done) break;
+          const event = next.value;
+          if (disposed || event.type !== "session_end_prompt") continue;
+          pendingSessionEndRef.current = event.sessionId;
+          if (settingsRef.current.tessAutoSpeakResponses) {
+            await getTtsController().speak(event.prompt, {
+              prepared,
+              ...(ttsVoiceId ? { voiceId: ttsVoiceId } : {}),
+              rate: settingsRef.current.ttsRate,
+            });
+          }
+          if (!disposed && !stateRef.current.muted) void startCommandCapture();
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      abortStream?.();
+    };
+  }, [
+    prepared,
+    settings.tessFastRuntimeEnabled,
+    getTtsController,
+    startCommandCapture,
+    ttsVoiceId,
+  ]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- owns server-sent delegated-work notification delivery
+  useEffect(() => {
+    if (!prepared || !settings.tessFastRuntimeEnabled || !settings.tessAutoSpeakResponses) return;
+    let disposed = false;
+    let abortStream: (() => void) | undefined;
+    void streamTessRuntimeNotificationEvents({ prepared })
+      .then(async (stream) => {
+        if (disposed) {
+          stream.abort();
+          return;
+        }
+        abortStream = stream.abort;
+        const iterator = stream.events[Symbol.asyncIterator]();
+        while (!disposed) {
+          const next = await iterator.next();
+          if (next.done) break;
+          const event = next.value;
+          if (disposed || event.type !== "notification_batch_due" || event.items.length === 0)
+            continue;
+          const urgent = event.items.filter((item) => item.kind === "needs_input");
+          const lead = urgent.length > 0 ? "Tess needs input." : "Tess update.";
+          const text = `${lead} ${event.items
+            .slice(0, 4)
+            .map((item) => item.summary)
+            .join(". ")}`;
+          const controller = getTtsController();
+          const speak = () => {
+            if (disposed || stateRef.current.muted) return;
+            void controller.speak(text, {
+              prepared,
+              ...(ttsVoiceId ? { voiceId: ttsVoiceId } : {}),
+              rate: settingsRef.current.ttsRate,
+            });
+          };
+          if (!controller.currentState.speaking) speak();
+          else {
+            const unsubscribe = controller.subscribe((playback) => {
+              if (!playback.speaking) {
+                unsubscribe();
+                speak();
+              }
+            });
+          }
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      abortStream?.();
+    };
+  }, [
+    prepared,
+    settings.tessAutoSpeakResponses,
+    settings.tessFastRuntimeEnabled,
+    getTtsController,
+    ttsVoiceId,
   ]);
 
   const toggleMute = useStableCallback(() => {

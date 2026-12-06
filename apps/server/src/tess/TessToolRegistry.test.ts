@@ -1,3 +1,4 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
   type OrchestrationV2ShellThreadStatus,
@@ -6,15 +7,20 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as ServerConfig from "../config.ts";
 import type { ActiveThreadListEntry } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as TessActivityAwarenessService from "./TessActivityAwarenessService.ts";
+import * as TessKernel from "./TessKernelService.ts";
+import * as TessMindService from "./mind/TessMindService.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
 
 const NOW = Date.UTC(2026, 4, 1, 15, 30);
@@ -211,5 +217,209 @@ describe("TessToolRegistry", () => {
       );
       expect(failure._tag).toBe("TessToolNotFoundError");
     }).pipe(Effect.provide(layerRegistry)),
+  );
+
+  it.effect(
+    "registers deep-recall and proactivity tools with strict speaker privacy when mind services are provided",
+    () =>
+      Effect.gen(function* () {
+        const kernel = yield* TessKernel.TessKernelService;
+        yield* kernel.run((stores) => {
+          stores.memory.remember({
+            text: "Krish moved the quarterly demo to Porto on 14 May.",
+            kind: "semantic",
+            scope: "tess/owner",
+            provenance: "test",
+            subject: "owner",
+          });
+          stores.memory.remember({
+            text: "Project rule: tickets must be verified in the nightly app.",
+            kind: "semantic",
+            scope: ProjectId.make("project-1"),
+            provenance: "test",
+            subject: "owner",
+          });
+          const maya = stores.mind.graph.upsertEntity({
+            kind: "person",
+            name: "Maya",
+            subject: "owner",
+          }).entity;
+          const lisbon = stores.mind.graph.upsertEntity({
+            kind: "place",
+            name: "Lisbon",
+            subject: "owner",
+          }).entity;
+          const porto = stores.mind.graph.upsertEntity({
+            kind: "place",
+            name: "Porto",
+            subject: "owner",
+          }).entity;
+          stores.mind.graph.addFact({
+            src: maya.id,
+            rel: "lives in",
+            dst: lisbon.id,
+            fact: "Maya lived in Lisbon",
+            subject: "owner",
+            validFrom: Date.UTC(2025, 0, 1),
+            exclusive: true,
+            sources: ["m1"],
+          });
+          stores.mind.graph.addFact({
+            src: maya.id,
+            rel: "lives in",
+            dst: porto.id,
+            fact: "Maya lives in Porto",
+            subject: "owner",
+            validFrom: Date.UTC(2026, 0, 1),
+            exclusive: true,
+            sources: ["m2"],
+          });
+        });
+
+        const registry = yield* TessToolRegistry.TessToolRegistry;
+        const ownerCtx = {
+          sessionId: "default",
+          turnId: "t1",
+          callId: "c1",
+          speakerSubject: "owner" as const,
+        };
+        const guestCtx = {
+          sessionId: "default",
+          turnId: "t2",
+          callId: "c2",
+          speakerSubject: "guest:sam" as const,
+        };
+        const unknownCtx = {
+          sessionId: "default",
+          turnId: "t3",
+          callId: "c3",
+          speakerSubject: "unknown" as const,
+        };
+
+        const searchOwner = yield* registry.execute(
+          "search_memory",
+          { query: "Porto demo" },
+          ownerCtx,
+        );
+        expect(searchOwner.output).toContain("Porto");
+
+        const searchUnknown = yield* registry.execute(
+          "search_memory",
+          { query: "Porto demo" },
+          unknownCtx,
+        );
+        expect(searchUnknown.output).not.toContain("quarterly demo");
+
+        const timelineOwner = yield* registry.execute("lookup_timeline", { limit: 5 }, ownerCtx);
+        expect(timelineOwner.output).toContain("T3 Code");
+
+        const timelineGuest = yield* registry.execute("lookup_timeline", { limit: 5 }, guestCtx);
+        expect(timelineGuest.output).not.toContain("T3 Code");
+        expect(timelineGuest.output).toContain("private to the owner");
+
+        const graphHistory = yield* registry.execute(
+          "lookup_knowledge_graph",
+          { entity: "Maya", includeHistory: true },
+          ownerCtx,
+        );
+        expect(graphHistory.output).toContain("Porto");
+        expect(graphHistory.output).toContain("Lisbon");
+
+        const projectMem = yield* registry.execute(
+          "lookup_project_memory",
+          { project: "Tess runtime", query: "tickets" },
+          ownerCtx,
+        );
+        expect(projectMem.output).toContain("nightly app");
+
+        const nudged = yield* registry.execute(
+          "proactivity_meter",
+          { action: "nudge", delta: 0.2, topic: "ci" },
+          ownerCtx,
+        );
+        expect(nudged.output).toContain("0.7");
+
+        const guestMeter = yield* registry.execute(
+          "proactivity_meter",
+          { action: "read" },
+          guestCtx,
+        );
+        expect(guestMeter.isError).toBe(true);
+      }).pipe(
+        Effect.provide(
+          (() => {
+            const layerKernel = TessKernel.layer.pipe(
+              Layer.provide(
+                ConfigProvider.layer(
+                  ConfigProvider.fromUnknown({ T3_TESS_RETENTION_OK: '[["codex","gpt-5"]]' }),
+                ),
+              ),
+              Layer.provide(ServerConfig.layerTest(".", { prefix: "t3-tess-tools-" })),
+              Layer.provide(NodeServices.layer),
+            );
+            const layerMind = TessMindService.layer.pipe(
+              Layer.provide(layerKernel),
+              Layer.provide(ServerConfig.layerTest(".", { prefix: "t3-tess-tools-mind-" })),
+              Layer.provide(NodeServices.layer),
+            );
+            const layerActivity = Layer.mock(
+              TessActivityAwarenessService.TessActivityAwarenessService,
+            )({
+              list: () =>
+                Effect.succeed({
+                  entries: [
+                    {
+                      id: "a1",
+                      appName: "T3 Code",
+                      windowTitle: "Tess runtime",
+                      startedAt: "2026-12-05T09:00:00.000Z",
+                      endedAt: "2026-12-05T09:15:00.000Z",
+                      durationMs: 900_000,
+                      url: null,
+                    },
+                  ],
+                } as never),
+            });
+            const fullRegistry = TessToolRegistry.layer.pipe(
+              Layer.provide(
+                Layer.mock(ThreadManagementService.ThreadManagementService)({
+                  listProjectThreads: () => Effect.succeed(entries),
+                  getShellSnapshot: () =>
+                    Effect.succeed({
+                      schemaVersion: 1,
+                      snapshotSequence: 1,
+                      threads: shells,
+                      archivedThreads: [],
+                    }),
+                }),
+              ),
+              Layer.provide(
+                Layer.mock(ProjectService.ProjectService)({
+                  listShells: () =>
+                    Effect.succeed([
+                      {
+                        id: ProjectId.make("project-1"),
+                        title: "Tess runtime",
+                        workspaceRoot: "/nonexistent/project-1",
+                        archivedAt: null,
+                      },
+                      {
+                        id: ProjectId.make("project-2"),
+                        title: "Fork",
+                        workspaceRoot: "/nonexistent/project-2",
+                        archivedAt: null,
+                      },
+                    ] as never),
+                }),
+              ),
+              Layer.provide(layerKernel),
+              Layer.provide(layerMind),
+              Layer.provide(layerActivity),
+            );
+            return Layer.mergeAll(fullRegistry, layerKernel);
+          })(),
+        ),
+        Effect.scoped,
+      ),
   );
 });

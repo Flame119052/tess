@@ -41,6 +41,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
+import { TessVoiceEngineSettings } from "./TessVoiceEngineSettings";
 import { TessVoiceCalibrationRow } from "./TessVoiceCalibration";
 import { useSearchableSetting } from "./settingsSearch";
 
@@ -50,8 +51,10 @@ const RATE_OPTIONS = [0.85, 0.95, 1.0, 1.1, 1.25, 1.4] as const;
 
 export function TessVoiceSettingsSection({
   prepared,
+  enginePrepared,
 }: {
   readonly prepared: PreparedConnection | null;
+  readonly enginePrepared: PreparedConnection | null;
 }) {
   const gt = useGT();
   const setting = useSearchableSetting();
@@ -449,16 +452,21 @@ export function TessVoiceSettingsSection({
           ) : null}
         </SettingsRow>
 
+        {enginePrepared ? (
+          <TessVoiceEngineSettings key={enginePrepared.environmentId} prepared={enginePrepared} />
+        ) : null}
+
         {memory && prepared ? (
           <SettingsRow
             {...setting("tess-voice-memory")}
             title={gt("Combined voice memory")}
             description={gt(
-              "Live RSS across STT ({stt}), Silero VAD ({vad}), and TTS ({tts}) stays under the {budget} budget.",
+              "Live RSS across STT ({stt}), Silero VAD ({vad}), TTS ({tts}), and the voice sidecar ({sidecar}). The budget is {budget}.",
               {
                 stt: formatMb(memory.sttRssBytes),
                 vad: formatMb(memory.vadRssBytes),
                 tts: formatMb(memory.ttsRssBytes),
+                sidecar: formatMb(memory.sidecarRssBytes),
                 budget: formatMb(memory.budgetBytes),
               },
             )}

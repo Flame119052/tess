@@ -2164,6 +2164,9 @@ export function requiredScopesForServerSettingsPatch(
       changesSettings = true;
     }
   }
+  const changesVoiceEngine =
+    patch.tessRuntime?.voiceEngineEnabled !== undefined ||
+    patch.tessRuntime?.voiceEngineEntrypoint !== undefined;
   // A reference can name any secret the store holds; choosing where one goes is provider authority.
   if (containsSecretReference(patch)) changesProviders = true;
   // Removing a secret provider also clears the settings fields that read from it.
@@ -2175,7 +2178,7 @@ export function requiredScopesForServerSettingsPatch(
     ...(changesProviders ? [AuthProvidersManageScope] : []),
     ...(changesAccess ? [AuthAccessWriteScope] : []),
     // Saving a script is choosing a command for the host to run, wherever the patch carries it.
-    ...(carriesProjectScripts(patch) ? [AuthOrchestrationOperateScope] : []),
+    ...(carriesProjectScripts(patch) || changesVoiceEngine ? [AuthOrchestrationOperateScope] : []),
   ];
 }
 

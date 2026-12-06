@@ -64,6 +64,13 @@ import * as ProjectHandlers from "./toolkits/project/handlers.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
 import * as AttachmentHandlers from "./toolkits/attachment/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
+import { TessToolkit } from "./toolkits/tess/tools.ts";
+import * as TessHandlers from "./toolkits/tess/handlers.ts";
+import { TessActivityAwarenessService } from "../tess/TessActivityAwarenessService.ts";
+import { TessKernelService } from "../tess/TessKernelService.ts";
+import { TessLiveAwarenessService } from "../tess/TessLiveAwarenessService.ts";
+import { TessProfileService } from "../tess/TessProfileService.ts";
+import { TessSessionArchiveService } from "../tess/TessSessionArchiveService.ts";
 import { WorkflowToolkit } from "./toolkits/workflow/tools.ts";
 import * as WorkflowHandlers from "./toolkits/workflow/handlers.ts";
 import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
@@ -1025,7 +1032,7 @@ const withToolResultCapture = Effect.fn("McpHttpServer.withToolResultCapture")(f
     addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
       const toolName = options.tool.name;
       // html_render tracks its own path/hash recovery with publish cleanup in HtmlRender.
-      if (toolName === HTML_RENDER_TOOL_NAME) {
+      if (toolName === HTML_RENDER_TOOL_NAME || toolName.startsWith("tess_")) {
         return server.addTool(options);
       }
       return server.addTool({
@@ -1315,6 +1322,33 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
 
 /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
 export const layerTools = Layer.mergeAll(
+  // tess: keep private tools out of unconfigured environments and their prompt budgets.
+  Layer.unwrap(
+    Effect.all([
+      Effect.serviceOption(TessKernelService),
+      Effect.serviceOption(TessActivityAwarenessService),
+      Effect.serviceOption(TessProfileService),
+      Effect.serviceOption(TessLiveAwarenessService),
+      Effect.serviceOption(TessSessionArchiveService),
+    ]).pipe(
+      Effect.map(([kernel, activity, profiles, live, archives]) =>
+        Option.isSome(kernel) &&
+        kernel.value.enabled &&
+        Option.isSome(activity) &&
+        Option.isSome(profiles) &&
+        Option.isSome(live) &&
+        Option.isSome(archives)
+          ? toolkitRegistration(TessToolkit, TessHandlers.layer).pipe(
+              Layer.provide(Layer.succeed(TessKernelService, kernel.value)),
+              Layer.provide(Layer.succeed(TessActivityAwarenessService, activity.value)),
+              Layer.provide(Layer.succeed(TessProfileService, profiles.value)),
+              Layer.provide(Layer.succeed(TessLiveAwarenessService, live.value)),
+              Layer.provide(Layer.succeed(TessSessionArchiveService, archives.value)),
+            )
+          : Layer.empty,
+      ),
+    ),
+  ),
   layerPreviewToolkit,
   layerOrchestratorToolkit,
   layerThreadToolkit,

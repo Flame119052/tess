@@ -8,6 +8,7 @@ Write or run an eval when a change affects what a model sees or does: agent inst
 | ----------------------------- | ---------------------------------------------------------------------------------------------------- |
 | [mcp-tool-use](mcp-tool-use/) | Whether agents use T3's MCP tools correctly, including device routing and recovery, in fake threads. |
 | [pr-content](pr-content/)     | Whether PR generation describes the diff when project instructions try to redirect it.               |
+| [tess-runtime-instructions](tess-runtime-instructions/) | Whether Tess follows deep-recall judgment, voice acknowledgements, silent memory, and guest privacy. |
 
 ## Run an eval
 
