@@ -9,6 +9,8 @@ import {
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Redacted from "effect/Redacted";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -128,7 +130,7 @@ export class SidecarProcessTable extends Context.Reference<typeof readProcessTab
   { defaultValue: () => readProcessTable },
 ) {}
 
-const loopbackVoiceUrl = (value: string | undefined) => {
+export const loopbackVoiceUrl = (value: string | undefined) => {
   if (!value) return null;
   try {
     const url = new URL(value);
@@ -177,6 +179,11 @@ export class TessVoiceSidecar extends Context.Service<
   {
     readonly status: Effect.Effect<EnvironmentVoiceEngineStatus>;
     readonly restart: Effect.Effect<EnvironmentVoiceEngineStatus>;
+    readonly graderEndpoint: Effect.Effect<{
+      readonly url: string;
+      readonly token: Redacted.Redacted<string>;
+    } | null>;
+    readonly getEraseUrl: () => string | null;
   }
 >()("t3/speech/TessVoiceSidecar") {}
 
@@ -189,6 +196,7 @@ const make = Effect.gen(function* () {
   const server = yield* HttpServer.HttpServer;
   const activation = yield* ServerActivation;
   const spawn = yield* SidecarSpawner;
+  const random = yield* SecureRandom.SecureRandom;
   const processTable = yield* SidecarProcessTable;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const memory = yield* VoiceMemoryCoordinator.VoiceMemoryCoordinator;
@@ -227,9 +235,28 @@ const make = Effect.gen(function* () {
   let override = "";
   let source: EnvironmentVoiceEngineStatus["source"] = "missing";
   let overBudget = false;
-  let engine = stopped("engine");
+  const roles = ["engine", "grader"] as const;
+  const makeProcess = (
+    role: TessVoiceEngineProcessStatus["role"],
+  ): {
+    status: TessVoiceEngineProcessStatus;
+    worker: Fiber.Fiber<void> | undefined;
+  } => ({
+    status: stopped(role),
+    worker: undefined,
+  });
+  const processes = { engine: makeProcess("engine"), grader: makeProcess("grader") };
   let heartbeatAt: number | null = null;
-  let worker: Fiber.Fiber<void> | undefined;
+  let graderEndpoint: { url: string; token: Redacted.Redacted<string> } | null = null;
+
+  const reportMemory = () => {
+    const engine = processes.engine.status;
+    const grader = processes.grader.status;
+    const loaded = engine.pid !== null || grader.pid !== null;
+    const rssBytes = engine.rssBytes + grader.rssBytes;
+    memory.reportSync("sidecar", { loaded, active: loaded, rssBytes });
+    return rssBytes;
+  };
 
   const status = memory.snapshot.pipe(
     Effect.map((telemetry): EnvironmentVoiceEngineStatus => {
@@ -243,52 +270,77 @@ const make = Effect.gen(function* () {
         overBudget,
         processes: [
           {
-            ...engine,
+            ...processes.engine.status,
             heartbeatAgeMs: age,
             heartbeat: age === null ? "absent" : age >= HEARTBEAT_TIMEOUT_MS ? "stale" : "live",
           },
-          stopped("grader"),
+          { ...processes.grader.status },
         ],
       };
     }),
   );
 
   const supervise = Effect.fn("TessVoiceSidecar.supervise")(function* (
+    role: TessVoiceEngineProcessStatus["role"],
     entrypoint: string,
     url: string,
   ) {
+    const process = processes[role];
     for (let attempt = 0; attempt <= MAX_RESTARTS; attempt++) {
-      engine = Object.assign({}, engine, { state: "starting" as const, restarts: attempt });
+      process.status = { ...process.status, state: "starting", restarts: attempt };
       const result = yield* Effect.scoped(
         Effect.gen(function* () {
           yield* fs.makeDirectory(stateDir, { recursive: true, mode: 0o700 });
-          const session = yield* Effect.acquireRelease(
-            auth.issueSession({
-              label: "Tess voice engine",
-              scopes: [AuthOrchestrationOperateScope],
-            }),
-            ({ sessionId }) =>
-              auth
-                .revokeSession(sessionId)
-                .pipe(
-                  Effect.catch(() => Effect.logWarning("Could not revoke the Tess voice session.")),
-                ),
-          );
+          const session =
+            role === "engine"
+              ? yield* Effect.acquireRelease(
+                  auth.issueSession({
+                    label: "Tess voice engine",
+                    scopes: [AuthOrchestrationOperateScope],
+                  }),
+                  ({ sessionId }) =>
+                    auth
+                      .revokeSession(sessionId)
+                      .pipe(
+                        Effect.catch(() =>
+                          Effect.logWarning("Could not revoke the Tess voice session."),
+                        ),
+                      ),
+                )
+              : null;
+          const evalToken =
+            role === "grader"
+              ? Redacted.make(Buffer.from(yield* random.randomBytes(32)).toString("base64url"))
+              : null;
           const child = yield* Effect.acquireRelease(
             Effect.sync(() =>
               spawn({
                 entrypoint,
-                args: ["run"],
+                args: role === "engine" ? ["run"] : ["grader"],
                 env: {
-                  T3_TESS_VOICE_KERNEL_URL: url,
-                  T3_TESS_VOICE_TOKEN: session.token,
-                  T3_TESS_VOICE_ERASE_URL: eraseUrl,
                   T3_TESS_VOICE_STATE_DIR: stateDir,
-                  T3_TESS_VOICE_EVAL_URL: evalUrl ?? undefined,
-                  T3_TESS_VOICE_STT_MODE: "server",
-                  T3_TESS_VOICE_TTS_MODE: "server",
+                  ...(session
+                    ? {
+                        T3_TESS_VOICE_KERNEL_URL: url,
+                        T3_TESS_VOICE_TOKEN: session.token,
+                        T3_TESS_VOICE_ERASE_URL: eraseUrl,
+                        T3_TESS_VOICE_EVAL_URL: evalUrl ?? undefined,
+                        T3_TESS_VOICE_STT_MODE: "server",
+                        T3_TESS_VOICE_TTS_MODE: "server",
+                      }
+                    : {}),
+                  ...(evalToken ? { T3_TESS_VOICE_EVAL_TOKEN: Redacted.value(evalToken) } : {}),
                 },
                 onLine: (line) => {
+                  if (evalToken) {
+                    const prefix = "T3_TESS_VOICE_EVAL_URL=";
+                    if (!line.startsWith(prefix)) return;
+                    const url = loopbackVoiceUrl(line.slice(prefix.length));
+                    if (!url || graderEndpoint) return;
+                    graderEndpoint = { url, token: evalToken };
+                    process.status = { ...process.status, state: "running" };
+                    return;
+                  }
                   if (
                     line === "tess-voice-engine ready" ||
                     line === "tess-voice-engine heartbeat"
@@ -297,78 +349,120 @@ const make = Effect.gen(function* () {
                   }
                   if (line.startsWith("voice erase receiver ")) {
                     const announced = loopbackVoiceUrl(line.split(/\s+/)[3]);
-                    if (announced) engine = { ...engine, eraseUrl: announced };
+                    if (announced) process.status = { ...process.status, eraseUrl: announced };
                   }
                 },
               }),
             ),
             stopChild,
           );
+          const startedAt = yield* DateTime.now;
           if (child.pid !== undefined) {
-            engine = {
-              ...engine,
-              state: "running",
+            process.status = {
+              ...process.status,
+              state: role === "engine" || graderEndpoint ? "running" : "starting",
               detail: null,
               pid: child.pid,
-              startedAt: DateTime.formatIso(yield* DateTime.now),
+              startedAt: DateTime.formatIso(startedAt),
             };
           }
-          const monitor = Effect.gen(function* () {
-            const pid = child.pid;
-            if (pid === undefined) return yield* Effect.never;
+          if (role === "grader") {
+            const waitForUrl = Effect.gen(function* () {
+              yield* Effect.sleep("2 minutes");
+              return graderEndpoint ? yield* Effect.never : "The grader did not announce its URL.";
+            });
+            return yield* Effect.raceFirst(child.exited, waitForUrl);
+          }
+          const watchdog = Effect.gen(function* () {
             while (true) {
               yield* Effect.sleep("1 second");
               if (
                 heartbeatAt !== null &&
                 clock.currentTimeMillisUnsafe() - heartbeatAt >= HEARTBEAT_TIMEOUT_MS
-              )
+              ) {
                 return "The voice engine heartbeat stopped.";
-              const table = yield* processTable.pipe(
-                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-              );
-              if (Option.isNone(table)) return "Could not measure voice process memory.";
-              const rssBytes = processTreeRss(table.value, pid);
-              engine = {
-                ...engine,
-                rssBytes,
-                peakRssBytes: Math.max(engine.peakRssBytes, rssBytes),
-              };
-              yield* memory.report("sidecar", { loaded: true, active: true, rssBytes });
-              if (!(yield* memory.snapshot).underBudget) {
-                yield* memory.reserveBudget("sidecar", rssBytes);
-                if (!(yield* memory.snapshot).underBudget) {
-                  overBudget = true;
-                  return "The voice memory budget was exceeded.";
-                }
               }
             }
           });
-          return yield* Effect.raceFirst(child.exited, monitor);
+          return yield* Effect.raceFirst(child.exited, watchdog);
         }),
       ).pipe(
-        Effect.ensuring(memory.report("sidecar", { loaded: false, rssBytes: 0 })),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (role === "engine") heartbeatAt = null;
+            else graderEndpoint = null;
+            process.status = {
+              ...process.status,
+              pid: null,
+              startedAt: null,
+              eraseUrl: null,
+              rssBytes: 0,
+            };
+            reportMemory();
+          }),
+        ),
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt
             : Effect.succeed("Could not start the voice process."),
         ),
       );
-      heartbeatAt = null;
-      engine = {
-        ...engine,
-        state: overBudget ? "stopped" : attempt === MAX_RESTARTS ? "crashed" : "starting",
+      process.status = {
+        ...process.status,
+        state: attempt === MAX_RESTARTS ? "crashed" : "starting",
         detail: result,
-        pid: null,
-        startedAt: null,
-        eraseUrl: null,
-        rssBytes: 0,
-        exitCount: overBudget ? attempt : attempt + 1,
+        exitCount: attempt + 1,
       };
-      if (overBudget) return;
-      if (attempt < MAX_RESTARTS) {
-        yield* Effect.sleep(Math.min(60_000, 1000 * 2 ** attempt));
-      }
+      if (attempt < MAX_RESTARTS) yield* Effect.sleep(Math.min(60_000, 1000 * 2 ** attempt));
     }
+  });
+
+  const stop = Effect.fn("TessVoiceSidecar.stop")(function* (detail: string | null) {
+    yield* Effect.forEach(
+      roles,
+      (role) => {
+        const process = processes[role];
+        return process.worker ? Fiber.interrupt(process.worker) : Effect.void;
+      },
+      { concurrency: "unbounded", discard: true },
+    );
+    for (const role of roles) {
+      const process = processes[role];
+      process.worker = undefined;
+      process.status =
+        detail && process.status.state !== "crashed"
+          ? { ...process.status, state: "stopped", detail }
+          : stopped(role);
+    }
+  });
+
+  const checkMemory = Effect.fn("TessVoiceSidecar.checkMemory")(function* () {
+    const running = roles
+      .map((role) => processes[role])
+      .filter(({ status }) => status.pid !== null);
+    if (running.length === 0) return;
+    const table = yield* processTable.pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+    if (Option.isNone(table)) {
+      yield* stop("Could not measure voice process memory.");
+      return;
+    }
+    for (const process of running) {
+      if (process.status.pid === null) continue;
+      const rssBytes = processTreeRss(table.value, process.status.pid);
+      process.status = {
+        ...process.status,
+        rssBytes,
+        peakRssBytes: Math.max(process.status.peakRssBytes, rssBytes),
+      };
+    }
+    const rssBytes = reportMemory();
+    if ((yield* memory.snapshot).underBudget) return;
+    yield* memory.reserveBudget("sidecar", rssBytes);
+    if ((yield* memory.snapshot).underBudget) return;
+    overBudget = true;
+    yield* stop("The voice memory budget was exceeded.");
   });
 
   const reconcile = Effect.fn("TessVoiceSidecar.reconcile")(function* (force: boolean) {
@@ -379,11 +473,8 @@ const make = Effect.gen(function* () {
       ? runtime.voiceEngineEntrypoint.trim() || overrideFromEnv || ""
       : "";
     if (!force && enabled === runtime.voiceEngineEnabled && override === nextOverride) return;
-    if (worker) yield* Fiber.interrupt(worker);
-    worker = undefined;
-    heartbeatAt = null;
+    yield* stop(null);
     overBudget = false;
-    engine = stopped("engine");
     enabled = runtime.voiceEngineEnabled;
     override = nextOverride;
     const entrypoint =
@@ -406,8 +497,8 @@ const make = Effect.gen(function* () {
     if (!enabled) return;
     const command = entrypoint ?? devEntrypoint;
     if (!command || !kernelUrl) {
-      engine = {
-        ...engine,
+      processes.engine.status = {
+        ...processes.engine.status,
         state: "crashed",
         detail: command
           ? "The server has no HTTP listener."
@@ -415,17 +506,27 @@ const make = Effect.gen(function* () {
       };
       return;
     }
-    worker = yield* supervise(command, kernelUrl).pipe(
-      Effect.interruptible,
-      Effect.forkIn(scope, { startImmediately: true }),
-    );
+    for (const role of roles) {
+      if (role === "grader" && evalUrl) continue;
+      processes[role].worker = yield* supervise(role, command, kernelUrl).pipe(
+        Effect.forkIn(scope, { startImmediately: true }),
+      );
+    }
   });
 
   const watch = lock
     .withPermit(reconcile(true))
     .pipe(Effect.andThen(Stream.runForEach(changes, () => lock.withPermit(reconcile(false)))));
   yield* (activation ?? Effect.void).pipe(Effect.andThen(watch), Effect.forkScoped);
+  yield* (activation ?? Effect.void).pipe(
+    Effect.andThen(
+      Effect.forever(Effect.sleep("1 second").pipe(Effect.andThen(lock.withPermit(checkMemory())))),
+    ),
+    Effect.forkScoped,
+  );
   return TessVoiceSidecar.of({
+    graderEndpoint: Effect.sync(() => graderEndpoint),
+    getEraseUrl: () => processes.engine.status.eraseUrl,
     status,
     restart: lock.withPermit(reconcile(true)).pipe(Effect.andThen(status), Effect.uninterruptible),
   });

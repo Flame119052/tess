@@ -12,11 +12,16 @@ export interface CallEvalScore {
 
 /** The name-fusion half of the scene thresholds, which is what the call set can grade. */
 export interface CallEvalCandidate {
-  readonly nameFusionThreshold: Readonly<Record<SceneState, number>>;
+  readonly nameFusionThreshold: number;
+  readonly scene: SceneState;
 }
 
-export const callEvalCandidate = (thresholds: SceneThresholds): CallEvalCandidate => ({
-  nameFusionThreshold: thresholds.name_fusion_threshold,
+export const callEvalCandidate = (
+  thresholds: SceneThresholds,
+  scene: SceneState,
+): CallEvalCandidate => ({
+  nameFusionThreshold: thresholds.name_fusion_threshold[scene],
+  scene,
 });
 
 export interface CallEvalVerdict {

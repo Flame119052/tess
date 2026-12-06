@@ -32,14 +32,15 @@ describe("compareCallEval", () => {
   it("keeps, unscored, when no grader answered or the set changed under it", () => {
     expect(compareCallEval(null, baseline).keep).toBe(true);
     expect(compareCallEval(baseline, null).keep).toBe(true);
-    const moved = compareCallEval(baseline, { takes: 30, caught: 18, falseCalls: 3 });
+    const moved = compareCallEval(baseline, { takes: 25, caught: 18, falseCalls: 3 });
     expect(moved.keep).toBe(true);
     expect(moved.reason).toContain("unscored");
   });
 
-  it("sends the name-fusion table the grader thresholds, not the speak table", () => {
-    const candidate = callEvalCandidate(DEFAULT_SCENE_THRESHOLDS);
-    expect(Object.keys(candidate)).toEqual(["nameFusionThreshold"]);
-    expect(candidate.nameFusionThreshold).toEqual(DEFAULT_SCENE_THRESHOLDS.name_fusion_threshold);
+  it("sends the numeric name-fusion threshold for the requested scene", () => {
+    expect(callEvalCandidate(DEFAULT_SCENE_THRESHOLDS, "on_call")).toEqual({
+      nameFusionThreshold: DEFAULT_SCENE_THRESHOLDS.name_fusion_threshold.on_call,
+      scene: "on_call",
+    });
   });
 });

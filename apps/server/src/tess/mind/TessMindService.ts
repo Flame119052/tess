@@ -62,6 +62,7 @@ import {
   selectMemories,
   selectionForMode,
   compareCallEval,
+  SCENE_STATES,
   selectionForSlot,
   SpeculativeRetrieval,
   type ContextCandidate,
@@ -79,6 +80,7 @@ import {
   type RetrievedMemory,
   type RetrievalSettings,
   type SceneThresholds,
+  type SceneState,
 } from "@t3tools/tess-kernel";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -97,7 +99,8 @@ import * as ServerSettings from "../../serverSettings.ts";
 import { TessKernelService } from "../TessKernelService.ts";
 import { TessLiveAwarenessService } from "../TessLiveAwarenessService.ts";
 import { TESS_OWNER_MEMORY_SCOPE } from "../TessMemoryService.ts";
-import { callEvalUrl, scoreVoiceCalls } from "./CallEval.ts";
+import { TessVoiceSidecar } from "../../speech/TessVoiceSidecar.ts";
+import { configuredCallEval, scoreVoiceCalls } from "./CallEval.ts";
 import { TessEmbedder } from "./TessEmbedder.ts";
 import { TessReranker } from "./TessReranker.ts";
 import { defaultRoles, judgeFamilyConflict, makeRoleCaller } from "./TessMindModels.ts";
@@ -338,12 +341,23 @@ export const layer = Layer.effect(
     const liveOption = yield* Effect.serviceOption(TessLiveAwarenessService);
     const callRole = yield* makeRoleCaller;
     const httpClientOption = yield* Effect.serviceOption(HttpClient.HttpClient);
-    /** The sealed held-out calls, graded by the voice lab; null when no grader is reachable. */
-    const callEvalScoreFrom = (thresholds: SceneThresholds) => {
-      const url = callEvalUrl();
-      if (url === null || Option.isNone(httpClientOption)) return Effect.succeed(null);
-      return scoreVoiceCalls({ url, client: httpClientOption.value, thresholds });
-    };
+    const sidecar = yield* Effect.serviceOption(TessVoiceSidecar);
+    const externalGrader = yield* configuredCallEval;
+    const callEvalScoreFrom = Effect.fn("TessMind.callEvalScoreFrom")(function* (
+      thresholds: SceneThresholds,
+      scene: SceneState,
+    ) {
+      if (Option.isNone(httpClientOption)) return null;
+      const supervised = Option.isSome(sidecar) ? yield* sidecar.value.graderEndpoint : null;
+      const target = supervised ?? externalGrader;
+      if (!target) return null;
+      return yield* scoreVoiceCalls({
+        ...target,
+        client: httpClientOption.value,
+        thresholds,
+        scene,
+      });
+    });
     const events = yield* PubSub.unbounded<TessMindEvent>();
     const dreaming = yield* Ref.make(false);
     const fail = (code: TessMindErrorCode) => (error: unknown) =>
@@ -1384,8 +1398,16 @@ export const layer = Layer.effect(
            */
           const consolidateDeterministic = Effect.fn("TessMindService.consolidateDeterministic")(
             function* (actor: string) {
-              const before = yield* callEvalScoreFrom(
-                yield* run((mind) => mind.sceneDecisions.thresholds()),
+              const priorThresholds = yield* run((mind) => mind.sceneDecisions.thresholds());
+              const before = new Map(
+                yield* Effect.forEach(
+                  SCENE_STATES,
+                  (scene) =>
+                    callEvalScoreFrom(priorThresholds, scene).pipe(
+                      Effect.map((score) => [scene, score] as const),
+                    ),
+                  { concurrency: SCENE_STATES.length },
+                ),
               );
               const outcome = yield* run((mind) => ({
                 scene: mind.dream.consolidateSceneDecisions({ actor }),
@@ -1396,14 +1418,27 @@ export const layer = Layer.effect(
                 ...(outcome.proactivity?.entry ? [outcome.proactivity.entry] : []),
               ];
               if (outcome.scene?.entry) {
-                const after = yield* callEvalScoreFrom(outcome.scene.thresholds);
-                const verdict = compareCallEval(before, after);
-                if (!verdict.keep) {
+                const { entry, thresholds } = outcome.scene;
+                const changedScenes = SCENE_STATES.filter(
+                  (scene) =>
+                    priorThresholds.name_fusion_threshold[scene] !==
+                    thresholds.name_fusion_threshold[scene],
+                );
+                const verdicts = yield* Effect.forEach(
+                  changedScenes,
+                  (scene) =>
+                    callEvalScoreFrom(thresholds, scene).pipe(
+                      Effect.map((score) => compareCallEval(before.get(scene) ?? null, score)),
+                    ),
+                  { concurrency: SCENE_STATES.length },
+                );
+                const verdict = verdicts.find((verdict) => !verdict.keep);
+                if (verdict) {
                   const rolled = yield* run((mind) =>
                     mind.reviews.decide({
-                      id: outcome.scene!.entry!.id,
+                      id: entry.id,
                       decision: "rollback",
-                      expectedRevision: outcome.scene!.entry!.revision,
+                      expectedRevision: entry.revision,
                       reason: verdict.reason,
                     }),
                   ).pipe(Effect.orElseSucceed(() => null));
@@ -1411,9 +1446,9 @@ export const layer = Layer.effect(
                 } else {
                   const kept = yield* run((mind) =>
                     mind.reviews.decide({
-                      id: outcome.scene!.entry!.id,
+                      id: entry.id,
                       decision: "accept",
-                      expectedRevision: outcome.scene!.entry!.revision,
+                      expectedRevision: entry.revision,
                       reason: verdict.reason,
                     }),
                   ).pipe(Effect.orElseSucceed(() => null));

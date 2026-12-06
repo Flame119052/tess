@@ -38,6 +38,7 @@ export class HttpVoiceEraseTransport implements VoiceEraseTransport {
   erase(call: VoiceEraseCall): void {
     void this.#fetch(this.#url, {
       method: "POST",
+      redirect: "error",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(call),
     }).catch(() => undefined);

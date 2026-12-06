@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { it } from "@effect/vitest";
@@ -48,11 +49,15 @@ it.effect("retries five times with backoff and revokes every session", () =>
         Layer.provide(NodeHttpServer.layerTest),
       ),
       ConfigProvider.layer(
-        ConfigProvider.fromUnknown({ T3_TESS_VOICE_BUNDLED_ENTRYPOINT: process.cwd() }),
+        ConfigProvider.fromUnknown({
+          T3_TESS_VOICE_BUNDLED_ENTRYPOINT: process.cwd(),
+          T3_TESS_VOICE_EVAL_URL: "http://127.0.0.1:3790/",
+        }),
       ),
       ServerSettings.layerTest({ tessRuntime: { voiceEngineEnabled: true } }),
       NodeHttpServer.layerTest,
       NodeServices.layer,
+      NodeCrypto.layer,
       VoiceMemoryCoordinator.layer,
       Layer.succeed(TessVoiceSidecar.SidecarProcessTable, Effect.succeed(Option.some(""))),
       Layer.succeed(TessVoiceSidecar.SidecarSpawner, launch),

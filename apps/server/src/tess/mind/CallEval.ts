@@ -1,55 +1,59 @@
-import { callEvalCandidate, type CallEvalScore, type SceneThresholds } from "@t3tools/tess-kernel";
+import {
+  callEvalCandidate,
+  type CallEvalScore,
+  type SceneState,
+  type SceneThresholds,
+} from "@t3tools/tess-kernel";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { HttpClient, HttpClientRequest } from "effect/http";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
-/**
- * Where the voice lab serves its grader for the sealed Tess-call set. The set is read to score a
- * calibration and for nothing else: the app never trains on it, tunes on it, or edits the grader.
- */
-const CALL_EVAL_URL_ENV = "T3_TESS_VOICE_EVAL_URL";
+import { loopbackVoiceUrl } from "../../speech/TessVoiceSidecar.ts";
 
-/** A change the brain may not be scored on is kept; how long the grader may take to say so. */
-const CALL_EVAL_DEADLINE_MS = 20_000;
+const CallEvalScoreSchema = Schema.Struct({
+  takes: Schema.Literal(26),
+  caught: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 26 })),
+  falseCalls: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 26 })),
+}).check(Schema.makeFilter((score) => score.caught + score.falseCalls <= score.takes));
+const decodeScore = Schema.decodeUnknownOption(CallEvalScoreSchema);
 
-const LOOPBACK = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i;
+export const configuredCallEval = Config.all({
+  url: Config.option(Config.String("T3_TESS_VOICE_EVAL_URL")),
+  token: Config.option(Config.Redacted("T3_TESS_VOICE_EVAL_TOKEN")),
+}).pipe(
+  Effect.map(({ url, token }) => {
+    const endpoint = loopbackVoiceUrl(Option.getOrUndefined(url));
+    return endpoint ? { url: endpoint, token: Option.getOrUndefined(token) } : null;
+  }),
+  Effect.orElseSucceed(() => null),
+);
 
-export const callEvalUrl = (env: Readonly<Record<string, string | undefined>> = process.env) => {
-  const url = (env[CALL_EVAL_URL_ENV] ?? "").trim();
-  return LOOPBACK.test(url) ? url : null;
-};
-
-const scoreOf = (body: unknown): CallEvalScore | null => {
-  if (typeof body !== "object" || body === null) return null;
-  const record = body as Record<string, unknown>;
-  const takes = Number(record["takes"]);
-  const caught = Number(record["caught"]);
-  const falseCalls = Number(record["falseCalls"]);
-  if (![takes, caught, falseCalls].every(Number.isFinite)) return null;
-  if (takes <= 0 || caught < 0 || caught > takes || falseCalls < 0) return null;
-  return { takes, caught, falseCalls };
-};
-
-/**
- * Grades one candidate threshold set against the held-out calls. Returns null whenever the grader
- * is absent, slow or malformed, which the caller reads as "keep, unscored" rather than as damage.
- */
 export const scoreVoiceCalls = Effect.fn("TessMind.callEval")(function* (input: {
   readonly url: string;
+  readonly token: Redacted.Redacted<string> | undefined;
   readonly client: HttpClient.HttpClient;
   readonly thresholds: SceneThresholds;
-  readonly deadlineMs?: number;
-}) {
-  const request = HttpClientRequest.post(input.url).pipe(
+  readonly scene: SceneState;
+}): Effect.fn.Return<CallEvalScore | null> {
+  const url = loopbackVoiceUrl(input.url);
+  if (!url) return null;
+  const request = HttpClientRequest.post(url).pipe(
     HttpClientRequest.setHeader("accept", "application/json"),
-    HttpClientRequest.bodyJsonUnsafe(callEvalCandidate(input.thresholds)),
+    HttpClientRequest.bodyJsonUnsafe(callEvalCandidate(input.thresholds, input.scene)),
   );
-  const response = yield* input.client.execute(request).pipe(
-    Effect.timeoutOption(`${input.deadlineMs ?? CALL_EVAL_DEADLINE_MS} millis`),
-    Effect.orElseSucceed(() => Option.none()),
-  );
-  if (Option.isNone(response)) return null;
-  if (response.value.status !== 200) return null;
-  const body = yield* response.value.json.pipe(Effect.orElseSucceed(() => undefined));
-  return scoreOf(body);
+  return yield* input.client
+    .execute(input.token ? HttpClientRequest.bearerToken(request, input.token) : request)
+    .pipe(
+      Effect.flatMap((response) =>
+        response.status === 200
+          ? Effect.map(response.json, (body) => Option.getOrNull(decodeScore(body)))
+          : Effect.succeed(null),
+      ),
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+      Effect.timeout("20 seconds"),
+      Effect.orElseSucceed(() => null),
+    );
 });

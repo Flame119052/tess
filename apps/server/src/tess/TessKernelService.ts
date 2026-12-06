@@ -14,10 +14,12 @@ import {
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import { ServerConfig } from "../config.ts";
+import { TessVoiceSidecar, loopbackVoiceUrl } from "../speech/TessVoiceSidecar.ts";
 
 interface Stores {
   readonly memory: MemoryStore;
@@ -41,21 +43,24 @@ export class TessKernelService extends Context.Service<
   }
 >()("t3/tess/TessKernelService") {}
 
-const voiceEraseOptions = () => {
-  const url = process.env.T3_TESS_VOICE_ERASE_URL;
-  if (!url) return {};
-  try {
-    return { voiceErase: new HttpVoiceEraseTransport(url) };
-  } catch {
-    return {};
-  }
-};
-
 export const layer = Layer.effect(
   TessKernelService,
   Effect.gen(function* () {
     const { stateDir } = yield* ServerConfig;
     const scope = yield* Effect.scope;
+    const sidecar = yield* Effect.serviceOption(TessVoiceSidecar);
+    const configuredEraseUrl = loopbackVoiceUrl(
+      Option.getOrUndefined(
+        yield* Config.option(Config.String("T3_TESS_VOICE_ERASE_URL")).pipe(Effect.orDie),
+      ),
+    );
+    const voiceErase: import("@t3tools/tess-kernel").VoiceEraseTransport = {
+      erase: (call) => {
+        const announced = Option.isSome(sidecar) ? sidecar.value.getEraseUrl() : null;
+        const url = announced ?? configuredEraseUrl;
+        if (url) new HttpVoiceEraseTransport(url).erase(call);
+      },
+    };
     // Owner-configured exact [instance, model] pairs. Missing or malformed denies all.
     const pairs = yield* Config.schema(
       Schema.fromJsonString(Schema.Array(Schema.Tuple([Schema.String, Schema.String]))),
@@ -79,7 +84,7 @@ export const layer = Layer.effect(
             personal,
             genome: new GenomeStore(db, createOwnerCapability()),
             profile: new ProfileStore(db),
-            mind: createMindStores(db, personal, voiceEraseOptions()),
+            mind: createMindStores(db, personal, { voiceErase }),
           };
         }),
         Effect.provideService(Scope.Scope, scope),
