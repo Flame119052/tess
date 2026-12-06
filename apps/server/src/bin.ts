@@ -1,3 +1,4 @@
+import "@t3tools/shared/initializeTessEnvironment";
 // @effect-diagnostics nodeBuiltinImport:off -- The service launcher starts before the CLI runtime.
 import * as NodeModule from "node:module";
 import * as NodeSea from "node:sea";

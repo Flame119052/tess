@@ -1,4 +1,4 @@
-/** Worktrees use isolated .t3 state; ambient T3CODE_HOME could otherwise select the live userdata database. */
+/** Worktrees use isolated .tess state; ambient TESS_HOME could otherwise select the live userdata database. */
 
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -62,5 +62,10 @@ export const resolveWorktreeT3Home = Effect.fn("devHome.resolveWorktreeT3Home")(
     return undefined;
   }
   const path = yield* Path.Path;
-  return path.join(worktreePath, ".t3");
+  const fs = yield* FileSystem.FileSystem;
+  const current = path.join(worktreePath, ".tess");
+  const legacy = path.join(worktreePath, ".t3");
+  const exists = (directory: string) =>
+    fs.exists(directory).pipe(Effect.orElseSucceed(() => false));
+  return !(yield* exists(current)) && (yield* exists(legacy)) ? legacy : current;
 });

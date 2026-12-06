@@ -7,7 +7,7 @@ Krish.
 
 **A ticket is done when the fix is in the app Krish uses, not when it is on a branch.**
 
-Use **T3 Code (Nightly)** for day-to-day work. It lives in `/Applications` on the iMac and stores the
+Use **Tess (Nightly)** for day-to-day work. It lives in `/Applications` on the iMac and stores the
 working threads in `~/.t3/userdata`. GitHub builds it: every fork release publishes an arm64 Mac app,
 and the Mac downloads it and swaps it in the next time Nightly quits.
 
@@ -277,7 +277,7 @@ feature to a Connect file, port the part that does not need Connect, and drop th
 
 ## Testing a fix
 
-Krish uses one app: **T3 Code (Nightly)**. His real threads live only there, in `~/.t3/userdata`.
+Krish uses one app: **Tess (Nightly)**. His real threads live only there, in `~/.t3/userdata`.
 There is no standing Dev app and no copy of his threads.
 
 - Test in your own worktree with throwaway data: unit tests, `vp run dev` against an empty

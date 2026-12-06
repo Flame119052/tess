@@ -95,7 +95,8 @@ export const readManagedPolicyFile = Effect.fn("readManagedPolicyFile")(function
 });
 
 /** Where a configuration profile's managed preferences land on macOS. */
-export const MACOS_MANAGED_PREFERENCES_PATH =
+export const MACOS_MANAGED_PREFERENCES_PATH = "/Library/Managed Preferences/codes.tess.app.plist";
+const LEGACY_MACOS_MANAGED_PREFERENCES_PATH =
   "/Library/Managed Preferences/com.t3tools.t3code.plist";
 const WINDOWS_POLICY_SUBKEY = "SOFTWARE\\Policies\\T3Tools\\T3Code";
 /**
@@ -497,16 +498,20 @@ const readPlatformPolicy = Effect.fnUntraced(function* (
   knownDrivers: ReadonlyArray<string>,
 ) {
   if (platform === "darwin") {
-    const path = MACOS_MANAGED_PREFERENCES_PATH;
-    const exists = yield* (yield* FileSystem.FileSystem)
-      .exists(path)
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new ManagedPolicyFileError({ path, reason: "the profile cannot be checked", cause }),
-        ),
-      );
-    if (!exists) return undefined;
+    const fs = yield* FileSystem.FileSystem;
+    const exists = (path: string) =>
+      fs
+        .exists(path)
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new ManagedPolicyFileError({ path, reason: "the profile cannot be checked", cause }),
+          ),
+        );
+    const path = (yield* exists(MACOS_MANAGED_PREFERENCES_PATH))
+      ? MACOS_MANAGED_PREFERENCES_PATH
+      : LEGACY_MACOS_MANAGED_PREFERENCES_PATH;
+    if (path === LEGACY_MACOS_MANAGED_PREFERENCES_PATH && !(yield* exists(path))) return undefined;
     const converted = yield* run(PLUTIL, ["-convert", "json", "-o", "-", path]).pipe(
       Effect.mapError(
         (cause) =>
