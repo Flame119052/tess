@@ -416,15 +416,6 @@ export function isLearned(route: ConnectionRoute): boolean {
   return profile?._tag === "BearerConnectionProfile" && profile.learned === true;
 }
 
-export function isRelayLearnedRoute(route: ConnectionRoute): boolean {
-  const profile = Option.getOrNull(route.profile);
-  return (
-    profile?._tag === "BearerConnectionProfile" &&
-    profile.learned === true &&
-    profile.authorization === "t3-connect"
-  );
-}
-
 /**
  * A learned route borrows the credential of the route it was learned over, so
  * it cannot outlive that route: removing a paired address removes the routes

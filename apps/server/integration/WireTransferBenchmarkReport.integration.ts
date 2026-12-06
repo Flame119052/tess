@@ -1,8 +1,3 @@
-import type {
-  BidirectionalWebSocketTransferTotals,
-  HttpTransferMeasurement,
-} from "./NetworkTransferMeasurement.integration.ts";
-
 export type WireTransportMode = "remote" | "uncompressed";
 
 export type WireBenchmarkBucketId =
@@ -200,53 +195,6 @@ const COMPOSITE_CEILINGS: Readonly<Record<WireTransportMode, WireMetricCeiling>>
   remote: { totalWireBytes: 488_500, totalDecodedBytes: 8_330_000 },
   uncompressed: { totalWireBytes: 8_350_000, totalDecodedBytes: 8_330_000 },
 };
-
-export function httpScenarioInput(input: {
-  readonly bucket: WireBenchmarkBucketId;
-  readonly id: WireScenarioId;
-  readonly label: string;
-  readonly transport: "http-get" | "http-post" | "http-sse";
-  readonly measurement: HttpTransferMeasurement;
-}): WireScenarioInput {
-  const { measurement } = input;
-  return {
-    bucket: input.bucket,
-    id: input.id,
-    label: input.label,
-    transport: input.transport,
-    rxWireBytes: measurement.rxWireBytes,
-    txWireBytes: measurement.txWireBytes,
-    totalWireBytes: measurement.totalWireBytes,
-    rxDecodedBytes: measurement.decodedBodyBytes,
-    txDecodedBytes: measurement.txBodyBytes,
-    totalDecodedBytes: measurement.decodedBodyBytes + measurement.txBodyBytes,
-    rxMessages: 1,
-    txMessages: 1,
-  };
-}
-
-export function wsScenarioInput(input: {
-  readonly bucket: WireBenchmarkBucketId;
-  readonly id: WireScenarioId;
-  readonly label: string;
-  readonly totals: BidirectionalWebSocketTransferTotals;
-}): WireScenarioInput {
-  const { totals } = input;
-  return {
-    bucket: input.bucket,
-    id: input.id,
-    label: input.label,
-    transport: "ws",
-    rxWireBytes: totals.rxWireBytes,
-    txWireBytes: totals.txWireBytes,
-    totalWireBytes: totals.totalWireBytes,
-    rxDecodedBytes: totals.rxDecodedBytes,
-    txDecodedBytes: totals.txDecodedBytes,
-    totalDecodedBytes: totals.rxDecodedBytes + totals.txDecodedBytes,
-    rxMessages: totals.rxMessages,
-    txMessages: totals.txMessages,
-  };
-}
 
 const ZERO_TOTALS: WireByteTotals = {
   rxWireBytes: 0,
@@ -453,8 +401,4 @@ export function formatWireBenchmarkMarkdown(report: WireTransferBenchmarkReport)
   }
 
   return `${lines.join("\n")}\n`;
-}
-
-export function formatWireBenchmarkJson(report: WireTransferBenchmarkReport): string {
-  return `${JSON.stringify(report, null, 2)}\n`;
 }
