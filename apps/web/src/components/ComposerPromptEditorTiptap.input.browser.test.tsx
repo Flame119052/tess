@@ -7,12 +7,7 @@ import {
   useRetainedContextPayloads,
 } from "./chat/composerContextUndo";
 
-import {
-  EnvironmentId,
-  MessageId,
-  ThreadId,
-  type ServerProviderSkill,
-} from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ThreadId, type ServerProviderSkill } from "@t3tools/contracts";
 import {
   serializeAssistantCitation,
   withAssistantCitationComment,

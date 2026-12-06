@@ -42,7 +42,7 @@ function serverConfig(options: {
 }
 
 describe("createThreadRowPermissionsAtom", () => {
-  it("derives operate, triage, guest-share, and move permissions with structural stability", () => {
+  it("keeps guest sharing unavailable while deriving operate, triage, and move permissions", () => {
     const registry = AtomRegistry.make();
     const environmentIds = Atom.make<ReadonlyArray<EnvironmentId>>([ENV_A, ENV_B]);
     const configs = Atom.make<ReadonlyMap<EnvironmentId, ServerConfig>>(new Map());
@@ -73,7 +73,7 @@ describe("createThreadRowPermissionsAtom", () => {
     registry.set(configs, new Map([[ENV_A, serverConfig({})]]));
     expect(registry.get(permissionsAtom)).toBe(initial);
 
-    // Granting operate + guest share on ENV_A updates ENV_A while preserving ENV_B's entry reference.
+    // ENV_A may move threads, but a host's guest-sharing flag cannot enable sharing in Tess.
     const previousB = initial.get(ENV_B);
     registry.set(sessionA, AsyncResult.success(sessionState([AuthOrchestrationOperateScope])));
     registry.set(guestShareA, true);
@@ -90,7 +90,7 @@ describe("createThreadRowPermissionsAtom", () => {
     expect(granted.get(ENV_A)).toEqual({
       canOperateThread: true,
       triageOnly: false,
-      canShareWithGuest: true,
+      canShareWithGuest: false,
       canMoveThreads: true,
     });
     expect(granted.get(ENV_B)).toBe(previousB);

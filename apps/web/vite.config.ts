@@ -84,7 +84,7 @@ const unitTestProject = {
   extends: true,
   test: {
     name: "unit",
-    pool: "threads",
+    pool: "forks",
     include: ["src/**/*.test.{ts,tsx}"],
     exclude: ["src/**/*.browser.test.{ts,tsx}"],
     hookTimeout: 15_000,

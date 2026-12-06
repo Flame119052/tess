@@ -119,8 +119,8 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    // Pure unit packages avoid process.chdir/native-addon fork requirements; apps/server overrides to forks.
-    pool: "threads",
+    // Node only applies runtime TZ changes to Date in a process, not a worker thread.
+    pool: "forks",
     // Fixture subprocesses must not inherit the outer task runner’s cache policy.
     env: { VP_REMOTE_CACHE: "off", VP_REMOTE_CACHE_URL: "" },
     exclude: TEST_EXCLUDE,
