@@ -79,6 +79,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "unit",
+          pool: "threads",
           include: ["**/*.test.{ts,tsx,mjs}"],
           exclude: ["**/node_modules/**", ...reactTests],
           setupFiles: [

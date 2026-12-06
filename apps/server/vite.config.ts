@@ -156,6 +156,8 @@ export default mergeConfig(
       },
     },
     test: {
+      // Isolate process.chdir and native/subprocess fixtures per OS process.
+      pool: "forks",
       // Bound file parallelism (matching CI's 4-way shard concurrency) instead of serializing
       // all server test files on one core; unbounded parallelism starves sqlite/git/worktree fixtures.
       fileParallelism: true,

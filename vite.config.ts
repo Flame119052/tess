@@ -119,6 +119,8 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    // Pure unit packages avoid process.chdir/native-addon fork requirements; apps/server overrides to forks.
+    pool: "threads",
     // Fixture subprocesses must not inherit the outer task runner’s cache policy.
     env: { VP_REMOTE_CACHE: "off", VP_REMOTE_CACHE_URL: "" },
     exclude: TEST_EXCLUDE,

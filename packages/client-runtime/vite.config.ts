@@ -4,6 +4,7 @@ import { defineConfig } from "vite-plus";
 export default defineConfig({
   test: {
     environment: "node",
+    pool: "threads",
     include: ["src/**/*.test.ts"],
     setupFiles: [
       "../shared/src/testing/longTempDir.ts",
