@@ -1,9 +1,33 @@
 # Pi
 
-Install [Pi](https://pi.dev) on the environment with Node.js 22.19 or newer. Open `pi` there, use `/login`, then enable Pi and refresh it in **Settings → Providers**. If you set `--provider` in the instance's launch arguments, set `--model` as well.
+Tess uses the models, login, extensions, skills, and native history of your [Pi](https://pi.dev) installation. Use Pi 0.84.3 or later with Node.js 22.19 or later.
 
-Pi supplies its model catalog, thinking levels, skills, and extension prompts. Same-instance forks, resume, and rollback use Pi's native session files. Switching providers uses a [portable handoff](./portable-handoffs.md).
+## Set up Pi
 
-**Supervised** asks before commands and writes. **Auto-accept edits** allows Pi's edit and write tools. **Full access** allows its tools without prompts. Pi falls back to **Supervised** for **Auto**. These permissions govern Pi tools.
+1. Install on the host with Pi's installer or `npm install -g --ignore-scripts @earendil-works/pi-coding-agent`.
+2. Run `pi` and `/login` in a host terminal, using SSH for a remote host. You can also set a model provider API key in the Pi instance's environment.
+3. Enable **Pi** in **Settings → Providers** and refresh. Specify **Binary path** if the server cannot find `pi` on `PATH`.
 
-If trusted project skills or extensions are missing, run `pi` in that project on the host with the same configuration and use `/trust`. Then start a new thread in the worktree.
+- Use `--provider` with `--model` if you set launch arguments. Tess owns execution mode and session selection and rejects flags that override those choices.
+- Use `pi update` for an installer-managed copy, or use your package manager, for example `nix profile upgrade pi`.
+
+## Features and extensions
+
+- Pi supplies models, thinking levels, and `serviceTiers`, which appear as speed choices.
+- Pi uses native sessions for resume, rollback, and forks on the same instance. Provider switches use a [portable handoff](./portable-handoffs.md).
+- `$` shows user and trusted project skills. Extension `select`, `confirm`, `input`, and `editor` prompts appear in the composer. Check the activity log for notifications and the composer area for status.
+- `delegate_task` starts a full Tess child thread. Pi's example `subagent` extension also shows progress and results read-only.
+
+## Permission modes
+
+- In **Supervised**, approve commands, edits, or extension tools. Reads proceed.
+- With **Auto-accept edits**, Pi can write or edit. Commands and extension tools still ask.
+- **Full access** lets tools run without prompts.
+
+**Auto** behaves as Supervised. Changing mode restarts Pi and resumes the same conversation. These permissions cover Pi tools and do not provide an OS sandbox.
+
+## Troubleshooting
+
+- If project extensions, skills, or MCP are skipped, run `pi` in that checkout with the same `PI_CODING_AGENT_DIR`, use `/trust`, and open a new thread in its worktree. Use `--no-approve` to leave project files disabled and hide the notice.
+- If discovery fails, choose **Pi default** to start an interactive session for startup prompts.
+- To see context usage, turn on **Settings → Appearance → Thread details → Context window**. Some providers only report it after their first reply.

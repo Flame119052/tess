@@ -1,31 +1,80 @@
 # Remote access
 
-Keep Tess running on the computer that holds your projects. To use it from another device, give that device a route to the host and pair it once.
+Run agents on a host with your project files, then use Tess from your browser, phone, or another desktop. Keep the host running and awake.
+
+Pair directly over a LAN, private network, Tailscale HTTPS, or an HTTPS endpoint you operate. The desktop app can also connect managed SSH hosts.
 
 ## Pair over a LAN or private network
 
-1. On the host, turn on **Network access** in **Settings → Sharing & access**. For a CLI host, run `tess up --lan` for a background service or `tess serve --lan` in the foreground.
-2. Create a one-time pairing link from **Sharing & access**, or run `tess pair` on the host.
-3. Open the pairing URL on the other device. On a compatible mobile client, use the pairing QR code or link.
+- On a desktop host, turn on **Settings → Sharing & access → Network access**. After Tess restarts, create a one-time link.
+- For a background service, run `tess up --lan`. For a foreground server, use `tess serve --lan`. Then run `tess pair` for a QR code or URL. The launcher also recognizes the legacy `t3code://pair` scheme and opens it in the desktop client.
+- Use an HTTPS endpoint such as Tailscale HTTPS for a browser client served over public HTTPS. To use plain HTTP on a private LAN, open the direct link in a local browser or pair in desktop or mobile. On Android, install a private CA certificate in system security settings if your server uses one.
+- Regular use keeps a paired device signed in. Pair again after 30 days of inactivity.
 
-Under **Settings → Environments**, add or reorder routes for a host you reach over several networks. Manage paired clients and revoke sessions under **Sharing & access**. A session unused for 30 days must pair again. Treat pairing URLs and codes as passwords.
+### Reach one machine several ways
+
+Set multiple routes in **Settings → Environments → Add route**, for example LAN, Tailscale, VPN, public HTTPS, or SSH. When network access is on, Tess learns LAN and Tailscale routes, uses a working route, and can return to one with higher priority. Reorder them to change preference.
 
 ### Tailscale HTTPS
 
-On a tailnet with HTTPS certificates enabled, turn on **Tailscale HTTPS** in **Sharing & access** or run `tess serve --tailscale-serve` on a CLI host. Use `tess pair --tailscale` to create a pairing link. On Linux, set up [Tailscale operator permission](https://tailscale.com/docs/reference/troubleshooting/linux/linux-operator-permission) first.
+Put both devices on a tailnet with [MagicDNS and HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates) enabled. On Linux, set [operator permission](https://tailscale.com/docs/reference/troubleshooting/linux/linux-operator-permission).
+
+- On desktop, turn on **Settings → Sharing & access → Tailscale HTTPS**.
+- From a terminal, use `tess serve --tailscale-serve` or `tess pair --tailscale`. If 443 is in use, choose a port with `--tailscale-serve-port`. Remove the default route with `tailscale serve --https=443 --set-path=/ off`.
+
+### Balance new threads across machines
+
+With at least two machines connected on web or desktop, enable **Settings → Environments → Load balancing** on that client. New threads in shared projects can then choose a host automatically. Set **Prefer**, **Normal**, **Less often**, or **Manual only** per machine.
 
 ## Desktop-managed SSH
 
-In the desktop app, open **Settings → Environments → Add environment → SSH**. Enter the SSH host or an alias from your SSH config. Tess starts or reuses a server and forwards its port. Install your agent CLIs on the remote host and make sure their executables are available to a non-interactive login shell.
+Choose **SSH** under **Settings → Environments → Add environment** and enter an SSH host such as `user@example.com` or an alias. For Linux and Apple Silicon macOS, Tess installs its runtime in `~/.t3/runtime`, starts or reuses a server, and manages port forwarding.
+
+- Put the agent CLIs on a non-interactive login shell's `PATH`. To check, use `ssh user@example.com 'sh -lc "command -v claude codex"'`.
+- For a macOS or Linux SSH host with 2FA or Duo, enable `ControlMaster` in `~/.ssh/config` and open an SSH session in a terminal first.
+- Remove an unused SSH session under **Settings → Sharing & access** or with `tess auth session revoke <id>`.
 
 ## Browser on a remote environment
 
-Web and mobile can display browser tabs running on the host. Desktop can open a tab locally for a remote thread and forward its `localhost` requests back to the host. To forward a port, use the thread's **Servers** list or **Forwarded ports** in the command palette. **Sharing & access → Preview tunnel** controls port forwarding.
+The host owns browser tabs so the thread and its agent see the same tabs from different clients.
+
+- Web and mobile stream the host's tabs. Desktop can load a tab locally for a remote environment and forward `localhost` requests to the host, keeping the element picker and annotations local.
+- Use **Servers** in the thread or **Forwarded ports** in the command palette to forward a host port to your local `localhost`.
+- On mobile, select **Open on this device** on a streamed `localhost` tab or hold a `localhost` link in the thread to use native touch scrolling.
+- Disable **Settings → Sharing & access → Preview tunnel** on the host to turn off forwarding and **Open on this device**. Streamed tabs still work.
+- Select **Take control** to type in or drive an agent's tab, then release control to let it continue.
+
+### Browser host setup
+
+The first server browser tab downloads about 120 MB of headless Chromium, also used to preview [HTML renders](./html-renders.md). On Ubuntu 23.10 or later, or in a minimal Linux container, prepare the host once as needed.
+
+```sh
+sudo tess browser setup
+```
+
+Setup installs the AppArmor profile and needed libraries and fonts. Run the server as an unprivileged user so Chrome can use its sandbox. If the host cannot support sandboxing, `T3CODE_SERVER_BROWSER_SANDBOX=0` in the server environment disables the Chromium sandbox after restart.
 
 ## Link another environment
 
-To let agents work across hosts, enable **Settings → Labs → Linked environments** on both and use **Settings → Environments → Linked environments → Link** on the source host. The link only grants the selected permissions and direction. Revoke it under **Sharing & access** when finished.
+Link two Tess hosts to let agents on one start, message, delegate to, or manage threads on the other.
+
+1. Turn on **Settings → Labs → Linked environments** on both hosts. On a headless server set `"linkedEnvironmentsEnabled": true` in `userdata/settings.json`.
+2. On the source host, choose **Settings → Environments → Linked environments → Link**, drag between hosts on the map, or run `tess environment link <address> --pairing-code <code> --access <mode>`. Use **Link several…** or `--from <file>` for a batch.
+3. Enable the link back option if you want a link in both directions. Links do not chain, and they expire after 30 idle days. Revoke a link under **Settings → Sharing & access** or forget it in the linked environments list.
+
+The receiving agent is limited by the link's access level and the originating thread's mode.
 
 ### Read a linked machine's threads
 
-Open a linked thread or delegated task to follow it live. Pair with the remote host directly when you need to act there as a client.
+Open a linked thread or delegated task in the right panel to watch it live. The preview is read-only. Use **Connect to interact** to pair directly. A Full access link can do this in one click if you can manage access. Files, images, and HTML renders remain on the remote host until you connect.
+
+## Manage or revoke access
+
+Use **Settings → Sharing & access** or `tess auth --help` to inspect and revoke pairing links and sessions.
+
+- To limit permissions, pass `--scope <scope>` more than once to `tess pair`, `tess auth pairing create`, or `tess auth session issue`. For example, use `orchestration:read`, `filesystem:read`, `filesystem:write`, `source-control:write`, `terminal:operate`, or `relay:configure`. Create a new link and pair again to change scopes.
+- Keep pairing URLs and codes out of logs and screenshots. They grant access like a password.
+
+## Desktop app as a remote only
+
+Disable **Settings → Environments → Local environment** to control other hosts without running a local server, WSL backend, or incoming connections. A separate local service using the same data directory can still provide local **Open in** actions.

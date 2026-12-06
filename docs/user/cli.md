@@ -1,26 +1,49 @@
-# Tess command line
+# CLI reference (`tess`)
 
-Run `tess --help` for commands or `tess <command> --help` for options. Get the launcher through the desktop app or the [CLI installer](./install.md#command-line).
+Use `tess` to start a server, connect to it, or manage work on the host. Run `tess --help` or `tess <command> --help` for every argument.
 
-| Command              | Use it to                                                               |
-| -------------------- | ----------------------------------------------------------------------- |
-| `tess [path]`        | Start a server, open the web app, and optionally open a project folder. |
-| `tess serve`         | Run a foreground server without opening a browser.                      |
-| `tess app [path]`    | Open the desktop app or send it a project folder.                       |
-| `tess up`            | Configure a background server and remote access.                        |
-| `tess status`        | Find the address and state of a server.                                 |
-| `tess pair`          | Create a one-time pairing link or QR code.                              |
-| `tess service`       | Install, inspect, restart, or remove the user service.                  |
-| `tess update`        | Update an install made with the CLI installer.                          |
-| `tess auth`          | Manage pairing codes and sessions.                                      |
-| `tess environment`   | Manage links to other environments.                                     |
-| `tess project`       | Manage the host's projects.                                             |
-| `tess thread`        | Start, send to, or inspect threads from a script.                       |
-| `tess workflow`      | Start and manage workflow runs.                                         |
-| `tess policy`        | Check policy files and inspect the loaded policy.                       |
-| `tess theme`         | Inspect or change the host's published theme.                           |
-| `tess doctor`        | Check the database and reclaim available space.                         |
-| `tess trace summary` | Summarize local trace files.                                            |
-| `tess browser setup` | Prepare Linux for the host-side preview browser.                        |
+Get the launcher with the desktop app or follow [command-line setup](./install.md#command-line).
 
-Examples are in [Background service](./background-service.md), [Remote access](./remote-access.md), and [Host scripts](./outside-agents.md#host-scripts-tess-thread).
+## Running and connecting
+
+| Command                      | Description                                                                                                 |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `tess [path]` / `tess start` | Serve the web app and open it in a browser, optionally in a project.                                        |
+| `tess serve`                 | Serve in the foreground without a browser (`--lan`, `--tailscale-serve`, `--host`, `--port`, `--base-dir`). |
+| `tess app [path]`            | Open a folder in the running desktop app.                                                                   |
+| `tess up`                    | Set up a background service and choose LAN access (`--lan`, `--no-lan`, `--yes`).                           |
+| `tess status`                | List the host's connection options (`--json`).                                                              |
+| `tess pair`                  | Generate a pairing link or QR code (`--tailscale`, `--scope <scope>`).                                      |
+
+## Background service and updates
+
+| Command                           | Description                                                                                                                                         |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tess service`                    | Manage the background service (`install`, `status`, `restart`, `uninstall`, `protect [--undo]`). See [Background service](./background-service.md). |
+| `tess update [version]`           | Update `tess` and the service (`--channel nightly`, `--allow-downgrade`, `--yes`).                                                                  |
+| `tess install` / `tess uninstall` | Install or remove the `tess` launcher and background service (keeps `~/.t3/userdata`).                                                              |
+
+## Threads, projects, and workflows
+
+| Command         | Description                                                                                                                                                                                                     |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tess thread`   | Script threads on the host (`start`, `send`, `show`, `list`; supports `--wait`, `--json`, `--worktree`, `--provider`, `--model`, `--option`). See [Host scripts](./outside-agents.md#host-scripts-tess-thread). |
+| `tess project`  | Manage projects on the host (e.g. `tess project add <path> --track <folder>`).                                                                                                                                  |
+| `tess workflow` | Start and steer durable workflows (`start`, `list`, `show`, `resume`, `cancel`, `questions`, `signal`, `withdraw`, `hooks`, `store`). See [Workflows](./workflows.md).                                          |
+
+## Environments, auth, themes, and policy
+
+| Command            | Description                                                                                                                               |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `tess environment` | Link or manage peer environments (`tess environment link <addr> --pairing-code <code> --access <mode>`, `--from <file>`).                 |
+| `tess auth`        | Manage pairing codes and sessions (`pairing create`, `session list/revoke/issue`).                                                        |
+| `tess theme`       | Manage server-published themes (`set <id>`, `clear`, `show`). See [Appearance](./appearance.md#environment-themes).                       |
+| `tess policy`      | Validate, inspect, and generate MDM/GPO templates for [managed policies](./managed-policy.md) (`check`, `show`, `settings`, `templates`). |
+
+## Diagnostics and maintenance
+
+| Command              | Description                                                                                              |
+| -------------------- | -------------------------------------------------------------------------------------------------------- |
+| `tess doctor`        | Inspect database size and reclaim disk space (`--dry-run`, `--fix`).                                     |
+| `tess browser setup` | One-time Linux host setup (AppArmor sandbox profile, libraries, fonts) for the headless preview browser. |
+| `tess trace summary` | Read a summary of latency and errors from local traces (`--since 30m`, `--limit 50`).                    |

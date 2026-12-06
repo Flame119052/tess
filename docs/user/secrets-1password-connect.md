@@ -1,10 +1,27 @@
 # 1Password Connect on a remote server
 
-Use a Connect server you operate to resolve [secret references](./secrets.md) on a headless Tess host.
+A headless or [remote](./remote-access.md) Tess host can read 1Password secrets through a Connect server without desktop approval. Use an existing Connect deployment or choose a [service account](./secrets-1password-service-account.md). [Secrets](./secrets.md)
 
-1. Create a Connect access token that can read the vaults this host needs.
-2. Install the [1Password CLI](https://developer.1password.com/docs/cli/get-started/) on the host. Set `OP_CONNECT_HOST` and `OP_CONNECT_TOKEN` in the service environment. Leave `OP_SERVICE_ACCOUNT_TOKEN` unset. [Configure the service environment](./background-service.md#configure-the-service-environment)
-3. In **Settings → Secrets → Add provider**, supply a sign-in address. The CLI uses the Connect endpoint from its environment.
-4. Select the provider in a credential field, enter an `op://vault/item/field` reference, and use the check button.
+## Set it up
 
-Agents that inherit the server environment can use the token's vault permissions. Scope the token to the vaults you intend those agents to reach.
+1. Create the Connect server and restrict its access token to vaults needed by Tess.
+2. Put the Connect API and sync containers on a network the host can reach.
+3. Install the [1Password CLI](https://developer.1password.com/docs/cli/get-started/) (`op`) on the Tess host.
+4. Set `OP_CONNECT_HOST` and `OP_CONNECT_TOKEN` in the host's environment. Use HTTPS unless the connection is local or on a trusted private network. Leave `OP_SERVICE_ACCOUNT_TOKEN` unset. For a background service, use [`service.env`](./background-service.md#configure-the-service-environment) and run `tess service restart`.
+5. In **Settings → Secrets → Add provider**, enter an address such as `my.1password.com`. With Connect configured, `op` ignores the address. Use an `op://vault/item/field` reference in your credential settings.
+
+## Verify
+
+Check the Connect endpoint and run a read with a clean environment on the host.
+
+```bash
+curl -s "$OP_CONNECT_HOST/health"
+env -i PATH="$PATH" HOME="$(mktemp -d)" OP_CONNECT_HOST="$OP_CONNECT_HOST" OP_CONNECT_TOKEN="$OP_CONNECT_TOKEN" \
+  op read --no-newline "op://Automation/provider-token/credential" >/dev/null && echo "Secret read"
+```
+
+## Notes
+
+- Agents inherit the environment and can read every vault allowed by the token. Restrict the token to the vaults you intend agents to use.
+- Use the item ID for titles containing anything outside letters, digits, spaces, `.`, `_`, and `-`, such as a colon.
+- Connect supports `op read`. `op vault list` is unavailable. Tess times out a secret read after 45 seconds.
