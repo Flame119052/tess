@@ -1941,7 +1941,7 @@ export function VoiceSettingsPanel() {
       </SettingsSection>
 
       <TessVoiceSettingsSection prepared={prepared} enginePrepared={enginePrepared} />
-      <TessPrivacySettingsSection prepared={prepared} />
+      <TessPrivacySettingsSection prepared={enginePrepared} />
     </SettingsPageContainer>
   );
 }
