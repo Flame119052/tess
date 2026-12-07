@@ -104,6 +104,35 @@ describe("Tess environment overrides", () => {
     expect(reset.tessEnvironmentOverrides).toEqual({ tessWakeWordEnabled: false });
     expect(overridden.ttsRate).toBe(DEFAULT_SERVER_SETTINGS.ttsRate);
   });
+
+  it("sets and resets one machine override without replacing the machine's other overrides", () => {
+    const overridden = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      tessEnvironmentOverrides: { tessWakeWordEnabled: false },
+    });
+    const withRate = applyServerSettingsPatch(overridden, {
+      tessEnvironmentOverride: { operation: "set", key: "ttsRate", value: 0.85 },
+    });
+    expect(withRate.tessEnvironmentOverrides).toEqual({
+      tessWakeWordEnabled: false,
+      ttsRate: 0.85,
+    });
+    const resetRate = applyServerSettingsPatch(withRate, {
+      tessEnvironmentOverride: { operation: "reset", key: "ttsRate" },
+    });
+    expect(resetRate.tessEnvironmentOverrides).toEqual({ tessWakeWordEnabled: false });
+  });
+
+  it("keeps accepting the legacy model-placement override while resolving it locally", () => {
+    const placement = {
+      ...DEFAULT_SERVER_SETTINGS.tessModelPlacement,
+      brain: "local" as const,
+    };
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      tessEnvironmentOverrides: { tessModelPlacement: placement },
+    };
+    expect(resolveTessEnvironmentSettings(settings).tessModelPlacement).toEqual(placement);
+  });
 });
 
 describe("serverSettings helpers", () => {

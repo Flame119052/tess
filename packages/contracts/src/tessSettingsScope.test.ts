@@ -1,27 +1,92 @@
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it } from "vite-plus/test";
 
-import { ClientSettingsSchema, ServerSettings } from "./settings.ts";
-import { TESS_SETTING_SCOPE_ENTRIES, type TessSettingScopeEntry } from "./tessSettingsScope.ts";
+import { ClientSettingsSchema, ServerSettings, TessEnvironmentOverrides } from "./settings.ts";
+import { TessEntityPortableSettings } from "./tessEntity.ts";
+import {
+  TESS_SETTING_SCOPE_ENTRIES,
+  tessSettingScopeEntry,
+  type TessSettingScopeEntry,
+} from "./tessSettingsScope.ts";
 
-const tessKey = (key: string) =>
-  key.startsWith("tess") || key.startsWith("tts") || key.startsWith("voiceMicrophone");
+const entryId = (entry: Pick<TessSettingScopeEntry, "surface" | "key">) =>
+  `${entry.surface}.${entry.key}`;
 
 describe("Tess setting scope registry", () => {
-  it("declares exactly one scope for every Tess-shaped server and client setting key", () => {
+  it("declares exactly one scope for every server and client setting key", () => {
     const entriesByKey = new Map<string, TessSettingScopeEntry>(
-      TESS_SETTING_SCOPE_ENTRIES.map((entry) => [`${entry.surface}.${entry.key}`, entry] as const),
+      TESS_SETTING_SCOPE_ENTRIES.map((entry) => [entryId(entry), entry] as const),
     );
     expect(entriesByKey.size).toBe(TESS_SETTING_SCOPE_ENTRIES.length);
 
-    const serverKeys = Object.keys(ServerSettings.fields).filter(tessKey);
-    const clientKeys = Object.keys(ClientSettingsSchema.fields).filter(tessKey);
     const expected = [
-      ...serverKeys.map((key) => `server.${key}`),
-      ...clientKeys.map((key) => `client.${key}`),
+      ...Object.keys(ServerSettings.fields).map((key) => `server.${key}`),
+      ...Object.keys(ClientSettingsSchema.fields).map((key) => `client.${key}`),
     ].sort();
     expect([...entriesByKey.keys()].sort()).toEqual(expected);
     for (const key of expected) {
-      expect(entriesByKey.get(key)?.scope, key).toMatch(/^(follows_tess|per_environment)$/u);
+      expect(
+        tessSettingScopeEntry(
+          key.startsWith("server.") ? "server" : "client",
+          key.slice(key.indexOf(".") + 1),
+        )?.scope,
+        key,
+      ).toMatch(/^(follows_tess|per_environment)$/u);
+    }
+  });
+
+  it("keeps replicated Tess settings aligned with the follows-Tess server classification", () => {
+    const followsTess = TESS_SETTING_SCOPE_ENTRIES.filter(
+      (entry) => entry.surface === "server" && entry.scope === "follows_tess",
+    ).map((entry) => entry.key);
+    expect(followsTess.sort()).toEqual(
+      [
+        ...Object.keys(TessEntityPortableSettings.fields).filter((key) => key !== "replayReceipts"),
+        "tessSettingsReplayReceipts",
+      ].sort(),
+    );
+  });
+
+  it("marks exactly the overridable follows-Tess server settings as machine-overridable", () => {
+    expect(
+      TESS_SETTING_SCOPE_ENTRIES.filter(
+        (entry) => entry.surface === "server" && entry.machineOverride === "supported",
+      )
+        .map((entry) => entry.key)
+        .sort(),
+    ).toEqual(
+      [
+        "tessRuntime",
+        "tessVoiceHudEnabled",
+        "tessWakeWordEnabled",
+        "tessWakeWordSensitivity",
+        "tessAutoSpeakResponses",
+        "tessFastRuntimeEnabled",
+        "tessVoiceProfile",
+        "tessModelSelection",
+        "tessWakeModel",
+        "ttsModelId",
+        "ttsOutputTier",
+        "ttsVoiceId",
+        "ttsRate",
+        "ttsDirectionEnabled",
+        "ttsModelUnloadTimeout",
+      ].sort(),
+    );
+    expect(
+      Object.keys(TessEnvironmentOverrides.fields)
+        .filter((key) => key !== "tessModelPlacement")
+        .sort(),
+    ).toEqual(
+      TESS_SETTING_SCOPE_ENTRIES.filter(
+        (entry) => entry.surface === "server" && entry.machineOverride === "supported",
+      )
+        .map((entry) => entry.key)
+        .sort(),
+    );
+    for (const entry of TESS_SETTING_SCOPE_ENTRIES) {
+      if (entry.scope === "per_environment" && entry.key !== "tessModelPlacement") {
+        expect(entry.machineOverride, entryId(entry)).not.toBe("supported");
+      }
     }
   });
 });
