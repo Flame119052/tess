@@ -151,9 +151,10 @@ export const readOpenCodeGoUsageLimits = Effect.fn("readOpenCodeGoUsageLimits")(
       apiKey = key;
       response = yield* readUsage(apiKey);
     }
-    if (response.status === 403) goSubscriptionsMissing = true;
     // A valid Zen key can exist without a Go subscription.
-    if (goSubscriptionsMissing) return unsupported;
+    if (response.status === 403 || (response.status === 401 && goSubscriptionsMissing)) {
+      return unsupported;
+    }
     const body = yield* HttpClientResponse.filterStatusOk(response).pipe(
       Effect.flatMap(HttpClientResponse.schemaBodyJson(UsageResponse)),
     );

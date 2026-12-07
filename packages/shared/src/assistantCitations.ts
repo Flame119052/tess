@@ -56,13 +56,14 @@ export function formatAssistantCitationHref(citation: AssistantCitation): string
 }
 
 export function parseAssistantCitationHref(href: string): AssistantCitation | null {
-  if (!/^(?:t3|tess)-citation:\/\/v1\//.test(href) || href.length > MAX_CITATION_HREF_LENGTH) {
+  const prefix = /^(?:t3|tess)-citation:\/\/v1\//.exec(href)?.[0];
+  if (prefix === undefined || href.length > MAX_CITATION_HREF_LENGTH) {
     return null;
   }
   try {
     const url = new URL(href);
     // URL canonicalizes "." and ".." path segments, which are valid IDs.
-    const parts = href.slice(CITATION_HREF_PREFIX.length).split("?", 1)[0]!.split("/");
+    const parts = href.slice(prefix.length).split("?", 1)[0]!.split("/");
     if (
       (url.protocol !== CITATION_PROTOCOL && url.protocol !== "tess-citation:") ||
       url.hostname !== "v1" ||

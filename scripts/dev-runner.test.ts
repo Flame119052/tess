@@ -624,13 +624,16 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
       it.effect("falls back to an ambient T3CODE_HOME outside a worktree", () =>
         Effect.gen(function* () {
           const path = yield* Path.Path;
+          const fs = yield* FileSystem.FileSystem;
+          const root = yield* fs.makeTempDirectoryScoped();
+          const ambientHome = path.join(root, "ambient-home");
           const home = yield* spawnedHome({
             t3Home: undefined,
-            cwd: NodeOS.tmpdir(),
-            ambientHome: "/home/user/.tess",
+            cwd: root,
+            ambientHome,
           });
-          assert.equal(home, path.resolve("/home/user/.tess"));
-        }),
+          assert.equal(home, ambientHome);
+        }).pipe(Effect.scoped),
       );
     });
   });

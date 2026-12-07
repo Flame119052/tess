@@ -18,4 +18,5 @@ it("gives every registry value the Windows reader accepts a Group Policy control
   for (const name of Object.keys(WINDOWS_POLICY_GROUPS)) {
     assert.include(admx, `valueName="${name}"`);
   }
+  assert.notInclude(admx, 'valueName="Telemetry"');
 });
