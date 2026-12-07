@@ -2,11 +2,16 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import { it as effectIt } from "@effect/vitest";
+import { ENVIRONMENT_TTS_STREAM_SAMPLE_RATE } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import { expect, it } from "vite-plus/test";
 
-import { peakRssBytes, ttsWorkerSource } from "./ttsWorker.ts";
+import { peakRssBytes, TTS_WORKER_SAMPLE_RATE, ttsWorkerSource } from "./ttsWorker.ts";
+
+it("matches the streamed speech sample rate", () => {
+  expect(TTS_WORKER_SAMPLE_RATE).toBe(ENVIRONMENT_TTS_STREAM_SAMPLE_RATE);
+});
 
 effectIt.effect("starts the internal speech worker and loads the native runtime from disk", () =>
   Effect.gen(function* () {
