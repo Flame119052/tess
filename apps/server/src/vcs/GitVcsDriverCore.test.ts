@@ -4261,16 +4261,18 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.notEqual(yield* snapshot, fetched);
 
         const head = yield* git(cwd, ["rev-parse", "HEAD"]);
-        yield* driver.execute({
-          operation: "GitVcsDriver.test.git",
-          cwd,
-          args: ["update-ref", "--stdin"],
-          stdin: Array.from(
-            { length: 16_000 },
-            (_, index) => `create refs/heads/snapshot-${String(index).padStart(5, "0")} ${head}\n`,
-          ).join(""),
-        });
         yield* git(cwd, ["pack-refs", "--all"]);
+        const fs = yield* FileSystem.FileSystem;
+        const packedRefsPath = NodePath.join(cwd, ".git", "packed-refs");
+        const existingRefs = (yield* fs.readFileString(packedRefsPath)).replace(
+          /^# pack-refs with:[^\n]*\n/,
+          "",
+        );
+        const fixtureRefs = Array.from(
+          { length: 16_000 },
+          (_, index) => `${head} refs/heads/snapshot-${String(index).padStart(5, "0")}\n`,
+        ).join("");
+        yield* fs.writeFileString(packedRefsPath, existingRefs + fixtureRefs);
         const large = yield* snapshot;
         assert.isNotNull(large);
         assert.isAbove(Buffer.byteLength(large ?? "", "utf8"), 1_000_000);
