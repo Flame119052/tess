@@ -124,14 +124,44 @@ describe("Tess environment overrides", () => {
 
   it("keeps accepting the legacy model-placement override while resolving it locally", () => {
     const placement = {
-      ...DEFAULT_SERVER_SETTINGS.tessModelPlacement,
-      brain: "local" as const,
+      mind: { mode: "host" as const, hostId: "host-1" },
+      tts: { mode: "local" as const, hostId: null },
     };
     const settings = {
       ...DEFAULT_SERVER_SETTINGS,
       tessEnvironmentOverrides: { tessModelPlacement: placement },
     };
     expect(resolveTessEnvironmentSettings(settings).tessModelPlacement).toEqual(placement);
+  });
+
+  it("lets direct model-placement writes and single-key resets retire the legacy override", () => {
+    const placement = {
+      mind: { mode: "host" as const, hostId: "host-1" },
+      tts: { mode: "local" as const, hostId: null },
+    };
+    const legacy = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      tessEnvironmentOverrides: { tessModelPlacement: placement, ttsRate: 0.85 },
+    });
+    const direct = applyServerSettingsPatch(legacy, {
+      tessModelPlacement: { mind: { mode: "local" } },
+    });
+    expect(direct.tessEnvironmentOverrides).toEqual({ ttsRate: 0.85 });
+    expect(direct.tessModelPlacement.mind.mode).toBe("local");
+
+    const resettable = decodeServerSettingsPatch({
+      tessEnvironmentOverride: { operation: "reset", key: "tessModelPlacement" },
+    });
+    const reset = applyServerSettingsPatch(legacy, resettable);
+    expect(reset.tessEnvironmentOverrides).toEqual({ ttsRate: 0.85 });
+    expect(() =>
+      decodeServerSettingsPatch({
+        tessEnvironmentOverride: {
+          operation: "set",
+          key: "tessModelPlacement",
+          value: placement,
+        },
+      }),
+    ).toThrow();
   });
 });
 

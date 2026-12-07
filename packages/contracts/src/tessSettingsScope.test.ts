@@ -4,6 +4,7 @@ import { ClientSettingsSchema, ServerSettings, TessEnvironmentOverrides } from "
 import { TessEntityPortableSettings } from "./tessEntity.ts";
 import {
   TESS_SETTING_SCOPE_ENTRIES,
+  isTessFollowsServerSettingKey,
   tessSettingScopeEntry,
   type TessSettingScopeEntry,
 } from "./tessSettingsScope.ts";
@@ -46,6 +47,11 @@ describe("Tess setting scope registry", () => {
     );
   });
 
+  it("never routes machine-override storage or mutation keys as Tess-owned settings", () => {
+    expect(isTessFollowsServerSettingKey("tessEnvironmentOverrides")).toBe(false);
+    expect(isTessFollowsServerSettingKey("tessEnvironmentOverride")).toBe(false);
+  });
+
   it("marks exactly the overridable follows-Tess server settings as machine-overridable", () => {
     expect(
       TESS_SETTING_SCOPE_ENTRIES.filter(
@@ -85,7 +91,7 @@ describe("Tess setting scope registry", () => {
     );
     for (const entry of TESS_SETTING_SCOPE_ENTRIES) {
       if (entry.scope === "per_environment" && entry.key !== "tessModelPlacement") {
-        expect(entry.machineOverride, entryId(entry)).not.toBe("supported");
+        expect(entry.machineOverride, entryId(entry)).toBe("not_supported");
       }
     }
   });

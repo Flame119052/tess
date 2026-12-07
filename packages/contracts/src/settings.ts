@@ -1525,6 +1525,12 @@ export const TessEnvironmentOverrideKey = Schema.Literals([
 ]);
 export type TessEnvironmentOverrideKey = typeof TessEnvironmentOverrideKey.Type;
 
+export const TessEnvironmentOverrideResetKey = Schema.Literals([
+  ...TessEnvironmentOverrideKey.literals,
+  "tessModelPlacement",
+]);
+export type TessEnvironmentOverrideResetKey = typeof TessEnvironmentOverrideResetKey.Type;
+
 export const TessEnvironmentOverrideMutation = Schema.Union([
   Schema.Struct({
     operation: Schema.Literal("set"),
@@ -1601,7 +1607,7 @@ export const TessEnvironmentOverrideMutation = Schema.Union([
     key: Schema.Literal("ttsModelUnloadTimeout"),
     value: SpeechModelUnloadTimeout,
   }),
-  Schema.Struct({ operation: Schema.Literal("reset"), key: TessEnvironmentOverrideKey }),
+  Schema.Struct({ operation: Schema.Literal("reset"), key: TessEnvironmentOverrideResetKey }),
 ]);
 export type TessEnvironmentOverrideMutation = typeof TessEnvironmentOverrideMutation.Type;
 
@@ -1697,7 +1703,7 @@ export const ServerSettings = Schema.Struct({
   tessModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
-  /** Machine-local execution placement for heavy Tess model roles; overrides tune one host. */
+  /** Machine-local execution placement for heavy Tess model roles on this host. */
   tessModelPlacement: TessModelPlacementSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_MODEL_PLACEMENT_SETTINGS)),
   ),

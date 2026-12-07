@@ -101,7 +101,9 @@ export const overlayTessSettings = (
   const next: Record<string, unknown> = { ...local };
   const source = active as unknown as Record<string, unknown>;
   for (const [key] of Object.entries(local)) {
-    if (isTessFollowsServerSettingKey(key)) next[key] = source[key];
+    if (!isTessFollowsServerSettingKey(key)) continue;
+    if (source[key] === undefined) delete next[key];
+    else next[key] = source[key];
   }
   return next as ServerSettings;
 };

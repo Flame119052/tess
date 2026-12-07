@@ -392,9 +392,13 @@ function patchedIdleCompaction(
   return globalIdleCompaction(current) === "off" ? "off" : "onReturn";
 }
 
+const TESS_MACHINE_OVERRIDE_RESOLUTION_KEYS = new Set<string>(
+  TESS_MACHINE_OVERRIDE_RESOLUTION_SERVER_SETTING_KEYS,
+);
+
 export function resolveTessEnvironmentSettings(settings: ServerSettings): ServerSettings {
   const resolved = { ...settings };
-  const resolvable = new Set<string>(TESS_MACHINE_OVERRIDE_RESOLUTION_SERVER_SETTING_KEYS);
+  const resolvable = TESS_MACHINE_OVERRIDE_RESOLUTION_KEYS;
   for (const [key, value] of Object.entries(settings.tessEnvironmentOverrides)) {
     if (!resolvable.has(key) || value === undefined) continue;
     Object.assign(resolved, { [key]: value });
@@ -636,10 +640,23 @@ export function applyServerSettingsPatch(
           ),
         }
       : {}),
-    ...(tessEnvironmentOverridesPatch !== undefined || tessEnvironmentOverridePatch !== undefined
+    ...(tessEnvironmentOverridesPatch !== undefined ||
+    tessEnvironmentOverridePatch !== undefined ||
+    patch.tessModelPlacement !== undefined
       ? {
           tessEnvironmentOverrides: applyTessEnvironmentOverrideMutation(
-            tessEnvironmentOverridesPatch ?? current.tessEnvironmentOverrides,
+            (() => {
+              const overrides = tessEnvironmentOverridesPatch ?? current.tessEnvironmentOverrides;
+              if (
+                patch.tessModelPlacement === undefined ||
+                (tessEnvironmentOverridesPatch !== undefined &&
+                  Object.hasOwn(tessEnvironmentOverridesPatch, "tessModelPlacement"))
+              ) {
+                return overrides;
+              }
+              const { tessModelPlacement: _legacyPlacement, ...withoutLegacyPlacement } = overrides;
+              return withoutLegacyPlacement;
+            })(),
             tessEnvironmentOverridePatch,
           ),
         }
