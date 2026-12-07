@@ -191,6 +191,7 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
       cwd: input.stageDir,
       shell: install.shell,
       env: { ONNXRUNTIME_NODE_INSTALL: "skip" },
+      extendEnv: true,
       stdout: "inherit",
       stderr: "inherit",
     }),
