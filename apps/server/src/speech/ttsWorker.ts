@@ -4,9 +4,12 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSea from "node:sea";
-import { ENVIRONMENT_TTS_STREAM_SAMPLE_RATE, type TtsEngineKind } from "@t3tools/contracts";
+import type { TtsEngineKind } from "@t3tools/contracts";
 import type { KokoroRenderPlan } from "./kokoroDirection.ts";
 import { encodeWavPcm16 } from "@t3tools/shared/tts";
+
+// The executable bootstrap inlines this module; a runtime @t3tools/contracts import pushes it past its size limit.
+export const TTS_WORKER_SAMPLE_RATE = 24_000;
 
 // Exact IPA vocabulary from onnx-community/Kokoro-82M-v1.0-ONNX tokenizer.json
 // (shared by Kokoro-82M and StyleTTS2-derived KittenTTS ONNX models).
@@ -138,7 +141,7 @@ import * as zlib from "node:zlib";
 const VOCAB = ${JSON.stringify(KOKORO_VOCAB)};
 const STYLE_DIM = 256;
 const MAX_PHONEME_TOKENS = 510;
-const SAMPLE_RATE = ${ENVIRONMENT_TTS_STREAM_SAMPLE_RATE};
+const SAMPLE_RATE = ${TTS_WORKER_SAMPLE_RATE};
 
 let ort;
 let phonemizer;
@@ -532,7 +535,7 @@ export async function loadNativeTtsWorker(input: {
       if (!(reply.pcm instanceof Float32Array)) {
         throw new Error("Invalid TTS worker response.");
       }
-      return encodeWavPcm16(reply.pcm, reply.sampleRate ?? ENVIRONMENT_TTS_STREAM_SAMPLE_RATE);
+      return encodeWavPcm16(reply.pcm, reply.sampleRate ?? TTS_WORKER_SAMPLE_RATE);
     },
     rssBytes: () => lastRssBytes,
     dispose,

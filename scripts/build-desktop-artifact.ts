@@ -3205,6 +3205,7 @@ export const stageWindowsServerSidecar = Effect.fn("stageWindowsServerSidecar")(
       cwd: serverStageDir,
       shell: installCommand.shell,
       env: { ONNXRUNTIME_NODE_INSTALL: "skip" },
+      extendEnv: true,
     }),
     { label: "vp install --prod (server sidecar)", verbose: input.verbose },
   );
@@ -4179,6 +4180,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       cwd: stageAppDir,
       shell: installCommand.shell,
       env: { ONNXRUNTIME_NODE_INSTALL: "skip" },
+      extendEnv: true,
     }),
     { label: "vp install --prod", verbose: options.verbose },
   );
