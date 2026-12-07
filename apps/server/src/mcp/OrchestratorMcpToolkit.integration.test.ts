@@ -125,7 +125,13 @@ const readDelegatedTaskStatusTranscript = Effect.fn("readDelegatedTaskStatusTran
                     frame: {
                       id: 14,
                       method: "turn/steer",
-                      params: { threadId, expectedTurnId: turnId, input: [input] },
+                      params: {
+                        threadId,
+                        expectedTurnId: turnId,
+                        clientUserMessageId:
+                          "message:mcp:mcp-provider-session-replay-parent:thread-send:delegated-child-replay-queued-1",
+                        input: [input],
+                      },
                     },
                   },
                   {

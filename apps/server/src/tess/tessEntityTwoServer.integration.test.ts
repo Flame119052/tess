@@ -458,7 +458,8 @@ describe("Tess entity two real servers", () => {
         "pairs both directions over the discovered tailnet route and forwards a move from the standby",
     },
   ])("$title", async ({ mode }) => {
-    const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "tess-two-servers-"));
+    const fixtureTmpDir = process.env.TESS_TWO_SERVER_TMPDIR ?? NodeOS.tmpdir();
+    const root = await NodeFSP.mkdtemp(NodePath.join(fixtureTmpDir, "tess-two-servers-"));
     // Distinct MagicDNS-shaped names exercise the real Tailscale probe and credential policy.
     // IPv6 loopback keeps the fixture off the developer's real IPv4 servers.
     const imacIp = "::1";

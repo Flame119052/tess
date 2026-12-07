@@ -283,6 +283,12 @@ const fixture = Effect.fn("fixture")(function* (
       if (request.url.endsWith("/grid/api/start")) {
         return HttpClientResponse.fromWeb(request, Response.json({ ok: true }));
       }
+      if (request.url.includes("/vendor/serve-emu/health")) {
+        return HttpClientResponse.fromWeb(
+          request,
+          Response.json({ ok: true, status: "streaming" }),
+        );
+      }
       if (listing.hangs) {
         return yield* Deferred.succeed(listing.requested, undefined).pipe(
           Effect.andThen(Effect.never),
@@ -324,7 +330,9 @@ const fixture = Effect.fn("fixture")(function* (
                 stderr: "",
               },
           )
-        : Ref.get(encoderResult);
+        : command === "adb" && args.includes("sys.boot_completed")
+          ? Effect.succeed({ code: 0, stdout: "1\n", stderr: "" })
+          : Ref.get(encoderResult);
   const ready: DeviceHost.DeviceHostReady = {
     nodePath: process.execPath,
     hub: { origin: "http://device.test" },
@@ -1150,7 +1158,18 @@ it.effect("does not open a retained pre-boot entry when the post-boot listing is
       .pipe(Effect.flip, Effect.forkScoped);
     yield* Deferred.await(android.listing.requested);
     yield* TestClock.adjust("40 seconds");
-    expect((yield* Fiber.join(opening))._tag).toBe("DeviceNotFoundError");
+    expect(yield* Fiber.join(opening)).toMatchObject({
+      _tag: "DeviceOperationError",
+      operation: "list",
+      reason: "request_failed",
+      cause: {
+        _tag: "DeviceListFailedError",
+        deviceId: "emulator-5554",
+        hosts: [
+          expect.objectContaining({ detail: "The device hub did not answer within 40 seconds." }),
+        ],
+      },
+    });
     expect((yield* android.service.state).sessions).toEqual([]);
   }),
 );

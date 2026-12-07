@@ -151,9 +151,11 @@ function withVersionAdvisory(
   state: ProviderInstallState | undefined,
   run: ProviderMaintenanceManagedAction["run"],
 ): ServerProvider {
-  if (state?.installedVersion == null || state.version === null) return snapshot;
+  if (state?.installedVersion == null) return snapshot;
+  const installed = { ...snapshot, installed: true, installedVersion: state.installedVersion };
+  if (state.version === null) return installed;
   return {
-    ...snapshot,
+    ...installed,
     versionAdvisory: createProviderVersionAdvisory({
       driver: DRIVER,
       currentVersion: state.installedVersion,
@@ -339,9 +341,6 @@ export const AntigravityDriver: ProviderDriver<
         });
       }
     });
-    const resolveMaintenance = managedRuntimeState.pipe(
-      Effect.map((state) => antigravityMaintenanceCapabilities(state, updateManagedRuntime)),
-    );
     const classifyModels = (draft: ServerProviderDraft) =>
       Effect.all([currentCatalog, managedRuntimeState, updateChecksEnabled]).pipe(
         Effect.map(([catalog, state, checksEnabled]) =>
@@ -844,7 +843,14 @@ export const AntigravityDriver: ProviderDriver<
     const provider = yield* makeAntigravityProvider(settings, {
       environment: processEnvironment,
       stampIdentity: classifyModels,
-      resolveMaintenance,
+      resolveMaintenance: managedRuntimeState.pipe(
+        Effect.map((state) => ({
+          ...maintenanceCapabilities,
+          ...(state?.installedVersion == null
+            ? {}
+            : { managedUpdate: { lockKey: `${DRIVER}-managed`, run: updateManagedRuntime } }),
+        })),
+      ),
       snapshotInputChanges: Stream.merge(
         installation.changes.pipe(
           Stream.changesWith(

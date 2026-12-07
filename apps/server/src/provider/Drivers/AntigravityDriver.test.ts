@@ -32,6 +32,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HttpClient from "effect/http/HttpClient";
 
@@ -106,6 +107,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     /** Provider status saved by an earlier server run. */
     readonly statusCache?: (instanceId: ProviderInstanceId) => ServerProvider;
     readonly pathRuntime?: boolean;
+    readonly quotaPayload?: object;
     readonly installState?: ProviderInstallState;
     /** The states an install started by `start` passes through, the first one included. */
     readonly installSteps?: ReadonlyArray<ProviderInstallState>;
@@ -191,6 +193,37 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     installedVersion: null,
     updateChecks: 0,
   };
+  if (options.quotaPayload) {
+    const quotaExecDir = path.join(root, "quota-mock-bin");
+    const quotaExecPath = path.join(quotaExecDir, "agy");
+    yield* fs.makeDirectory(quotaExecDir, { recursive: true });
+    yield* fs.writeFileString(
+      quotaExecPath,
+      [
+        "#!/bin/sh",
+        'if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then',
+        '  test -s "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" || exit 1',
+        `  printf '%s\\n' ${shellQuote(JSON.stringify(options.quotaPayload))}`,
+        "  exit 0",
+        "fi",
+        "exit 1",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    controls.selected = {
+      executablePath: quotaExecPath,
+      source: "managed",
+      version: "1.5.22",
+      managedVersionDirectory: quotaExecDir,
+    };
+    const acpDir = path.join(profileDirectory, "antigravity-acp");
+    yield* fs.makeDirectory(acpDir, { recursive: true });
+    yield* fs.writeFileString(
+      path.join(acpDir, "antigravity-oauth-token"),
+      JSON.stringify({ token: { access_token: "driver-test-secret-token" } }),
+    );
+  }
   const acquisitions: Array<{ binaryPath: string | undefined; path: string | undefined }> = [];
   const releases: Array<string | null> = [];
   const launches: Array<{
@@ -284,6 +317,9 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     Effect.gen(function* () {
       if (command._tag !== "StandardCommand")
         return yield* Effect.die("Unexpected process pipeline.");
+      if (command.command === "/usr/bin/security") {
+        return yield* spawner.spawn(ChildProcess.make(nodePath, ["-e", "process.exitCode = 1"]));
+      }
       const handle = yield* spawner.spawn(command);
       const environment = command.options.env ?? {};
       const env = (name: string) => {
@@ -320,6 +356,8 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     enabled: options.enabled ?? true,
     config: { ...AntigravityDriver.defaultConfig(), ...options.config },
     environment: [
+      { name: "HOME", value: root },
+      { name: "USERPROFILE", value: root },
       { name: "PATH", value: instancePath },
       { name: "T3_ACP_ANTIGRAVITY", value: "1" },
       { name: "T3_ACP_REQUEST_LOG_PATH", value: requestLog },
@@ -333,6 +371,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     ].map((variable) => ({ ...variable, sensitive: false })),
   }).pipe(
     Effect.provide(layerInstallation),
+    Effect.provideService(HostProcess.HomeDirectory, root),
     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, observedSpawner),
   );
   const refresh = instance.refreshModels;
@@ -703,7 +742,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
   for (const [agentVersion, expected] of [
     ["1.4.5", "does not work with this Tess release"],
     // 1.5.0 offers Claude and GPT only to allowlisted editors such as Zed.
-    ["1.5.0", "requires an allowlisted editor to access the full model catalog"],
+    ["1.5.0", "only serves allowlisted editors, not Tess"],
   ] as const) {
     it.effect.skipIf(windowsHost)(
       `refuses to open a session on a PATH executable at ${agentVersion}`,
@@ -1086,10 +1125,9 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
   );
 
   it.effect.skipIf(windowsHost)(
-    "probes live CLI usage limits through agy -p /quota with isolated HOME and cleans up temp dirs",
+    "probes CLI usage in an isolated home and cleans up temporary directories",
     () =>
       Effect.gen(function* () {
-        const h = yield* makeHarness();
         const quotaPayload = {
           conversation_id: "",
           status: "SUCCESS",
@@ -1133,35 +1171,8 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
             },
           },
         };
-        const quotaExecDir = h.path.join(h.directories.runtimeTemp, "quota-mock-bin");
-        const quotaExecPath = h.path.join(quotaExecDir, "agy");
-        yield* h.fs.makeDirectory(quotaExecDir, { recursive: true });
-        yield* h.fs.writeFileString(
-          quotaExecPath,
-          [
-            "#!/bin/sh",
-            'if [ "$1" = "-p" ] && [ "$2" = "/quota" ]; then',
-            `  printf '%s\\n' ${shellQuote(JSON.stringify(quotaPayload))}`,
-            "  exit 0",
-            "fi",
-            "exit 1",
-            "",
-          ].join("\n"),
-        );
-        yield* h.fs.chmod(quotaExecPath, 0o755);
-        h.controls.selected = {
-          executablePath: quotaExecPath,
-          source: "managed",
-          version: "1.5.14",
-          managedVersionDirectory: quotaExecDir,
-        };
-
-        const acpDir = h.path.join(h.profileDirectory, "antigravity-acp");
-        yield* h.fs.makeDirectory(acpDir, { recursive: true });
-        yield* h.fs.writeFileString(
-          h.path.join(acpDir, "antigravity-oauth-token"),
-          JSON.stringify({ token: { access_token: "driver-test-secret-token" } }),
-        );
+        const h = yield* makeHarness({ quotaPayload });
+        const quotaExecPath = h.controls.selected.executablePath;
 
         const nextLimits = yield* Stream.toPull(
           h.instance.snapshot.streamChanges.pipe(
@@ -1193,10 +1204,10 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect(JSON.stringify(published)).not.toContain("driver-test-secret-token");
 
         const quotaLaunch = h.launches.find(
-          (launch) => launch.command === quotaExecPath && launch.args[0] === "-p",
+          (launch) => launch.command === quotaExecPath && launch.args[0] === "usage",
         );
         expect(quotaLaunch).toBeDefined();
-        expect(quotaLaunch?.args).toEqual(["-p", "/quota", "--output-format", "json"]);
+        expect(quotaLaunch?.args).toEqual(["usage", "--json"]);
         expect(quotaLaunch?.credentialKeys).toEqual([]);
         expect(quotaLaunch?.environment.SSH_CONNECTION).toBe("127.0.0.1 0 127.0.0.1 0");
         expect(quotaLaunch?.environment.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");

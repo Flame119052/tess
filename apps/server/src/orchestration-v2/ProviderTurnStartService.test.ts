@@ -3029,14 +3029,16 @@ effectIt.effect("checks the run's status without loading the thread's history", 
     const controls = harness.startRootRun.mock.calls[0]?.[0];
     expect(controls).toBeDefined();
     if (controls === undefined) return;
+    const runReads = harness.getRun.mock.calls.length;
+    const recoveryReads = harness.getRuntimeRecoveryProjection.mock.calls.length;
+    const historyReads = harness.getThreadRecords.mock.calls.length;
+    const backgroundReads = harness.getInheritedBackgroundTurnItems.mock.calls.length;
     expect(yield* controls.shouldStartProviderTurn!()).toBe(true);
     expect(yield* controls.shouldFinalizeRun!()).toBe(true);
-    // Each check needs one run row; the recovery projection reads every run and open turn item.
-    // The one read left is the start's inherited background items snapshot, not a status check.
-    expect(
-      harness.getRuntimeRecoveryProjection.mock.calls.length,
-      "recovery projection reads beyond the inherited background items snapshot",
-    ).toBe(1);
+    expect(harness.getRun).toHaveBeenCalledTimes(runReads + 2);
+    expect(harness.getRuntimeRecoveryProjection).toHaveBeenCalledTimes(recoveryReads);
+    expect(harness.getThreadRecords).toHaveBeenCalledTimes(historyReads);
+    expect(harness.getInheritedBackgroundTurnItems).toHaveBeenCalledTimes(backgroundReads);
   }),
 );
 

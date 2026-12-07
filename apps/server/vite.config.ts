@@ -156,10 +156,7 @@ export default mergeConfig(
     test: {
       // Isolate process.chdir and native/subprocess fixtures per OS process.
       pool: "forks",
-      // Real-server fixtures time out when their child processes compete with other test files.
-      fileParallelism: false,
-      // Vitest requires projects with different worker limits to use separate groups.
-      sequence: { groupOrder: 1, sequencer: WeightedShardSequencer },
+      sequence: { sequencer: WeightedShardSequencer },
       setupFiles: [
         "./src/testUtils/gitConfig.setup.ts",
         "./src/testUtils/managedServiceEnv.setup.ts",

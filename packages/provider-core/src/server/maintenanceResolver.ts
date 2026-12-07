@@ -1531,7 +1531,11 @@ function manualUpdateMessage(latestVersion: string, installPath: string | undefi
 
 /** T3 Code can replace this install itself, either through an installer command or its own. */
 function canUpdateProviderInstall(capabilities: ProviderMaintenanceCapabilities): boolean {
-  return capabilities.update !== null || capabilities.selfUpdate !== undefined;
+  return (
+    capabilities.update !== null ||
+    capabilities.selfUpdate !== undefined ||
+    capabilities.managedUpdate !== undefined
+  );
 }
 
 /** Names the install an update replaces, so two instances of it never update at once. */
