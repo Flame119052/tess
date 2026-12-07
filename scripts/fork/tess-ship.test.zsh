@@ -311,6 +311,27 @@ scenario_app_pids_both_names() {
   kill "$current_pid" "$legacy_pid" 2>/dev/null || true
 }
 
+scenario_app_pids_skips_children() {
+  local root="$1"
+  setup_case "$root"
+  # The fake Nightly re-runs its own executable for two children, as Electron does.
+  /usr/bin/python3 -c '
+import os, sys
+exe = sys.argv[1]
+main = os.fork()
+if main == 0:
+    for extra in ("--require", "snapShot"):
+        os.posix_spawn("/bin/sh", [exe, "-c", "sleep 30; :", extra], os.environ)
+    os.execv("/bin/sh", [exe, "-c", "sleep 30; :"])
+print(main, flush=True)
+' "$APP_EXEC" >"$root/main.pid"
+  local main_pid; main_pid=$(<"$root/main.pid")
+  sleep 1
+  print -r -- "$main_pid" >"$root/expected"
+  app_pids >"$root/matched"
+  /usr/bin/pkill -P "$main_pid" 2>/dev/null; kill "$main_pid" 2>/dev/null || true
+}
+
 if [[ "${1:-}" == __scenario ]]; then
   scenario_name="$2"
   scenario_root="$3"
@@ -330,6 +351,7 @@ if [[ "${1:-}" == __scenario ]]; then
     dual-installed-refusal) scenario_dual_installed_refusal "$scenario_root" ;;
     neither-app) scenario_neither_app "$scenario_root" ;;
     app-pids-both-names) scenario_app_pids_both_names "$scenario_root" ;;
+    app-pids-skips-children) scenario_app_pids_skips_children "$scenario_root" ;;
     unverified) scenario_unverified "$scenario_root" ;;
     unverified-logins) scenario_unverified_logins "$scenario_root" ;;
     identity-change-with-verified-logins) scenario_identity_change_with_verified_logins "$scenario_root" ;;
@@ -540,6 +562,14 @@ validate_app_pids_both_names_case() {
   (( case_status == 0 )) || { case_failed "$root" "$name" "the scenario exited with status $case_status"; return 1; }
   /usr/bin/cmp -s "$root/expected" "$root/matched" ||
     { case_failed "$root" "$name" "app_pids did not match both the Tess and T3 Code executables"; return 1; }
+  return 0
+}
+
+validate_app_pids_skips_children_case() {
+  local root="$1" name="$2" case_status="$3"
+  (( case_status == 0 )) || { case_failed "$root" "$name" "the scenario exited with status $case_status"; return 1; }
+  /usr/bin/cmp -s "$root/expected" "$root/matched" ||
+    { case_failed "$root" "$name" "app_pids returned the app's own child processes"; return 1; }
   return 0
 }
 
@@ -1085,6 +1115,7 @@ run_case "rollback-across-the-rename-restores-t3-code" rename-rollback validate_
 run_case "two-installed-app-identities-are-refused" dual-installed-refusal validate_dual_installed_refusal_case || failed=1
 run_case "neither-installed-app-name-is-a-loud-error" neither-app validate_neither_app_case || failed=1
 run_case "app-pids-matches-both-bundle-executables" app-pids-both-names validate_app_pids_both_names_case || failed=1
+run_case "app-pids-ignores-the-apps-own-children" app-pids-skips-children validate_app_pids_skips_children_case || failed=1
 test_root=$(mktemp -d)
 if /bin/zsh "$SELF_TEST" __scenario unverified-logins "$test_root"; then
   print 'PASS a prepared identity change is refused without verified logins'

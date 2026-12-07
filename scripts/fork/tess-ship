@@ -125,13 +125,17 @@ bundle_name_for_id() {
 
 app_pids() {
   local legacy="${APP:h}/$LEGACY_APP_NAME"
-  /bin/ps -Ao pid=,command= | /usr/bin/awk \
+  # Electron re-runs the app executable for its server and snapshot children; only the
+  # process whose parent is not itself the app counts as the running Nightly.
+  /bin/ps -Ao pid=,ppid=,command= | /usr/bin/awk \
     -v current="$APP_EXEC" -v legacy="$legacy/Contents/MacOS/${LEGACY_APP_NAME:r}" \
     -v adopted="$APP/Contents/MacOS/${LEGACY_APP_NAME:r}" -v pending="$legacy/Contents/MacOS/${APP_NAME:r}" '
     function matches(exec) {
       return index($0, exec) == 1 && (length($0) == length(exec) || substr($0, length(exec) + 1, 1) == " ")
     }
-    { pid = $1; sub(/^ *[0-9]+ /, ""); if (matches(current) || matches(legacy) || matches(adopted) || matches(pending)) print pid }'
+    { pid = $1; ppid = $2; sub(/^ *[0-9]+ +[0-9]+ /, "")
+      if (matches(current) || matches(legacy) || matches(adopted) || matches(pending)) { parent[pid] = ppid; order[++n] = pid } }
+    END { for (i = 1; i <= n; i++) if (!(parent[order[i]] in parent)) print order[i] }'
 }
 app_running() { [[ -n "$(app_pids)" ]]; }
 open_app() { /usr/bin/open "$(installed_app)"; }
