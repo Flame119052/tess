@@ -14,11 +14,15 @@ import {
   preferenceCandidates,
   sanitizeContextPolicy,
   type ContextCandidate,
+  contentWords,
+  snippet,
 } from "./ContextPolicy.ts";
 import { parseDreamV2 } from "./DreamV2.ts";
 import { createMindStores } from "./MindStores.ts";
 import { MindEventLog } from "./EventLog.ts";
 import { HybridRetriever } from "./HybridRetriever.ts";
+import { assistantMemoryChunks } from "./AssistantMemory.ts";
+import { expandQueryLexicon } from "./AdaptiveRetrieval.ts";
 import { KnowledgeGraph } from "./KnowledgeGraph.ts";
 import { MoodBaseline } from "./MoodBaseline.ts";
 import { OwnerModel } from "./OwnerModel.ts";
@@ -1163,5 +1167,59 @@ describe("Time expressions", () => {
       settings: { minRelevance: 0 },
     });
     expect(result.memories[0]!.id).toBe(target);
+  });
+});
+
+describe("recall gap regression primitives", () => {
+  it("keeps ordinal numbers retrievable through content words and snippets", () => {
+    expect([...contentWords("What was the 57th parameter?")]).toContain("57");
+    const text =
+      'Tess (continued, replying to "Give me 100 prompt parameters"): 56. Parameter 56 controls ordinary detail detail detail detail 57. Sound effects (ambient, diegetic) shape the scene detail detail detail detail 58. Parameter 58 controls ordinary detail';
+    expect(snippet(text, "What was the 57th parameter?", 150)).toContain("Sound effects");
+  });
+
+  it("cuts numbered assistant chunks without separating an item number from its content", () => {
+    const reply = Array.from({ length: 100 }, (_, i) =>
+      `${i + 1}. ${i === 56 ? "Sound effects ambient diegetic" : `Parameter ${i + 1} ordinary`} `.padEnd(
+        132,
+        "detail ",
+      ),
+    ).join("  ");
+    const hit = assistantMemoryChunks(reply).find((chunk) => chunk.includes("Sound effects"));
+    expect(hit).toContain("57. Sound effects");
+    expect(assistantMemoryChunks(reply).every((chunk) => chunk.length <= 780)).toBe(true);
+  });
+
+  it("expands ordinals and uppercase state abbreviations without expanding ordinary words", () => {
+    expect(expandQueryLexicon("What was the 27th parameter?")).toBe("27");
+    expect(expandQueryLexicon("Did I mention CT?")).toContain("connecticut");
+    expect(expandQueryLexicon("How are you in Maine?")).toBe("");
+  });
+
+  it("does not let an inferred conflicting preference retire a confirmed one", () => {
+    const db = fresh();
+    const owner = new OwnerModel(db);
+    const confirmed = owner.observe({
+      facet: "preference",
+      key: "quiet hotels",
+      statement: "I like quiet hotels.",
+      subject: "owner",
+      evidence: ["e1"],
+      confidence: 1,
+      explicit: true,
+    });
+    const conflicting = owner.observePreference({
+      preference: {
+        kind: "dislike",
+        facet: "annoyance",
+        key: "quiet hotels",
+        statement: "I hate quiet hotels.",
+      },
+      subject: "owner",
+      evidence: ["e2"],
+      confidence: 0.6,
+    });
+    expect(conflicting.change).toBe("ignored");
+    expect(owner.get(confirmed.trait.id)?.status).toBe("confirmed");
   });
 });

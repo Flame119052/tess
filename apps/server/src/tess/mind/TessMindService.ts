@@ -49,7 +49,11 @@ import {
   memoryCandidates,
   preferenceCandidates,
   snippet,
+  assistantMemoryChunks,
   extractPreferences,
+  extractSemanticPreferences,
+  preferenceSentences,
+  SEMANTIC_PREFERENCE_PROTOTYPES,
   annotateRelativeDates,
   PREFERENCE_FACETS,
   PREFERENCE_SCOPES,
@@ -416,6 +420,43 @@ export const layer = Layer.effect(
         ),
       ),
     );
+    const semanticPreferenceBank = yield* Effect.cached(
+      embedder.pipe(
+        Effect.flatMap((e) =>
+          e
+            ? Effect.tryPromise({
+                try: async () => {
+                  const groups = SEMANTIC_PREFERENCE_PROTOTYPES;
+                  const counts = [
+                    groups.preference.length,
+                    groups.dislike.length,
+                    groups.constraint.length,
+                    groups.negative.length,
+                  ];
+                  const vectors = await e.embedPassages([
+                    ...groups.preference,
+                    ...groups.dislike,
+                    ...groups.constraint,
+                    ...groups.negative,
+                  ]);
+                  const take = (index: number) => {
+                    const at = counts.slice(0, index).reduce((a, b) => a + b, 0);
+                    return vectors.slice(at, at + counts[index]!);
+                  };
+                  return {
+                    preference: take(0),
+                    dislike: take(1),
+                    constraint: take(2),
+                    negative: take(3),
+                  };
+                },
+                catch: () => null,
+              }).pipe(Effect.orElseSucceed(() => null))
+            : Effect.succeed(null),
+        ),
+      ),
+    );
+
     /** Embeds stated preferences and records where each applies. */
     const scopePreferences = Effect.fn("TessMindService.scopePreferences")(function* (
       preferences: ReadonlyArray<{ readonly id: string; readonly statement: string }>,
@@ -748,9 +789,10 @@ export const layer = Layer.effect(
               payload: { text: input.assistantText.slice(0, 2000), turn: user.id },
             });
           // Episodes carry provenance; only a verified owner turn may become owner memory.
+          const episodeText = `${input.source === "voice" ? "Said" : "Typed"}: ${annotateRelativeDates(input.userText.slice(0, 600), turnAt)}${input.assistantText ? ` → Tess: ${input.assistantText.slice(0, 300)}` : ""}`;
           const episode = memory.remember({
             // Relative dates get their absolute date, so the memory still says when months later.
-            text: `${input.source === "voice" ? "Said" : "Typed"}: ${annotateRelativeDates(input.userText.slice(0, 600), turnAt)}${input.assistantText ? ` → Tess: ${input.assistantText.slice(0, 300)}` : ""}`,
+            text: episodeText,
             kind: "episodic",
             layer: "episodic",
             scope: TESS_OWNER_MEMORY_SCOPE,
@@ -764,15 +806,16 @@ export const layer = Layer.effect(
             messageId: input.messageId ?? null,
             source: input.source,
           });
-          // A long reply keeps its rest as continuation episodes, so "what did you say about…"
-          // can find a detail past the first lines. Same session, so erasing it takes them too.
+          const storedEpisodeText = memory.locate(episode)?.text ?? episodeText;
+          // Long replies continue in separately anchored chunks; short exchanges stay together.
+          const replyContext = input.userText.replace(/\s+/g, " ").slice(0, 80);
           const continued: { id: string; text: string }[] = [];
-          for (
-            let at = 300;
-            at < (input.assistantText?.length ?? 0) && continued.length < 4;
-            at += 600
-          ) {
-            const text = `Tess (continued): ${input.assistantText!.slice(at, at + 600)}`;
+          const continuation = (input.assistantText ?? "").slice(300);
+          for (const [index, chunk] of (continuation
+            ? assistantMemoryChunks(continuation)
+            : []
+          ).entries()) {
+            const text = `Tess (continued, replying to "${replyContext}"): ${chunk}`;
             const id = memory.remember({
               text,
               kind: "episodic",
@@ -780,15 +823,15 @@ export const layer = Layer.effect(
               scope: TESS_OWNER_MEMORY_SCOPE,
               provenance: `${input.source}:${input.sessionId}`,
               subject: input.subject,
-              confidence: 0.5,
+              confidence: index === 0 ? 0.55 : 0.5,
             });
             mind.retriever.setMeta(id, {
-              eventAt: turnAt + continued.length + 1,
+              eventAt: turnAt + index + 1,
               sessionId: input.sessionId,
               messageId: input.messageId ?? null,
-              source: input.source,
+              source: `${input.source}:assistant`,
             });
-            continued.push({ id, text });
+            continued.push({ id, text: memory.locate(id)?.text ?? text });
           }
           const preferences: { id: string; statement: string }[] = [];
           if (input.subject !== "unknown") {
@@ -828,16 +871,55 @@ export const layer = Layer.effect(
                   ? "praise"
                   : null;
           if (event) mind.persona.appraise(event, input.userText.slice(0, 80));
-          return { episode, event, preferences, continued };
+          return { episode, episodeText: storedEpisodeText, event, preferences, continued };
         })
         .pipe(Effect.option);
       if (Option.isSome(appraisal)) {
-        yield* scopePreferences(appraisal.value.preferences);
+        let preferenceRows = appraisal.value.preferences;
         const e = yield* embedder;
+        if (e && input.subject !== "unknown" && input.aimedAtTess !== false) {
+          const bank = yield* semanticPreferenceBank;
+          const sentenceTexts = preferenceSentences(input.userText);
+          const sentenceVectors =
+            bank && sentenceTexts.length > 0
+              ? yield* Effect.tryPromise({
+                  try: () => e.embedPassages(sentenceTexts),
+                  catch: () => null,
+                }).pipe(Effect.orElseSucceed(() => null))
+              : null;
+          if (bank && sentenceVectors) {
+            const deterministic = new Set(
+              extractPreferences(input.userText).map((preference) => preference.statement),
+            );
+            const semantic = extractSemanticPreferences(
+              input.userText,
+              sentenceVectors,
+              bank,
+            ).filter((match) => !deterministic.has(match.preference.statement));
+            if (semantic.length > 0) {
+              const observed = yield* run((mind) =>
+                semantic.flatMap((match) => {
+                  const result = mind.owner.observePreference({
+                    preference: match.preference,
+                    subject: input.subject,
+                    evidence: [appraisal.value.episode],
+                    confidence: match.confidence,
+                  });
+                  return result.change === "ignored"
+                    ? []
+                    : [{ id: result.trait.id, statement: result.trait.statement }];
+                }),
+              ).pipe(Effect.orElseSucceed(() => []));
+              preferenceRows = [...preferenceRows, ...observed];
+            }
+          }
+        }
+        yield* scopePreferences(preferenceRows);
         if (e) {
           const { episode, continued } = appraisal.value;
           const vector = yield* Effect.tryPromise({
-            try: () => e.embedPassages([input.userText, ...continued.map((c) => c.text)]),
+            try: () =>
+              e.embedPassages([appraisal.value.episodeText, ...continued.map((c) => c.text)]),
             catch: () => null,
           }).pipe(Effect.option);
           if (Option.isSome(vector))
@@ -1518,6 +1600,7 @@ export const layer = Layer.effect(
           const roleList = yield* roles;
           const config = roleList.roles.find((r) => r.role === "dream")!;
           const sources = ready.rows
+            .filter((m) => !m.text.startsWith("Tess (continued, replying"))
             .toSorted((a, b) => b.created - a.created)
             .slice(0, DREAM_BATCH)
             .toSorted((a, b) => a.created - b.created)

@@ -48,6 +48,7 @@ export {
   type WordPieceVocab,
 } from "./retrieval/WordPiece.ts";
 export { ensureMindSchema } from "./mind/schema.ts";
+export { assistantMemoryChunks } from "./mind/AssistantMemory.ts";
 export {
   MindEventLog,
   MIND_EVENT_KINDS,
@@ -83,6 +84,9 @@ export {
 export { annotateRelativeDates, queryTimeWindow, type TimeWindow } from "./mind/TimeExpressions.ts";
 export {
   extractPreferences,
+  extractSemanticPreferences,
+  preferenceSentences,
+  SEMANTIC_PREFERENCE_PROTOTYPES,
   preferenceRelevance,
   PREFERENCE_FACETS,
   PREFERENCE_SCOPE_NAMES,
@@ -91,6 +95,8 @@ export {
   scopesFor,
   scopesOf,
   type PreferenceKind,
+  type SemanticPreferenceMatch,
+  type SemanticPreferencePrototypes,
   type StatedPreference,
 } from "./mind/Preferences.ts";
 export {
@@ -221,6 +227,7 @@ export {
 export { classifyTurn, type TurnSignals } from "./mind/Signals.ts";
 export {
   resolveQuery,
+  expandQueryLexicon,
   selectMemories,
   selectionForMode,
   selectionForSlot,

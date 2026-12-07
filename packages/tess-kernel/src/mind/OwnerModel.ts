@@ -4,7 +4,12 @@ import * as NodeCrypto from "node:crypto";
 import { redact } from "../memory/redact.ts";
 import type { MemorySubject } from "../memory/MemoryStore.ts";
 import type { TessDatabase } from "../storage/TessDatabase.ts";
-import { PREFERENCE_FACETS, preferenceRelevance, type StatedPreference } from "./Preferences.ts";
+import {
+  PREFERENCE_FACETS,
+  preferenceRelevance,
+  scopesByWords,
+  type StatedPreference,
+} from "./Preferences.ts";
 import { ensureMindSchema, isSubject } from "./schema.ts";
 
 export const TRAIT_FACETS = [
@@ -171,15 +176,21 @@ export class OwnerModel {
     const { preference } = input;
     const key = normKey(preference.key);
     let retired: Trait | null = null;
+    let confirmedConflict: Trait | null = null;
     for (const facet of PREFERENCE_FACETS) {
       if (facet === preference.facet) continue;
       const other = this.#live(input.subject, facet, key);
       if (!other) continue;
+      if (other.status === "confirmed") {
+        confirmedConflict = other;
+        continue;
+      }
       this.#db.sql
         .prepare("UPDATE mind_traits SET status='superseded', revision=revision+1 WHERE id=?")
         .run(other.id);
       retired = other;
     }
+    if (confirmedConflict) return { trait: confirmedConflict, change: "ignored", previous: null };
     const result = this.observe({
       facet: preference.facet,
       key,
@@ -241,7 +252,8 @@ export class OwnerModel {
       .all(input.subject, JSON.stringify(PREFERENCE_FACETS))
       .map((r) => {
         const trait = traitRow(r);
-        const scopes = r.scope ? (JSON.parse(String(r.scope)) as string[]) : [];
+        const storedScopes = r.scope ? (JSON.parse(String(r.scope)) as string[]) : [];
+        const scopes = [...new Set([...storedScopes, ...scopesByWords(trait.statement)])];
         const c =
           input.queryEmbedding && r.embedding instanceof Uint8Array
             ? cosine(input.queryEmbedding, r.embedding)

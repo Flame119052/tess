@@ -89,9 +89,212 @@ export function extractPreferences(text: string): StatedPreference[] {
     // "I like the idea of X" answers a suggestion; "I dislike the idea of X" is a standing dislike.
     if (kind === "preference" && /^the idea of\b/i.test(tail)) continue;
     // "I have a severe peanut allergy." carries its object inside the match.
-    const key = objectKey(sentence, match!) || [...wordsOf(match![0])].slice(-3).join(" ");
+    const fallback = match![0]
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+      .split(/\s+/)
+      .filter((w) => w && !STOP.has(w));
+    const key = objectKey(sentence, match!) || fallback.slice(-3).join(" ");
     if (!key) continue;
     out.push({ kind, facet: FACET[kind], key, statement: sentence.slice(0, 240) });
+  }
+  return out.slice(0, 4);
+}
+
+/** Sentence segmentation shared by deterministic and embedding extraction. */
+export function preferenceSentences(text: string): string[] {
+  return sentences(text);
+}
+
+export interface SemanticPreferencePrototypes {
+  readonly preference: readonly Float32Array[];
+  readonly dislike: readonly Float32Array[];
+  readonly constraint: readonly Float32Array[];
+  readonly negative: readonly Float32Array[];
+}
+
+/**
+ * Broad first-person stance examples, not benchmark cases. Their embeddings make a tiny local
+ * few-shot classifier; matching stays on-device and reuses the retrieval embedder.
+ */
+export const SEMANTIC_PREFERENCE_PROTOTYPES = {
+  preference: [
+    "I prefer quiet places when I work.",
+    "I love trying new restaurants.",
+    "I enjoy handmade products.",
+    "I like minimalist design.",
+    "I am a big fan of independent films.",
+    "I value practical recommendations.",
+    "I tend to choose comfortable clothing.",
+    "My favorite way to exercise is swimming.",
+    "I appreciate detailed step-by-step explanations.",
+    "I gravitate toward small local businesses.",
+    "I usually pick window seats.",
+    "I learn best through hands-on practice.",
+    "I am happiest when plans are organized in advance.",
+    "I feel best when meals are simple and healthy.",
+  ],
+  dislike: [
+    "I hate noisy environments.",
+    "I dislike crowded places.",
+    "I can not stand strong perfume.",
+    "I do not like unpredictable schedules.",
+    "I am not a fan of horror movies.",
+    "I find repetitive tasks exhausting.",
+    "Loud music gives me a headache.",
+    "I feel uncomfortable in large crowds.",
+    "I prefer not to use complicated gadgets.",
+    "I am afraid of flying.",
+    "I get anxious in unfamiliar places.",
+    "I strongly dislike waiting in long lines.",
+    "I really hate overly sweet desserts.",
+    "I find bright fluorescent lighting unpleasant.",
+  ],
+  constraint: [
+    "I avoid shellfish because of an allergy.",
+    "I never drink coffee after noon.",
+    "I only buy cruelty-free products.",
+    "I can not eat gluten.",
+    "I need wheelchair accessible places.",
+    "I have to stay within a strict budget.",
+    "I always choose nonstop flights.",
+    "I exclusively use fragrance-free products.",
+    "I am allergic to peanuts.",
+    "I follow a vegan diet.",
+    "I stick to hotels with a gym.",
+    "I only work with open-source software.",
+    "I require step-by-step instructions.",
+    "I must avoid noisy environments because of migraines.",
+  ],
+  negative: [
+    "Can you recommend a hotel in Paris?",
+    "I want to know what you think about jazz.",
+    "Please tell me about virtual reality.",
+    "I need help planning a trip.",
+    "I liked that suggestion.",
+    "I enjoyed the movie you recommended.",
+    "I appreciate your help.",
+    "I would like you to make it shorter.",
+    "I am going to Paris next week.",
+    "I have a meeting tomorrow.",
+    "My brother likes jazz.",
+    "Do you prefer coffee or tea?",
+    "I wonder whether I should buy a car.",
+    "What are the best restaurants nearby?",
+    "I am looking for a birthday gift.",
+    "I will visit my family next month.",
+    "I just bought a new phone.",
+    "I think that sounds good.",
+    "I want to plan a party next weekend.",
+    "I am trying to decide which laptop to buy.",
+  ],
+} as const;
+
+const unitCosine = (a: Float32Array, b: Float32Array) => {
+  let s = 0;
+  let aa = 0;
+  let bb = 0;
+  for (let i = 0; i < a.length && i < b.length; i++) {
+    s += a[i]! * b[i]!;
+    aa += a[i]! * a[i]!;
+    bb += b[i]! * b[i]!;
+  }
+  return aa && bb ? s / Math.sqrt(aa * bb) : 0;
+};
+const nearest = (vector: Float32Array, bank: readonly Float32Array[]) =>
+  bank.length === 0 ? 0 : Math.max(...bank.map((b) => unitCosine(vector, b)));
+
+const centroidOf = (vectors: readonly Float32Array[]) => {
+  const out = new Float32Array(vectors[0]?.length ?? 0);
+  for (const vector of vectors)
+    for (let i = 0; i < out.length; i++) out[i]! += vector[i]! / vectors.length;
+  return out;
+};
+
+const FIRST_PERSON =
+  /\b(?:i|i'm|i am|me|myself)\b|\bmy\s+(?:favorite|favourite|preferred|preference|go-to|diet|allergy)\b/i;
+const ONE_OFF_OR_SENSITIVE =
+  /\b(?:yesterday|last\s+(?:night|week|month|year)|\d+\s+(?:days?|weeks?|months?|years?)\s+ago|my\s+(?:husband|wife|partner|boyfriend|girlfriend)|relationship|politics?|republican|democrat|religion|religious|church|mosque|temple|diagnosed|diagnosis|depression|cancer|therapy|therapist)\b/i;
+const OBJECT_PATTERNS = [
+  /\b(?:hate|dislike|despise|detest|loathe|love|like|enjoy|adore|prefer)\s+(.+?)(?:\s+(?:and|but|because|since|when|if)\b|[.;]|$)/i,
+  /\b(?:find|think)\s+(.+?)\s+(?:disorienting|annoying|boring|unpleasant|stressful|overwhelming|difficult|hard|uncomfortable|off-putting|unappealing|frustrating)\b/i,
+  /\b(?:learn|work|perform|focus)\s+best\s+(?:in|with|through|by)\s+(.+?)(?:\s+(?:rather than|instead of|because|when)\b|[.;]|$)/i,
+  /\bonly\s+(?:book|choose|buy|use|stay at|stay in|travel with|fly|eat at|shop at)\s+(.+?)(?:\s+(?:because|since|when)\b|[.;]|$)/i,
+  /\b(?:get|feel|become|am)\s+(?:extremely|very|really)?\s*(?:anxious|uncomfortable|overwhelmed|stressed)\s+(?:in|around|with)\s+(.+?)(?:\s+(?:and|because|when)\b|[.;]|$)/i,
+  /\bprefer\s+not\s+to\s+(?:use|dine|eat|stay|go|visit|watch|listen)(?:\s+(?:at|to|in))?\s+(.+?)(?:\s+(?:and|because|when)\b|[.;]|$)/i,
+] as const;
+const KEY_STOP = new Set(
+  `${[...STOP].join(" ")} prefer prefers preferred like love enjoy hate dislike find feel get gets extremely really very much greatly strongly only exclusively always usually often best rather than instead use using listen listens book books dine dining eat eating stay staying them it they these those do does did not never can could would should will i me my myself am im`.split(
+    " ",
+  ),
+);
+const keyWords = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s-]+/gu, " ")
+    .split(/\s+/)
+    .filter((w) => w.length > 1 && !KEY_STOP.has(w));
+const semanticObjectKey = (sentence: string) => {
+  for (const pattern of OBJECT_PATTERNS) {
+    const match = pattern.exec(sentence);
+    const words = match?.[1] ? keyWords(match[1]) : [];
+    if (words.length > 0) return words.slice(0, 4).join(" ");
+  }
+  return keyWords(sentence).slice(0, 4).join(" ");
+};
+
+export interface SemanticPreferenceMatch {
+  readonly preference: StatedPreference;
+  readonly confidence: number;
+  readonly positive: number;
+  readonly negative: number;
+}
+
+/**
+ * Few-shot embedding extraction for first-person durable stances the deterministic patterns do
+ * not know. The lexical gate is deliberate: semantic similarity alone treats direct questions as
+ * nearby preference statements.
+ */
+export function extractSemanticPreferences(
+  text: string,
+  embeddings: readonly (Float32Array | null | undefined)[],
+  prototypes: SemanticPreferencePrototypes,
+): SemanticPreferenceMatch[] {
+  const out: SemanticPreferenceMatch[] = [];
+  for (const [i, sentence] of sentences(text).entries()) {
+    if (
+      sentence.endsWith("?") ||
+      NOT_A_PREFERENCE.test(sentence) ||
+      !FIRST_PERSON.test(sentence) ||
+      ONE_OFF_OR_SENSITIVE.test(sentence)
+    )
+      continue;
+    const vector = embeddings[i];
+    if (!vector) continue;
+    const scores = {
+      preference: nearest(vector, prototypes.preference),
+      dislike: nearest(vector, prototypes.dislike),
+      constraint: nearest(vector, prototypes.constraint),
+    } as const;
+    const [kind] = Object.entries(scores).sort((a, b) => b[1] - a[1])[0] as [
+      PreferenceKind,
+      number,
+    ];
+    const positiveCenter = unitCosine(
+      vector,
+      centroidOf([...prototypes.preference, ...prototypes.dislike, ...prototypes.constraint]),
+    );
+    const negative = unitCosine(vector, centroidOf(prototypes.negative));
+    const margin = positiveCenter - negative;
+    if (positiveCenter < 0.6 || margin < 0.04) continue;
+    const key = semanticObjectKey(sentence);
+    if (!key) continue;
+    out.push({
+      preference: { kind, facet: FACET[kind], key, statement: sentence.slice(0, 240) },
+      confidence: Math.min(0.68, 0.58 + margin),
+      positive: positiveCenter,
+      negative,
+    });
   }
   return out.slice(0, 4);
 }
@@ -112,6 +315,8 @@ export const PREFERENCE_SCOPES: Readonly<Record<string, string>> = {
   transport:
     "Getting around: transportation, flights, trains, buses, taxis, driving routes and commuting.",
   screen: "Watching: TV shows, series, movies, films, streaming and documentaries.",
+  entertainment:
+    "Entertainment and nightlife: comedy, stand-up, theater, performances, concerts, shows, events, attractions, activities, things to do and evening entertainment.",
   music_books: "Music, songs, albums, artists, concerts, podcasts, books, novels and reading.",
   games: "Games: video games, board games, puzzles and gaming.",
   sports:
@@ -127,7 +332,7 @@ export const PREFERENCE_SCOPES: Readonly<Record<string, string>> = {
   tech: "Technology and gadgets: computers, laptops, phones, peripherals, desk setups, software, apps and electronics.",
   pets: "Pets and animals: dogs, cats, pet care, pet food and adopting animals.",
   learning:
-    "Learning and education: courses, classes, studying, study methods, memorization, tutorials, learning resources and skills.",
+    "Learning and education: courses, classes, studying, study methods, memorization, tutorials, simulations, immersive learning, educational technology, virtual reality, learning resources and skills.",
   school:
     "School: homework, exams, teachers, grades, assignments, college applications and study plans.",
   work: "Work and career: jobs, office, remote work, colleagues, where to live for work and productivity.",
@@ -156,13 +361,24 @@ export function scopesOf(vector: Float32Array, scopeVectors: readonly Float32Arr
     .map((s) => s.name);
 }
 
+const scopeStem = (word: string) => {
+  let w = word;
+  if (w.length > 5 && w.endsWith("ing")) {
+    w = w.slice(0, -3);
+    if (w.length > 2 && w.at(-1) === w.at(-2)) w = w.slice(0, -1);
+    if (w.length <= 3) w = `${w}e`;
+  } else if (w.length > 4 && w.endsWith("ed")) w = w.slice(0, -2);
+  else if (w.length > 3 && w.endsWith("s") && !w.endsWith("ss")) w = w.slice(0, -1);
+  return w.length > 3 && w.endsWith("e") ? w.slice(0, -1) : w;
+};
 const wordsOf = (text: string) =>
   new Set(
     text
       .toLowerCase()
       .replace(/[^\p{L}\p{N}\s]+/gu, " ")
       .split(/\s+/)
-      .filter((w) => w.length > 2 && !STOP.has(w)),
+      .filter((w) => w.length > 2 && !STOP.has(w))
+      .map(scopeStem),
   );
 const SCOPE_WORDS = PREFERENCE_SCOPE_NAMES.map((name) => wordsOf(PREFERENCE_SCOPES[name]!));
 
@@ -171,7 +387,7 @@ export function scopesByWords(text: string, k = 2) {
   const words = wordsOf(text);
   return PREFERENCE_SCOPE_NAMES.map((name, i) => ({
     name,
-    n: [...words].filter((w) => SCOPE_WORDS[i]!.has(w) || SCOPE_WORDS[i]!.has(`${w}s`)).length,
+    n: [...words].filter((w) => SCOPE_WORDS[i]!.has(w)).length,
   }))
     .filter((s) => s.n > 0)
     .toSorted((a, b) => b.n - a.n)
