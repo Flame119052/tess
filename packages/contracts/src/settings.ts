@@ -1501,9 +1501,115 @@ export const TessEnvironmentOverrides = Schema.Struct({
   ttsOutputTier: Schema.optionalKey(TtsOutputTierId),
   ttsVoiceId: Schema.optionalKey(TtsVoiceId),
   ttsRate: Schema.optionalKey(TtsRate),
+  ttsDirectionEnabled: Schema.optionalKey(Schema.Boolean),
   ttsModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
 });
 export type TessEnvironmentOverrides = typeof TessEnvironmentOverrides.Type;
+
+export const TessEnvironmentOverrideKey = Schema.Literals([
+  "tessRuntime",
+  "tessVoiceHudEnabled",
+  "tessWakeWordEnabled",
+  "tessWakeWordSensitivity",
+  "tessAutoSpeakResponses",
+  "tessFastRuntimeEnabled",
+  "tessVoiceProfile",
+  "tessModelSelection",
+  "tessWakeModel",
+  "ttsModelId",
+  "ttsOutputTier",
+  "ttsVoiceId",
+  "ttsRate",
+  "ttsDirectionEnabled",
+  "ttsModelUnloadTimeout",
+]);
+export type TessEnvironmentOverrideKey = typeof TessEnvironmentOverrideKey.Type;
+
+export const TessEnvironmentOverrideResetKey = Schema.Literals([
+  ...TessEnvironmentOverrideKey.literals,
+  "tessModelPlacement",
+]);
+export type TessEnvironmentOverrideResetKey = typeof TessEnvironmentOverrideResetKey.Type;
+
+export const TessEnvironmentOverrideMutation = Schema.Union([
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("tessRuntime"),
+    value: TessRuntimeConfig,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("tessVoiceHudEnabled"),
+    value: Schema.Boolean,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("tessWakeWordEnabled"),
+    value: Schema.Boolean,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("tessWakeWordSensitivity"),
+    value: WakeWordSensitivity,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("tessAutoSpeakResponses"),
+    value: Schema.Boolean,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("tessFastRuntimeEnabled"),
+    value: Schema.Boolean,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("tessVoiceProfile"),
+    value: Schema.NullOr(TessVoiceProfile),
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("tessModelSelection"),
+    value: Schema.NullOr(ModelSelection),
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("tessWakeModel"),
+    value: TessWakeModelSettings,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("ttsModelId"),
+    value: TtsModelId,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("ttsOutputTier"),
+    value: TtsOutputTierId,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("ttsVoiceId"),
+    value: TtsVoiceId,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("ttsRate"),
+    value: TtsRate,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("ttsDirectionEnabled"),
+    value: Schema.Boolean,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("ttsModelUnloadTimeout"),
+    value: SpeechModelUnloadTimeout,
+  }),
+  Schema.Struct({ operation: Schema.Literal("reset"), key: TessEnvironmentOverrideResetKey }),
+]);
+export type TessEnvironmentOverrideMutation = typeof TessEnvironmentOverrideMutation.Type;
 
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
@@ -1597,7 +1703,7 @@ export const ServerSettings = Schema.Struct({
   tessModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
-  /** Machine-local execution placement for heavy Tess model roles; overrides tune one host. */
+  /** Machine-local execution placement for heavy Tess model roles on this host. */
   tessModelPlacement: TessModelPlacementSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_MODEL_PLACEMENT_SETTINGS)),
   ),
@@ -2115,6 +2221,8 @@ export const ServerSettingsPatch = Schema.Struct({
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   ),
   tessEnvironmentOverrides: Schema.optionalKey(TessEnvironmentOverrides),
+  /** Sets or clears one machine-local Tess override without replacing the machine's other overrides. */
+  tessEnvironmentOverride: Schema.optionalKey(TessEnvironmentOverrideMutation),
   tessVoiceHudEnabled: Schema.optionalKey(Schema.Boolean),
   tessWakeWordEnabled: Schema.optionalKey(Schema.Boolean),
   tessWakeWordSensitivity: Schema.optionalKey(WakeWordSensitivity),

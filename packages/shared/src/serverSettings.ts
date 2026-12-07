@@ -27,6 +27,9 @@ import {
   type ServerProvider,
   ServerSettings,
   type ServerSettingsPatch,
+  TESS_MACHINE_OVERRIDE_RESOLUTION_SERVER_SETTING_KEYS,
+  type TessEnvironmentOverrideMutation,
+  type TessEnvironmentOverrides,
   withIdleCompaction,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
@@ -389,8 +392,32 @@ function patchedIdleCompaction(
   return globalIdleCompaction(current) === "off" ? "off" : "onReturn";
 }
 
+const TESS_MACHINE_OVERRIDE_RESOLUTION_KEYS = new Set<string>(
+  TESS_MACHINE_OVERRIDE_RESOLUTION_SERVER_SETTING_KEYS,
+);
+
 export function resolveTessEnvironmentSettings(settings: ServerSettings): ServerSettings {
-  return { ...settings, ...settings.tessEnvironmentOverrides };
+  const resolved = { ...settings };
+  const resolvable = TESS_MACHINE_OVERRIDE_RESOLUTION_KEYS;
+  for (const [key, value] of Object.entries(settings.tessEnvironmentOverrides)) {
+    if (!resolvable.has(key) || value === undefined) continue;
+    Object.assign(resolved, { [key]: value });
+  }
+  return resolved;
+}
+
+function applyTessEnvironmentOverrideMutation(
+  current: TessEnvironmentOverrides,
+  mutation: TessEnvironmentOverrideMutation | undefined,
+): TessEnvironmentOverrides {
+  if (mutation === undefined) return current;
+  const next = { ...current };
+  if (mutation.operation === "reset") {
+    delete next[mutation.key];
+    return next;
+  }
+  Object.assign(next, { [mutation.key]: mutation.value });
+  return next;
 }
 
 export function applyServerSettingsPatch(
@@ -411,6 +438,7 @@ export function applyServerSettingsPatch(
     backgroundActivity,
     worktreeCleanup: worktreeCleanupPatch,
     tessEnvironmentOverrides: tessEnvironmentOverridesPatch,
+    tessEnvironmentOverride: tessEnvironmentOverridePatch,
     // Merged per entry below; its `null` removals must not reach deepMerge.
     usageLimitSources: usageLimitSourcesPatch,
     textGenerators: textGeneratorsPatch,
@@ -612,8 +640,26 @@ export function applyServerSettingsPatch(
           ),
         }
       : {}),
-    ...(tessEnvironmentOverridesPatch !== undefined
-      ? { tessEnvironmentOverrides: tessEnvironmentOverridesPatch }
+    ...(tessEnvironmentOverridesPatch !== undefined ||
+    tessEnvironmentOverridePatch !== undefined ||
+    patch.tessModelPlacement !== undefined
+      ? {
+          tessEnvironmentOverrides: applyTessEnvironmentOverrideMutation(
+            (() => {
+              const overrides = tessEnvironmentOverridesPatch ?? current.tessEnvironmentOverrides;
+              if (
+                patch.tessModelPlacement === undefined ||
+                (tessEnvironmentOverridesPatch !== undefined &&
+                  Object.hasOwn(tessEnvironmentOverridesPatch, "tessModelPlacement"))
+              ) {
+                return overrides;
+              }
+              const { tessModelPlacement: _legacyPlacement, ...withoutLegacyPlacement } = overrides;
+              return withoutLegacyPlacement;
+            })(),
+            tessEnvironmentOverridePatch,
+          ),
+        }
       : {}),
     ...(patch.defaultModelSelection !== undefined
       ? { defaultModelSelection: patch.defaultModelSelection }
