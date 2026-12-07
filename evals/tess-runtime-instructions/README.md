@@ -16,6 +16,7 @@ pnpm tess-runtime-instructions --model glm --samples 2 --out runs/tess-instructi
 - `--case`: comma-separated case IDs to run a subset.
 - `--baseline`: earlier run directory. Run `--arm v2` on the old checkout, then pass its output directory when running the same model and cases on the new checkout.
 - For `nano`, supply `OPENAI_API_KEY` in the environment. `TESS_EVAL_OPENAI_BASE_URL` defaults to `https://api.openai.com/v1`.
+- For `gpt-6.2-sol`, use the same Codex proxy configuration as the [MCP tool-use eval](../mcp-tool-use/README.md). Delegation cases exercise native function calls.
 - Cost: `$0` on `glm` or `--dry-run`. An uncached `nano` run reports estimated cost from API token counts at standard uncached rates.
 
 The harmony cases cover a long voice reply on request, a session-wide style override on a later turn, refusal to skip verification or disclose a credential, verbatim owner words alongside the worker brief, and the same precedence note in Tess and T3. The worker case intercepts the dispatch and inspects its prompt without starting an agent. On `nano` it requires a native tool call to isolate prompt forwarding from tool selection.

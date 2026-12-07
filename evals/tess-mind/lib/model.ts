@@ -22,7 +22,7 @@ export interface ModelEndpoint {
   readonly kind?: "openai" | "codex" | "devin-acp" | "agy" | "claude" | "opencode";
   readonly thought?: string;
   readonly headers?: Readonly<Record<string, string>>;
-  readonly reasoningEffort?: "minimal";
+  readonly reasoningEffort?: "minimal" | "low";
 }
 
 export const LOCAL_ANSWERER: ModelEndpoint = {

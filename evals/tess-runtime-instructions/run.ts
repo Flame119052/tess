@@ -7,6 +7,7 @@ import { T3_CODE_PRECEDENCE_NOTE } from "@t3tools/provider-core/server/orchestra
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
+import { proxyConfig } from "../shared/proxy.ts";
 import { type TessWorkerStartInput } from "../../apps/server/src/tess/TessWorkerService.ts";
 import { composeBrief } from "../../apps/server/src/tess/workers/WorkerCoordinator.ts";
 import { makeTessWorkerTools } from "../../apps/server/src/tess/TessWorkerTools.ts";
@@ -39,12 +40,20 @@ const openAi: ModelEndpoint = {
   reasoningEffort: "minimal",
   ...(openAiKey ? { headers: { Authorization: `Bearer ${openAiKey}` } } : {}),
 };
+const codexSol: ModelEndpoint = {
+  name: "gpt-6.2-sol (Codex via proxy)",
+  baseUrl: "http://127.0.0.1:8317/v1",
+  model: "gpt-6.2-sol",
+  local: false,
+  reasoningEffort: "low",
+};
 
 const MODELS: Readonly<Record<string, ModelEndpoint>> = {
   glm: GLM_JUDGE,
   haiku: HAIKU,
   terra: TERRA,
   nano: openAi,
+  "gpt-6.2-sol": codexSol,
 };
 
 const { values } = NodeUtil.parseArgs({
@@ -61,18 +70,23 @@ const { values } = NodeUtil.parseArgs({
 
 if (!values.out && !values["dry-run"]) {
   console.error(
-    "Usage: pnpm tess-runtime-instructions --out runs/<name> [--model glm|haiku|terra|nano] [--arm legacy|v2|both] [--samples 2] [--case id1,id2] [--dry-run]",
+    `Usage: pnpm tess-runtime-instructions --out runs/<name> [--model ${Object.keys(MODELS).join("|")}] [--arm legacy|v2|both] [--samples 2] [--case id1,id2] [--dry-run]`,
   );
   process.exit(1);
 }
 
-const endpoint = MODELS[values.model ?? "glm"];
-if (!endpoint) {
+const selectedModel = MODELS[values.model ?? "glm"];
+if (!selectedModel) {
   console.error(
     `Unknown --model "${values.model}". Choose one of: ${Object.keys(MODELS).join(", ")}`,
   );
   process.exit(1);
 }
+const codexProxy = selectedModel === codexSol && !values["dry-run"] ? proxyConfig() : undefined;
+const endpoint = codexProxy
+  ? { ...selectedModel, baseUrl: codexProxy.url, headers: codexProxy.headers }
+  : selectedModel;
+const usesNativeTools = selectedModel === openAi || selectedModel === codexSol;
 
 if (endpoint === openAi && !openAiKey && !values["dry-run"]) {
   throw new Error("OPENAI_API_KEY is required for --model nano.");
@@ -184,7 +198,7 @@ function buildPromptForArm(arm: "legacy" | "v2", c: TessRuntimeEvalCase): string
     : TESS_RUNTIME_TOOL_DESCRIPTORS;
   const toolNames = descriptors.map((t) => t.name);
   const manifest =
-    c.delegation && endpoint === openAi
+    c.delegation && usesNativeTools
       ? ""
       : [
           'Available tools (to call one, emit <tool_call name="TOOL_NAME">{"arg":"value"}</tool_call> and stop after the tool call; otherwise reply directly to the user):',
@@ -196,7 +210,7 @@ function buildPromptForArm(arm: "legacy" | "v2", c: TessRuntimeEvalCase): string
         ...(c.override ? { override: c.override } : {}),
         memoryContext: c.memoryContext,
         ...(c.speakerSubject ? { speakerSubject: c.speakerSubject } : {}),
-        toolNames: c.delegation && endpoint === openAi ? [worker.name] : toolNames,
+        toolNames: c.delegation && usesNativeTools ? [worker.name] : toolNames,
       }),
       manifest,
     ].join("\n\n");
@@ -263,10 +277,10 @@ for (const arm of arms) {
         ],
         {
           temperature: sample === 1 ? 0 : 0.2,
-          maxTokens: endpoint === openAi ? 650 : 220,
+          maxTokens: usesNativeTools ? 650 : 220,
           usage,
           cacheTag: `tess-runtime-v2-sample-${sample}`,
-          ...(evalCase.delegation && endpoint === openAi
+          ...(evalCase.delegation && usesNativeTools
             ? { requiredTools: [{ name, description, parameters }] }
             : {}),
         },
