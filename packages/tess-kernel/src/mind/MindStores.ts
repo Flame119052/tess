@@ -142,13 +142,6 @@ function eraseMind(
     if (input.subject)
       for (const r of db.sql.prepare("SELECT id FROM memories WHERE subject=?").all(input.subject))
         gone.add(String(r.id));
-    // Memories another eraser already deleted leave their meta behind; it goes with them.
-    for (const r of db.sql
-      .prepare(
-        "SELECT memory_id FROM mind_memory_meta WHERE memory_id NOT IN (SELECT id FROM memories)",
-      )
-      .all())
-      gone.add(String(r.memory_id));
     if (sessions.length > 0 || ranged)
       for (const r of db.sql
         .prepare(
@@ -163,6 +156,24 @@ function eraseMind(
           input.to ?? Number.MAX_SAFE_INTEGER,
         ))
         gone.add(String(r.memory_id));
+    if (gone.size > 0)
+      for (const r of db.sql
+        .prepare(
+          `SELECT DISTINCT same.memory_id FROM mind_memory_meta mm
+           JOIN mind_memory_meta same ON same.message_id = mm.message_id
+             AND same.session_id IS mm.session_id
+           WHERE mm.memory_id IN (SELECT value FROM json_each(?)) AND mm.message_id IS NOT NULL`,
+        )
+        .all(JSON.stringify([...gone])))
+        gone.add(String(r.memory_id));
+    // Memories another eraser already deleted leave their meta behind; it goes with them. Their ids
+    // join after the same-message expansion, so a leftover cannot reach a live row in another scope.
+    for (const r of db.sql
+      .prepare(
+        "SELECT memory_id FROM mind_memory_meta WHERE memory_id NOT IN (SELECT id FROM memories)",
+      )
+      .all())
+      gone.add(String(r.memory_id));
     const list = JSON.stringify([...gone]);
     const del = (table: string) => db.sql.prepare(`DELETE FROM ${table} WHERE id=?`);
     // Derived rows keep only the sources that survive; a row left with none is deleted, text and all.

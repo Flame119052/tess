@@ -9,7 +9,12 @@ import * as NodeUtil from "node:util";
 
 import { TessEmbedder } from "../../apps/server/src/tess/mind/TessEmbedder.ts";
 import { TessReranker } from "../../apps/server/src/tess/mind/TessReranker.ts";
-import { annotateRelativeDates, type RetrievalMode } from "../../packages/tess-kernel/src/index.ts";
+import {
+  annotateRelativeDates,
+  assistantMemoryChunks,
+  splitAssistantMemory,
+  type RetrievalMode,
+} from "../../packages/tess-kernel/src/index.ts";
 import {
   buildIndex,
   readAnswer,
@@ -124,31 +129,54 @@ function rounds(item: Item): HaystackItem[] {
   item.haystack_sessions.forEach((session, s) => {
     const sid = item.haystack_session_ids[s]!;
     const at = parseDate(item.haystack_dates[s]!);
+    const pushAssistant = (reply: string, i: number, context: string) => {
+      for (const [part, chunk] of assistantMemoryChunks(reply).entries()) {
+        out.push({
+          key: `${sid}#${i}.a${part}`,
+          group: sid,
+          session: sid,
+          at: at + i * 1000 + part,
+          text: `assistant (continued)${context ? ` replying to user: ${context}` : ""}: ${chunk}`,
+        });
+      }
+    };
     for (let i = 0; i < session.length; i++) {
       const turn = session[i]!;
-      if (turn.role !== "user") continue;
-      const reply = session[i + 1]?.role === "assistant" ? session[i + 1]!.content : "";
-      const user = values["annotate-dates"]
-        ? annotateRelativeDates(turn.content.slice(0, 1200), at)
-        : turn.content.slice(0, 1200);
-      out.push({
-        key: `${sid}#${i}`,
-        group: sid,
-        session: sid,
-        at: at + i * 1000,
-        text: `user: ${user}${reply ? ` | assistant: ${reply.slice(0, 900)}` : ""}`,
-        userText: turn.content,
-      });
-      // Long replies continue in their own memories, as TessMindService.ingestTurn stores them.
-      if (values["full-replies"])
-        for (let c = 900, part = 1; c < reply.length && part <= 6; c += 1200, part++)
-          out.push({
-            key: `${sid}#${i}.${part}`,
-            group: sid,
-            session: sid,
-            at: at + i * 1000 + part,
-            text: `assistant (continued): ${reply.slice(c, c + 1200)}`,
-          });
+      if (!values["full-replies"]) {
+        if (turn.role !== "user") continue;
+        const reply = session[i + 1]?.role === "assistant" ? session[i + 1]!.content : "";
+        const user = values["annotate-dates"]
+          ? annotateRelativeDates(turn.content.slice(0, 1200), at)
+          : turn.content.slice(0, 1200);
+        out.push({
+          key: `${sid}#${i}`,
+          group: sid,
+          session: sid,
+          at: at + i * 1000,
+          text: `user: ${user}${reply ? ` | assistant: ${reply.slice(0, 900)}` : ""}`,
+          userText: turn.content,
+        });
+        continue;
+      }
+      if (turn.role === "user") {
+        const user = values["annotate-dates"]
+          ? annotateRelativeDates(turn.content.slice(0, 1200), at)
+          : turn.content.slice(0, 1200);
+        const reply = session[i + 1]?.role === "assistant" ? session[i + 1]!.content : "";
+        const split = splitAssistantMemory(reply);
+        out.push({
+          key: `${sid}#${i}`,
+          group: sid,
+          session: sid,
+          at: at + i * 1000,
+          text: `user: ${user}${reply ? ` | assistant: ${split.inline}` : ""}`,
+          userText: turn.content,
+        });
+        if (split.continuation)
+          pushAssistant(split.continuation, i + 1, turn.content.replace(/\s+/g, " ").slice(0, 80));
+      } else if (turn.role === "assistant" && session[i - 1]?.role !== "user") {
+        pushAssistant(turn.content, i, "");
+      }
     }
   });
   return out;
@@ -234,7 +262,7 @@ for (const [n, item] of subset.entries()) {
         today,
         memories,
         usage,
-        reader: values.reader === "v2" ? "v2" : "v1",
+        reader: values.reader === "v3" ? "v3" : values.reader === "v2" ? "v2" : "v1",
         ...(arm === "hybrid" && stated.length ? { preferences: stated } : {}),
       });
       const result = {

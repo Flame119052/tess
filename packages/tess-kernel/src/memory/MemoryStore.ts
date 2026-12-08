@@ -344,6 +344,7 @@ export class MemoryStore {
     selector: ForgetSelector,
     phase: { phase: "preview" } | { phase: "confirm"; token: string },
     principal = "",
+    onDeleted?: (ids: readonly string[]) => void,
   ) {
     const result = this.#db.transaction(() => {
       const selected = (() => {
@@ -370,9 +371,29 @@ export class MemoryStore {
           WHERE memory_fts MATCH ? AND m.scope=? ORDER BY m.id LIMIT 101`)
               .all(match(selector.query), scope);
       })();
-      if (selected.length > 100 && !("all" in selector))
+      const hasMindMeta =
+        this.#db.sql
+          .prepare(
+            "SELECT 1 AS present FROM sqlite_master WHERE type='table' AND name='mind_memory_meta'",
+          )
+          .get()?.present === 1;
+      const selectedRows = new Map(selected.map((r) => [String(r.id), r]));
+      if (!("all" in selector) && hasMindMeta && selectedRows.size > 0)
+        for (const r of this.#db.sql
+          .prepare(
+            `SELECT m.id,m.text,m.revision FROM mind_memory_meta mm
+             JOIN mind_memory_meta same ON same.message_id = mm.message_id
+               AND same.session_id IS mm.session_id
+             JOIN memories m ON m.id = same.memory_id
+             WHERE mm.memory_id IN (SELECT value FROM json_each(?)) AND mm.message_id IS NOT NULL
+               AND (? IS NULL OR m.scope = ?)`,
+          )
+          .all(JSON.stringify([...selectedRows.keys()]), scope, scope))
+          selectedRows.set(String(r.id), r);
+      const expanded = [...selectedRows.values()];
+      if (expanded.length > 100 && !("all" in selector))
         throw new Error("Narrow the forget query to 100 memories.");
-      const ids = new Set(selected.map((r) => String(r.id)));
+      const ids = new Set(expanded.map((r) => String(r.id)));
       let changes: Row[] = [];
       for (;;) {
         const input = JSON.stringify([...ids]);
@@ -471,6 +492,8 @@ export class MemoryStore {
         .prepare("DELETE FROM memories WHERE id IN (SELECT value FROM json_each(?))")
         .run(idsJson);
       this.#ledger.append("forget", idsJson, rows.length);
+      // Derived mind rows cite these ids; the caller prunes them, since only it knows the stores.
+      onDeleted?.(rows.map((row) => String(row.id)));
       return { phase: "confirm" as const, deleted: rows.length };
     });
     if (result.phase === "confirm") this.#db.checkpoint();

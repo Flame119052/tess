@@ -109,9 +109,19 @@ export const layer = McpToolAccess.toLayer(TessToolkit, {
   tess_memory_forget: McpToolAccess.writesOwnerWork("erase Tess memories", (p) =>
     Effect.gen(function* () {
       const { service, projectId, thread } = yield* access;
-      return yield* service
-        .run(({ memory }) => memory.forget(projectId, p.selector, p.step, thread.providerSessionId))
+      let deletedIds: readonly string[] = [];
+      const result = yield* service
+        .run(({ memory }) =>
+          memory.forget(projectId, p.selector, p.step, thread.providerSessionId, (deleted) => {
+            deletedIds = deleted;
+          }),
+        )
         .pipe(Effect.mapError(failed));
+      if (result.phase === "confirm" && deletedIds.length > 0)
+        yield* service
+          .run(({ mind }) => mind.erase({ memoryIds: deletedIds }))
+          .pipe(Effect.mapError(failed));
+      return result;
     }),
   ),
   tess_inbox: McpToolAccess.readsAsCaller(() =>

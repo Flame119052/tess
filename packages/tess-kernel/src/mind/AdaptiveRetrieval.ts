@@ -115,6 +115,167 @@ export interface ResolvedQuery {
 const REFERENCE =
   /\b(it|its|it's|that|this|those|these|them|they|their|there|the same|that one|the one|again|also|and him|and her|he|she|him|her|his|hers)\b/i;
 
+const US_STATES = [
+  ["alabama", "al"],
+  ["alaska", "ak"],
+  ["arizona", "az"],
+  ["arkansas", "ar"],
+  ["california", "ca"],
+  ["colorado", "co"],
+  ["connecticut", "ct"],
+  ["delaware", "de"],
+  ["florida", "fl"],
+  ["georgia", "ga"],
+  ["hawaii", "hi"],
+  ["idaho", "id"],
+  ["illinois", "il"],
+  ["indiana", "in"],
+  ["iowa", "ia"],
+  ["kansas", "ks"],
+  ["kentucky", "ky"],
+  ["louisiana", "la"],
+  ["maine", "me"],
+  ["maryland", "md"],
+  ["massachusetts", "ma"],
+  ["michigan", "mi"],
+  ["minnesota", "mn"],
+  ["mississippi", "ms"],
+  ["missouri", "mo"],
+  ["montana", "mt"],
+  ["nebraska", "ne"],
+  ["nevada", "nv"],
+  ["new hampshire", "nh"],
+  ["new jersey", "nj"],
+  ["new mexico", "nm"],
+  ["new york", "ny"],
+  ["north carolina", "nc"],
+  ["north dakota", "nd"],
+  ["ohio", "oh"],
+  ["oklahoma", "ok"],
+  ["oregon", "or"],
+  ["pennsylvania", "pa"],
+  ["rhode island", "ri"],
+  ["south carolina", "sc"],
+  ["south dakota", "sd"],
+  ["tennessee", "tn"],
+  ["texas", "tx"],
+  ["utah", "ut"],
+  ["vermont", "vt"],
+  ["virginia", "va"],
+  ["washington", "wa"],
+  ["west virginia", "wv"],
+  ["wisconsin", "wi"],
+  ["wyoming", "wy"],
+] as const;
+const STATE_DEMONYMS: Readonly<Record<string, string>> = {
+  alaska: "alaskan",
+  california: "californian",
+  colorado: "coloradan",
+  florida: "floridian",
+  hawaii: "hawaiian",
+  iowa: "iowan",
+  kansas: "kansan",
+  michigan: "michigander",
+  minnesota: "minnesotan",
+  nevada: "nevadan",
+  "north carolina": "north carolinian",
+  ohio: "ohioan",
+  oklahoma: "oklahoman",
+  oregon: "oregonian",
+  pennsylvania: "pennsylvanian",
+  "south carolina": "south carolinian",
+  texas: "texan",
+  utah: "utahn",
+  washington: "washingtonian",
+  wisconsin: "wisconsinite",
+};
+const AMBIGUOUS_STATE_ABBREVIATIONS = new Set([
+  "in",
+  "or",
+  "me",
+  "hi",
+  "ok",
+  "oh",
+  "id",
+  "de",
+  "la",
+  "ma",
+  "pa",
+  "md",
+  "ms",
+  "ar",
+  "co",
+  "ne",
+  "ut",
+  "va",
+  "wv",
+  "sc",
+  "sd",
+  "nd",
+  "nm",
+  "ny",
+  "ri",
+  "tn",
+  "vt",
+  "wi",
+  "wy",
+  "al",
+  "az",
+  "ga",
+  "ia",
+  "ks",
+  "ky",
+  "mi",
+  "mn",
+  "mo",
+  "mt",
+  "nc",
+  "nh",
+  "nj",
+  "nv",
+]);
+const stateByName = new Map(US_STATES.map(([name, code]) => [name, code]));
+const stateNamesByLength = [...stateByName.keys()].toSorted((a, b) => b.length - a.length);
+
+/**
+ * Small lexical world bridges retrieval cannot infer from embeddings: ordinal suffixes and US
+ * state names/abbreviations/demonyms. They are additions to the query, never replacements.
+ */
+export function expandQueryLexicon(query: string): string {
+  const additions: string[] = [];
+  for (const match of query.matchAll(/\b(\d{1,3})(?:st|nd|rd|th)\b/gi)) additions.push(match[1]!);
+  for (const name of stateNamesByLength) {
+    if (!new RegExp(`\\b${name}\\b`, "i").test(query)) continue;
+    const code = stateByName.get(name)!;
+    if (!AMBIGUOUS_STATE_ABBREVIATIONS.has(code)) additions.push(code);
+    const demonym = STATE_DEMONYMS[name];
+    if (demonym) additions.push(demonym);
+  }
+  for (const match of query.matchAll(/\b[A-Z]{2}\b/g)) {
+    const token = match[0]!.toLowerCase();
+    const entry = US_STATES.find(([, code]) => code === token);
+    if (!entry) continue;
+    const name = entry[0];
+    const before = query.slice(0, match.index).trimEnd().toLowerCase();
+    const geographic =
+      before.endsWith(",") ||
+      /(?:^|\s)(?:in|from|to|near|visit|visited|visiting|live|lives|lived|state|city)$/.test(
+        before,
+      );
+    if (!geographic || AMBIGUOUS_STATE_ABBREVIATIONS.has(token)) continue;
+    additions.push(name);
+    const demonym = STATE_DEMONYMS[name];
+    if (demonym) additions.push(demonym);
+  }
+  for (const [name, code] of US_STATES) {
+    const demonym = STATE_DEMONYMS[name];
+    if (!demonym || !new RegExp(`\\b${demonym}\\b`, "i").test(query)) continue;
+    additions.push(name);
+    if (!AMBIGUOUS_STATE_ABBREVIATIONS.has(code)) additions.push(code);
+  }
+  return [...new Set(additions)].join(" ");
+}
+
 /**
  * Resolves what a short or referential turn is about before retrieval runs: a pronoun takes its
  * content words from the last few turns, and a named entity pulls in the entities the knowledge
@@ -162,8 +323,9 @@ export function resolveQuery(input: {
     }
   }
   const uniqueEntities = [...new Set(entities)].slice(0, 8);
+  const lexical = expandQueryLexicon(query);
   return {
-    text: [query, borrowedText, uniqueEntities.join(" ")].filter(Boolean).join(" "),
+    text: [query, lexical, borrowedText, uniqueEntities.join(" ")].filter(Boolean).join(" "),
     borrowed: borrowedText,
     entities: uniqueEntities,
     window,

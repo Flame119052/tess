@@ -8,6 +8,7 @@ import * as NodePath from "node:path";
 import type { TessEmbedder } from "../../../apps/server/src/tess/mind/TessEmbedder.ts";
 import type { TessReranker } from "../../../apps/server/src/tess/mind/TessReranker.ts";
 import {
+  expandQueryLexicon,
   extractPreferences,
   HybridRetriever,
   KnowledgeGraph,
@@ -151,9 +152,10 @@ export async function retrieveTop(
 ): Promise<{ items: { memory: RetrievedMemory; item: HaystackItem }[]; ms: number }> {
   const started = performance.now();
   const queryEmbedding = mode !== "fts" && embedder ? await embedder.embedQuery(query) : undefined;
+  const retrievalQuery = [query, expandQueryLexicon(query)].filter(Boolean).join(" ");
   const result = index.retriever.retrieveWithFeedback(
     {
-      query,
+      query: retrievalQuery,
       queryEmbedding,
       subject: "owner",
       limit: options.rerank ? Math.max(k, options.rerank.pool) : k,
@@ -225,6 +227,19 @@ Memories are dated excerpts, oldest first. Rules:
 - For "how many" or "list" questions, go through every memory, count each distinct item once, and name them.
 - For a suggestion, recommendation or advice, never answer "I don't know": give the suggestion, built on what the memories say about this user (their things, past experiences, successes, likes and constraints), and name the detail you used.
 Write at most four short notes about the relevant memories, then a final line starting with "Answer:" giving a concise answer.`;
+
+/** v3: v2's factual discipline plus cautious memory-anchored inference for open-domain questions. */
+export const READER_SYSTEM_V3 = `You are Tess, answering a question using your memory of past conversations with the user.
+Memories are dated excerpts, oldest first. Rules:
+- Check the question's premise against the memories first: if it names a role, place, item or event the memories describe differently or never mention, say the information is not enough and what you do remember.
+- For a factual question, the memories control the facts. Use general knowledge only to interpret what a memory already says (for example an abbreviation, demonym, category membership, or an obvious implication); make clear when you are inferring.
+- When memories disagree, the most recent one is current; say the current value, not the history.
+- For time questions, compute from the dates shown (and dates in parentheses) and today's date; show the arithmetic in a note.
+- For "how many" or "list" questions, go through every memory, count each distinct item once, and name them.
+- For open-ended, inference, suggestion, recommendation or advice questions, never answer "I don't know" when the memories give partial evidence: synthesize that evidence with cautious general knowledge, name the memory detail you used, and mark the inference as an inference.
+- Do not invent personal facts or use general knowledge as a substitute for a missing remembered fact.
+Write at most four short notes about the relevant memories, then a final line starting with "Answer:" giving a concise answer.`;
+
 export async function readAnswer(
   reader: ModelEndpoint,
   input: {
@@ -236,7 +251,7 @@ export async function readAnswer(
     maxContextChars?: number;
     /** Standing preferences the user stated, from the preferences slot. */
     preferences?: readonly { text: string; at: number }[];
-    reader?: "v1" | "v2";
+    reader?: "v1" | "v2" | "v3";
   },
 ): Promise<{ answer: string; raw: string; promptTokens: number; ms: number }> {
   const ordered = input.memories.toSorted((a, b) => a.at - b.at);
@@ -251,7 +266,15 @@ export async function readAnswer(
   const result = await chat(
     reader,
     [
-      { role: "system", content: input.reader === "v2" ? READER_SYSTEM_V2 : READER_SYSTEM },
+      {
+        role: "system",
+        content:
+          input.reader === "v3"
+            ? READER_SYSTEM_V3
+            : input.reader === "v2"
+              ? READER_SYSTEM_V2
+              : READER_SYSTEM,
+      },
       {
         role: "user",
         content: `Today: ${fmtDate(input.today)}\n${
