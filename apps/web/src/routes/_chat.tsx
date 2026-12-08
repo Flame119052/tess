@@ -1,8 +1,6 @@
 import { Outlet, createFileRoute, redirect } from "@tanstack/react-router";
-
-import { ThreadRouteView } from "../components/ThreadRouteView";
+import { lazy, Suspense, useEffect } from "react";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
-import { TessVoiceHud } from "../components/voice/TessVoiceHud";
 import { isAppModalPage } from "../components/sidebar/mainAppLocation";
 import { SidebarInset } from "../components/ui/sidebar";
 import { resolveThreadRouteTarget } from "../threadRoutes";
@@ -10,7 +8,18 @@ import { retainThreadFindForRoute } from "../components/chat/threadFindStore";
 import { ThreadLinkPrompt } from "../components/promptLinks/ThreadLinkPrompt";
 import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
 
+
+const loadThreadRouteView = () => import("../components/ThreadRouteView");
+const ThreadRouteView = lazy(() =>
+  loadThreadRouteView().then((module) => ({ default: module.ThreadRouteView })),
+);
+
 function ChatRouteLayout() {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- warms the thread chunk after the first paint so opening a thread rarely suspends
+  useEffect(() => {
+    const timer = window.setTimeout(() => void loadThreadRouteView(), 500);
+    return () => window.clearTimeout(timer);
+  }, []);
   // Render both routes here so draft promotion keeps the same ChatView mounted.
   const { shownTarget, modalOpen } = useShownThreadRouteTarget();
   return (
@@ -19,7 +28,9 @@ function ChatRouteLayout() {
         <ThreadLinkPrompt threadRef={shownTarget.threadRef} />
       ) : null}
       {shownTarget ? (
-        <ThreadRouteView target={shownTarget} background={modalOpen} />
+        <Suspense fallback={null}>
+          <ThreadRouteView target={shownTarget} background={modalOpen} />
+        </Suspense>
       ) : modalOpen ? (
         <SidebarInset className="h-dvh" />
       ) : (
@@ -27,7 +38,6 @@ function ChatRouteLayout() {
       )}
       {modalOpen ? <Outlet /> : null}
       <GlobalVoiceInputIndicator hidden={modalOpen} />
-      <TessVoiceHud hidden={modalOpen} />
     </>
   );
 }

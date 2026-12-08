@@ -5,12 +5,13 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import type {
-  EnvironmentId,
-  ProviderAuthRespondInput,
-  ProviderAuthResponse,
-  ProviderInstanceId,
-  ServerProvider,
+import {
+  PROVIDER_DISPLAY_NAMES,
+  type EnvironmentId,
+  type ProviderAuthRespondInput,
+  type ProviderAuthResponse,
+  type ProviderInstanceId,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { lazy, Suspense, useRef, useState } from "react";
@@ -89,7 +90,7 @@ export function ProviderAuthenticationSection({
           ? gt`Checking credentials and loading models…`
           : gt`Checking your account…`
         : interaction?.type === "terminal"
-          ? gt`Complete sign-in in the terminal below.`
+          ? gt`Finish signing in below.`
           : interaction?.type === "credentials"
             ? gt`Enter your credentials below.`
             : gt`Finish signing in in your browser.`
@@ -98,7 +99,7 @@ export function ProviderAuthenticationSection({
       : isDiscovering
         ? gt`Discovering sign-in methods…`
         : needsExternalSetup
-          ? gt`No in-app sign-in advertised. Follow the provider's docs to finish setup.`
+          ? gt`This agent can't sign in from here. Follow its instructions to finish setup.`
           : usesCredentials
             ? gt`Connect on ${{ environment: environmentLabel }} to load models.`
             : gt`Sign in on ${{ environment: environmentLabel }}.`;
@@ -125,11 +126,11 @@ export function ProviderAuthenticationSection({
         setError(
           failure instanceof Error
             ? (thrownErrorMessage(failure, m) ?? failure.message)
-            : gt`Provider sign-in failed. Try again.`,
+            : gt`Sign-in failed. Try again.`,
         );
       }
     } catch {
-      setError(gt`Provider sign-in failed. Try again.`);
+      setError(gt`Sign-in failed. Try again.`);
     }
     pendingRef.current = false;
     setPending(false);
@@ -339,7 +340,7 @@ export function ProviderAuthenticationSection({
                 onClick={() => {
                   void ensureLocalApi()
                     .dialogs.confirm(
-                      gt`Sign out of ${{ provider: provider.displayName ?? provider.driver }} on ${{ environment: environmentLabel }}? This stops running threads that share this sign-in. Thread history is kept.`,
+                      gt`Sign out of ${{ provider: provider.displayName ?? PROVIDER_DISPLAY_NAMES[provider.driver] ?? provider.driver }} on ${{ environment: environmentLabel }}? This stops running threads that share this sign-in. Thread history is kept.`,
                     )
                     .then((confirmed) => {
                       if (confirmed) void run(() => logout(target));
@@ -376,7 +377,7 @@ export function ProviderAuthenticationSection({
               <Suspense
                 fallback={
                   <p className="text-xs text-muted-foreground">
-                    <T>Loading sign-in terminal…</T>
+                    <T>Loading…</T>
                   </p>
                 }
               >
@@ -410,14 +411,14 @@ export function ProviderAuthenticationSection({
                         if (result._tag !== "Success") {
                           terminalQueue.current = [];
                           if (!isAtomCommandInterrupted(result))
-                            setError(gt`The provider sign-in terminal is no longer available.`);
+                            setError(gt`The sign-in window is no longer available.`);
                           break;
                         }
                       }
                     })()
                       .catch(() => {
                         terminalQueue.current = [];
-                        setError(gt`Could not send input to the provider sign-in terminal.`);
+                        setError(gt`Could not send that to the sign-in window.`);
                       })
                       .finally(() => {
                         terminalSending.current = false;
@@ -479,7 +480,7 @@ export function ProviderAuthenticationSection({
               }}
             >
               <label className="grid gap-1">
-                <T>If the final localhost page does not load, paste its full URL here.</T>
+                <T>If the last page does not load, paste its web address here.</T>
                 <Input
                   size="sm"
                   id={`provider-callback-${instanceId}`}

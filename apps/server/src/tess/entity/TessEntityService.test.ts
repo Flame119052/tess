@@ -1316,6 +1316,7 @@ describe("TessEntityService", () => {
           const settings = decodePortableSettings({
             tessRuntime: {},
             tessOwnerSettingsMigrationRevision: 0,
+            tessUserName: "",
             tessVoiceHudEnabled: false,
             tessWakeWordEnabled: false,
             tessWakeWordSensitivity: "low",
@@ -1446,6 +1447,7 @@ describe("TessEntityService", () => {
         const baseSettings = decodePortableSettings({
           tessRuntime: {},
           tessOwnerSettingsMigrationRevision: 0,
+          tessUserName: "",
           tessVoiceHudEnabled: false,
           tessWakeWordEnabled: false,
           tessWakeWordSensitivity: "low",

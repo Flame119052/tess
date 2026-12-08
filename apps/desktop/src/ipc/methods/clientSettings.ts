@@ -1,3 +1,4 @@
+import { desktopPresence } from "../../overlays/DesktopPresence.ts";
 import { ClientSettingsSchema } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -27,6 +28,7 @@ export const setClientSettings = DesktopIpc.makeIpcMethod({
     const clientSettings = yield* DesktopClientSettings.DesktopClientSettings;
     const snapShot = yield* DesktopSnapShot.DesktopSnapShot;
     yield* clientSettings.set(settings);
+    desktopPresence()?.configure(settings);
     yield* snapShot.configure(settings);
     yield* applyLanguage(settings.language);
   }),

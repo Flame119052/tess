@@ -42,6 +42,7 @@ export const TessExcalidrawState = Schema.Struct({
   localUrl: Schema.NullOr(Schema.String),
   title: Schema.NullOr(Schema.String),
   theme: Schema.NullOr(Schema.Literals(["light", "dark"])),
+  svg: Schema.optionalKey(Schema.String),
   nodeCount: Schema.Number,
   linkCount: Schema.Number,
   revision: Schema.Number,

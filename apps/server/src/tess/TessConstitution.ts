@@ -7,6 +7,8 @@ export interface TessSystemPromptOptions {
   readonly memoryContext?: string;
   /** Extension point for #7 personality customization. */
   readonly personalityContext?: string;
+  /** Owner-preferred form of address from the synced Tess settings. */
+  readonly userName?: string;
   /** Extension point for #6 acoustic emotion / prosody cues from the caller's voice. */
   readonly emotionCue?: string;
   /** Memory ownership boundary inferred from the speaker profile, never a positive identity claim. */
@@ -19,7 +21,7 @@ export interface TessSystemPromptOptions {
 export function buildTessSystemPrompt(options?: TessSystemPromptOptions): string {
   const sections = [
     T3_CODE_PRECEDENCE_NOTE,
-    buildTessRuntimeInstructions({ toolNames: options?.toolNames }),
+    buildTessRuntimeInstructions({ toolNames: options?.toolNames, userName: options?.userName }),
   ];
 
   const override = options?.override?.trim();

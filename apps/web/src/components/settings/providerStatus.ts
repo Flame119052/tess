@@ -3,7 +3,7 @@ import type {
   ServerProviderVersionAdvisory,
   ServerProviderCompatibilityAdvisory,
 } from "@t3tools/contracts";
-import { msg } from "gt-react";
+import { msg, type Msg } from "gt-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 
@@ -27,13 +27,31 @@ export const PROVIDER_STATUS_STYLES = {
 
 export type ProviderStatusKey = keyof typeof PROVIDER_STATUS_STYLES;
 
-/** The server names a custom endpoint in English; other auth labels are product or plan names. */
+const AUTH_TYPE_LABELS: Readonly<Record<string, string | Msg>> = {
+  chatgpt: msg("ChatGPT account"),
+  chatgptDeviceCode: msg("ChatGPT account"),
+  chatgptAuthTokens: msg("ChatGPT account"),
+  apiKey: msg("API key"),
+  api_key: msg("API key"),
+  "api-key": msg("API key"),
+  api: msg("API key"),
+  "oauth-personal": msg("Google account"),
+  "oauth-business": msg("Gemini Enterprise"),
+  "agent-platform": msg("Agent Platform"),
+};
+
+/**
+ * The server names a custom endpoint in English; other auth labels are product or plan names.
+ * A bare auth type is a protocol value, so it shows only when it has a friendly name.
+ */
 export function providerAuthLabel(
   auth: Pick<ServerProvider["auth"], "label" | "type">,
   resolve: MessageResolver = m,
 ): string | undefined {
   if (auth.type === "customEndpoint") return resolve(msg("Custom API endpoint"));
-  return auth.label ?? auth.type;
+  if (auth.label) return auth.label;
+  const known = auth.type === undefined ? undefined : AUTH_TYPE_LABELS[auth.type];
+  return known === undefined ? undefined : resolve(known);
 }
 
 // Antigravity's local health check verifies installation, not Google sign-in.
@@ -62,38 +80,34 @@ export function getProviderSummary(
 ) {
   if (!provider) {
     return {
-      headline: resolve(msg("Checking provider status")),
-      detail: resolve(
-        msg("Waiting for the server to report installation and authentication details."),
-      ),
+      headline: resolve(msg("Checking…")),
+      detail: null,
     };
   }
   if (!provider.enabled || provider.status === "disabled") {
     return {
-      headline: resolve(msg({ context: "provider status" })`Disabled`),
-      detail:
-        provider.message ??
-        resolve(msg("This provider is installed but disabled for new sessions in Tess.")),
+      headline: resolve(msg({ context: "provider status" })`Turned off`),
+      detail: null,
     };
   }
   if (!provider.installed) {
     return {
-      headline: resolve(msg({ context: "provider status, CLI is missing" })`Not found`),
-      detail: provider.message ?? resolve(msg("CLI not detected on PATH.")),
+      headline: resolve(msg({ context: "provider status, the program is missing" })`Not installed`),
+      detail: resolve(msg("Install it on this device to use it.")),
     };
   }
   if (provider.auth.status === "unauthenticated") {
     const authLabel = providerAuthLabel(provider.auth, resolve);
     return {
       headline: authLabel
-        ? resolve(msg`Not authenticated · ${{ method: authLabel }}`)
-        : resolve(msg("Not authenticated")),
+        ? resolve(msg`Signed out · ${{ method: authLabel }}`)
+        : resolve(msg("Signed out")),
       detail: provider.message ?? null,
     };
   }
   if (isAntigravitySignInUnchecked(provider)) {
     return {
-      headline: resolve(msg("Installed · Sign-in not checked")),
+      headline: resolve(msg("Installed · Sign-in not checked yet")),
       detail: provider.message ?? null,
     };
   }
@@ -101,27 +115,26 @@ export function getProviderSummary(
     return {
       headline: resolve(msg("Needs attention")),
       detail:
-        provider.message ??
-        resolve(msg("The provider is installed, but the server could not fully verify it.")),
+        provider.message ?? resolve(msg("It is installed, but Tess could not fully check it.")),
     };
   }
   if (provider.status === "error") {
     return {
       headline: resolve(msg({ context: "provider status" })`Unavailable`),
-      detail: provider.message ?? resolve(msg("The provider failed its startup checks.")),
+      detail: provider.message ?? resolve(msg("It could not start.")),
     };
   }
   if (provider.auth.status === "authenticated") {
     const authLabel = providerAuthLabel(provider.auth, resolve);
     return {
       headline: authLabel
-        ? resolve(msg`Authenticated · ${{ method: authLabel }}`)
-        : resolve(msg("Authenticated")),
+        ? resolve(msg`Signed in · ${{ method: authLabel }}`)
+        : resolve(msg("Signed in")),
       detail: provider.message ?? null,
     };
   }
   return {
-    headline: resolve(msg({ context: "provider status" })`Available`),
+    headline: resolve(msg({ context: "provider status" })`Ready`),
     detail: provider.message ?? null,
   };
 }
@@ -137,9 +150,9 @@ export function getProviderVersionLabel(version: string | null | undefined) {
 }
 
 const COMPATIBILITY_TITLES = {
-  graceful: msg("Limited support"),
-  unsupported: msg("Unsupported version"),
-  broken: msg("Known broken version"),
+  graceful: msg("Some features may not work"),
+  unsupported: msg("This version is not supported"),
+  broken: msg("This version has known problems"),
 } as const;
 
 export function getProviderVersionAdvisoryPresentation(
@@ -200,8 +213,8 @@ export function getProviderVersionAdvisoryPresentation(
     detail:
       advisory.message ??
       (versionLabel
-        ? resolve(msg`Update available: install ${{ version: versionLabel }}.`)
-        : resolve(msg("Update available: install the latest provider version."))),
+        ? resolve(msg`Version ${{ version: versionLabel }} is available.`)
+        : resolve(msg("A newer version is available."))),
     updateCommand: advisory.updateCommand,
     emphasis: "normal" as const,
     targetVersion: null,

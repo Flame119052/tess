@@ -143,6 +143,15 @@ it.effect("pauses, resumes, excludes and includes apps without deleting existing
       expect(listed.entries).toHaveLength(2);
       const status = yield* service.status;
       expect(status.settings.excludedApps).not.toContain("com.apple.safari");
+
+      const disabled = yield* service.setEnabled(false);
+      expect(disabled.settings.enabled).toBe(false);
+      yield* service.ingest(sample({ windowTitle: "Disabled title" }));
+      listed = yield* service.list({});
+      expect(listed.entries).toHaveLength(2);
+      const enabled = yield* service.setEnabled(true);
+      expect(enabled.settings.enabled).toBe(true);
+      expect(enabled.settings.pausedUntil).toBeNull();
     }),
   ),
 );

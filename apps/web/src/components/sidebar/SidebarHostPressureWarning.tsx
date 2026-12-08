@@ -64,8 +64,7 @@ export const SidebarHostPressureWarning = memo(function SidebarHostPressureWarni
   const only = strained.length === 1 ? strained[0]! : null;
   if (strained.length === 0) return null;
   // One notice however many machines are strained, so the sidebar never fills with warnings.
-  const pillTitle =
-    only === null ? machinesTitle(gt, strained) : kindTitle(gt, only.kinds[0]!, only.label);
+  const pillTitle = only === null ? machinesTitle(gt, strained) : kindPillTitle(gt, only.kinds[0]!);
   // The click time, not the minute tick, so an hour is a full hour.
   const hide = (choice: HostPressureHide) =>
     setDismissals((current) => hideHostPressure(current, strained, choice, Date.now()));
@@ -154,6 +153,18 @@ function machinesTitle(gt: GT, strained: ReadonlyArray<Strained>): string {
       return gt`${{ count }} machines are almost out of disk space`;
     default:
       return gt`${{ count }} machines are overloaded`;
+  }
+}
+
+function kindPillTitle(gt: GT, kind: HostPressureKind): string {
+  switch (kind) {
+    case "memory":
+      return gt`Memory almost full`;
+    case "disk":
+      return gt`Disk almost full`;
+    case "cpu":
+    case "io":
+      return gt`Machine overloaded`;
   }
 }
 

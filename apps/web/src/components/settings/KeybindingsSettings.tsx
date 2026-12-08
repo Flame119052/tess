@@ -85,6 +85,7 @@ import {
   buildWhenVariableOptions,
   commandLabel,
   commandMatchesQuery,
+  describeWhenExpression,
   DEFAULT_WHEN_VARIABLE,
   isKnownWhenVariable,
   keybindingConflictLabels,
@@ -98,6 +99,7 @@ import {
   unknownWhenVariables,
   whenAstToExpression,
   whenNodeRemoveLabel,
+  whenVariableLabel,
 } from "./KeybindingsSettings.logic";
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
@@ -267,8 +269,8 @@ function UnknownWhenVariableWarning({
   return (
     <WarningTooltipIcon label={label} focusable={focusable} className="size-4.5">
       <T>
-        Tess does not recognize this condition yet. It can still be saved, but it may not match
-        unless the runtime provides it.
+        Tess does not recognize this condition. You can still save it, but the shortcut may never
+        apply.
       </T>
     </WarningTooltipIcon>
   );
@@ -303,6 +305,7 @@ function WhenVariableSelect({
   onChange: (value: string) => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const selected = variables.find((option) => option === value);
   const options =
     selected || variables.some((option) => option === value) ? variables : [value, ...variables];
@@ -310,7 +313,9 @@ function WhenVariableSelect({
   return (
     <Select value={value} onValueChange={(nextValue) => nextValue && onChange(nextValue)}>
       <SelectTrigger size="compact" className="min-w-0 flex-1">
-        <SelectValue placeholder={gt`Condition`} />
+        <SelectValue placeholder={gt`Condition`}>
+          {(selectedValue: string) => whenVariableLabel(selectedValue, m)}
+        </SelectValue>
         {unknownIdentifiers && unknownIdentifiers.length > 0 ? (
           <UnknownWhenVariableWarning identifiers={unknownIdentifiers} focusable={false} />
         ) : null}
@@ -318,7 +323,7 @@ function WhenVariableSelect({
       <SelectContent alignItemWithTrigger={false} matchTriggerWidth={false} className="max-h-72">
         {options.map((option) => (
           <SelectItem key={option} value={option} className="w-full">
-            <span className="truncate">{option}</span>
+            <span className="truncate">{whenVariableLabel(option, m)}</span>
           </SelectItem>
         ))}
       </SelectContent>
@@ -961,6 +966,7 @@ function WhenClauseControl({
   onValidityChange: (valid: boolean) => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const [openCount, setOpenCount] = useState(0);
   const handleOpenChange = (open: boolean) => {
     if (open) setOpenCount((count) => count + 1);
@@ -979,7 +985,9 @@ function WhenClauseControl({
         }
         aria-label={editLabel}
       >
-        <span className="truncate font-mono">{expression || gt`Always`}</span>
+        <span className="truncate">
+          {expression ? describeWhenExpression(expression, m) : gt`Always`}
+        </span>
         <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
       </PopoverTrigger>
       <PopoverContent align="start" sideOffset={6}>
@@ -1064,10 +1072,10 @@ function KeybindingSourceBadge({ source }: { source: KeybindingRow["source"] }) 
 function KeybindingRowTitle({ row }: { row: KeybindingRow }) {
   const m = useMessages();
   return (
-    <SharedTooltipTrigger render={<span className="flex items-center gap-2" />} label={row.command}>
+    <span className="flex items-center gap-2">
       {commandLabel(row.command, m)}
       <KeybindingSourceBadge source={row.source} />
-    </SharedTooltipTrigger>
+    </span>
   );
 }
 
@@ -1699,6 +1707,7 @@ export function KeybindingsSettingsPanel() {
     <SettingsPageContainer>
       <SettingsSection
         {...searchableSetting("keybindings")}
+        description={gt`Click a shortcut to change it. Use "When" to limit where it works.`}
         headerAction={!isElectron ? <BrowserKeybindingNotice /> : null}
       >
         <div className="flex flex-wrap items-center gap-2 px-3 py-3 sm:px-4">
@@ -1720,14 +1729,14 @@ export function KeybindingsSettingsPanel() {
                 size="icon"
                 disabled={!keybindingsConfigPath || !canOpenKeybindingsFile}
                 onClick={openKeybindingsFile}
-                aria-label={gt`Open keybindings.json`}
+                aria-label={gt`Open the shortcuts file`}
               >
                 <FileJsonIcon aria-hidden className="size-4" />
               </Button>
             }
             label={
               <>
-                <T>Open keybindings.json</T>
+                <T>Open the shortcuts file</T>
               </>
             }
           />
@@ -1737,8 +1746,8 @@ export function KeybindingsSettingsPanel() {
       {!canWriteSettings ? (
         <p className="text-xs text-muted-foreground">
           {connectedEnvironments.length === 0
-            ? gt`Connect an environment to change keybindings.`
-            : gt`This connection can view keybindings but cannot change them.`}
+            ? gt`Connect to a machine to change shortcuts.`
+            : gt`This connection can view shortcuts but cannot change them.`}
         </p>
       ) : null}
       <div inert={!canWriteSettings} className="flex flex-col gap-8">
@@ -1767,7 +1776,7 @@ export function KeybindingsSettingsPanel() {
         ) : (
           <SettingsGroup>
             <div className="px-4 py-12 text-center text-sm text-muted-foreground">
-              <T>No keybindings match your search.</T>
+              <T>No shortcuts match your search.</T>
             </div>
           </SettingsGroup>
         )}

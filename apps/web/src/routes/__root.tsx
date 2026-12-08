@@ -16,6 +16,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { APP_DISPLAY_NAME, APP_VERSION } from "../branding";
 import { AppSidebarLayout } from "../components/AppSidebarLayout";
+import { TessVoiceProvider } from "../components/tess/TessVoiceStrip";
 import { CommandPalette } from "../components/CommandPalette";
 import { CustomSnoozeDialogHost } from "../components/CustomSnoozeDialog";
 import { GuestShareDialogHost } from "../components/chat/GuestShareControls";
@@ -29,6 +30,10 @@ import { FirstRunGate } from "../components/onboarding/FirstRunGate";
 import { SshPasswordPromptDialog } from "../components/desktop/SshPasswordPromptDialog";
 import { SnapShotCoordinator } from "../components/desktop/SnapShotCoordinator";
 import { DesktopAppActivationCoordinator } from "../components/desktop/DesktopAppActivationCoordinator";
+import {
+  DesktopPresenceCoordinator,
+  WebScreenControlGlow,
+} from "../components/desktop/DesktopPresenceCoordinator";
 import { DesktopWebLinkCoordinator } from "../components/desktop/DesktopWebLinkCoordinator";
 import { RunningThreadKeepAlive } from "../components/desktop/RunningThreadKeepAlive";
 import { ReopenClosedViewShortcut } from "../components/ReopenClosedViewShortcut";
@@ -187,6 +192,8 @@ function RootRouteBranch() {
     return <Outlet />;
   }
 
+  if (pathname.startsWith("/overlay/")) return <Outlet />;
+
   // Settings can reopen /welcome mid-session, so it mounts everything the app does except the
   // first-run gate and the event router, whose first navigation would leave the page.
   const appHosts = (
@@ -200,6 +207,7 @@ function RootRouteBranch() {
       {isElectron ? <RunningThreadKeepAlive /> : null}
       <SshPasswordPromptDialog />
       <SnapShotCoordinator />
+      {!isElectron ? <WebScreenControlGlow /> : null}
       <ReopenClosedViewShortcut />
       <ConfirmDialogHost />
       <WorktreeLayoutApprovalDialogHost />
@@ -216,9 +224,18 @@ function RootRouteBranch() {
   const appShell = (
     <CommandPalette>
       {/* Setup starts with an empty workspace, so the Welcome page has no thread list. */}
-      <AppSidebarLayout showSidebar={!isWelcome}>
-        <Outlet />
-      </AppSidebarLayout>
+      {primaryEnvironmentAuthenticated && !isWelcome ? (
+        <TessVoiceProvider>
+          {isElectron ? <DesktopPresenceCoordinator /> : null}
+          <AppSidebarLayout showSidebar>
+            <Outlet />
+          </AppSidebarLayout>
+        </TessVoiceProvider>
+      ) : (
+        <AppSidebarLayout showSidebar={!isWelcome}>
+          <Outlet />
+        </AppSidebarLayout>
+      )}
     </CommandPalette>
   );
 
@@ -371,7 +388,11 @@ function EventRouter({
     if (!payload) return;
 
     void (async () => {
-      if (!payload.bootstrapProjectId || !payload.bootstrapThreadId) {
+      if (
+        !payload.bootstrapProjectId ||
+        !payload.bootstrapThreadId ||
+        payload.bootstrapThreadCreated !== true
+      ) {
         return;
       }
       const bootstrapProject = readProject(

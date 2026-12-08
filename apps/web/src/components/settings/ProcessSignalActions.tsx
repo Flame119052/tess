@@ -1,10 +1,8 @@
 import type { ServerProcessSignal } from "@t3tools/contracts";
-import { T, useGT, Var } from "gt-react";
+import { T, useGT } from "gt-react";
 
 import { InlineButton } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-
-const SIGNAL_SHORT_NAMES = { SIGINT: "INT", SIGKILL: "KILL" } as const;
 
 export function ProcessSignalActions({
   disabled,
@@ -20,18 +18,16 @@ export function ProcessSignalActions({
         render={
           <InlineButton
             disabled={disabled}
-            aria-label={gt`Send ${{ signal: "SIGINT" }}`}
+            aria-label={gt`Stop`}
             tone="muted"
             onClick={() => onSignal("SIGINT")}
           >
-            {SIGNAL_SHORT_NAMES.SIGINT}
+            <T>Stop</T>
           </InlineButton>
         }
         label={
           <>
-            <T>
-              Send <Var>{"SIGINT"}</Var>
-            </T>
+            <T>Ask this program to stop</T>
           </>
         }
       />
@@ -39,18 +35,16 @@ export function ProcessSignalActions({
         render={
           <InlineButton
             disabled={disabled}
-            aria-label={gt`Send ${{ signal: "SIGKILL" }}`}
+            aria-label={gt`Force stop`}
             tone="destructive"
             onClick={() => onSignal("SIGKILL")}
           >
-            {SIGNAL_SHORT_NAMES.SIGKILL}
+            <T>Force stop</T>
           </InlineButton>
         }
         label={
           <>
-            <T>
-              Send <Var>{"SIGKILL"}</Var>
-            </T>
+            <T>Stop this program immediately</T>
           </>
         }
       />

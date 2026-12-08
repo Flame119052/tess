@@ -10,7 +10,6 @@ import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts";
 import {
   computeSpeechGate,
   setTessCalibrating,
-  tessSpeechGate,
   tessTranscriptionOptions,
 } from "../../speech/tessVoiceProfile";
 import {
@@ -171,8 +170,10 @@ export function TessVoiceCalibrationRow({
 
   const profile = settings.tessVoiceProfile;
   const description = profile
-    ? gt`{count, plural, one {Tuned to your voice. Mic gate ${{ gate: tessSpeechGate(settings).toFixed(3) }}, ${{ count: profile.wakeAliases.length }} accepted spelling.} other {Tuned to your voice. Mic gate ${{ gate: tessSpeechGate(settings).toFixed(3) }}, ${{ count: profile.wakeAliases.length }} accepted spellings.}}`
-    : gt`Measure your room and your voice so Tess wakes for you and ignores background noise.`;
+    ? profile.wakeAliases.length === 0
+      ? gt`Tuned to your voice.`
+      : gt`{count, plural, one {Tuned to your voice. Tess also answers to ${{ count: profile.wakeAliases.length }} other way of hearing her name.} other {Tuned to your voice. Tess also answers to ${{ count: profile.wakeAliases.length }} other ways of hearing her name.}}`
+    : gt`Teach Tess your voice and room so she wakes for you and ignores background noise.`;
 
   return (
     <SettingsRow
@@ -281,8 +282,7 @@ function CalibrationResult(props: {
       </p>
       <p className="text-muted-foreground">
         <T>
-          Woke on <Var>{score.before}</Var> of <Var>{score.total}</Var> tries. New mic gate:{" "}
-          <Var>{result.gate.toFixed(3)}</Var>.
+          Tess woke on <Var>{score.before}</Var> of <Var>{score.total}</Var> tries.
         </T>
       </p>
       {result.aliases.length > 0 ? (

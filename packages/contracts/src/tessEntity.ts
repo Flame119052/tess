@@ -268,6 +268,7 @@ export const TessEntityMachineSetupStepState = Schema.Literals([
   "completed",
   "failed",
   "skipped",
+  "cancelled",
 ]);
 export type TessEntityMachineSetupStepState = typeof TessEntityMachineSetupStepState.Type;
 
@@ -276,6 +277,8 @@ export const TessEntityMachineSetupStep = Schema.Struct({
   label: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
   state: TessEntityMachineSetupStepState,
   detail: Schema.NullOr(Schema.String.check(Schema.isMaxLength(500))),
+  bytesDone: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+  bytesTotal: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 export type TessEntityMachineSetupStep = typeof TessEntityMachineSetupStep.Type;
 
@@ -322,6 +325,40 @@ export const TessEntityMachineSetup = Schema.Struct({
   updatedAt: Schema.String,
 });
 export type TessEntityMachineSetup = typeof TessEntityMachineSetup.Type;
+
+export const TESS_MACHINE_SETUP_PREFLIGHT_PATH = "/api/tess/machine-setup/preflight";
+export const TESS_MACHINE_SETUP_EVENTS_PATH = "/api/tess/machine-setup/events";
+export const TESS_MACHINE_SETUP_STEP_CONTROL_PATH = "/api/tess/machine-setup/step";
+
+/** Hardware and disk facts plus the registry-derived install size, so onboarding can decide
+ * whether the planned setup fits before any download starts. */
+export const TessMachineSetupPreflight = Schema.Struct({
+  arch: Schema.String,
+  appleSilicon: Schema.Boolean,
+  totalRamBytes: Schema.Finite,
+  freeRamBytes: Schema.Finite,
+  freeDiskBytes: Schema.Finite,
+  networkReachable: Schema.Boolean,
+  requiredBytes: Schema.Finite,
+  freeBytes: Schema.Finite,
+  marginBytes: Schema.Finite,
+  fits: Schema.Boolean,
+});
+export type TessMachineSetupPreflight = typeof TessMachineSetupPreflight.Type;
+
+export const TessMachineSetupEvent = Schema.Struct({
+  type: Schema.Literals(["step", "job-started", "job-completed", "job-failed"]),
+  step: Schema.NullOr(TessEntityMachineSetupStep),
+  detail: Schema.NullOr(Schema.String.check(Schema.isMaxLength(500))),
+  at: Schema.String,
+});
+export type TessMachineSetupEvent = typeof TessMachineSetupEvent.Type;
+
+export const TessMachineSetupStepControlRequest = Schema.Struct({
+  stepId: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
+  action: Schema.Literals(["cancel", "retry"]),
+});
+export type TessMachineSetupStepControlRequest = typeof TessMachineSetupStepControlRequest.Type;
 
 export const tessEntityMachineReady = (setup: TessEntityMachineSetup | undefined) =>
   setup?.state === "ready" &&
@@ -655,6 +692,9 @@ export const TessEntityPortableSettings = Schema.Struct({
   tessRuntime: TessRuntimeConfig,
   tessConnectors: Schema.optionalKey(Schema.Array(TessConnectorConfig)),
   tessOwnerSettingsMigrationRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  tessUserName: Schema.String.check(Schema.isMaxLength(120)).pipe(
+    Schema.withDecodingDefault(Effect.succeed("")),
+  ),
   tessVoiceHudEnabled: Schema.Boolean,
   tessWakeWordEnabled: Schema.Boolean,
   tessWakeWordSensitivity: WakeWordSensitivity,

@@ -133,10 +133,7 @@ function ModelPicker({
           <ComboboxList scrollAreaClassName="max-h-64">
             {(model: CloudSpeechModel) => (
               <ComboboxItem key={model.id} value={model}>
-                <span className="flex min-w-0 flex-col">
-                  <span className="truncate">{model.name}</span>
-                  <span className="truncate text-xs text-muted-foreground">{model.id}</span>
-                </span>
+                <span className="truncate">{model.name}</span>
               </ComboboxItem>
             )}
           </ComboboxList>
@@ -145,12 +142,10 @@ function ModelPicker({
       {delisted ? (
         <p className="text-sm text-destructive" role="alert">
           <T>
-            OpenRouter no longer lists <Var>{current}</Var>. Dictation stays off until you choose
+            OpenRouter no longer lists the chosen model. Dictation stays off until you choose
             another model.
           </T>
         </p>
-      ) : selected ? (
-        <p className="truncate text-xs text-muted-foreground">{selected.id}</p>
       ) : null}
     </div>
   );

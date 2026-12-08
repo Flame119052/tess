@@ -27,7 +27,21 @@ import {
 import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { isValidDistroName } from "../wsl/wslPathParsing.ts";
 
+export interface PresenceOrbBounds {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+const PresenceOrbBoundsSchema = Schema.Struct({
+  x: Schema.Int, y: Schema.Int,
+  width: Schema.Int.check(Schema.isBetween({ minimum: 56, maximum: 200 })),
+  height: Schema.Int.check(Schema.isBetween({ minimum: 56, maximum: 200 })),
+});
+
 export interface DesktopSettings {
+  readonly presenceOrbBounds?: PresenceOrbBounds;
   readonly localEnvironmentEnabled: boolean;
   readonly linuxPasswordStore: LinuxPasswordStorePreference;
   readonly mainWindowBounds: DesktopWindowBounds | null;
@@ -96,6 +110,7 @@ const optionalReadableKey = <S extends Schema.Top>(schema: S) =>
   Schema.optionalKey(schema.pipe(Schema.catchDecoding(() => Effect.succeedNone)));
 
 const DesktopSettingsDocument = Schema.Struct({
+  presenceOrbBounds: optionalReadableKey(PresenceOrbBoundsSchema),
   localEnvironmentEnabled: optionalReadableKey(Schema.Boolean),
   linuxPasswordStore: optionalReadableKey(Schema.Unknown),
   mainWindowBounds: optionalReadableKey(Schema.NullOr(DesktopWindowBoundsDocument)),
@@ -156,6 +171,7 @@ export class DesktopAppSettings extends Context.Service<
     readonly setLocalEnvironmentEnabled: (
       enabled: boolean,
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
+    readonly setPresenceOrbBounds: (bounds: PresenceOrbBounds) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
     readonly setMainWindowBounds: (
       bounds: DesktopWindowBounds,
       isMaximized: boolean,
@@ -227,6 +243,7 @@ function normalizeDesktopSettingsDocument(
   return {
     localEnvironmentEnabled: parsed.localEnvironmentEnabled !== false,
     linuxPasswordStore: normalizeLinuxPasswordStorePreference(parsed.linuxPasswordStore),
+    ...(parsed.presenceOrbBounds ? { presenceOrbBounds: parsed.presenceOrbBounds } : {}),
     mainWindowBounds,
     mainWindowMaximized: mainWindowBounds !== null && parsed.mainWindowMaximized === true,
     serverExposureMode:
@@ -248,6 +265,7 @@ function toDesktopSettingsDocument(
   defaults: DesktopSettings,
 ): DesktopSettingsDocument {
   const document: Mutable<DesktopSettingsDocument> = {};
+  if (settings.presenceOrbBounds) document.presenceOrbBounds = settings.presenceOrbBounds;
 
   if (settings.localEnvironmentEnabled !== defaults.localEnvironmentEnabled) {
     document.localEnvironmentEnabled = settings.localEnvironmentEnabled;
@@ -549,6 +567,7 @@ export const make = Effect.gen(function* () {
       );
       return yield* SynchronizedRef.setAndGet(settingsRef, settings);
     }).pipe(Effect.withSpan("desktop.settings.load")),
+    setPresenceOrbBounds: Effect.fn("DesktopAppSettings.setPresenceOrbBounds")((bounds) => persist((settings) => ({ ...settings, presenceOrbBounds: bounds }))),
     setMainWindowBounds: Effect.fn("desktop.settings.setMainWindowBounds")(
       function* (bounds, isMaximized) {
         yield* Effect.annotateCurrentSpan({
@@ -630,6 +649,7 @@ export const layerTest = (initialSettings: DesktopSettings = DEFAULT_DESKTOP_SET
       return DesktopAppSettings.of({
         get: SynchronizedRef.get(settingsRef),
         load: SynchronizedRef.get(settingsRef),
+        setPresenceOrbBounds: Effect.fn("DesktopAppSettings.setPresenceOrbBounds")((bounds) => update((settings) => ({ ...settings, presenceOrbBounds: bounds }))),
         setMainWindowBounds: Effect.fn("DesktopAppSettings.setMainWindowBounds")(
           function (bounds, isMaximized) {
             return update((settings) => setMainWindowBounds(settings, bounds, isMaximized));

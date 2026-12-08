@@ -597,8 +597,8 @@ const make = Effect.gen(function* () {
     return yield* queueSnapshot();
   });
 
-  const readConfig = Effect.fn("TessRuntimeService.readConfig")(function* () {
-    const settings = yield* settingsService.getSettings.pipe(
+  const readSettings = Effect.fn("TessRuntimeService.readSettings")(function* () {
+    return yield* settingsService.getSettings.pipe(
       Effect.mapError(
         (cause) =>
           new TessRuntimeError({
@@ -608,6 +608,10 @@ const make = Effect.gen(function* () {
           }),
       ),
     );
+  });
+
+  const readConfig = Effect.fn("TessRuntimeService.readConfig")(function* () {
+    const settings = yield* readSettings();
     return yield* brain.resolveConfig(resolveTessEnvironmentSettings(settings).tessRuntime).pipe(
       Effect.mapError(
         (cause) =>
@@ -618,6 +622,11 @@ const make = Effect.gen(function* () {
           }),
       ),
     );
+  });
+
+  const readOwnerUserName = Effect.fn("TessRuntimeService.readOwnerUserName")(function* () {
+    const settings = yield* readSettings();
+    return settings.tessUserName;
   });
 
   const resolveApiKey = Effect.fn("TessRuntimeService.resolveApiKey")(function* (
@@ -644,10 +653,12 @@ const make = Effect.gen(function* () {
   const subscriptionSessionRequest = Effect.fn("TessRuntimeService.subscriptionSessionRequest")(
     function* (sessionId: string, config: TessRuntimeConfig) {
       const descriptors = yield* toolRegistry.descriptors;
+      const userName = yield* readOwnerUserName();
       const tools = TessSubscriptionAdapter.selectTessSubscriptionTools(descriptors);
       const systemPrompt = buildTessSystemPrompt({
         override: config.systemPromptOverride,
         toolNames: descriptors.map((descriptor) => descriptor.name),
+        userName,
       });
       // The adapter adds the manifest to this, so only the constitution is passed here.
       return {
@@ -747,9 +758,11 @@ const make = Effect.gen(function* () {
   const apiPromptFor = (
     config: TessRuntimeConfig,
     tools: ReadonlyArray<TessModelClient.TessModelToolSpec>,
+    userName: string,
   ) => ({
     override: config.systemPromptOverride,
     toolNames: tools.map((tool) => tool.name),
+    userName,
   });
 
   let nextPrefixWarmAt = 0;
@@ -770,7 +783,8 @@ const make = Effect.gen(function* () {
 
         const tools = yield* toolRegistry.list;
         const apiKey = yield* resolveApiKey(config);
-        const systemPrompt = buildTessSystemPrompt(apiPromptFor(config, tools));
+        const userName = yield* readOwnerUserName();
+        const systemPrompt = buildTessSystemPrompt(apiPromptFor(config, tools, userName));
         yield* modelClient
           .streamChat({
             providerMode: config.providerMode,
@@ -1504,7 +1518,8 @@ const make = Effect.gen(function* () {
                   ...(speakerSubject !== undefined ? { speakerSubject } : {}),
                 })
                 .pipe(Effect.orElseSucceed(() => TessContextService.emptyContext));
-              const promptOptions = apiPromptFor(config, tools);
+              const userName = yield* readOwnerUserName();
+              const promptOptions = apiPromptFor(config, tools, userName);
               const turnContext = {
                 ...(context.text ? { memoryContext: context.text } : {}),
                 ...(request.emotionCue !== undefined ? { emotionCue: request.emotionCue } : {}),

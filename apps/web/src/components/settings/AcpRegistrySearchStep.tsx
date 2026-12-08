@@ -37,7 +37,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 function errorMessage(error: unknown): string {
   return error instanceof Error && error.message.trim()
     ? error.message
-    : m(msg("The ACP could not be prepared."));
+    : m(msg("That agent could not be prepared."));
 }
 
 const ACP_REGISTRY_SEARCH_DEBOUNCE_MS = 300;
@@ -180,7 +180,7 @@ export function AcpRegistrySearchStep({
           </InputGroupAddon>
           {/* Native search inputs clear on Escape even during IME composition. */}
           <InputGroupInput
-            aria-label={gt`Search ACP Registry`}
+            aria-label={gt`Search the agent registry`}
             maxLength={ACP_REGISTRY_SEARCH_QUERY_MAX_LENGTH}
             disabled={preparingId !== null}
             enterKeyHint="search"
@@ -219,16 +219,16 @@ export function AcpRegistrySearchStep({
             type="button"
             variant="outline"
           >
-            <T>Local ACP command</T>
+            <T>Program on this device</T>
           </Button>
         ) : null}
       </form>
 
       <div className="sr-only" role="status">
         {isInitialSearch
-          ? gt`Searching the ACP Registry.`
+          ? gt`Searching the agent registry.`
           : isRefreshing
-            ? gt`Refreshing ACP Registry results.`
+            ? gt`Refreshing results.`
             : results
               ? gt`${plural(
                   { count: resultCount },

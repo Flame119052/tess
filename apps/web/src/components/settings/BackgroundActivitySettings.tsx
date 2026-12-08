@@ -54,11 +54,11 @@ const BACKGROUND_ACTIVITY_PROFILE_OPTION_LABELS: Record<
 };
 
 const BACKGROUND_ACTIVITY_PROFILE_DESCRIPTIONS: Record<BackgroundActivityProfile, string> = {
-  balanced: msg("Pauses probes for idle clients, locked hosts, or low power mode."),
-  performance: msg(
-    "Allows scoped background probes while any subscribed client remains connected.",
+  balanced: msg(
+    "Pauses background checks when you are away, the computer is locked, or it is in low power mode.",
   ),
-  "battery-saver": msg("Also pauses background probes when the host or client is on battery."),
+  performance: msg("Keeps background checks running for as long as any device is connected."),
+  "battery-saver": msg("Also pauses background checks while on battery."),
 };
 
 const BACKGROUND_ACTIVITY_BOOLEAN_OVERRIDES: ReadonlyArray<{
@@ -69,10 +69,10 @@ const BACKGROUND_ACTIVITY_BOOLEAN_OVERRIDES: ReadonlyArray<{
     | "pauseWhenOnBattery";
   readonly label: string;
 }> = [
-  { key: "pauseWhenHostLocked", label: msg("Pause when host is locked") },
-  { key: "pauseWhenHostLowPower", label: msg("Pause on host low power") },
-  { key: "pauseWhenClientLowPower", label: msg("Pause on client low power") },
-  { key: "pauseWhenOnBattery", label: msg("Pause on battery") },
+  { key: "pauseWhenHostLocked", label: msg("Pause when the computer is locked") },
+  { key: "pauseWhenHostLowPower", label: msg("Pause when the computer is in low power mode") },
+  { key: "pauseWhenClientLowPower", label: msg("Pause when this device is in low power mode") },
+  { key: "pauseWhenOnBattery", label: msg("Pause on battery power") },
 ];
 
 function resetBackgroundActivitySettings() {
@@ -126,10 +126,10 @@ function BackgroundActivityAdvancedDialog({
       <DialogPopup className="max-w-xl" finalFocus={finalFocus}>
         <DialogHeader>
           <DialogTitle>
-            <T>Background Activity</T>
+            <T>Background activity</T>
           </DialogTitle>
           <DialogDescription>
-            <T>Tune the shared power policy and the background intervals that feed it.</T>
+            <T>Choose how often Tess checks things in the background, and when it should pause.</T>
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
@@ -140,10 +140,10 @@ function BackgroundActivityAdvancedDialog({
             <div className="flex flex-col gap-3 border-b px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0 space-y-1">
                 <div className="text-sm font-medium">
-                  <T>Shared policy</T>
+                  <T>When to pause</T>
                 </div>
                 <p className="text-xs leading-relaxed text-muted-foreground">
-                  <T>Controls whether background work may run after a subscribed interval fires.</T>
+                  <T>Decides when background checks are allowed to run.</T>
                 </p>
               </div>
               <Select
@@ -187,7 +187,7 @@ function BackgroundActivityAdvancedDialog({
                   {searchableSetting("git-fetch-interval").title}
                 </div>
                 <p className="text-xs leading-relaxed text-muted-foreground">
-                  <T>Refresh remote branch status in the background.</T>
+                  <T>Update remote branch status in the background.</T>
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-2">
@@ -220,12 +220,12 @@ function BackgroundActivityAdvancedDialog({
             <div className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0 space-y-1">
                 <div className="text-sm font-medium">
-                  <T>Provider health interval</T>
+                  <T>Provider status checks</T>
                 </div>
                 <p className="text-xs leading-relaxed text-muted-foreground">
                   <T>
-                    Refresh provider availability, versions, and auth state. Model catalog updates
-                    follow Provider update checks.
+                    Check whether each provider is available, up to date and signed in. New models
+                    follow the update check setting.
                   </T>
                 </p>
               </div>
@@ -259,10 +259,10 @@ function BackgroundActivityAdvancedDialog({
             <div className="flex flex-col gap-3 border-t px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0 space-y-1">
                 <div className="text-sm font-medium">
-                  <T>Host power monitor</T>
+                  <T>Power checks while in use</T>
                 </div>
                 <p className="text-xs leading-relaxed text-muted-foreground">
-                  <T>Poll host power state while clients are active.</T>
+                  <T>Check the computer's power state while you are using Tess.</T>
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-2">
@@ -295,10 +295,10 @@ function BackgroundActivityAdvancedDialog({
             <div className="flex flex-col gap-3 border-t px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0 space-y-1">
                 <div className="text-sm font-medium">
-                  <T>Idle host monitor</T>
+                  <T>Power checks while idle</T>
                 </div>
                 <p className="text-xs leading-relaxed text-muted-foreground">
-                  <T>Poll host power state when no foreground client is active.</T>
+                  <T>Check the computer's power state when no one is using Tess.</T>
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-2">
@@ -390,7 +390,7 @@ export function BackgroundActivitySettingsRow() {
   const backgroundActivityProfileOption = resolveBackgroundActivityProfileOption(settings);
   const backgroundActivityDescription =
     backgroundActivityProfileOption === "advanced"
-      ? gt`Uses custom intervals. Shared policy: ${{ profile: m(BACKGROUND_ACTIVITY_PROFILE_LABELS[activeBackgroundActivityProfile]) }}.`
+      ? gt`Uses custom timings. Pause rule: ${{ profile: m(BACKGROUND_ACTIVITY_PROFILE_LABELS[activeBackgroundActivityProfile]) }}.`
       : m(BACKGROUND_ACTIVITY_PROFILE_DESCRIPTIONS[resolvedBackgroundActivity.profile]);
   const canResetBackgroundActivity = !Equal.equals(
     settings.backgroundActivity,
@@ -406,7 +406,7 @@ export function BackgroundActivitySettingsRow() {
         <span className="inline-flex items-center gap-1.5">
           {searchableSetting("background-activity").title}
           <PolicyTooltip>
-            {gt`This shared policy gates background work such as Git refreshes and provider health probes after their individual intervals elapse.`}
+            {gt`This rule decides when background work such as branch updates and provider status checks may run.`}
           </PolicyTooltip>
         </span>
       }
@@ -479,7 +479,7 @@ export function BackgroundActivitySettingsRow() {
               }
               label={
                 <>
-                  <T>Configure background activity</T>
+                  <T>Customize timings</T>
                 </>
               }
             />

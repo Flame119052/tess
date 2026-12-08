@@ -412,3 +412,36 @@ describe("movedSettingsPath", () => {
     expect(movedSettingsPath("/settings/appearance", "theme")).toBeNull();
   });
 });
+
+describe("settings information architecture", () => {
+  it("groups every page once in Dev and keeps Work out of Simple", () => {
+    const dev = settingsNavGroups(true, true, "dev");
+    expect(dev.map((group) => mFallback(group.heading))).toEqual([
+      "Tess",
+      "Computer use",
+      "Awareness & privacy",
+      "Connections",
+      "Work",
+      "App",
+    ]);
+    const paths = dev.flatMap((group) => group.paths);
+    expect(new Set(paths).size).toBe(paths.length);
+    expect(paths.toSorted()).toEqual(Object.keys(SETTINGS_SECTION_LABELS).toSorted());
+    const simple = settingsNavGroups(true, true, "simple");
+    expect(simple.map((group) => mFallback(group.heading))).not.toContain("Work");
+    const simplePaths = simple.flatMap((group) => group.paths);
+    expect(simplePaths).toContain("/settings/computer-use");
+    expect(simplePaths).toContain("/settings/awareness");
+    expect(simplePaths).toContain("/settings/connections");
+    expect(simplePaths).not.toContain("/settings/diagnostics");
+    expect(simplePaths).not.toContain("/settings/maintenance");
+  });
+  it("finds computer control and awareness on their dedicated pages", () => {
+    expect(
+      searchSettings("hidden workspace").some((item) => item.to === "/settings/computer-use"),
+    ).toBe(true);
+    expect(searchSettings("excluded apps").some((item) => item.to === "/settings/awareness")).toBe(
+      true,
+    );
+  });
+});

@@ -26,7 +26,7 @@ export function ProjectsSettings() {
               onClick={() => selectScope(selectEnvironmentAxis(value, ALL_ENVIRONMENTS_VALUE))}
             >
               <LayersIcon />
-              <T>Show all environments</T>
+              <T>Show all devices</T>
             </Button>
           ) : null}
         </div>

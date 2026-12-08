@@ -1,3 +1,4 @@
+import { useClientSettings } from "../../hooks/useSettings";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m as resolveMessage } from "~/i18n/messages";
 import { useAtomValue } from "@effect/atom-react";
@@ -154,8 +155,8 @@ const RESPONSE_STREAMING_MODE_DESCRIPTIONS: Record<ResponseStreamingMode, string
 };
 
 const SIDEBAR_PROJECT_SORT_ORDER_LABELS: Record<SidebarProjectSortOrder, string> = {
-  updated_at: msg("Last user message"),
-  created_at: msg("Created at"),
+  updated_at: msg("Most recent message"),
+  created_at: msg("Date created"),
   manual: msg("Manual"),
 };
 const isSidebarProjectSortOrder = Schema.is(SidebarProjectSortOrder);
@@ -172,9 +173,9 @@ const DIFF_LAYOUT_LABELS: Record<DiffLayout, string | Msg> = {
 };
 
 const QUIT_CONFIRMATION_MODE_LABELS: Record<QuitConfirmationMode, string> = {
-  direct: msg("Direct"),
-  hold: msg("Hold"),
-  "double-click": msg("Double press"),
+  direct: msg("Quit right away"),
+  hold: msg("Hold to quit"),
+  "double-click": msg("Press twice to quit"),
 };
 
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
@@ -307,7 +308,7 @@ function AboutVersionSection() {
               description:
                 updatesDenial ??
                 result.state.message ??
-                gt`Automatic updates are not available in this build.`,
+                gt`Updates are not available in this version of Tess.`,
             }),
           );
         }
@@ -346,7 +347,7 @@ function AboutVersionSection() {
     action === "download" || action === "install"
       ? gt`Update available.`
       : (getDesktopUpdateDisabledReason(updateState, updatesDenial, messages) ??
-        gt`Current version of the application.`);
+        gt`Your current version.`);
 
   return (
     <>
@@ -379,9 +380,9 @@ function AboutVersionSection() {
           description={
             nightlyDeniedBy !== undefined ? (
               selectedUpdateChannel === "nightly" ? (
-                gt`${{ policy: managedUpdatesMessage(nightlyDeniedBy, messages) }} Nightly builds are not available; switch to Stable to keep getting updates.`
+                gt`${{ policy: managedUpdatesMessage(nightlyDeniedBy, messages) }} Nightly is not available. Switch to Stable to keep getting updates.`
               ) : (
-                gt`${{ policy: managedUpdatesMessage(nightlyDeniedBy, messages) }} Nightly builds are not available.`
+                gt`${{ policy: managedUpdatesMessage(nightlyDeniedBy, messages) }} Nightly is not available.`
               )
             ) : unswitchedMachines > 0 ? (
               <>
@@ -413,7 +414,7 @@ function AboutVersionSection() {
                 </Button>
               </>
             ) : (
-              gt`Switches this app and every connected machine whose database the target release supports.`
+              gt`Stable gets tested releases. Nightly gets the newest changes first. This applies to this app and the machines you have connected.`
             )
           }
           managed={updatesDenial}
@@ -452,7 +453,7 @@ function AboutVersionSection() {
       ) : selectedHostedAppChannel ? (
         <SettingsRow
           {...setting("update-track")}
-          description={gt`Switches the hosted app release channel.`}
+          description={gt`Latest gets tested releases. Nightly gets the newest changes first.`}
           control={
             <Select
               value={selectedHostedAppChannel}
@@ -880,15 +881,16 @@ export function GeneralSettingsPanel() {
 
   return (
     <SettingsPageContainer>
-      <SettingsSection id="notifications" title={gt`Notifications`}>
+      <SettingsSection
+        id="notifications"
+        title={gt`Notifications`}
+        description={gt`Choose how Tess lets you know when a thread needs you.`}
+      >
         <NotificationSettings />
         <SettingsRow
           {...setting("in-app-notifications")}
           description={
-            <T>
-              Show a toast when another thread finishes, fails, or needs input or approval while
-              this app has focus.
-            </T>
+            <T>Show a small message in the app when another thread finishes or needs you.</T>
           }
           control={
             <Switch
@@ -900,11 +902,15 @@ export function GeneralSettingsPanel() {
         />
       </SettingsSection>
 
-      <SettingsSection id="sidebar" title={gt`Sidebar`}>
+      <SettingsSection
+        id="sidebar"
+        title={gt`Sidebar`}
+        description={gt`Choose what the sidebar shows and how it is arranged.`}
+      >
         <SidebarNavigationSettings />
         <SettingsRow
           {...setting("project-grouping")}
-          description={<T>Combine matching repositories across environments.</T>}
+          description={<T>Show a project once, even when it lives on more than one machine.</T>}
           resetAction={
             settings.sidebarProjectGroupingMode !==
             DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode ? (
@@ -937,231 +943,92 @@ export function GeneralSettingsPanel() {
             />
           }
         />
-        <SettingsRow
-          {...setting("project-order")}
-          description={<T>Order of projects in the sidebar project picker and command palette.</T>}
-          resetAction={
-            settings.sidebarProjectSortOrder !==
-            DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset project order to default`}
-                onClick={() =>
-                  updateSettings({
-                    sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Select
-              value={settings.sidebarProjectSortOrder}
-              onValueChange={(value) => {
-                if (isSidebarProjectSortOrder(value)) {
-                  updateSettings({ sidebarProjectSortOrder: value });
-                }
-              }}
-            >
-              <SelectTrigger size="sm" className="w-full sm:w-44" aria-label={gt`Project order`}>
-                <SelectValue>
-                  {m(SIDEBAR_PROJECT_SORT_ORDER_LABELS[settings.sidebarProjectSortOrder])}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                {SidebarProjectSortOrder.literals.map((sortOrder) => (
-                  <SelectItem hideIndicator key={sortOrder} value={sortOrder}>
-                    {m(SIDEBAR_PROJECT_SORT_ORDER_LABELS[sortOrder])}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-          }
-        />
-        <SettingsRow
-          {...setting("working-shelf")}
-          description={
-            <T>
-              Fold working and monitoring threads into a Working section. They return to the top of
-              the inbox when they need you. The boring sidebar in Labs has no Working section.
-            </T>
-          }
-          resetAction={
-            settings.sidebarWorkingShelfEnabled !==
-            DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset working section to default`}
-                onClick={() =>
-                  updateSettings({
-                    sidebarWorkingShelfEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Switch
-              checked={settings.sidebarWorkingShelfEnabled}
-              onCheckedChange={(checked) =>
-                updateSettings({ sidebarWorkingShelfEnabled: Boolean(checked) })
-              }
-              aria-label={gt`Working section`}
-            />
-          }
-        />
-      </SettingsSection>
-
-      <SettingsSection id="confirmations" title={gt`Confirmations`}>
-        <SettingsRow
-          {...setting("unpin-confirmation")}
-          description={<T>Ask before unpinning a thread from the pinned section.</T>}
-          resetAction={
-            settings.confirmThreadUnpin !== DEFAULT_UNIFIED_SETTINGS.confirmThreadUnpin ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset unpin confirmation to default`}
-                onClick={() =>
-                  updateSettings({
-                    confirmThreadUnpin: DEFAULT_UNIFIED_SETTINGS.confirmThreadUnpin,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Switch
-              checked={settings.confirmThreadUnpin}
-              onCheckedChange={(checked) =>
-                updateSettings({ confirmThreadUnpin: Boolean(checked) })
-              }
-              aria-label={gt`Confirm thread unpinning`}
-            />
-          }
-        />
-        <SettingsRow
-          {...setting("archive-confirmation")}
-          description={
-            <T>Require a second click on the inline archive action before a thread is archived.</T>
-          }
-          resetAction={
-            settings.confirmThreadArchive !== DEFAULT_UNIFIED_SETTINGS.confirmThreadArchive ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset archive confirmation to default`}
-                onClick={() =>
-                  updateSettings({
-                    confirmThreadArchive: DEFAULT_UNIFIED_SETTINGS.confirmThreadArchive,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Switch
-              checked={settings.confirmThreadArchive}
-              onCheckedChange={(checked) =>
-                updateSettings({ confirmThreadArchive: Boolean(checked) })
-              }
-              aria-label={gt`Confirm thread archiving`}
-            />
-          }
-        />
-        <SettingsRow
-          {...setting("delete-confirmation")}
-          description={<T>Ask before deleting a thread and its chat history.</T>}
-          resetAction={
-            settings.confirmThreadDelete !== DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset delete confirmation to default`}
-                onClick={() =>
-                  updateSettings({
-                    confirmThreadDelete: DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Switch
-              checked={settings.confirmThreadDelete}
-              onCheckedChange={(checked) =>
-                updateSettings({ confirmThreadDelete: Boolean(checked) })
-              }
-              aria-label={gt`Confirm thread deletion`}
-            />
-          }
-        />
-        <SettingsRow
-          {...setting("terminal-close-confirmation")}
-          description={<T>Ask before closing terminals and stopping their running processes.</T>}
-          resetAction={
-            settings.confirmTerminalClose !== DEFAULT_UNIFIED_SETTINGS.confirmTerminalClose ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset terminal close confirmation to default`}
-                onClick={() =>
-                  updateSettings({
-                    confirmTerminalClose: DEFAULT_UNIFIED_SETTINGS.confirmTerminalClose,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Switch
-              checked={settings.confirmTerminalClose}
-              onCheckedChange={(checked) =>
-                updateSettings({ confirmTerminalClose: Boolean(checked) })
-              }
-              aria-label={gt`Confirm terminal closing`}
-            />
-          }
-        />
-        {isElectron ? (
+        <AdvancedSettings targetIds={[setting("project-order").id, setting("working-shelf").id]}>
           <SettingsRow
-            {...setting("quit-confirmation")}
-            description={<T>Hold mode also quits on two quick presses.</T>}
+            {...setting("project-order")}
+            description={
+              <T>How projects are ordered in the project picker and the command palette.</T>
+            }
             resetAction={
-              settings.confirmQuit !== DEFAULT_UNIFIED_SETTINGS.confirmQuit ? (
+              settings.sidebarProjectSortOrder !==
+              DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder ? (
                 <SettingResetButton
-                  ariaLabel={gt`Reset quit shortcut behavior to default`}
+                  ariaLabel={gt`Reset project order to default`}
                   onClick={() =>
-                    updateSettings({ confirmQuit: DEFAULT_UNIFIED_SETTINGS.confirmQuit })
+                    updateSettings({
+                      sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
+                    })
                   }
                 />
               ) : null
             }
             control={
               <Select
-                value={settings.confirmQuit}
+                value={settings.sidebarProjectSortOrder}
                 onValueChange={(value) => {
-                  if (value === "direct" || value === "hold" || value === "double-click") {
-                    updateSettings({ confirmQuit: value });
+                  if (isSidebarProjectSortOrder(value)) {
+                    updateSettings({ sidebarProjectSortOrder: value });
                   }
                 }}
               >
-                <SelectTrigger
-                  size="sm"
-                  className="w-full sm:w-40"
-                  aria-label={gt`Quit shortcut behavior`}
-                >
+                <SelectTrigger size="sm" className="w-full sm:w-44" aria-label={gt`Project order`}>
                   <SelectValue>
-                    {m(QUIT_CONFIRMATION_MODE_LABELS[settings.confirmQuit])}
+                    {m(SIDEBAR_PROJECT_SORT_ORDER_LABELS[settings.sidebarProjectSortOrder])}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectPopup align="end" alignItemWithTrigger={false}>
-                  {Object.entries(QUIT_CONFIRMATION_MODE_LABELS).map(([value, label]) => (
-                    <SelectItem hideIndicator key={value} value={value}>
-                      {m(label)}
+                  {SidebarProjectSortOrder.literals.map((sortOrder) => (
+                    <SelectItem hideIndicator key={sortOrder} value={sortOrder}>
+                      {m(SIDEBAR_PROJECT_SORT_ORDER_LABELS[sortOrder])}
                     </SelectItem>
                   ))}
                 </SelectPopup>
               </Select>
             }
           />
-        ) : null}
+          <SettingsRow
+            {...setting("working-shelf")}
+            description={
+              <T>
+                Keep threads that are still working in their own section. They move back to the top
+                when they need you. The simple sidebar in Labs doesn't have this section.
+              </T>
+            }
+            resetAction={
+              settings.sidebarWorkingShelfEnabled !==
+              DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled ? (
+                <SettingResetButton
+                  ariaLabel={gt`Reset working section to default`}
+                  onClick={() =>
+                    updateSettings({
+                      sidebarWorkingShelfEnabled:
+                        DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <Switch
+                checked={settings.sidebarWorkingShelfEnabled}
+                onCheckedChange={(checked) =>
+                  updateSettings({ sidebarWorkingShelfEnabled: Boolean(checked) })
+                }
+                aria-label={gt`Working section`}
+              />
+            }
+          />
+        </AdvancedSettings>
       </SettingsSection>
 
-      <SettingsSection id="display" title={gt`Display`}>
+      <SettingsSection
+        id="display"
+        title={gt`Language and time`}
+        description={gt`How text and times appear in the app.`}
+      >
         <SettingsRow
           {...setting("language")}
-          description={<T>System default follows your browser or OS language.</T>}
+          description={<T>"System default" uses the language of your computer.</T>}
           resetAction={
             settings.language !== DEFAULT_UNIFIED_SETTINGS.language ? (
               <SettingResetButton
@@ -1205,7 +1072,7 @@ export function GeneralSettingsPanel() {
         />
         <SettingsRow
           {...setting("time-format")}
-          description={<T>System default follows your browser or OS clock preference.</T>}
+          description={<T>"System default" uses your computer's clock setting.</T>}
           resetAction={
             settings.timestampFormat !== DEFAULT_UNIFIED_SETTINGS.timestampFormat ? (
               <SettingResetButton
@@ -1245,6 +1112,169 @@ export function GeneralSettingsPanel() {
           }
         />
       </SettingsSection>
+
+      <SettingsSection
+        id="confirmations"
+        title={gt`Confirmations`}
+        description={gt`Choose which actions ask before they happen.`}
+      >
+        <SettingsRow
+          {...setting("delete-confirmation")}
+          description={<T>Ask before a thread and its history are deleted.</T>}
+          resetAction={
+            settings.confirmThreadDelete !== DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset delete confirmation to default`}
+                onClick={() =>
+                  updateSettings({
+                    confirmThreadDelete: DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.confirmThreadDelete}
+              onCheckedChange={(checked) =>
+                updateSettings({ confirmThreadDelete: Boolean(checked) })
+              }
+              aria-label={gt`Confirm thread deletion`}
+            />
+          }
+        />
+        <SettingsRow
+          {...setting("archive-confirmation")}
+          description={<T>Ask before a thread is archived.</T>}
+          resetAction={
+            settings.confirmThreadArchive !== DEFAULT_UNIFIED_SETTINGS.confirmThreadArchive ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset archive confirmation to default`}
+                onClick={() =>
+                  updateSettings({
+                    confirmThreadArchive: DEFAULT_UNIFIED_SETTINGS.confirmThreadArchive,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.confirmThreadArchive}
+              onCheckedChange={(checked) =>
+                updateSettings({ confirmThreadArchive: Boolean(checked) })
+              }
+              aria-label={gt`Confirm thread archiving`}
+            />
+          }
+        />
+        <AdvancedSettings
+          targetIds={[
+            setting("unpin-confirmation").id,
+            setting("terminal-close-confirmation").id,
+            setting("quit-confirmation").id,
+          ]}
+        >
+          <SettingsRow
+            {...setting("unpin-confirmation")}
+            description={<T>Ask before a thread is unpinned.</T>}
+            resetAction={
+              settings.confirmThreadUnpin !== DEFAULT_UNIFIED_SETTINGS.confirmThreadUnpin ? (
+                <SettingResetButton
+                  ariaLabel={gt`Reset unpin confirmation to default`}
+                  onClick={() =>
+                    updateSettings({
+                      confirmThreadUnpin: DEFAULT_UNIFIED_SETTINGS.confirmThreadUnpin,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <Switch
+                checked={settings.confirmThreadUnpin}
+                onCheckedChange={(checked) =>
+                  updateSettings({ confirmThreadUnpin: Boolean(checked) })
+                }
+                aria-label={gt`Confirm thread unpinning`}
+              />
+            }
+          />
+          <SettingsRow
+            {...setting("terminal-close-confirmation")}
+            description={<T>Ask before a terminal is closed and its programs are stopped.</T>}
+            resetAction={
+              settings.confirmTerminalClose !== DEFAULT_UNIFIED_SETTINGS.confirmTerminalClose ? (
+                <SettingResetButton
+                  ariaLabel={gt`Reset terminal close confirmation to default`}
+                  onClick={() =>
+                    updateSettings({
+                      confirmTerminalClose: DEFAULT_UNIFIED_SETTINGS.confirmTerminalClose,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <Switch
+                checked={settings.confirmTerminalClose}
+                onCheckedChange={(checked) =>
+                  updateSettings({ confirmTerminalClose: Boolean(checked) })
+                }
+                aria-label={gt`Confirm terminal closing`}
+              />
+            }
+          />
+          {isElectron ? (
+            <SettingsRow
+              {...setting("quit-confirmation")}
+              description={
+                <T>
+                  Protect against quitting by accident. Holding the shortcut also works when you
+                  press it twice quickly.
+                </T>
+              }
+              resetAction={
+                settings.confirmQuit !== DEFAULT_UNIFIED_SETTINGS.confirmQuit ? (
+                  <SettingResetButton
+                    ariaLabel={gt`Reset quit shortcut behavior to default`}
+                    onClick={() =>
+                      updateSettings({ confirmQuit: DEFAULT_UNIFIED_SETTINGS.confirmQuit })
+                    }
+                  />
+                ) : null
+              }
+              control={
+                <Select
+                  value={settings.confirmQuit}
+                  onValueChange={(value) => {
+                    if (value === "direct" || value === "hold" || value === "double-click") {
+                      updateSettings({ confirmQuit: value });
+                    }
+                  }}
+                >
+                  <SelectTrigger
+                    size="sm"
+                    className="w-full sm:w-40"
+                    aria-label={gt`Quit shortcut behavior`}
+                  >
+                    <SelectValue>
+                      {m(QUIT_CONFIRMATION_MODE_LABELS[settings.confirmQuit])}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="end" alignItemWithTrigger={false}>
+                    {Object.entries(QUIT_CONFIRMATION_MODE_LABELS).map(([value, label]) => (
+                      <SelectItem hideIndicator key={value} value={value}>
+                        {m(label)}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              }
+            />
+          ) : null}
+        </AdvancedSettings>
+      </SettingsSection>
     </SettingsPageContainer>
   );
 }
@@ -1257,7 +1287,7 @@ export function ChatSettingsPanel() {
     { value: "enter", label: "Enter" },
     {
       value: "mod-enter-multiline",
-      label: gt`${{ modifierLabel }} + Enter for multiline prompts`,
+      label: gt`${{ modifierLabel }} + Enter for multi-line messages`,
     },
     { value: "mod-enter", label: gt`${{ modifierLabel }} + Enter always` },
   ] as const;
@@ -1295,7 +1325,7 @@ export function ChatSettingsPanel() {
         />
         <SettingsRow
           {...setting("send-shortcut")}
-          description={gt`Choose when Enter sends a prompt or inserts a new line`}
+          description={gt`Choose whether Enter sends your message or adds a new line.`}
           resetAction={
             settings.sendShortcut !== DEFAULT_UNIFIED_SETTINGS.sendShortcut ? (
               <SettingResetButton
@@ -1342,7 +1372,7 @@ export function ChatSettingsPanel() {
         <AdvancedSettings targetIds={[setting("skills-in-slash-menu").id]}>
           <SettingsRow
             {...setting("skills-in-slash-menu")}
-            description={gt`Also include skills in the / command menu. Skills always appear when you type $.`}
+            description={gt`Also list skills in the / menu. They always appear when you type $.`}
             resetAction={
               settings.showSkillsInSlashMenu !== DEFAULT_UNIFIED_SETTINGS.showSkillsInSlashMenu ? (
                 <SettingResetButton
@@ -1373,10 +1403,10 @@ export function ChatSettingsPanel() {
           {...setting("follow-up-behavior")}
           description={
             settings.sendShortcut === "mod-enter-multiline"
-              ? gt`Queue follow-ups while the agent runs or steer the current run. Press ${{ modifier: modifierLabel }} + Enter for single-line prompts or ${{ modifier: modifierLabel }} + Shift + Enter for multiline prompts to do the opposite for one message.`
+              ? gt`Queue waits for the agent to finish. Steer changes its course right away. Press ${{ modifier: modifierLabel }} + Enter (single line) or ${{ modifier: modifierLabel }} + Shift + Enter (multiple lines) to do the opposite for one message.`
               : settings.sendShortcut === "mod-enter"
-                ? gt`Queue follow-ups while the agent runs or steer the current run. Press ${{ modifier: modifierLabel }} + Shift + Enter to do the opposite for one message.`
-                : gt`Queue follow-ups while the agent runs or steer the current run. Press ${{ modifier: modifierLabel }} + Enter to do the opposite for one message.`
+                ? gt`Queue waits for the agent to finish. Steer changes its course right away. Press ${{ modifier: modifierLabel }} + Shift + Enter to do the opposite for one message.`
+                : gt`Queue waits for the agent to finish. Steer changes its course right away. Press ${{ modifier: modifierLabel }} + Enter to do the opposite for one message.`
           }
           resetAction={
             settings.followUpBehavior !== DEFAULT_UNIFIED_SETTINGS.followUpBehavior ? (
@@ -1426,8 +1456,8 @@ export function ChatSettingsPanel() {
           {...setting("side-thread-open-target")}
           description={
             settings.sideThreadOpenTarget === "panel"
-              ? gt`Where a click opens a subagent, a side chat, or a thread on a linked environment. ${{ modifier: modifierLabel }}-click or middle-click opens it in the main view instead.`
-              : gt`Where a click opens a subagent, a side chat, or a thread on a linked environment. ${{ modifier: modifierLabel }}-click or middle-click opens it in the side panel instead.`
+              ? gt`Where subagents, side chats and linked threads open. ${{ modifier: modifierLabel }}-click or middle-click opens them in the main view instead.`
+              : gt`Where subagents, side chats and linked threads open. ${{ modifier: modifierLabel }}-click or middle-click opens them in the side panel instead.`
           }
           resetAction={
             settings.sideThreadOpenTarget !== DEFAULT_UNIFIED_SETTINGS.sideThreadOpenTarget ? (
@@ -1640,7 +1670,7 @@ function DiffColorsSettingsRow() {
   return (
     <SettingsRow
       {...setting("diff-color-scheme")}
-      description={gt`Choose colors for additions and deletions, including change counts.`}
+      description={gt`Colors for added and removed lines.`}
       resetAction={
         settings.diffColorScheme !== DEFAULT_UNIFIED_SETTINGS.diffColorScheme ? (
           <SettingResetButton
@@ -1703,7 +1733,7 @@ export function DiffsSettingsPanel() {
       <SettingsSection id="diffs" title={gt`Diffs`}>
         <SettingsRow
           {...setting("diff-layout")}
-          description={gt`Show diffs stacked or side by side. The toggle in the diff toolbar changes this too.`}
+          description={gt`Show changes stacked or side by side. The toggle above a diff changes this too.`}
           resetAction={
             settings.diffLayout !== DEFAULT_UNIFIED_SETTINGS.diffLayout ? (
               <SettingResetButton
@@ -1737,7 +1767,7 @@ export function DiffsSettingsPanel() {
         />
         <SettingsRow
           {...setting("hide-whitespace-changes")}
-          description={gt`Set whether the diff panel ignores whitespace-only edits by default.`}
+          description={gt`Ignore changes that only add or remove spaces and blank lines.`}
           resetAction={
             settings.diffIgnoreWhitespace !== DEFAULT_UNIFIED_SETTINGS.diffIgnoreWhitespace ? (
               <SettingResetButton
@@ -1762,7 +1792,7 @@ export function DiffsSettingsPanel() {
         />
         <SettingsRow
           {...setting("default-diff-file-state")}
-          description={gt`Start with files expanded or collapsed when opening diffs or a pull request's Code tab.`}
+          description={gt`Whether files start open or closed when you look at changes or a pull request.`}
           resetAction={
             settings.diffFilesCollapsed !== DEFAULT_UNIFIED_SETTINGS.diffFilesCollapsed ? (
               <SettingResetButton
@@ -1810,7 +1840,7 @@ export function DiffsSettingsPanel() {
       <SettingsSection id="pull-requests" title={gt`Pull requests`}>
         <SettingsRow
           {...setting("proactive-panels")}
-          description={gt`Open linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines.`}
+          description={gt`Open the pull request, or the list of changes after a big edit, without being asked.`}
           resetAction={
             settings.proactivePanelsEnabled !== DEFAULT_UNIFIED_SETTINGS.proactivePanelsEnabled ? (
               <SettingResetButton
@@ -1985,7 +2015,7 @@ export function ThreadsSettingsPanel() {
           serverScoped
           settingKeys={["addProjectBaseDirectory"]}
           {...setting("add-project-starts-in")}
-          description={gt`Leave empty to use "~/" when the Add Project browser opens.`}
+          description={gt`Where the folder picker starts when you add a project. Leave empty to start in your home folder.`}
           resetAction={
             settings.addProjectBaseDirectory !==
             DEFAULT_UNIFIED_SETTINGS.addProjectBaseDirectory ? (
@@ -2016,7 +2046,7 @@ export function ThreadsSettingsPanel() {
           serverScoped
           settingKeys={["ghqCloneLayout"]}
           {...setting("ghq-clone-layout")}
-          description={gt`Clones go to github.com/owner/repo under the folder above, like ghq.`}
+          description={gt`Keep cloned projects organized in folders by site and owner, for example github.com/owner/repo.`}
           resetAction={
             settings.ghqCloneLayout !== DEFAULT_UNIFIED_SETTINGS.ghqCloneLayout ? (
               <SettingResetButton
@@ -2050,7 +2080,7 @@ export function ThreadsSettingsPanel() {
         <SettingsRow
           serverScoped
           {...setting("auto-resume-limited-threads")}
-          description={gt`Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread.`}
+          description={gt`Pick a thread back up on its own once your usage limit resets. You can cancel this in each thread.`}
           settingKeys={["autoResumeLimitedThreads"]}
           control={
             <ScopedSwitch
@@ -2066,7 +2096,7 @@ export function ThreadsSettingsPanel() {
         <SettingsRow
           serverScoped
           {...setting("snooze-limited-threads")}
-          description={gt`Snooze threads until their usage limits reset. Enable auto-resume to continue the agent after the reset.`}
+          description={gt`Hide a thread until your usage limit resets. Turn on resuming above to continue the work afterwards.`}
           settingKeys={["snoozeLimitedThreads"]}
           control={
             <ScopedSwitch
@@ -2087,7 +2117,7 @@ export function ThreadsSettingsPanel() {
             serverScoped
             settingKeys={["sidebarAutoSettleOnMerge"]}
             {...setting("auto-settle-merged-threads")}
-            description={gt`Settle a thread when its pull request merges. Closed pull requests still settle automatically.`}
+            description={gt`Settle a thread when its pull request merges. Threads with a closed pull request settle on their own.`}
             resetAction={
               settings.sidebarAutoSettleOnMerge !==
               DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge ? (
@@ -2117,7 +2147,7 @@ export function ThreadsSettingsPanel() {
             serverScoped
             settingKeys={["sidebarAutoSettleAfterDays"]}
             {...setting("auto-settle-inactive-threads")}
-            description={gt`Sidebar threads with no activity for this long settle automatically.`}
+            description={gt`Threads in the sidebar with no activity for this long settle on their own.`}
             resetAction={
               settings.sidebarAutoSettleAfterDays !==
               DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays ? (
@@ -2166,7 +2196,7 @@ export function ThreadsSettingsPanel() {
               serverScoped
               settingKeys={["sidebarAutoSettleKeepPullRequests"]}
               title={gt`Keep threads with a PR`}
-              description={gt`Inactivity does not settle threads with a pull request. Merge and close still do.`}
+              description={gt`Threads with a pull request stay open when idle. Merging or closing it still settles them.`}
               control={
                 <ScopedSwitch
                   settingKeys={["sidebarAutoSettleKeepPullRequests"]}
@@ -2182,12 +2212,12 @@ export function ThreadsSettingsPanel() {
         </SettingsSection>
       ) : null}
 
-      <SettingsSection id="text-generation" title={gt`Text generation`}>
+      <SettingsSection id="text-generation" title={gt`Titles and short text`}>
         <SettingsRow
           serverScoped
           settingKeys={["textGenerationModelSelection"]}
           {...setting("text-generation-model")}
-          description={gt`For thread titles and other generated text. Source control has its own setting. Text generators from Providers also appear here.`}
+          description={gt`The model that writes thread titles and other short text. Source control has its own choice.`}
           resetAction={
             hasServerTargets && isTextGenerationModelDirty ? (
               <SettingResetButton
@@ -2204,11 +2234,11 @@ export function ThreadsSettingsPanel() {
           control={
             !hasServerTargets ? (
               <span className="text-sm text-muted-foreground">
-                <T>Connect an environment to choose its text generation model.</T>
+                <T>Connect a device to choose this.</T>
               </span>
             ) : !hasTextGenerationProvider ? (
               <span className="text-sm text-muted-foreground">
-                <T>No text generation providers available.</T>
+                <T>No agent is available to write titles yet. Set one up under Providers.</T>
               </span>
             ) : (
               <div className="flex flex-wrap items-center justify-end gap-1.5">
@@ -2299,7 +2329,7 @@ export function ThreadsSettingsPanel() {
             {...setting("response-streaming")}
             description={
               mixedResponseStreamingMode
-                ? gt`The selected targets use different streaming modes.`
+                ? gt`The selected places use different settings.`
                 : messages(RESPONSE_STREAMING_MODE_DESCRIPTIONS[settings.responseStreamingMode])
             }
             resetAction={
@@ -2363,12 +2393,16 @@ export function MaintenanceSettingsPanel() {
 
   return (
     <SettingsPageContainer>
-      <SettingsSection id="updates" title={gt`Updates`}>
+      <SettingsSection
+        id="updates"
+        title={gt`Updates and restarts`}
+        description={gt`Keep the tools Tess uses up to date.`}
+      >
         <SettingsRow
           serverScoped
           settingKeys={["enableProviderUpdateChecks"]}
           {...setting("provider-update-checks")}
-          description={gt`Check installed provider CLIs for newer available versions and fetch model catalog updates. When off, new models may not appear.`}
+          description={gt`Look for newer versions of the coding tools Tess uses and for new models. When off, new models may not show up.`}
           resetAction={
             settings.enableProviderUpdateChecks !==
             DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks ? (
@@ -2397,7 +2431,7 @@ export function MaintenanceSettingsPanel() {
           serverScoped
           settingKeys={["autoUpdateProviders"]}
           {...setting("auto-update-providers")}
-          description={gt`Automatically update installed provider CLIs to the latest compatible version in the background when idle.`}
+          description={gt`Install those updates in the background when Tess is idle.`}
           resetAction={
             settings.autoUpdateProviders !== DEFAULT_UNIFIED_SETTINGS.autoUpdateProviders ? (
               <SettingResetButton
@@ -2426,12 +2460,8 @@ export function MaintenanceSettingsPanel() {
           {...setting("continue-threads-after-server-update")}
           serverScoped
           settingKeys={["continueThreadsAfterServerUpdate"]}
-          description={gt`Automatically resume interrupted threads after an update, crash, or machine restart on the selected environments.`}
-          status={
-            !hasServerTargets
-              ? gt`All selected connected environments must support restart continuation.`
-              : undefined
-          }
+          description={gt`Pick up threads that were interrupted by an update, a crash or a restart.`}
+          status={!hasServerTargets ? gt`Connect to a machine to change this.` : undefined}
           resetAction={
             hasServerTargets &&
             settings.continueThreadsAfterServerUpdate !==
@@ -2461,13 +2491,17 @@ export function MaintenanceSettingsPanel() {
         />
       </SettingsSection>
 
-      <SettingsSection id="background" title={gt`Background activity`}>
+      <SettingsSection
+        id="background"
+        title={gt`Background activity`}
+        description={gt`Control what Tess does when you are not looking.`}
+      >
         <BackgroundActivitySettingsRow />
         <SettingsRow
           serverScoped
           settingKeys={["keepAwakeWhileAgentsWork"]}
           {...setting("keep-awake-while-agents-work")}
-          description={gt`Stop the computer from going to sleep while agents are working, and let it sleep once they finish. Closing a laptop lid still puts it to sleep.`}
+          description={gt`Stop the computer from sleeping while agents are working. It can sleep again once they finish. Closing a laptop lid still puts it to sleep.`}
           resetAction={
             settings.keepAwakeWhileAgentsWork !==
             DEFAULT_UNIFIED_SETTINGS.keepAwakeWhileAgentsWork ? (
@@ -2496,13 +2530,17 @@ export function MaintenanceSettingsPanel() {
 
       <StorageCleanupSections />
 
-      <SettingsSection id="diagnostics-section" title={gt`Diagnostics`}>
+      <SettingsSection
+        id="diagnostics-section"
+        title={gt`Health check`}
+        description={gt`See how Tess is running and find its log files.`}
+      >
         <SettingsRow
           {...setting("diagnostics")}
           description={
             isEnvironmentScope
-              ? gt`Inspect processes, resource use, and logs on this environment.`
-              : gt`Inspect processes, resource use, and logs on one environment at a time.`
+              ? gt`See what Tess is running and how much it uses on this machine.`
+              : gt`See what Tess is running and how much it uses, one machine at a time.`
           }
           control={
             <Button
@@ -2512,7 +2550,7 @@ export function MaintenanceSettingsPanel() {
               size="sm"
               variant="outline"
             >
-              <T>View diagnostics</T>
+              <T>Check health</T>
             </Button>
           }
         />
@@ -2522,6 +2560,7 @@ export function MaintenanceSettingsPanel() {
 }
 
 export function AboutSettingsPanel() {
+  const dev = useClientSettings((settings) => settings.interfaceMode) === "dev";
   const setting = useSearchableSetting();
   const gt = useGT();
   const primaryPolicy = usePrimaryManagedPolicy();
@@ -2529,11 +2568,15 @@ export function AboutSettingsPanel() {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   return (
     <SettingsPageContainer>
-      <SettingsSection id="about" title={gt`App`}>
+      <SettingsSection
+        id="about"
+        title={gt`This app`}
+        description={gt`Your version and where to get Tess.`}
+      >
         {primaryPolicy ? (
           <SettingsRow
             title={gt`Organization`}
-            description={gt`This environment is managed by ${{ organization: primaryPolicy.organization }}. Some settings and features follow its policy.`}
+            description={gt`This machine is managed by ${{ organization: primaryPolicy.organization }}. Some settings and features follow its rules.`}
             control={
               primaryPolicy.supportUrl ? (
                 <Button
@@ -2556,7 +2599,7 @@ export function AboutSettingsPanel() {
             <SettingsRow
               id={setting("app-version").id}
               title={<AboutVersionTitle />}
-              description={gt`Current version of the application.`}
+              description={gt`Your current version.`}
             />
           </>
         )}
@@ -2572,12 +2615,21 @@ export function AboutSettingsPanel() {
             }
           />
         )}
+        <SettingsRow
+          title={gt`Watch the intro again`}
+          description={gt`Replay Tess's opening scene.`}
+          control={
+            <Button size="sm" variant="outline" render={<Link to="/intro" />}>
+              <T context="verb, plays a video">Watch</T>
+            </Button>
+          }
+        />
       </SettingsSection>
 
-      <SettingsSection id="legal" title={gt`Legal`}>
+      {dev ? <SettingsSection id="legal" title={gt`Legal`} description={gt`Licenses and credits.`}>
         <SettingsRow
           {...setting("open-source-licenses")}
-          description={gt`Notices for dependencies, assets, and optional tools used by Tess.`}
+          description={gt`Credits and licenses for the software and assets Tess is built with.`}
           control={
             <Button
               render={<Link to="/settings/open-source-licenses" />}
@@ -2588,7 +2640,7 @@ export function AboutSettingsPanel() {
             </Button>
           }
         />
-      </SettingsSection>
+      </SettingsSection> : null}
     </SettingsPageContainer>
   );
 }

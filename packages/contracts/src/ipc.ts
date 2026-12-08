@@ -1118,7 +1118,37 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
+export interface DesktopPresenceScreenAction {
+  readonly action: string;
+  readonly at: string;
+  readonly x?: number;
+  readonly y?: number;
+}
+
+export interface DesktopPresenceState {
+  readonly needsYou: boolean;
+  readonly boardActive: boolean;
+  readonly realScreenActive: boolean;
+  readonly onboardingActive: boolean;
+  readonly introActive: boolean;
+  readonly voiceState: string;
+  readonly muted: boolean;
+  readonly screenTask?: string | null;
+  readonly screenNow?: string | null;
+  readonly screenAction?: DesktopPresenceScreenAction | null;
+}
+
+export type DesktopPresenceAction = "stop-all" | "toggle-mute" | "reveal";
+
 export interface DesktopBridge {
+  previewPresenceGlow?: () => Promise<void>;
+  setPresenceState?: (state: DesktopPresenceState) => Promise<void>;
+  getPresenceState?: () => Promise<DesktopPresenceState>;
+  onPresenceState?: (listener: (state: DesktopPresenceState) => void) => () => void;
+  presenceAction?: (action: DesktopPresenceAction) => Promise<void>;
+  onPresenceAction?: (listener: (action: DesktopPresenceAction) => void) => () => void;
+  resizePresenceOrb?: (size: number) => Promise<void>;
+  setPresenceGlowInteractive?: (interactive: boolean) => Promise<void>;
   getAppBranding: () => DesktopAppBranding | null;
   getDatabaseMigrationProgress?: () => Promise<DatabaseMigrationProgress | null>;
   /** `null` until the desktop host has read the login shell's environment; ask again later. */

@@ -1247,10 +1247,12 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               updateRequiredNotices={updateRequiredNotices}
               emptyLabel={
                 selectedInstanceId === "favorites" && !isSearching
-                  ? gt`No favorites yet`
+                  ? gt`No favorites yet. Star a model to keep it here.`
                   : workspaceModelsScanning
                     ? gt`Searching project models...`
-                    : gt`No models found`
+                    : isSearching
+                      ? gt`No models match your search.`
+                      : gt`No models available. Set up a provider in Settings.`
               }
               onRequestClose={onRequestClose}
               onOpenProviderSetup={onOpenProviderSetup}

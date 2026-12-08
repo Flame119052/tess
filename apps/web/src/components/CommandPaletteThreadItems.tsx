@@ -41,6 +41,7 @@ import type { SidebarThreadSummary } from "../types";
 import { buildThreadActionItems, ITEM_ICON_CLASS } from "./CommandPalette.logic";
 import { useEnvironmentLookups, useProjectLookups } from "./CommandPaletteLookups";
 import { ThreadCommandSubtitle } from "./ThreadCommandSubtitle";
+import { useTessVoice } from "./tess/TessVoiceStrip";
 import {
   ThreadRowLeadingStatus,
   ThreadRowTrailingStatus,
@@ -124,7 +125,18 @@ function useThreadActionItems(input: {
   const { activeThread, runThread } = input;
   const messages = useMessages();
   const gt = useGT();
-  const threads = useVisibleThreadShells();
+  const allThreads = useVisibleThreadShells();
+  const tess = useTessVoice();
+  const tessThreadKey = tess?.coordinatorThreadRef
+    ? scopedThreadKey(tess.coordinatorThreadRef)
+    : null;
+  const threads =
+    tessThreadKey === null
+      ? allThreads
+      : allThreads.filter(
+          (thread) =>
+            scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) !== tessThreadKey,
+        );
   const { environments } = useEnvironments();
   const { projectEnvironmentLocationById } = useEnvironmentLookups();
   const providerEntryByEnvironmentAndInstanceId = useProviderEntryByEnvironmentAndInstanceId();

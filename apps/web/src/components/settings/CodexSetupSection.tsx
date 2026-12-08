@@ -145,10 +145,10 @@ export function CodexSetupSection(props: CodexSetupSectionProps) {
                 </T>
               </>
             ) : (
-              gt`Connected with your Codex CLI.`
+              gt`Using the Codex already on this device.`
             )
           ) : existingChecking ? (
-            gt`Checking your Codex CLI...`
+            gt`Checking Codex...`
           ) : props.provider?.installed ? (
             existingSummary.headline
           ) : (
@@ -190,7 +190,7 @@ export function CodexSetupSection(props: CodexSetupSectionProps) {
               disabled={props.existingCliDisabled}
               onClick={() => props.onModeChange("existing")}
             >
-              <T>Use existing CLI</T>
+              <T>Use the Codex already installed</T>
             </Button>
           ) : null
         }
@@ -465,7 +465,7 @@ function ManagedCodexSetup({
     setError(
       handoffQuery.data?.phase === "auth"
         ? (handoffQuery.data.state.message ?? gt`ChatGPT sign-in could not finish. Try again.`)
-        : gt`ChatGPT sign-in on the primary environment was interrupted. Try again.`,
+        : gt`ChatGPT sign-in on your main device was interrupted. Try again.`,
     );
     setHandoff(null);
   }
@@ -725,7 +725,7 @@ function ManagedCodexSetup({
     !handoff && auth?.phase === "waiting" && url ? (
       <div className="flex w-full flex-col gap-3 text-xs leading-relaxed text-muted-foreground">
         <p>
-          <T>If sign-in doesn't return to Tess, paste the URL from the final localhost page.</T>
+          <T>If sign-in doesn't return to Tess, paste the web address of the last page here.</T>
         </p>
         <form
           className="flex flex-col gap-2 sm:flex-row sm:items-center"
@@ -749,7 +749,7 @@ function ManagedCodexSetup({
               aria-label={gt`ChatGPT sign-in redirect URL`}
               type="password"
               autoComplete="off"
-              placeholder={gt`Paste the URL from the sign-in tab`}
+              placeholder={gt`Paste the web address from the sign-in tab`}
               value={callbackUrl}
               maxLength={16_384}
               disabled={pending || readOnly}
@@ -953,7 +953,7 @@ function ManagedCodexSetup({
                 disabled={readOnly || busy || existingCliDisabled}
                 onClick={() => onModeChange("existing")}
               >
-                <T>Use existing CLI</T>
+                <T>Use the Codex already installed</T>
               </Button>
             ) : null
           }
@@ -1082,7 +1082,7 @@ function ManagedCodexSetup({
                     disabled={readOnly || busy}
                     onClick={() => onModeChange("existing")}
                   >
-                    <T>Use existing CLI</T>
+                    <T>Use the Codex already installed</T>
                   </Button>
                 ) : null}
               </>
@@ -1134,27 +1134,27 @@ export function CodexManagedRuntimeFields({
   return (
     <>
       <SettingsRow
-        title={gt`Binary path`}
+        title={gt`Program location`}
         description={gt`Selected by Tess.`}
         control={
           <div className="w-full sm:w-80">
             <Input
-              aria-label={gt`Codex binary path`}
+              aria-label={gt`Codex program location`}
               value={executablePath}
               title={executablePath}
-              placeholder={installation.error ? gt`Could not read runtime path` : gt`Not installed`}
+              placeholder={installation.error ? gt`Could not find it` : gt`Not installed`}
               disabled
             />
           </div>
         }
       />
       <SettingsRow
-        title={gt`CODEX_HOME path`}
-        description={gt`Shared Codex config, sessions, and state.`}
+        title={gt`Codex data folder`}
+        description={gt`Where Codex keeps its settings and history.`}
         control={
           <div className="w-full sm:w-80">
             <Input
-              aria-label={gt`Codex home path`}
+              aria-label={gt`Codex data folder`}
               value={provider?.runtimePaths?.homePath ?? ""}
               title={provider?.runtimePaths?.homePath}
               placeholder={gt({ context: "path cannot be read" })`Unavailable`}
@@ -1164,16 +1164,16 @@ export function CodexManagedRuntimeFields({
         }
       />
       <SettingsRow
-        title={gt`Shadow home path`}
+        title={gt`Separate account folder`}
         description={
           provider?.runtimePaths?.shadowHomePath
-            ? gt`Account-specific home sharing the Codex state above.`
-            : gt`This instance uses the shared Codex home directly.`
+            ? gt`A separate folder for this account's sign-in. Everything else is shared.`
+            : gt`This account uses the main Codex folder.`
         }
         control={
           <div className="w-full sm:w-80">
             <Input
-              aria-label={gt`Codex shadow home path`}
+              aria-label={gt`Codex separate account folder`}
               value={provider?.runtimePaths?.shadowHomePath ?? ""}
               title={provider?.runtimePaths?.shadowHomePath ?? undefined}
               placeholder={

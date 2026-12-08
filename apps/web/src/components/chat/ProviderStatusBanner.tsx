@@ -130,8 +130,12 @@ export function getProviderStatusMessage(
   return status.status === "ready"
     ? resolve(msg("No models are available for this provider."))
     : status.status === "error"
-      ? resolve(msg`${{ provider: providerName }} provider is unavailable.`)
-      : resolve(msg`${{ provider: providerName }} provider has limited availability.`);
+      ? resolve(
+          msg`${{ provider: providerName }} isn't available right now. Try Refresh, or pick another model.`,
+        )
+      : resolve(
+          msg`${{ provider: providerName }} is running with limits right now. Some models may not work.`,
+        );
 }
 
 export const ProviderStatusBanner = memo(function ProviderStatusBanner({
@@ -174,12 +178,12 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
   const isUnauthenticated = status.status === "error" && status.auth.status === "unauthenticated";
   const incompatible = getIncompatibleVersion(status);
   const title = isUnauthenticated
-    ? gt`${{ provider: providerName }} is unauthenticated`
+    ? gt`Sign in to ${{ provider: providerName }}`
     : incompatible
       ? incompatible.status === "broken"
         ? gt`${{ provider: providerName }} ${{ version: status.version ?? "" }} is known to be broken`
         : gt`${{ provider: providerName }} ${{ version: status.version ?? "" }} is unsupported`
-      : gt`${{ provider: providerName }} provider status`;
+      : gt`${{ provider: providerName }} needs attention`;
   const message = incompatible?.message ?? getProviderStatusMessage(status, messages);
   const isWarning =
     incompatible?.status !== "broken" && (status.status === "warning" || incompatible !== null);

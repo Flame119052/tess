@@ -446,6 +446,32 @@ function collectWhenIdentifiersFromNode(
   }
 }
 
+const WHEN_VARIABLE_LABELS: Readonly<Record<string, string>> = {
+  terminalFocus: msg("Terminal focused"),
+  terminalOpen: msg("Terminal open"),
+  previewOpen: msg("Preview open"),
+  composerEmpty: msg("Message box empty"),
+  isWeb: msg("Web app"),
+  isDesktop: msg("Desktop app"),
+  true: msg("Always"),
+  false: msg("Never"),
+};
+
+export function whenVariableLabel(identifier: string, resolve: MessageResolver = m): string {
+  const known = WHEN_VARIABLE_LABELS[identifier];
+  if (known) return resolve(known);
+  const words = identifier.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+export function describeWhenExpression(expression: string, resolve: MessageResolver = m): string {
+  return expression
+    .replace(/[A-Za-z_][A-Za-z0-9_.]*/g, (identifier) => whenVariableLabel(identifier, resolve))
+    .replace(/\s*&&\s*/g, ` ${resolve(msg("and"))} `)
+    .replace(/\s*\|\|\s*/g, ` ${resolve(msg("or"))} `)
+    .replace(/!\s*/g, `${resolve(msg("not"))} `);
+}
+
 export function isKnownWhenVariable(identifier: string): boolean {
   return KNOWN_WHEN_VARIABLES.has(identifier);
 }

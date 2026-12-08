@@ -77,6 +77,7 @@ export {
   listTessRuntimeProactiveSuggestions,
   listTessRuntimeSessions,
   pauseTessRuntimeActivity,
+  setTessRuntimeActivityEnabled,
   pinTessRuntimeMemory,
   previewTessRuntimeContext,
   readTessRuntimeSession,

@@ -260,6 +260,9 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --color-diff-deletion-foreground: var(--diff-deletion-foreground);
   --color-info-foreground: var(--info-foreground);
   --color-info: var(--info);
+  --color-tess-ember: var(--tess-ember);
+  --color-tess-lake: var(--tess-lake);
+  --color-tess-medic: var(--tess-medic);
   --color-guest: var(--guest);
   --color-guest-foreground: var(--guest-foreground);
   --color-guest-surface: var(--guest-surface);
@@ -726,13 +729,13 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   :root {
     /* Keep the original T3 Code artwork palettes as the defaults. Built-in
        themes override them with their own pigments in the components layer. */
-    --stage-art-top: oklch(0.782169 0.123386 240.226);
-    --stage-art-mid: oklch(0.616111 0.195824 259.735);
-    --stage-art-bottom: oklch(0.441553 0.232394 265.474);
-    --stage-art-highlight: oklch(0.951597 0.037289 215.482);
-    --stage-art-secondary: oklch(0.794668 0.12136 235.46);
-    --stage-art-tertiary: oklch(0.678991 0.170261 275.365);
-    --stage-art-line: oklch(0.959666 0.029238 218.179);
+    --stage-art-top: oklch(0.58 0.1 72);
+    --stage-art-mid: oklch(0.4 0.065 190);
+    --stage-art-bottom: oklch(0.25 0.04 215);
+    --stage-art-highlight: oklch(0.91 0.07 88);
+    --stage-art-secondary: oklch(0.72 0.09 190);
+    --stage-art-tertiary: oklch(0.67 0.12 65);
+    --stage-art-line: oklch(0.94 0.04 90);
     --stage-art-celeste-highlight: oklch(0.968763 0.045822 196.42);
     --stage-art-celeste-secondary: oklch(0.827395 0.126071 211.26);
     --stage-art-violet-highlight: oklch(0.895381 0.053248 286.447);
@@ -752,9 +755,9 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     --stage-night-sparkle: oklch(0.880867 0.057747 269.011);
 
     @variant dark {
-      --stage-art-top: oklch(0.581473 0.149124 256.9);
-      --stage-art-mid: oklch(0.456509 0.159377 261.945);
-      --stage-art-bottom: oklch(0.291327 0.136578 267.649);
+      --stage-art-top: oklch(0.48 0.085 72);
+      --stage-art-mid: oklch(0.32 0.055 190);
+      --stage-art-bottom: oklch(0.2 0.035 215);
     }
   }
 
@@ -1211,6 +1214,11 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --ring: var(--primary);
   --destructive-foreground: var(--error-foreground);
   --info: var(--color-blue-500);
+  /* Tess identity: lamplight on dark water at night. Ember is her accent,
+     lake her calm, medic the color of things that need you. */
+  --tess-ember: oklch(0.62 0.14 58);
+  --tess-lake: oklch(0.55 0.06 205);
+  --tess-medic: oklch(0.58 0.16 22);
   --info-foreground: var(--color-blue-700);
   /* Messages from a guest link, and the sidebar Request status. */
   --guest: var(--color-fuchsia-500);
@@ -1273,6 +1281,9 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     --success-foreground: var(--color-emerald-400);
     --warning-foreground: var(--color-amber-400);
     --warning-surface: color-mix(in srgb, var(--warning) 16%, transparent);
+    --tess-ember: oklch(0.8 0.12 70);
+    --tess-lake: oklch(0.74 0.06 200);
+    --tess-medic: oklch(0.7 0.14 22);
     --update-foreground: var(--color-blue-400);
     --sidebar: var(--card);
     --sidebar-control-surface: var(--muted);
@@ -2797,4 +2808,1014 @@ code {
 
 .messages-timeline-scroll:focus-visible {
   outline: none;
+}
+
+@layer components {
+  .font-tess-display {
+    font-family: ui-serif, "New York", "Iowan Old Style", Georgia, serif;
+    letter-spacing: -0.01em;
+  }
+  /* The mark mirrored under itself: lamplight over water. */
+  .tess-reflection {
+    transform: scaleY(-1);
+    opacity: 0.18;
+    mask-image: linear-gradient(to bottom, transparent 30%, black);
+  }
+  .tess-prologue-still {
+    background: linear-gradient(to bottom, #07080a 0%, #0c1a1f 58%, #07080a 100%);
+  }
+  .tess-prologue-card {
+    background: color-mix(in srgb, black 55%, transparent);
+    backdrop-filter: blur(16px);
+    border: 1px solid color-mix(in srgb, white 12%, transparent);
+  }
+
+  .tess-mark {
+    position: relative;
+    display: inline-flex;
+    flex-shrink: 0;
+    overflow: visible;
+    border-radius: 9999px;
+    isolation: isolate;
+  }
+  .tess-mark > span {
+    position: absolute;
+    inset: 0;
+    border-radius: 9999px;
+    pointer-events: none;
+  }
+  .tess-mark-halo {
+    inset: -38%;
+    background:
+      radial-gradient(circle at 44% 40%, rgba(255, 196, 110, 0.5) 0%, transparent 44%),
+      radial-gradient(circle at 60% 62%, rgba(94, 234, 212, 0.42) 0%, transparent 48%),
+      radial-gradient(circle, rgba(255, 214, 150, 0.16) 0%, transparent 64%);
+    filter: blur(3px);
+    opacity: 0.95;
+  }
+  .tess-mark-mass {
+    inset: 2%;
+    background:
+      radial-gradient(circle at 46% 42%, rgba(255, 238, 200, 0.95) 0%, rgba(255, 196, 110, 0.72) 22%, transparent 52%),
+      radial-gradient(circle at 62% 64%, rgba(94, 234, 212, 0.66) 0%, rgba(45, 212, 191, 0.28) 34%, transparent 62%),
+      radial-gradient(circle at 36% 62%, rgba(244, 179, 99, 0.5) 0%, transparent 55%),
+      radial-gradient(circle, rgba(255, 180, 100, 0.22) 0%, transparent 72%);
+    filter: blur(0.4px) saturate(1.15);
+    opacity: 1;
+    mask-image: radial-gradient(circle, black 34%, transparent 70%);
+    -webkit-mask-image: radial-gradient(circle, black 34%, transparent 70%);
+  }
+  .tess-mark-core {
+    inset: 36%;
+    background: radial-gradient(circle at 48% 44%, rgba(10, 10, 14, 0.72) 0%, rgba(10, 10, 14, 0.28) 55%, transparent 82%);
+    filter: blur(1px);
+    opacity: 0.85;
+  }
+  .tess-mark-wisp {
+    filter: blur(1.5px);
+    mix-blend-mode: screen;
+    opacity: 0.9;
+  }
+  .tess-mark-wisp-gold {
+    inset: 14% 30% 44% 6%;
+    border-radius: 60% 40% 55% 45%;
+    background: radial-gradient(ellipse at center, rgba(255, 224, 170, 0.85) 0%, transparent 68%);
+    transform-origin: 72% 78%;
+  }
+  .tess-mark-wisp-teal {
+    inset: 44% 4% 8% 36%;
+    border-radius: 45% 60% 40% 62%;
+    background: radial-gradient(ellipse at center, rgba(159, 255, 239, 0.72) 0%, transparent 70%);
+    transform-origin: 28% 22%;
+  }
+  .tess-mark-wisp-violet {
+    inset: 30% 30% 34% 30%;
+    background: radial-gradient(ellipse at center, rgba(167, 139, 250, 0.34) 0%, transparent 70%);
+    opacity: 0.65;
+  }
+  .tess-mark-ember {
+    inset: auto;
+    top: -4%;
+    right: -4%;
+    width: 22%;
+    height: 22%;
+    background: radial-gradient(circle, #fecaca 0%, var(--tess-medic, #ef4444) 46%, transparent 74%);
+    box-shadow: 0 0 8px color-mix(in srgb, var(--tess-medic, #ef4444) 82%, transparent);
+  }
+  .tess-mark-needs .tess-mark-mass {
+    background:
+      radial-gradient(circle at 46% 42%, rgba(255, 210, 190, 0.95) 0%, rgba(239, 100, 68, 0.66) 24%, transparent 54%),
+      radial-gradient(circle at 62% 64%, rgba(94, 234, 212, 0.5) 0%, transparent 60%),
+      radial-gradient(circle, rgba(239, 68, 68, 0.3) 0%, transparent 72%);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .tess-mark-mass {
+      animation: tess-mark-breathe 10s ease-in-out infinite;
+    }
+    .tess-mark-halo {
+      animation: tess-mark-breathe 10s ease-in-out infinite reverse;
+    }
+    .tess-mark-wisp-gold {
+      animation: tess-mark-drift-a 23s linear infinite;
+    }
+    .tess-mark-wisp-teal {
+      animation: tess-mark-drift-b 29s linear infinite;
+    }
+    .tess-mark-working .tess-mark-mass {
+      animation-duration: 5s;
+    }
+    .tess-mark-enter {
+      animation: tess-mark-enter 1.4s ease-out both;
+    }
+  }
+  @keyframes tess-mark-breathe {
+    0%, 100% { opacity: 0.82; transform: scale(0.985); }
+    50% { opacity: 1; transform: scale(1.02); }
+  }
+  @keyframes tess-mark-drift-a {
+    from { transform: rotate(0deg) translateX(4%) rotate(0deg); }
+    to { transform: rotate(360deg) translateX(4%) rotate(-360deg); }
+  }
+  @keyframes tess-mark-drift-b {
+    from { transform: rotate(360deg) translateX(5%) rotate(-360deg); }
+    to { transform: rotate(0deg) translateX(5%) rotate(0deg); }
+  }
+  @keyframes tess-mark-enter {
+    from { opacity: 0; filter: blur(6px); transform: scale(0.8); }
+    to { opacity: 1; filter: blur(0); transform: scale(1); }
+  }
+
+  .tess-mark-orbit {
+    position: absolute;
+    inset: -13%;
+    width: 126%;
+    height: 126%;
+    overflow: visible;
+    pointer-events: none;
+  }
+  .tess-mark-orbit-back {
+    z-index: -1;
+    opacity: 0.82;
+    filter: drop-shadow(0 0 1.5px rgba(255, 214, 150, 0.75));
+  }
+  .tess-mark-orbit-mid {
+    opacity: 0.6;
+    filter: drop-shadow(0 0 1.2px rgba(94, 234, 212, 0.65));
+  }
+  .tess-mark-orbit-front {
+    opacity: 0.92;
+    filter: drop-shadow(0 0 1.8px rgba(255, 226, 168, 0.85)) drop-shadow(0 0 4px rgba(94, 234, 212, 0.35));
+  }
+  .tess-mark-orbit g {
+    transform-box: view-box;
+    transform-origin: 50% 50%;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .tess-mark-orbit-spin-a {
+      animation: tess-mark-precess-a 34s linear infinite;
+    }
+    .tess-mark-orbit-spin-b {
+      animation: tess-mark-precess-b 26s linear infinite;
+    }
+    .tess-mark-orbit-spin-c {
+      animation: tess-mark-precess-c 44s linear infinite;
+    }
+    .tess-mark-orbit-front {
+      animation: tess-mark-orbit-breath 10s ease-in-out infinite;
+    }
+    .tess-mark-working .tess-mark-orbit-spin-b {
+      animation-duration: 11s;
+    }
+    .tess-mark-working .tess-mark-orbit-spin-a {
+      animation-duration: 15s;
+    }
+  }
+  @keyframes tess-mark-precess-a {
+    from { transform: rotate(0deg) scaleY(1); }
+    50% { transform: rotate(180deg) scaleY(0.86); }
+    to { transform: rotate(360deg) scaleY(1); }
+  }
+  @keyframes tess-mark-precess-b {
+    from { transform: rotate(360deg) scaleY(1); }
+    50% { transform: rotate(180deg) scaleY(1.12); }
+    to { transform: rotate(0deg) scaleY(1); }
+  }
+  @keyframes tess-mark-precess-c {
+    from { transform: rotate(0deg) scaleY(0.92); }
+    50% { transform: rotate(-180deg) scaleY(1.05); }
+    to { transform: rotate(-360deg) scaleY(0.92); }
+  }
+  @keyframes tess-mark-orbit-breath {
+    0%, 100% { opacity: 0.72; }
+    50% { opacity: 1; }
+  }
+
+  .tess-mark-glass {
+    inset: 9% 13% 38% 13%;
+    border-radius: 58% 42% 52% 48% / 62% 56% 44% 38%;
+    background:
+      radial-gradient(ellipse 62% 46% at 40% 22%, rgba(255, 252, 240, 0.6) 0%, rgba(255, 236, 196, 0.2) 42%, transparent 70%);
+    filter: blur(0.6px);
+    mix-blend-mode: screen;
+    opacity: 0.66;
+  }
+  .tess-mark-caustic {
+    inset: 52% 16% 8% 22%;
+    border-radius: 50%;
+    background:
+      radial-gradient(ellipse 70% 34% at 58% 78%, rgba(94, 234, 212, 0.34) 0%, rgba(255, 214, 150, 0.12) 48%, transparent 74%);
+    filter: blur(1.6px);
+    mix-blend-mode: screen;
+    opacity: 0.7;
+  }
+  .tess-mark-shimmer {
+    inset: auto;
+    width: 9%;
+    height: 9%;
+    border-radius: 9999px;
+    background: radial-gradient(circle, rgba(255, 246, 220, 0.95) 0%, rgba(159, 255, 239, 0.4) 46%, transparent 72%);
+    filter: blur(0.8px);
+    mix-blend-mode: screen;
+  }
+  .tess-mark-shimmer-a {
+    top: 24%;
+    left: 20%;
+  }
+  .tess-mark-shimmer-b {
+    bottom: 22%;
+    right: 18%;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .tess-mark-shimmer-a {
+      animation: tess-mark-shimmer 7.3s ease-in-out infinite;
+    }
+    .tess-mark-shimmer-b {
+      animation: tess-mark-shimmer 7.3s ease-in-out infinite 3.65s;
+    }
+    .tess-mark-orbit-back {
+      animation: tess-mark-parallax-back 34s ease-in-out infinite;
+    }
+    .tess-mark-orbit-front {
+      animation: tess-mark-orbit-breath 10s ease-in-out infinite, tess-mark-parallax-front 26s ease-in-out infinite;
+    }
+  }
+  @keyframes tess-mark-shimmer {
+    0%, 100% { opacity: 0; transform: scale(0.6); }
+    42% { opacity: 0; transform: scale(0.7); }
+    50% { opacity: 0.95; transform: scale(1.15); }
+    58% { opacity: 0; transform: scale(0.7); }
+  }
+  @keyframes tess-mark-parallax-back {
+    0%, 100% { transform: translate(0.5%, -0.5%); }
+    50% { transform: translate(-1%, 1%); }
+  }
+  @keyframes tess-mark-parallax-front {
+    0%, 100% { transform: translate(-0.75%, 0.75%); }
+    50% { transform: translate(1.25%, -1%); }
+  }
+
+  @keyframes tess-prologue-in {
+    from {
+      opacity: 0;
+      filter: blur(8px);
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      filter: blur(0);
+      transform: translateY(0);
+    }
+  }
+  .tess-orb-canvas {
+    display: block;
+    background: transparent;
+  }
+  .tess-orb-fallback {
+    position: relative;
+    display: block;
+    border-radius: 9999px;
+    background:
+      radial-gradient(circle at 35% 28%, rgb(255 222 160 / 92%) 0 6%, transparent 22%),
+      radial-gradient(
+        circle at 50% 48%,
+        var(--tess-ember) 0 20%,
+        rgb(74 30 12 / 88%) 48%,
+        rgb(3 18 24 / 96%) 72%
+      ),
+      radial-gradient(circle at 50% 50%, rgb(4 20 27) 0 70%, transparent 71%);
+    box-shadow:
+      0 0 42px color-mix(in srgb, var(--tess-ember) 34%, transparent),
+      0 30px 80px color-mix(in srgb, var(--tess-lake) 18%, transparent),
+      inset -18px -22px 44px rgb(0 0 0 / 55%),
+      inset 14px 14px 34px rgb(255 198 112 / 16%);
+  }
+  .tess-orb-fallback::after {
+    content: "";
+    position: absolute;
+    inset: 12%;
+    border-radius: inherit;
+    background:
+      radial-gradient(
+        ellipse at 50% 82%,
+        color-mix(in srgb, var(--tess-lake) 52%, transparent) 0 8%,
+        transparent 44%
+      ),
+      conic-gradient(
+        from 140deg,
+        transparent 0 18%,
+        color-mix(in srgb, var(--tess-lake) 46%, transparent) 27%,
+        transparent 39%,
+        transparent 100%
+      );
+    mix-blend-mode: screen;
+    opacity: 0.74;
+  }
+  .tess-orb-fallback-listening,
+  .tess-orb-fallback-standby {
+    box-shadow:
+      0 0 50px color-mix(in srgb, var(--tess-lake) 38%, transparent),
+      0 30px 80px color-mix(in srgb, var(--tess-lake) 20%, transparent),
+      inset -18px -22px 44px rgb(0 0 0 / 55%),
+      inset 14px 14px 34px rgb(255 198 112 / 16%);
+  }
+  .tess-orb-fallback-muted {
+    filter: saturate(0.38) brightness(0.58);
+  }
+  .tess-orb-needs {
+    box-shadow:
+      0 0 52px color-mix(in srgb, var(--tess-medic) 44%, transparent),
+      0 30px 80px color-mix(in srgb, var(--tess-lake) 16%, transparent),
+      inset -18px -22px 44px rgb(0 0 0 / 55%),
+      inset 14px 14px 34px rgb(255 198 112 / 16%);
+  }
+  .tess-orb-mini {
+    position: relative;
+    display: inline-block;
+    flex-shrink: 0;
+    background: transparent;
+  }
+  .tess-orb-mini-listening,
+  .tess-orb-mini-standby,
+  .tess-orb-mini-thinking,
+  .tess-orb-mini-speaking {
+    filter: drop-shadow(0 0 4px color-mix(in srgb, var(--tess-lake) 55%, transparent));
+  }
+  .tess-orb-mini-muted {
+    filter: saturate(0.3) brightness(0.62);
+  }
+  .tess-orb-mini-needs {
+    filter: drop-shadow(0 0 4px color-mix(in srgb, var(--tess-medic) 65%, transparent));
+  }
+  .tess-app-shell {
+    background:
+      radial-gradient(
+        ellipse at 18% 0%,
+        color-mix(in srgb, var(--tess-ember) 5%, transparent) 0,
+        transparent 34%
+      ),
+      radial-gradient(
+        ellipse at 92% 100%,
+        color-mix(in srgb, var(--tess-lake) 7%, transparent) 0,
+        transparent 42%
+      ),
+      var(--background);
+  }
+  .tess-app-shell [data-slot="sidebar-inset"] {
+    background:
+      radial-gradient(
+        circle at 8% 24%,
+        color-mix(in srgb, var(--tess-ember) 24%, transparent) 0 0.16rem,
+        transparent 5.5rem
+      ),
+      radial-gradient(
+        circle at 88% 20%,
+        color-mix(in srgb, var(--tess-ember) 20%, transparent) 0 0.14rem,
+        transparent 4.8rem
+      ),
+      radial-gradient(
+        circle at 72% 78%,
+        color-mix(in srgb, var(--tess-lake) 20%, transparent) 0 0.12rem,
+        transparent 5.2rem
+      ),
+      radial-gradient(
+        ellipse at 78% 8%,
+        color-mix(in srgb, var(--tess-ember) 12%, transparent) 0,
+        transparent 34%
+      ),
+      radial-gradient(
+        ellipse at 18% 92%,
+        color-mix(in srgb, var(--tess-lake) 14%, transparent) 0,
+        transparent 44%
+      ),
+      linear-gradient(
+        to bottom,
+        color-mix(in srgb, var(--background) 92%, var(--tess-lake) 8%),
+        var(--background) 42%,
+        color-mix(in srgb, var(--background) 94%, black 6%)
+      ) !important;
+  }
+  :root {
+    --tess-ambient-base: #f7f8f5;
+    --tess-ambient-bottom: #edf4f2;
+    --tess-rail-ink: #f9faf8;
+    --tess-composer-ink: #fdfefe;
+    --tess-glass-line: rgb(35 57 55 / 14%);
+    --tess-composer-radius: 1.75rem;
+  }
+  .dark {
+    --tess-ambient-base: #07090c;
+    --tess-ambient-bottom: #071315;
+    --tess-rail-ink: #0a1117;
+    --tess-composer-ink: #1b292f;
+    --tess-glass-line: rgb(195 237 230 / 14%);
+  }
+  .tess-app-shell:has([data-tess-home-shell], [data-tess-chat-shell]) {
+    background:
+      radial-gradient(ellipse at 55% 12%, color-mix(in srgb, var(--tess-ember) 9%, transparent), transparent 47%),
+      radial-gradient(ellipse at 68% 78%, color-mix(in srgb, var(--tess-lake) 9%, transparent), transparent 64%),
+      linear-gradient(170deg, var(--tess-ambient-base) 32%, var(--tess-ambient-bottom));
+  }
+  .tess-app-shell [data-slot="sidebar-inset"]:is([data-tess-home-shell], :has([data-tess-chat-shell])) {
+    background: transparent !important;
+    box-shadow: none;
+  }
+  .tess-display-title {
+    font-family: ui-serif, "New York", "Iowan Old Style", Georgia, serif;
+    font-size: var(--text-3xl);
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+  }
+  [data-tess-simple] [data-chat-header] h2 > span {
+    font-family: ui-serif, "New York", "Iowan Old Style", Georgia, serif;
+    font-size: var(--text-lg);
+    font-weight: 400;
+    line-height: 1.3;
+  }
+  [data-tess-simple] .chat-markdown {
+    font-size: var(--text-base);
+    line-height: 1.7;
+  }
+  .tess-composer-pill {
+    border: 1px solid var(--tess-glass-line);
+    border-radius: var(--tess-composer-radius);
+    background: color-mix(in srgb, var(--tess-composer-ink) 75%, transparent);
+    box-shadow: 0 10px 32px rgb(0 0 0 / 16%);
+    backdrop-filter: blur(14px);
+  }
+  .tess-app-shell [data-tess-chat-shell] [data-slot="composer-shell"] {
+    --chat-composer-glass-surface: var(--tess-composer-ink);
+    --chat-composer-outline: var(--tess-glass-line);
+    --chat-composer-highlight: transparent;
+  }
+  .tess-app-shell [data-tess-chat-shell] [data-slot="composer-shell"]::before,
+  .tess-app-shell [data-tess-chat-shell] [data-slot="composer-host"],
+  .tess-app-shell [data-tess-chat-shell] [data-slot="composer-host"]::before,
+  .tess-app-shell [data-tess-chat-shell] [data-chat-composer-main-surface] {
+    border-radius: var(--tess-composer-radius);
+  }
+  .tess-app-shell [data-tess-chat-shell] [data-slot="composer-host"] {
+    box-shadow: 0 10px 32px rgb(0 0 0 / 16%);
+  }
+  .tess-app-shell [data-tess-chat-shell] [data-slot="composer-context-strip"] {
+    backdrop-filter: none;
+  }
+  [data-tess-home-shell] .tess-stage {
+    background: transparent;
+  }
+  [data-tess-home-shell] .tess-stage::before {
+    animation: none;
+    opacity: 0.42;
+  }
+  [data-tess-home-shell] .tess-stage::after {
+    content: none;
+  }
+  .tess-setup-capsule {
+    margin-top: 0.75rem;
+    padding: 0.25rem 0.75rem;
+    border: 1px solid var(--tess-glass-line);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--tess-composer-ink) 55%, transparent);
+    color: var(--muted-foreground);
+    font-size: var(--text-xs);
+  }
+  .tess-surface-card {
+    background:
+      linear-gradient(
+        145deg,
+        color-mix(in srgb, var(--tess-ember) 4%, transparent),
+        transparent 32%,
+        color-mix(in srgb, var(--tess-lake) 5%, transparent)
+      ),
+      color-mix(in srgb, black 34%, transparent) !important;
+    border-color: color-mix(in srgb, white 10%, transparent);
+    box-shadow:
+      0 18px 56px rgb(0 0 0 / 26%),
+      inset 0 1px 0 color-mix(in srgb, white 4%, transparent);
+    backdrop-filter: blur(18px) saturate(1.08);
+  }
+  .tess-app-shell [data-app-sidebar],
+  [data-workspace-area="settings-nav"] {
+    border-inline-end-color: transparent !important;
+  }
+  .tess-app-shell [data-app-sidebar] [data-sidebar="sidebar"],
+  [data-workspace-area="settings-nav"] {
+    background: linear-gradient(
+      100deg,
+      color-mix(in srgb, var(--tess-rail-ink) 84%, transparent),
+      color-mix(in srgb, var(--tess-rail-ink) 49%, transparent)
+    ) !important;
+    box-shadow: 10px 0 28px rgb(0 0 0 / 7%);
+    backdrop-filter: blur(10px);
+  }
+  .tess-app-shell [data-app-sidebar] [data-slot="sidebar-menu-button"],
+  [data-workspace-area="settings-nav"] [data-slot="sidebar-menu-button"] {
+    font-weight: 400;
+  }
+
+  .tess-modal-stage {
+    background:
+      radial-gradient(
+        ellipse at 78% 0%,
+        color-mix(in srgb, var(--tess-ember) 11%, transparent) 0,
+        transparent 36%
+      ),
+      radial-gradient(
+        ellipse at 12% 100%,
+        color-mix(in srgb, var(--tess-lake) 12%, transparent) 0,
+        transparent 44%
+      ),
+      var(--background);
+  }
+  .tess-modal-stage h1 {
+    font-family: ui-serif, "New York", "Iowan Old Style", Georgia, serif;
+    letter-spacing: -0.01em;
+  }
+
+  .tess-app-shell [data-slot="sidebar-inset"] h1 {
+    font-family: ui-serif, "New York", "Iowan Old Style", Georgia, serif;
+    letter-spacing: -0.01em;
+  }
+  .tess-app-shell [data-tess-chat-shell],
+  .tess-app-shell [data-tess-chat-shell] [data-chat-header],
+  .tess-app-shell [data-tess-conversation] {
+    background: transparent !important;
+  }
+
+  .tess-stage {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    background:
+      radial-gradient(
+        ellipse at 50% 24%,
+        color-mix(in srgb, var(--tess-ember) 11%, transparent) 0,
+        transparent 35%
+      ),
+      radial-gradient(
+        ellipse at 50% 82%,
+        color-mix(in srgb, var(--tess-lake) 14%, transparent) 0,
+        transparent 42%
+      ),
+      linear-gradient(to bottom, #010203 0%, #031115 55%, #010507 100%);
+  }
+  .tess-stage::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background:
+      radial-gradient(
+        circle at 12% 42%,
+        color-mix(in srgb, var(--tess-ember) 54%, transparent) 0 0.28rem,
+        transparent 1.8rem
+      ),
+      radial-gradient(
+        circle at 28% 36%,
+        color-mix(in srgb, var(--tess-ember) 42%, transparent) 0 0.2rem,
+        transparent 1.5rem
+      ),
+      radial-gradient(
+        circle at 71% 39%,
+        color-mix(in srgb, var(--tess-ember) 48%, transparent) 0 0.24rem,
+        transparent 1.7rem
+      ),
+      radial-gradient(
+        circle at 88% 45%,
+        color-mix(in srgb, var(--tess-ember) 44%, transparent) 0 0.18rem,
+        transparent 1.4rem
+      ),
+      radial-gradient(
+        circle at 52% 33%,
+        color-mix(in srgb, var(--tess-lake) 28%, transparent) 0 0.18rem,
+        transparent 1.6rem
+      );
+    opacity: 0.7;
+  }
+  .tess-stage::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
+    height: 38%;
+    z-index: -1;
+    background:
+      linear-gradient(to bottom, transparent 0, rgb(2 12 16 / 70%) 12%, rgb(0 3 5 / 96%) 100%),
+      repeating-linear-gradient(
+        to bottom,
+        transparent 0 0.7rem,
+        color-mix(in srgb, var(--tess-lake) 9%, transparent) 0.75rem,
+        transparent 0.82rem
+      ),
+      radial-gradient(
+        ellipse at 50% 0%,
+        color-mix(in srgb, var(--tess-ember) 18%, transparent) 0,
+        transparent 58%
+      );
+  }
+
+  .tess-prologue-css-scene {
+    overflow: hidden;
+    background:
+      radial-gradient(
+        ellipse at 50% 43%,
+        color-mix(in srgb, var(--tess-lake) 18%, transparent) 0,
+        transparent 34%
+      ),
+      linear-gradient(to bottom, #010204 0%, #031116 54%, #010608 100%);
+  }
+  .tess-prologue-css-scene::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background:
+      radial-gradient(
+        circle at 10% 43%,
+        rgb(255 167 72 / 72%) 0 0.18rem,
+        rgb(255 167 72 / 18%) 0.45rem,
+        transparent 2.6rem
+      ),
+      radial-gradient(
+        circle at 24% 40%,
+        rgb(255 177 86 / 58%) 0 0.14rem,
+        rgb(255 177 86 / 14%) 0.4rem,
+        transparent 2.2rem
+      ),
+      radial-gradient(
+        circle at 38% 44%,
+        rgb(255 167 72 / 62%) 0 0.17rem,
+        rgb(255 167 72 / 16%) 0.45rem,
+        transparent 2.4rem
+      ),
+      radial-gradient(
+        circle at 62% 41%,
+        rgb(255 177 86 / 56%) 0 0.15rem,
+        rgb(255 177 86 / 14%) 0.42rem,
+        transparent 2.2rem
+      ),
+      radial-gradient(
+        circle at 78% 43%,
+        rgb(255 167 72 / 64%) 0 0.18rem,
+        rgb(255 167 72 / 15%) 0.48rem,
+        transparent 2.5rem
+      ),
+      radial-gradient(
+        circle at 86% 42%,
+        rgb(255 177 86 / 52%) 0 0.14rem,
+        rgb(255 177 86 / 13%) 0.38rem,
+        transparent 2rem
+      ),
+      linear-gradient(to bottom, transparent 42%, rgb(1 5 7 / 86%) 43%, transparent 46%);
+    opacity: 0.86;
+  }
+  .tess-prologue-css-scene::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
+    height: 56%;
+    background:
+      radial-gradient(ellipse at 10% 0%, rgb(255 139 36 / 24%) 0, transparent 18%),
+      radial-gradient(ellipse at 38% 0%, rgb(255 139 36 / 22%) 0, transparent 17%),
+      radial-gradient(ellipse at 78% 0%, rgb(255 139 36 / 23%) 0, transparent 18%),
+      radial-gradient(
+        ellipse at 50% 0%,
+        color-mix(in srgb, var(--tess-lake) 18%, transparent) 0,
+        transparent 52%
+      ),
+      linear-gradient(to bottom, rgb(4 25 31 / 66%), rgb(0 2 4 / 96%) 84%);
+    filter: blur(0.4px);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .tess-prologue-css-scene::before {
+      animation: tess-lanterns-drift 18s ease-in-out infinite alternate;
+    }
+    .tess-prologue-css-scene::after {
+      animation: tess-water-shimmer 9s ease-in-out infinite alternate;
+    }
+  }
+
+  .tess-caption-line {
+    text-shadow: 0 0 24px rgb(0 0 0 / 80%);
+  }
+  .tess-home-card {
+    background: color-mix(in srgb, black 42%, transparent);
+    border-color: color-mix(in srgb, white 10%, transparent);
+    box-shadow: 0 18px 60px rgb(0 0 0 / 24%);
+    backdrop-filter: blur(18px);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .tess-stage::before {
+      animation: tess-lanterns-drift 18s ease-in-out infinite alternate;
+    }
+    .tess-stage::after {
+      animation: tess-water-shimmer 9s ease-in-out infinite alternate;
+    }
+    .tess-orb-fallback-listening,
+    .tess-orb-fallback-speaking,
+    .tess-orb-fallback-thinking {
+      animation: tess-orb-breathe 2.8s ease-in-out infinite;
+    }
+    .tess-orb-mini-thinking,
+    .tess-orb-mini-speaking {
+      animation: tess-orb-mini-pulse 1.8s ease-in-out infinite;
+    }
+    .tess-stage-orb-in {
+      animation: tess-stage-orb-in 1.2s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+    }
+    .tess-intro-orb-rise {
+      animation: tess-intro-orb-rise 5.8s cubic-bezier(0.16, 0.8, 0.2, 1) 0.3s both;
+    }
+    .tess-intro-orb-depart {
+      animation: tess-intro-orb-depart 620ms cubic-bezier(0.4, 0, 0.2, 1) both;
+    }
+    .tess-stagger-in {
+      animation: tess-prologue-in 700ms ease-out both;
+      animation-delay: calc(var(--stagger-index, 0) * 85ms);
+    }
+    .tess-stage,
+    .tess-modal-stage,
+    [data-tess-chat-shell] {
+      animation: tess-route-in 160ms ease-out both;
+    }
+  }
+  @keyframes tess-route-in {
+    from {
+      opacity: 0;
+      transform: translate3d(0, 4px, 0);
+    }
+    to {
+      opacity: 1;
+      transform: translate3d(0, 0, 0);
+    }
+  }
+  @keyframes tess-lanterns-drift {
+    from {
+      transform: translate3d(-0.7rem, 0, 0);
+      opacity: 0.55;
+    }
+    to {
+      transform: translate3d(0.7rem, -0.35rem, 0);
+      opacity: 0.82;
+    }
+  }
+  @keyframes tess-water-shimmer {
+    from {
+      background-position:
+        0 0,
+        0 0,
+        0 0;
+    }
+    to {
+      background-position:
+        0 0,
+        0 0.55rem,
+        0 0;
+    }
+  }
+  @keyframes tess-orb-breathe {
+    0%,
+    100% {
+      transform: scale(1);
+    }
+    50% {
+      transform: scale(1.025);
+    }
+  }
+  @keyframes tess-orb-mini-pulse {
+    0%,
+    100% {
+      transform: scale(1);
+    }
+    50% {
+      transform: scale(1.12);
+    }
+  }
+  @keyframes tess-stage-orb-in {
+    from {
+      opacity: 0;
+      filter: blur(14px);
+      transform: translateY(24px) scale(0.86);
+    }
+    to {
+      opacity: 1;
+      filter: blur(0);
+      transform: translateY(0) scale(1);
+    }
+  }
+  @keyframes tess-intro-orb-rise {
+    from {
+      opacity: 0;
+      filter: blur(16px);
+      transform: translate(-50%, 34vh) scale(0.68);
+    }
+    42% {
+      opacity: 1;
+    }
+    to {
+      opacity: 1;
+      filter: blur(0);
+      transform: translate(-50%, 0) scale(1);
+    }
+  }
+  @keyframes tess-intro-orb-depart {
+    to {
+      opacity: 0.25;
+      filter: blur(2px);
+      transform: translate(-38vw, -34vh) scale(0.12);
+    }
+  }
+}
+
+/* Onboarding uses finite transitions; continuous light is drawn on the animation frame clock. */
+@keyframes tess-cinema-caption {
+  from { opacity: 0; transform: translateY(14px); filter: blur(5px); }
+  to { opacity: 1; transform: translateY(0); filter: blur(0); }
+}
+@keyframes tess-conversation-arrive {
+  from { opacity: 0; transform: translateY(35px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes tess-cinema-timeline {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tess-cinema-caption { animation: tess-cinema-caption 1s ease-out both; }
+  .tess-conversation-arrive { animation: tess-conversation-arrive 1.1s cubic-bezier(0.16, 1, 0.3, 1) both; }
+  .tess-cinema-timeline { animation: tess-cinema-timeline 30s linear both; }
+}
+
+
+@keyframes tess-setup-previous {
+  0% { opacity: 0; transform: translateY(18px); filter: blur(4px); }
+  35% { opacity: .42; }
+  100% { opacity: .16; transform: translateY(-12px); filter: blur(1px); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tess-setup-previous { animation: tess-setup-previous 3.8s ease-out both; animation-delay: var(--line-delay, 0s); }
+}
+[data-tess-setup] {
+  --primary: var(--tess-ember);
+  --primary-foreground: #08110f;
+  --ring: var(--tess-ember);
+}
+[data-tess-setup] [data-slot="button"] {
+  border-color: rgba(255, 218, 154, 0.18);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.055);
+  color: rgba(255, 255, 255, 0.86);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 0 0 rgba(255,190,92,0);
+  backdrop-filter: blur(18px) saturate(1.3);
+}
+[data-tess-setup] [data-slot="button"]:hover:not(:disabled) {
+  border-color: rgba(255, 207, 133, 0.52);
+  background: rgba(255, 196, 105, 0.12);
+  color: white;
+  box-shadow: 0 0 24px rgba(255, 190, 92, 0.18), inset 0 1px 0 rgba(255,255,255,.1);
+}
+[data-tess-setup] [data-slot="button"][aria-pressed="true"] {
+  border-color: rgba(255, 214, 143, 0.66);
+  background: linear-gradient(135deg, rgba(255, 198, 105, 0.22), rgba(45, 212, 191, 0.1));
+  box-shadow: 0 0 28px rgba(255, 190, 92, 0.24), inset 0 0 18px rgba(255, 211, 143, 0.08);
+}
+[data-tess-setup] [data-slot="switch"][data-checked] {
+  background: linear-gradient(90deg, rgba(255,190,92,.86), rgba(45,212,191,.72));
+  box-shadow: 0 0 18px rgba(255,190,92,.24);
+}
+[data-tess-setup] input,
+[data-tess-setup] textarea {
+  border-radius: 18px;
+  background: rgba(255,255,255,.045);
+}
+
+@keyframes tess-awakening-halo {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.72); }
+  24% { opacity: .48; transform: translate(-50%, -50%) scale(.92); }
+  43%, 53%, 63%, 73% { opacity: .95; transform: translate(-50%, -50%) scale(1.06); }
+  47%, 57%, 67% { opacity: .5; transform: translate(-50%, -50%) scale(.96); }
+  82% { opacity: .72; }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(1.18); }
+}
+@keyframes tess-awakening-word {
+  0% { opacity: 0; transform: translate(calc(-50% + var(--word-x)), calc(-50% + var(--word-y))) scale(0.9); filter: blur(5px); }
+  18%, 42% { opacity: 0.9; filter: blur(0); }
+  68% { opacity: .72; transform: translate(calc(-50% + var(--word-mid-x, 0vw)), calc(-50% + var(--word-mid-y, 0vh))) scale(.68); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(0.12); filter: blur(7px); }
+}
+@keyframes tess-awakening-depart {
+  0%, 88% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  92% { opacity: 1; transform: translate(-50%, -50%) scale(1.12); }
+  100% { opacity: 0; transform: translate(calc(-50% - 38vw), calc(-50% - 34vh)) scale(0.15); }
+}
+@keyframes tess-awakening-still {
+  0%, 15% { opacity: 0; }
+  30%, 70% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tess-awakening-word {
+    animation: tess-awakening-word 2.3s cubic-bezier(0.4, 0, 0.2, 1) both;
+    animation-delay: var(--word-delay);
+    text-shadow: 0 0 12px rgba(255, 211, 143, 0.5), 0 0 26px rgba(45, 212, 191, 0.22);
+  }
+  .tess-awakening-orb { animation: tess-awakening-depart 5.6s ease-in-out both; }
+  .tess-awakening-halo {
+    animation: tess-awakening-halo 5.6s ease-in-out both;
+    background: radial-gradient(circle, rgba(255, 218, 154, 0.18) 0%, rgba(45, 212, 191, 0.08) 35%, transparent 68%);
+    box-shadow: 0 0 110px rgba(255, 190, 92, 0.16), 0 0 150px rgba(45, 212, 191, 0.1);
+    filter: blur(10px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tess-awakening-word { opacity: 0; }
+  .tess-awakening-orb { animation: tess-awakening-still 5.6s ease-in-out both; transform: translate(-50%, -50%); }
+  .tess-awakening-halo { opacity: 0.35; box-shadow: inset 0 0 44px rgba(255, 207, 139, 0.1); transform: translate(-50%, -50%); }
+}
+
+/* TessMark voice-loop states: the orb/sidebar state input the tess/voice-loop branch drives. */
+.tess-mark-listening .tess-mark-mass {
+  animation-duration: 4s;
+  filter: saturate(1.1) brightness(1.06) hue-rotate(-12deg);
+}
+.tess-mark-listening {
+  filter: drop-shadow(0 0 calc(var(--tess-mark-size, 20px) * 0.28) rgb(94 234 212 / 0.28));
+}
+.tess-mark-addressed .tess-mark-mass {
+  filter: brightness(1.14) saturate(1.12);
+}
+.tess-mark-thinking .tess-mark-orbit-spin-a,
+.tess-mark-thinking .tess-mark-orbit-spin-b {
+  animation-duration: 3.2s;
+}
+.tess-mark-speaking .tess-mark-mass {
+  animation-duration: 2.4s;
+  filter: brightness(1.08);
+}
+.tess-mark-interrupted .tess-mark-mass {
+  animation: none;
+  filter: brightness(0.72) saturate(0.8);
+}
+.tess-mark-interrupted .tess-mark-orbit-spin-a,
+.tess-mark-interrupted .tess-mark-orbit-spin-b {
+  animation-play-state: paused;
+  opacity: 0.5;
+}
+.tess-mark-muted .tess-mark-mass,
+.tess-mark-muted .tess-mark-orbit-back,
+.tess-mark-muted .tess-mark-orbit-front {
+  opacity: 0.38;
+  filter: saturate(0.4);
+}
+.tess-mark-slash {
+  position: absolute;
+  left: 12%;
+  top: 48%;
+  width: 76%;
+  height: max(1.5px, 7%);
+  border-radius: 999px;
+  background: rgb(226 232 240 / 0.85);
+  transform: rotate(-38deg);
+  box-shadow: 0 0 6px rgb(0 0 0 / 0.45);
+}
+@media (prefers-reduced-motion: reduce) {
+  .tess-mark-thinking .tess-mark-orbit-spin-a,
+  .tess-mark-thinking .tess-mark-orbit-spin-b {
+    animation-duration: 12s;
+  }
+}
+
+/* TessMark gradient stops (moved out of SVG attrs for the no-raw-colors lint). */
+.tess-stop-1 { stop-color: #ffd9a0; stop-opacity: 0.95; }
+.tess-stop-2 { stop-color: #5eead4; stop-opacity: 0.85; }
+.tess-stop-3 { stop-color: #ffd9a0; stop-opacity: 0.35; }
+.tess-stop-4 { stop-color: #9fffef; stop-opacity: 0.8; }
+.tess-stop-5 { stop-color: #ffd9a0; stop-opacity: 0.6; }
+.tess-stop-6 { stop-color: #5eead4; stop-opacity: 0.3; }
+.tess-stop-7 { stop-color: #5eead4; stop-opacity: 0.9; }
+.tess-stop-8 { stop-color: #ffe4b0; stop-opacity: 0.95; }
+.tess-stop-9 { stop-color: #5eead4; stop-opacity: 0.4; }
+.tess-mark-filament-glow {
+  stroke-width: 3.4;
+  opacity: 0.35;
+  filter: blur(1.6px);
 }

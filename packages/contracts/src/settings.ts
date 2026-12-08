@@ -100,6 +100,7 @@ import {
   TessRuntimeConfigPatch,
   TessConnectorConfig,
 } from "./tessRuntime.ts";
+import { ComputerUseMode } from "./computerUse.ts";
 import {
   DisabledSkills,
   DisabledSkillsProjectOverride,
@@ -124,6 +125,9 @@ export const DEFAULT_SIDEBAR_PROJECT_SORT_ORDER: SidebarProjectSortOrder = "upda
 export const SidebarThreadSortOrder = Schema.Literals(["updated_at", "created_at"]);
 export type SidebarThreadSortOrder = typeof SidebarThreadSortOrder.Type;
 const DEFAULT_SIDEBAR_THREAD_SORT_ORDER: SidebarThreadSortOrder = "updated_at";
+
+export const InterfaceMode = Schema.Literals(["dev", "simple"]);
+export type InterfaceMode = typeof InterfaceMode.Type;
 
 export const SidebarProjectGroupingMode = Schema.Literals([
   "repository",
@@ -619,6 +623,12 @@ export const ClientSettingsSchema = Schema.Struct({
   sidebarRowLayout: Schema.Record(Schema.String, Schema.Array(Schema.String)).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  interfaceMode: InterfaceMode.pipe(Schema.withDecodingDefault(Effect.succeed("dev" as const))),
+  tessScreenControlGlowEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  tessBackgroundOrbEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  tessBackgroundOrbSize: Schema.Literals(["small", "medium"]).pipe(
+    Schema.withDecodingDefault(Effect.succeed("small" as const)),
+  ),
   sidebarWorkingShelfEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   sidebarProjectGroupingMode: SidebarProjectGroupingMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_PROJECT_GROUPING_MODE)),
@@ -655,6 +665,10 @@ export const ClientSettingsSchema = Schema.Struct({
     ),
   ),
   speechCorrectionWord: SpeechCorrectionCue.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  // Legacy device copy read once by the Tess owner-settings migration; the server value is live.
+  tessUserName: Schema.String.check(Schema.isMaxLength(120)).pipe(
+    Schema.withDecodingDefault(Effect.succeed("")),
+  ),
   tessVoiceHudEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   tessWakeWordEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   tessWakeWordSensitivity: WakeWordSensitivity.pipe(
@@ -1580,6 +1594,10 @@ export const ServerSettings = Schema.Struct({
   tessOwnerSettingsMigrationRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).pipe(
     Schema.withDecodingDefault(Effect.succeed(0)),
   ),
+  /** How Tess addresses her owner in conversation and instructions. Empty means no preference. */
+  tessUserName: Schema.String.check(Schema.isMaxLength(120)).pipe(
+    Schema.withDecodingDefault(Effect.succeed("")),
+  ),
   tessSettingsReplayReceipts: Schema.optionalKey(TessSettingsReplayReceipts),
   tessEnvironmentOverrides: TessEnvironmentOverrides.pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
@@ -1603,6 +1621,16 @@ export const ServerSettings = Schema.Struct({
   ),
   tessConnectors: Schema.Array(TessConnectorConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  /** Computer-use surfaces Tess may not start; agents and the UI both route through this. */
+  tessComputerUseDisabledModes: Schema.Array(ComputerUseMode).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  /** Apps Tess may never drive through real-screen control, matched by app name or bundle id. */
+  tessComputerUseBlockedApps: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefault(
+      Effect.succeed(["Keychain Access", "1Password", "Bitwarden", "Passwords"]),
+    ),
   ),
   // Vocabulary shared by everyone who dictates in a project; it lives with the project's environment.
   speechProjectCustomWords: SpeechCustomWords.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
@@ -2114,6 +2142,7 @@ export const ServerSettingsPatch = Schema.Struct({
   tessOwnerSettingsMigrationRevision: Schema.optionalKey(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   ),
+  tessUserName: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(120))),
   tessEnvironmentOverrides: Schema.optionalKey(TessEnvironmentOverrides),
   tessVoiceHudEnabled: Schema.optionalKey(Schema.Boolean),
   tessWakeWordEnabled: Schema.optionalKey(Schema.Boolean),
@@ -2124,6 +2153,8 @@ export const ServerSettingsPatch = Schema.Struct({
   tessModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   tessModelPlacement: Schema.optionalKey(TessModelPlacementSettingsPatch),
   tessConnectors: Schema.optionalKey(Schema.Array(TessConnectorConfig)),
+  tessComputerUseDisabledModes: Schema.optionalKey(Schema.Array(ComputerUseMode)),
+  tessComputerUseBlockedApps: Schema.optionalKey(Schema.Array(Schema.String)),
   speechProjectCustomWords: Schema.optionalKey(SpeechCustomWords),
   speechPostProcessingModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   projectAgentBrowserAccessOverrides: Schema.optionalKey(
@@ -2406,6 +2437,10 @@ export const ClientSettingsPatch = Schema.Struct({
   threadDetailsItems: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
   threadDetailsOrder: Schema.optionalKey(Schema.Array(Schema.String)),
   sidebarRowLayout: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String))),
+  interfaceMode: Schema.optionalKey(InterfaceMode),
+  tessScreenControlGlowEnabled: Schema.optionalKey(Schema.Boolean),
+  tessBackgroundOrbEnabled: Schema.optionalKey(Schema.Boolean),
+  tessBackgroundOrbSize: Schema.optionalKey(Schema.Literals(["small", "medium"])),
   sidebarWorkingShelfEnabled: Schema.optionalKey(Schema.Boolean),
   sidebarProjectGroupingMode: Schema.optionalKey(SidebarProjectGroupingMode),
   sidebarProjectGroupingOverrides: Schema.optionalKey(
@@ -2425,6 +2460,7 @@ export const ClientSettingsPatch = Schema.Struct({
   speechRemoveFillerWords: Schema.optionalKey(Schema.Boolean),
   speechPostProcessingPrompt: Schema.optionalKey(SpeechPostProcessingPromptSettings),
   speechCorrectionWord: Schema.optionalKey(SpeechCorrectionCue),
+  tessUserName: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(120))),
   tessVoiceHudEnabled: Schema.optionalKey(Schema.Boolean),
   tessWakeWordEnabled: Schema.optionalKey(Schema.Boolean),
   tessWakeWordSensitivity: Schema.optionalKey(WakeWordSensitivity),
