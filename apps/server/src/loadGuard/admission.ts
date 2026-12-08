@@ -78,6 +78,8 @@ export function gradeLoad(signals: LoadSignals): LoadGrade {
 
 export interface Waiter {
   readonly since: number;
+  /** Arrival number: first come, first served even when two arrive in the same millisecond. */
+  readonly order: number;
   readonly reason: LoadGuardReason;
   readonly lastAskedAt: number;
 }

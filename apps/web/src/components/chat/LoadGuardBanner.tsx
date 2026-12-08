@@ -19,15 +19,17 @@ import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 export function loadGuardReasonLabel(reason: LoadGuardReason, resolve: MessageResolver = m) {
   switch (reason) {
     case "memory":
-      return resolve(msg("Memory is running low."));
+      return resolve(msg("Memory is running low. It starts when the load drops."));
     case "swap":
-      return resolve(msg("The Mac is swapping memory to disk."));
+      return resolve(
+        msg("This machine is swapping memory to disk. It starts when the load drops."),
+      );
     case "cpu":
-      return resolve(msg("The processor is busy."));
+      return resolve(msg("The processor is busy. It starts when the load drops."));
     case "io":
-      return resolve(msg("The disk is busy."));
+      return resolve(msg("The disk is busy. It starts when the load drops."));
     case "eventLoop":
-      return resolve(msg("T3 Code is slow to respond."));
+      return resolve(msg("T3 Code is slow to respond. It starts when the load drops."));
   }
 }
 
@@ -41,21 +43,22 @@ export function useLoadGuardBannerItem(
     loadGuardHeldRun(states.get(environmentId), threadId),
   );
   const startNow = useAtomCommand(serverEnvironment.loadGuardStartNow);
+  const allowed = useAtomValue(serverEnvironment.loadGuardStartNow.permissionAtom(environmentId));
   if (held === undefined) return null;
   return {
     id: `load-guard:${held.runId}`,
     variant: "warning",
     group: "environment",
     icon: <HourglassIcon aria-hidden="true" />,
-    title: resolve(msg("Queued: this Mac is busy")),
-    description: `${loadGuardReasonLabel(held.reason, resolve)} ${resolve(msg("It starts when the load drops."))}`,
-    actions: (
+    title: resolve(msg("Queued: this machine is busy")),
+    description: loadGuardReasonLabel(held.reason, resolve),
+    actions: allowed ? (
       <StartNowButton
         runId={held.runId}
         onStart={(runId) => startNow({ environmentId, input: { runId } })}
         resolve={resolve}
       />
-    ),
+    ) : undefined,
   };
 }
 

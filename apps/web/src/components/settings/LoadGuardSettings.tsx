@@ -51,11 +51,9 @@ export function LoadGuardSettingsRow() {
           value={mixed ? null : choice}
           onValueChange={(value) => {
             if (value === "off") {
-              updateSettings({ loadGuard: { ...settings.loadGuard, enabled: false } });
+              updateSettings({ loadGuard: { enabled: false } });
             } else if (value === "severe" || value === "elevated") {
-              updateSettings({
-                loadGuard: { ...settings.loadGuard, enabled: true, pauseAt: value },
-              });
+              updateSettings({ loadGuard: { enabled: true, pauseAt: value } });
             }
           }}
         >

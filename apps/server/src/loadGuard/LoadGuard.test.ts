@@ -9,6 +9,7 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { DeepPartial } from "@t3tools/shared/Struct";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
@@ -197,3 +198,50 @@ it("reads swap use from sysctl output", () => {
   );
   assert.strictEqual(LoadGuard.parseSwapUsedBytes("nothing"), null);
 });
+
+it.effect("serves runs that arrive in the same millisecond in arrival order", () =>
+  withGuard({}, (pressure, guard) =>
+    Effect.gen(function* () {
+      yield* Ref.set(pressure, SEVERE_MEMORY);
+      yield* resample;
+      assert.strictEqual(yield* guard.request(first), "hold");
+      assert.strictEqual(yield* guard.request(second), "hold");
+      yield* Ref.set(pressure, CALM_HOST_PRESSURE);
+      yield* resample;
+      assert.strictEqual(yield* guard.request(second), "hold");
+      assert.strictEqual(yield* guard.request(first), "admit");
+    }),
+  ),
+);
+
+it.effect("keeps a run's place and wait through a stall longer than the stale limit", () =>
+  withGuard({ loadGuard: { maxWaitMinutes: 20 } }, (pressure, guard) =>
+    Effect.gen(function* () {
+      yield* Ref.set(pressure, SEVERE_MEMORY);
+      yield* resample;
+      assert.strictEqual(yield* guard.request(first), "hold");
+      yield* TestClock.adjust("19 minutes");
+      assert.strictEqual(yield* guard.request(first), "hold");
+      yield* TestClock.adjust("2 minutes");
+      assert.strictEqual(yield* guard.request(first), "admit");
+    }),
+  ),
+);
+
+it.effect("forgets a run that was stopped while it waited", () =>
+  withGuard({}, (pressure, guard) =>
+    Effect.gen(function* () {
+      yield* Ref.set(pressure, SEVERE_MEMORY);
+      yield* resample;
+      const waiting = yield* guard.awaitAdmission(first).pipe(Effect.forkChild);
+      yield* TestClock.adjust("4 seconds");
+      assert.strictEqual((yield* guard.state).held.length, 1);
+      yield* Fiber.interrupt(waiting);
+      assert.deepStrictEqual((yield* guard.state).held, []);
+      assert.isFalse(yield* guard.startNow(first.runId));
+      yield* Ref.set(pressure, CALM_HOST_PRESSURE);
+      yield* resample;
+      assert.strictEqual(yield* guard.request(second), "admit");
+    }),
+  ),
+);

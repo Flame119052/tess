@@ -31,8 +31,10 @@ import {
 
 const SAMPLE_INTERVAL = Duration.seconds(10);
 // Waiters ask again every few seconds; one not heard from for this long has ended elsewhere.
-const WAITER_STALE_MS = 45_000;
+const WAITER_STALE_MS = 15_000;
 const ADMITTED_MEMORY_MS = 15 * 60_000;
+// A stalled server cannot ask for a while, so a dropped waiter keeps its place in line this long.
+const PLACE_MEMORY_MS = 60 * 60_000;
 const SWAP_WINDOW_MS = 60_000;
 
 export interface LoadGuardRequest {
@@ -52,6 +54,8 @@ export interface LoadGuardService {
   readonly awaitAdmission: (input: LoadGuardRequest) => Effect.Effect<void>;
   /** Why this thread's run is waiting or would wait for the machine; null when it would start. Changes nothing. */
   readonly holdReason: (threadId: ThreadId) => Effect.Effect<LoadGuardReason | null>;
+  /** Forgets a run that will not start after all, such as one that was stopped while waiting. */
+  readonly release: (runId: RunId) => Effect.Effect<void>;
   /** Lets one waiting run start despite the load; false when it is not waiting. */
   readonly startNow: (runId: RunId) => Effect.Effect<boolean>;
 }
@@ -64,6 +68,7 @@ export class LoadGuard extends Context.Reference<LoadGuardService>("t3/loadGuard
     request: () => Effect.succeed("admit" as const),
     awaitAdmission: () => Effect.void,
     holdReason: () => Effect.succeed(null),
+    release: () => Effect.void,
     startNow: () => Effect.succeed(false),
   }),
 }) {}
@@ -101,6 +106,11 @@ const make = Effect.gen(function* () {
     eventLoopStallMs: null,
   });
   const waiters = new Map<RunId, Waiter & { readonly threadId: ThreadId }>();
+  const places = new Map<
+    RunId,
+    { readonly since: number; readonly order: number; readonly seenAt: number }
+  >();
+  let arrivals = 0;
   const forced = new Set<RunId>();
   const admitted = new Map<RunId, number>();
   let lastAdmittedAt: number | null = null;
@@ -108,7 +118,7 @@ const make = Effect.gen(function* () {
 
   const heldRuns = (): ReadonlyArray<LoadGuardHeldRun> =>
     [...waiters.entries()]
-      .toSorted(([, left], [, right]) => left.since - right.since)
+      .toSorted(([, left], [, right]) => left.order - right.order)
       .map(([runId, waiter]) => ({
         threadId: waiter.threadId,
         runId,
@@ -133,6 +143,9 @@ const make = Effect.gen(function* () {
   const pruneWaiters = (now: number) => {
     for (const [runId, waiter] of waiters) {
       if (now - waiter.lastAskedAt > WAITER_STALE_MS) waiters.delete(runId);
+    }
+    for (const [runId, place] of places) {
+      if (now - place.seenAt > PLACE_MEMORY_MS) places.delete(runId);
     }
     for (const [runId, at] of admitted) {
       if (now - at > ADMITTED_MEMORY_MS) admitted.delete(runId);
@@ -206,6 +219,7 @@ const make = Effect.gen(function* () {
     const finish = (verdict: "admit" | "hold") => publish().pipe(Effect.as(verdict));
     const admitNow = () => {
       waiters.delete(input.runId);
+      places.delete(input.runId);
       forced.delete(input.runId);
       admitted.set(input.runId, now);
       lastAdmittedAt = now;
@@ -213,9 +227,11 @@ const make = Effect.gen(function* () {
     };
     if (admitted.has(input.runId) || forced.has(input.runId)) return yield* admitNow();
     const grade = gradeLoad(yield* Ref.get(signals));
-    const own = waiters.get(input.runId);
+    const own = waiters.get(input.runId) ?? places.get(input.runId);
     const others = [...waiters.entries()].filter(([runId]) => runId !== input.runId);
-    const isOldestWaiter = others.every(([, waiter]) => waiter.since > (own?.since ?? now));
+    const isOldestWaiter = others.every(
+      ([, waiter]) => own !== undefined && waiter.order > own.order,
+    );
     const decide = () =>
       admits({
         now,
@@ -228,11 +244,15 @@ const make = Effect.gen(function* () {
       });
     if (!decide()) {
       if (input.exempt !== undefined && (yield* input.exempt)) return yield* admitNow();
-      const reason: LoadGuardReason = own?.reason ?? grade.reasons[0] ?? "memory";
+      const reason: LoadGuardReason =
+        waiters.get(input.runId)?.reason ?? grade.reasons[0] ?? "memory";
+      const place = own ?? { since: now, order: (arrivals += 1) };
+      places.set(input.runId, { since: place.since, order: place.order, seenAt: now });
       waiters.set(input.runId, {
         threadId: input.threadId,
-        since: own?.since ?? now,
-        reason,
+        since: place.since,
+        order: place.order,
+        reason: waiters.get(input.runId)?.reason ?? reason,
         lastAskedAt: now,
       });
       return yield* finish("hold");
@@ -240,10 +260,19 @@ const make = Effect.gen(function* () {
     return yield* admitNow();
   });
 
+  const release = Effect.fn("LoadGuard.release")(function* (runId: RunId) {
+    waiters.delete(runId);
+    places.delete(runId);
+    forced.delete(runId);
+    yield* publish();
+  });
+
   const awaitAdmission = Effect.fn("LoadGuard.awaitAdmission")(function* (input: LoadGuardRequest) {
-    while ((yield* request(input)) === "hold") {
-      yield* Effect.sleep("3 seconds");
-    }
+    yield* Effect.gen(function* () {
+      while ((yield* request(input)) === "hold") {
+        yield* Effect.sleep("3 seconds");
+      }
+    }).pipe(Effect.onInterrupt(() => release(input.runId)));
   });
 
   const holdReason = Effect.fn("LoadGuard.holdReason")(function* (threadId: ThreadId) {
@@ -278,6 +307,7 @@ const make = Effect.gen(function* () {
     request,
     awaitAdmission,
     holdReason,
+    release,
     startNow,
   });
 });
