@@ -799,6 +799,8 @@ export type TessRuntimeBrainModel = typeof TessRuntimeBrainModel.Type;
 export const TessRuntimeBrainProvider = Schema.Struct({
   instanceId: ProviderInstanceId,
   driverKind: Schema.String,
+  /** Plain-language label for `driverKind`; older servers omit it. */
+  driverLabel: Schema.optional(Schema.String),
   displayName: Schema.NullOr(Schema.String),
   enabled: Schema.Boolean,
   supported: Schema.Boolean,

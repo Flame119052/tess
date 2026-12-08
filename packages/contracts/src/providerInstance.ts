@@ -19,6 +19,44 @@ export type ProviderDriverKind = typeof ProviderDriverKind.Type;
 
 export const isProviderDriverKind = Schema.is(ProviderDriverKind);
 
+const DRIVER_KIND_LABELS: Readonly<Record<string, string>> = {
+  acpRegistry: "ACP registry",
+  antigravity: "Antigravity",
+  claudeAgent: "Claude Code",
+  codex: "Codex",
+  cursor: "Cursor",
+  devin: "Devin",
+  fx: "fx",
+  grok: "Grok",
+  kiro: "Kiro",
+  mistral: "Mistral",
+  muse: "Muse Code",
+  opencode: "OpenCode",
+  pi: "Pi",
+};
+
+const KIND_ACRONYMS = new Set(["acp", "cli", "mcp"]);
+
+/** A runtime or driver kind as plain words, including kinds this version does not know. */
+export function runtimeDriverKindLabel(kind: string): string {
+  const known = DRIVER_KIND_LABELS[kind];
+  if (known !== undefined) return known;
+  const words = kind
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_\-.]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (words.length === 0) return kind;
+  return words
+    .split(" ")
+    .map((word, index) => {
+      const lower = word.toLowerCase();
+      if (KIND_ACRONYMS.has(lower)) return lower.toUpperCase();
+      return index === 0 ? lower.charAt(0).toUpperCase() + lower.slice(1) : lower;
+    })
+    .join(" ");
+}
+
 export function nativeDriverForAcpRegistryAgent(agentId: unknown): "devin" | "mistral" | undefined {
   if (agentId === "devin") return "devin";
   if (agentId === "mistral" || agentId === "mistral-vibe") return "mistral";

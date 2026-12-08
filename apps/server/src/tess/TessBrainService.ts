@@ -1,6 +1,7 @@
 import {
   isSecretReference,
   resolveTessRuntimeRoleModel,
+  runtimeDriverKindLabel,
   TESS_DEFAULT_SUBSCRIPTION_MODEL,
   type TessRuntimeBrain,
   type TessRuntimeBrainCatalog,
@@ -171,6 +172,7 @@ const make = Effect.gen(function* () {
           return {
             instanceId: instance.instanceId,
             driverKind: instance.driverKind,
+            driverLabel: runtimeDriverKindLabel(instance.driverKind),
             displayName:
               instance.displayName ??
               (snapshot._tag === "Some" ? snapshot.value.displayName : undefined) ??
