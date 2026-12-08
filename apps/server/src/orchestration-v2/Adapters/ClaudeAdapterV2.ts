@@ -237,7 +237,10 @@ import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  interfaceModeInstructions,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import {
   mcpToolPresentation,
   normalizeMcpText,
@@ -3704,6 +3707,32 @@ const withClaudeAppContext = (
       ...message.message,
       content: [
         ...contextBlocks,
+        ...(typeof content === "string" ? [{ type: "text" as const, text: content }] : content),
+      ],
+    },
+  };
+};
+
+// Interface guidance is turn-varying, so it cannot live in the reused process's system prompt.
+const withClaudeTurnInstructions = (
+  message: SDKUserMessage,
+  instructionText: string,
+  reservation: Effect.Success<ReturnType<typeof reserveClaudePdfBudget>>,
+): SDKUserMessage => {
+  const content = message.message.content;
+  if (instructionText.length === 0 || (typeof content === "string" && content.startsWith("/"))) {
+    return message;
+  }
+  const blocks = [{ type: "text" as const, text: instructionText }];
+  const bytes = Buffer.byteLength(encodeClaudeJson(blocks));
+  reservation.budget.pending.bytes += bytes;
+  reservation.bytes += bytes;
+  return {
+    ...message,
+    message: {
+      ...message.message,
+      content: [
+        ...blocks,
         ...(typeof content === "string" ? [{ type: "text" as const, text: content }] : content),
       ],
     },
@@ -15339,12 +15368,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                       uuid: promptUuid,
                     }).pipe(
                       Effect.map((message) => {
-                        const withContext = withClaudeAppContext(
+                        const withInstructions = withClaudeTurnInstructions(
                           message,
+                          interfaceModeInstructions(turnInput.interfaceMode),
+                          pdfReservation,
+                        );
+                        const withContext = withClaudeAppContext(
+                          withInstructions,
                           unseenClaudeAppContext(appContext, delivered),
                           pdfReservation,
                         );
-                        appContextSent = withContext !== message;
+                        appContextSent = withContext !== withInstructions;
                         return withContext;
                       }),
                       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),

@@ -7,6 +7,15 @@ Link each PR you create, take over, or push to: link_pull_request, or link_pull_
 Use \`link_issue\` for issues you take on or file unless the user objects; skip ones you only read.
 </pull_request_linking>`;
 
+export const SIMPLE_INTERFACE_MODE_INSTRUCTIONS = `<interface_mode>
+The user is viewing Tess in Simple mode for this turn. Explain in plain language for a non-developer. Say what changed and what it means; avoid jargon, file paths, commands, and code unless the user asks for them.
+</interface_mode>`;
+
+/** Per-turn interface guidance; empty in Dev mode so existing instruction text is unchanged. */
+export function interfaceModeInstructions(interfaceMode: "dev" | "simple" | undefined): string {
+  return interfaceMode === "simple" ? SIMPLE_INTERFACE_MODE_INSTRUCTIONS : "";
+}
+
 /** Omit model and effort when the harness manages them dynamically. */
 export function buildRuntimeInstructions(runtime: {
   readonly harness: string;
@@ -17,6 +26,8 @@ export function buildRuntimeInstructions(runtime: {
   readonly pullRequestLinking?: boolean;
   /** Adds the folder list of a multi-folder thread. */
   readonly runtimePolicy?: Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "workspace"> | undefined;
+  /** The client interface mode for this turn. Absent means Dev mode. */
+  readonly interfaceMode?: "dev" | "simple" | undefined;
 }): string {
   const harness = toSingleLine(runtime.harness);
   const model = toSingleLine(runtime.model ?? "");
@@ -33,7 +44,13 @@ export function buildRuntimeInstructions(runtime: {
     runtime.pullRequestLinking === false
       ? runtimeInfo
       : `${runtimeInfo}\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`;
-  return [T3_CODE_PRECEDENCE_NOTE, linked, ...(workspace === "" ? [] : [workspace])].join("\n\n");
+  const interfaceMode = interfaceModeInstructions(runtime.interfaceMode);
+  return [
+    T3_CODE_PRECEDENCE_NOTE,
+    linked,
+    ...(workspace === "" ? [] : [workspace]),
+    ...(interfaceMode === "" ? [] : [interfaceMode]),
+  ].join("\n\n");
 }
 
 function toSingleLine(value: string): string {

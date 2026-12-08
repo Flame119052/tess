@@ -2,6 +2,7 @@ import type { OrchestrationV2HistoricalMessage } from "@t3tools/contracts";
 import {
   ChatAttachment,
   CheckpointId,
+  InterfaceMode,
   MessageId,
   ModelSelection,
   NodeId,
@@ -600,6 +601,8 @@ export interface ProviderAdapterV2TurnInput {
   readonly rootNodeId: NodeId;
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly message: ProviderAdapterV2TurnMessage;
+  /** The client interface mode for this turn. Absent means Dev mode. */
+  readonly interfaceMode?: InterfaceMode;
   /** Leading characters of `message.text` that are inline handoff context, not the user's words. */
   readonly inlineContextLength?: number;
   readonly modelSelection: ModelSelection;

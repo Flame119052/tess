@@ -2815,6 +2815,9 @@ export const layer: Layer.Layer<
             ? {}
             : { senderThreadId: message.senderThreadId }),
         },
+        ...(runningRun.interfaceMode === undefined
+          ? {}
+          : { interfaceMode: runningRun.interfaceMode }),
         modelSelection: run.modelSelection,
         runtimePolicy: resolvedRuntimePolicy,
       });

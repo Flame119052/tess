@@ -32,6 +32,7 @@ const toolInstructions = (tools: T3CodeToolAvailability): string =>
 
 export interface CodexRuntimeInfo {
   readonly model: string;
+  readonly interfaceMode?: "dev" | "simple" | undefined;
   readonly modelName?: string | undefined;
   readonly reasoningEffort?: string | undefined;
 }
