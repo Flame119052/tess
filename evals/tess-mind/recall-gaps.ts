@@ -291,6 +291,7 @@ const summary = {
   ownReplyPassing: rows.filter((r) => r.kind === "own-reply" && r.pass === true).length,
 };
 NodeFS.mkdirSync(values.out!, { recursive: true });
+// @effect-diagnostics-next-line globalDate:off -- a CLI script names its output file once.
 const file = NodePath.join(values.out!, `recall-gaps-${Date.now()}.json`);
 NodeFS.writeFileSync(file, JSON.stringify({ summary, rows }, null, 2));
 console.log(JSON.stringify({ summary, rows }, null, 2));
