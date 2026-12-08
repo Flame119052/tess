@@ -13,6 +13,7 @@ export type BrowserOptions = {
   executable?: string;
 };
 type Target = { targetId: string; type: string; url: string; title: string };
+type TabRefs = { refs: Map<string, number>; loaderId?: string };
 type AxNode = {
   nodeId: string;
   childIds?: string[];
@@ -124,6 +125,7 @@ export class TessBrowserManager {
   #session: string | undefined;
   #clearRefs: (() => void) | undefined;
   #refs = new Map<string, number>();
+  #tabRefs = new Map<string, TabRefs>();
   #contexts = new Map<string, string>();
   #launch: Promise<void> | undefined;
   #refSeq = 0;
@@ -265,6 +267,7 @@ export class TessBrowserManager {
     await this.#exited;
     this.#clearRefs?.();
     this.#refs.clear();
+    this.#tabRefs.clear();
     this.#contexts.clear();
     this.#target = this.#session = this.#child = undefined;
   }
@@ -288,11 +291,17 @@ export class TessBrowserManager {
     });
     const old = this.#session;
     this.#clearRefs?.();
-    this.#refs.clear();
+    const state: TabRefs = this.#tabRefs.get(id) ?? { refs: new Map<string, number>() };
+    this.#tabRefs.set(id, state);
+    this.#refs = state.refs;
     this.#target = id;
     this.#session = sessionId;
     this.#clearRefs = c.on("Page.frameNavigated", sessionId, (p) => {
-      if (!(p.frame as { parentId?: string }).parentId) this.#refs.clear();
+      const frame = p.frame as { parentId?: string; loaderId?: string };
+      if (!frame.parentId) {
+        if (state.loaderId !== undefined && state.loaderId !== frame.loaderId) state.refs.clear();
+        state.loaderId = frame.loaderId;
+      }
     });
     await Promise.all([
       c.send("Page.enable", {}, sessionId),
@@ -300,6 +309,14 @@ export class TessBrowserManager {
       c.send("Target.activateTarget", { targetId: id }),
       ...(old ? [c.send("Target.detachFromTarget", { sessionId: old }).catch(() => {})] : []),
     ]);
+    const { frameTree } = await c.send<{ frameTree: { frame: { loaderId: string } } }>(
+      "Page.getFrameTree",
+      {},
+      sessionId,
+    );
+    if (state.loaderId !== undefined && state.loaderId !== frameTree.frame.loaderId)
+      state.refs.clear();
+    state.loaderId = frameTree.frame.loaderId;
   }
   async newTab(url = "about:blank", { privateContext = false } = {}) {
     allowedUrl(url);
@@ -344,6 +361,7 @@ export class TessBrowserManager {
       });
       this.#contexts.delete(id);
     } else await this.#cdp().send("Target.closeTarget", { targetId: id });
+    this.#tabRefs.delete(id);
     // Chromium drops the target from Target.getTargets a beat after it
     // acknowledges the close, so wait for the tab to actually go away.
     const deadline = performance.now() + 5000;
