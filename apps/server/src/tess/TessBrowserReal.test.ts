@@ -18,6 +18,32 @@ const executable =
   );
 
 describe.skipIf(!NodeFS.existsSync(executable))("Tess browser real Chromium", () => {
+  it("finds controls and returns only changes since a snapshot", async () => {
+    const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "tess-browser-find-"));
+    const browser = new TessBrowserManager({ mode: "headless", stateRoot: root, executable });
+    try {
+      await browser.start();
+      await browser.evaluate(
+        "document.body.innerHTML = '<main><h1>Dashboard</h1><button>Save</button><p>Before</p></main>'",
+      );
+      const initial = await browser.read();
+      const found = await browser.find("Save");
+      expect(found.tree).toContain("button Save");
+      expect(found.tree).not.toContain("Before");
+      await browser.evaluate("document.querySelector('p').textContent = 'After'");
+      const changed = await browser.read({ since: initial.snapshotId });
+      expect(changed.diff?.changes).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ before: expect.stringContaining("Before") }),
+          expect.objectContaining({ after: expect.stringContaining("After") }),
+        ]),
+      );
+    } finally {
+      await browser.close();
+      await NodeFSP.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("invalidates refs when an inactive tab navigates", async () => {
     const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "tess-browser-navigation-"));
     let navigated!: () => void;

@@ -13,7 +13,7 @@ export type BrowserOptions = {
   executable?: string;
 };
 type Target = { targetId: string; type: string; url: string; title: string };
-type TabRefs = { refs: Map<string, number>; loaderId?: string };
+type TabRefs = { refs: Map<string, number>; snapshots: Map<string, string[]>; loaderId?: string };
 type AxNode = {
   nodeId: string;
   childIds?: string[];
@@ -129,6 +129,7 @@ export class TessBrowserManager {
   #contexts = new Map<string, string>();
   #launch: Promise<void> | undefined;
   #refSeq = 0;
+  #snapshotSeq = 0;
   constructor(options: BrowserOptions) {
     this.options = options;
   }
@@ -291,7 +292,10 @@ export class TessBrowserManager {
     });
     const old = this.#session;
     this.#clearRefs?.();
-    const state: TabRefs = this.#tabRefs.get(id) ?? { refs: new Map<string, number>() };
+    const state: TabRefs = this.#tabRefs.get(id) ?? {
+      refs: new Map<string, number>(),
+      snapshots: new Map<string, string[]>(),
+    };
     this.#tabRefs.set(id, state);
     this.#refs = state.refs;
     this.#target = id;
@@ -299,7 +303,10 @@ export class TessBrowserManager {
     this.#clearRefs = c.on("Page.frameNavigated", sessionId, (p) => {
       const frame = p.frame as { parentId?: string; loaderId?: string };
       if (!frame.parentId) {
-        if (state.loaderId !== undefined && state.loaderId !== frame.loaderId) state.refs.clear();
+        if (state.loaderId !== undefined && state.loaderId !== frame.loaderId) {
+          state.refs.clear();
+          state.snapshots.clear();
+        }
         state.loaderId = frame.loaderId;
       }
     });
@@ -314,8 +321,10 @@ export class TessBrowserManager {
       {},
       sessionId,
     );
-    if (state.loaderId !== undefined && state.loaderId !== frameTree.frame.loaderId)
+    if (state.loaderId !== undefined && state.loaderId !== frameTree.frame.loaderId) {
       state.refs.clear();
+      state.snapshots.clear();
+    }
     state.loaderId = frameTree.frame.loaderId;
   }
   async newTab(url = "about:blank", { privateContext = false } = {}) {
@@ -387,6 +396,7 @@ export class TessBrowserManager {
     let timer: NodeJS.Timeout | undefined;
     try {
       this.#refs.clear();
+      if (this.#target) this.#tabRefs.get(this.#target)?.snapshots.clear();
       const nav = await this.#page<{
         loaderId?: string;
         frameId: string;
@@ -439,7 +449,12 @@ export class TessBrowserManager {
       throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
     return r.result.value;
   }
-  async read() {
+  async read({ since }: { since?: string } = {}) {
+    const state = this.#target ? this.#tabRefs.get(this.#target) : undefined;
+    if (!state) throw new Error("No active tab");
+    const previous = since === undefined ? undefined : state.snapshots.get(since);
+    if (since !== undefined && previous === undefined)
+      throw new Error("Snapshot is stale or not found on the current tab");
     const [doc, { nodes }] = await Promise.all([
       this.evaluate<{ title: string; url: string }>("({title:document.title,url:location.href})"),
       this.#page<{ nodes: AxNode[] }>("Accessibility.getFullAXTree"),
@@ -494,7 +509,43 @@ export class TessBrowserManager {
       }
     };
     if (nodes[0]) walk(nodes[0], 0);
-    return { ...doc, tree: lines.join("\n"), truncated: lines.length >= 350 };
+    const snapshotId = `s${++this.#snapshotSeq}`;
+    state.snapshots.set(snapshotId, lines);
+    if (state.snapshots.size > 10) state.snapshots.delete(state.snapshots.keys().next().value!);
+    const changes = previous?.flatMap((before, index) => {
+      const after = lines[index];
+      return before === after ? [] : [{ index, before, ...(after === undefined ? {} : { after }) }];
+    });
+    if (previous && changes) {
+      for (let index = previous.length; index < lines.length; index++) {
+        changes.push({ index, before: "", after: lines[index]! });
+      }
+    }
+    return {
+      ...doc,
+      tree: previous ? "" : lines.join("\n"),
+      truncated: lines.length >= 350,
+      snapshotId,
+      ...(previous && changes ? { diff: { from: since!, changes } } : {}),
+    };
+  }
+  async find(query: string) {
+    const normalized = query.trim().toLocaleLowerCase();
+    if (!normalized) throw new Error("Search query is required");
+    const result = await this.read();
+    const lines = result.tree.split("\n");
+    const ancestors: { index: number; depth: number }[] = [];
+    const selected = new Set<number>();
+    for (const [index, line] of lines.entries()) {
+      const depth = line.length - line.trimStart().length;
+      while (ancestors.length && ancestors[ancestors.length - 1]!.depth >= depth) ancestors.pop();
+      if (line.toLocaleLowerCase().includes(normalized)) {
+        for (const ancestor of ancestors) selected.add(ancestor.index);
+        selected.add(index);
+      }
+      ancestors.push({ index, depth });
+    }
+    return { ...result, tree: lines.filter((_line, index) => selected.has(index)).join("\n") };
   }
   #backend(ref: string) {
     const id = this.#refs.get(ref);
