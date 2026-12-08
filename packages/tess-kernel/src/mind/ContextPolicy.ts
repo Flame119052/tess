@@ -231,11 +231,15 @@ const stem = (w: string) => {
   else if (s.length > 3 && s.endsWith("s") && !s.endsWith("ss")) s = s.slice(0, -1);
   return s.length > 3 && s.endsWith("e") ? s.slice(0, -1) : s;
 };
-/** Distinct, stemmed lowercase words of 3+ letters that carry meaning (no stopwords). */
+/** Distinct, stemmed lowercase meaning tokens; ordinals and two-to-three-digit numbers count. */
 export function contentWords(text: string): Set<string> {
   return new Set(
     words(text)
-      .filter((w) => (/^\d+$/.test(w) ? w.length > 0 : w.length >= 3) && !STOP.has(w))
+      .filter((w) => {
+        if (/^\d+(?:st|nd|rd|th)$/.test(w)) return true;
+        if (/^\d+$/.test(w)) return w.length >= 2 && w.length <= 3;
+        return w.length >= 3 && !STOP.has(w);
+      })
       .map(stem),
   );
 }
@@ -413,9 +417,13 @@ export function snippet(text: string, query: string, maxBytes: number): string {
       }
   if (anchor >= 0) start = Math.max(0, anchor - 3);
   let out = words.slice(start, start + width).join(" ");
-  while (Buffer.byteLength(out) > maxBytes - 3 && out.includes(" "))
+  const reserve = start > 0 ? 6 : 3;
+  while (Buffer.byteLength(out) > maxBytes - reserve && out.includes(" "))
     out = out.slice(0, out.lastIndexOf(" "));
-  if (Buffer.byteLength(out) > maxBytes - 3) out = out.slice(0, Math.max(0, maxBytes - 3));
+  if (Buffer.byteLength(out) > maxBytes - reserve) {
+    const bytes = Buffer.from(out).subarray(0, Math.max(0, maxBytes - reserve));
+    out = bytes.toString().replace(/\uFFFD+$/u, "");
+  }
   return `${start > 0 ? "…" : ""}${out}…`;
 }
 

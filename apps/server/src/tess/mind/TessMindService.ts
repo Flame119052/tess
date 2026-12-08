@@ -50,9 +50,12 @@ import {
   preferenceCandidates,
   snippet,
   assistantMemoryChunks,
+  splitAssistantMemory,
   extractPreferences,
   extractSemanticPreferences,
-  preferenceSentences,
+  semanticPreferenceCandidates,
+  containsSecretLike,
+  redact,
   SEMANTIC_PREFERENCE_PROTOTYPES,
   annotateRelativeDates,
   PREFERENCE_FACETS,
@@ -443,11 +446,26 @@ export const layer = Layer.effect(
                     const at = counts.slice(0, index).reduce((a, b) => a + b, 0);
                     return vectors.slice(at, at + counts[index]!);
                   };
+                  const preference = take(0);
+                  const dislike = take(1);
+                  const constraint = take(2);
+                  const negative = take(3);
+                  const centroidOf = (vectors: readonly Float32Array[]) => {
+                    const out = new Float32Array(vectors[0]?.length ?? 0);
+                    for (const vector of vectors)
+                      for (let i = 0; i < out.length; i++) out[i]! += vector[i]! / vectors.length;
+                    return out;
+                  };
                   return {
-                    preference: take(0),
-                    dislike: take(1),
-                    constraint: take(2),
-                    negative: take(3),
+                    preference,
+                    dislike,
+                    constraint,
+                    negative,
+                    preferenceCenter: centroidOf(preference),
+                    dislikeCenter: centroidOf(dislike),
+                    constraintCenter: centroidOf(constraint),
+                    positiveCenter: centroidOf([...preference, ...dislike, ...constraint]),
+                    negativeCenter: centroidOf(negative),
                   };
                 },
                 catch: () => null,
@@ -459,21 +477,29 @@ export const layer = Layer.effect(
 
     /** Embeds stated preferences and records where each applies. */
     const scopePreferences = Effect.fn("TessMindService.scopePreferences")(function* (
-      preferences: ReadonlyArray<{ readonly id: string; readonly statement: string }>,
+      preferences: ReadonlyArray<{
+        readonly id: string;
+        readonly statement: string;
+        readonly embedding?: Float32Array;
+      }>,
     ) {
       if (preferences.length === 0) return;
       const e = yield* embedder;
       const prototypes = yield* scopeVectors;
-      const vectors =
-        e && prototypes
+      const missing = preferences.flatMap((p) => (p.embedding ? [] : [{ preference: p }]));
+      const embedded =
+        e && prototypes && missing.length > 0
           ? yield* Effect.tryPromise({
-              try: () => e.embedPassages(preferences.map((p) => p.statement)),
+              try: () => e.embedPassages(missing.map((m) => m.preference.statement)),
               catch: () => null,
             }).pipe(Effect.orElseSucceed(() => null))
           : null;
+      const vectors = preferences.map(
+        (p) => p.embedding ?? embedded?.[missing.findIndex((m) => m.preference.id === p.id)],
+      );
       yield* run((mind) =>
         preferences.forEach((p, i) => {
-          const vector = vectors?.[i];
+          const vector = vectors[i];
           mind.owner.setScope(p.id, scopesFor(p.statement, vector, prototypes), vector);
         }),
       ).pipe(Effect.ignore);
@@ -789,7 +815,10 @@ export const layer = Layer.effect(
               payload: { text: input.assistantText.slice(0, 2000), turn: user.id },
             });
           // Episodes carry provenance; only a verified owner turn may become owner memory.
-          const episodeText = `${input.source === "voice" ? "Said" : "Typed"}: ${annotateRelativeDates(input.userText.slice(0, 600), turnAt)}${input.assistantText ? ` → Tess: ${input.assistantText.slice(0, 300)}` : ""}`;
+          const assistantSplit = input.assistantText
+            ? splitAssistantMemory(input.assistantText)
+            : null;
+          const episodeText = `${input.source === "voice" ? "Said" : "Typed"}: ${annotateRelativeDates(input.userText.slice(0, 600), turnAt)}${assistantSplit ? ` → Tess: ${assistantSplit.inline}` : ""}`;
           const episode = memory.remember({
             // Relative dates get their absolute date, so the memory still says when months later.
             text: episodeText,
@@ -808,9 +837,9 @@ export const layer = Layer.effect(
           });
           const storedEpisodeText = memory.locate(episode)?.text ?? episodeText;
           // Long replies continue in separately anchored chunks; short exchanges stay together.
-          const replyContext = input.userText.replace(/\s+/g, " ").slice(0, 80);
+          const replyContext = redact(input.userText).replace(/\s+/g, " ").slice(0, 80);
           const continued: { id: string; text: string }[] = [];
-          const continuation = (input.assistantText ?? "").slice(300);
+          const continuation = assistantSplit?.continuation ?? "";
           for (const [index, chunk] of (continuation
             ? assistantMemoryChunks(continuation)
             : []
@@ -833,10 +862,15 @@ export const layer = Layer.effect(
             });
             continued.push({ id, text: memory.locate(id)?.text ?? text });
           }
-          const preferences: { id: string; statement: string }[] = [];
+          const preferences: {
+            id: string;
+            statement: string;
+            embedding?: Float32Array | undefined;
+          }[] = [];
           if (input.subject !== "unknown") {
             const evidence = [episode];
             for (const preference of extractPreferences(input.userText)) {
+              if (containsSecretLike(preference.statement)) continue;
               const observed = mind.owner.observePreference({
                 preference,
                 subject: input.subject,
@@ -879,7 +913,13 @@ export const layer = Layer.effect(
         const e = yield* embedder;
         if (e && input.subject !== "unknown" && input.aimedAtTess !== false) {
           const bank = yield* semanticPreferenceBank;
-          const sentenceTexts = preferenceSentences(input.userText);
+          const deterministic = new Set(
+            extractPreferences(input.userText).map((preference) => preference.statement),
+          );
+          const sentenceTexts =
+            deterministic.size < 4
+              ? semanticPreferenceCandidates(input.userText, deterministic)
+              : [];
           const sentenceVectors =
             bank && sentenceTexts.length > 0
               ? yield* Effect.tryPromise({
@@ -888,14 +928,14 @@ export const layer = Layer.effect(
                 }).pipe(Effect.orElseSucceed(() => null))
               : null;
           if (bank && sentenceVectors) {
-            const deterministic = new Set(
-              extractPreferences(input.userText).map((preference) => preference.statement),
-            );
             const semantic = extractSemanticPreferences(
               input.userText,
               sentenceVectors,
               bank,
-            ).filter((match) => !deterministic.has(match.preference.statement));
+              deterministic,
+            )
+              .filter((match) => !deterministic.has(match.preference.statement))
+              .slice(0, Math.max(0, 4 - deterministic.size));
             if (semantic.length > 0) {
               const observed = yield* run((mind) =>
                 semantic.flatMap((match) => {
@@ -907,7 +947,14 @@ export const layer = Layer.effect(
                   });
                   return result.change === "ignored"
                     ? []
-                    : [{ id: result.trait.id, statement: result.trait.statement }];
+                    : [
+                        {
+                          id: result.trait.id,
+                          statement: result.trait.statement,
+                          embedding:
+                            sentenceVectors[sentenceTexts.indexOf(match.preference.statement)],
+                        },
+                      ];
                 }),
               ).pipe(Effect.orElseSucceed(() => []));
               preferenceRows = [...preferenceRows, ...observed];
@@ -1292,13 +1339,13 @@ export const layer = Layer.effect(
             // Re-refined against the final words even on a warm hit: the draft is only a prefix.
             memories: pickMemories({
               retrieval: found,
-              query: input.input,
+              query: found.resolved.text,
               mode: input.mode,
               knobs,
               selection,
               priors,
             }),
-            query: input.input,
+            query: found.resolved.text,
             mode: input.mode,
             knobs,
             subject: input.subject,
@@ -1422,9 +1469,12 @@ export const layer = Layer.effect(
         const embedding =
           settings.retrieval.mode !== "fts" ? yield* embedQuery(input.query) : undefined;
         const limit = input.limit ?? 6;
+        const retrievalQuery = [input.query, expandQueryLexicon(input.query)]
+          .filter(Boolean)
+          .join(" ");
         const result = yield* run((mind) =>
           mind.retriever.retrieve({
-            query: input.query,
+            query: retrievalQuery,
             queryEmbedding: embedding,
             subject: input.subject,
             limit: Math.max(limit * 2, RERANK_POOL),
@@ -1589,9 +1639,13 @@ export const layer = Layer.effect(
               const control = stores.dreamControl.get();
               if (!control.settings.enabled && !input.force) return null;
               if (control.status === "running") return null;
+              const ids = stores.mind.retriever.conversationMemoryIds("owner", 500);
               return {
                 allowRemote: control.settings.allowRemote,
-                rows: stores.memory.listAll(100, false, false, "owner"),
+                rows: ids.flatMap((id) => {
+                  const memory = stores.memory.locate(id);
+                  return memory ? [memory] : [];
+                }),
               };
             })
             .pipe(Effect.orElseSucceed(() => null));
@@ -1600,7 +1654,7 @@ export const layer = Layer.effect(
           const roleList = yield* roles;
           const config = roleList.roles.find((r) => r.role === "dream")!;
           const sources = ready.rows
-            .filter((m) => !m.text.startsWith("Tess (continued, replying"))
+            .filter((m) => !m.text.startsWith("Tess (continued"))
             .toSorted((a, b) => b.created - a.created)
             .slice(0, DREAM_BATCH)
             .toSorted((a, b) => a.created - b.created)

@@ -12,6 +12,7 @@ import { TessReranker } from "../../apps/server/src/tess/mind/TessReranker.ts";
 import {
   annotateRelativeDates,
   assistantMemoryChunks,
+  splitAssistantMemory,
   type RetrievalMode,
 } from "../../packages/tess-kernel/src/index.ts";
 import {
@@ -162,16 +163,17 @@ function rounds(item: Item): HaystackItem[] {
           ? annotateRelativeDates(turn.content.slice(0, 1200), at)
           : turn.content.slice(0, 1200);
         const reply = session[i + 1]?.role === "assistant" ? session[i + 1]!.content : "";
+        const split = splitAssistantMemory(reply);
         out.push({
           key: `${sid}#${i}`,
           group: sid,
           session: sid,
           at: at + i * 1000,
-          text: `user: ${user}${reply ? ` | assistant: ${reply.slice(0, 300)}` : ""}`,
+          text: `user: ${user}${reply ? ` | assistant: ${split.inline}` : ""}`,
           userText: turn.content,
         });
-        if (reply.length > 300)
-          pushAssistant(reply.slice(300), i + 1, turn.content.replace(/\s+/g, " ").slice(0, 80));
+        if (split.continuation)
+          pushAssistant(split.continuation, i + 1, turn.content.replace(/\s+/g, " ").slice(0, 80));
       } else if (turn.role === "assistant" && session[i - 1]?.role !== "user") {
         pushAssistant(turn.content, i, "");
       }
@@ -260,7 +262,7 @@ for (const [n, item] of subset.entries()) {
         today,
         memories,
         usage,
-        reader: values.reader === "v2" ? "v2" : "v1",
+        reader: values.reader === "v3" ? "v3" : values.reader === "v2" ? "v2" : "v1",
         ...(arm === "hybrid" && stated.length ? { preferences: stated } : {}),
       });
       const result = {

@@ -93,6 +93,31 @@ const preferenceControls = [
     text: "I would like you to make it shorter.",
     source: "request control",
   },
+  {
+    id: "control-coding-status",
+    text: "I ran the tests and two of them failed.",
+    source: "ordinary coding status control",
+  },
+  {
+    id: "control-transient-ci",
+    text: "I hate how flaky this CI check is today.",
+    source: "transient coding frustration control",
+  },
+  {
+    id: "control-object-reaction",
+    text: "I do not like how that function is structured.",
+    source: "object-specific reaction control",
+  },
+  {
+    id: "control-third-party",
+    text: "My friend hates loud venues.",
+    source: "third-party preference control",
+  },
+  {
+    id: "control-secret",
+    text: "My password is secret123 and I hate rotating credentials.",
+    source: "secret-bearing message control",
+  },
 ];
 
 const itemLine = (n: number, text: string) => `${n}. ${text} `.padEnd(132, "detail ").trimEnd();
@@ -181,6 +206,36 @@ for (const test of preferenceControls) {
       injected: false,
       pass,
       statements: preferenceTraits.map((trait) => trait.statement),
+    });
+  } finally {
+    await mind.close();
+  }
+}
+
+{
+  const mind = await openMind(NodePath.join(values.tmp!, "recall-gap-positive-polarity"));
+  try {
+    await mind.ingest({
+      sessionId: "recall-gap-positive-polarity",
+      messageId: "m0",
+      subject: "owner",
+      source: "typed",
+      userText: "I actually get energized by loud music when coding.",
+      recentUserTexts: [],
+      assistantText: "Understood.",
+    });
+    const traits = await mind.run((s) => s.owner.list("owner"));
+    const hit = traits.find((trait) => trait.statement.includes("energized by loud music"));
+    const pass = hit?.facet === "preference";
+    if (!pass) failed++;
+    rows.push({
+      kind: "preference-polarity",
+      id: "positive-polarity",
+      source: "positive preference must not become dislike through topic overlap",
+      extracted: Boolean(hit),
+      injected: false,
+      pass,
+      facet: hit?.facet,
     });
   } finally {
     await mind.close();

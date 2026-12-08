@@ -67,7 +67,13 @@ export interface RetrievalResult {
 }
 
 const ftsQuery = (q: string) =>
-  [...new Set((q.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []).filter((w) => w.length > 1))]
+  [
+    ...new Set(
+      (q.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []).filter(
+        (w) => w.length > 1 || /^\d+$/.test(w),
+      ),
+    ),
+  ]
     .slice(0, 40)
     .map((s) => `"${s}"`)
     .join(" OR ");
@@ -144,6 +150,23 @@ export class HybridRetriever {
       )
       .all(limit)
       .map((r) => ({ id: String(r.id), text: String(r.text) }));
+  }
+
+  /** Owner conversation history with assistant continuation detail excluded before the window limit. */
+  conversationMemoryIds(subject: MemorySubject, limit = 100): string[] {
+    const bounded = Number.isSafeInteger(limit) ? Math.max(1, Math.min(limit, 500)) : 100;
+    return this.#db.sql
+      .prepare(
+        `SELECT m.id FROM memories m
+         LEFT JOIN mind_memory_meta mm ON mm.memory_id = m.id
+         WHERE m.subject = ? AND m.supersededBy IS NULL AND m.archived = 0
+           AND COALESCE(mm.source, '') NOT LIKE '%:assistant'
+           AND m.text NOT LIKE 'Tess (continued%'
+           AND m.text NOT LIKE 'I (continued%'
+         ORDER BY m.pinned DESC, m.created DESC, m.id LIMIT ?`,
+      )
+      .all(subject, bounded)
+      .map((r) => String(r.id));
   }
 
   setMeta(

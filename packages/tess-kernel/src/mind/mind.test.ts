@@ -21,13 +21,13 @@ import { parseDreamV2 } from "./DreamV2.ts";
 import { createMindStores } from "./MindStores.ts";
 import { MindEventLog } from "./EventLog.ts";
 import { HybridRetriever } from "./HybridRetriever.ts";
-import { assistantMemoryChunks } from "./AssistantMemory.ts";
+import { assistantMemoryChunks, splitAssistantMemory } from "./AssistantMemory.ts";
 import { expandQueryLexicon } from "./AdaptiveRetrieval.ts";
 import { KnowledgeGraph } from "./KnowledgeGraph.ts";
 import { MoodBaseline } from "./MoodBaseline.ts";
 import { OwnerModel } from "./OwnerModel.ts";
 import { Persona } from "./Persona.ts";
-import { extractPreferences, scopesFor } from "./Preferences.ts";
+import { extractPreferences, scopesFor, semanticPreferenceCandidates } from "./Preferences.ts";
 import { annotateRelativeDates, queryTimeWindow } from "./TimeExpressions.ts";
 import { MindReviewJournal } from "./ReviewJournal.ts";
 import { SkillLibrary } from "./SkillLibrary.ts";
@@ -1178,6 +1178,17 @@ describe("recall gap regression primitives", () => {
     expect(snippet(text, "What was the 57th parameter?", 150)).toContain("Sound effects");
   });
 
+  it("splits the inline assistant prefix at a word boundary without dropping the remainder", () => {
+    const reply = `${"alpha ".repeat(48)}${"omega".repeat(24)} tail`;
+    const split = splitAssistantMemory(reply);
+    expect(split.inline.length).toBeLessThanOrEqual(300);
+    expect(split.inline.endsWith("alpha")).toBe(true);
+    expect(split.continuation.startsWith("omegaomega")).toBe(true);
+    expect(`${split.inline} ${split.continuation}`.replace(/\s+/g, " ")).toBe(
+      reply.replace(/\s+/g, " ").trim(),
+    );
+  });
+
   it("cuts numbered assistant chunks without separating an item number from its content", () => {
     const reply = Array.from({ length: 100 }, (_, i) =>
       `${i + 1}. ${i === 56 ? "Sound effects ambient diegetic" : `Parameter ${i + 1} ordinary`} `.padEnd(
@@ -1192,8 +1203,118 @@ describe("recall gap regression primitives", () => {
 
   it("expands ordinals and uppercase state abbreviations without expanding ordinary words", () => {
     expect(expandQueryLexicon("What was the 27th parameter?")).toBe("27");
-    expect(expandQueryLexicon("Did I mention CT?")).toContain("connecticut");
-    expect(expandQueryLexicon("How are you in Maine?")).toBe("");
+    expect(expandQueryLexicon("Was he in CT?")).toContain("connecticut");
+    expect(expandQueryLexicon("Did I mention CT?")).toBe("");
+    expect(expandQueryLexicon("What is the thread ID?")).toBe("");
+    expect(expandQueryLexicon("I am flying to LA tomorrow")).toBe("");
+    expect(expandQueryLexicon("I visited Arkansas last summer")).toBe("");
+  });
+
+  it("prefilters transient, secret, and non-first-person semantic candidates before embedding", () => {
+    expect(
+      semanticPreferenceCandidates(
+        "I ran the tests and two failed. I hate how flaky this CI check is today. My password is secret123 and I hate rotating credentials. My friend hates loud venues. I find virtual reality simulations disorienting.",
+      ),
+    ).toEqual([
+      "I ran the tests and two failed.",
+      "I find virtual reality simulations disorienting.",
+    ]);
+  });
+
+  it("forgets assistant continuation chunks minted from the same message", () => {
+    const db = fresh();
+    const memory = new MemoryStore(db);
+    const retriever = new HybridRetriever(db);
+    const episode = memory.remember({
+      text: "Typed: Give me 100 prompt parameters → Tess: Sure, here are 100 prompt parameters.",
+      kind: "episodic",
+      scope: "s",
+      provenance: "test",
+      subject: "owner",
+    });
+    const chunk = memory.remember({
+      text: 'Tess (continued, replying to "Give me 100 prompt parameters"): 57. Sound effects',
+      kind: "episodic",
+      scope: "s",
+      provenance: "test",
+      subject: "owner",
+    });
+    retriever.setMeta(episode, {
+      eventAt: clock,
+      sessionId: "s1",
+      messageId: "m1",
+      source: "typed",
+    });
+    retriever.setMeta(chunk, {
+      eventAt: clock + 1,
+      sessionId: "s1",
+      messageId: "m1",
+      source: "typed:assistant",
+    });
+    const preview = memory.forget(null, { id: episode }, { phase: "preview" });
+    expect(preview.phase).toBe("preview");
+    if (preview.phase !== "preview") return;
+    expect(preview.count).toBe(2);
+    expect(
+      memory.forget(null, { id: episode }, { phase: "confirm", token: preview.token }),
+    ).toEqual({
+      phase: "confirm",
+      deleted: 2,
+    });
+    expect(memory.locate(episode)).toBeNull();
+    expect(memory.locate(chunk)).toBeNull();
+  });
+
+  it("keeps assistant continuation rows out of the dream conversation window", () => {
+    const db = fresh();
+    const memory = new MemoryStore(db);
+    const retriever = new HybridRetriever(db);
+    const ownerTurn = memory.remember({
+      text: "Typed: I prefer quiet hotels.",
+      kind: "episodic",
+      scope: "s",
+      provenance: "test",
+      subject: "owner",
+    });
+    const assistantChunk = memory.remember({
+      text: 'Tess (continued, replying to "hotel question"): quiet hotels detail',
+      kind: "episodic",
+      scope: "s",
+      provenance: "test",
+      subject: "owner",
+    });
+    retriever.setMeta(ownerTurn, { eventAt: clock, sessionId: "s1", source: "typed" });
+    retriever.setMeta(assistantChunk, {
+      eventAt: clock + 1,
+      sessionId: "s1",
+      source: "typed:assistant",
+    });
+    expect(retriever.conversationMemoryIds("owner", 10)).toEqual([ownerTurn]);
+  });
+
+  it("includes same-message continuation chunks in mind erasure even when their event time is later", () => {
+    const db = fresh();
+    const memory = new MemoryStore(db);
+    const personal = new PersonalMemoryStore(db);
+    const mind = createMindStores(db, personal);
+    const episode = memory.remember({
+      text: "Typed: erase this exchange",
+      kind: "episodic",
+      scope: "s",
+      provenance: "test",
+      subject: "owner",
+    });
+    const chunk = memory.remember({
+      text: 'Tess (continued, replying to "erase this exchange"): detail',
+      kind: "episodic",
+      scope: "s",
+      provenance: "test",
+      subject: "owner",
+    });
+    mind.retriever.setMeta(episode, { eventAt: clock, sessionId: "s1", messageId: "m1" });
+    mind.retriever.setMeta(chunk, { eventAt: clock + 1, sessionId: "s1", messageId: "m1" });
+    const erased = mind.erase({ from: clock, to: clock });
+    expect(erased.memoryIds).toEqual(expect.arrayContaining([episode, chunk]));
   });
 
   it("does not let an inferred conflicting preference retire a confirmed one", () => {

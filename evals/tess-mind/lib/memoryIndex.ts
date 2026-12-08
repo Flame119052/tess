@@ -8,6 +8,7 @@ import * as NodePath from "node:path";
 import type { TessEmbedder } from "../../../apps/server/src/tess/mind/TessEmbedder.ts";
 import type { TessReranker } from "../../../apps/server/src/tess/mind/TessReranker.ts";
 import {
+  expandQueryLexicon,
   extractPreferences,
   HybridRetriever,
   KnowledgeGraph,
@@ -151,9 +152,10 @@ export async function retrieveTop(
 ): Promise<{ items: { memory: RetrievedMemory; item: HaystackItem }[]; ms: number }> {
   const started = performance.now();
   const queryEmbedding = mode !== "fts" && embedder ? await embedder.embedQuery(query) : undefined;
+  const retrievalQuery = [query, expandQueryLexicon(query)].filter(Boolean).join(" ");
   const result = index.retriever.retrieveWithFeedback(
     {
-      query,
+      query: retrievalQuery,
       queryEmbedding,
       subject: "owner",
       limit: options.rerank ? Math.max(k, options.rerank.pool) : k,

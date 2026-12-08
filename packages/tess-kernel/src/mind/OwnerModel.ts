@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - synchronous kernel hashing cannot yield Effect values.
 import * as NodeCrypto from "node:crypto";
 
-import { redact } from "../memory/redact.ts";
+import { containsSecretLike, redact } from "../memory/redact.ts";
 import type { MemorySubject } from "../memory/MemoryStore.ts";
 import type { TessDatabase } from "../storage/TessDatabase.ts";
 import {
@@ -107,6 +107,8 @@ export class OwnerModel {
       throw new Error("Invalid trait facet.");
     if (!isSubject(input.subject)) throw new Error("Invalid trait subject.");
     if (input.evidence.length === 0) throw new Error("A trait needs evidence.");
+    if (containsSecretLike(input.key) || containsSecretLike(input.statement))
+      throw new Error("A trait may not contain a secret.");
     const key = normKey(input.key);
     const statement = redact(input.statement.trim()).slice(0, 240);
     if (!key || !statement) throw new Error("A trait needs a key and statement.");
@@ -175,22 +177,23 @@ export class OwnerModel {
   }): ObserveResult {
     const { preference } = input;
     const key = normKey(preference.key);
-    let retired: Trait | null = null;
+    const others: Trait[] = [];
     let confirmedConflict: Trait | null = null;
     for (const facet of PREFERENCE_FACETS) {
       if (facet === preference.facet) continue;
       const other = this.#live(input.subject, facet, key);
       if (!other) continue;
-      if (other.status === "confirmed") {
-        confirmedConflict = other;
-        continue;
-      }
+      if (other.status === "confirmed") confirmedConflict = other;
+      else others.push(other);
+    }
+    if (confirmedConflict) return { trait: confirmedConflict, change: "ignored", previous: null };
+    let retired: Trait | null = null;
+    for (const other of others) {
       this.#db.sql
         .prepare("UPDATE mind_traits SET status='superseded', revision=revision+1 WHERE id=?")
         .run(other.id);
       retired = other;
     }
-    if (confirmedConflict) return { trait: confirmedConflict, change: "ignored", previous: null };
     const result = this.observe({
       facet: preference.facet,
       key,

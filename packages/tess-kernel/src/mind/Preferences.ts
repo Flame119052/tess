@@ -1,3 +1,4 @@
+import { containsSecretLike } from "../memory/redact.ts";
 import type { TraitFacet } from "./OwnerModel.ts";
 
 /**
@@ -101,16 +102,16 @@ export function extractPreferences(text: string): StatedPreference[] {
   return out.slice(0, 4);
 }
 
-/** Sentence segmentation shared by deterministic and embedding extraction. */
-export function preferenceSentences(text: string): string[] {
-  return sentences(text);
-}
-
 export interface SemanticPreferencePrototypes {
   readonly preference: readonly Float32Array[];
   readonly dislike: readonly Float32Array[];
   readonly constraint: readonly Float32Array[];
   readonly negative: readonly Float32Array[];
+  readonly preferenceCenter?: Float32Array;
+  readonly dislikeCenter?: Float32Array;
+  readonly constraintCenter?: Float32Array;
+  readonly positiveCenter?: Float32Array;
+  readonly negativeCenter?: Float32Array;
 }
 
 /**
@@ -187,6 +188,13 @@ export const SEMANTIC_PREFERENCE_PROTOTYPES = {
     "I think that sounds good.",
     "I want to plan a party next weekend.",
     "I am trying to decide which laptop to buy.",
+    "I ran the tests and two of them failed.",
+    "I fixed that bug yesterday.",
+    "I am working on this pull request right now.",
+    "The build is broken on this branch.",
+    "I am stuck on this error message.",
+    "I need you to review this diff.",
+    "I just deployed the service.",
   ],
 } as const;
 
@@ -201,9 +209,6 @@ const unitCosine = (a: Float32Array, b: Float32Array) => {
   }
   return aa && bb ? s / Math.sqrt(aa * bb) : 0;
 };
-const nearest = (vector: Float32Array, bank: readonly Float32Array[]) =>
-  bank.length === 0 ? 0 : Math.max(...bank.map((b) => unitCosine(vector, b)));
-
 const centroidOf = (vectors: readonly Float32Array[]) => {
   const out = new Float32Array(vectors[0]?.length ?? 0);
   for (const vector of vectors)
@@ -214,7 +219,7 @@ const centroidOf = (vectors: readonly Float32Array[]) => {
 const FIRST_PERSON =
   /\b(?:i|i'm|i am|me|myself)\b|\bmy\s+(?:favorite|favourite|preferred|preference|go-to|diet|allergy)\b/i;
 const ONE_OFF_OR_SENSITIVE =
-  /\b(?:yesterday|last\s+(?:night|week|month|year)|\d+\s+(?:days?|weeks?|months?|years?)\s+ago|my\s+(?:husband|wife|partner|boyfriend|girlfriend)|relationship|politics?|republican|democrat|religion|religious|church|mosque|temple|diagnosed|diagnosis|depression|cancer|therapy|therapist)\b/i;
+  /\b(?:today|tonight|right\s+now|this\s+morning|yesterday|last\s+(?:night|week|month|year)|\d+\s+(?:days?|weeks?|months?|years?)\s+ago|this\s+(?:pr|pull\s+request|branch|bug|error|test|file|function|check|build|version|diff|implementation)|that\s+(?:function|error|bug|test|suggestion|movie|implementation)|my\s+(?:husband|wife|partner|boyfriend|girlfriend|mom|dad|mother|father|sister|brother|friend|boss)|relationship|politics?|republican|democrat|religion|religious|church|mosque|temple|diagnosed|diagnosis|depression|cancer|therapy|therapist)\b/i;
 const OBJECT_PATTERNS = [
   /\b(?:hate|dislike|despise|detest|loathe|love|like|enjoy|adore|prefer)\s+(.+?)(?:\s+(?:and|but|because|since|when|if)\b|[.;]|$)/i,
   /\b(?:find|think)\s+(.+?)\s+(?:disorienting|annoying|boring|unpleasant|stressful|overwhelming|difficult|hard|uncomfortable|off-putting|unappealing|frustrating)\b/i,
@@ -243,6 +248,31 @@ const semanticObjectKey = (sentence: string) => {
   return keyWords(sentence).slice(0, 4).join(" ");
 };
 
+/** Cheap lexical candidates for the embedding fallback, capped before any ONNX work runs. */
+export function semanticPreferenceCandidates(
+  text: string,
+  excludedStatements: ReadonlySet<string> = new Set(),
+  cap = 8,
+): string[] {
+  return sentences(text)
+    .filter(
+      (sentence) =>
+        !sentence.endsWith("?") &&
+        !NOT_A_PREFERENCE.test(sentence) &&
+        FIRST_PERSON.test(sentence) &&
+        !ONE_OFF_OR_SENSITIVE.test(sentence) &&
+        !NOT_DURABLE.test(
+          sentence.replace(
+            /^\s*\bi(?:\s+am|'m)?\s+(?:really\s+|strongly\s+|actually\s+)*(?:like|love|enjoy|hate|dislike|prefer|appreciate)\s+/i,
+            "",
+          ),
+        ) &&
+        !containsSecretLike(sentence) &&
+        !excludedStatements.has(sentence.slice(0, 240)),
+    )
+    .slice(0, cap);
+}
+
 export interface SemanticPreferenceMatch {
   readonly preference: StatedPreference;
   readonly confidence: number;
@@ -259,32 +289,31 @@ export function extractSemanticPreferences(
   text: string,
   embeddings: readonly (Float32Array | null | undefined)[],
   prototypes: SemanticPreferencePrototypes,
+  excludedStatements: ReadonlySet<string> = new Set(),
 ): SemanticPreferenceMatch[] {
   const out: SemanticPreferenceMatch[] = [];
-  for (const [i, sentence] of sentences(text).entries()) {
-    if (
-      sentence.endsWith("?") ||
-      NOT_A_PREFERENCE.test(sentence) ||
-      !FIRST_PERSON.test(sentence) ||
-      ONE_OFF_OR_SENSITIVE.test(sentence)
-    )
-      continue;
+  const preferenceCenter = prototypes.preferenceCenter ?? centroidOf([...prototypes.preference]);
+  const dislikeCenter = prototypes.dislikeCenter ?? centroidOf([...prototypes.dislike]);
+  const constraintCenter = prototypes.constraintCenter ?? centroidOf([...prototypes.constraint]);
+  const positiveCenterVector =
+    prototypes.positiveCenter ??
+    centroidOf([...prototypes.preference, ...prototypes.dislike, ...prototypes.constraint]);
+  const negativeCenterVector = prototypes.negativeCenter ?? centroidOf(prototypes.negative);
+  const candidates = semanticPreferenceCandidates(text, excludedStatements);
+  for (const [i, sentence] of candidates.entries()) {
     const vector = embeddings[i];
     if (!vector) continue;
     const scores = {
-      preference: nearest(vector, prototypes.preference),
-      dislike: nearest(vector, prototypes.dislike),
-      constraint: nearest(vector, prototypes.constraint),
+      preference: unitCosine(vector, preferenceCenter),
+      dislike: unitCosine(vector, dislikeCenter),
+      constraint: unitCosine(vector, constraintCenter),
     } as const;
     const [kind] = Object.entries(scores).sort((a, b) => b[1] - a[1])[0] as [
       PreferenceKind,
       number,
     ];
-    const positiveCenter = unitCosine(
-      vector,
-      centroidOf([...prototypes.preference, ...prototypes.dislike, ...prototypes.constraint]),
-    );
-    const negative = unitCosine(vector, centroidOf(prototypes.negative));
+    const positiveCenter = unitCosine(vector, positiveCenterVector);
+    const negative = unitCosine(vector, negativeCenterVector);
     const margin = positiveCenter - negative;
     if (positiveCenter < 0.6 || margin < 0.04) continue;
     const key = semanticObjectKey(sentence);
@@ -316,7 +345,7 @@ export const PREFERENCE_SCOPES: Readonly<Record<string, string>> = {
     "Getting around: transportation, flights, trains, buses, taxis, driving routes and commuting.",
   screen: "Watching: TV shows, series, movies, films, streaming and documentaries.",
   entertainment:
-    "Entertainment and nightlife: comedy, stand-up, theater, performances, concerts, shows, events, attractions, activities, things to do and evening entertainment.",
+    "Entertainment and nightlife: comedy, stand-up, theater, performances, concerts, shows, nightlife and attractions.",
   music_books: "Music, songs, albums, artists, concerts, podcasts, books, novels and reading.",
   games: "Games: video games, board games, puzzles and gaming.",
   sports:
@@ -366,7 +395,6 @@ const scopeStem = (word: string) => {
   if (w.length > 5 && w.endsWith("ing")) {
     w = w.slice(0, -3);
     if (w.length > 2 && w.at(-1) === w.at(-2)) w = w.slice(0, -1);
-    if (w.length <= 3) w = `${w}e`;
   } else if (w.length > 4 && w.endsWith("ed")) w = w.slice(0, -2);
   else if (w.length > 3 && w.endsWith("s") && !w.endsWith("ss")) w = w.slice(0, -1);
   return w.length > 3 && w.endsWith("e") ? w.slice(0, -1) : w;

@@ -235,7 +235,6 @@ const AMBIGUOUS_STATE_ABBREVIATIONS = new Set([
   "nv",
 ]);
 const stateByName = new Map(US_STATES.map(([name, code]) => [name, code]));
-const stateByCode = new Map(US_STATES.map(([name, code]) => [code, name]));
 const stateNamesByLength = [...stateByName.keys()].toSorted((a, b) => b.length - a.length);
 
 /**
@@ -248,27 +247,34 @@ export function expandQueryLexicon(query: string): string {
   const lower = query.toLowerCase();
   const tokens = new Set(lower.match(/[\p{L}]+/gu) ?? []);
   for (const name of stateNamesByLength) {
-    if (!lower.includes(name)) continue;
+    if (!new RegExp(`\\b${name}\\b`, "i").test(query)) continue;
     const code = stateByName.get(name)!;
     if (!AMBIGUOUS_STATE_ABBREVIATIONS.has(code)) additions.push(code);
     const demonym = STATE_DEMONYMS[name];
     if (demonym) additions.push(demonym);
   }
-  for (const token of tokens) {
-    const name = stateByCode.get(token as (typeof US_STATES)[number][1]);
-    if (!name) continue;
-    const uppercase = new RegExp(`\\b${token.toUpperCase()}\\b`).test(query);
-    if (AMBIGUOUS_STATE_ABBREVIATIONS.has(token) && !uppercase) continue;
+  for (const match of query.matchAll(/\b[A-Z]{2}\b/g)) {
+    const token = match[0]!.toLowerCase();
+    const entry = US_STATES.find(([, code]) => code === token);
+    if (!entry) continue;
+    const name = entry[0];
+    const before = query.slice(0, match.index).trimEnd().toLowerCase();
+    const geographic =
+      before.endsWith(",") ||
+      /(?:^|\s)(?:in|from|to|near|visit|visited|visiting|live|lives|lived|state|city)$/.test(
+        before,
+      );
+    if (!geographic || AMBIGUOUS_STATE_ABBREVIATIONS.has(token)) continue;
     additions.push(name);
     const demonym = STATE_DEMONYMS[name];
     if (demonym) additions.push(demonym);
   }
-  for (const [name, demonym] of Object.entries(STATE_DEMONYMS))
-    if (tokens.has(demonym)) {
-      const code = stateByName.get(name as (typeof US_STATES)[number][0])!;
-      additions.push(name);
-      if (!AMBIGUOUS_STATE_ABBREVIATIONS.has(code)) additions.push(code);
-    }
+  for (const [name, code] of US_STATES) {
+    const demonym = STATE_DEMONYMS[name];
+    if (!demonym || !tokens.has(demonym)) continue;
+    additions.push(name);
+    if (!AMBIGUOUS_STATE_ABBREVIATIONS.has(code)) additions.push(code);
+  }
   return [...new Set(additions)].join(" ");
 }
 
