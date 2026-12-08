@@ -203,11 +203,7 @@ const makeService = Effect.fn("TessModelDownloadService.make")(function* (
         updatedAt: iso(Date.now()),
       };
     }
-    if (
-      current !== undefined &&
-      (current.state === "failed" || current.state === "cancelled") &&
-      !running.has(entry.id)
-    ) {
+    if (current !== undefined && (current.state === "failed" || current.state === "cancelled")) {
       return { ...current, bytesDone: scanNow.bytesDone, bytesTotal: scanNow.bytesTotal };
     }
     if (scanNow.bytesDone > 0) {
