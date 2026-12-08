@@ -2,7 +2,7 @@ import type { TessBrowserCommandRequest, TessExcalidrawCommandRequest } from "@t
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import { TessBrowserService } from "./TessBrowserService.ts";
+import { TessBrowserError, TessBrowserService } from "./TessBrowserService.ts";
 import * as TessToolRegistry from "./TessToolRegistry.ts";
 
 type JsonSchema = {
@@ -52,6 +52,7 @@ const run = <A, E>(
         output: JSON.stringify({
           ok: false,
           say: error instanceof Error ? error.message : "I couldn't do that.",
+          ...(error instanceof TessBrowserError && error.code ? { code: error.code } : {}),
         }),
         isError: true,
       }),
@@ -106,13 +107,34 @@ export const makeTessBrowserTools = (
   {
     name: "browser_read",
     description:
-      "Read the active page as a compact accessibility tree with stable refs for clicking and typing.",
-    parameters: schema({}),
+      "Read the active page as a compact accessibility tree with refs. Pass since with a previous snapshot ID to read only changes since that snapshot.",
+    parameters: schema({
+      since: { type: "string", description: "Previous snapshot ID for a diff." },
+    }),
     riskLevel: "read",
-    execute: () =>
-      run(service.executeBrowser({ action: "read" }), (data) => ({
+    execute: (args) => {
+      const since = optionalText(args, "since");
+      return run(
+        service.executeBrowser({ action: "read", ...(since ? { since } : {}) }),
+        (data) => ({
+          data,
+          say: "I read the page.",
+        }),
+      );
+    },
+  },
+  {
+    name: "browser_find",
+    description: "Find page elements matching a text query and return their refs with context.",
+    parameters: schema(
+      { query: { type: "string", description: "Text to find on the active page." } },
+      ["query"],
+    ),
+    riskLevel: "read",
+    execute: (args) =>
+      run(service.executeBrowser({ action: "find", query: text(args, "query") }), (data) => ({
         data,
-        say: "I read the page.",
+        say: "I searched the page.",
       })),
   },
   {

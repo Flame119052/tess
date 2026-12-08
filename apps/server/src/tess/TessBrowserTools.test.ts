@@ -58,6 +58,7 @@ describe("TessBrowserTools", () => {
       expect(Object.fromEntries(tools.map((tool) => [tool.name, tool.riskLevel]))).toMatchObject({
         browser_open: "reversible",
         browser_read: "read",
+        browser_find: "read",
         browser_click: "destructive",
         browser_type: "destructive",
         browser_scroll: "reversible",
@@ -117,6 +118,26 @@ describe("TessBrowserTools", () => {
       );
       expect(output.ok).toBe(false);
       expect(output.say).toContain("browser");
+    }),
+  );
+
+  it.effect("returns the browser's stale-ref code to the agent", () =>
+    Effect.gen(function* () {
+      const output = yield* execute(
+        "browser_click",
+        serviceWith({
+          executeBrowser: () =>
+            Effect.fail(
+              new TessBrowserError({
+                operation: "click",
+                detail: "The ref is stale.",
+                code: "STALE_REF",
+              }),
+            ),
+        }),
+        { ref: "b1" },
+      );
+      expect(output).toMatchObject({ ok: false, code: "STALE_REF" });
     }),
   );
 });

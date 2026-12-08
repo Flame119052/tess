@@ -30,6 +30,19 @@ it.layer(layerTest)("TessBrowserService", (it) => {
         const service = yield* TessBrowserService;
         yield* service.executeBrowser({ action: "start" });
         yield* service.executeBrowser({ action: "open", url: "about:blank" });
+        const read = yield* service.executeBrowser({ action: "read" });
+        expect(read).toHaveProperty("snapshotId");
+        if (typeof read !== "object" || read === null || !("snapshotId" in read))
+          throw new Error("Missing snapshot ID");
+        const diff = yield* service.executeBrowser({
+          action: "read",
+          since: String(read.snapshotId),
+        });
+        expect(diff).toHaveProperty("diff.changes");
+        const found = yield* service.executeBrowser({ action: "find", query: "missing" });
+        expect(found).toMatchObject({ tree: "" });
+        const stale = yield* Effect.flip(service.executeBrowser({ action: "click", ref: "b999" }));
+        expect(stale).toMatchObject({ code: "STALE_REF" });
         const browserState = yield* service.browserState;
         expect(browserState.running).toBe(true);
         expect(browserState.tabs.length).toBeGreaterThan(0);

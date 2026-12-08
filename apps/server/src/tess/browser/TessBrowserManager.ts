@@ -67,7 +67,7 @@ async function localPlaywrightCandidates(): Promise<string[]> {
   return candidates;
 }
 
-class TessBrowserStaleRefError extends Error {
+export class TessBrowserStaleRefError extends Error {
   readonly code = "STALE_REF";
   constructor(ref: string, cause?: unknown) {
     super(
