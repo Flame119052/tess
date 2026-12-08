@@ -17,6 +17,28 @@ const executable =
   );
 
 describe.skipIf(!NodeFS.existsSync(executable))("Tess browser real Chromium", () => {
+  it("keeps refs across reads and reports detached controls as stale", async () => {
+    const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "tess-browser-refs-"));
+    const browser = new TessBrowserManager({ mode: "headless", stateRoot: root, executable });
+    try {
+      await browser.start();
+      await browser.evaluate("document.body.innerHTML = '<button id=target>Original</button>'");
+      const first = await browser.read();
+      const ref = first.tree.match(/\[(b\d+)\] button Original/)?.[1];
+      expect(ref).toBeDefined();
+      const second = await browser.read();
+      expect(second.tree).toContain(`[${ref}] button Original`);
+      await browser.click(ref!);
+      await browser.evaluate(
+        "document.querySelector('#target').replaceWith(document.querySelector('#target').cloneNode(true))",
+      );
+      await expect(browser.click(ref!)).rejects.toMatchObject({ code: "STALE_REF" });
+    } finally {
+      await browser.close();
+      await NodeFSP.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("renders and exports a local Excalidraw board", async () => {
     const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "tess-browser-real-"));
     const browser = new TessBrowserManager({

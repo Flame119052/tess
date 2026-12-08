@@ -66,6 +66,23 @@ async function localPlaywrightCandidates(): Promise<string[]> {
   return candidates;
 }
 
+class TessBrowserStaleRefError extends Error {
+  readonly code = "STALE_REF";
+  constructor(ref: string, cause?: unknown) {
+    super(
+      `Error: ${ref} is stale or not found on the current page. Re-read the page to get fresh references.`,
+      { cause },
+    );
+    this.name = "TessBrowserStaleRefError";
+  }
+}
+
+const detachedNode = (error: unknown) =>
+  error instanceof Error &&
+  /node is detached from document|no node with given id|could not find node with given id/i.test(
+    error.message,
+  );
+
 async function executable(override?: string) {
   const paths = override
     ? [override]
@@ -409,7 +426,21 @@ export class TessBrowserManager {
       this.evaluate<{ title: string; url: string }>("({title:document.title,url:location.href})"),
       this.#page<{ nodes: AxNode[] }>("Accessibility.getFullAXTree"),
     ]);
-    this.#refs.clear();
+    const liveNodes = new Set(
+      nodes
+        .filter(
+          (node) =>
+            !node.ignored &&
+            !node.properties?.some(
+              (property) => property.name === "disabled" && property.value.value === true,
+            ),
+        )
+        .map((node) => node.backendDOMNodeId),
+    );
+    for (const [ref, node] of this.#refs) {
+      if (!liveNodes.has(node)) this.#refs.delete(ref);
+    }
+    const refsByNode = new Map([...this.#refs].map(([ref, node]) => [node, ref]));
     const byId = new Map(nodes.map((n) => [n.nodeId, n]));
     const lines: string[] = [];
     const walk = (node: AxNode, depth: number, parentName = "") => {
@@ -430,7 +461,10 @@ export class TessBrowserManager {
         ["RootWebArea", "InlineTextBox", "none"].includes(role) ||
         (!action && (!name || (role === "StaticText" && name === parentName)));
       if (!omit) {
-        const ref = action && !disabled && node.backendDOMNodeId ? `b${++this.#refSeq}` : "";
+        const ref =
+          action && !disabled && node.backendDOMNodeId
+            ? (refsByNode.get(node.backendDOMNodeId) ?? `b${++this.#refSeq}`)
+            : "";
         if (ref) this.#refs.set(ref, node.backendDOMNodeId!);
         lines.push(
           `${"  ".repeat(Math.min(depth, 6))}${ref ? `[${ref}] ` : ""}${role} ${name}${value ? ` = ${value}` : ""}${disabled ? " (disabled)" : ""}`.trimEnd(),
@@ -446,10 +480,18 @@ export class TessBrowserManager {
   }
   #backend(ref: string) {
     const id = this.#refs.get(ref);
-    if (!id) throw new Error(`Stale or unknown ref ${ref}; read the current tab again`);
+    if (!id) throw new TessBrowserStaleRefError(ref);
     return id;
   }
   async click(ref: string) {
+    try {
+      return await this.#click(ref);
+    } catch (error) {
+      if (detachedNode(error)) throw new TessBrowserStaleRefError(ref, error);
+      throw error;
+    }
+  }
+  async #click(ref: string) {
     const backendNodeId = this.#backend(ref);
     await this.#page("DOM.scrollIntoViewIfNeeded", { backendNodeId });
     const { object } = await this.#page<{ object: { objectId: string } }>("DOM.resolveNode", {
@@ -489,6 +531,14 @@ export class TessBrowserManager {
     }
   }
   async type(ref: string, text: string, { submit = false } = {}) {
+    try {
+      return await this.#type(ref, text, { submit });
+    } catch (error) {
+      if (detachedNode(error)) throw new TessBrowserStaleRefError(ref, error);
+      throw error;
+    }
+  }
+  async #type(ref: string, text: string, { submit = false } = {}) {
     const backendNodeId = this.#backend(ref);
     await this.#page("DOM.focus", { backendNodeId });
     const editable = await this.evaluate<boolean>(
