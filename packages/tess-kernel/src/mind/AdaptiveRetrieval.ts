@@ -244,8 +244,6 @@ const stateNamesByLength = [...stateByName.keys()].toSorted((a, b) => b.length -
 export function expandQueryLexicon(query: string): string {
   const additions: string[] = [];
   for (const match of query.matchAll(/\b(\d{1,3})(?:st|nd|rd|th)\b/gi)) additions.push(match[1]!);
-  const lower = query.toLowerCase();
-  const tokens = new Set(lower.match(/[\p{L}]+/gu) ?? []);
   for (const name of stateNamesByLength) {
     if (!new RegExp(`\\b${name}\\b`, "i").test(query)) continue;
     const code = stateByName.get(name)!;
@@ -271,7 +269,7 @@ export function expandQueryLexicon(query: string): string {
   }
   for (const [name, code] of US_STATES) {
     const demonym = STATE_DEMONYMS[name];
-    if (!demonym || !tokens.has(demonym)) continue;
+    if (!demonym || !new RegExp(`\\b${demonym}\\b`, "i").test(query)) continue;
     additions.push(name);
     if (!AMBIGUOUS_STATE_ABBREVIATIONS.has(code)) additions.push(code);
   }

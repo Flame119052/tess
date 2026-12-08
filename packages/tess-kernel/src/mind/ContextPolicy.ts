@@ -231,13 +231,13 @@ const stem = (w: string) => {
   else if (s.length > 3 && s.endsWith("s") && !s.endsWith("ss")) s = s.slice(0, -1);
   return s.length > 3 && s.endsWith("e") ? s.slice(0, -1) : s;
 };
-/** Distinct, stemmed lowercase meaning tokens; ordinals and two-to-three-digit numbers count. */
+/** Distinct, stemmed lowercase meaning tokens; ordinals and numbers count. */
 export function contentWords(text: string): Set<string> {
   return new Set(
     words(text)
       .filter((w) => {
         if (/^\d+(?:st|nd|rd|th)$/.test(w)) return true;
-        if (/^\d+$/.test(w)) return w.length >= 2 && w.length <= 3;
+        if (/^\d+$/.test(w)) return true;
         return w.length >= 3 && !STOP.has(w);
       })
       .map(stem),
@@ -384,20 +384,17 @@ export function snippet(text: string, query: string, maxBytes: number): string {
   const flat = text.replace(/\s+/g, " ").trim();
   if (Buffer.byteLength(flat) <= maxBytes) return flat;
   const q = contentWords(query);
-  const words = flat
-    .replace(/\b(\d{1,3})\.\s+/g, "$1\u0001 ")
-    .split(" ")
-    .filter(Boolean)
-    .map((w) => w.replaceAll("\u0001", "."));
+  const words = flat.split(" ").filter(Boolean);
   const width = Math.max(12, Math.min(40, Math.floor(maxBytes / 5)));
   const weight = (w: string) => (/^\d+$/.test(w) ? 3 : 1);
+  const wordContent = words.map((word) => contentWords(word));
   let start = 0;
   let best = -1;
   for (let at = 0; at < words.length; at++) {
     const seen = new Set<string>();
     let score = 0;
-    for (const word of words.slice(at, at + width))
-      for (const content of contentWords(word))
+    for (const contents of wordContent.slice(at, at + width))
+      for (const content of contents)
         if (q.has(content) && !seen.has(content)) {
           seen.add(content);
           score += weight(content);
@@ -410,7 +407,7 @@ export function snippet(text: string, query: string, maxBytes: number): string {
   let anchor = -1;
   let anchorWeight = -1;
   for (let at = start; at < Math.min(words.length, start + width); at++)
-    for (const content of contentWords(words[at]!))
+    for (const content of wordContent[at]!)
       if (q.has(content) && weight(content) > anchorWeight) {
         anchor = at;
         anchorWeight = weight(content);

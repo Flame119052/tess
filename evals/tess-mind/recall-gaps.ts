@@ -85,17 +85,17 @@ const preferenceControls = [
   },
   {
     id: "control-transient",
-    text: "I really enjoyed that movie you suggested.",
+    text: "I really liked the film you picked for me.",
     source: "transient reaction control",
   },
   {
     id: "control-request",
-    text: "I would like you to make it shorter.",
+    text: "I want you to make this answer shorter.",
     source: "request control",
   },
   {
     id: "control-coding-status",
-    text: "I ran the tests and two of them failed.",
+    text: "I just reran the tests and two are still failing.",
     source: "ordinary coding status control",
   },
   {

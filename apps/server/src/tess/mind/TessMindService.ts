@@ -68,6 +68,7 @@ import {
   DEFAULT_SELECTION_SETTINGS,
   deadlineFor,
   resolveQuery,
+  expandQueryLexicon,
   selectMemories,
   selectionForMode,
   compareCallEval,
@@ -832,7 +833,7 @@ export const layer = Layer.effect(
           mind.retriever.setMeta(episode, {
             eventAt: turnAt,
             sessionId: input.sessionId,
-            messageId: input.messageId ?? null,
+            messageId: input.messageId ?? episode,
             source: input.source,
           });
           const storedEpisodeText = memory.locate(episode)?.text ?? episodeText;
@@ -857,7 +858,7 @@ export const layer = Layer.effect(
             mind.retriever.setMeta(id, {
               eventAt: turnAt + index + 1,
               sessionId: input.sessionId,
-              messageId: input.messageId ?? null,
+              messageId: input.messageId ?? episode,
               source: `${input.source}:assistant`,
             });
             continued.push({ id, text: memory.locate(id)?.text ?? text });
@@ -937,6 +938,11 @@ export const layer = Layer.effect(
               .filter((match) => !deterministic.has(match.preference.statement))
               .slice(0, Math.max(0, 4 - deterministic.size));
             if (semantic.length > 0) {
+              const vectorByStatement = new Map(
+                sentenceTexts.map(
+                  (sentence, index) => [sentence.slice(0, 240), sentenceVectors[index]] as const,
+                ),
+              );
               const observed = yield* run((mind) =>
                 semantic.flatMap((match) => {
                   const result = mind.owner.observePreference({
@@ -951,8 +957,7 @@ export const layer = Layer.effect(
                         {
                           id: result.trait.id,
                           statement: result.trait.statement,
-                          embedding:
-                            sentenceVectors[sentenceTexts.indexOf(match.preference.statement)],
+                          embedding: vectorByStatement.get(match.preference.statement),
                         },
                       ];
                 }),
@@ -1331,6 +1336,9 @@ export const layer = Layer.effect(
         } else deadlineHit = true;
       }
       if (found) {
+        const selectionQuery = [input.input, expandQueryLexicon(input.input)]
+          .filter(Boolean)
+          .join(" ");
         const priors = yield* run((mind) =>
           mind.injection.usefulnessOf(found!.pool.map((m) => m.id)),
         ).pipe(Effect.orElseSucceed((): ReadonlyMap<string, number> => new Map()));
@@ -1339,13 +1347,13 @@ export const layer = Layer.effect(
             // Re-refined against the final words even on a warm hit: the draft is only a prefix.
             memories: pickMemories({
               retrieval: found,
-              query: found.resolved.text,
+              query: selectionQuery,
               mode: input.mode,
               knobs,
               selection,
               priors,
             }),
-            query: found.resolved.text,
+            query: selectionQuery,
             mode: input.mode,
             knobs,
             subject: input.subject,

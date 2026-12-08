@@ -187,28 +187,40 @@ export class OwnerModel {
       else others.push(other);
     }
     if (confirmedConflict) return { trait: confirmedConflict, change: "ignored", previous: null };
-    let retired: Trait | null = null;
-    for (const other of others) {
-      this.#db.sql
-        .prepare("UPDATE mind_traits SET status='superseded', revision=revision+1 WHERE id=?")
-        .run(other.id);
-      retired = other;
+    this.#db.sql.exec("SAVEPOINT owner_observe_preference");
+    try {
+      const result = this.observe({
+        facet: preference.facet,
+        key,
+        statement: preference.statement,
+        subject: input.subject,
+        evidence: input.evidence,
+        confidence: input.confidence,
+      });
+      if (result.change === "ignored") {
+        this.#db.sql.exec("RELEASE owner_observe_preference");
+        return result;
+      }
+      let retired: Trait | null = null;
+      for (const other of others) {
+        this.#db.sql
+          .prepare("UPDATE mind_traits SET status='superseded', revision=revision+1 WHERE id=?")
+          .run(other.id);
+        retired = other;
+      }
+      if (retired && result.change === "created")
+        this.#db.sql
+          .prepare("UPDATE mind_traits SET supersedes=? WHERE id=?")
+          .run(retired.id, result.trait.id);
+      this.#db.sql.exec("RELEASE owner_observe_preference");
+      return retired && result.change === "created"
+        ? { trait: this.get(result.trait.id)!, change: "superseded", previous: retired }
+        : result;
+    } catch (error) {
+      this.#db.sql.exec("ROLLBACK TO owner_observe_preference");
+      this.#db.sql.exec("RELEASE owner_observe_preference");
+      throw error;
     }
-    const result = this.observe({
-      facet: preference.facet,
-      key,
-      statement: preference.statement,
-      subject: input.subject,
-      evidence: input.evidence,
-      confidence: input.confidence,
-    });
-    if (retired && result.change === "created")
-      this.#db.sql
-        .prepare("UPDATE mind_traits SET supersedes=? WHERE id=?")
-        .run(retired.id, result.trait.id);
-    return retired && result.change === "created"
-      ? { trait: this.get(result.trait.id)!, change: "superseded", previous: retired }
-      : result;
   }
 
   /** Where a preference applies, and its embedding; set after the embedder runs. */

@@ -384,9 +384,10 @@ export class MemoryStore {
              JOIN mind_memory_meta same ON same.message_id = mm.message_id
                AND same.session_id IS mm.session_id
              JOIN memories m ON m.id = same.memory_id
-             WHERE mm.memory_id IN (SELECT value FROM json_each(?)) AND mm.message_id IS NOT NULL`,
+             WHERE mm.memory_id IN (SELECT value FROM json_each(?)) AND mm.message_id IS NOT NULL
+               AND (? IS NULL OR m.scope = ?)`,
           )
-          .all(JSON.stringify([...selectedRows.keys()])))
+          .all(JSON.stringify([...selectedRows.keys()]), scope, scope))
           selectedRows.set(String(r.id), r);
       const expanded = [...selectedRows.values()];
       if (expanded.length > 100 && !("all" in selector))
@@ -489,12 +490,6 @@ export class MemoryStore {
       this.#db.sql
         .prepare("DELETE FROM memories WHERE id IN (SELECT value FROM json_each(?))")
         .run(idsJson);
-      if (hasMindMeta)
-        this.#db.sql
-          .prepare(
-            "DELETE FROM mind_memory_meta WHERE memory_id IN (SELECT value FROM json_each(?))",
-          )
-          .run(idsJson);
       this.#ledger.append("forget", idsJson, rows.length);
       return { phase: "confirm" as const, deleted: rows.length };
     });

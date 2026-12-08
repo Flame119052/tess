@@ -7,11 +7,19 @@ import * as ServerConfig from "../config.ts";
 import * as TessKernel from "./TessKernelService.ts";
 import * as TessMemoryService from "./TessMemoryService.ts";
 
-const layerTest = TessMemoryService.layer.pipe(
-  Layer.provide(TessKernel.layer),
+const layerKernel = TessKernel.layer.pipe(
   Layer.provide(ServerConfig.layerTest(".", { prefix: "t3-tess-memory-" })),
   Layer.provide(NodeServices.layer),
 );
+
+const layerTest = TessMemoryService.layer.pipe(
+  Layer.provide(layerKernel),
+  Layer.provide(ServerConfig.layerTest(".", { prefix: "t3-tess-memory-" })),
+  Layer.provide(NodeServices.layer),
+);
+
+/** The memory service plus the kernel stores, for tests that seed mind rows directly. */
+const layerWithKernel = Layer.merge(layerTest, layerKernel);
 
 const withMemory = <A, E>(
   body: (service: TessMemoryService.TessMemoryService["Service"]) => Effect.Effect<A, E>,
@@ -69,6 +77,57 @@ it.effect(
         expect(second.id).not.toBe(first.id);
       }),
     ),
+);
+
+it.effect("confirming forget prunes derived owner traits through the orphaned mind metadata", () =>
+  Effect.gen(function* () {
+    const memory = yield* TessMemoryService.TessMemoryService;
+    const kernel = yield* TessKernel.TessKernelService;
+    const episode = yield* kernel
+      .run((stores) => {
+        const id = stores.memory.remember({
+          text: "Typed: I like quiet hotels.",
+          kind: "episodic",
+          scope: TessMemoryService.TESS_OWNER_MEMORY_SCOPE,
+          provenance: "test",
+          subject: "owner",
+        });
+        stores.mind.retriever.setMeta(id, { eventAt: 1000, sessionId: "s1", messageId: "m1" });
+        stores.mind.owner.observe({
+          facet: "preference",
+          key: "quiet hotels",
+          statement: "I like quiet hotels.",
+          subject: "owner",
+          evidence: [id],
+          confidence: 0.75,
+        });
+        return id;
+      })
+      .pipe(Effect.orDie);
+    expect(
+      yield* kernel.run((stores) => stores.mind.owner.list("owner")).pipe(Effect.orDie),
+    ).toHaveLength(1);
+    const preview = yield* memory.forget({
+      selector: { type: "id", id: episode },
+      phase: { phase: "preview" },
+    });
+    if (preview.phase !== "preview") throw new Error("Expected preview");
+    expect(
+      yield* memory.forget({
+        selector: { type: "id", id: episode },
+        phase: { phase: "confirm", token: preview.token },
+      }),
+    ).toEqual({ phase: "confirm", deleted: 1 });
+    const remaining = yield* kernel
+      .run((stores) => ({
+        traits: stores.mind.owner.list("owner").length,
+        meta: Number(
+          stores.database.sql.prepare("SELECT COUNT(*) AS n FROM mind_memory_meta").get()?.n,
+        ),
+      }))
+      .pipe(Effect.orDie);
+    expect(remaining).toEqual({ traits: 0, meta: 0 });
+  }).pipe(Effect.provide(layerWithKernel), Effect.scoped),
 );
 
 it.effect("refuses memory text and automatic captures that look secret-shaped", () =>

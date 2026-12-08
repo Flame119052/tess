@@ -1173,6 +1173,9 @@ describe("Time expressions", () => {
 describe("recall gap regression primitives", () => {
   it("keeps ordinal numbers retrievable through content words and snippets", () => {
     expect([...contentWords("What was the 57th parameter?")]).toContain("57");
+    expect([...contentWords("What changed in 2025?")]).toContain("2025");
+    expect([...contentWords("What was the 5th parameter?")]).toContain("5");
+    expect([...contentWords("5. Sound effects")]).toContain("5");
     const text =
       'Tess (continued, replying to "Give me 100 prompt parameters"): 56. Parameter 56 controls ordinary detail detail detail detail 57. Sound effects (ambient, diegetic) shape the scene detail detail detail detail 58. Parameter 58 controls ordinary detail';
     expect(snippet(text, "What was the 57th parameter?", 150)).toContain("Sound effects");
@@ -1208,6 +1211,7 @@ describe("recall gap regression primitives", () => {
     expect(expandQueryLexicon("What is the thread ID?")).toBe("");
     expect(expandQueryLexicon("I am flying to LA tomorrow")).toBe("");
     expect(expandQueryLexicon("I visited Arkansas last summer")).toBe("");
+    expect(expandQueryLexicon("Is she a North Carolinian?")).toContain("north carolina");
   });
 
   it("prefilters transient, secret, and non-first-person semantic candidates before embedding", () => {
@@ -1219,6 +1223,54 @@ describe("recall gap regression primitives", () => {
       "I ran the tests and two failed.",
       "I find virtual reality simulations disorienting.",
     ]);
+    expect(
+      semanticPreferenceCandidates(
+        "I don't like that idea. I loved that suggestion. I really enjoyed that movie.",
+      ),
+    ).toEqual([]);
+  });
+
+  it("keeps secret-like text and secret-shaped keys out of extracted preferences", () => {
+    expect(extractPreferences("I prefer a key that is physical.").map((p) => p.key)).toEqual([
+      "key physical",
+    ]);
+    expect(extractPreferences("I hate rotating passwords because my password is hunter2.")).toEqual(
+      [],
+    );
+  });
+
+  it("does not retire a conflicting inferred preference when a confirmed trait ignores new evidence", () => {
+    const owner = new OwnerModel(fresh());
+    const conflict = owner.observe({
+      facet: "annoyance",
+      key: "quiet hotels",
+      statement: "I hate quiet hotels.",
+      subject: "owner",
+      evidence: ["e1"],
+      confidence: 0.6,
+    });
+    owner.observe({
+      facet: "preference",
+      key: "quiet hotels",
+      statement: "I like quiet hotels.",
+      subject: "owner",
+      evidence: ["e2"],
+      confidence: 1,
+      explicit: true,
+    });
+    const result = owner.observePreference({
+      preference: {
+        kind: "preference",
+        facet: "preference",
+        key: "quiet hotels",
+        statement: "I really love quiet hotels.",
+      },
+      subject: "owner",
+      evidence: ["e3"],
+      confidence: 0.6,
+    });
+    expect(result.change).toBe("ignored");
+    expect(owner.get(conflict.trait.id)?.status).toBe("inferred");
   });
 
   it("forgets assistant continuation chunks minted from the same message", () => {
@@ -1263,6 +1315,42 @@ describe("recall gap regression primitives", () => {
     });
     expect(memory.locate(episode)).toBeNull();
     expect(memory.locate(chunk)).toBeNull();
+    expect(db.sql.prepare("SELECT COUNT(*) AS n FROM mind_memory_meta").get()?.n).toBe(2);
+    const mind = createMindStores(db, new PersonalMemoryStore(db));
+    mind.erase({ memoryIds: [episode] });
+    expect(db.sql.prepare("SELECT COUNT(*) AS n FROM mind_memory_meta").get()?.n).toBe(0);
+  });
+
+  it("does not cross memory scopes when expanding same-message forgets", () => {
+    const db = fresh();
+    const memory = new MemoryStore(db);
+    const retriever = new HybridRetriever(db);
+    const episode = memory.remember({
+      text: "Typed: scoped episode",
+      kind: "episodic",
+      scope: "s",
+      provenance: "test",
+      subject: "owner",
+    });
+    const otherScopeChunk = memory.remember({
+      text: "Tess (continued): other scope detail",
+      kind: "episodic",
+      scope: "other",
+      provenance: "test",
+      subject: "owner",
+    });
+    retriever.setMeta(episode, { eventAt: clock, sessionId: "s1", messageId: "m1" });
+    retriever.setMeta(otherScopeChunk, {
+      eventAt: clock + 1,
+      sessionId: "s1",
+      messageId: "m1",
+    });
+    const preview = memory.forget("s", { id: episode }, { phase: "preview" });
+    expect(preview.phase).toBe("preview");
+    if (preview.phase !== "preview") return;
+    expect(preview.count).toBe(1);
+    memory.forget("s", { id: episode }, { phase: "confirm", token: preview.token });
+    expect(memory.locate(otherScopeChunk)?.text).toContain("other scope detail");
   });
 
   it("keeps assistant continuation rows out of the dream conversation window", () => {

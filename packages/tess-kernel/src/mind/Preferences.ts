@@ -53,7 +53,7 @@ const sentences = (text: string) =>
     .filter((s) => s.length >= 8 && s.length <= 400);
 
 const STOP = new Set(
-  "a an the and or of to in on for with at by from as about into my me i it its that this these those any all some very really strongly much more most so too also just even still anymore any more these days now generally usually always due because since when while".split(
+  "a an the and or of to in on for with at by from as about into my me i it its that this these those any all some very really strongly much more most so too also just even still anymore any more these days now generally usually always due because since when while is".split(
     " ",
   ),
 );
@@ -75,7 +75,8 @@ function objectKey(sentence: string, match: RegExpExecArray) {
 export function extractPreferences(text: string): StatedPreference[] {
   const out: StatedPreference[] = [];
   for (const sentence of sentences(text)) {
-    if (sentence.endsWith("?") || NOT_A_PREFERENCE.test(sentence)) continue;
+    if (sentence.endsWith("?") || NOT_A_PREFERENCE.test(sentence) || containsSecretLike(sentence))
+      continue;
     const found = (
       [
         ["dislike", DISLIKE.exec(sentence)],
@@ -96,7 +97,7 @@ export function extractPreferences(text: string): StatedPreference[] {
       .split(/\s+/)
       .filter((w) => w && !STOP.has(w));
     const key = objectKey(sentence, match!) || fallback.slice(-3).join(" ");
-    if (!key) continue;
+    if (!key || containsSecretLike(key)) continue;
     out.push({ kind, facet: FACET[kind], key, statement: sentence.slice(0, 240) });
   }
   return out.slice(0, 4);
@@ -218,6 +219,8 @@ const centroidOf = (vectors: readonly Float32Array[]) => {
 
 const FIRST_PERSON =
   /\b(?:i|i'm|i am|me|myself)\b|\bmy\s+(?:favorite|favourite|preferred|preference|go-to|diet|allergy)\b/i;
+const FIRST_PERSON_STANCE =
+  /^\s*\bi(?:\s+am|'m)?\s+(?:really\s+|strongly\s+|actually\s+)*(?:do\s+not\s+|don't\s+|did\s+not\s+|didn't\s+)?(?:like|liked|love|loved|enjoy|enjoyed|hate|hated|dislike|disliked|prefer|preferred|appreciate|appreciated)\s+/i;
 const ONE_OFF_OR_SENSITIVE =
   /\b(?:today|tonight|right\s+now|this\s+morning|yesterday|last\s+(?:night|week|month|year)|\d+\s+(?:days?|weeks?|months?|years?)\s+ago|this\s+(?:pr|pull\s+request|branch|bug|error|test|file|function|check|build|version|diff|implementation)|that\s+(?:function|error|bug|test|suggestion|movie|implementation)|my\s+(?:husband|wife|partner|boyfriend|girlfriend|mom|dad|mother|father|sister|brother|friend|boss)|relationship|politics?|republican|democrat|religion|religious|church|mosque|temple|diagnosed|diagnosis|depression|cancer|therapy|therapist)\b/i;
 const OBJECT_PATTERNS = [
@@ -261,12 +264,7 @@ export function semanticPreferenceCandidates(
         !NOT_A_PREFERENCE.test(sentence) &&
         FIRST_PERSON.test(sentence) &&
         !ONE_OFF_OR_SENSITIVE.test(sentence) &&
-        !NOT_DURABLE.test(
-          sentence.replace(
-            /^\s*\bi(?:\s+am|'m)?\s+(?:really\s+|strongly\s+|actually\s+)*(?:like|love|enjoy|hate|dislike|prefer|appreciate)\s+/i,
-            "",
-          ),
-        ) &&
+        !NOT_DURABLE.test(sentence.replace(FIRST_PERSON_STANCE, "")) &&
         !containsSecretLike(sentence) &&
         !excludedStatements.has(sentence.slice(0, 240)),
     )
@@ -317,7 +315,7 @@ export function extractSemanticPreferences(
     const margin = positiveCenter - negative;
     if (positiveCenter < 0.6 || margin < 0.04) continue;
     const key = semanticObjectKey(sentence);
-    if (!key) continue;
+    if (!key || containsSecretLike(key)) continue;
     out.push({
       preference: { kind, facet: FACET[kind], key, statement: sentence.slice(0, 240) },
       confidence: Math.min(0.68, 0.58 + margin),
@@ -330,8 +328,7 @@ export function extractSemanticPreferences(
 
 /**
  * Life areas a preference applies to. A general personal-assistant taxonomy, matched by embedding
- * at write time (for the preference) and at plan time (for the query). Written and tuned on the
- * PrefEval dev split only; see docs/fork/tess-memory-benchmarks.md.
+ * at write time (for the preference) and at plan time (for the query).
  */
 export const PREFERENCE_SCOPES: Readonly<Record<string, string>> = {
   food: "Food and eating: meals, dishes, recipes, cooking, cuisine, restaurants, dining, cafes, snacks, drinks, beverages, diets, vegan, allergies and ingredients.",

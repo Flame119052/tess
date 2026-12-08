@@ -281,9 +281,11 @@ export const layer = Layer.effect(
             : input.selector.type === "id"
               ? ({ id: input.selector.id } as const)
               : ({ query: input.selector.query } as const);
-        const result = yield* run((stores) =>
-          stores.memory.forget(null, selector, input.phase, "owner-http"),
-        ).pipe(
+        const result = yield* run((stores) => {
+          const forgotten = stores.memory.forget(null, selector, input.phase, "owner-http");
+          if (forgotten.phase === "confirm") stores.mind.erase({});
+          return forgotten;
+        }).pipe(
           Effect.mapError((error) =>
             error.code === "kernel_unavailable"
               ? new TessMemoryError({
