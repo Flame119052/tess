@@ -217,14 +217,14 @@ const make = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     pruneWaiters(now);
     const finish = (verdict: "admit" | "hold") => publish().pipe(Effect.as(verdict));
-    const admitNow = () => {
+    const admitNow = Effect.fn("LoadGuard.admitNow")(() => {
       waiters.delete(input.runId);
       places.delete(input.runId);
       forced.delete(input.runId);
       admitted.set(input.runId, now);
       lastAdmittedAt = now;
       return finish("admit");
-    };
+    });
     if (admitted.has(input.runId) || forced.has(input.runId)) return yield* admitNow();
     const grade = gradeLoad(yield* Ref.get(signals));
     const own = waiters.get(input.runId) ?? places.get(input.runId);
