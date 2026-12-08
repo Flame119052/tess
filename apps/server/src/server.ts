@@ -64,6 +64,7 @@ import { speechStreamRouteLayer } from "./speech/stream.ts";
 import { wakeWordStreamRouteLayer } from "./speech/wakeStream.ts";
 import { ttsEventsRouteLayer } from "./speech/ttsEvents.ts";
 import { machineSetupRoutesLayer } from "./tess/machineSetupRoutes.ts";
+import { modelDownloadRoutesLayer } from "./tess/modelDownloadRoutes.ts";
 import { voiceProfileEventsRouteLayer } from "./speech/voiceProfileEvents.ts";
 // tess: Tess's fast server-side agent runtime
 import * as TessBrainService from "./tess/TessBrainService.ts";
@@ -117,6 +118,7 @@ import * as TessMindService from "./tess/mind/TessMindService.ts";
 import * as TessNotificationService from "./tess/TessNotificationService.ts";
 import * as TessPrivacyService from "./tess/TessPrivacyService.ts";
 import * as TessMachineSetupService from "./tess/TessMachineSetupService.ts";
+import * as TessModelDownloadService from "./tess/TessModelDownloadService.ts";
 import * as TessEntityAuthService from "./tess/entity/TessEntityAuthService.ts";
 import * as TessEntityRuntime from "./tess/entity/TessEntityRuntime.ts";
 import * as TessEntityStateProvider from "./tess/entity/TessEntityStateProvider.ts";
@@ -1107,6 +1109,7 @@ const layerTessMachineSetup = TessMachineSetupService.layer.pipe(
   Layer.provide(ProcessRunner.layer),
   Layer.provide(layerSelfUpdate),
 );
+const layerTessModelDownload = TessModelDownloadService.layer;
 
 // The entity layer is the ownership spine around the runtime. Its state provider borrows the
 // same memoized runtime services supplied to the routes below; it does not create a second Tess.
@@ -1167,6 +1170,7 @@ const layerMakeRoutes = Layer.mergeAll(
     voiceProfileEventsRouteLayer,
     ttsEventsRouteLayer,
     machineSetupRoutesLayer,
+    modelDownloadRoutesLayer,
     // tess: Tess's fast agent runtime routes
     TessHttp.layer,
     TessMindHttp.layer,
@@ -1503,6 +1507,7 @@ const layerMakeServer = Layer.unwrap(
       // the Tess layer's project, thread, provider, and orchestration inputs.
       Layer.provideMerge(layerTessRuntime),
       Layer.provideMerge(layerTessMachineSetup),
+      Layer.provideMerge(layerTessModelDownload),
       Layer.provideMerge(layerSpeechServices),
       Layer.provideMerge(layerRuntimeServices),
       // One gateway for the sessions that route through it and the /mcp/up route that serves them.

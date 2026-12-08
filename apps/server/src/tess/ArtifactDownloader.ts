@@ -59,6 +59,16 @@ export const freeDiskBytes = (directory: string): number => {
   return stats.bavail * stats.bsize;
 };
 
+export const freeDiskBytesForPath = (targetPath: string): number => {
+  let current = targetPath;
+  while (!NodeFS.existsSync(current)) {
+    const parent = NodePath.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return freeDiskBytes(current);
+};
+
 const notEnoughSpace = (url: string, missingBytes: number) =>
   new ArtifactDownloadError({
     url,
@@ -72,6 +82,7 @@ export interface DownloadArtifactOptions {
   readonly sha256?: string | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly onProgress?: ((bytesDone: number, bytesTotal: number | null) => void) | undefined;
+  readonly onVerificationStart?: (() => void) | undefined;
   readonly fetchImpl?: typeof fetch | undefined;
 }
 
@@ -173,6 +184,7 @@ export const downloadArtifact = (
           }
 
           // Verification: size always when declared; SHA-256 when the registry pins one.
+          options.onVerificationStart?.();
           const finalSize = NodeFS.statSync(partialPath).size;
           let verified = true;
           if (total !== null && finalSize !== total) verified = false;

@@ -81,6 +81,61 @@ const entry = (value: ModelRegistryEntry): ModelRegistryEntry => value;
 
 export const MODEL_REGISTRY: readonly ModelRegistryEntry[] = [
   entry({
+    id: "phonon-31m-ptts",
+    role: "tts",
+    label: "Phonon 31M Delia",
+    description:
+      "Apache-2.0 local neural TTS model (31M parameters, 24 kHz) with Tess's default Delia voice.",
+    estimatedRssMb: 420,
+    offloadEligible: true,
+    installAdapter: "http-artifacts",
+    runtimeModelId: "gradium/phonon-31m-en:q8",
+    defaultVoiceId: "delia",
+    secretEnvironmentVariables: [],
+    artifacts: [
+      {
+        id: "model",
+        label: "Phonon 31M Q8 model",
+        relativePath: "model.q8.gguf",
+        url: "https://huggingface.co/gradium/phonon-31m-en/resolve/92741c5b07d085ff840e26fea8ce43110b87852f/model.q8.gguf",
+        sizeBytes: 64_512_352,
+        sha256: "a7d9aad2cd6dc66473f24a08bc6d2939030ef4d751ef82349361fbef3272dbae",
+      },
+      {
+        id: "config",
+        label: "Phonon runtime configuration",
+        relativePath: "config.json",
+        url: "https://huggingface.co/gradium/phonon-31m-en/resolve/92741c5b07d085ff840e26fea8ce43110b87852f/config.json",
+        sizeBytes: 4_634,
+        sha256: "b5d0f88353638370d94035b7d73d7d6577c0554d78f8d7ecfd40490aae39ae85",
+      },
+      {
+        id: "tokenizer",
+        label: "Phonon tokenizer",
+        relativePath: "tokenizer.json",
+        url: "https://huggingface.co/gradium/phonon-31m-en/resolve/92741c5b07d085ff840e26fea8ce43110b87852f/tokenizer.json",
+        sizeBytes: 277_967,
+        sha256: "691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936",
+      },
+      {
+        id: "voice-delia",
+        label: "Delia voice embedding",
+        relativePath: "voices/nGzMHMPAWGaJFHOo.safetensors",
+        url: "https://huggingface.co/gradium/phonon-voices/resolve/da6c9ec0d47be8df5c87c730a3aa97187f3229c3/voices/nGzMHMPAWGaJFHOo.safetensors",
+        sizeBytes: 256_136,
+        sha256: "a0c3dcb91b2247eca56536be9ae8e8becc1c807b1136c5fe101552d6a155b24a",
+      },
+    ],
+    installSteps: [
+      {
+        id: "download",
+        label: "Download Phonon and Delia",
+        detail: "Download and verify the Phonon 31M runtime files and the Delia voice embedding.",
+      },
+    ],
+    requiredForEntitySetup: false,
+  }),
+  entry({
     id: "kokoro-onnx-compat",
     role: "tts",
     label: "Kokoro ONNX compatibility runtime",
@@ -350,14 +405,14 @@ export const MODEL_REGISTRY: readonly ModelRegistryEntry[] = [
         label: "Tokenizer",
         relativePath: "tokenizer.json",
         url: "https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/main/tokenizer.json",
-          sizeBytes: 711_396,
+        sizeBytes: 711_396,
       },
       {
         id: "model",
         label: "Quantized ONNX model",
         relativePath: "onnx/model_quantized.onnx",
         url: "https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/main/onnx/model_quantized.onnx",
-          sizeBytes: 34_014_426,
+        sizeBytes: 34_014_426,
       },
     ],
     installSteps: [
@@ -384,14 +439,14 @@ export const MODEL_REGISTRY: readonly ModelRegistryEntry[] = [
         label: "Tokenizer",
         relativePath: "tokenizer.json",
         url: "https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2/resolve/main/tokenizer.json",
-          sizeBytes: 711_396,
+        sizeBytes: 711_396,
       },
       {
         id: "model",
         label: "Quantized ONNX model",
         relativePath: "onnx/model_quantized.onnx",
         url: "https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2/resolve/main/onnx/model_quantized.onnx",
-          sizeBytes: 23_143_499,
+        sizeBytes: 23_143_499,
       },
     ],
     installSteps: [
