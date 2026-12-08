@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - synchronous local eval code runs outside Effect.
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off - synchronous local eval code runs outside Effect.
 // Fast regression eval for the measured recall gaps: unseen preference wordings and details buried
 // in Tess's own long replies. Exits nonzero while any case fails; model-free, so it runs locally.
 import * as NodeFS from "node:fs";

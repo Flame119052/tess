@@ -481,7 +481,7 @@ export const layer = Layer.effect(
       preferences: ReadonlyArray<{
         readonly id: string;
         readonly statement: string;
-        readonly embedding?: Float32Array;
+        readonly embedding?: Float32Array | undefined;
       }>,
     ) {
       if (preferences.length === 0) return;
