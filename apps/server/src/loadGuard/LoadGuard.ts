@@ -35,6 +35,7 @@ const WAITER_STALE_MS = 15_000;
 const ADMITTED_MEMORY_MS = 15 * 60_000;
 // A stalled server cannot ask for a while, so a dropped waiter keeps its place in line this long.
 const PLACE_MEMORY_MS = 60 * 60_000;
+const STALE_PLACE_GRACE_MS = 10_000;
 const SWAP_WINDOW_MS = 60_000;
 
 export interface LoadGuardRequest {
@@ -111,6 +112,7 @@ const make = Effect.gen(function* () {
     { readonly since: number; readonly order: number; readonly seenAt: number }
   >();
   let arrivals = 0;
+  const stalePlaceObserved = new Map<RunId, number>();
   const forced = new Set<RunId>();
   const admitted = new Map<RunId, number>();
   let lastAdmittedAt: number | null = null;
@@ -145,7 +147,11 @@ const make = Effect.gen(function* () {
       if (now - waiter.lastAskedAt > WAITER_STALE_MS) waiters.delete(runId);
     }
     for (const [runId, place] of places) {
-      if (now - place.seenAt > PLACE_MEMORY_MS) places.delete(runId);
+      if (now - place.seenAt > PLACE_MEMORY_MS) {
+        places.delete(runId);
+        stalePlaceObserved.delete(runId);
+        forced.delete(runId);
+      }
     }
     for (const [runId, at] of admitted) {
       if (now - at > ADMITTED_MEMORY_MS) admitted.delete(runId);
@@ -183,6 +189,10 @@ const make = Effect.gen(function* () {
   const sample = Effect.fn("LoadGuard.sample")(function* () {
     const current = yield* settings;
     if (!current.enabled) {
+      waiters.clear();
+      places.clear();
+      forced.clear();
+      stalePlaceObserved.clear();
       yield* publish();
       return;
     }
@@ -221,6 +231,7 @@ const make = Effect.gen(function* () {
       waiters.delete(input.runId);
       places.delete(input.runId);
       forced.delete(input.runId);
+      stalePlaceObserved.delete(input.runId);
       admitted.set(input.runId, now);
       lastAdmittedAt = now;
       return finish("admit");
@@ -228,7 +239,13 @@ const make = Effect.gen(function* () {
     if (admitted.has(input.runId) || forced.has(input.runId)) return yield* admitNow();
     const grade = gradeLoad(yield* Ref.get(signals));
     const own = waiters.get(input.runId) ?? places.get(input.runId);
-    const others = [...waiters.entries()].filter(([runId]) => runId !== input.runId);
+    const others = [...places.entries()].filter(([runId]) => {
+      if (runId === input.runId) return false;
+      if (waiters.has(runId)) return true;
+      const observed = stalePlaceObserved.get(runId) ?? now;
+      stalePlaceObserved.set(runId, observed);
+      return now - observed < STALE_PLACE_GRACE_MS;
+    });
     const isOldestWaiter = others.every(
       ([, waiter]) => own !== undefined && waiter.order > own.order,
     );
@@ -248,6 +265,7 @@ const make = Effect.gen(function* () {
         waiters.get(input.runId)?.reason ?? grade.reasons[0] ?? "memory";
       const place = own ?? { since: now, order: (arrivals += 1) };
       places.set(input.runId, { since: place.since, order: place.order, seenAt: now });
+      stalePlaceObserved.delete(input.runId);
       waiters.set(input.runId, {
         threadId: input.threadId,
         since: place.since,
@@ -264,6 +282,7 @@ const make = Effect.gen(function* () {
     waiters.delete(runId);
     places.delete(runId);
     forced.delete(runId);
+    stalePlaceObserved.delete(runId);
     yield* publish();
   });
 

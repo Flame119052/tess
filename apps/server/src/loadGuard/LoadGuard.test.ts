@@ -214,6 +214,52 @@ it.effect("serves runs that arrive in the same millisecond in arrival order", ()
   ),
 );
 
+it.effect("preserves arrival order when waiters miss a heartbeat during a stall", () =>
+  withGuard({ loadGuard: { startSpacingSeconds: 0 } }, (pressure, guard) =>
+    Effect.gen(function* () {
+      yield* Ref.set(pressure, SEVERE_MEMORY);
+      yield* resample;
+      assert.strictEqual(yield* guard.request(first), "hold");
+      assert.strictEqual(yield* guard.request(second), "hold");
+      yield* TestClock.adjust("20 seconds");
+      yield* Ref.set(pressure, CALM_HOST_PRESSURE);
+      yield* resample;
+      assert.strictEqual(yield* guard.request(second), "hold");
+      assert.strictEqual(yield* guard.request(first), "admit");
+      assert.strictEqual(yield* guard.request(second), "admit");
+    }),
+  ),
+);
+
+it.effect("does not let an abandoned place block newer work indefinitely", () =>
+  withGuard({ loadGuard: { startSpacingSeconds: 0 } }, (pressure, guard) =>
+    Effect.gen(function* () {
+      yield* Ref.set(pressure, SEVERE_MEMORY);
+      yield* resample;
+      assert.strictEqual(yield* guard.request(first), "hold");
+      yield* TestClock.adjust("20 seconds");
+      yield* Ref.set(pressure, CALM_HOST_PRESSURE);
+      yield* resample;
+      assert.strictEqual(yield* guard.request(second), "hold");
+      yield* TestClock.adjust("10 seconds");
+      assert.strictEqual(yield* guard.request(second), "admit");
+    }),
+  ),
+);
+
+it.effect("keeps a start-now override across a stall", () =>
+  withGuard({}, (pressure, guard) =>
+    Effect.gen(function* () {
+      yield* Ref.set(pressure, SEVERE_MEMORY);
+      yield* resample;
+      assert.strictEqual(yield* guard.request(first), "hold");
+      assert.isTrue(yield* guard.startNow(first.runId));
+      yield* TestClock.adjust("20 seconds");
+      assert.strictEqual(yield* guard.request(first), "admit");
+    }),
+  ),
+);
+
 it.effect("keeps a run's place and wait through a stall longer than the stale limit", () =>
   withGuard({ loadGuard: { maxWaitMinutes: 20 } }, (pressure, guard) =>
     Effect.gen(function* () {
