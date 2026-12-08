@@ -8,7 +8,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
-import { useLocation, useMatches, useRouter, type AnyRouter } from "@tanstack/react-router";
+import { Link, useLocation, useMatches, useRouter, type AnyRouter } from "@tanstack/react-router";
 
 import { moveWorkspaceFocus, workspaceAreaProps } from "../lib/workspaceFocus";
 import { isCommandPaletteOpen } from "../commandPaletteBus";
@@ -44,6 +44,8 @@ import { BackgroundWorkspaceIndicator } from "./BackgroundWorkspaceIndicator";
 import { BrowserExtensionIndicator } from "./BrowserExtensionIndicator";
 import { ComputerUseKillSwitch } from "./ComputerUseKillSwitch";
 import { ScreenControlIndicator } from "./ScreenControlIndicator";
+import { TessOrbMini } from "./tess/TessOrb";
+import { usePresenceState } from "./tess/presence";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import ThreadSidebar from "./Sidebar";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
@@ -333,6 +335,13 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
   const shortcutLabel = shortcutLabelForCommand(keybindings, "sidebar.toggle", {
     context: { usagePageOpen },
   });
+  const presence = usePresenceState();
+  const homeLabel =
+    presence.state === "idle"
+      ? gt`Tess home · All clear`
+      : presence.needs > 0
+        ? gt`Tess home · ${{ count: presence.needs }} needs you · ${{ count: presence.working }} working`
+        : gt`Tess home · ${{ count: presence.working }} working`;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keydown listener that toggles the sidebar on its shortcut
   useEffect(() => {
@@ -418,6 +427,25 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
           side="bottom"
         />
       ) : null}
+      {showSidebar && !isSidebarVisible ? (
+        <SharedTooltipTrigger
+          render={
+            <Link
+              to="/"
+              aria-label={homeLabel}
+              className="pointer-events-auto ml-0.5 flex size-7 items-center justify-center rounded-md text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+            >
+              <TessOrbMini
+                phase={presence.state === "needs" ? "thinking" : "idle"}
+                needsYou={presence.needs > 0}
+                size={16}
+              />
+            </Link>
+          }
+          label={homeLabel}
+          side="bottom"
+        />
+      ) : null}
     </div>
   );
 }
@@ -478,48 +506,50 @@ export function AppSidebarLayout({
 
   return (
     <PanelAnimationSuppressionProvider value={panelAnimationsSuppressed}>
-      <SidebarProvider
-        className="h-dvh! min-h-0!"
-        data-panel-animations={routePanelAnimationsActive ? "true" : "false"}
-        storageKey="chat_thread_sidebar_open"
-        style={sidebarProviderStyle}
-      >
-        {showSidebar ? (
-          <>
-            <SidebarBrandWidthProbe isElectron={isElectron} onWidthChange={setBrandWidth} />
-            <Sidebar
-              side="left"
-              collapsible="offcanvas"
-              data-app-sidebar=""
-              {...sidebarArea}
-              role="navigation"
-              aria-label={gt`Threads`}
-              resizable={{
-                collapseOnResize: true,
-                maxWidth: sidebarMaximumWidth,
-                minWidth: sidebarMinimumWidth,
-                shouldAcceptWidth: ({ currentWidth, nextWidth, wrapper }) =>
-                  nextWidth <= currentWidth ||
-                  wrapper.clientWidth - nextWidth >= THREAD_MAIN_CONTENT_MIN_WIDTH,
-                storageKey: THREAD_SIDEBAR_WIDTH_STORAGE_KEY,
-                onResize: setSidebarWidth,
-              }}
-              style={windowControlsInsetStyle}
-            >
-              <ThreadSidebar routeReveal={sidebarRouteReveal} />
-              <SidebarRail onDoubleClick={resetSidebarWidth} />
-            </Sidebar>
-          </>
-        ) : null}
-        {children}
-        <BackgroundThreadAnnouncer />
-        <SidebarControl showSidebar={showSidebar} />
-        <BackgroundWorkspaceIndicator />
-        <ScreenControlIndicator />
-        <BrowserExtensionIndicator />
-        <ComputerUseKillSwitch />
-        {isElectron ? <HistorySwipeNavigation /> : null}
-      </SidebarProvider>
+      <div className="tess-app-shell h-dvh min-h-0">
+        <SidebarProvider
+          className="h-full! min-h-0!"
+          data-panel-animations={routePanelAnimationsActive ? "true" : "false"}
+          storageKey="chat_thread_sidebar_open"
+          style={sidebarProviderStyle}
+        >
+          {showSidebar ? (
+            <>
+              <SidebarBrandWidthProbe isElectron={isElectron} onWidthChange={setBrandWidth} />
+              <Sidebar
+                side="left"
+                collapsible="offcanvas"
+                data-app-sidebar=""
+                {...sidebarArea}
+                role="navigation"
+                aria-label={gt`Threads`}
+                resizable={{
+                  collapseOnResize: true,
+                  maxWidth: sidebarMaximumWidth,
+                  minWidth: sidebarMinimumWidth,
+                  shouldAcceptWidth: ({ currentWidth, nextWidth, wrapper }) =>
+                    nextWidth <= currentWidth ||
+                    wrapper.clientWidth - nextWidth >= THREAD_MAIN_CONTENT_MIN_WIDTH,
+                  storageKey: THREAD_SIDEBAR_WIDTH_STORAGE_KEY,
+                  onResize: setSidebarWidth,
+                }}
+                style={windowControlsInsetStyle}
+              >
+                <ThreadSidebar routeReveal={sidebarRouteReveal} />
+                <SidebarRail onDoubleClick={resetSidebarWidth} />
+              </Sidebar>
+            </>
+          ) : null}
+          {children}
+          <BackgroundThreadAnnouncer />
+          <SidebarControl showSidebar={showSidebar} />
+          <BackgroundWorkspaceIndicator />
+          <ScreenControlIndicator />
+          <BrowserExtensionIndicator />
+          <ComputerUseKillSwitch />
+          {isElectron ? <HistorySwipeNavigation /> : null}
+        </SidebarProvider>
+      </div>
     </PanelAnimationSuppressionProvider>
   );
 }

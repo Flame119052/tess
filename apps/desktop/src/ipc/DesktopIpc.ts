@@ -1,3 +1,4 @@
+import { isPresenceOverlaySender } from "../overlays/trustedOverlay.ts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -117,7 +118,7 @@ export const make = (
               runPromise(
                 Effect.gen(function* () {
                   yield* Effect.annotateCurrentSpan({ channel });
-                  if (!(yield* isTrustedSender(event))) {
+                  if (!(yield* isTrustedSender(event)) && !isPresenceOverlaySender(event, channel)) {
                     return yield* new DesktopIpcUntrustedSenderError({ channel });
                   }
                   return yield* handler(raw, event);
@@ -154,7 +155,7 @@ export const make = (
                 Effect.gen(function* () {
                   yield* Effect.annotateCurrentSpan({ channel });
                   // Throwing here would surface as an uncaught main-process exception.
-                  if (!(yield* isTrustedSender(event))) {
+                  if (!(yield* isTrustedSender(event)) && !isPresenceOverlaySender(event, channel)) {
                     yield* Effect.logWarning("Rejected sync IPC from an untrusted sender.");
                     return undefined;
                   }

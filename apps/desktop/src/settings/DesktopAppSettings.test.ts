@@ -355,3 +355,19 @@ describe("DesktopSettings", () => {
     ),
   );
 });
+
+
+it.effect("persists orb bounds without replacing main window or other settings", () =>
+  withSettings(Effect.gen(function* () {
+    const settings = yield* DesktopAppSettings.DesktopAppSettings;
+    yield* settings.load;
+    const main = { x: 10, y: 20, width: 900, height: 700 };
+    yield* settings.setMainWindowBounds(main, false);
+    const orb = { x: -100, y: 40, width: 72, height: 72 };
+    yield* settings.setPresenceOrbBounds(orb);
+    const restored = yield* settings.load;
+    assert.deepEqual(restored.presenceOrbBounds, orb);
+    assert.deepEqual(restored.mainWindowBounds, main);
+    assert.isTrue(restored.localEnvironmentEnabled);
+  })),
+);

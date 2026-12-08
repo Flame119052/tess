@@ -1,4 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -11,9 +10,9 @@ import type {
   EnvironmentId,
   TessRuntimeStatus,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { useGT } from "gt-react";
 import {
-  BotIcon,
   CheckIcon,
   GlobeIcon,
   HandIcon,
@@ -22,11 +21,8 @@ import {
   PauseIcon,
   PlayIcon,
   RefreshCwIcon,
-  ShieldCheckIcon,
-  type LucideIcon,
   XIcon,
 } from "lucide-react";
-import * as Option from "effect/Option";
 import { useEffect, useId, useState } from "react";
 
 import { cn } from "~/lib/utils";
@@ -34,31 +30,18 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { backgroundWorkspaceEnvironment } from "~/state/backgroundWorkspace";
 import { browserExtensionEnvironment } from "~/state/browserExtension";
 import { computerUseEnvironment } from "~/state/computerUse";
-import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { useEnvironmentQuery } from "~/state/query";
-import { screenControlEnvironment } from "~/state/screenControl";
-import { usePreparedConnection } from "~/state/session";
 import { useStableCallback } from "../hooks/useStableCallback";
-import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
-import {
-  Dialog,
-  DialogDescription,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
-} from "./ui/dialog";
 import { Input } from "./ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 import { Textarea } from "./ui/textarea";
-import { SidebarMenuButton, SidebarMenuItem } from "./ui/sidebar";
 
-type ControlCenterTab = "computer" | "workspace" | "browser" | "approvals";
 type ModeChoice = ComputerUseMode | "auto";
 
-const sectionClass = "space-y-3 rounded-xl border bg-background/70 p-4";
+const sectionClass =
+  "space-y-3 rounded-2xl border border-border/60 bg-card/40 p-5 shadow-xs/5 backdrop-blur-sm";
 const sectionTitleClass = "text-sm font-semibold";
 const mutedTextClass = "text-sm text-muted-foreground";
 const labelClass = "mb-1 block text-xs font-medium text-muted-foreground";
@@ -86,25 +69,6 @@ function EmptyState({ children }: { readonly children: string }) {
   );
 }
 
-function PermissionCard({
-  title,
-  detail,
-  tone = "outline",
-}: {
-  readonly title: string;
-  readonly detail: string;
-  readonly tone?: "outline" | "success" | "warning" | "info";
-}) {
-  return (
-    <div className="rounded-lg border p-3">
-      <div className="flex items-center gap-2">
-        <Badge variant={tone}>{title}</Badge>
-      </div>
-      <p className="mt-2 text-xs leading-5 text-muted-foreground">{detail}</p>
-    </div>
-  );
-}
-
 function ComputerUsePanel({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const gt = useGT();
   const modeLabelId = useId();
@@ -123,14 +87,10 @@ function ComputerUsePanel({ environmentId }: { readonly environmentId: Environme
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const status = useEnvironmentQuery(computerUseEnvironment.status({ environmentId, input: {} }));
-  const screen = useEnvironmentQuery(screenControlEnvironment.status({ environmentId, input: {} }));
   const targets = status.data?.targets ?? [];
   const lastRoute = status.data?.lastRoute ?? null;
 
-  const refresh = () => {
-    status.refresh();
-    screen.refresh();
-  };
+  const refresh = () => status.refresh();
 
   const route = () => {
     const trimmed = task.trim();
@@ -156,7 +116,12 @@ function ComputerUsePanel({ environmentId }: { readonly environmentId: Environme
                 : result.value.reason,
           );
         } else {
-          setNotice(gt`Tess could not start that computer-use route.`);
+          const error = Cause.squash(result.cause);
+          setNotice(
+            error instanceof Error && error.message.length > 0
+              ? error.message
+              : gt`Tess could not start that computer-use route.`,
+          );
         }
       })
       .finally(() => {
@@ -294,41 +259,6 @@ function ComputerUsePanel({ environmentId }: { readonly environmentId: Environme
             {status.error}
           </div>
         ) : null}
-      </section>
-
-      <section className={sectionClass}>
-        <h3 className={sectionTitleClass}>{gt`Mode permissions`}</h3>
-        <div className="grid gap-3 md:grid-cols-2">
-          <PermissionCard
-            title={gt`Private browser`}
-            detail={gt`Tess uses its own isolated Chromium. It cannot see your signed-in browser tabs.`}
-            tone="info"
-          />
-          <PermissionCard
-            title={gt`Paired browser`}
-            detail={gt`Tess can use only a browser you paired, only on the sites listed for that session. Handoff gives control back to you.`}
-            tone="warning"
-          />
-          <PermissionCard
-            title={gt`Hidden preparation`}
-            detail={gt`Tess may open and arrange pages, documents, apps, and windows for later. It must not do real background work here.`}
-            tone="success"
-          />
-          <PermissionCard
-            title={gt`Delegated work`}
-            detail={gt`Real tasks run as T3 coding agents with their own thread, project, approval state, and stop controls.`}
-            tone="info"
-          />
-          <PermissionCard
-            title={gt`Real screen`}
-            detail={
-              screen.data == null
-                ? gt`Visible-screen control starts only after an explicit request and strong confirmation. Permissions are checked when it starts.`
-                : `${gt`Screen recording`}: ${screen.data.permissions.screenRecording} · ${gt`Accessibility`}: ${screen.data.permissions.accessibility}`
-            }
-            tone="warning"
-          />
-        </div>
       </section>
 
       <section className={sectionClass}>
@@ -1034,12 +964,8 @@ function ApprovalsPanel({
   );
 }
 
-export function TessControlCenter() {
+export function useTessRuntimeStatus(prepared: PreparedConnection | null, active: boolean) {
   const gt = useGT();
-  const environmentId = useAtomValue(primaryEnvironmentIdAtom);
-  const prepared = Option.getOrNull(usePreparedConnection(environmentId));
-  const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState<ControlCenterTab>("computer");
   const [runtimeStatus, setRuntimeStatus] = useState<TessRuntimeStatus | null>(null);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
 
@@ -1054,9 +980,9 @@ export function TessControlCenter() {
     }
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- approval state is available only by polling the runtime HTTP service while this dialog is open
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- approval state is available only by polling the runtime HTTP service while Tess Home is open
   useEffect(() => {
-    if (prepared === null || !open) return;
+    if (prepared === null || !active) return;
     const initialLoad = window.setTimeout(() => {
       void reloadRuntime();
     }, 0);
@@ -1067,75 +993,9 @@ export function TessControlCenter() {
       window.clearTimeout(initialLoad);
       window.clearInterval(interval);
     };
-  }, [open, prepared, reloadRuntime]);
+  }, [active, prepared, reloadRuntime]);
 
-  if (environmentId === null) return null;
-  const pendingCount = runtimeStatus?.pendingConfirmations.length ?? 0;
-  const tabs: Array<{ id: ControlCenterTab; label: string; icon: LucideIcon }> = [
-    { id: "computer", label: gt`Computer use`, icon: MonitorDotIcon },
-    { id: "workspace", label: gt`Workspace`, icon: BotIcon },
-    { id: "browser", label: gt`Browser`, icon: GlobeIcon },
-    { id: "approvals", label: gt`Approvals`, icon: ShieldCheckIcon },
-  ];
-
-  return (
-    <>
-      <SidebarMenuItem className="shrink-0">
-        <SharedTooltipTrigger
-          render={
-            <SidebarMenuButton
-              aria-label={gt`Open Tess control center`}
-              onClick={() => setOpen(true)}
-              size="icon"
-            >
-              <BotIcon />
-            </SidebarMenuButton>
-          }
-          label={gt`Tess control center`}
-        />
-      </SidebarMenuItem>
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogPopup className="w-[min(68rem,calc(100vw-2rem))] max-w-full">
-          <DialogHeader>
-            <DialogTitle>{gt`Tess control center`}</DialogTitle>
-            <DialogDescription>
-              {gt`Control computer-use routing, hidden preparation, browser pairing, and tool approvals.`}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogPanel>
-            <div className="mb-4 flex flex-wrap gap-2">
-              {tabs.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <Button
-                    key={item.id}
-                    size="sm"
-                    variant={tab === item.id ? "default" : "outline"}
-                    onClick={() => setTab(item.id)}
-                  >
-                    <Icon />
-                    {item.label}
-                    {item.id === "approvals" && pendingCount > 0 ? (
-                      <Badge variant="warning">{pendingCount}</Badge>
-                    ) : null}
-                  </Button>
-                );
-              })}
-            </div>
-            {tab === "computer" ? <ComputerUsePanel environmentId={environmentId} /> : null}
-            {tab === "workspace" ? <WorkspacePanel environmentId={environmentId} /> : null}
-            {tab === "browser" ? <BrowserPanel environmentId={environmentId} /> : null}
-            {tab === "approvals" ? (
-              <ApprovalsPanel
-                connection={prepared}
-                runtimeStatus={runtimeStatus}
-                runtimeError={runtimeError}
-                reload={reloadRuntime}
-              />
-            ) : null}
-          </DialogPanel>
-        </DialogPopup>
-      </Dialog>
-    </>
-  );
+  return { runtimeStatus, runtimeError, reloadRuntime };
 }
+
+export { ApprovalsPanel, BrowserPanel, ComputerUsePanel, WorkspacePanel };

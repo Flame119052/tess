@@ -336,8 +336,9 @@ export function ArchivedThreadsPanel() {
             }
             description={
               isLoadingArchive
-                ? gt`Checking connected environments.`
-                : (archiveError ?? gt`Archived threads will appear here.`)
+                ? gt`Looking for archived threads…`
+                : (archiveError ??
+                  gt`Threads you archive show up here. You can bring them back any time.`)
             }
           />
         </SettingsSection>

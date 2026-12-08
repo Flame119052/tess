@@ -116,6 +116,7 @@ async function captureSpokenCommand(input: {
   readonly onLevel: (level: number) => void;
   readonly onResult: (text: string, emotionCue?: string, speakerSubject?: string) => void;
   readonly onError: (message: string) => void;
+  readonly noSpeechStopMs?: number;
 }): Promise<CommandCaptureHandle> {
   const controller = new AbortController();
   const signal = controller.signal;
@@ -149,6 +150,7 @@ async function captureSpokenCommand(input: {
     if (finished) return;
     finished = true;
     window.clearTimeout(maxTimer);
+    window.clearTimeout(noSpeechTimer);
     cleanup();
     if (cancelled || totalSamples === 0) {
       if (!cancelled) input.onResult("");
@@ -194,6 +196,9 @@ async function captureSpokenCommand(input: {
   const maxTimer = window.setTimeout(() => {
     void finalize();
   }, COMMAND_MAX_MS);
+  const noSpeechTimer = window.setTimeout(() => {
+    if (!heardSpeech) void finalize();
+  }, input.noSpeechStopMs ?? 8_000);
 
   node.port.onmessage = ({
     data,
@@ -203,6 +208,7 @@ async function captureSpokenCommand(input: {
       input.onLevel(data);
       const now = Date.now();
       if (data >= input.gate * COMMAND_GATE_RATIO) {
+        if (!heardSpeech) window.clearTimeout(noSpeechTimer);
         heardSpeech = true;
         silenceSince = 0;
       } else if (heardSpeech) {
@@ -490,7 +496,10 @@ export function useTessVoiceCoordinator() {
   const pinThread = useOrchestrationCommand(threadEnvironment.pin, { reportFailure: false });
 
   const [hudState, dispatch] = useReducer(transitionTessHudState, INITIAL_TESS_HUD_STATE);
-  const [level, setLevel] = useState(0);
+  const levelRef = useRef(0);
+  const setLevel = useStableCallback((nextLevel: number) => {
+    levelRef.current = nextLevel;
+  });
   const [ttsStatus, setTtsStatus] = useState<EnvironmentTtsStatus | null>(null);
   // Narrowed once for the effect dependency lists, which key on the voice id itself.
   const ttsVoiceId = ttsStatus?.supported ? ttsStatus.voiceId : undefined;
@@ -511,6 +520,9 @@ export function useTessVoiceCoordinator() {
   const fastConfirmationRef = useRef<{ readonly confirmationId: string } | null>(null);
   // One passkey prompt per pending confirmation — a cancelled ceremony must not re-pop on retry.
   const passkeyAttemptsRef = useRef<Set<string>>(new Set());
+  const ttsWasSpeakingRef = useRef(false);
+  const conversationWindowTimerRef = useRef<number | null>(null);
+  const openConversationWindowRef = useRef<() => void>(() => {});
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes latest HUD state and settings to async voice callbacks
   useLayoutEffect(() => {
     stateRef.current = hudState;
@@ -561,10 +573,13 @@ export function useTessVoiceCoordinator() {
   useEffect(() => {
     const controller = getTtsController();
     const unsub = controller.subscribe((playback) => {
+      const wasSpeaking = ttsWasSpeakingRef.current;
+      ttsWasSpeakingRef.current = playback.speaking;
       if (playback.speaking) {
         dispatch({ type: "RESPONSE_SPEAKING", snippet: playback.currentSentence });
       } else {
         dispatch({ type: "SPEAKING_FINISHED" });
+        if (wasSpeaking) openConversationWindowRef.current();
       }
     });
     return () => {
@@ -958,12 +973,34 @@ export function useTessVoiceCoordinator() {
     }
   });
 
+  const openConversationWindow = useStableCallback(() => {
+    if (!settingsRef.current.tessWakeWordEnabled) return;
+    if (conversationWindowTimerRef.current !== null) {
+      window.clearTimeout(conversationWindowTimerRef.current);
+    }
+    conversationWindowTimerRef.current = window.setTimeout(() => {
+      conversationWindowTimerRef.current = null;
+      const phase = stateRef.current.phase;
+      if (stateRef.current.muted || phase === "listening" || phase === "thinking") return;
+      void startCommandCapture();
+    }, 240);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the conversation-window opener to the TTS subscription created above
+  useLayoutEffect(() => {
+    openConversationWindowRef.current = openConversationWindow;
+  }, [openConversationWindow]);
+
   const stopCommandCapture = useStableCallback(() => {
     commandCaptureRef.current?.stop();
     commandCaptureRef.current = null;
   });
 
   const cancelCommandCapture = useStableCallback(() => {
+    if (conversationWindowTimerRef.current !== null) {
+      window.clearTimeout(conversationWindowTimerRef.current);
+      conversationWindowTimerRef.current = null;
+    }
     commandCaptureRef.current?.cancel();
     commandCaptureRef.current = null;
     dispatch({ type: "CANCEL_LISTENING" });
@@ -1035,6 +1072,7 @@ export function useTessVoiceCoordinator() {
     hudState.muted,
     prepared,
     sendCommandToTess,
+    setLevel,
     settings.tessWakeWordEnabled,
     startCommandCapture,
   ]);
@@ -1193,6 +1231,10 @@ export function useTessVoiceCoordinator() {
     if (hudState.muted) {
       dispatch({ type: "UNMUTE" });
     } else {
+      if (conversationWindowTimerRef.current !== null) {
+        window.clearTimeout(conversationWindowTimerRef.current);
+        conversationWindowTimerRef.current = null;
+      }
       commandCaptureRef.current?.cancel();
       commandCaptureRef.current = null;
       abortFastTurn();
@@ -1205,7 +1247,6 @@ export function useTessVoiceCoordinator() {
     const next = !settings.tessWakeWordEnabled;
     void updateTessSettings({
       tessWakeWordEnabled: next,
-      ...(next ? { tessVoiceHudEnabled: true } : {}),
     });
   });
 
@@ -1225,6 +1266,52 @@ export function useTessVoiceCoordinator() {
     await sendCommandToTess("Hello Tess, introduce yourself in one short sentence.");
   });
 
+  const assistantMessages = visibleItems
+    .map((entry) => entry.item)
+    .filter(
+      (
+        item,
+      ): item is Extract<
+        (typeof visibleItems)[number]["item"],
+        { readonly type: "assistant_message" }
+      > => item.type === "assistant_message",
+    );
+  const latestAssistantMessage = assistantMessages[assistantMessages.length - 1] ?? null;
+  const liveCaption = {
+    said: hudState.lastCommand,
+    reply: latestAssistantMessage?.text ?? hudState.lastSpokenSnippet,
+    replyStreaming: latestAssistantMessage?.streaming ?? false,
+    spoken: hudState.lastSpokenSnippet,
+  } as const;
+  const conversation: Array<{
+    readonly id: ReturnType<typeof newMessageId>;
+    readonly speaker: "you" | "tess";
+    readonly text: string;
+    readonly streaming: boolean;
+  }> = [];
+  for (const entry of visibleItems) {
+    const item = entry.item;
+    if (item.type === "user_message") {
+      const spokenRequest = /User voice request:\s*([\s\S]*)$/i.exec(item.text)?.[1]?.trim();
+      const text =
+        spokenRequest ?? (item.text.includes("[Voice Coordinator Mode") ? "" : item.text.trim());
+      if (text.length === 0) continue;
+      conversation.push({
+        id: item.messageId,
+        speaker: "you",
+        text,
+        streaming: false,
+      });
+    } else if (item.type === "assistant_message") {
+      conversation.push({
+        id: item.messageId,
+        speaker: "tess",
+        text: item.text,
+        streaming: item.streaming,
+      });
+    }
+  }
+
   // Where a new Tess thread would be created, so its model can be picked before the first turn.
   const bootstrapProject =
     projects.find((candidate) => candidate.environmentId === targetEnvironmentId) ?? projects[0];
@@ -1238,9 +1325,11 @@ export function useTessVoiceCoordinator() {
     settings,
     updateTessSettings,
     tessEnvironmentId: tessHost.environmentId,
-    level,
+    levelRef,
     prepared,
     ttsStatus,
+    liveCaption,
+    conversation,
     coordinatorThreadRef,
     coordinatorShell,
     bootstrapTarget,

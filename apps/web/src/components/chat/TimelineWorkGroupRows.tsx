@@ -9,6 +9,7 @@ import {
 } from "@t3tools/client-runtime/work-log/presentation";
 import { resolveWorkGroupScrollAnchor } from "@t3tools/client-runtime/work-log/scroll-anchor";
 import { useAssetUrls } from "~/assets/assetUrls";
+import { useClientSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { observeResize } from "~/lib/observeResize";
 import { tickTextContent } from "~/lib/tickTextContent";
@@ -20,7 +21,7 @@ import { workEntryDisplayIndicatesToolFailure } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
 import { escapeAsterisksOutsideMath } from "~/markdown/wordsHast";
 import { assetMediaActionsSource } from "./ChatMarkdownMedia";
-import { Minimize2Icon, XIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, Minimize2Icon, XIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
 import {
@@ -620,6 +621,7 @@ export function LiveWorkEntryTimelineRow({
     ctx.activeThreadEnvironmentId,
     ctx.threadRef !== null,
   );
+  const interfaceMode = useClientSettings((settings) => settings.interfaceMode);
   const label = liveWorkEntryLabel(row.entry, ctx.workspaceRoot, row.active, m);
   const threadLabel = threadReadLabel(label, row.entry, threadTarget, m);
 
@@ -627,6 +629,30 @@ export function LiveWorkEntryTimelineRow({
   const pendingApproval =
     item?.type === "approval_request" ? ctx.pendingApprovals.get(item.requestId) : undefined;
   if (pendingApproval) return <TimelinePendingApprovalRow approval={pendingApproval} />;
+
+  if (interfaceMode === "simple") {
+    const stepCount = row.groupedEntries.length;
+    const label = row.active
+      ? gt`Working`
+      : stepCount === 1
+        ? gt`Took 1 step`
+        : gt`Took ${{ count: stepCount }} steps`;
+    return (
+      <WorkLogButton
+        aria-label={label}
+        aria-expanded={row.expanded}
+        onClick={() => ctx.onToggleWorkGroup(row.groupId, row.id)}
+        icon={
+          row.expanded ? (
+            <ChevronDownIcon className="size-3.5 shrink-0 text-icon-muted" />
+          ) : (
+            <ChevronRightIcon className="size-3.5 shrink-0 text-icon-muted" />
+          )
+        }
+        label={<span className="block truncate text-muted-foreground">{label}</span>}
+      />
+    );
+  }
 
   const failed = workEntryDisplayIndicatesToolFailure(row.entry);
   const thoughtLine =
@@ -717,7 +743,35 @@ export function WorkGroupToggleTimelineRow({
   row: Extract<TimelineRow, { kind: "work-toggle" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const gt = useGT();
+  const interfaceMode = useClientSettings((settings) => settings.interfaceMode);
   const serverIcon = useMcpServerIcon(row.toolSourceKey);
+  const onToggle = () => ctx.onToggleWorkGroup(row.groupId, row.id);
+  if (interfaceMode === "simple") {
+    if (row.expanded) return null;
+    const label =
+      row.hiddenCount === 1
+        ? gt`Took 1 step`
+        : gt`Took ${{ count: row.hiddenCount }} steps`;
+    return (
+      <WorkLogButton
+        aria-label={label}
+        aria-expanded={row.expanded}
+        onClick={onToggle}
+        icon={
+          row.expanded ? (
+            <ChevronDownIcon className="size-3.5 shrink-0 text-icon-muted" />
+          ) : (
+            <ChevronRightIcon className="size-3.5 shrink-0 text-icon-muted" />
+          )
+        }
+        label={<span className="block truncate text-muted-foreground">{label}</span>}
+        trailing={
+          <TimelineRowTimestamp createdAt={row.createdAt} timestampFormat={ctx.timestampFormat} />
+        }
+      />
+    );
+  }
   return (
     <WorkGroupHeader
       label={row.summary}
@@ -727,7 +781,7 @@ export function WorkGroupToggleTimelineRow({
       expanded={row.expanded}
       createdAt={row.createdAt}
       timestampFormat={ctx.timestampFormat}
-      onToggle={() => ctx.onToggleWorkGroup(row.groupId, row.id)}
+      onToggle={onToggle}
     />
   );
 }

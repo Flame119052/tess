@@ -15,6 +15,10 @@ export const ModelInstallArtifact = Schema.Struct({
   label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160)),
   relativePath: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)),
   url: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1000))),
+  /** Declared artifact size in bytes; used for preflight, disk guarding, and size verification. */
+  sizeBytes: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** Lowercase hex SHA-256 of the artifact when the publisher pins one. Never invent hashes. */
+  sha256: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128))),
 });
 export type ModelInstallArtifact = typeof ModelInstallArtifact.Type;
 
@@ -346,12 +350,14 @@ export const MODEL_REGISTRY: readonly ModelRegistryEntry[] = [
         label: "Tokenizer",
         relativePath: "tokenizer.json",
         url: "https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/main/tokenizer.json",
+          sizeBytes: 711_396,
       },
       {
         id: "model",
         label: "Quantized ONNX model",
         relativePath: "onnx/model_quantized.onnx",
         url: "https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/main/onnx/model_quantized.onnx",
+          sizeBytes: 34_014_426,
       },
     ],
     installSteps: [
@@ -378,12 +384,14 @@ export const MODEL_REGISTRY: readonly ModelRegistryEntry[] = [
         label: "Tokenizer",
         relativePath: "tokenizer.json",
         url: "https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2/resolve/main/tokenizer.json",
+          sizeBytes: 711_396,
       },
       {
         id: "model",
         label: "Quantized ONNX model",
         relativePath: "onnx/model_quantized.onnx",
         url: "https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2/resolve/main/onnx/model_quantized.onnx",
+          sizeBytes: 23_143_499,
       },
     ],
     installSteps: [

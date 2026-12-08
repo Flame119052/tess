@@ -53,8 +53,10 @@ it("marks move and failover as not ready while keeping machine controls usable",
 
   await using screen = await render(<TessMachinesSettings />);
   const move = screen.getByRole("button", { name: "Move here", exact: true });
-  const automaticMove = screen.getByRole("checkbox", { name: /Move away from heavily loaded/ });
-  const failover = screen.getByRole("combobox", { name: "Always-on failover box" });
+  const automaticMove = screen.getByRole("switch", {
+    name: "Move away from busy computers automatically",
+  });
+  const failover = screen.getByRole("combobox", { name: "Always-on machine" });
   const approve = screen.getByRole("button", { name: "Approve and set up" });
 
   await expect.element(screen.getByText("Not ready yet", { exact: true }).first()).toBeVisible();

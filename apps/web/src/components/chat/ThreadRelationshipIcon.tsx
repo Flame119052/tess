@@ -38,13 +38,12 @@ export function threadRelationshipStatusLabel(
     case "rolled_back":
       return resolve(msg({ context: "agent status" })`Reverted`);
     case "resolved_native":
-      return resolve(msg({ context: "agent status" })`Resolved (native)`);
     case "resolved_portable":
-      return resolve(msg({ context: "agent status" })`Resolved (portable)`);
+      return resolve(msg({ context: "agent status" })`Ready`);
     case "consumed":
-      return resolve(msg({ context: "agent status" })`Consumed`);
+      return resolve(msg({ context: "agent status" })`Used`);
     case "superseded":
-      return resolve(msg({ context: "agent status" })`Superseded`);
+      return resolve(msg({ context: "agent status" })`Replaced`);
     case "idle":
       return resolve(msg({ context: "agent status" })`Idle`);
     default:

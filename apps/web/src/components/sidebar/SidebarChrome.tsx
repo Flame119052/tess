@@ -6,7 +6,6 @@ import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useAtomValue } from "@effect/atom-react";
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
-import { TessControlCenter } from "../TessControlCenter";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import { shortcutLabelForCommand } from "../../keybindings";
 import {
@@ -20,7 +19,6 @@ import { useIssuesSupported, usePullRequestsSupported } from "../../state/enviro
 import {
   resolveEnvironmentIdentificationPillLabel,
   resolveSidebarStageBackdropVariant,
-  SidebarStageBackdrop,
   useEnvironmentStageLabel,
 } from "../SidebarStageBackdrop";
 import { Badge } from "../ui/badge";
@@ -44,7 +42,8 @@ import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUp
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { TessLogotype } from "../TessLogotype";
+import { TessOrbMini } from "../tess/TessOrb";
+import { usePresenceState } from "../tess/presence";
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
 }: {
@@ -69,7 +68,6 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
         isElectron && "drag-region",
       )}
     >
-      {backdropVariant ? <SidebarStageBackdrop variant={backdropVariant} /> : null}
       <div className="relative top-[calc(var(--workspace-controls-top)-env(safe-area-inset-top))] z-10 ml-[calc(var(--workspace-controls-left)+1px-env(safe-area-inset-left))] flex shrink-0 items-center md:hidden">
         <SidebarTrigger
           variant={backdropVariant ? "media-navigation" : "ghost"}
@@ -170,11 +168,26 @@ function HistoryNavigationButton({
   );
 }
 
-function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
+function useTessHomeLabel() {
   const gt = useGT();
+  const presence = usePresenceState();
+  return {
+    presence,
+    label:
+      presence.state === "idle"
+        ? gt`Tess home · All clear`
+        : presence.needs > 0
+          ? gt`Tess home · ${{ count: presence.needs }} needs you · ${{ count: presence.working }} working`
+          : gt`Tess home · ${{ count: presence.working }} working`,
+  };
+}
+
+function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
+  const { label } = useTessHomeLabel();
   return (
     <Link
-      aria-label={gt`Tess home`}
+      aria-label={label}
+      title={label}
       className={cn(
         "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
         onBackdrop ? "text-white" : "text-foreground",
@@ -187,14 +200,25 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
 }
 
 function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
+  const { presence } = useTessHomeLabel();
   return (
     <span
       className={cn(
-        "inline-flex min-w-0 items-center py-1",
+        "inline-flex min-w-0 items-center gap-2.5 py-1 pl-0.5",
         onBackdrop ? "text-white" : "text-foreground",
       )}
     >
-      <TessLogotype height={13.5} aria-hidden />
+      <TessOrbMini
+        phase={presence.state === "needs" ? "thinking" : "idle"}
+        needsYou={presence.needs > 0}
+        size={15}
+      />
+      <span className="font-tess-display ml-0.5 text-sm leading-none">Tess</span>
+      {presence.needs > 0 ? (
+        <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-tess-medic px-1 text-3xs font-semibold tabular-nums text-white">
+          {presence.needs}
+        </span>
+      ) : null}
     </span>
   );
 }
@@ -305,7 +329,6 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               onClick={handleUsageClick}
             />
           ) : null}
-          <TessControlCenter />
         </>
       )}
       <SidebarThreadUndoNotice />

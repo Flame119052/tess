@@ -57,8 +57,8 @@ export function ProviderSetupSection(props: ProviderSetupSectionProps) {
     >
       <SettingsRow
         className="@max-lg/setup:[&>div:first-child]:flex @max-lg/setup:[&>div:first-child]:items-stretch @max-lg/setup:[&>div:first-child]:gap-3"
-        title={gt`Environment`}
-        description={gt`Device that runs this provider.`}
+        title={gt`Device`}
+        description={gt`Where this agent runs.`}
         control={
           <div className="flex min-w-0 flex-col gap-2 sm:items-end">
             <span className="text-muted-foreground [overflow-wrap:anywhere]">
@@ -73,11 +73,11 @@ export function ProviderSetupSection(props: ProviderSetupSectionProps) {
         }
       />
       {props.readOnly ? (
-        <SettingsRow title={gt`Setup unavailable`} description={gt`Provider setup is read-only.`} />
+        <SettingsRow title={gt`Setup unavailable`} description={gt`You can't change this here.`} />
       ) : props.provider?.setup === undefined ? (
         <SettingsRow
           title={gt`Update required`}
-          description={gt`Update this environment to manage Antigravity.`}
+          description={gt`Update Tess on this device to manage Antigravity.`}
         />
       ) : (
         <ProviderSetupActions
@@ -172,7 +172,7 @@ function ProviderSetupActions({
     pendingRef.current = false;
     setPendingLabel(null);
     if (settled._tag === "Failure") {
-      setError(gt`Provider setup failed. Try again.`);
+      setError(gt`Setup failed. Try again.`);
       return false;
     }
     const result = settled.value;
@@ -182,7 +182,7 @@ function ProviderSetupActions({
         setError(
           failure instanceof Error
             ? (thrownErrorMessage(failure, m) ?? failure.message)
-            : gt`Provider setup failed.`,
+            : gt`Setup failed.`,
         );
       }
       return false;
@@ -214,13 +214,14 @@ function ProviderSetupActions({
           <div className="space-y-2">
             {usesCustomBinary ? (
               <p className="text-muted-foreground">
-                <T>Uses the custom binary path below. Installation keeps that path.</T>
+                <T>Using the program location you set below. Installing keeps it.</T>
               </p>
             ) : null}
             {!installed && !provider.setup?.canInstall ? (
               <p className="text-muted-foreground">
                 <T>
-                  Automatic installation unavailable. Set a binary path or use another environment.
+                  Automatic installation isn't available here. Set the program location, or use
+                  another device.
                 </T>
               </p>
             ) : null}

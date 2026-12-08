@@ -22,6 +22,8 @@ export type SettingsPath =
   | "/settings/general"
   | "/settings/diagnostics"
   | "/settings/voice"
+  | "/settings/computer-use"
+  | "/settings/awareness"
   | "/settings/tess"
   | "/settings/tess-machines"
   | "/settings/appearance"
@@ -122,6 +124,8 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/about": msg("About"),
   "/settings/voice": msg("Voice"),
   "/settings/tess": msg("Tess"),
+  "/settings/computer-use": msg("Computer use"),
+  "/settings/awareness": msg("Awareness & privacy"),
   "/settings/tess-machines": msg("Tess machines"),
   "/settings/archived": msg("Archive"),
 };
@@ -131,6 +135,8 @@ export const SETTINGS_NAV_LABELS: Readonly<Record<SettingsPath, string | Msg>> =
   ...SETTINGS_SECTION_LABELS,
   "/settings/source-control": msg({ context: "settings navigation item" })`Source control & issues`,
   "/settings/access": msg({ context: "settings navigation item" })`Sharing & access`,
+  "/settings/tess-machines": msg({ context: "settings navigation item" })`Machines`,
+  "/settings/connections": msg({ context: "settings navigation item" })`Servers`,
 };
 
 type SettingsNavGroup = {
@@ -141,58 +147,82 @@ type SettingsNavGroup = {
 
 /** Sidebar order. A group with a hidden heading is set apart on screen by space alone. */
 const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
+  { heading: msg("Tess"), paths: ["/settings/tess", "/settings/voice"] },
+  { heading: msg("Computer use"), paths: ["/settings/computer-use"] },
+  { heading: msg("Awareness & privacy"), paths: ["/settings/awareness"] },
   {
-    heading: msg("Preferences"),
-    headingHidden: true,
+    heading: msg("Connections"),
     paths: [
-      "/settings/general",
-      "/settings/appearance",
-      "/settings/chat",
-      "/settings/diffs",
-      "/settings/keybindings",
-      "/settings/voice",
-      "/settings/tess",
       "/settings/tess-machines",
+      "/settings/connections",
+      "/settings/devices",
+      "/settings/access",
+      "/settings/providers",
+      "/settings/browser",
+    ],
+  },
+  {
+    heading: msg("Work"),
+    paths: [
+      "/settings/projects",
+      "/settings/threads",
+      "/settings/worktrees",
+      "/settings/source-control",
+      "/settings/diffs",
+      "/settings/chat",
+      "/settings/tools",
+      "/settings/scheduled-tasks",
+      "/settings/keybindings",
+      "/settings/secrets",
       "/settings/snap-shot",
     ],
   },
   {
-    heading: msg("Agents"),
+    heading: msg("App"),
     paths: [
-      "/settings/providers",
-      "/settings/tools",
-      "/settings/threads",
-      "/settings/browser",
-      "/settings/devices",
-      "/settings/scheduled-tasks",
+      "/settings/general",
+      "/settings/appearance",
+      "/settings/maintenance",
+      "/settings/diagnostics",
+      "/settings/labs",
+      "/settings/about",
+      "/settings/archived",
     ],
-  },
-  {
-    heading: msg("Code"),
-    paths: ["/settings/projects", "/settings/source-control", "/settings/worktrees"],
-  },
-  {
-    heading: msg("Connections"),
-    paths: ["/settings/connections", "/settings/access", "/settings/secrets"],
-  },
-  {
-    heading: msg("More"),
-    headingHidden: true,
-    paths: ["/settings/maintenance", "/settings/labs", "/settings/about", "/settings/archived"],
   },
 ];
 
+const SIMPLE_SETTINGS_PATHS: ReadonlySet<string> = new Set([
+  "/settings/tess",
+  "/settings/voice",
+  "/settings/computer-use",
+  "/settings/awareness",
+  "/settings/tess-machines",
+  "/settings/connections",
+  "/settings/devices",
+  "/settings/access",
+  "/settings/providers",
+  "/settings/browser",
+  "/settings/general",
+  "/settings/appearance",
+  "/settings/labs",
+  "/settings/about",
+  "/settings/archived",
+]);
+
 /**
  * Sidebar groups. Secrets shows only when some environment's server enables secret providers, and
- * Tools only when some environment has the Labs MCP gateway on.
+ * Tools only when some environment has the Labs MCP gateway on. Simple view shows a short subset.
  */
 export function settingsNavGroups(
   hasSecretProvidersEnvironment: boolean,
   hasMcpGatewayEnvironment: boolean,
+  interfaceMode: "dev" | "simple" = "dev",
 ) {
-  return NAV_GROUPS_BY_AVAILABILITY[
-    `${hasSecretProvidersEnvironment ? 1 : 0}${hasMcpGatewayEnvironment ? 1 : 0}`
-  ]!;
+  const groups =
+    NAV_GROUPS_BY_AVAILABILITY[
+      `${hasSecretProvidersEnvironment ? 1 : 0}${hasMcpGatewayEnvironment ? 1 : 0}`
+    ]!;
+  return interfaceMode === "simple" ? SIMPLE_GROUPS_BY_AVAILABILITY.get(groups)! : groups;
 }
 
 const navGroupsWithout = (hidden: ReadonlySet<string>) =>
@@ -208,6 +238,18 @@ const NAV_GROUPS_BY_AVAILABILITY: Readonly<Record<string, ReturnType<typeof navG
   "01": navGroupsWithout(new Set(["/settings/secrets"])),
   "00": navGroupsWithout(new Set(["/settings/secrets", "/settings/tools"])),
 };
+
+const SIMPLE_GROUPS_BY_AVAILABILITY = new Map(
+  Object.values(NAV_GROUPS_BY_AVAILABILITY).map((groups) => [
+    groups,
+    groups
+      .map((group) => ({
+        ...group,
+        paths: group.paths.filter((path) => SIMPLE_SETTINGS_PATHS.has(path)),
+      }))
+      .filter((group) => group.paths.length > 0),
+  ]),
+);
 
 export function keybindingSearchAnchorId<Command extends KeybindingCommand>(command: Command) {
   return `keybinding-${command}` as const;
@@ -273,6 +315,35 @@ const SOURCE_CONTROL_HOST_TERMS = sourceControlClients.definitions
   .join(" ");
 
 export const SETTINGS_SEARCH_ITEMS = [
+  {
+    id: "computer-use-setup",
+    title: msg("Computer use setup and permissions"),
+    to: "/settings/computer-use",
+    searchTerms: [msg("screen recording accessibility permission fix mac")],
+  },
+  {
+    id: "computer-use-apps",
+    title: msg("Apps Tess never controls"),
+    to: "/settings/computer-use",
+    searchTerms: [msg("blocked excluded apps never control type click read")],
+  },
+  {
+    id: "computer-use-background",
+    title: msg("Working in the background"),
+    to: "/settings/computer-use",
+    searchTerms: [
+      msg(
+        "hidden workspace emergency stop shortcut private paired browser screen control agents orb glow",
+      ),
+    ],
+  },
+  {
+    id: "activity-awareness",
+    title: msg("Context awareness"),
+    to: "/settings/awareness",
+    searchTerms: [msg("privacy pause recording excluded apps retention history memory")],
+  },
+
   {
     id: "storage-worktree-keep-when",
     targetId: "storage-worktrees",
@@ -1595,6 +1666,8 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/general": null,
   "/settings/voice": null,
   "/settings/tess": null,
+  "/settings/computer-use": null,
+  "/settings/awareness": null,
   "/settings/tess-machines": null,
   "/settings/appearance": null,
   "/settings/chat": null,
@@ -1624,6 +1697,7 @@ const RENAMED_SETTINGS_PATHS: ReadonlyMap<string, SettingsPath> = new Map([
   ["/settings/beta", "/settings/labs"],
 ]);
 const SPLIT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
+  "/settings/tess",
   "/settings/general",
   "/settings/appearance",
   "/settings/source-control",
@@ -1632,6 +1706,8 @@ const SPLIT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
 ]);
 // Section anchors that moved but are not search results themselves.
 const MOVED_SECTION_ANCHORS: ReadonlyMap<string, SettingsPath> = new Map([
+  ["computer-use-explained", "/settings/computer-use"],
+  ["everything-else", "/settings/awareness"],
   ["authorized-clients", "/settings/access"],
   ["text-generation", "/settings/threads"],
   ["about", "/settings/about"],

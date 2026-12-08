@@ -171,6 +171,9 @@ export class TessActivityAwarenessService extends Context.Service<
       durationMs?: number,
     ) => Effect.Effect<TessActivityStatus, TessActivityAwarenessError>;
     readonly resume: () => Effect.Effect<TessActivityStatus, TessActivityAwarenessError>;
+    readonly setEnabled: (
+      enabled: boolean,
+    ) => Effect.Effect<TessActivityStatus, TessActivityAwarenessError>;
     readonly exclude: (
       app: string,
     ) => Effect.Effect<TessActivityStatus, TessActivityAwarenessError>;
@@ -693,6 +696,13 @@ const makeWithDirectory = Effect.fn("TessActivityAwarenessService.makeWithDirect
     pause,
     resume: Effect.fn("TessActivityAwarenessService.resume")(() =>
       setSettings((settings) => ({ ...settings, pausedUntil: null })),
+    ),
+    setEnabled: Effect.fn("TessActivityAwarenessService.setEnabled")((enabled: boolean) =>
+      setSettings((settings) => ({
+        ...settings,
+        enabled,
+        ...(enabled ? { pausedUntil: null } : {}),
+      })),
     ),
     exclude: Effect.fn("TessActivityAwarenessService.exclude")((app: string) =>
       setSettings((settings) => ({

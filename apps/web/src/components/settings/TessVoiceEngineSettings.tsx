@@ -22,6 +22,7 @@ import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { useSearchableSetting } from "./settingsSearch";
+import { AdvancedSettings } from "./AdvancedSettings";
 import { SettingsRow } from "./settingsLayout";
 
 export function TessVoiceEngineSettings({ prepared }: { readonly prepared: PreparedConnection }) {
@@ -90,7 +91,7 @@ export function TessVoiceEngineSettings({ prepared }: { readonly prepared: Prepa
       <SettingsRow
         {...setting("tess-voice-engine")}
         title={gt`Voice engine`}
-        description={gt`Uses the environment host’s microphone and speakers.`}
+        description={gt`Uses this machine’s microphone and speakers.`}
         control={
           <Switch
             aria-label={gt`Voice engine`}
@@ -101,33 +102,35 @@ export function TessVoiceEngineSettings({ prepared }: { readonly prepared: Prepa
         }
       />
       {visibleStatus?.overrideAllowed && runtime ? (
-        <SettingsRow
-          title={gt`Voice engine entrypoint`}
-          description={gt`Absolute path to the lab checkout or its tess.sh launcher on the host. Clear it to use the default.`}
-          control={
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                const value = new FormData(event.currentTarget).get("entrypoint");
-                if (typeof value === "string") save({ voiceEngineEntrypoint: value.trim() });
-              }}
-              className="flex items-center gap-2"
-            >
-              <Input
-                key={runtime.voiceEngineEntrypoint}
-                name="entrypoint"
-                type="text"
-                aria-label={gt`Voice engine entrypoint`}
-                defaultValue={runtime.voiceEngineEntrypoint}
-                maxLength={4096}
-                disabled={disabled}
-              />
-              <Button type="submit" size="sm" variant="outline" disabled={disabled}>
-                <T>Save</T>
-              </Button>
-            </form>
-          }
-        />
+        <AdvancedSettings targetIds={[]}>
+          <SettingsRow
+            title={gt`Custom voice engine location`}
+            description={gt`Use a different voice engine checkout on this machine. Clear it to use the built-in voice engine.`}
+            control={
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const value = new FormData(event.currentTarget).get("entrypoint");
+                  if (typeof value === "string") save({ voiceEngineEntrypoint: value.trim() });
+                }}
+                className="flex items-center gap-2"
+              >
+                <Input
+                  key={runtime.voiceEngineEntrypoint}
+                  name="entrypoint"
+                  type="text"
+                  aria-label={gt`Custom voice engine location`}
+                  defaultValue={runtime.voiceEngineEntrypoint}
+                  maxLength={4096}
+                  disabled={disabled}
+                />
+                <Button type="submit" size="sm" variant="outline" disabled={disabled}>
+                  <T>Save</T>
+                </Button>
+              </form>
+            }
+          />
+        </AdvancedSettings>
       ) : null}
       <SettingsRow
         title={gt`Voice engine status`}

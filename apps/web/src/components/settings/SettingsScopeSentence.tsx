@@ -28,6 +28,7 @@ import {
   MenuTrigger,
 } from "../ui/menu";
 import { PickerRowContent } from "../ui/picker-row-content";
+import { useClientSettings } from "../../hooks/useSettings";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import { resolveSettingsScope, type SettingsScopeSearch } from "./settingsScope";
 import {
@@ -72,8 +73,10 @@ interface SettingsScopeMenuProps {
 export function SettingsScopeSentence() {
   const scope = useOptionalSettingsScope();
   const pathname = useRenderedSettingsPathname();
+  const interfaceMode = useClientSettings((settings) => settings.interfaceMode);
   const { environments } = useEnvironments();
-  if (scope === null || SETTINGS_DEVICE_ONLY_PATHS.has(pathname)) return null;
+  if (interfaceMode === "simple" || scope === null || SETTINGS_DEVICE_ONLY_PATHS.has(pathname))
+    return null;
   const props: SettingsScopeMenuProps = {
     value: scope.search,
     singleEnvironment: scope.singleEnvironment,

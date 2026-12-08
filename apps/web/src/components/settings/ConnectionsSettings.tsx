@@ -46,6 +46,7 @@ import { LocalEnvironmentSetting } from "./LocalEnvironmentSetting";
 import { useSearchableSetting } from "./settingsSearch";
 import { IdentityVerificationSettings } from "./IdentityVerificationSettings";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
+import { AdvancedSettings } from "./AdvancedSettings";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { EnvironmentsMap } from "./EnvironmentsMap";
 import { LinkedEnvironmentsSettings } from "./LinkedEnvironmentsSettings";
@@ -53,8 +54,10 @@ import { type AddEnvironmentPrefill, addEnvironmentPrefillAtom } from "~/state/l
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { usePeerLinkHosts } from "~/state/peerLinks";
+import { useTessEntityHost } from "../../state/tessEntity";
 import { LoadBalancingSettings } from "./LoadBalancingSettings";
 import { PullRequestRoutingSettings } from "./PullRequestRoutingSettings";
+import { TessRuntimeSettingsSection } from "./TessRuntimeSettingsSection";
 import { Input } from "../ui/input";
 import {
   Dialog,
@@ -260,6 +263,7 @@ function ConnectionsSettingsContent({
   const m = useMessages();
   const desktopBridge = window.desktopBridge;
   const { environments } = useEnvironments();
+  const tessHost = useTessEntityHost();
   const primaryEnvironment = usePrimaryEnvironment();
   const peerLinkHosts = usePeerLinkHosts();
   const removeEnvironment = useAtomCommand(environmentCatalog.remove, { reportFailure: false });
@@ -948,7 +952,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
         return (
           <SettingsRow
             {...searchableSetting("wsl-backend")}
-            description={gt`Couldn't load the WSL backend state.`}
+            description={gt`Couldn't check Linux on Windows (WSL).`}
             status={<span className="block text-destructive">{desktopWslError}</span>}
             control={
               <Button
@@ -972,7 +976,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
       return (
         <SettingsRow
           {...searchableSetting("wsl-backend")}
-          description={gt`WSL is unavailable, so Windows is running instead. Turn WSL off to clear this preference.`}
+          description={gt`Linux on Windows (WSL) isn't available, so Tess is running on Windows. Switch back to clear this choice.`}
           status={
             desktopWslError ? (
               <span className="block text-destructive">{desktopWslError}</span>
@@ -1006,7 +1010,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
       <>
         <SettingsRow
           {...searchableSetting("wsl-backend")}
-          description={gt`Run the selected WSL distro alongside Windows. Projects remain on their current filesystem.`}
+          description={gt`Also run Tess inside Linux on this Windows PC (WSL). Projects stay where they are.`}
           status={
             desktopWslError ? (
               <span className="block text-destructive">{desktopWslError}</span>
@@ -1057,7 +1061,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
         {desktopWslState.enabled ? (
           <SettingsRow
             title={gt`WSL only`}
-            description={gt`Run only the WSL backend. Tess restarts when this changes.`}
+            description={gt`Run Tess only inside Linux. Tess restarts when you change this.`}
             className="bg-muted/20 pl-7 sm:pl-8"
             control={
               <Switch
@@ -1079,8 +1083,8 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
       description={
         tailscaleHttpsEndpoint
           ? tailscaleHttpsEndpoint.status === "available"
-            ? tailscaleHttpsEndpoint.httpBaseUrl
-            : gt`Use Tailscale Serve to expose this backend through a MagicDNS HTTPS URL.`
+            ? gt`On. Your devices on Tailscale can reach this computer over a secure link.`
+            : gt`Give your devices on Tailscale a secure (HTTPS) link to this computer.`
           : missingTailscaleEndpointDescription(desktopServerExposureState, m)
       }
       control={
@@ -1148,14 +1152,14 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             onToggleExpanded={() => setIsAdvertisedEndpointListExpanded((expanded) => !expanded)}
             fallback={
               desktopServerExposureState?.endpointUrl
-                ? gt`Reachable at ${{ url: desktopServerExposureState.endpointUrl }}`
+                ? gt`Other devices can connect at ${{ url: desktopServerExposureState.endpointUrl }}`
                 : desktopServerExposureState?.advertisedHost
-                  ? gt`Exposed on all interfaces. Pairing links use ${{ host: desktopServerExposureState.advertisedHost }}.`
-                  : gt`Exposed on all interfaces.`
+                  ? gt`Other devices on your network can connect. Pairing links use ${{ host: desktopServerExposureState.advertisedHost }}.`
+                  : gt`Other devices on your network can connect.`
             }
           />
         ) : desktopServerExposureState ? (
-          gt`Limited to this machine.`
+          gt`Only this computer can connect.`
         ) : (
           gt`Loading…`
         )
@@ -1174,12 +1178,12 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
       title={searchableSetting("network-access").title}
       description={
         desktopBridge
-          ? gt`This connection cannot view or change network exposure.`
+          ? gt`This connection cannot view or change network access.`
           : isLocalBackendNetworkAccessible
-            ? gt`Remote access is already configured. Change network exposure where the server starts.`
+            ? gt`Network access is already set up. Change it where the server starts.`
             : currentAuthPolicy === "loopback-browser"
-              ? gt`Only this machine can connect. Restart with a non-loopback host for remote pairing.`
-              : gt`Network exposure information is unavailable.`
+              ? gt`Only this computer can connect. Restart the server so it can accept other devices before pairing one.`
+              : gt`Network access information is not available.`
       }
       control={
         !desktopBridge &&
@@ -1196,10 +1200,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             }
             label={
               <>
-                <T>
-                  Network exposure changes restart the backend and must be controlled where the
-                  server process is launched.
-                </T>
+                <T>Changing network access restarts Tess. Change it where the server starts.</T>
               </>
             }
           />
@@ -1209,6 +1210,10 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
   );
 
   const accessServerConfig = accessEnvironment?.serverConfig ?? null;
+  const showAccessAdvanced =
+    (isPrimaryAccess && accessEnvironment !== null) ||
+    accessServerConfig?.environment.capabilities.previewTunnelSetting === true ||
+    (canManageLocalBackend && desktopBridge);
   const accessPolicy = accessServerConfig?.managedPolicy;
   const previewTunnelDenial =
     managedCapabilityDenial(accessPolicy, "previewTunnel", m) ??
@@ -1272,12 +1277,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                   primaryServerUpdateState.status !== "idle" ? (
                     <ServerUpdateProgress state={primaryServerUpdateState} />
                   ) : (
-                    [
-                      primaryServerConfig?.environment.serverVersion ?? null,
-                      primaryEnvironment?.displayUrl ?? null,
-                    ]
-                      .filter((value): value is string => value !== null)
-                      .join(" · ") || gt`Loading…`
+                    (primaryServerConfig?.environment.serverVersion ?? null) || gt`Loading…`
                   )
                 }
                 control={
@@ -1315,30 +1315,40 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 {renderNetworkAccessRow()}
                 {renderEndpointRows()}
                 {renderTailscaleRow()}
-                {renderWslRow()}
               </>
             ) : canManageLocalBackend ? (
               renderDisabledNetworkAccessRow()
             ) : null}
-            {isPrimaryAccess && accessEnvironment ? (
-              <LocalEnvironmentMcpUrlRow entry={accessEnvironment.entry} />
-            ) : null}
-            {accessServerConfig?.environment.capabilities.previewTunnelSetting ? (
-              <SettingsRow
-                title={searchableSetting("preview-tunnel").title}
-                description={gt`Lets other devices open this machine's local servers: browser tabs loaded on the device, Open on this device, and port forwarding. Off: browser tabs stream from this machine.`}
-                managed={previewTunnelDenial}
-                control={
-                  <Switch
-                    checked={allowsPreviewTunnel(accessServerConfig)}
-                    disabled={!canWriteAccess}
-                    aria-label={gt`Allow the preview tunnel`}
-                    onCheckedChange={(enabled) =>
-                      void updateAccessSettings({ enablePreviewTunnel: enabled })
+            {showAccessAdvanced ? (
+              <AdvancedSettings
+                targetIds={[
+                  searchableSetting("wsl-backend").id,
+                  searchableSetting("mcp-url").id,
+                  searchableSetting("preview-tunnel").id,
+                ]}
+              >
+                {canManageLocalBackend && desktopBridge ? renderWslRow() : null}
+                {isPrimaryAccess && accessEnvironment ? (
+                  <LocalEnvironmentMcpUrlRow entry={accessEnvironment.entry} />
+                ) : null}
+                {accessServerConfig?.environment.capabilities.previewTunnelSetting ? (
+                  <SettingsRow
+                    title={searchableSetting("preview-tunnel").title}
+                    description={gt`Let your other devices open web pages running on this computer, such as a development server. When off, browser tabs are streamed from this computer instead.`}
+                    managed={previewTunnelDenial}
+                    control={
+                      <Switch
+                        checked={allowsPreviewTunnel(accessServerConfig)}
+                        disabled={!canWriteAccess}
+                        aria-label={gt`Allow the preview tunnel`}
+                        onCheckedChange={(enabled) =>
+                          void updateAccessSettings({ enablePreviewTunnel: enabled })
+                        }
+                      />
                     }
                   />
-                }
-              />
+                ) : null}
+              </AdvancedSettings>
             ) : null}
             {accessEnvironment ? (
               <details className="group px-3 sm:px-4">
@@ -1662,7 +1672,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                     <TooltipTrigger
                       render={
                         <p className="mt-1 truncate text-sm text-foreground">
-                          {pendingTailscaleServeBaseUrl ?? gt`Pending MagicDNS endpoint`}
+                          {pendingTailscaleServeBaseUrl ?? gt`Waiting for your Tailscale address`}
                         </p>
                       }
                     />
@@ -1699,8 +1709,8 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
       ) : (
         <SettingsSection {...searchableSetting("connections-environment")}>
           <SettingsRow
-            title={gt`No environment selected`}
-            description={gt`Connect an environment to view its settings and access.`}
+            title={gt`No machine selected`}
+            description={gt`Connect to a machine to see who can reach it.`}
           />
         </SettingsSection>
       )}
@@ -1712,13 +1722,18 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
   return (
     <SettingsPageContainer>
       {desktopBridge ? (
-        <SettingsSection id="this-app" title={gt`This app`}>
+        <SettingsSection
+          id="this-app"
+          title={gt`This app`}
+          description={gt`Where Tess runs work on this computer.`}
+        >
           <LocalEnvironmentSetting />
         </SettingsSection>
       ) : null}
       <SettingsSection
         {...searchableSetting("remote-environments")}
         title={gt`Environments`}
+        description={gt`The computers and servers Tess can run work on.`}
         titleAction={
           roomForMap ? (
             <ToggleGroup
@@ -1802,6 +1817,9 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             />
           ))
         : null}
+      {view === "environments" ? (
+        <TessRuntimeSettingsSection prepared={tessHost.prepared} area="connectors" />
+      ) : null}
       <LoadBalancingSettings environments={loadBalancingEnvironments} />
       <PullRequestRoutingSettings environments={loadBalancingEnvironments} />
     </SettingsPageContainer>

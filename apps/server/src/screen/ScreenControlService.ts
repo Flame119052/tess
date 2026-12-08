@@ -1,5 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
+import * as NodeUtil from "node:util";
 
 import {
   ScreenControlError,
@@ -18,11 +20,14 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { ServerSettingsService } from "../serverSettings.ts";
 import * as TessWorkspaceNative from "../workspace/background/TessWorkspaceNative.ts";
 
 const MAX_AUDIT_ENTRIES = 80;
@@ -50,6 +55,9 @@ const windowFromNative = (value: unknown): ScreenControlWindow | null => {
     windowId,
     pid,
     appName: typeof item.appName === "string" ? item.appName : "",
+    ...(typeof item.bundleId === "string" && item.bundleId.length > 0
+      ? { bundleId: item.bundleId }
+      : {}),
     title: typeof item.title === "string" ? item.title : "",
     frame: {
       x: numberValue(frame.x),
@@ -59,6 +67,32 @@ const windowFromNative = (value: unknown): ScreenControlWindow | null => {
     },
   };
 };
+
+const normalizeApp = (value: string) => value.trim().toLowerCase();
+
+export const dropStaleMacAppInfoCacheEntries = (
+  cache: Map<number, { readonly appName: string; readonly bundleId: string | null }>,
+  windows: ReadonlyArray<ScreenControlWindow>,
+) => {
+  const livePids = new Set(windows.map((window) => window.pid));
+  for (const pid of cache.keys()) {
+    if (!livePids.has(pid)) cache.delete(pid);
+  }
+};
+
+const MAC_APP_INFO_SCRIPT = `
+ObjC.import("AppKit");
+function run(argv) {
+  const pid = Number(argv[0]);
+  const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+  if (app.isNil()) return "{}";
+  return JSON.stringify({
+    bundleId: String(app.bundleIdentifier.js || ""),
+    appName: String(app.localizedName.js || "")
+  });
+}`;
+
+const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
 
 const error = (operation: string, cause: unknown, sessionId?: string): ScreenControlError =>
   new ScreenControlError({
@@ -89,6 +123,8 @@ export class ScreenControlService extends Context.Service<
 
 const make = Effect.gen(function* () {
   const nativeService = yield* TessWorkspaceNative.TessWorkspaceNative;
+  const settingsService = yield* Effect.serviceOption(ServerSettingsService);
+  const platform = yield* HostProcess.Platform;
   const events = yield* PubSub.unbounded<ScreenControlEvent>();
   const activeRef = yield* Ref.make<ActiveSession | null>(null);
   const lock = yield* Semaphore.make(1);
@@ -140,6 +176,125 @@ const make = Effect.gen(function* () {
     ...snapshot,
     updatedAt: entry.at,
     audit: [...snapshot.audit, entry].slice(-MAX_AUDIT_ENTRIES),
+  });
+
+  const macAppInfoCache = new Map<
+    number,
+    { readonly appName: string; readonly bundleId: string | null }
+  >();
+
+  const macAppInfoForPid = (pid: number) =>
+    Effect.tryPromise({
+      try: async () => {
+        if (platform !== "darwin") return null;
+        const cached = macAppInfoCache.get(pid);
+        if (cached !== undefined) return cached;
+        const result = await execFile("/usr/bin/osascript", [
+          "-l",
+          "JavaScript",
+          "-e",
+          MAC_APP_INFO_SCRIPT,
+          String(pid),
+        ]);
+        const parsed = JSON.parse(String(result.stdout).trim() || "{}") as Record<string, unknown>;
+        const info = {
+          appName: typeof parsed.appName === "string" ? parsed.appName : "",
+          bundleId:
+            typeof parsed.bundleId === "string" && parsed.bundleId.length > 0
+              ? parsed.bundleId
+              : null,
+        };
+        macAppInfoCache.set(pid, info);
+        return info;
+      },
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null));
+
+  const blockedApps = () =>
+    Option.match(settingsService, {
+      onNone: () => Effect.succeed<ReadonlyArray<string>>([]),
+      onSome: (service) =>
+        service.getSettings.pipe(
+          Effect.map((settings) => settings.tessComputerUseBlockedApps),
+          Effect.orElseSucceed((): ReadonlyArray<string> => []),
+        ),
+    });
+
+  const targetAppForAction = Effect.fn("ScreenControlService.targetAppForAction")(function* (
+    active: ActiveSession,
+    action: ScreenControlActInput["action"],
+  ) {
+    let pid: number | null = null;
+    if (action.kind === "capture") {
+      if (action.windowId === undefined) return null;
+      pid =
+        active.snapshot.windows.find((window) => window.windowId === action.windowId)?.pid ?? null;
+    } else if (action.kind !== "windows") {
+      pid = action.pid;
+    }
+    if (pid === null) return { appName: "", bundleId: null };
+    let snapshot = active.snapshot;
+    if (!snapshot.windows.some((window) => window.pid === pid)) {
+      snapshot = yield* refreshSnapshot(active).pipe(Effect.orElseSucceed(() => active.snapshot));
+    }
+    dropStaleMacAppInfoCacheEntries(macAppInfoCache, snapshot.windows);
+    const window = snapshot.windows.find((candidate) => candidate.pid === pid);
+    const nativeInfo = window?.bundleId
+      ? { appName: window.appName, bundleId: window.bundleId }
+      : yield* macAppInfoForPid(pid);
+    return {
+      appName: window?.appName || nativeInfo?.appName || "",
+      bundleId: window?.bundleId ?? nativeInfo?.bundleId ?? null,
+    };
+  });
+
+  const failIfBlocked = Effect.fn("ScreenControlService.failIfBlocked")(function* (
+    active: ActiveSession,
+    action: ScreenControlActInput["action"],
+    sessionId: string,
+  ) {
+    if (action.kind === "windows") return;
+    const blocked = yield* blockedApps();
+    if (blocked.length === 0) return;
+    const blockedKeys = new Set(blocked.map(normalizeApp));
+    const blockedError = (displayName: string) =>
+      new ScreenControlError({
+        operation: "act",
+        sessionId,
+        reason: `Tess is not allowed to control ${displayName}.`,
+      });
+
+    if (action.kind === "capture" && action.windowId === undefined) {
+      const snapshot = yield* refreshSnapshot(active).pipe(
+        Effect.orElseSucceed(() => active.snapshot),
+      );
+      const blockedWindow = snapshot.windows.find((window) =>
+        [window.appName, window.bundleId ?? ""].some(
+          (value) => value.length > 0 && blockedKeys.has(normalizeApp(value)),
+        ),
+      );
+      if (blockedWindow !== undefined) {
+        return yield* blockedError(blockedWindow.appName || blockedWindow.bundleId || "that app");
+      }
+      return;
+    }
+
+    const target = yield* targetAppForAction(active, action);
+    if (target === null) return;
+    if (target.appName.trim().length === 0 && target.bundleId === null) {
+      return yield* new ScreenControlError({
+        operation: "act",
+        sessionId,
+        reason: "Tess couldn't tell which app this is, so she won't control it.",
+      });
+    }
+    const targetKeys = new Set(
+      [target.appName, target.bundleId ?? ""].map(normalizeApp).filter(Boolean),
+    );
+    const blockedMatch = blocked.find((app) => targetKeys.has(normalizeApp(app)));
+    if (blockedMatch === undefined) return;
+    const displayName = target.appName || target.bundleId || blockedMatch;
+    return yield* blockedError(displayName);
   });
 
   const requireActive = (sessionId?: string) =>
@@ -227,6 +382,7 @@ const make = Effect.gen(function* () {
           });
         }
         const action = input.action;
+        yield* failIfBlocked(active, action, active.snapshot.sessionId);
         const result = yield* (() => {
           switch (action.kind) {
             case "capture":
@@ -266,16 +422,19 @@ const make = Effect.gen(function* () {
           }
         })().pipe(Effect.mapError((cause) => error("act", cause, input.sessionId)));
         const at = yield* nowIso;
+        const point = action.kind === "click" ? { x: action.x, y: action.y } : {};
         yield* publish({
           type: "activity",
           sessionId: input.sessionId,
           action: action.kind,
           at,
+          ...point,
         });
         const refreshed = yield* refreshSnapshot(active);
         const snapshot = appendAudit(refreshed, {
           at,
           action: action.kind,
+          ...point,
         });
         yield* Ref.set(activeRef, { ...active, snapshot });
         yield* publish({ type: "snapshot", snapshot });

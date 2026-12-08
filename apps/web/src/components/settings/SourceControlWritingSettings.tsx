@@ -266,8 +266,8 @@ export function SourceControlWritingSettingsSection() {
                   value={allInstructions ?? ""}
                   onChange={(event) => setAllInstructions(event.target.value)}
                   rows={4}
-                  aria-label={gt`Custom commit and pull request instructions for all selected environments`}
-                  placeholder={gt`Write the instructions each selected environment should use.`}
+                  aria-label={gt`Custom commit and pull request instructions for everywhere selected`}
+                  placeholder={gt`Write the instructions to use everywhere.`}
                 />
                 <Button
                   size="sm"
@@ -342,11 +342,11 @@ export function SourceControlWritingSettingsSection() {
             serverScoped
             settingKeys={["reviewGuideModelSelection"]}
             {...setting("review-guide-model")}
-            description={gt`Must be a coding agent: it reads the pull request over many steps. Off uses the writer model, or Codex or Claude if that model is a text generator.`}
+            description={gt`Needs a coding agent, since it reads the whole pull request. When off, Tess uses the writer model, or Codex or Claude.`}
             control={
               !hasServerTargets ? (
                 <span className="text-sm text-muted-foreground">
-                  <T>Connect an environment to choose its review guide model.</T>
+                  <T>Connect a device to choose this.</T>
                 </span>
               ) : (
                 <div className="flex flex-wrap items-center justify-end gap-2">
@@ -445,7 +445,7 @@ export function SourceControlWritingSettingsSection() {
             serverScoped
             settingKeys={["reviewGuideInstructions"]}
             {...setting("review-guide-instructions")}
-            description={gt`Your preferences for review guides: what to show first, dwell on, or skip. The guide's format and coverage stay the same.`}
+            description={gt`Tell the guide what to show first, dwell on, or skip. Its format stays the same.`}
             resetAction={
               mixedReviewGuideInstructions || settings.reviewGuideInstructions !== "" ? (
                 <SettingResetButton
@@ -530,17 +530,17 @@ export function SourceControlWritingSettingsSection() {
           serverScoped
           settingKeys={["sourceControlWriterModelSelection"]}
           {...setting("source-control-writer-model")}
-          description={gt`Model for commit messages, pull request text, and branch or bookmark names. When disabled, use the text generation model configured for this environment.`}
+          description={gt`The model that writes commit messages, pull request text and branch names. When off, Tess uses the model for titles and short text.`}
           control={
             !hasServerTargets ? (
               <span className="text-sm text-muted-foreground">
-                <T>Connect an environment to choose its source control writer model.</T>
+                <T>Connect a device to choose this.</T>
               </span>
             ) : (
               <div className="flex flex-wrap items-center justify-end gap-2">
                 {usesDedicatedModel && !canEnableDedicatedModel ? (
                   <span className="text-sm text-muted-foreground">
-                    <T>No text generation providers available.</T>
+                    <T>No agent is available to write text yet.</T>
                   </span>
                 ) : null}
                 {usesDedicatedModel && canEnableDedicatedModel ? (

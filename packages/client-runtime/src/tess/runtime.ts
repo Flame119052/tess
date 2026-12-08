@@ -89,6 +89,7 @@ import {
   TESS_RUNTIME_ACTIVITY_PATH,
   TESS_RUNTIME_ACTIVITY_LIST_PATH,
   TESS_RUNTIME_ACTIVITY_PAUSE_PATH,
+  TESS_RUNTIME_ACTIVITY_ENABLED_PATH,
   TESS_RUNTIME_ACTIVITY_RESUME_PATH,
   TESS_RUNTIME_ACTIVITY_EXCLUDE_PATH,
   TESS_RUNTIME_ACTIVITY_INCLUDE_PATH,
@@ -196,6 +197,7 @@ import {
   type TessActivityDeepLookResponse,
   type TessActivityDeleteRequest,
   type TessActivityDeleteResponse,
+  type TessActivityEnabledRequest,
   type TessActivityListRequest,
   type TessActivityListResponse,
   type TessActivityPauseRequest,
@@ -1427,6 +1429,18 @@ export const pauseTessRuntimeActivity = (
     fetchFn,
   ) as Promise<TessActivityStatusResponse>;
 
+export const setTessRuntimeActivityEnabled = (
+  prepared: PreparedConnection,
+  request: TessActivityEnabledRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessActivityStatusResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_ACTIVITY_ENABLED_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessActivityStatusResponse>;
+
 export const resumeTessRuntimeActivity = (
   prepared: PreparedConnection,
   fetchFn: Fetch = globalThis.fetch,
@@ -1981,13 +1995,27 @@ export const streamTessRuntimeErasureEvents = (input: {
     empty: emptyTypedEvents<TessErasureEvent>,
   });
 
+const entityStatusReads = new Map<
+  string,
+  { readonly at: number; readonly promise: Promise<TessEntityStatus> }
+>();
+const ENTITY_STATUS_READ_SHARE_MS = 1_500;
+
 export const getTessEntityStatus = (
   prepared: PreparedConnection,
   fetchFn: Fetch = globalThis.fetch,
-): Promise<TessEntityStatus> =>
-  call(prepared, TESS_ENTITY_STATUS_PATH, { method: "GET" }, fetchFn).then(
+): Promise<TessEntityStatus> => {
+  const key = `${prepared.environmentId}:${prepared.httpBaseUrl}`;
+  // @effect-diagnostics-next-line globalDate:off - Promise cache expiry is wall-clock based and this module is not Effectful.
+  const now = Date.now();
+  const existing = entityStatusReads.get(key);
+  if (existing && now - existing.at < ENTITY_STATUS_READ_SHARE_MS) return existing.promise;
+  const promise = call(prepared, TESS_ENTITY_STATUS_PATH, { method: "GET" }, fetchFn).then(
     decodeEntityStatusResponse,
   );
+  entityStatusReads.set(key, { at: now, promise });
+  return promise;
+};
 
 export const listTessEntityHosts = (
   prepared: PreparedConnection,

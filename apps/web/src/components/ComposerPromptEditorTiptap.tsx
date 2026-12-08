@@ -1872,7 +1872,9 @@ function ComposerPromptEditorTiptapInner(
       end: normalizedExpandedCursor,
     };
     setIsEmpty(value.length === 0);
-    const rootElement = editor.view.dom;
+    if (editor.isDestroyed) return;
+    const rootElement = editorViewDom(editor);
+    if (!rootElement) return;
     const isFocused = Boolean(rootElement && document.activeElement === rootElement);
     if (!initialSelection && previousSnapshot.value === value && !isFocused) return;
 
@@ -1995,12 +1997,13 @@ function ComposerPromptEditorTiptapInner(
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the mounted editor's visible text anchored while its DOM width changes
   useLayoutEffect(() => {
-    if (editor) return preserveReadingPosition(editor.view.dom);
+    const dom = editor ? editorViewDom(editor) : null;
+    if (dom) return preserveReadingPosition(dom);
   }, [editor]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores ProseMirror focus and caret scroll when the keyed editor remounts, capturing focus on teardown
   useLayoutEffect(() => {
-    if (!editor) return;
+    if (!editor || !editorViewDom(editor)) return;
     if (restoreFocusRef.current) {
       restoreFocusRef.current = false;
       editor.view.focus();
@@ -2008,7 +2011,8 @@ function ComposerPromptEditorTiptapInner(
     }
     return () => {
       // Capture focus before the keyed editor's DOM is removed.
-      restoreFocusRef.current = editor.view.hasFocus();
+      restoreFocusRef.current =
+        !editor.isDestroyed && editorViewDom(editor) !== null && editor.view.hasFocus();
     };
   }, [editor, restoreFocusRef]);
 
@@ -2282,21 +2286,39 @@ function selectMarkdownOffset(editor: TiptapEditor, source: string, offset: numb
 }
 
 /** Native scrolling follows only real input; explicitly reveal programmatically placed carets. */
+function editorViewDom(editor: TiptapEditor): HTMLElement | null {
+  try {
+    return editor.view.dom;
+  } catch {
+    return null;
+  }
+}
+
 function scrollTiptapCaretIntoView(editor: TiptapEditor): void {
-  editor.view.dispatch(editor.state.tr.scrollIntoView());
+  try {
+    if (editor.isDestroyed) return;
+    editor.view.dispatch(editor.state.tr.scrollIntoView());
+  } catch {
+    // A composer can unmount while a deferred caret reveal is pending.
+  }
 }
 
 /** Scrolls only the editor's own box: a mounting composer must not move the timeline or page. */
 function revealCaretInEditor(editor: TiptapEditor): void {
-  const scroller = editor.view.dom;
-  const caret = editor.view.coordsAtPos(editor.state.selection.head);
-  const box = scroller.getBoundingClientRect();
-  // Padding can be reserved for controls drawn over the box, such as mobile pending-answer actions.
-  const style = getComputedStyle(scroller);
-  const bottom = box.bottom - parseFloat(style.paddingBottom);
-  const top = box.top + parseFloat(style.paddingTop);
-  if (caret.bottom > bottom) scroller.scrollTop += caret.bottom - bottom;
-  else if (caret.top < top) scroller.scrollTop -= top - caret.top;
+  try {
+    if (editor.isDestroyed) return;
+    const scroller = editor.view.dom;
+    const caret = editor.view.coordsAtPos(editor.state.selection.head);
+    const box = scroller.getBoundingClientRect();
+    // Padding can be reserved for controls drawn over the box, such as mobile pending-answer actions.
+    const style = getComputedStyle(scroller);
+    const bottom = box.bottom - parseFloat(style.paddingBottom);
+    const top = box.top + parseFloat(style.paddingTop);
+    if (caret.bottom > bottom) scroller.scrollTop += caret.bottom - bottom;
+    else if (caret.top < top) scroller.scrollTop -= top - caret.top;
+  } catch {
+    // A composer can unmount while a deferred caret reveal is pending.
+  }
 }
 
 function caretLineRect(range: Range, edge: "start" | "end"): DOMRect | null {

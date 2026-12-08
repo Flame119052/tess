@@ -103,21 +103,21 @@ function fieldAcceptsString(
 // Field text authored in contracts and the provider and source-control packages, which the server
 // also imports. Keyed by that English; text not listed here shows as authored.
 const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
-  ["Binary path", msg("Binary path")],
-  ["CODEX_HOME path", msg("CODEX_HOME path")],
-  ["Shadow home path", msg("Shadow home path")],
-  ["Launch arguments", msg("Launch arguments")],
-  ["CLAUDE_CONFIG_DIR path", msg("CLAUDE_CONFIG_DIR path")],
+  ["Binary path", msg("Program location")],
+  ["CODEX_HOME path", msg("Codex data folder")],
+  ["Shadow home path", msg("Separate account folder")],
+  ["Launch arguments", msg("Start-up options")],
+  ["CLAUDE_CONFIG_DIR path", msg("Claude data folder")],
   ["Auto-compact after", msg("Auto-compact after")],
   ["Compact idle threads", msg("Compact idle threads")],
   ["Sign-in method", msg("Sign-in method")],
   ["API key", msg("API key")],
-  ["GCP project", msg("GCP project")],
-  ["GCP location", msg("GCP location")],
-  ["ACP source", msg("ACP source")],
-  ["Registry agent ID", msg("Registry agent ID")],
-  ["Executable override", msg("Executable override")],
-  ["Authentication method", msg("Authentication method")],
+  ["GCP project", msg("Google Cloud project")],
+  ["GCP location", msg("Google Cloud region")],
+  ["ACP source", msg("Agent source")],
+  ["Registry agent ID", msg("Agent name in the registry")],
+  ["Executable override", msg("Program override")],
+  ["Authentication method", msg("Sign-in method")],
   ["Server URL", msg("Server URL")],
   ["Server password", msg("Server password")],
   ["Access token", msg("Access token")],
@@ -126,34 +126,36 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
   ["Token", msg({ context: "settings field, an access token" })`Token`],
   [
     "Path to the Codex binary used by this instance.",
-    msg("Path to the Codex binary used by this instance."),
+    msg("Where the Codex program is. Leave empty to find it automatically."),
   ],
-  ["Custom Codex home and config directory.", msg("Custom Codex home and config directory.")],
+  [
+    "Custom Codex home and config directory.",
+    msg("Where Codex keeps its settings and history. Leave empty for the default."),
+  ],
   [
     "Account-specific Codex home. Keeps auth.json separate while sharing state from CODEX_HOME.",
     msg(
-      "Account-specific Codex home. Keeps auth.json separate while sharing state from CODEX_HOME.",
+      "A separate folder for this account's sign-in. Everything else is shared with the main Codex folder.",
     ),
   ],
   [
     "Additional CLI arguments passed to codex app-server on session start.",
-    msg("Additional CLI arguments passed to codex app-server on session start."),
+    msg("Extra options added when Codex starts."),
   ],
   [
     "Path to the Claude binary used by this instance.",
-    msg("Path to the Claude binary used by this instance."),
+    msg("Where the Claude program is. Leave empty to find it automatically."),
   ],
   [
     "Custom Claude home and config directory. Keeps .claude.json and .claude separate.",
-    msg("Custom Claude home and config directory. Keeps .claude.json and .claude separate."),
+    msg("Where Claude keeps its settings and history. Leave empty for the default."),
   ],
-  [
-    "Additional CLI arguments passed on session start.",
-    msg("Additional CLI arguments passed on session start."),
-  ],
+  ["Additional CLI arguments passed on session start.", msg("Extra options added when it starts.")],
   [
     "Compact after 100,000 to 1,000,000 tokens. Leave empty to use Claude's default.",
-    msg("Compact after 100,000 to 1,000,000 tokens. Leave empty to use Claude's default."),
+    msg(
+      "Summarize a conversation once it reaches this size, from 100,000 to 1,000,000 tokens. Leave empty for Claude's default.",
+    ),
   ],
   [
     "When to compact an idle thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Overrides the default in Providers > Advanced.",
@@ -181,43 +183,43 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
   ],
   [
     "Custom ACP executable. Leave empty to select automatically.",
-    msg("Custom ACP executable. Leave empty to select automatically."),
+    msg("Where the program is. Leave empty to find it automatically."),
   ],
   [
     "Agent identifier from the official ACP Registry, for example 'devin'.",
-    msg("Agent identifier from the official ACP Registry, for example 'devin'."),
+    msg("The agent's name in the agent registry, for example 'devin'."),
   ],
   [
     "Executable on this environment. For registry agents, this overrides the distribution executable while keeping its arguments and environment.",
     msg(
-      "Executable on this environment. For registry agents, this overrides the distribution executable while keeping its arguments and environment.",
+      "A program on this device to run instead of the registry's. Its start-up options and settings are kept.",
     ),
   ],
   [
     "Optional ACP authentication method ID. By default, the first agent-managed method is selected.",
-    msg(
-      "Optional ACP authentication method ID. By default, the first agent-managed method is selected.",
-    ),
+    msg("Leave empty to use the agent's first sign-in method."),
   ],
   [
     "Path to the fx binary. All fx instances on this machine share its fx login.",
-    msg("Path to the fx binary. All fx instances on this machine share its fx login."),
+    msg("Where the fx program is. Every fx agent on this device shares its sign-in."),
   ],
-  ["Path to the Kiro CLI binary.", msg("Path to the Kiro CLI binary.")],
+  ["Path to the Kiro CLI binary.", msg("Where the Kiro program is.")],
   [
     "Path to the Muse Code binary on this environment. Sign in with muse login on that host.",
-    msg("Path to the Muse Code binary on this environment. Sign in with muse login on that host."),
+    msg(
+      "Where the Muse Code program is on this device. Sign in to Muse Code on that device first.",
+    ),
   ],
-  ["Path to the OpenCode binary.", msg("Path to the OpenCode binary.")],
+  ["Path to the OpenCode binary.", msg("Where the OpenCode program is.")],
   [
     "Leave blank to let Tess spawn the server when needed.",
-    msg("Leave blank to let Tess spawn the server when needed."),
+    msg("Leave empty and Tess starts it when needed."),
   ],
   ["Stored separately on the host.", msg("Stored separately on the host.")],
-  ["Path to the Pi coding agent binary.", msg("Path to the Pi coding agent binary.")],
+  ["Path to the Pi coding agent binary.", msg("Where the Pi program is.")],
   [
     "Additional CLI arguments passed to pi --mode rpc on session start.",
-    msg("Additional CLI arguments passed to pi --mode rpc on session start."),
+    msg("Extra options added when Pi starts."),
   ],
   [
     "Scoped to one repository, project, or workspace. Create it in that item's Bitbucket settings.",
@@ -332,12 +334,12 @@ export function deriveProviderSettingsFields(
           control: formAnnotation.control ?? "text",
           label:
             isLocalAcp && key === "commandPath"
-              ? resolve(msg("Executable"))
+              ? resolve(msg("Program"))
               : annotatedTitle !== undefined
                 ? packageFieldText(annotatedTitle, resolve)
                 : titleizeFieldKey(key),
           ...(isLocalAcp && key === "commandPath"
-            ? { description: resolve(msg("Executable name or path on this environment.")) }
+            ? { description: resolve(msg("Name or location of the program on this device.")) }
             : annotatedDescription !== undefined
               ? { description: packageFieldText(annotatedDescription, resolve) }
               : {}),
@@ -444,7 +446,7 @@ function ProviderCommandArguments({
   return (
     <SettingsRow
       title={gt`Arguments`}
-      description={gt`One literal argument per row, in launch order.`}
+      description={gt`Added to the command when it starts, one per row.`}
       managed={managedReason}
       control={
         <Button
@@ -555,6 +557,29 @@ interface ProviderSettingsFormProps {
   readonly managed?: { readonly keys: ReadonlySet<string>; readonly reason: string } | undefined;
   /** Where the secret providers offered for `SettingsSecretValue` fields are configured. */
   readonly environmentId?: EnvironmentId | undefined;
+  /** Shows only the everyday fields or only the technical ones; omit for all. */
+  readonly group?: "basic" | "advanced" | undefined;
+}
+
+// Paths, launch arguments and server wiring that almost nobody changes.
+const ADVANCED_PROVIDER_FIELD_KEYS: ReadonlySet<string> = new Set([
+  "binaryPath",
+  "homePath",
+  "shadowHomePath",
+  "launchArgs",
+  "commandPath",
+  "commandArgs",
+  "accountsDirectory",
+  "serverUrl",
+  "serverPassword",
+  "source",
+  "agentId",
+  "authMethodId",
+  "distribution",
+]);
+
+export function isAdvancedProviderField(key: string): boolean {
+  return ADVANCED_PROVIDER_FIELD_KEYS.has(key);
 }
 
 function SecretSettingsControl({
@@ -945,9 +970,12 @@ export function ProviderSettingsForm({
   onChange,
   managed,
   environmentId,
+  group,
 }: ProviderSettingsFormProps) {
   const resolve = useMessages();
-  const fields = deriveProviderSettingsFields(definition, value ?? {}, resolve);
+  const fields = deriveProviderSettingsFields(definition, value ?? {}, resolve).filter(
+    (field) => group === undefined || isAdvancedProviderField(field.key) === (group === "advanced"),
+  );
   const isLocalAcp =
     definition.driverKind === "acpRegistry" &&
     readProviderConfigString(value, "source") === "local";
@@ -970,7 +998,7 @@ export function ProviderSettingsForm({
           environmentId={environmentId}
         />
       ))}
-      {isLocalAcp ? (
+      {isLocalAcp && group !== "basic" ? (
         <ProviderCommandArguments
           value={value}
           onChange={onChange}

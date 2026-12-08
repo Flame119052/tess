@@ -1,3 +1,4 @@
+import * as PresenceIpc from "./methods/presence.ts";
 import { startFileDrag } from "./methods/fileDrag.ts";
 import * as Effect from "effect/Effect";
 
@@ -97,6 +98,12 @@ import {
 export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers")(function* () {
   const ipc = yield* DesktopIpc.DesktopIpc;
   yield* installNotificationBadge();
+  yield* ipc.handle(PresenceIpc.setPresenceState);
+  yield* ipc.handle(PresenceIpc.previewPresenceGlow);
+  yield* ipc.handle(PresenceIpc.getPresenceState);
+  yield* ipc.handle(PresenceIpc.presenceAction);
+  yield* ipc.handle(PresenceIpc.resizePresenceOrb);
+  yield* ipc.handle(PresenceIpc.setPresenceGlowInteractive);
   yield* PreviewIpc.installPreviewEventForwarding();
 
   yield* ipc.handle(AppActivationIpc.setReady);

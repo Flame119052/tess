@@ -382,7 +382,7 @@ function BrowserViewportSetting({ disabled }: { readonly disabled: boolean }) {
     <SettingsRow
       {...searchableSetting("browser-default-viewport")}
       devicePreference
-      description={gt`Tab size for you and agents. Fill fits the panel; other sizes show the device toolbar.`}
+      description={gt`How big new browser tabs are, for you and for agents. Fill panel fits the available space.`}
       resetAction={
         !disabled && viewport._tag !== DEFAULT_BROWSER_VIEWPORT._tag ? (
           <SettingResetButton
@@ -606,7 +606,7 @@ function BrowserRecordingInputSettings({ disabled }: { readonly disabled: boolea
       <SettingsRow
         {...searchableSetting("browser-recording-key-presses")}
         devicePreference
-        description={gt`Show pressed keys and shortcuts in new recordings. Password fields are excluded.`}
+        description={gt`Show the keys you press in new recordings. Password fields are never shown.`}
         control={
           <Switch
             disabled={disabled}
@@ -621,7 +621,7 @@ function BrowserRecordingInputSettings({ disabled }: { readonly disabled: boolea
       <SettingsRow
         {...searchableSetting("browser-recording-mouse-presses")}
         devicePreference
-        description={gt`Highlight mouse presses and held buttons in new recordings.`}
+        description={gt`Highlight mouse clicks in new recordings.`}
         control={
           <Switch
             disabled={disabled}
@@ -647,7 +647,7 @@ function BrowserRecordingFrameRateSetting({ disabled }: { readonly disabled: boo
     <SettingsRow
       {...searchableSetting("browser-recording-frame-rate")}
       devicePreference
-      description={gt`Maximum recording rate. 30 fps saves CPU and storage; 60 fps is smoother.`}
+      description={gt`How smooth recordings are. 30 frames per second saves space; 60 is smoother.`}
       resetAction={
         !disabled && frameRate !== DEFAULT_BROWSER_RECORDING_FRAME_RATE ? (
           <SettingResetButton
@@ -705,7 +705,7 @@ function BrowserLinkTargetSetting({ disabled }: { readonly disabled: boolean }) 
     <SettingsRow
       {...searchableSetting("browser-link-target")}
       devicePreference
-      description={gt`Where links in the chat and terminal open. Hold ⌘ or Ctrl while clicking a link to open it in your default browser either way.`}
+      description={gt`Where links in chats and the terminal open. Hold ⌘ or Ctrl while clicking to use your regular browser instead.`}
       resetAction={
         !disabled && linkTarget !== DEFAULT_BROWSER_LINK_TARGET ? (
           <SettingResetButton
@@ -804,11 +804,11 @@ function BrowserSearchEngineSetting() {
         <SettingsRow
           title={gt`Custom search URL`}
           devicePreference
-          description={gt`Use %s where the search terms go.`}
+          description={gt`Put %s where the search words should go.`}
           status={
             isValidSearchUrlTemplate(customUrl)
               ? undefined
-              : gt`Enter an http or https URL containing %s. Searches use DuckDuckGo until then.`
+              : gt`Enter a web address that includes %s. Until then, searches use DuckDuckGo.`
           }
           control={
             <DraftInput
@@ -839,7 +839,7 @@ export function PullRequestLinksOpenInAppSetting() {
   return (
     <SettingsRow
       {...searchableSetting("pull-request-links-open-in-app")}
-      description={gt`Clicking a pull request link opens it in Tess. Turn off to open pull request links like any other link, on your git host.`}
+      description={gt`Open pull request links inside Tess. Turn off to open them in your browser like any other link.`}
       resetAction={
         openInApp ? null : (
           <SettingResetButton
@@ -942,7 +942,7 @@ function DeviceIntegrationControls({
     if (failed.length > 0) {
       toastManager.add({
         type: "error",
-        title: gt`Device settings not saved on all environments`,
+        title: gt`Device settings were not saved everywhere`,
         description: gt`Could not update ${{ environments: failed.map((environment) => environment.label).join(", ") }}.`,
       });
     }
@@ -1011,7 +1011,7 @@ function DeviceIntegrationControls({
         settingKeys={["enableDeviceSupport"]}
         description={
           <T>
-            Open simulators and emulators in the Device panel. Hub:{" "}
+            Open phone simulators and emulators in the Device panel. Version:{" "}
             <DeviceToolVersions
               action={versionActions("hub")}
               kind="hub"
@@ -1050,7 +1050,7 @@ function DeviceIntegrationControls({
         settingKeys={["enableAgentDeviceAccess"]}
         description={
           <T>
-            New agent sessions can open and drive these devices. agent-device:{" "}
+            Let agents open and control these devices in new sessions. Version:{" "}
             <DeviceToolVersions
               action={versionActions("agent")}
               kind="agent"
@@ -1105,8 +1105,8 @@ function AgentBrowserAccessSetting() {
       {...searchableSetting("agent-browser-access")}
       description={
         isProjectScope
-          ? gt`Allow agents in this project to use the shared browser. Applies when the agent session next starts.`
-          : gt`Allow agents to use the shared browser. Projects can override it.`
+          ? gt`Let agents in this project use the shared browser. Applies to new sessions.`
+          : gt`Let agents use the shared browser. A project can choose its own.`
       }
       resetAction={
         settings.enableAgentBrowserAccess !== DEFAULT_SERVER_SETTINGS.enableAgentBrowserAccess ? (
@@ -1142,7 +1142,7 @@ function BrowserAutoShowFloatingPreviewSetting({ disabled }: { readonly disabled
     <SettingsRow
       {...searchableSetting("browser-auto-show-floating-preview")}
       devicePreference
-      description={gt`Show the floating preview when an agent opens a browser or device unless the agent says otherwise, and when you close the right panel.`}
+      description={gt`Show a small floating preview when an agent opens a browser or device, and when you close the side panel.`}
       resetAction={
         !disabled && autoShow !== DEFAULT_BROWSER_AUTO_SHOW_FLOATING_PREVIEW ? (
           <SettingResetButton
@@ -1263,7 +1263,7 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
       toastManager.add({
         type: "error",
         title: gt`Could not clear ${{ name }}'s data`,
-        description: gt`You're not connected to a server yet.`,
+        description: gt`You're not connected to a device yet.`,
       });
       return;
     }
@@ -1287,7 +1287,7 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
   const removeProfile = async (id: string) => {
     if (!settingsHydrated || importInFlightRef.current) return;
     if (!removalAvailable) {
-      setProfileRemovalError(gt`Connect to an environment before removing this profile.`);
+      setProfileRemovalError(gt`Connect to a device before removing this profile.`);
       return;
     }
     setProfileRemovalError(null);
@@ -1438,7 +1438,7 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
                   ))}
                   {primaryEnvironment == null ? (
                     <MenuItem disabled>
-                      <T>Connect to an environment to import cookies</T>
+                      <T>Connect to a device to import cookies</T>
                     </MenuItem>
                   ) : null}
                 </>
@@ -1538,8 +1538,8 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
                       <MenuSeparator />
                       <MenuItem disabled>
                         {environmentsReady
-                          ? gt`Connect to an environment to clear profile data`
-                          : gt`Checking environments…`}
+                          ? gt`Connect to a device to clear profile data`
+                          : gt`Checking devices…`}
                       </MenuItem>
                     </>
                   ) : null}
@@ -1578,7 +1578,7 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
             ) : null}
             {!removalAvailable ? (
               <p className="text-sm text-muted-foreground">
-                <T>Connect to an environment to remove this profile and its data.</T>
+                <T>Connect to a device to remove this profile and its data.</T>
               </p>
             ) : null}
           </AlertDialogHeader>

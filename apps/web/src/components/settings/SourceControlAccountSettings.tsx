@@ -104,13 +104,7 @@ export function SourceControlAccountSettings({
   if (groups.length === 0) {
     return (
       <p className="text-xs text-muted-foreground">
-        <T>
-          Sign in with{" "}
-          <code className="rounded bg-muted px-1 py-px text-2xs">
-            <Var>{credentials.loginCommand}</Var>
-          </code>{" "}
-          on the server host, then rescan to choose accounts here.
-        </T>
+        <T>Sign in on this device first, then scan again to choose accounts here.</T>
       </p>
     );
   }
@@ -120,11 +114,7 @@ export function SourceControlAccountSettings({
       <div className="flex items-center justify-between gap-3">
         <p className="max-w-2xl text-xs leading-relaxed text-muted-foreground">
           <T>
-            Choose which{" "}
-            <code className="rounded bg-muted px-1 py-px text-2xs">
-              <Var>{cliName}</Var>
-            </code>{" "}
-            login each <Var>{label}</Var> host uses, or turn a host off.
+            Choose which account each <Var>{label}</Var> site uses, or turn a site off.
           </T>
         </p>
         <Button
@@ -245,10 +235,7 @@ export function SourceControlAccountSettings({
             {stalePin ? (
               <div className="flex items-center justify-between gap-3">
                 <p className="text-xs text-warning">
-                  <T>
-                    The chosen login is no longer signed in, so the active <Var>{cliName}</Var>{" "}
-                    login is used.
-                  </T>
+                  <T>The chosen account is signed out, so the active account is used instead.</T>
                 </p>
                 <Button
                   size="xs"
@@ -256,7 +243,7 @@ export function SourceControlAccountSettings({
                   disabled={saving}
                   onClick={() => void save(group.host, { account: null })}
                 >
-                  <T>Use active login</T>
+                  <T>Use the active account</T>
                 </Button>
               </div>
             ) : null}
@@ -283,9 +270,7 @@ export function SourceControlAccountSettings({
                       account={entry.account}
                       onToggle={() => setRevealed((current) => !current)}
                     />{" "}
-                    <span>
-                      can&apos;t be used: <Var>{cliName}</Var> reports this login as invalid.
-                    </span>
+                    <span>can&apos;t be used: its sign-in is no longer valid.</span>
                   </T>
                 )}
               </p>
@@ -293,8 +278,8 @@ export function SourceControlAccountSettings({
             {group.environmentVariable ? (
               <p className="text-xs text-warning">
                 <T>
-                  <Var>{group.environmentVariable}</Var> is set on the server, so it overrides the
-                  account chosen here until it is unset.
+                  <Var>{group.environmentVariable}</Var> is set on this device and overrides the
+                  account chosen here.
                 </T>
               </p>
             ) : null}

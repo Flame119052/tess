@@ -89,10 +89,10 @@ function authPresentation(
   readonly badge: "secondary" | null;
 } {
   if (auth.status === "authenticated") {
-    return { label: resolve(msg("Authenticated")), badge: null };
+    return { label: resolve(msg("Signed in")), badge: null };
   }
   if (auth.status === "unauthenticated") {
-    return { label: resolve(msg("Not authenticated")), badge: "secondary" };
+    return { label: resolve(msg("Signed out")), badge: "secondary" };
   }
   return { label: resolve(msg("Status unknown")), badge: null };
 }
@@ -182,7 +182,7 @@ function itemSummary({
     return (
       <span>
         <T>
-          Not available on this server: <Var>{installHint}</Var>
+          Not installed on this device. <Var>{installHint}</Var>
         </T>
       </span>
     );
@@ -196,7 +196,7 @@ function itemSummary({
           {authAccount ? (
             <span>
               <T>
-                Authenticated as{" "}
+                Signed in as{" "}
                 <Var>
                   <RedactedAccount account={authAccount} />
                 </Var>
@@ -204,7 +204,7 @@ function itemSummary({
             </span>
           ) : (
             <span>
-              <T>Authenticated</T>
+              <T>Signed in</T>
             </span>
           )}
           {authDetail ? <span>· {authDetail}</span> : null}
@@ -238,12 +238,7 @@ function itemSummary({
       return (
         <span>
           <T>
-            <Var>{item.label}</Var> is not authenticated on this server. Sign in or configure
-            credentials using the{" "}
-            <code className="rounded bg-muted px-1 py-px text-2xs">
-              <Var>{item.executable}</Var>
-            </code>{" "}
-            tool on the server host to enable change request features.
+            Sign in to <Var>{item.label}</Var> on this device to open and review pull requests.
           </T>
         </span>
       );
@@ -428,25 +423,25 @@ function EmptySourceControlDiscovery({
   const hasError = error !== null;
 
   return (
-    <SettingsSection id={searchableSetting("source-control").id} title={gt`Server environment`}>
+    <SettingsSection id={searchableSetting("source-control").id} title={gt`Version control`}>
       <Empty>
         <EmptyMedia variant="icon">
           <PullRequestGlyph.pullRequest />
         </EmptyMedia>
         <EmptyHeader>
           <EmptyTitle>
-            {hasError ? gt`Could not scan the server environment` : gt`Nothing detected yet`}
+            {hasError ? gt`Could not check this device` : gt`Nothing detected yet`}
           </EmptyTitle>
           <EmptyDescription>
             {hasError
               ? error
-              : gt`Install Git on the server, add optional hosting integrations or credentials your workspace needs, then rescan.`}
+              : gt`Install Git on this device, then scan again. You can sign in to GitHub or another code host afterwards.`}
           </EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
           <Button size="sm" variant="outline" onClick={onScan} disabled={isPending}>
             <RefreshIcon size="sm" refreshing={isPending} />
-            <T>Scan</T>
+            <T>Scan again</T>
           </Button>
         </EmptyContent>
       </Empty>
@@ -563,14 +558,14 @@ export function SourceControlSettingsPanel() {
           variant="ghost-muted"
           onClick={handleScan}
           disabled={discovery.isPending}
-          aria-label={gt`Rescan server environment`}
+          aria-label={gt`Scan this device again`}
         >
           <RefreshIcon refreshing={discovery.isPending} />
         </Button>
       }
       label={
         <>
-          <T>Rescan Git and hosting integrations</T>
+          <T>Scan again for Git and code hosts</T>
         </>
       }
     />
@@ -580,27 +575,25 @@ export function SourceControlSettingsPanel() {
     <SettingsPageContainer>
       <ProjectDefaultsSettings category="source-control" />
       {environmentId === null ? (
-        <SettingsSection id={searchableSetting("source-control").id} title={gt`Server environment`}>
+        <SettingsSection id={searchableSetting("source-control").id} title={gt`Version control`}>
           <p className="px-4 py-3 text-sm text-muted-foreground">
-            <T>
-              Connect an environment to inspect its version control tools and hosting integrations.
-            </T>
+            <T>Connect a device to see its version control and code hosting.</T>
           </p>
         </SettingsSection>
       ) : isInitialScanPending ? (
         <>
           <SourceControlSectionSkeleton
-            title={`${gt`Version Control`}${environmentSuffix}`}
+            title={`${gt`Version control`}${environmentSuffix}`}
             headerAction={scanButton}
           />
-          <SourceControlSectionSkeleton title={gt`Source control providers`} />
+          <SourceControlSectionSkeleton title={gt`Code hosting`} />
         </>
       ) : hasDiscoveryItems ? (
         <>
           {hasVersionControlSystems ? (
             <SettingsSection
               id={searchableSetting("source-control").id}
-              title={`${gt`Version Control`}${environmentSuffix}`}
+              title={`${gt`Version control`}${environmentSuffix}`}
               headerAction={scanButton}
             >
               {result.versionControlSystems.map((item) => (
@@ -614,8 +607,8 @@ export function SourceControlSettingsPanel() {
               id={hasVersionControlSystems ? undefined : searchableSetting("source-control").id}
               title={
                 hasVersionControlSystems
-                  ? gt`Source control providers`
-                  : `${gt`Source control providers`}${environmentSuffix}`
+                  ? gt`Code hosting`
+                  : `${gt`Code hosting`}${environmentSuffix}`
               }
               headerAction={hasVersionControlSystems ? null : scanButton}
             >
