@@ -4,6 +4,7 @@ import {
   TessMachineSetupStepControlRequest,
   TESS_MACHINE_SETUP_EVENTS_PATH,
   TESS_MACHINE_SETUP_PREFLIGHT_PATH,
+  TESS_MACHINE_SETUP_STATUS_PATH,
   TESS_MACHINE_SETUP_STEP_CONTROL_PATH,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -55,6 +56,22 @@ const preflightRoute = HttpRouter.add(
   }),
 );
 
+// Onboarding reloads mid-setup: the persisted steps are the resume source, since host records
+// only snapshot machineSetup when approval or replication writes them.
+const statusRoute = HttpRouter.add(
+  "GET",
+  TESS_MACHINE_SETUP_STATUS_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admit;
+    if (refused) return refused;
+    const service = yield* TessMachineSetupService.TessMachineSetupService;
+    return yield* service.status.pipe(
+      Effect.map((setup) => HttpServerResponse.jsonUnsafe({ setup }, { headers: NO_STORE })),
+      Effect.catch((error) => Effect.succeed(errorResponse(error))),
+    );
+  }),
+);
+
 const eventsRoute = HttpRouter.add(
   "GET",
   TESS_MACHINE_SETUP_EVENTS_PATH,
@@ -88,6 +105,6 @@ const stepControlRoute = HttpRouter.add(
   }),
 );
 
-const routes = Layer.mergeAll(preflightRoute, eventsRoute, stepControlRoute);
+const routes = Layer.mergeAll(preflightRoute, statusRoute, eventsRoute, stepControlRoute);
 
 export const machineSetupRoutesLayer = routes;

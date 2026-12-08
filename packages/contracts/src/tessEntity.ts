@@ -329,6 +329,7 @@ export type TessEntityMachineSetup = typeof TessEntityMachineSetup.Type;
 export const TESS_MACHINE_SETUP_PREFLIGHT_PATH = "/api/tess/machine-setup/preflight";
 export const TESS_MACHINE_SETUP_EVENTS_PATH = "/api/tess/machine-setup/events";
 export const TESS_MACHINE_SETUP_STEP_CONTROL_PATH = "/api/tess/machine-setup/step";
+export const TESS_MACHINE_SETUP_STATUS_PATH = "/api/tess/machine-setup/status";
 
 /** Hardware and disk facts plus the registry-derived install size, so onboarding can decide
  * whether the planned setup fits before any download starts. */
