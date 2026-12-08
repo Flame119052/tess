@@ -234,6 +234,24 @@ export const TESS_SETTING_SCOPE_ENTRIES = [
   },
   {
     surface: "client",
+    key: "tessScreenControlGlowEnabled",
+    scope: "per_environment",
+    reason: "The screen edge light is a visual preference for the device Tess is controlling.",
+  },
+  {
+    surface: "client",
+    key: "tessBackgroundOrbEnabled",
+    scope: "per_environment",
+    reason: "The floating orb is a desktop presence preference for the device showing it.",
+  },
+  {
+    surface: "client",
+    key: "tessBackgroundOrbSize",
+    scope: "per_environment",
+    reason: "Orb size depends on the display and visibility needs of the device showing it.",
+  },
+  {
+    surface: "client",
     key: "voiceMicrophone",
     scope: "per_environment",
     reason: "A microphone is a physical device attached to one client machine.",
