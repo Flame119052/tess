@@ -287,3 +287,12 @@ There is no standing Dev app and no copy of his threads.
 - When Krish should see a change before it ships (a visual change, say), start the dev app from your
   worktree with a fresh `--home-dir`, tell him it is open, and stop it after he looks.
 - Then ship with `tess-ship merge`. If something is in Nightly, it shipped; if not, it hasn't.
+
+
+## Agent-assisted upstream sync
+
+In the fork's GitHub Actions tab, run **Agent Upstream Sync** on `main`. The repository needs the
+`OPENAI_API_KEY` Actions secret and permission for GitHub Actions to create pull requests.
+The runner merges upstream, resolves conflicts, runs checks, and opens a sync branch PR into the fork's
+`main`; review the feature report and PR before merging. Each run gets a new branch. The existing daily
+sync uses the same concurrency group, so the two workflows do not run at the same time.
