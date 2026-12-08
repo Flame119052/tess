@@ -1,4 +1,11 @@
-import { type ServerConfig, type ServerConfigStreamEvent } from "@t3tools/contracts";
+import {
+  CALM_LOAD_GUARD_STATE,
+  RunId,
+  ThreadId,
+  type LoadGuardState,
+  type ServerConfig,
+  type ServerConfigStreamEvent,
+} from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -6,6 +13,7 @@ import {
   applyServerConfigProjection,
   expandServerConfigStreamEvent,
   reuseUnchanged,
+  type ServerConfigProjection,
 } from "./serverConfigProjection.ts";
 
 describe("reuseUnchanged", () => {
@@ -123,5 +131,58 @@ describe("expandServerConfigStreamEvent", () => {
       type: "providerStatusDeltas",
       payload: { providers: expected },
     });
+  });
+});
+
+describe("applyServerConfigProjection load guard", () => {
+  const busy: LoadGuardState = {
+    enabled: true,
+    level: "severe",
+    reasons: ["memory"],
+    held: [
+      {
+        threadId: ThreadId.make("thread:queued"),
+        runId: RunId.make("run:queued"),
+        since: 1,
+        reason: "memory",
+      },
+    ],
+  };
+  const start = (): Option.Option<ServerConfigProjection> =>
+    Option.some({
+      config: { providers: [] } as unknown as ServerConfig,
+      latestEvent: {} as ServerConfigStreamEvent,
+      source: "live",
+    });
+  const update = (current: Option.Option<ServerConfigProjection>, payload: LoadGuardState) =>
+    Option.getOrThrow(
+      applyServerConfigProjection(current, {
+        version: 1,
+        type: "loadGuardUpdated",
+        payload,
+      }),
+    );
+
+  it("holds the queue while runs wait and drops it once nothing does", () => {
+    const waiting = update(start(), busy);
+    expect(waiting.config.loadGuard).toEqual(busy);
+    const settled = update(Option.some(waiting), CALM_LOAD_GUARD_STATE);
+    expect(settled.config.loadGuard).toBeUndefined();
+  });
+
+  it("keeps the same object for an unchanged queue so screens do not redraw", () => {
+    const waiting = update(start(), busy);
+    const again = update(Option.some(waiting), { ...busy, held: [...busy.held] });
+    expect(again.config.loadGuard).toBe(waiting.config.loadGuard);
+  });
+
+  it("stays quiet when a calm machine reports calm again", () => {
+    const current = start();
+    const result = applyServerConfigProjection(current, {
+      version: 1,
+      type: "loadGuardUpdated",
+      payload: CALM_LOAD_GUARD_STATE,
+    });
+    expect(result).toBe(current);
   });
 });

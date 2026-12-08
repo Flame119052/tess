@@ -7,6 +7,7 @@ import {
   MessageId,
   type ModelSelection,
   NodeId,
+  MACHINE_BUSY_NOTE,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   TurnItemId,
   type OrchestrationV2Run,
@@ -91,6 +92,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import * as LoadGuard from "../loadGuard/LoadGuard.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
@@ -1474,6 +1476,22 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const loadGuard = yield* LoadGuard.LoadGuard;
+
+  /** Only a run that has not begun can be waiting for the machine. */
+  const machineBusyFor = (
+    threadId: ThreadId,
+    status: OrchestratorMcpDelegateTaskResult["status"] | OrchestrationV2Run["status"],
+  ) =>
+    status === "queued" || status === "starting" || status === "preparing"
+      ? loadGuard
+          .holdReason(threadId)
+          .pipe(
+            Effect.map((reason) =>
+              reason === null ? {} : { machineBusy: { reason, note: MACHINE_BUSY_NOTE } },
+            ),
+          )
+      : Effect.succeed({});
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -2213,6 +2231,7 @@ const make = Effect.gen(function* () {
           ? null
           : pendingTaskApproval(childControls, task.id, childRun),
       waitTimedOut,
+      ...(task.childThreadId === null ? {} : yield* machineBusyFor(task.childThreadId, status)),
     } satisfies OrchestratorMcpDelegateTaskResult;
     const response: OrchestratorMcpDelegateTaskResult =
       endsTaskWait(result) || task.completionDelivery?.state === "disposed"
@@ -4014,6 +4033,7 @@ const make = Effect.gen(function* () {
         ...(result.run.delegatedTaskId === undefined ? {} : { taskId: result.run.delegatedTaskId }),
         status: result.run.status,
         delivery: result.delivery,
+        ...(yield* machineBusyFor(input.threadId, result.run.status)),
         ...(result.delivery !== "queued"
           ? {}
           : {

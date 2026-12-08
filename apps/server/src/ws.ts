@@ -275,6 +275,7 @@ import { RpcInstrumentation, rpcInstrumentationLayer } from "./observability/Rpc
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
+import * as LoadGuard from "./loadGuard/LoadGuard.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as UsageService from "./usage/UsageService.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
@@ -1694,6 +1695,7 @@ export const layerWsRpc = (
       const sessions = yield* SessionStore.SessionStore;
       const processDiagnostics = yield* ProcessDiagnostics.ProcessDiagnostics;
       const hostResources = yield* HostResources.HostResources;
+      const loadGuard = yield* LoadGuard.LoadGuard;
       const processResourceMonitor = yield* ProcessResourceMonitor.ProcessResourceMonitor;
       const resourceTelemetry = yield* ResourceTelemetry.ResourceTelemetry;
       // Webhook URLs start agents; expose them only to operate-scoped sessions while keeping tasks readable.
@@ -2539,6 +2541,8 @@ export const layerWsRpc = (
           Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
             Effect.andThen(scheduledTasks.getWebhookDelivery(input)),
           ),
+        [WS_METHODS.serverLoadGuardStartNow]: (input) =>
+          loadGuard.startNow(input.runId).pipe(Effect.map((released) => ({ released }))),
         [WS_METHODS.serverProbe]: (_input) =>
           Effect.map(DateTime.now, (now) => ({ serverTime: DateTime.formatIso(now) })),
         [WS_METHODS.serverGetConfig]: (_input) =>
@@ -3863,6 +3867,16 @@ export const layerWsRpc = (
                       })),
                     )
                   : Stream.empty;
+              const loadGuardUpdates =
+                input.loadGuard === true
+                  ? loadGuard.changes.pipe(
+                      Stream.map((payload) => ({
+                        version: 1 as const,
+                        type: "loadGuardUpdated" as const,
+                        payload,
+                      })),
+                    )
+                  : Stream.empty;
               const settingsUpdatedPayload = (settings: ClientServerConfig["settings"]) => ({
                 version: 1 as const,
                 type: "settingsUpdated" as const,
@@ -3894,7 +3908,10 @@ export const layerWsRpc = (
                     settingsUpdates,
                     Stream.merge(
                       environmentThemeUpdates,
-                      Stream.merge(usageLimitSourceUpdates, hostPressureUpdates),
+                      Stream.merge(
+                        usageLimitSourceUpdates,
+                        Stream.merge(hostPressureUpdates, loadGuardUpdates),
+                      ),
                     ),
                   ),
                 ),

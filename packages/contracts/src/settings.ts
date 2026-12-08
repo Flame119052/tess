@@ -1463,6 +1463,27 @@ export const StorageCleanupSettings = Schema.Struct({
 });
 export type StorageCleanupSettings = typeof StorageCleanupSettings.Type;
 
+/**
+ * When this machine is too busy, new runs wait in a queue instead of starting. Running turns are
+ * never touched. `pauseAt: "elevated"` waits at the first sign of pressure; `"severe"` only when
+ * the machine is struggling, with new runs trickling in one per `startSpacingSeconds` before then.
+ */
+export const LoadGuardSettings = Schema.Struct({
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  pauseAt: Schema.Literals(["elevated", "severe"]).pipe(
+    Schema.withDecodingDefault(Effect.succeed("severe" as const)),
+  ),
+  /** Gap between runs released from the queue, and between starts while pressure is elevated. */
+  startSpacingSeconds: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 600 })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(45)),
+  ),
+  /** A run waits this long at most; 0 waits as long as the machine stays busy. */
+  maxWaitMinutes: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 240 })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(20)),
+  ),
+});
+export type LoadGuardSettings = typeof LoadGuardSettings.Type;
+
 export const DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT = 500;
 export const MAX_WORKFLOW_SKIPPED_RUNS_KEPT = 10_000;
 const WorkflowSkippedRunsKept = Schema.Int.check(
@@ -1620,6 +1641,10 @@ export const ServerSettings = Schema.Struct({
   worktreeCleanup: WorktreeCleanup.pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   storageCleanup: StorageCleanupSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(Schema.decodeSync(StorageCleanupSettings)({}))),
+  ),
+
+  loadGuard: LoadGuardSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(Schema.decodeSync(LoadGuardSettings)({}))),
   ),
 
   worktreesDirectory: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
@@ -2188,6 +2213,18 @@ export const ServerSettingsPatch = Schema.Struct({
       worktreeUnchanged: Schema.optionalKey(Schema.Boolean),
       browserArtifactsAfterDays: Schema.optionalKey(StorageRetentionDays),
       logsAfterDays: Schema.optionalKey(StorageRetentionDays),
+    }),
+  ),
+  loadGuard: Schema.optionalKey(
+    Schema.Struct({
+      enabled: Schema.optionalKey(Schema.Boolean),
+      pauseAt: Schema.optionalKey(Schema.Literals(["elevated", "severe"])),
+      startSpacingSeconds: Schema.optionalKey(
+        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 600 })),
+      ),
+      maxWaitMinutes: Schema.optionalKey(
+        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 240 })),
+      ),
     }),
   ),
   worktreesDirectory: Schema.optionalKey(TrimmedString),

@@ -278,6 +278,12 @@ export interface EffectOutboxV2Shape {
     readonly error: string;
     readonly delayMs: number;
   }) => Effect.Effect<boolean, EffectOutboxError>;
+  /** Puts a claimed effect back without counting the claim as an attempt: it did not fail, it waits. */
+  readonly defer: (input: {
+    readonly effectId: string;
+    readonly workerId: string;
+    readonly delayMs: number;
+  }) => Effect.Effect<boolean, EffectOutboxError>;
   readonly fail: (input: {
     readonly effectId: string;
     readonly workerId: string;
@@ -784,6 +790,36 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           effect.pipe(
             Effect.mapError(
               (cause) => new EffectOutboxError({ operation: "retry", effectId, cause }),
+            ),
+          ),
+      ),
+      defer: Effect.fn("EffectOutbox.defer")(
+        function* ({ effectId, workerId, delayMs }) {
+          const now = yield* DateTime.now;
+          const nowIso = DateTime.formatIso(now);
+          const availableAt = DateTime.formatIso(
+            DateTime.add(now, { milliseconds: Math.max(0, delayMs) }),
+          );
+          const rows = yield* sql<{ readonly effect_id: string }>`
+            UPDATE orchestration_v2_effect_outbox
+            SET
+              status = 'pending',
+              attempt_count = MAX(attempt_count - 1, 0),
+              available_at = ${availableAt},
+              lease_owner = NULL,
+              updated_at = ${nowIso}
+            WHERE effect_id = ${effectId}
+              AND status = 'running'
+              AND lease_owner = ${workerId}
+            RETURNING effect_id
+          `;
+          if (rows.length === 1) cancellationSignals.delete(effectId);
+          return rows.length === 1;
+        },
+        (effect, { effectId }) =>
+          effect.pipe(
+            Effect.mapError(
+              (cause) => new EffectOutboxError({ operation: "defer", effectId, cause }),
             ),
           ),
       ),

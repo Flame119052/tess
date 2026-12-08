@@ -1,0 +1,285 @@
+import type {
+  LoadGuardHeldRun,
+  LoadGuardReason,
+  LoadGuardSettings,
+  LoadGuardState,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
+import { CALM_LOAD_GUARD_STATE } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+
+import * as EventLoopMonitor from "../observability/EventLoopMonitor.ts";
+import * as HostResources from "../resourceTelemetry/HostResources.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import {
+  admits,
+  EVENT_LOOP_STALL_MAX_AGE_MS,
+  gradeLoad,
+  type LoadSignals,
+  type Waiter,
+} from "./admission.ts";
+
+const SAMPLE_INTERVAL = Duration.seconds(10);
+// Waiters ask again every few seconds; one not heard from for this long has ended elsewhere.
+const WAITER_STALE_MS = 45_000;
+const ADMITTED_MEMORY_MS = 15 * 60_000;
+const SWAP_WINDOW_MS = 60_000;
+
+export interface LoadGuardRequest {
+  readonly threadId: ThreadId;
+  readonly runId: RunId;
+  /** Work that must not wait, such as a continuation or a delegated result for a waiting parent. Read only when the run would wait. */
+  readonly exempt?: Effect.Effect<boolean>;
+}
+
+export interface LoadGuardService {
+  readonly state: Effect.Effect<LoadGuardState>;
+  /** Emits the current state first, then every change. */
+  readonly changes: Stream.Stream<LoadGuardState>;
+  /** Whether this run may start now. A run that may not is remembered as waiting. */
+  readonly request: (input: LoadGuardRequest) => Effect.Effect<"admit" | "hold">;
+  /** Returns once the run may start. */
+  readonly awaitAdmission: (input: LoadGuardRequest) => Effect.Effect<void>;
+  /** Why this thread's run is waiting or would wait for the machine; null when it would start. Changes nothing. */
+  readonly holdReason: (threadId: ThreadId) => Effect.Effect<LoadGuardReason | null>;
+  /** Lets one waiting run start despite the load; false when it is not waiting. */
+  readonly startNow: (runId: RunId) => Effect.Effect<boolean>;
+}
+
+/** Without the live layer nothing waits, which is what tests and the CLI want. */
+export class LoadGuard extends Context.Reference<LoadGuardService>("t3/loadGuard/LoadGuard", {
+  defaultValue: () => ({
+    state: Effect.succeed(CALM_LOAD_GUARD_STATE),
+    changes: Stream.make(CALM_LOAD_GUARD_STATE),
+    request: () => Effect.succeed("admit" as const),
+    awaitAdmission: () => Effect.void,
+    holdReason: () => Effect.succeed(null),
+    startNow: () => Effect.succeed(false),
+  }),
+}) {}
+
+/** `used = 7781.06M` from `sysctl vm.swapusage`. */
+export function parseSwapUsedBytes(output: string): number | null {
+  const used = /\bused = ([\d.]+)([KMGT])/.exec(output);
+  if (used === null) return null;
+  const unit = { K: 1024, M: 1024 ** 2, G: 1024 ** 3, T: 1024 ** 4 }[used[2] as "K"];
+  const bytes = Number(used[1]) * unit;
+  return Number.isFinite(bytes) ? bytes : null;
+}
+
+const make = Effect.gen(function* () {
+  const hostResources = yield* HostResources.HostResources;
+  const settingsService = yield* ServerSettings.ServerSettingsService;
+  const eventLoop = yield* EventLoopMonitor.EventLoopMonitor;
+  const platform = yield* HostProcess.Platform;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+
+  const settings = settingsService.getSettings.pipe(
+    Effect.map((current): LoadGuardSettings => current.loadGuard),
+    Effect.orElseSucceed((): LoadGuardSettings => ({
+      enabled: false,
+      pauseAt: "severe",
+      startSpacingSeconds: 0,
+      maxWaitMinutes: 0,
+    })),
+  );
+
+  const published = yield* SubscriptionRef.make<LoadGuardState>(CALM_LOAD_GUARD_STATE);
+  const signals = yield* Ref.make<LoadSignals>({
+    pressure: { memory: "none", cpu: "none", io: "none" },
+    swapGrowthBytesPerMinute: null,
+    eventLoopStallMs: null,
+  });
+  const waiters = new Map<RunId, Waiter & { readonly threadId: ThreadId }>();
+  const forced = new Set<RunId>();
+  const admitted = new Map<RunId, number>();
+  let lastAdmittedAt: number | null = null;
+  let swapHistory: Array<{ readonly at: number; readonly bytes: number }> = [];
+
+  const heldRuns = (): ReadonlyArray<LoadGuardHeldRun> =>
+    [...waiters.entries()]
+      .toSorted(([, left], [, right]) => left.since - right.since)
+      .map(([runId, waiter]) => ({
+        threadId: waiter.threadId,
+        runId,
+        since: waiter.since,
+        reason: waiter.reason,
+      }));
+
+  const publish = Effect.fnUntraced(function* () {
+    const current = yield* settings;
+    const grade = gradeLoad(yield* Ref.get(signals));
+    const next: LoadGuardState = {
+      enabled: current.enabled,
+      level: current.enabled ? grade.level : "calm",
+      reasons: current.enabled ? grade.reasons : [],
+      held: current.enabled ? heldRuns() : [],
+    };
+    yield* SubscriptionRef.update(published, (previous) =>
+      JSON.stringify(previous) === JSON.stringify(next) ? previous : next,
+    );
+  });
+
+  const pruneWaiters = (now: number) => {
+    for (const [runId, waiter] of waiters) {
+      if (now - waiter.lastAskedAt > WAITER_STALE_MS) waiters.delete(runId);
+    }
+    for (const [runId, at] of admitted) {
+      if (now - at > ADMITTED_MEMORY_MS) admitted.delete(runId);
+    }
+  };
+
+  const readSwapUsedBytes =
+    platform === "darwin"
+      ? spawner
+          .string(
+            ChildProcess.make("/usr/sbin/sysctl", ["-n", "vm.swapusage"], {
+              stdin: "ignore",
+              stderr: "ignore",
+            }),
+          )
+          .pipe(
+            Effect.timeout("2 seconds"),
+            Effect.map(parseSwapUsedBytes),
+            Effect.orElseSucceed(() => null),
+          )
+      : Effect.succeed(null);
+
+  const swapGrowth = Effect.fnUntraced(function* (now: number) {
+    const bytes = yield* readSwapUsedBytes;
+    if (bytes === null) return null;
+    swapHistory = [
+      ...swapHistory.filter((entry) => now - entry.at <= SWAP_WINDOW_MS),
+      { at: now, bytes },
+    ];
+    const oldest = swapHistory[0];
+    if (oldest === undefined || now - oldest.at < SWAP_WINDOW_MS / 2) return 0;
+    return Math.max(0, ((bytes - oldest.bytes) / (now - oldest.at)) * 60_000);
+  });
+
+  const sample = Effect.fn("LoadGuard.sample")(function* () {
+    const current = yield* settings;
+    if (!current.enabled) {
+      yield* publish();
+      return;
+    }
+    const now = yield* Clock.currentTimeMillis;
+    pruneWaiters(now);
+    const [pressure, growth, stall] = yield* Effect.all(
+      [hostResources.readPressure, swapGrowth(now), eventLoop.latestNoticeableStall],
+      { concurrency: "unbounded" },
+    );
+    const stallAge = stall === undefined ? null : now - Date.parse(stall.detectedAt);
+    yield* Ref.set(signals, {
+      pressure,
+      swapGrowthBytesPerMinute: growth,
+      eventLoopStallMs:
+        stall !== undefined && stallAge !== null && stallAge <= EVENT_LOOP_STALL_MAX_AGE_MS
+          ? stall.durationMs
+          : null,
+    });
+    yield* publish();
+  });
+
+  yield* sample().pipe(
+    Effect.andThen(Effect.sleep(SAMPLE_INTERVAL)),
+    Effect.forever,
+    Effect.catchCause((cause) => Effect.logWarning("load guard sampling stopped", cause)),
+    Effect.forkScoped,
+  );
+
+  const request = Effect.fn("LoadGuard.request")(function* (input: LoadGuardRequest) {
+    const current = yield* settings;
+    if (!current.enabled) return "admit" as const;
+    const now = yield* Clock.currentTimeMillis;
+    pruneWaiters(now);
+    const finish = (verdict: "admit" | "hold") => publish().pipe(Effect.as(verdict));
+    const admitNow = () => {
+      waiters.delete(input.runId);
+      forced.delete(input.runId);
+      admitted.set(input.runId, now);
+      lastAdmittedAt = now;
+      return finish("admit");
+    };
+    if (admitted.has(input.runId) || forced.has(input.runId)) return yield* admitNow();
+    const grade = gradeLoad(yield* Ref.get(signals));
+    const own = waiters.get(input.runId);
+    const others = [...waiters.entries()].filter(([runId]) => runId !== input.runId);
+    const isOldestWaiter = others.every(([, waiter]) => waiter.since > (own?.since ?? now));
+    const decide = () =>
+      admits({
+        now,
+        level: grade.level,
+        settings: current,
+        lastAdmittedAt,
+        isOldestWaiter,
+        anyoneWaiting: others.length > 0 || own !== undefined,
+        waitingSince: own?.since ?? null,
+      });
+    if (!decide()) {
+      if (input.exempt !== undefined && (yield* input.exempt)) return yield* admitNow();
+      const reason: LoadGuardReason = own?.reason ?? grade.reasons[0] ?? "memory";
+      waiters.set(input.runId, {
+        threadId: input.threadId,
+        since: own?.since ?? now,
+        reason,
+        lastAskedAt: now,
+      });
+      return yield* finish("hold");
+    }
+    return yield* admitNow();
+  });
+
+  const awaitAdmission = Effect.fn("LoadGuard.awaitAdmission")(function* (input: LoadGuardRequest) {
+    while ((yield* request(input)) === "hold") {
+      yield* Effect.sleep("3 seconds");
+    }
+  });
+
+  const holdReason = Effect.fn("LoadGuard.holdReason")(function* (threadId: ThreadId) {
+    const current = yield* settings;
+    if (!current.enabled) return null;
+    for (const waiter of waiters.values()) {
+      if (waiter.threadId === threadId) return waiter.reason;
+    }
+    const now = yield* Clock.currentTimeMillis;
+    const grade = gradeLoad(yield* Ref.get(signals));
+    const wouldStart = admits({
+      now,
+      level: grade.level,
+      settings: current,
+      lastAdmittedAt,
+      isOldestWaiter: waiters.size === 0,
+      anyoneWaiting: waiters.size > 0,
+      waitingSince: null,
+    });
+    return wouldStart ? null : (grade.reasons[0] ?? "memory");
+  });
+
+  const startNow = Effect.fn("LoadGuard.startNow")(function* (runId: RunId) {
+    if (!waiters.has(runId)) return false;
+    forced.add(runId);
+    return true;
+  });
+
+  return LoadGuard.of({
+    state: SubscriptionRef.get(published),
+    changes: SubscriptionRef.changes(published),
+    request,
+    awaitAdmission,
+    holdReason,
+    startNow,
+  });
+});
+
+export const layer = Layer.effect(LoadGuard, make);
