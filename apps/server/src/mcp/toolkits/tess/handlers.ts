@@ -117,10 +117,16 @@ export const layer = McpToolAccess.toLayer(TessToolkit, {
           }),
         )
         .pipe(Effect.mapError(failed));
-      if (result.phase === "confirm" && deletedIds.length > 0)
-        yield* service
-          .run(({ mind }) => mind.erase({ memoryIds: deletedIds }))
-          .pipe(Effect.mapError(failed));
+      if (result.phase === "confirm") {
+        if (deletedIds.length > 0)
+          yield* (
+            service
+              // This forget is scoped to the project, so the expansion may not reach another scope.
+              .run(({ mind }) => mind.erase({ memoryIds: deletedIds, scopes: [projectId] }))
+              .pipe(Effect.mapError(failed))
+          );
+        yield* service.run(({ database }) => database.checkpoint()).pipe(Effect.mapError(failed));
+      }
       return result;
     }),
   ),

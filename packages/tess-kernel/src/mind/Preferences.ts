@@ -38,7 +38,7 @@ const PREFERENCE = new RegExp(
 );
 // Requests and hypotheticals are not preferences.
 const NOT_A_PREFERENCE =
-  /\b(?:i(?:'d| would) (?:like|love) (?:to|you|it if|some|a |an |help)|i want (?:to know|you)|i(?:'d| would) like to know|do you (?:like|prefer)|would you|if i\b|whether i\b|i wonder|i need (?:help|you|to know|some help|advice|a list|ideas|suggestions)|can you|could you|please)\b/i;
+  /\b(?:i(?:'d| would) (?:like|love) (?:to|you|it if|some|a |an |help)|i want to know|i want you to (?!know\b)|i(?:'d| would) like to know|do you (?:like|prefer)|would you|if i\b|whether i\b|i wonder|i need (?:help|you|to know|some help|advice|a list|ideas|suggestions)|can you|could you|please)\b/i;
 
 // Reactions to the moment ("I like the idea", "I appreciate your help") are not standing preferences.
 const NOT_DURABLE =
