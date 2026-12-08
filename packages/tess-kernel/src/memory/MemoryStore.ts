@@ -344,6 +344,7 @@ export class MemoryStore {
     selector: ForgetSelector,
     phase: { phase: "preview" } | { phase: "confirm"; token: string },
     principal = "",
+    onDeleted?: (ids: readonly string[]) => void,
   ) {
     const result = this.#db.transaction(() => {
       const selected = (() => {
@@ -491,6 +492,8 @@ export class MemoryStore {
         .prepare("DELETE FROM memories WHERE id IN (SELECT value FROM json_each(?))")
         .run(idsJson);
       this.#ledger.append("forget", idsJson, rows.length);
+      // Derived mind rows cite these ids; the caller prunes them, since only it knows the stores.
+      onDeleted?.(rows.map((row) => String(row.id)));
       return { phase: "confirm" as const, deleted: rows.length };
     });
     if (result.phase === "confirm") this.#db.checkpoint();

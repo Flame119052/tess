@@ -1228,6 +1228,15 @@ describe("recall gap regression primitives", () => {
         "I don't like that idea. I loved that suggestion. I really enjoyed that movie.",
       ),
     ).toEqual([]);
+    // Assistant-directed requests are rejected lexically, not by the embedding margin.
+    expect(semanticPreferenceCandidates("I want you to make this answer shorter.")).toEqual([]);
+    expect(extractPreferences("I want you to make this answer shorter.")).toEqual([]);
+    // A negation with an adverb after the auxiliary still counts as a stance prefix.
+    expect(
+      semanticPreferenceCandidates(
+        "I don't really like that idea. I did not really enjoy your suggestion. I strongly prefer step-by-step instructions.",
+      ),
+    ).toEqual(["I strongly prefer step-by-step instructions."]);
   });
 
   it("keeps secret-like text and secret-shaped keys out of extracted preferences", () => {
@@ -1319,6 +1328,81 @@ describe("recall gap regression primitives", () => {
     const mind = createMindStores(db, new PersonalMemoryStore(db));
     mind.erase({ memoryIds: [episode] });
     expect(db.sql.prepare("SELECT COUNT(*) AS n FROM mind_memory_meta").get()?.n).toBe(0);
+  });
+
+  it("reports the deleted ids so a caller can prune derived rows without a global sweep", () => {
+    const db = fresh();
+    const memory = new MemoryStore(db);
+    const first = memory.remember({
+      text: "Typed: first",
+      kind: "episodic",
+      scope: "s",
+      provenance: "test",
+      subject: "owner",
+    });
+    const second = memory.remember({
+      text: "Typed: second",
+      kind: "episodic",
+      scope: "s",
+      provenance: "test",
+      subject: "owner",
+    });
+    // The confirm token covers the principal, so both phases use the same one.
+    const preview = memory.forget("s", { id: first }, { phase: "preview" }, "test");
+    if (preview.phase !== "preview") throw new Error("Expected preview");
+    let reported: readonly string[] = [];
+    memory.forget("s", { id: first }, { phase: "confirm", token: preview.token }, "test", (ids) => {
+      reported = ids;
+    });
+    expect(reported).toEqual([first]);
+    expect(memory.locate(second)).not.toBeNull();
+    let previewOnly: readonly string[] = [];
+    memory.forget("s", { id: second }, { phase: "preview" }, "test", (ids) => {
+      previewOnly = ids;
+    });
+    expect(previewOnly).toEqual([]);
+  });
+
+  it("keeps a live same-message memory in another scope out of a global orphan sweep", () => {
+    const db = fresh();
+    const memory = new MemoryStore(db);
+    const retriever = new HybridRetriever(db);
+    const forgotten = memory.remember({
+      text: "Typed: forgotten",
+      kind: "episodic",
+      scope: "s",
+      provenance: "test",
+      subject: "owner",
+    });
+    const survivor = memory.remember({
+      text: "Typed: survivor",
+      kind: "episodic",
+      scope: "other",
+      provenance: "test",
+      subject: "owner",
+    });
+    retriever.setMeta(forgotten, { eventAt: clock, sessionId: "s1", messageId: "m1" });
+    retriever.setMeta(survivor, { eventAt: clock + 1, sessionId: "s1", messageId: "m1" });
+    const mind = createMindStores(db, new PersonalMemoryStore(db));
+    mind.owner.observe({
+      facet: "preference",
+      key: "survivor detail",
+      statement: "I like survivor detail.",
+      subject: "owner",
+      evidence: [survivor],
+      confidence: 0.7,
+    });
+    const preview = memory.forget("s", { id: forgotten }, { phase: "preview" });
+    if (preview.phase !== "preview") throw new Error("Expected preview");
+    memory.forget("s", { id: forgotten }, { phase: "confirm", token: preview.token });
+    // The forgotten row left its meta behind; a bare erase must not reach the live sibling.
+    mind.erase({});
+    expect(memory.locate(survivor)?.text).toContain("survivor");
+    expect(
+      db.sql.prepare("SELECT COUNT(*) AS n FROM mind_memory_meta WHERE memory_id=?").get(survivor)
+        ?.n,
+    ).toBe(1);
+    expect(mind.owner.list("owner")).toHaveLength(1);
   });
 
   it("does not cross memory scopes when expanding same-message forgets", () => {

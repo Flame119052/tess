@@ -281,11 +281,12 @@ export const layer = Layer.effect(
             : input.selector.type === "id"
               ? ({ id: input.selector.id } as const)
               : ({ query: input.selector.query } as const);
-        const result = yield* run((stores) => {
-          const forgotten = stores.memory.forget(null, selector, input.phase, "owner-http");
-          if (forgotten.phase === "confirm") stores.mind.erase({});
-          return forgotten;
-        }).pipe(
+        let deletedIds: readonly string[] = [];
+        const result = yield* run((stores) =>
+          stores.memory.forget(null, selector, input.phase, "owner-http", (deleted) => {
+            deletedIds = deleted;
+          }),
+        ).pipe(
           Effect.mapError((error) =>
             error.code === "kernel_unavailable"
               ? new TessMemoryError({
@@ -296,6 +297,8 @@ export const layer = Layer.effect(
           ),
         );
         if (result.phase === "confirm") {
+          if (deletedIds.length > 0)
+            yield* run((stores) => stores.mind.erase({ memoryIds: deletedIds }));
           yield* publish({ reason: "forgotten", memoryId: null, deleted: result.deleted });
         }
         return result;

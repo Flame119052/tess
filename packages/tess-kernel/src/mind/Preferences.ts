@@ -38,7 +38,7 @@ const PREFERENCE = new RegExp(
 );
 // Requests and hypotheticals are not preferences.
 const NOT_A_PREFERENCE =
-  /\b(?:i(?:'d| would) (?:like|love) (?:to|you|it if|some|a |an |help)|i want to know|i(?:'d| would) like to know|do you (?:like|prefer)|would you|if i\b|whether i\b|i wonder|i need (?:help|you|to know|some help|advice|a list|ideas|suggestions)|can you|could you|please)\b/i;
+  /\b(?:i(?:'d| would) (?:like|love) (?:to|you|it if|some|a |an |help)|i want (?:to know|you)|i(?:'d| would) like to know|do you (?:like|prefer)|would you|if i\b|whether i\b|i wonder|i need (?:help|you|to know|some help|advice|a list|ideas|suggestions)|can you|could you|please)\b/i;
 
 // Reactions to the moment ("I like the idea", "I appreciate your help") are not standing preferences.
 const NOT_DURABLE =
@@ -220,7 +220,7 @@ const centroidOf = (vectors: readonly Float32Array[]) => {
 const FIRST_PERSON =
   /\b(?:i|i'm|i am|me|myself)\b|\bmy\s+(?:favorite|favourite|preferred|preference|go-to|diet|allergy)\b/i;
 const FIRST_PERSON_STANCE =
-  /^\s*\bi(?:\s+am|'m)?\s+(?:really\s+|strongly\s+|actually\s+)*(?:do\s+not\s+|don't\s+|did\s+not\s+|didn't\s+)?(?:like|liked|love|loved|enjoy|enjoyed|hate|hated|dislike|disliked|prefer|preferred|appreciate|appreciated)\s+/i;
+  /^\s*\bi(?:\s+am|'m)?\s+(?:really\s+|strongly\s+|actually\s+)*(?:(?:do\s+not|don't|did\s+not|didn't)\s+(?:really\s+|strongly\s+|actually\s+)*)?(?:like|liked|love|loved|enjoy|enjoyed|hate|hated|dislike|disliked|prefer|preferred|appreciate|appreciated)\s+/i;
 const ONE_OFF_OR_SENSITIVE =
   /\b(?:today|tonight|right\s+now|this\s+morning|yesterday|last\s+(?:night|week|month|year)|\d+\s+(?:days?|weeks?|months?|years?)\s+ago|this\s+(?:pr|pull\s+request|branch|bug|error|test|file|function|check|build|version|diff|implementation)|that\s+(?:function|error|bug|test|suggestion|movie|implementation)|my\s+(?:husband|wife|partner|boyfriend|girlfriend|mom|dad|mother|father|sister|brother|friend|boss)|relationship|politics?|republican|democrat|religion|religious|church|mosque|temple|diagnosed|diagnosis|depression|cancer|therapy|therapist)\b/i;
 const OBJECT_PATTERNS = [

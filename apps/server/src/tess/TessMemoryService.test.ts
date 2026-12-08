@@ -127,6 +127,33 @@ it.effect("confirming forget prunes derived owner traits through the orphaned mi
       }))
       .pipe(Effect.orDie);
     expect(remaining).toEqual({ traits: 0, meta: 0 });
+    // A memory saved through the service has no meta row to leave behind, so the prune travels
+    // with the ids forget deleted rather than with an orphan sweep.
+    const saved = yield* memory.save({ text: "Krish likes rooftop bars." });
+    yield* kernel
+      .run((stores) =>
+        stores.mind.owner.observe({
+          facet: "preference",
+          key: "rooftop bars",
+          statement: "Krish likes rooftop bars.",
+          subject: "owner",
+          evidence: [saved.id],
+          confidence: 0.7,
+        }),
+      )
+      .pipe(Effect.orDie);
+    const savedPreview = yield* memory.forget({
+      selector: { type: "id", id: saved.id },
+      phase: { phase: "preview" },
+    });
+    if (savedPreview.phase !== "preview") throw new Error("Expected preview");
+    yield* memory.forget({
+      selector: { type: "id", id: saved.id },
+      phase: { phase: "confirm", token: savedPreview.token },
+    });
+    expect(
+      yield* kernel.run((stores) => stores.mind.owner.list("owner").length).pipe(Effect.orDie),
+    ).toBe(0);
   }).pipe(Effect.provide(layerWithKernel), Effect.scoped),
 );
 

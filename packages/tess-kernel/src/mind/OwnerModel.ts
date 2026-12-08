@@ -191,7 +191,8 @@ export class OwnerModel {
     try {
       const result = this.observe({
         facet: preference.facet,
-        key,
+        // The raw key, so observe's secret guard sees it before normKey can rewrite ":" or "=".
+        key: preference.key,
         statement: preference.statement,
         subject: input.subject,
         evidence: input.evidence,
