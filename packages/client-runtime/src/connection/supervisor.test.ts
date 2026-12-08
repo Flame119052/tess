@@ -1251,7 +1251,10 @@ describe("EnvironmentSupervisor", () => {
         wsBaseUrl: "ws://127.0.0.1:3773",
       }),
     };
-    const stalledHost = { probe: () => Effect.never, checkHost: () => "silent" } as const;
+    const stalledHost = {
+      probe: () => Effect.never,
+      checkHost: (): ConnectionDriver.RouteCheck => "silent",
+    };
 
     it.effect("keeps a loopback session whose foreground probe goes unanswered for minutes", () =>
       Effect.gen(function* () {

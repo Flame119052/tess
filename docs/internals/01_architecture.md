@@ -46,6 +46,21 @@ The event log retains only a bounded replay window, so projections cannot be reb
 from the log. Retained events must remain decodable across upgrades: schema changes affect stored
 history at startup, not just live RPC traffic.
 
+## Load guard
+
+When the host is short of memory, new turns wait instead of starting. The
+[load guard](../../apps/server/src/loadGuard/LoadGuard.ts) holds a `provider-turn.start` effect by
+deferring it in the outbox (`defer` puts the claim back without counting an attempt, so a wait is never
+a failure that burns retries) and holds worktree preparation before it checks anything out. The queue
+lives in memory, not in events: after a restart every start effect asks again, and runs already going
+are never touched. Continuations and results a waiting parent is owed are exempt, because they finish
+work that already started.
+
+Signals are macOS memory pressure, swap growth, and the server's own event-loop stalls. Load average is
+not one: on a thrashing Mac it climbs past 400 while a tiny process still runs on time. A deferred start
+blocks later effects on the same thread (the outbox is FIFO per thread); Stop is not stuck behind it
+because it cancels unsettled `provider-turn.start` effects.
+
 ## Turn completion and checkpoints
 
 A provider turn ending and follow-up work settling (checkpoints, diffs, PR sync) are separate
