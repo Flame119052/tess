@@ -16,7 +16,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 
-export function loadGuardReasonLabel(reason: LoadGuardReason, resolve: MessageResolver = m) {
+function loadGuardReasonLabel(reason: LoadGuardReason, resolve: MessageResolver = m) {
   switch (reason) {
     case "memory":
       return resolve(msg("Memory is running low. It starts when the load drops."));

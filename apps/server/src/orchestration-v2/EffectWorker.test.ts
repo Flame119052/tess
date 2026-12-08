@@ -26,6 +26,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -52,6 +53,7 @@ const providerThreadId = ProviderThreadId.make("provider-thread:effect-worker-re
 const providerTurnId = ProviderTurnId.make("provider-turn:effect-worker-restart");
 const attemptId = RunAttemptId.make("run-attempt:effect-worker-restart");
 const runId = RunId.make("run:effect-worker-restart");
+const isDeferred = Schema.is(EffectWorker.OrchestrationEffectDeferred);
 
 function restartEffect(
   now: DateTime.Utc,
@@ -95,6 +97,7 @@ function loadGuardLayer(request: LoadGuard.LoadGuardService["request"] | undefin
     request,
     awaitAdmission: () => Effect.void,
     holdReason: () => Effect.succeed(null),
+    release: () => Effect.void,
     startNow: () => Effect.succeed(false),
   });
 }
@@ -709,9 +712,7 @@ it.effect("holds a turn start while the machine is busy and starts nothing", () 
       );
     }).pipe(Effect.provide(layer));
     const failure = Exit.isFailure(exit) ? Cause.findErrorOption(exit.cause) : Option.none();
-    assert.isTrue(
-      Option.exists(failure, (error) => error instanceof EffectWorker.OrchestrationEffectDeferred),
-    );
+    assert.isTrue(Option.exists(failure, isDeferred));
     assert.deepEqual(yield* Ref.get(asked), [runId]);
     assert.deepEqual(yield* Ref.get(events), []);
   }),

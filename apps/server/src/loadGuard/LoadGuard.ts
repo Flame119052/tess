@@ -295,11 +295,13 @@ const make = Effect.gen(function* () {
     return wouldStart ? null : (grade.reasons[0] ?? "memory");
   });
 
-  const startNow = Effect.fn("LoadGuard.startNow")(function* (runId: RunId) {
-    if (!waiters.has(runId)) return false;
-    forced.add(runId);
-    return true;
-  });
+  const startNow = Effect.fn("LoadGuard.startNow")((runId: RunId) =>
+    Effect.sync(() => {
+      if (!waiters.has(runId)) return false;
+      forced.add(runId);
+      return true;
+    }),
+  );
 
   return LoadGuard.of({
     state: SubscriptionRef.get(published),

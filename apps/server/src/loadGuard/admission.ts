@@ -7,17 +7,14 @@ import type {
 } from "@t3tools/contracts";
 
 /*
- * Thresholds come from Krish's 16 GB Mac, which hosts the server next to many agents and builds:
- * server stalls (event-loop-stalls.ndjson, Dec 1 to 8) had a median of 5.4 s and 46 of 261 lasted
- * over 15 s, always with macOS memory pressure at warning or critical and swap growing by gigabytes
- * a minute. Load average was no guide (it passed 400 while a small idle process still ran on time),
- * so memory pressure, swap growth and the server's own stalls decide.
+ * Measured on a 16 GB Mac (Dec 1 to 8): 46 of 261 server stalls lasted over 15 s, always with memory
+ * pressure and swap growing. Load average is no guide (400 while an idle timer ran on time).
  */
 const GiB = 1024 ** 3;
-export const SWAP_GROWTH_ELEVATED_BYTES_PER_MINUTE = 1 * GiB;
-export const SWAP_GROWTH_SEVERE_BYTES_PER_MINUTE = 3 * GiB;
-export const EVENT_LOOP_STALL_ELEVATED_MS = 5_000;
-export const EVENT_LOOP_STALL_SEVERE_MS = 15_000;
+const SWAP_GROWTH_ELEVATED_BYTES_PER_MINUTE = 1 * GiB;
+const SWAP_GROWTH_SEVERE_BYTES_PER_MINUTE = 3 * GiB;
+const EVENT_LOOP_STALL_ELEVATED_MS = 5_000;
+const EVENT_LOOP_STALL_SEVERE_MS = 15_000;
 /** A stall explains the next start only while it is recent. */
 export const EVENT_LOOP_STALL_MAX_AGE_MS = 2 * 60_000;
 

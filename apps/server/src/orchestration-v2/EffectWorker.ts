@@ -136,8 +136,8 @@ export const layerExecutor: Layer.Layer<
     const settings = yield* ServerSettings.ServerSettingsService;
     const loadGuard = yield* LoadGuard.LoadGuard;
     // A continuation, or the result a waiting parent is owed, starts work already under way.
-    const startsNothingNew = (threadId: ThreadId, runId: RunId) =>
-      Effect.gen(function* () {
+    const startsNothingNew = Effect.fn("EffectWorker.startsNothingNew")(
+      function* (threadId: ThreadId, runId: RunId) {
         const run = yield* projectionStore.getRun(threadId, runId);
         if (run === undefined) return true;
         if (
@@ -149,7 +149,9 @@ export const layerExecutor: Layer.Layer<
         }
         const messages = yield* projectionStore.getMessagesById(threadId, [run.userMessageId]);
         return messages.get(run.userMessageId)?.delegatedCompletion !== undefined;
-      }).pipe(Effect.orElseSucceed(() => false));
+      },
+      Effect.orElseSucceed(() => false),
+    );
     const startRun = (
       effect: EffectOutbox.OrchestrationEffectV2,
       runId: RunId,
