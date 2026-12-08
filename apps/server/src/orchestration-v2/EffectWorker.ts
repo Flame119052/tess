@@ -323,7 +323,7 @@ export const layerExecutor: Layer.Layer<
                 exempt: startsNothingNew(effect.threadId, runId),
               })
               .pipe(
-                Effect.onInterrupt(() => loadGuard.release(runId)),
+                Effect.onInterrupt(() => loadGuard.releaseEffects([effect.id])),
                 Effect.flatMap(
                   (
                     verdict,

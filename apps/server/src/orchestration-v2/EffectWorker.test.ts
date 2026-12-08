@@ -89,7 +89,10 @@ function restartEffect(
   };
 }
 
-function loadGuardLayer(request: LoadGuard.LoadGuardService["request"] | undefined) {
+function loadGuardLayer(
+  request: LoadGuard.LoadGuardService["request"] | undefined,
+  releaseEffects: LoadGuard.LoadGuardService["releaseEffects"] = () => Effect.void,
+) {
   if (request === undefined) return Layer.empty;
   return Layer.succeed(LoadGuard.LoadGuard, {
     state: Effect.succeed(CALM_LOAD_GUARD_STATE),
@@ -97,7 +100,7 @@ function loadGuardLayer(request: LoadGuard.LoadGuardService["request"] | undefin
     request,
     awaitAdmission: () => Effect.void,
     holdReason: () => Effect.succeed(null),
-    releaseEffects: () => Effect.void,
+    releaseEffects,
     release: () => Effect.void,
     startNow: () => Effect.succeed(false),
   });
@@ -112,6 +115,7 @@ function layerExecutorFor(input: {
   readonly rollback?: CheckpointRollbackService.CheckpointRollbackServiceV2Shape["execute"];
   readonly respond?: RuntimeRequestService.RuntimeRequestServiceV2["Service"]["respond"];
   readonly loadGuardRequest?: LoadGuard.LoadGuardService["request"];
+  readonly loadGuardReleaseEffects?: LoadGuard.LoadGuardService["releaseEffects"];
 }) {
   const record = (event: string) => Ref.update(input.events, (events) => [...events, event]);
   const layerDependencies = Layer.mergeAll(
@@ -189,7 +193,7 @@ function layerExecutorFor(input: {
         execute: () => Effect.void,
       }),
     ),
-    loadGuardLayer(input.loadGuardRequest),
+    loadGuardLayer(input.loadGuardRequest, input.loadGuardReleaseEffects),
   );
   return EffectWorker.layerExecutor.pipe(
     Layer.provide(
@@ -719,6 +723,32 @@ it.effect("holds a turn start while the machine is busy and starts nothing", () 
     assert.isTrue(Option.exists(failure, isDeferred));
     assert.deepEqual(yield* Ref.get(asked), [runId]);
     assert.deepEqual(yield* Ref.get(events), []);
+  }),
+);
+
+it.effect("releases only the interrupted start effect", () =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const events = yield* Ref.make<ReadonlyArray<string>>([]);
+    const entered = yield* Deferred.make<void>();
+    const released = yield* Ref.make<ReadonlyArray<string>>([]);
+    const effect = {
+      ...restartEffect(now, { type: "detach" }),
+      request: { type: "provider-turn.start" as const, runId },
+    };
+    const layer = layerExecutorFor({
+      events,
+      loadGuardRequest: () =>
+        Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)),
+      loadGuardReleaseEffects: (ids) => Ref.set(released, ids),
+    });
+    yield* Effect.gen(function* () {
+      const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+      const fiber = yield* Effect.forkChild(executor.execute(effect));
+      yield* Deferred.await(entered);
+      yield* Fiber.interrupt(fiber);
+      assert.deepEqual(yield* Ref.get(released), [effect.id]);
+    }).pipe(Effect.provide(layer));
   }),
 );
 
