@@ -319,9 +319,11 @@ export const layerExecutor: Layer.Layer<
               .request({
                 threadId: effect.threadId,
                 runId,
+                effectId: effect.id,
                 exempt: startsNothingNew(effect.threadId, runId),
               })
               .pipe(
+                Effect.onInterrupt(() => loadGuard.release(runId)),
                 Effect.flatMap(
                   (
                     verdict,
@@ -906,6 +908,13 @@ export const layerWithOptions = (
     Effect.gen(function* () {
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const executor = yield* OrchestrationEffectExecutorV2;
+      const loadGuard = yield* LoadGuard.LoadGuard;
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          outbox.onCancellations((effectIds) => loadGuard.releaseEffects(effectIds)),
+        ),
+        (unsubscribe) => Effect.sync(unsubscribe),
+      );
       const workerId = options.workerId ?? `orchestration-v2:${process.pid}`;
       const maxAttempts = Math.max(1, options.maxAttempts ?? 5);
       const wasCancelled = (effectId: string) =>

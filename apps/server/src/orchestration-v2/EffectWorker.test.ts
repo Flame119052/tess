@@ -97,6 +97,7 @@ function loadGuardLayer(request: LoadGuard.LoadGuardService["request"] | undefin
     request,
     awaitAdmission: () => Effect.void,
     holdReason: () => Effect.succeed(null),
+    releaseEffects: () => Effect.void,
     release: () => Effect.void,
     startNow: () => Effect.succeed(false),
   });
@@ -340,6 +341,7 @@ it.effect("keeps requeueing a failed claim while the database is locked", () =>
     const requeued = yield* Ref.make(false);
     const firstLockTimeout = yield* Deferred.make<void>();
     const layerOutbox = Layer.mock(EffectOutbox.EffectOutboxV2)({
+      onCancellations: () => () => {},
       claimNext: () => Effect.succeedSome(claimedEffect),
       get: () => Effect.succeedSome(claimedEffect),
       awaitCancellation: () => Effect.never,
@@ -416,6 +418,7 @@ it.effect("arms cancellation before the durable pre-execution check", () =>
     const executionCount = yield* Ref.make(0);
     const settlementCount = yield* Ref.make(0);
     const layerOutbox = Layer.mock(EffectOutbox.EffectOutboxV2)({
+      onCancellations: () => () => {},
       claimNext: () => Effect.succeedSome(claimedEffect),
       awaitCancellation: () => {
         cancellationArmed = true;
@@ -482,6 +485,7 @@ it.effect("terminalizes a process-bound claim when success settlement fails", ()
     const terminalErrors = yield* Ref.make<ReadonlyArray<string>>([]);
     const executionCount = yield* Ref.make(0);
     const layerOutbox = Layer.mock(EffectOutbox.EffectOutboxV2)({
+      onCancellations: () => () => {},
       claimNext: () => Effect.succeedSome(claimedEffect),
       get: () => Effect.succeedSome(claimedEffect),
       awaitCancellation: () => Effect.never,
@@ -739,6 +743,7 @@ it.effect("puts a deferred claim back without counting a failure", () =>
     };
     const deferred = yield* Ref.make<ReadonlyArray<number>>([]);
     const layerOutbox = Layer.mock(EffectOutbox.EffectOutboxV2)({
+      onCancellations: () => () => {},
       claimNext: () => Effect.succeedSome(claimedEffect),
       get: () => Effect.succeedSome(claimedEffect),
       awaitCancellation: () => Effect.never,
@@ -761,5 +766,39 @@ it.effect("puts a deferred claim back without counting a failure", () =>
       Effect.provide(layerWorker),
     );
     assert.deepEqual(yield* Ref.get(deferred), [5_000]);
+  }),
+);
+
+it.effect("releases held starts when the outbox reports cancellation", () =>
+  Effect.gen(function* () {
+    let listener: ((ids: ReadonlyArray<string>) => Effect.Effect<void>) | undefined;
+    let unsubscribed = false;
+    const released = yield* Ref.make<ReadonlyArray<string>>([]);
+    const guard = yield* LoadGuard.LoadGuard;
+    const layerOutbox = Layer.mock(EffectOutbox.EffectOutboxV2)({
+      onCancellations: (callback) => {
+        listener = callback;
+        return () => {
+          unsubscribed = true;
+        };
+      },
+    });
+    const layerExecutor = Layer.succeed(EffectWorker.OrchestrationEffectExecutorV2, {
+      execute: () => Effect.void,
+    });
+    const layerGuard = Layer.succeed(LoadGuard.LoadGuard, {
+      ...guard,
+      releaseEffects: (ids) => Ref.set(released, ids),
+    });
+    const layerWorker = EffectWorker.layerWithOptions().pipe(
+      Layer.provide(Layer.mergeAll(layerOutbox, layerExecutor, layerGuard)),
+    );
+    yield* Effect.gen(function* () {
+      yield* EffectWorker.OrchestrationEffectWorkerV2;
+      assert.isDefined(listener);
+      if (listener) yield* listener(["effect:cancelled"]);
+      assert.deepEqual(yield* Ref.get(released), ["effect:cancelled"]);
+    }).pipe(Effect.provide(layerWorker));
+    assert.isTrue(unsubscribed);
   }),
 );

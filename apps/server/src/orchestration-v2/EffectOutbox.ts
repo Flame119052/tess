@@ -252,6 +252,9 @@ export interface EffectOutboxV2Shape {
     readonly reason: string;
   }) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
   readonly signalCancellations: (effectIds: ReadonlyArray<string>) => Effect.Effect<void>;
+  readonly onCancellations: (
+    listener: (effectIds: ReadonlyArray<string>) => Effect.Effect<void>,
+  ) => () => void;
   readonly awaitCancellation: (effectId: string) => Effect.Effect<void>;
   readonly clearCancellation: (effectId: string) => Effect.Effect<void>;
   /** Resolves once the effect is neither pending nor running, or right away when it does not exist. */
@@ -341,6 +344,9 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
     const sql = yield* SqlClient.SqlClient;
     const available = yield* Queue.dropping<void>(64);
     const cancellationSignals = new Map<string, Deferred.Deferred<void>>();
+    const cancellationListeners = new Set<
+      (effectIds: ReadonlyArray<string>) => Effect.Effect<void>
+    >();
     const settledSignals = new Map<string, Deferred.Deferred<void>>();
     const signalSettled = (effectIds: ReadonlyArray<string>) =>
       Effect.forEach(
@@ -600,8 +606,26 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           { discard: true },
         );
         yield* signalSettled(effectIds);
+        if (effectIds.length > 0) {
+          yield* Effect.forEach(
+            cancellationListeners,
+            (listener) =>
+              listener(effectIds).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("effect cancellation listener failed", cause),
+                ),
+              ),
+            { discard: true },
+          );
+        }
         if (effectIds.length > 0) yield* notifyAvailable(effectIds.length);
       }),
+      onCancellations: (listener) => {
+        cancellationListeners.add(listener);
+        return () => {
+          cancellationListeners.delete(listener);
+        };
+      },
       awaitCancellation: (effectId) => Deferred.await(cancellationSignal(effectId)),
       clearCancellation: (effectId) =>
         Effect.sync(() => {

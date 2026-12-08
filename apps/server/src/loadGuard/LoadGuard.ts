@@ -41,6 +41,7 @@ const SWAP_WINDOW_MS = 60_000;
 export interface LoadGuardRequest {
   readonly threadId: ThreadId;
   readonly runId: RunId;
+  readonly effectId?: string;
   /** Work that must not wait, such as a continuation or a delegated result for a waiting parent. Read only when the run would wait. */
   readonly exempt?: Effect.Effect<boolean>;
 }
@@ -57,6 +58,7 @@ export interface LoadGuardService {
   readonly holdReason: (threadId: ThreadId) => Effect.Effect<LoadGuardReason | null>;
   /** Forgets a run that will not start after all, such as one that was stopped while waiting. */
   readonly release: (runId: RunId) => Effect.Effect<void>;
+  readonly releaseEffects: (effectIds: ReadonlyArray<string>) => Effect.Effect<void>;
   /** Lets one waiting run start despite the load; false when it is not waiting. */
   readonly startNow: (runId: RunId) => Effect.Effect<boolean>;
 }
@@ -70,6 +72,7 @@ export class LoadGuard extends Context.Reference<LoadGuardService>("t3/loadGuard
     awaitAdmission: () => Effect.void,
     holdReason: () => Effect.succeed(null),
     release: () => Effect.void,
+    releaseEffects: () => Effect.void,
     startNow: () => Effect.succeed(false),
   }),
 }) {}
@@ -114,6 +117,7 @@ const make = Effect.gen(function* () {
   let arrivals = 0;
   const stalePlaceObserved = new Map<RunId, number>();
   const forced = new Set<RunId>();
+  const effectRuns = new Map<string, RunId>();
   const admitted = new Map<RunId, number>();
   let lastAdmittedAt: number | null = null;
   let swapHistory: Array<{ readonly at: number; readonly bytes: number }> = [];
@@ -144,13 +148,18 @@ const make = Effect.gen(function* () {
 
   const pruneWaiters = (now: number) => {
     for (const [runId, waiter] of waiters) {
-      if (now - waiter.lastAskedAt > WAITER_STALE_MS) waiters.delete(runId);
+      if (now - waiter.lastAskedAt > WAITER_STALE_MS) {
+        waiters.delete(runId);
+        forced.delete(runId);
+      }
     }
     for (const [runId, place] of places) {
       if (now - place.seenAt > PLACE_MEMORY_MS) {
         places.delete(runId);
         stalePlaceObserved.delete(runId);
         forced.delete(runId);
+        for (const [effectId, effectRunId] of effectRuns)
+          if (effectRunId === runId) effectRuns.delete(effectId);
       }
     }
     for (const [runId, at] of admitted) {
@@ -193,6 +202,7 @@ const make = Effect.gen(function* () {
       places.clear();
       forced.clear();
       stalePlaceObserved.clear();
+      effectRuns.clear();
       yield* publish();
       return;
     }
@@ -223,7 +233,10 @@ const make = Effect.gen(function* () {
 
   const request = Effect.fn("LoadGuard.request")(function* (input: LoadGuardRequest) {
     const current = yield* settings;
-    if (!current.enabled) return "admit" as const;
+    if (!current.enabled) {
+      yield* release(input.runId);
+      return "admit" as const;
+    }
     const now = yield* Clock.currentTimeMillis;
     pruneWaiters(now);
     const finish = (verdict: "admit" | "hold") => publish().pipe(Effect.as(verdict));
@@ -232,6 +245,7 @@ const make = Effect.gen(function* () {
       places.delete(input.runId);
       forced.delete(input.runId);
       stalePlaceObserved.delete(input.runId);
+      if (input.effectId) effectRuns.delete(input.effectId);
       admitted.set(input.runId, now);
       lastAdmittedAt = now;
       return finish("admit");
@@ -266,6 +280,7 @@ const make = Effect.gen(function* () {
       const place = own ?? { since: now, order: (arrivals += 1) };
       places.set(input.runId, { since: place.since, order: place.order, seenAt: now });
       stalePlaceObserved.delete(input.runId);
+      if (input.effectId) effectRuns.set(input.effectId, input.runId);
       waiters.set(input.runId, {
         threadId: input.threadId,
         since: place.since,
@@ -283,7 +298,18 @@ const make = Effect.gen(function* () {
     places.delete(runId);
     forced.delete(runId);
     stalePlaceObserved.delete(runId);
+    for (const [effectId, effectRunId] of effectRuns)
+      if (effectRunId === runId) effectRuns.delete(effectId);
     yield* publish();
+  });
+
+  const releaseEffects = Effect.fn("LoadGuard.releaseEffects")(function* (
+    effectIds: ReadonlyArray<string>,
+  ) {
+    for (const effectId of effectIds) {
+      const runId = effectRuns.get(effectId);
+      if (runId !== undefined) yield* release(runId);
+    }
   });
 
   const awaitAdmission = Effect.fn("LoadGuard.awaitAdmission")(function* (input: LoadGuardRequest) {
@@ -329,6 +355,7 @@ const make = Effect.gen(function* () {
     awaitAdmission,
     holdReason,
     release,
+    releaseEffects,
     startNow,
   });
 });

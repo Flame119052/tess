@@ -215,6 +215,27 @@ it.effect("serves runs that arrive in the same millisecond in arrival order", ()
   ),
 );
 
+it.effect("releases a cancelled deferred start and its override", () =>
+  withGuard({}, (pressure, guard) =>
+    Effect.gen(function* () {
+      yield* Ref.set(pressure, SEVERE_MEMORY);
+      yield* resample;
+      assert.strictEqual(yield* guard.request({ ...first, effectId: "effect:first" }), "hold");
+      assert.strictEqual(yield* guard.request({ ...second, effectId: "effect:second" }), "hold");
+      assert.isTrue(yield* guard.startNow(first.runId));
+      yield* guard.releaseEffects(["effect:first"]);
+      assert.isFalse(yield* guard.startNow(first.runId));
+      assert.deepStrictEqual(
+        (yield* guard.state).held.map((item) => item.runId),
+        [second.runId],
+      );
+      yield* Ref.set(pressure, CALM_HOST_PRESSURE);
+      yield* resample;
+      assert.strictEqual(yield* guard.request(second), "admit");
+    }),
+  ),
+);
+
 it.effect("preserves arrival order when waiters miss a heartbeat during a stall", () =>
   withGuard({ loadGuard: { startSpacingSeconds: 0 } }, (pressure, guard) =>
     Effect.gen(function* () {
