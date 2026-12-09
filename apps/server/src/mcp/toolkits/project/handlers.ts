@@ -23,6 +23,7 @@ import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
+import * as ComputeService from "../../../peer/ComputeService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
 import * as Project from "../../../project/ProjectService.ts";
@@ -324,16 +325,62 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                   }),
                 ),
               );
+        // A compute fork from a linked environment: apply its base-commit bundle
+        // into this thread's own worktree before anything else reads the
+        // strategy, and run there instead of the project's shared checkout.
+        const computeApplied =
+          replaying || input.computeFork === undefined || project === undefined
+            ? undefined
+            : yield* Effect.gen(function* () {
+                if (scope.client?.linked !== true) {
+                  return yield* new OrchestratorMcpFailure({
+                    code: "capability_denied",
+                    message: "Only a linked environment delegating a task here can fork one in.",
+                  });
+                }
+                if (input.delegatedFrom === undefined) {
+                  return yield* new OrchestratorMcpFailure({
+                    code: "invalid_request",
+                    message: "A compute fork needs delegatedFrom naming the delegating thread.",
+                  });
+                }
+                const imports = yield* Effect.serviceOption(HandoffImport.HandoffImport).pipe(
+                  Effect.flatMap(
+                    Option.match({
+                      onNone: () =>
+                        Effect.fail(
+                          new OrchestratorMcpFailure({
+                            code: "orchestration_error",
+                            message: "Compute forks are not available on this machine.",
+                          }),
+                        ),
+                      onSome: Effect.succeed,
+                    }),
+                  ),
+                );
+                return yield* imports.applyComputeBundle({
+                  projectId,
+                  repoRoot: project.workspaceRoot,
+                  computeId: input.computeFork!.computeId,
+                  bundle: {
+                    attachmentId: input.computeFork!.attachmentId,
+                    baseCommit: input.computeFork!.baseCommit,
+                  },
+                  uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
+                });
+              });
         const workspaceStrategy =
-          project !== undefined && input.workspaceStrategy?.type === "existing_worktree"
-            ? {
-                ...input.workspaceStrategy,
-                worktreePath: yield* projectWorktreePath(
-                  project.workspaceRoot,
-                  input.workspaceStrategy.worktreePath,
-                ),
-              }
-            : input.workspaceStrategy;
+          computeApplied !== undefined
+            ? { type: "existing_worktree" as const, worktreePath: computeApplied.worktreePath }
+            : project !== undefined && input.workspaceStrategy?.type === "existing_worktree"
+              ? {
+                  ...input.workspaceStrategy,
+                  worktreePath: yield* projectWorktreePath(
+                    project.workspaceRoot,
+                    input.workspaceStrategy.worktreePath,
+                  ),
+                }
+              : input.workspaceStrategy;
         let validatedModelSelection = input.modelSelection;
         if (!replaying && input.modelSelection !== undefined) {
           const requestedSelection = input.modelSelection;
@@ -541,7 +588,35 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             }
             return unavailable();
           }),
+          Effect.tapError(() =>
+            computeApplied === undefined ? Effect.void : computeApplied.undo.pipe(Effect.ignore),
+          ),
         );
+        if (computeApplied !== undefined && input.computeFork !== undefined) {
+          const compute = yield* Effect.serviceOption(ComputeService.ComputeService);
+          if (
+            Option.isSome(compute) &&
+            input.delegatedFrom !== undefined &&
+            project !== undefined
+          ) {
+            yield* compute.value
+              .registerFork({
+                computeId: input.computeFork.computeId,
+                threadId: result.projection.thread.id,
+                projectId,
+                repoRoot: project.workspaceRoot,
+                worktreePath: computeApplied.worktreePath,
+                branch: computeApplied.branch ?? `compute/${input.computeFork.computeId}`,
+                baseCommit: input.computeFork.baseCommit,
+                baseBranch: input.computeFork.baseBranch,
+                hostEnvironmentId: input.delegatedFrom.environmentId,
+                hostThreadId: input.delegatedFrom.threadId,
+                resultBranch: input.computeFork.resultBranch,
+                createdAt: DateTime.formatIso(yield* DateTime.now),
+              })
+              .pipe(Effect.ignore);
+          }
+        }
         const thread = result.projection.thread;
         const run = result.projection.runs.find((run) => run.userMessageId === messageId);
         return {

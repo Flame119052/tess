@@ -18,6 +18,7 @@ import {
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
+import * as Context from "effect/Context";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
@@ -35,6 +36,11 @@ import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
+import * as HandoffGit from "../../../peer/handoff/HandoffGit.ts";
+import * as ComputeService from "../../../peer/ComputeService.ts";
+import * as PendingUploadOwners from "../../../assets/PendingUploadOwners.ts";
+import { createPendingAttachmentId } from "../../../attachmentStore.ts";
+import { resolveAttachmentRelativePath } from "../../../attachmentPaths.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../../../vcs/VcsProcess.ts";
@@ -1075,4 +1081,119 @@ it.effect("an agent cannot delete the built-in scratch project, even with force"
       message: expect.stringMatching(/scratch|no project/i),
     });
   }),
+);
+
+it.effect("a linked compute fork launches in its own worktree at the exact base commit", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-compute-fork-" });
+      const repo = path.join(root, "repo");
+      const host = path.join(root, "host");
+      yield* fileSystem.makeDirectory(repo);
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const { projectId, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+        workspaceRoot: repo,
+        linked: true,
+      });
+      const gitDriver = yield* GitVcsDriver.GitVcsDriver.pipe(Effect.provide(dependencies));
+      const run = (cwd: string, args: ReadonlyArray<string>) =>
+        gitDriver.execute({ operation: "test.setupRepo", cwd, args });
+      yield* run(repo, ["init", "-b", "main"]);
+      yield* fileSystem.writeFileString(path.join(repo, "app.ts"), "export const v = 1;\n");
+      yield* run(repo, ["add", "."]);
+      yield* run(repo, ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "base"]);
+      yield* run(root, ["clone", "--quiet", repo, host]);
+      yield* fileSystem.writeFileString(path.join(host, "app.ts"), "export const v = 2;\n");
+      yield* run(host, ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "fork me"]);
+      const baseCommit = (yield* run(host, ["rev-parse", "HEAD"])).stdout.trim();
+
+      const base = Layer.mergeAll(dependencies, NodeServices.layer, NodeCrypto.layer);
+      const withGit = Layer.mergeAll(base, HandoffGit.layer.pipe(Layer.provide(base)));
+      const layerAll = Layer.mergeAll(
+        withGit,
+        ComputeService.layer.pipe(Layer.provide(withGit)),
+        HandoffImport.layer.pipe(Layer.provide(withGit)),
+        PendingUploadOwners.layer,
+        VcsProcess.layer.pipe(Layer.provide(withGit)),
+      );
+      const ctx = yield* Layer.build(layerAll);
+      const handoffGit = Context.get(ctx, HandoffGit.HandoffGit);
+      const config = Context.get(ctx, ServerConfig.ServerConfig);
+      const packed = yield* handoffGit.packCommit({
+        cwd: host,
+        name: "compute-test",
+        outDir: root,
+      });
+      const scope = Context.get(ctx, McpInvocationContext.McpInvocationContext);
+      const attachmentId = createPendingAttachmentId(".bundle");
+      const bundlePath = resolveAttachmentRelativePath({
+        attachmentsDir: config.attachmentsDir,
+        relativePath: `${attachmentId}.bundle`,
+      });
+      expect(bundlePath).not.toBeNull();
+      yield* fileSystem.makeDirectory(path.dirname(bundlePath!), { recursive: true });
+      yield* fileSystem.writeFile(bundlePath!, yield* fileSystem.readFile(packed.bundlePath));
+      yield* Context.get(ctx, PendingUploadOwners.PendingUploadOwners).record(
+        attachmentId,
+        McpInvocationContext.pendingUploadOwner(scope),
+      );
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(Layer.succeedContext(ctx)),
+          ),
+        ),
+      );
+      const result = (yield* toolkit
+        .handle("t3_thread_launch", {
+          title: "Forked task",
+          projectId,
+          message: "Do the work",
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("environment-host"),
+            threadId: ThreadId.make("thread:host-parent"),
+            title: "Host parent",
+          },
+          computeFork: {
+            computeId: "compute-test-1",
+            attachmentId,
+            baseCommit,
+            baseBranch: "main",
+            resultBranch: "remote/host/compute-test-1",
+          },
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provideContext(ctx))).at(-1)?.result;
+      expect(result).toMatchObject({ projectId });
+      expect(launched).toHaveLength(1);
+      const strategy = launched[0]!.workspaceStrategy;
+      expect(strategy.type).toBe("existing_worktree");
+      if (strategy.type !== "existing_worktree") return;
+      expect(strategy.worktreePath).toContain("compute-compute-test-1");
+      expect(strategy.worktreePath).not.toBe(repo);
+      const head = (yield* run(strategy.worktreePath, ["rev-parse", "HEAD"])).stdout.trim();
+      expect(head).toBe(baseCommit);
+      const branch = (yield* run(strategy.worktreePath, [
+        "symbolic-ref",
+        "--short",
+        "HEAD",
+      ])).stdout.trim();
+      expect(branch).toBe("compute/compute-test-1");
+      expect(yield* fileSystem.readFileString(path.join(strategy.worktreePath, "app.ts"))).toBe(
+        "export const v = 2;\n",
+      );
+      const record = yield* Context.get(ctx, ComputeService.ComputeService).forkByThread(
+        launched[0]!.threadId!,
+      );
+      expect(Option.isSome(record)).toBe(true);
+      if (Option.isSome(record)) {
+        expect(record.value.baseCommit).toBe(baseCommit);
+        expect(record.value.resultBranch).toBe("remote/host/compute-test-1");
+        expect(record.value.worktreePath).toBe(strategy.worktreePath);
+      }
+    }),
+  ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

@@ -1,6 +1,7 @@
 import { McpAttachmentInput } from "../attachment/input.ts";
 import {
   clampedPositiveInt,
+  ComputeFork,
   NonNegativeInt,
   ModelSelection,
   TrimmedNonEmptyString,
@@ -172,6 +173,13 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+    /**
+     * Set by a linked environment delegating a compute task here: a bundle of
+     * the exact base commit to fork into this thread's own isolated worktree.
+     * Only a linked caller may use it; the thread then runs there, never in
+     * the project's shared checkout.
+     */
+    computeFork: Schema.optional(ComputeFork),
   }),
   success: Schema.Struct({
     threadId: ThreadId,

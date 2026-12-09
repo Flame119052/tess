@@ -1519,4 +1519,62 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
       }),
     ),
   );
+
+  it.effect("forks exactly one commit into a new worktree on a new branch", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, box, outDir, root } = yield* repos;
+        yield* workOnLaptop(laptop);
+        // The laptop's uncommitted edits (version 3) stay behind: the fork is
+        // the committed tip (version 2) on its branch.
+        const packed = yield* handoff.packCommit({ cwd: laptop, name: "c1", outDir });
+        assert.equal(packed.branch, "fix/login");
+        assert.equal(packed.tip, yield* sh(laptop, ["rev-parse", "HEAD"]));
+
+        const worktree = path.join(root, "compute-wt");
+        const applied = yield* handoff.applyCommit({
+          repoRoot: box,
+          worktreePath: worktree,
+          branch: "compute/c1",
+          bundlePath: packed.bundlePath,
+          tip: packed.tip,
+        });
+        assert.equal(applied.branch, "compute/c1");
+        assert.equal(yield* sh(worktree, ["rev-parse", "HEAD"]), packed.tip);
+        assert.equal(yield* sh(worktree, ["symbolic-ref", "--short", "HEAD"]), "compute/c1");
+        assert.equal(
+          yield* fileSystem.readFileString(path.join(worktree, "app.ts")),
+          "export const version = 2;\n",
+        );
+        assert.deepEqual(yield* status(worktree), []);
+        assert.equal(yield* sh(box, ["for-each-ref", "refs/t3code"]), "");
+
+        // A commit already on the remote this side has still forks: the bundle
+        // carries it alone when nothing is unpushed.
+        yield* sh(laptop, ["checkout", "--quiet", "--force", "main"]);
+        const pushed = yield* handoff.packCommit({ cwd: laptop, name: "c2", outDir });
+        const pushedWorktree = path.join(root, "compute-wt-2");
+        yield* handoff.applyCommit({
+          repoRoot: box,
+          worktreePath: pushedWorktree,
+          branch: "compute/c2",
+          bundlePath: pushed.bundlePath,
+          tip: pushed.tip,
+        });
+        assert.equal(yield* sh(pushedWorktree, ["rev-parse", "HEAD"]), pushed.tip);
+
+        // No commit to fork from reads as not a repository, for the caller's
+        // shared-checkout fallback.
+        const plain = path.join(root, "plain");
+        yield* fileSystem.makeDirectory(plain);
+        const refused = yield* handoff
+          .packCommit({ cwd: plain, name: "c3", outDir })
+          .pipe(Effect.result);
+        assert.isTrue(refused._tag === "Failure");
+      }),
+    ),
+  );
 });

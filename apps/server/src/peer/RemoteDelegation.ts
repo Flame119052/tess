@@ -51,6 +51,12 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
+import * as HandoffGit from "./handoff/HandoffGit.ts";
+import { AttachmentToolkit } from "../mcp/toolkits/attachment/tools.ts";
+import * as FileSystem from "effect/FileSystem";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as PeerLinks from "./PeerLinks.ts";
 
 /** How long one follow of a remote task waits on its thread there before checking again. */
@@ -165,6 +171,11 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const random = yield* SecureRandom.SecureRandom;
+  // Optional so a composition without the compute pieces keeps the shared
+  // checkout for a task (and its tests); the server layer provides all three.
+  const handoffGit = yield* Effect.serviceOption(HandoffGit.HandoffGit);
+  const computeHttp = yield* Effect.serviceOption(HttpClient.HttpClient);
+  const computeFs = yield* Effect.serviceOption(FileSystem.FileSystem);
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
@@ -292,15 +303,6 @@ const make = Effect.gen(function* () {
       }
       const parentNodeId = parentRun.rootNodeId;
       const { target } = input;
-      // A worktree there would branch from a commit this checkout has and the
-      // other may not, so a remote task runs in that project's checkout.
-      if (input.isolation === "worktree") {
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message:
-            'A task in a linked environment runs in that project\'s checkout; isolation "worktree" is not supported there. Omit isolation, or use t3_thread_launch with environmentId and a worktree workspaceStrategy.',
-        });
-      }
       // The provider and model inherit as they do for a task here. Another
       // provider there has no model to inherit, so the caller names one.
       const inherited = parent.thread.modelSelection;
@@ -366,6 +368,121 @@ const make = Effect.gen(function* () {
       const key = input.clientRequestId ?? (yield* random.uuidV4());
       const task = taskPrompt(input);
       const title = input.title ?? parent.thread.title;
+      // Fork out: bundle the exact base commit there; no commit (or unwired
+      // compute pieces) keeps the shared checkout, as before.
+      const computeFork = yield* Effect.gen(function* () {
+        if (Option.isNone(handoffGit) || Option.isNone(computeHttp) || Option.isNone(computeFs)) {
+          return undefined;
+        }
+        const git = handoffGit.value;
+        const httpClient = computeHttp.value;
+        const fs = computeFs.value;
+        const localProject = yield* projects.getById(parent.thread.projectId).pipe(
+          Effect.map(Option.getOrUndefined),
+          Effect.orElseSucceed(() => undefined),
+        );
+        const cwd = parent.thread.worktreePath ?? localProject?.workspaceRoot;
+        if (cwd === null || cwd === undefined) return undefined;
+        const computeId = key.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 64);
+        const tmpDir = yield* fs.makeTempDirectory({ prefix: "t3-compute-fork-" }).pipe(
+          Effect.mapError(
+            () =>
+              new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "No temp space to fork the task into the linked environment.",
+              }),
+          ),
+        );
+        const cleanupTmp = fs.remove(tmpDir, { recursive: true, force: true }).pipe(Effect.ignore);
+        const packed = yield* git.packCommit({ cwd, name: computeId, outDir: tmpDir }).pipe(
+          Effect.catchTags({ HandoffNotARepositoryError: () => Effect.succeed(null) }),
+          Effect.mapError(
+            (error) =>
+              new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: `Could not fork the task into ${target.environmentId}: ${error.message}`,
+              }),
+          ),
+          Effect.ensuring(Effect.void),
+        );
+        if (packed === null) {
+          yield* cleanupTmp;
+          return undefined;
+        }
+        const uploaded = yield* Effect.gen(function* () {
+          const prepared = yield* forwarding.call(
+            scope,
+            AttachmentToolkit.tools.t3_attachment_prepare_upload,
+            target.environmentId,
+            {
+              upload: {
+                type: "file",
+                name: `${computeId}.bundle`,
+                mimeType: "application/x-git-bundle",
+                sizeBytes: packed.bundleBytes,
+              },
+            },
+          );
+          const resolved = yield* links.resolve(target.environmentId).pipe(
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: error.message,
+                }),
+            ),
+          );
+          const bytes = yield* fs.readFile(packed.bundlePath).pipe(
+            Effect.mapError(
+              () =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: "The fork bundle could not be read.",
+                }),
+            ),
+          );
+          const response = yield* httpClient
+            .execute(
+              HttpClientRequest.post(`${resolved.url}${prepared.relativeUrl}`).pipe(
+                HttpClientRequest.setBody(HttpBody.uint8Array(bytes, "application/x-git-bundle")),
+              ),
+            )
+            .pipe(
+              Effect.mapError(
+                () =>
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: "The linked environment stopped answering mid-fork.",
+                  }),
+              ),
+            );
+          if (response.status !== 204) {
+            const detail = (yield* response.text.pipe(Effect.orElseSucceed(() => ""))).trim();
+            return yield* new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: `The linked environment refused the fork bundle (HTTP ${response.status})${
+                detail === "" ? "." : `: ${detail.slice(0, 300)}`
+              }`,
+            });
+          }
+          return prepared.attachmentId;
+        }).pipe(Effect.ensuring(cleanupTmp));
+        const slug =
+          (yield* links.get(target.environmentId).pipe(
+            Effect.map((link) => Option.getOrUndefined(link)?.label),
+            Effect.orElseSucceed(() => undefined),
+          ))
+            ?.toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-+|-+$/g, "") || "remote";
+        return {
+          computeId,
+          attachmentId: uploaded,
+          baseCommit: packed.tip,
+          baseBranch: packed.branch,
+          resultBranch: `remote/${slug}/${computeId.slice(0, 12)}`,
+        };
+      });
       const launched = yield* forwarding.call(
         scope,
         ProjectToolkit.tools.t3_thread_launch,
@@ -384,6 +501,7 @@ const make = Effect.gen(function* () {
             threadId: parent.thread.id,
             title: parent.thread.title,
           },
+          ...(computeFork === undefined ? {} : { computeFork }),
         },
       );
       const link = yield* links.get(target.environmentId).pipe(
@@ -399,6 +517,9 @@ const make = Effect.gen(function* () {
         label: link?.label ?? target.environmentId,
         title,
         ...(launched.runId === null ? {} : { runId: launched.runId }),
+        ...(computeFork === undefined
+          ? {}
+          : { computeId: computeFork.computeId, resultBranch: computeFork.resultBranch }),
       };
       const recorded = yield* threads
         .dispatch({
