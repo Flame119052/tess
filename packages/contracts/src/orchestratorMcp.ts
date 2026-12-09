@@ -129,9 +129,9 @@ export const OrchestratorMcpTarget = Schema.Struct({
     }),
   ),
   placement: Schema.optional(
-    Schema.Literal("auto").annotate({
+    Schema.Literals(["auto", "cloud"]).annotate({
       description:
-        "Pick the linked machine by reachability, free CPU, RAM and disk, and signed-in providers, spreading work so none piles up; the iMac host gets the least. Omit `environmentId` with it.",
+        "'auto': pick the linked machine by reachability, load-guard state, free CPU, RAM and disk, and signed-in providers, spreading work so none piles up; the iMac host gets the least. 'cloud': run a build/test profile on GitHub Actions at this checkout's exact commit instead of any machine. Omit `environmentId` with either.",
     }),
   ),
 });

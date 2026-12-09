@@ -3120,6 +3120,17 @@ const make = Effect.gen(function* () {
         input.target === undefined
           ? undefined
           : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
+      if (input.target?.placement === "cloud") {
+        yield* requireCapability(callerScope);
+        const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        const { taskId } = yield* remoteDelegation.delegateCloud(scope, {
+          ...input,
+          ...(title === undefined ? {} : { title }),
+        });
+        return yield* input.mode === "wait"
+          ? awaitTask(scope, taskId, taskId, input.timeoutMs)
+          : readTask(scope, taskId, false, true);
+      }
       if (
         input.target !== undefined &&
         (environmentId !== undefined || input.target.placement === "auto")

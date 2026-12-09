@@ -164,6 +164,7 @@ import * as OrchestratorMcpService from "./mcp/OrchestratorMcpService.ts";
 import * as PeerForwarding from "./peer/PeerForwarding.ts";
 import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
 import * as ComputeService from "./peer/ComputeService.ts";
+import * as CloudBuildService from "./peer/CloudBuildService.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerClientPairingHttp from "./peer/http.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
@@ -913,6 +914,7 @@ const layerTessOrchestrator = OrchestratorMcpService.layer.pipe(
       Layer.provide(ProjectionStoreV2.layer),
       Layer.provide(layerTessPeerServices),
       Layer.provideMerge(ComputeService.layer),
+      Layer.provideMerge(CloudBuildService.layer),
       Layer.provideMerge(HandoffGit.layer),
     ),
   ),
@@ -1227,6 +1229,7 @@ const layerMakeRoutes = Layer.mergeAll(
       RemoteDelegation.layer.pipe(
         Layer.provide(ProjectionStoreV2.layer),
         Layer.provideMerge(ComputeService.layer),
+        Layer.provideMerge(CloudBuildService.layer),
         Layer.provideMerge(HandoffGit.layer),
       ),
     ),
