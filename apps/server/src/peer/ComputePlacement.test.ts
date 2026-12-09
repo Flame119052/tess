@@ -75,3 +75,32 @@ describe("pickComputeEnvironment", () => {
     assert.equal(pickComputeEnvironment([knownBusy, unknownCpu])?.label, "Unknown");
   });
 });
+
+describe("load guard", () => {
+  it("prefers a calm machine over a busier idle one", () => {
+    const busy = candidate({
+      label: "Busy",
+      loadGuardState: "busy",
+      queuedCount: 0,
+      cpuUsedPercent: 0,
+      memoryAvailableGb: 64,
+      memoryTotalGb: 64,
+    });
+    const calm = candidate({ label: "Calm", loadGuardState: "calm", cpuUsedPercent: 95 });
+    assert.equal(pickComputeEnvironment([busy, calm])?.label, "Calm");
+  });
+
+  it("falls back to the least queued when none is calm", () => {
+    const queueing = candidate({ label: "Queueing", loadGuardState: "queueing", queuedCount: 5 });
+    const busy = candidate({ label: "Busy", loadGuardState: "busy", queuedCount: 1 });
+    assert.equal(pickComputeEnvironment([queueing, busy])?.label, "Busy");
+  });
+
+  it("treats a missing load guard as unknown, not disqualifying", () => {
+    const older = candidate({ label: "Older" });
+    const queueing = candidate({ label: "Queueing", loadGuardState: "queueing", queuedCount: 9 });
+    // No explicitly calm machine: both are eligible, least score wins.
+    assert.equal(pickComputeEnvironment([queueing, older])?.label, "Older");
+    assert.equal(pickComputeEnvironment([older])?.label, "Older");
+  });
+});

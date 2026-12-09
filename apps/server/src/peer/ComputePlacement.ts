@@ -15,6 +15,9 @@ export interface ComputeCandidate {
   readonly hasProvider: boolean;
   /** The protected host machine, which gets the least work. */
   readonly protectedHost: boolean;
+  /** Load-guard state there; absent on older peers (treated as unknown). */
+  readonly loadGuardState?: "calm" | "busy" | "queueing" | undefined;
+  readonly queuedCount?: number | undefined;
 }
 
 const score = (candidate: ComputeCandidate): number => {
@@ -29,6 +32,7 @@ const score = (candidate: ComputeCandidate): number => {
     (1 - memoryRatio) +
     diskPressure +
     candidate.openTasks * 0.75 +
+    (candidate.queuedCount ?? 0) * 2 +
     (candidate.protectedHost ? 5 : 0)
   );
 };
@@ -50,5 +54,9 @@ export const pickComputeEnvironment = (
       candidate.memoryAvailableGb >= 0.5,
   );
   if (eligible.length === 0) return null;
-  return eligible.toSorted((a, b) => score(a) - score(b))[0] ?? null;
+  // Prefer a calm machine over queueing new work on a busy one; only when
+  // none is calm does the least-queued eligible machine take it.
+  const calm = eligible.filter((candidate) => candidate.loadGuardState === "calm");
+  const pool = calm.length > 0 ? calm : eligible;
+  return pool.toSorted((a, b) => score(a) - score(b))[0] ?? null;
 };

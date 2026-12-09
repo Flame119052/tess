@@ -365,6 +365,8 @@ const make = Effect.gen(function* () {
           openTasks,
           hasProvider,
           protectedHost: /imac/i.test(link.label),
+          loadGuardState: read?.loadGuard?.state,
+          queuedCount: read?.loadGuard?.queuedCount,
         });
       }
       const picked = pickComputeEnvironment(candidates);

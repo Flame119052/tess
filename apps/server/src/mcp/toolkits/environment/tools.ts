@@ -65,6 +65,16 @@ const Machine = Schema.Struct({
   memoryAvailableGb: Schema.Number,
   memoryTotalGb: Schema.Number,
   diskFreeGb: Schema.NullOr(Schema.Number),
+  /**
+   * Load-guard view: `calm` takes new work now; `busy`/`queueing` means new
+   * turns wait there. Absent from older servers.
+   */
+  loadGuard: Schema.optionalKey(
+    Schema.Struct({
+      state: Schema.Literals(["calm", "busy", "queueing"]),
+      queuedCount: Schema.Number,
+    }),
+  ),
 });
 const EnvironmentReadTool = Tool.make("t3_environment_read", {
   ...shared,

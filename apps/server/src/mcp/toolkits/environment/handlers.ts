@@ -269,6 +269,23 @@ const machine = Effect.gen(function* () {
       snapshot.diskFreeBytes === undefined || snapshot.diskFreeBytes === null
         ? null
         : gigabytes(snapshot.diskFreeBytes),
+    // Until the ported load guard reports its own queue, pressure is the
+    // guard view placement reads.
+    loadGuard: {
+      state:
+        pressure.memory === "severe" ||
+        pressure.cpu === "severe" ||
+        pressure.io === "severe" ||
+        pressure.disk === "severe"
+          ? ("queueing" as const)
+          : pressure.memory === "elevated" ||
+              pressure.cpu === "elevated" ||
+              pressure.io === "elevated" ||
+              pressure.disk === "elevated"
+            ? ("busy" as const)
+            : ("calm" as const),
+      queuedCount: 0,
+    },
   };
 });
 
