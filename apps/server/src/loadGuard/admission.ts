@@ -175,16 +175,18 @@ export interface AdmissionContext {
 export function admits(context: AdmissionContext): boolean {
   const { settings, level, now } = context;
   if (!settings.enabled) return true;
+  if (context.anyoneWaiting && !context.isOldestWaiter) return false;
+  const spacingMs = settings.startSpacingSeconds * 1000;
+  const spaced = context.lastAdmittedAt === null || now - context.lastAdmittedAt >= spacingMs;
+  // Past the longest wait a run starts even under load, but still one at a time:
+  // oldest first (above) and respecting the spacing between starts.
   if (
     settings.maxWaitMinutes > 0 &&
     context.waitingSince !== null &&
     now - context.waitingSince >= settings.maxWaitMinutes * 60_000
   ) {
-    return true;
+    return spaced;
   }
-  if (context.anyoneWaiting && !context.isOldestWaiter) return false;
-  const spacingMs = settings.startSpacingSeconds * 1000;
-  const spaced = context.lastAdmittedAt === null || now - context.lastAdmittedAt >= spacingMs;
   if (level === "severe") return false;
   if (level === "elevated") return settings.pauseAt === "severe" && spaced;
   // Calm again: the waiting queue drains one at a time so the pressure does not return at once.

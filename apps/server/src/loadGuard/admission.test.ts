@@ -88,6 +88,18 @@ describe("admission", () => {
     assert.isFalse(admits({ ...stuck, settings: { ...settings, maxWaitMinutes: 0 } }));
   });
 
+  it("lets expired waiters out one at a time, oldest first and spaced", () => {
+    const expired = {
+      ...context,
+      level: "severe" as const,
+      anyoneWaiting: true,
+      waitingSince: context.now - 21 * 60_000,
+    };
+    assert.isFalse(admits({ ...expired, isOldestWaiter: false }));
+    assert.isFalse(admits({ ...expired, lastAdmittedAt: expired.now - 5_000 }));
+    assert.isTrue(admits({ ...expired, lastAdmittedAt: expired.now - 60_000 }));
+  });
+
   it("starts everything when turned off", () => {
     assert.isTrue(
       admits({ ...context, level: "severe", settings: { ...settings, enabled: false } }),
