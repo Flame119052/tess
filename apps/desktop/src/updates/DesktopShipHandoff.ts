@@ -120,11 +120,25 @@ const make = Effect.gen(function* () {
     Effect.map(shipStateDir, (dir) => environment.path.join(dir, name));
   const readShipStateFile = (name: string) =>
     Effect.flatMap(shipStatePath(name), (path) => fileSystem.readFileString(path));
+  // tess-ship may stage bundles outside the state dir; its stage-root pointer file is the one
+  // source launchd, tess-ship and this handoff all read. The env var wins in tess-ship itself,
+  // which rewrites the pointer whenever it actually stages from a configured root.
+  const shipStageDir = Effect.gen(function* () {
+    const dir = yield* shipStateDir;
+    const pointer = yield* fileSystem
+      .readFileString(environment.path.join(dir, "stage-root"))
+      .pipe(Effect.orElseSucceed(() => ""));
+    const trimmed = pointer.trim().split("\n")[0]?.trim() ?? "";
+    return trimmed.length > 0 ? trimmed : dir;
+  });
   const available =
     environment.platform === "darwin" && (preferredToolExecutable || legacyToolExecutable);
 
   const stagedUpdate = Effect.gen(function* () {
-    const staged = yield* readShipStateFile(environment.path.join("staged", "info")).pipe(
+    const stagedInfoPath = yield* Effect.map(shipStageDir, (dir) =>
+      environment.path.join(dir, "staged", "info"),
+    );
+    const staged = yield* fileSystem.readFileString(stagedInfoPath).pipe(
       Effect.map(parseStagedUpdate),
       Effect.orElseSucceed(() => Option.none<StagedUpdate>()),
     );
@@ -141,7 +155,7 @@ const make = Effect.gen(function* () {
   });
 
   const stagedUpdates = Stream.unwrap(
-    shipStateDir.pipe(
+    shipStageDir.pipe(
       Effect.tap((directory) => fileSystem.makeDirectory(directory, { recursive: true })),
       Effect.map((directory) =>
         Stream.callback<void, DesktopShipWatchError>((queue) =>

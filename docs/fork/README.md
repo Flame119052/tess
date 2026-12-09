@@ -288,6 +288,19 @@ There is no standing Dev app and no copy of his threads.
   worktree with a fresh `--home-dir`, tell him it is open, and stop it after he looks.
 - Then ship with `tess-ship merge`. If something is in Nightly, it shipped; if not, it hasn't.
 
+## Local staging, independent of DellSSD
+
+`tess-ship` keeps its staged, pending and previous bundles under its state dir (`~/.tess-ship`) by
+default. `TESS_SHIP_STAGE_ROOT` opts into a dedicated local APFS folder for those bundles instead;
+the live app's stage location does not change until that is set deliberately. One stage root is
+read by all three consumers: `tess-ship` resolves env, then the `~/.tess-ship/stage-root` pointer
+file, then the state dir; the launchd plist carries the env var when a custom root is set, and the
+desktop handoff reads the same pointer file. A stage root on `/Volumes/DellSSD` (or `~/.dellssd`)
+is refused before anything is downloaded or written, so staging and rollback stay usable while
+DellSSD is wedged. Capacity is checked before downloading and scaled to the artifact (about 3x
+the zip plus 1 GiB margin), so a roughly 1 GB update needs about 4 GiB free rather than any fixed
+floor. Rollback from a local stage was proven under a simulated DellSSD wedge in
+`scripts/fork/tess-ship.test.zsh`; a Dev-app pass during a real wedge still needs Krish.
 
 ## Agent-assisted upstream sync
 

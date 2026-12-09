@@ -64,6 +64,7 @@ install_test_doubles() {
 
   sleep() { SECONDS=$((SECONDS + $1)); }
   verify_bundle() { [[ "$INSTALL_MODE" != unverified && -d "$1" ]]; }
+  stage_free_kb() { print 104857600; }
   notify() { print -r -- "$1" >>"$CASE_ROOT/notifications"; }
   server_healthy() {
     if [[ "$INSTALL_MODE" == success ]]; then
@@ -880,6 +881,144 @@ run_dellssd_at_risk_case() {
   return 0
 }
 
+run_local_stage_case() {
+  local name="local-stage-root-survives-simulated-dellssd-loss"
+  local root="$TEST_ROOT/$name"
+  mkdir -p "$root/home/.dellssd" "$root/apps"
+  : >"$root/home/.dellssd/da-wedged"
+  make_bundle "$root/apps/Tess (Nightly).app" "1.1.0" "codes.tess.app" "Tess (Nightly)"
+  make_bundle "$root/stage/previous/Tess (Nightly).app" "1.0.0" "codes.tess.app" "Tess (Nightly)"
+
+  # A stage root on DellSSD is refused by name; nothing on the volume is touched to decide that.
+  if HOME="$root/home" TESS_SHIP_STAGE_ROOT=/Volumes/DellSSD/stage /bin/zsh -c '
+    source "$1"
+    require_local_stage_root
+  ' zsh "$SCRIPT" >"$root/output-refused" 2>&1; then
+    case_failed "$root" "$name" "a DellSSD stage root was accepted"
+    return 1
+  fi
+  [[ "$(cat "$root/output-refused")" == *"on DellSSD"* ]] ||
+    { case_failed "$root" "$name" "the DellSSD stage-root refusal did not say why"; return 1; }
+
+  # Staging capacity scales to the artifact: an unknown-size zip needs the 1 GiB margin floor.
+  if HOME="$root/home" TESS_SHIP_STAGE_ROOT="$root/stage" /bin/zsh -c '
+    source "$1"
+    stage_free_kb() { print 524288; }
+    stage_zip "$2/nope.zip" 9.9.9 fixture
+  ' zsh "$SCRIPT" "$root" >"$root/output-capacity" 2>&1; then
+    case_failed "$root" "$name" "stage_zip staged onto a nearly full stage disk"
+    return 1
+  fi
+  [[ "$(cat "$root/output-capacity")" == *"needs about 1 GiB"* ]] ||
+    { case_failed "$root" "$name" "the scaled capacity refusal did not say why"; return 1; }
+  [[ ! -e "$root/stage/staged.new" ]] ||
+    { case_failed "$root" "$name" "stage_zip created the staging dir before the capacity check"; return 1; }
+
+  # Simulated DellSSD loss (wedged marker present): rollback still restores the previous app from
+  # the local stage root, and the default ship state dir gains no staged or previous bundle.
+  if ! HOME="$root/home" TESS_SHIP_STAGE_ROOT="$root/stage" /bin/zsh -c '
+    source "$1"
+    APP="$2"
+    CASE_ROOT="$3"
+    app_running() { return 1; }
+    verify_bundle() { [[ -d "$1" ]]; }
+    notify() { print -r -- "$1" >>"$CASE_ROOT/notifications"; }
+    open_app() { print -r -- opened >>"$CASE_ROOT/opens"; }
+    main rollback
+  ' zsh "$SCRIPT" "$root/apps/Tess (Nightly).app" "$root" >"$root/output-rollback" 2>&1; then
+    case_failed "$root" "$name" "rollback failed during simulated DellSSD loss"
+    return 1
+  fi
+  [[ "$(plist_value "$root/apps/Tess (Nightly).app" CFBundleShortVersionString)" == 1.0.0 ]] ||
+    { case_failed "$root" "$name" "rollback did not restore the previous bundle from the local stage"; return 1; }
+  [[ ! -e "$root/home/.tess-ship/previous" && ! -e "$root/home/.tess-ship/staged" ]] ||
+    { case_failed "$root" "$name" "the default state dir gained stage bundles during the local-stage rollback"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
+run_stage_root_case() {
+  local name="stage-root-pointer-plist-and-scaled-capacity"
+  local root="$TEST_ROOT/$name"
+  mkdir -p "$root/home/.tess-ship" "$root/stage" "$root/other-stage"
+  print -r -- "$root/stage" >"$root/home/.tess-ship/stage-root"
+
+  # The pointer file resolves the stage root when no env is set; env wins over the pointer.
+  local resolved
+  resolved=$(HOME="$root/home" /bin/zsh -c 'source "$1"; print -r -- "$STAGE_ROOT"' zsh "$SCRIPT") ||
+    { case_failed "$root" "$name" "sourcing with a pointer file failed"; return 1; }
+  [[ "$resolved" == "$root/stage" ]] ||
+    { case_failed "$root" "$name" "pointer file did not resolve the stage root: $resolved"; return 1; }
+  resolved=$(HOME="$root/home" TESS_SHIP_STAGE_ROOT="$root/other-stage" /bin/zsh -c 'source "$1"; print -r -- "$STAGE_ROOT"' zsh "$SCRIPT") ||
+    { case_failed "$root" "$name" "sourcing with env failed"; return 1; }
+  [[ "$resolved" == "$root/other-stage" ]] ||
+    { case_failed "$root" "$name" "env did not win over the pointer file: $resolved"; return 1; }
+
+  # The launchd plist carries the stage root; the default layout carries no env entry.
+  if ! HOME="$root/home" /bin/zsh -c 'source "$1"; render_plist "$2"' zsh "$SCRIPT" "$root/with-plist" >"$root/output-plist" 2>&1; then
+    case_failed "$root" "$name" "render_plist with a stage root failed"
+    return 1
+  fi
+  grep -Fq "TESS_SHIP_STAGE_ROOT" "$root/with-plist" &&
+    grep -Fq "$root/stage" "$root/with-plist" ||
+    { case_failed "$root" "$name" "the plist does not carry the stage root"; return 1; }
+  if ! HOME="$root/home" /bin/zsh -c '
+    source "$1"
+    STAGE_ROOT="$STATE"
+    render_plist "$2"
+  ' zsh "$SCRIPT" "$root/plain-plist" >"$root/output-plist-plain" 2>&1; then
+    case_failed "$root" "$name" "render_plist with the default stage failed"
+    return 1
+  fi
+  [[ "$(cat "$root/plain-plist")" != *"TESS_SHIP_STAGE_ROOT"* ]] ||
+    { case_failed "$root" "$name" "the default plist unexpectedly carries a stage root"; return 1; }
+
+  # Capacity is decided before any download, scaled to the artifact: a 1 GiB zip needs about
+  # 4 GiB, so 2 GiB free refuses with no download, while 18 GiB free proceeds to the download.
+  local releases_json='[{"tag_name":"v9.9.9-nightly.20261209.1","draft":false,"assets":[{"name":"Tess-9.9.9-nightly.20261209.1-arm64.zip","size":1073741824},{"name":"Tess-9.9.9-nightly.20261209.1-arm64.zip.sha256","size":100}]}]'
+  local check_child='
+    source "$1"
+    RELEASES_JSON="$2"
+    CASE_ROOT="$3"
+    FREE_KB="$4"
+    installed_app() { print "fake-app"; }
+    plist() { [[ "$2" == CFBundleShortVersionString ]] && print 1.0.0-nightly.20261201.1; }
+    notify() { :; }
+    api_releases() { print "$RELEASES_JSON"; }
+    download_asset_pair() { print -r -- "$1" >>"$CASE_ROOT/calls"; return 1; }
+    stage_free_kb() { print "$FREE_KB"; }
+    check_for_update
+  '
+  if ! HOME="$root/home" /bin/zsh -c "$check_child" zsh "$SCRIPT" "$releases_json" "$root" 2097152 >"$root/output-low" 2>&1; then
+    case_failed "$root" "$name" "check_for_update failed instead of refusing before the download"
+    return 1
+  fi
+  [[ "$(cat "$root/output-low")" == *"needs about 4 GiB"* ]] ||
+    { case_failed "$root" "$name" "the pre-download refusal did not scale to the artifact"; return 1; }
+  [[ ! -e "$root/calls" ]] ||
+    { case_failed "$root" "$name" "an asset downloaded before the capacity check passed"; return 1; }
+
+  if HOME="$root/home" /bin/zsh -c "$check_child" zsh "$SCRIPT" "$releases_json" "$root" 18874368 >"$root/output-ok" 2>&1; then
+    case_failed "$root" "$name" "check_for_update succeeded with a failing download stub"
+    return 1
+  fi
+  [[ -e "$root/calls" ]] ||
+    { case_failed "$root" "$name" "18 GiB free did not reach the download for a 1 GiB artifact"; return 1; }
+
+  # Install refuses a DellSSD stage root before doing any install work.
+  if HOME="$root/home" TESS_SHIP_STAGE_ROOT=/Volumes/DellSSD/stage /bin/zsh -c '
+    source "$1"
+    main install --from-app 1.0.0
+  ' zsh "$SCRIPT" >"$root/output-install" 2>&1; then
+    case_failed "$root" "$name" "install accepted a DellSSD stage root"
+    return 1
+  fi
+  [[ "$(cat "$root/output-install")" == *"on DellSSD"* ]] ||
+    { case_failed "$root" "$name" "the install refusal did not name the DellSSD root"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
 run_userdata_resolution_case() {
   local name="tess-ship-userdata-resolves-either-home"
   local root="$TEST_ROOT/$name"
@@ -934,5 +1073,7 @@ run_newest_release_assets_case || failed=1
 run_download_release_asset_case || failed=1
 run_userdata_resolution_case || failed=1
 run_dellssd_at_risk_case || failed=1
+run_local_stage_case || failed=1
+run_stage_root_case || failed=1
 
 exit "$failed"

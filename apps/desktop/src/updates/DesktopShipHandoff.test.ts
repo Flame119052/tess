@@ -177,6 +177,25 @@ describe("DesktopShipHandoff", () => {
     ),
   );
 
+  it.effect("reads the staged update from the pointer-file stage root", () =>
+    withTempHome((home) =>
+      Effect.gen(function* () {
+        const handoff = yield* DesktopShipHandoff.DesktopShipHandoff;
+        const stageRoot = `${home}/custom-stage`;
+        yield* writeShipState(home, {
+          ".tess-ship/stage-root": `${stageRoot}\n`,
+          "custom-stage/staged/info": "commit=fixture\nversion=1.2.4\n",
+        });
+
+        assert.deepEqual(
+          yield* handoff.stagedUpdate,
+          Option.some({ version: "1.2.4", releaseNotes: [] }),
+        );
+        assert.isFalse(yield* toolRan(home));
+      }),
+    ),
+  );
+
   it.effect("passes the selected version to the explicit install command", () =>
     withTempHome(
       (home) =>
