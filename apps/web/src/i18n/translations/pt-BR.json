@@ -22607,5 +22607,10 @@
   "2e20f48aff40b8de": "Com duas máquinas votantes, a máquina sempre ligada pode continuar gravando sozinha. A outra máquina precisa do voto dela para gravar.",
   "083fe854f2d4d493": "As duas máquinas precisam confirmar a máquina sempre ligada para que ela possa gravar sozinha.",
   "3635c42eebe69486": "Uma máquina precisa dos votos da maioria das máquinas votantes para gravar. A máquina sempre ligada recebe a cópia primeiro.",
-  "ac07584e401ef82e": "O chat pela CLI de assinatura roda na máquina ativa da Tess. Para executá-lo em outra máquina, configure um modelo via API."
+  "ac07584e401ef82e": "O chat pela CLI de assinatura roda na máquina ativa da Tess. Para executá-lo em outra máquina, configure um modelo via API.",
+  "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
+  "e67a0002ce22b987": "No subscription usage source is available.",
+  "f67e3456378d8df2": "Agent is unavailable on this environment.",
+  "12cfe90504e54c45": "Entre neste agente para ver os limites de uso.",
+  "a09e365251e9cc30": "Não foi possível confirmar o login deste agente."
 }

@@ -11658,5 +11658,10 @@
   "729aee320c60dae6": "모두 숨기기",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "채팅의 도구 호출",
-  "8d545d54c0a9e950": "에이전트가 실행하는 명령, 편집, 검색을 숨깁니다. 성공한 항목 숨기기는 실패를 남겨 둡니다. Zen은 최종 답변만 표시합니다. 승인, 질문, 오류는 항상 표시됩니다."
+  "8d545d54c0a9e950": "에이전트가 실행하는 명령, 편집, 검색을 숨깁니다. 성공한 항목 숨기기는 실패를 남겨 둡니다. Zen은 최종 답변만 표시합니다. 승인, 질문, 오류는 항상 표시됩니다.",
+  "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
+  "e67a0002ce22b987": "No subscription usage source is available.",
+  "f67e3456378d8df2": "Agent is unavailable on this environment.",
+  "12cfe90504e54c45": "이 에이전트에 로그인하면 사용량 한도를 확인할 수 있습니다.",
+  "a09e365251e9cc30": "이 에이전트의 로그인 상태를 확인할 수 없습니다."
 }
