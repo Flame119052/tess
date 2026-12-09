@@ -13,10 +13,7 @@ concurrency:
 
 jobs:
   sync:
-    if: >-
-      github.repository == 'Flame119052/tess' &&
-      (github.ref == 'refs/heads/main' ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/fix/sync-agent-daily'))
+    if: github.repository == 'Flame119052/tess' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     permissions:
