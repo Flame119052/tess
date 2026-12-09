@@ -39,7 +39,7 @@ describe("onboarding settings wiring", () => {
 
   it("accepts the private and cloud voice tier choices", () => {
     for (const tier of ["local-low", "cloud-expressive"] as const) {
-      const decoded = decodeServerPatch(voiceChoice(tier));
+      const decoded = decodeUnknownServerPatch(voiceChoice(tier));
       expect(decoded.ttsOutputTier).toBe(tier);
       expect(decoded.tessAutoSpeakResponses).toBe(true);
     }
