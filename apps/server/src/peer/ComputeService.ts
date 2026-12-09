@@ -1,5 +1,6 @@
 import { type ComputeLandedResult, type ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -8,6 +9,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
+import * as HandoffGit from "./handoff/HandoffGit.ts";
 
 /**
  * A compute fork on the machine running it: its thread, worktree, base
@@ -60,6 +62,24 @@ export class ComputeService extends Context.Service<
     /** The host-side record of a landed result, when this machine landed it. */
     readonly landed: (resultId: string) => Effect.Effect<Option.Option<ComputeLandedResult>>;
     readonly recordLanded: (landed: ComputeLandedResult) => Effect.Effect<void>;
+    /**
+     * Lands one result bundle in this environment's checkout: the branch
+     * moves to the snapshot, and the landed record the delegating task's
+     * follower reads is written. Idempotent on the result id.
+     */
+    readonly landOnHost: (input: {
+      readonly repoRoot: string;
+      readonly bundlePath: string;
+      readonly resultId: string;
+      readonly branch: string;
+      readonly tip: string;
+      readonly snapshot: string;
+      readonly status: ComputeLandedResult["status"];
+      readonly summary: string;
+    }) => Effect.Effect<
+      { readonly branch: string; readonly alreadyLanded: boolean },
+      HandoffGit.HandoffGitError
+    >;
   }
 >()("t3/peer/ComputeService") {}
 
@@ -136,6 +156,36 @@ const make = Effect.gen(function* () {
       .pipe(Effect.ignore);
   });
 
+  const handoffGit = yield* Effect.serviceOption(HandoffGit.HandoffGit);
+
+  const landOnHost: ComputeService["Service"]["landOnHost"] = Effect.fn(
+    "ComputeService.landOnHost",
+  )(function* (input) {
+    if (Option.isNone(handoffGit)) {
+      return yield* new HandoffGit.HandoffGitStepError({
+        step: "land",
+        detail: "Landing a compute result is not available on this machine.",
+      });
+    }
+    const landedResult = yield* handoffGit.value.landBundle({
+      repoRoot: input.repoRoot,
+      bundlePath: input.bundlePath,
+      branch: input.branch,
+      tip: input.tip,
+      snapshot: input.snapshot,
+    });
+    yield* recordLanded({
+      resultId: input.resultId,
+      branch: input.branch,
+      tip: input.tip,
+      snapshot: input.snapshot,
+      status: input.status,
+      summary: input.summary,
+      landedAt: DateTime.formatIso(yield* DateTime.now),
+    });
+    return landedResult;
+  });
+
   return ComputeService.of({
     registerFork,
     forkByThread,
@@ -143,6 +193,7 @@ const make = Effect.gen(function* () {
     removeFork,
     landed,
     recordLanded,
+    landOnHost,
   });
 });
 

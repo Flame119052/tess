@@ -2,6 +2,8 @@ import { McpAttachmentInput } from "../attachment/input.ts";
 import {
   clampedPositiveInt,
   ComputeFork,
+  ComputeLandInput,
+  ComputeLandResult,
   NonNegativeInt,
   ModelSelection,
   TrimmedNonEmptyString,
@@ -225,9 +227,27 @@ const ThreadImportTool = Tool.make("t3_thread_import", {
   // A linked environment's handoff calls this; nothing else is offered it.
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
 
+const ComputeLandTool = Tool.make("t3_compute_land", {
+  ...shared,
+  description:
+    "Land a finished compute result from a linked environment: its bundle becomes `resultBranch` in the project with its repository. The same result lands once; a retry reports `alreadyLanded`. Only a linked environment landing its own result may call this.",
+  parameters: ComputeLandInput,
+  success: ComputeLandResult,
+  dependencies: [
+    ...shared.dependencies,
+    ServerConfig.ServerConfig,
+    FileSystem.FileSystem,
+    HandoffImport.HandoffImport,
+  ],
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
+
 export const ProjectToolkit = Toolkit.make(
   ThreadLaunchTool,
   ThreadImportTool,
+  ComputeLandTool,
   ProjectListTool,
   ProjectReadTool,
   ProjectCreateTool,

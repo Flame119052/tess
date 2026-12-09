@@ -24,6 +24,14 @@ import * as ThreadImportService from "../../../orchestration-v2/ThreadImportServ
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
 import * as ComputeService from "../../../peer/ComputeService.ts";
+import * as RepositoryIdentityResolver from "../../../project/RepositoryIdentityResolver.ts";
+import * as PendingUploadOwners from "../../../assets/PendingUploadOwners.ts";
+import { deletePendingAttachment } from "../../../assets/AttachmentUpload.ts";
+import {
+  parseThreadSegmentFromAttachmentId,
+  resolveAttachmentPathById,
+} from "../../../attachmentStore.ts";
+import * as ServerConfig from "../../../config.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
 import * as Project from "../../../project/ProjectService.ts";
@@ -730,6 +738,134 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       }),
     // A moved thread carries the link that moved it, like a launch.
     "stamped",
+  ),
+  t3_compute_land: McpToolAccess.writes(
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        if (scope.client?.linked !== true)
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Only a linked environment landing its compute result here can call this.",
+          });
+        if (parseThreadSegmentFromAttachmentId(input.attachmentId) !== "pending") {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "The bundle must be a pending upload from t3_attachment_prepare_upload.",
+          });
+        }
+        const config = yield* ServerConfig.ServerConfig;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const owners = yield* Effect.serviceOption(PendingUploadOwners.PendingUploadOwners);
+        if (
+          Option.isSome(owners) &&
+          !owners.value.owns(input.attachmentId, McpInvocationContext.pendingUploadOwner(scope))
+        ) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Only the caller that prepared a pending upload can land it.",
+          });
+        }
+        const bundlePath = resolveAttachmentPathById({
+          attachmentsDir: config.attachmentsDir,
+          attachmentId: input.attachmentId,
+        });
+        if (bundlePath === null) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "The result bundle upload was not found. Send it again.",
+          });
+        }
+        if (input.repositoryKey === null) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "The result names no repository, so its project here cannot be found.",
+          });
+        }
+        const projects = yield* access;
+        const identities = yield* Effect.serviceOption(
+          RepositoryIdentityResolver.RepositoryIdentityResolver,
+        );
+        const matches: Array<ProjectRecord> = [];
+        let cursor = 0;
+        while (true) {
+          const page = yield* projects
+            .listPage({ cursor, limit: 100 })
+            .pipe(Effect.mapError(unavailable));
+          for (const project of page.projects) {
+            const key =
+              project.repositoryIdentity?.canonicalKey ??
+              (Option.isSome(identities)
+                ? (yield* identities.value
+                    .resolve(project.workspaceRoot)
+                    .pipe(Effect.orElseSucceed(() => null)))?.canonicalKey
+                : undefined);
+            if (key === input.repositoryKey) matches.push(project);
+          }
+          if (page.nextCursor === null) break;
+          cursor = page.nextCursor;
+        }
+        if (matches.length !== 1) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              matches.length === 0
+                ? `No project here has this repository (${input.repositoryKey}). The result stays pending there until it does.`
+                : "Several projects here have this repository. The result stays pending there until one is removed or renamed.",
+          });
+        }
+        const project = matches[0]!;
+        const compute = yield* Effect.serviceOption(ComputeService.ComputeService).pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () =>
+                Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: "Landing compute results is not available on this machine.",
+                  }),
+                ),
+              onSome: Effect.succeed,
+            }),
+          ),
+        );
+        const cleanupUpload = deletePendingAttachment(input.attachmentId).pipe(
+          Effect.provideService(ServerConfig.ServerConfig, config),
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.ignore,
+          Effect.andThen(
+            Option.isSome(owners) ? owners.value.forget(input.attachmentId) : Effect.void,
+          ),
+        );
+        const landed = yield* compute
+          .landOnHost({
+            repoRoot: project.workspaceRoot,
+            bundlePath,
+            resultId: input.resultId,
+            branch: input.resultBranch,
+            tip: input.tip,
+            snapshot: input.snapshot,
+            status: input.status,
+            summary: input.summary,
+          })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: `Could not land the result on ${input.resultBranch}: ${error.message}`,
+                }),
+            ),
+            Effect.ensuring(cleanupUpload),
+          );
+        return {
+          resultId: input.resultId,
+          branch: landed.branch,
+          tip: input.tip,
+          alreadyLanded: landed.alreadyLanded,
+        };
+      }),
+    { linkedCallers: "allowed" },
   ),
   t3_project_list: McpToolAccess.reads((input) =>
     Effect.gen(function* () {

@@ -193,6 +193,27 @@ export class HandoffGit extends Context.Service<
       { readonly branch: string; readonly undo: Effect.Effect<void> },
       HandoffGitError
     >;
+    /**
+     * Lands a result bundle on `branch` at `snapshot`: fetches the snapshot
+     * (a child of `tip`) and moves the branch only forward to it. Landing
+     * the same result again reports `alreadyLanded` and moves nothing.
+     */
+    readonly landBundle: (input: {
+      readonly repoRoot: string;
+      readonly bundlePath: string;
+      readonly branch: string;
+      readonly tip: string;
+      readonly snapshot: string;
+    }) => Effect.Effect<
+      { readonly branch: string; readonly alreadyLanded: boolean },
+      HandoffGitError
+    >;
+    /** Removes a compute worktree and its branch; missing pieces are fine. */
+    readonly removeComputeWorktree: (input: {
+      readonly repoRoot: string;
+      readonly worktreePath: string;
+      readonly branch: string;
+    }) => Effect.Effect<void, HandoffGitError>;
   }
 >()("t3/peer/handoff/HandoffGit") {}
 
@@ -1923,7 +1944,117 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return HandoffGit.of({ pack, apply, packCommit, applyCommit });
+  const landBundle: HandoffGit["Service"]["landBundle"] = Effect.fn("HandoffGit.landBundle")(
+    function* (input) {
+      const fetched = `refs/t3code/compute-land/${input.snapshot}`;
+      const repoRoot = yield* outPath(input.repoRoot, ["rev-parse", "--show-toplevel"]);
+      const resolvedCommonDir = yield* outPath(repoRoot, [
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-common-dir",
+      ]);
+      const hookDisables = yield* readConfiguredHookDisables(repoRoot);
+      const noHooksEnv = withGitConfigs(
+        {},
+        [
+          ["core.hooksPath", "/dev/null"],
+          ["submodule.recurse", "false"],
+          ...HOOK_EVENT_DISABLES,
+          ...hookDisables,
+        ],
+        hostPlatform,
+      );
+      if (!(yield* ok(repoRoot, ["bundle", "verify", input.bundlePath]))) {
+        yield* git(
+          repoRoot,
+          [...NO_HOOKS_ARGS, "fetch", "--quiet", "--no-recurse-submodules", "origin"],
+          { allowNonZeroExit: true, env: noHooksEnv },
+        );
+        if (!(yield* ok(repoRoot, ["bundle", "verify", input.bundlePath]))) {
+          return yield* new HandoffMissingBaseError();
+        }
+      }
+      return yield* Effect.gen(function* () {
+        yield* git(
+          repoRoot,
+          [
+            ...NO_HOOKS_ARGS,
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-recurse-submodules",
+            input.bundlePath,
+            `${input.snapshot}:${fetched}`,
+          ],
+          { env: noHooksEnv },
+        );
+        if ((yield* out(repoRoot, ["rev-parse", fetched])) !== input.snapshot) {
+          return yield* new HandoffGitStepError({
+            step: "fetch",
+            detail: "The bundle does not hold the snapshot it was sent with.",
+          });
+        }
+        const lineage = yield* out(repoRoot, ["rev-list", "--parents", "-n", "1", fetched]);
+        if (lineage !== `${input.snapshot} ${input.tip}`) {
+          return yield* new HandoffGitStepError({
+            step: "fetch",
+            detail: "The snapshot was not made on the commit it was sent with.",
+          });
+        }
+        const branchRef = `refs/heads/${input.branch}`;
+        const alreadyLanded = yield* repoLocks.withLock(
+          resolvedCommonDir,
+          Effect.gen(function* () {
+            const existing = yield* git(repoRoot, ["rev-parse", "--verify", "--quiet", branchRef], {
+              allowNonZeroExit: true,
+            });
+            if (existing.exitCode === 0) {
+              const current = existing.stdout.trim();
+              if (current === input.snapshot) return true;
+              if (
+                !(yield* ok(repoRoot, ["merge-base", "--is-ancestor", current, input.snapshot]))
+              ) {
+                return yield* new HandoffBranchDivergedError({ branch: input.branch });
+              }
+              yield* git(
+                repoRoot,
+                [...NO_HOOKS_ARGS, "update-ref", branchRef, input.snapshot, current],
+                {
+                  env: noHooksEnv,
+                },
+              );
+              return false;
+            }
+            yield* git(repoRoot, [...NO_HOOKS_ARGS, "update-ref", branchRef, input.snapshot, ""], {
+              env: noHooksEnv,
+            });
+            return false;
+          }),
+        );
+        return { branch: input.branch, alreadyLanded };
+      }).pipe(
+        Effect.ensuring(
+          git(repoRoot, [...NO_HOOKS_ARGS, "update-ref", "-d", fetched], {
+            env: noHooksEnv,
+          }).pipe(Effect.ignore),
+        ),
+      );
+    },
+  );
+
+  const removeComputeWorktree: HandoffGit["Service"]["removeComputeWorktree"] = Effect.fn(
+    "HandoffGit.removeComputeWorktree",
+  )(function* (input) {
+    const repoRoot = yield* outPath(input.repoRoot, ["rev-parse", "--show-toplevel"]);
+    yield* git(repoRoot, [...NO_HOOKS_ARGS, "worktree", "remove", "--force", input.worktreePath], {
+      allowNonZeroExit: true,
+    }).pipe(Effect.ignore);
+    yield* git(repoRoot, [...NO_HOOKS_ARGS, "update-ref", "-d", `refs/heads/${input.branch}`], {
+      allowNonZeroExit: true,
+    }).pipe(Effect.ignore);
+  });
+
+  return HandoffGit.of({ pack, apply, packCommit, applyCommit, landBundle, removeComputeWorktree });
 });
 
 export const layer = Layer.effect(HandoffGit, make);

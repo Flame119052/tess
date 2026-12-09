@@ -1577,4 +1577,65 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
       }),
     ),
   );
+
+  it.effect("lands a result bundle on its branch once, forward only", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, box, outDir } = yield* repos;
+        yield* workOnLaptop(laptop);
+        // The laptop's worker commits its work, then packs the result: tip is
+        // that commit, snapshot the working tree on top of it.
+        yield* sh(laptop, ["commit", "--quiet", "-am", "worker: version 3"]);
+        const packed = yield* handoff.pack({ cwd: laptop, handoffId: "r1", outDir });
+
+        const landed = yield* handoff.landBundle({
+          repoRoot: box,
+          bundlePath: packed.bundlePath,
+          branch: "remote/laptop/r1",
+          tip: packed.tip,
+          snapshot: packed.snapshot,
+        });
+        assert.equal(landed.branch, "remote/laptop/r1");
+        assert.isFalse(landed.alreadyLanded);
+        assert.equal(yield* sh(box, ["rev-parse", "refs/heads/remote/laptop/r1"]), packed.snapshot);
+        assert.equal(
+          yield* sh(box, ["log", "-1", "--format=%s", "refs/heads/remote/laptop/r1"]),
+          "Tess handoff r1",
+        );
+        assert.equal(yield* sh(box, ["for-each-ref", "refs/t3code"]), "");
+
+        // The same result again lands once: reported, nothing moved.
+        const again = yield* handoff.landBundle({
+          repoRoot: box,
+          bundlePath: packed.bundlePath,
+          branch: "remote/laptop/r1",
+          tip: packed.tip,
+          snapshot: packed.snapshot,
+        });
+        assert.isTrue(again.alreadyLanded);
+        assert.equal(yield* sh(box, ["rev-parse", "refs/heads/remote/laptop/r1"]), packed.snapshot);
+
+        // A branch that moved elsewhere refuses instead of being overwritten.
+        yield* sh(box, ["checkout", "--quiet", "-B", "remote/laptop/r1", "main"]);
+        yield* fileSystem.writeFileString(path.join(box, "app.ts"), "export const version = 9;\n");
+        yield* sh(box, ["commit", "--quiet", "-am", "someone else"]);
+        const moved = yield* sh(box, ["rev-parse", "HEAD"]);
+        const refused = yield* handoff
+          .landBundle({
+            repoRoot: box,
+            bundlePath: packed.bundlePath,
+            branch: "remote/laptop/r1",
+            tip: packed.tip,
+            snapshot: packed.snapshot,
+          })
+          .pipe(Effect.result);
+        assert.isTrue(refused._tag === "Failure");
+        assert.equal(yield* sh(box, ["rev-parse", "refs/heads/remote/laptop/r1"]), moved);
+        assert.equal(yield* sh(box, ["for-each-ref", "refs/t3code"]), "");
+      }),
+    ),
+  );
 });
