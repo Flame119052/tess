@@ -1,12 +1,13 @@
 import { useEffect, useId, useState } from "react";
 import { T, useGT } from "gt-react";
-import { RefreshCwIcon } from "lucide-react";
+import { CheckIcon, MinusIcon, RefreshCwIcon, XIcon } from "lucide-react";
 
 import { tessEntityMachineReady } from "@t3tools/contracts";
 import type {
   TessEntityAuditEntry,
   TessEntityAuthStatus,
   TessEntityHost,
+  TessEntityHostPlatform,
   TessEntityStatus,
   TessEntityTailscaleNode,
 } from "@t3tools/contracts";
@@ -14,8 +15,11 @@ import type {
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
+import { Switch } from "../ui/switch";
+import { FoldedSettingsSection } from "./FoldedSettingsSection";
+import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { TessCallerDevicesSection } from "./TessCallerDevicesSection";
+import { formatWhen, friendlyMachineName, humanizeKey } from "./tessFriendly";
 
 const jsonHeaders = { "content-type": "application/json" };
 const post = async (path: string, body: unknown) => {
@@ -130,12 +134,12 @@ export function TessMachinesSettings() {
       });
       setPassword("");
       setTotpSecret("");
-      setAuthNotice(gt`Fallback password saved on Tess's active machine.`);
+      setAuthNotice(gt`Backup password saved.`);
     });
 
   const setupPasskey = () =>
     act(async () => {
-      if (!window.PublicKeyCredential) throw new Error("This browser does not support passkeys.");
+      if (!window.PublicKeyCredential) throw new Error(gt`This browser does not support passkeys.`);
       const challenge = await post("/api/tess/entity/auth/challenge", {
         action: "tess-entity-auth-register",
       });
@@ -158,7 +162,7 @@ export function TessMachinesSettings() {
           attestation: "none",
         },
       })) as PublicKeyCredential | null;
-      if (credential === null) throw new Error("Passkey registration was cancelled.");
+      if (credential === null) throw new Error(gt`Passkey setup was cancelled.`);
       const response = credential.response as AuthenticatorAttestationResponse;
       await post("/api/tess/entity/auth/register", {
         challengeId: challenge.challengeId,
@@ -172,14 +176,14 @@ export function TessMachinesSettings() {
       });
       setAuthNotice(
         relyingPartyId.endsWith(".ts.net")
-          ? gt`Passkey registered for this tailnet. Test passkey is ready.`
-          : gt`Passkey registered for this exact address. To use one passkey across machines, open Tess at her Tailscale machine address and register there.`,
+          ? gt`Passkey saved. Use Test passkey to check it.`
+          : gt`Passkey saved for this address only. To use it on every machine, open Tess from her Tailscale address and set it up again there.`,
       );
     });
 
   const testPasskey = () =>
     act(async () => {
-      if (!window.PublicKeyCredential) throw new Error("This browser does not support passkeys.");
+      if (!window.PublicKeyCredential) throw new Error(gt`This browser does not support passkeys.`);
       const challenge = await post("/api/tess/entity/auth/challenge", {
         action: "tess-entity-auth-test",
       });
@@ -191,7 +195,7 @@ export function TessMachinesSettings() {
           userVerification: "required",
         },
       })) as PublicKeyCredential | null;
-      if (credential === null) throw new Error("Passkey verification was cancelled.");
+      if (credential === null) throw new Error(gt`Passkey check was cancelled.`);
       const response = credential.response as AuthenticatorAssertionResponse;
       const verified = (await post("/api/tess/entity/auth/verify", {
         challengeId: challenge.challengeId,
@@ -205,9 +209,9 @@ export function TessMachinesSettings() {
         },
       })) as { approved?: boolean; refusal?: string | null };
       if (verified.approved !== true) {
-        throw new Error(verified.refusal ?? "The passkey was not approved.");
+        throw new Error(verified.refusal ?? gt`The passkey was not approved.`);
       }
-      setAuthNotice(gt`Passkey verified on Tess's active machine.`);
+      setAuthNotice(gt`Passkey works.`);
     });
 
   const pairNode = (node: TessEntityTailscaleNode) =>
@@ -242,7 +246,7 @@ export function TessMachinesSettings() {
               kind: "code",
               message:
                 payload.message ??
-                gt`Open Connections on the other computer, copy its pairing code, and enter it here.`,
+                gt`On the other computer, open Settings, then Connections, and copy its pairing code.`,
             },
           }));
           return;
@@ -254,7 +258,7 @@ export function TessMachinesSettings() {
               kind: "install",
               message:
                 payload.install?.message ??
-                gt`Tess is not answering on that computer. Install and start Tess there, then pair again.`,
+                gt`Tess isn't running on that computer. Install and open Tess there, then try again.`,
               ...(payload.install?.downloadUrl !== undefined
                 ? { downloadUrl: payload.install.downloadUrl }
                 : {}),
@@ -278,21 +282,75 @@ export function TessMachinesSettings() {
   const failoverHostId = status?.policy?.failoverHostId ?? null;
   const failoverHost =
     failoverHostId === null ? undefined : hosts.find((host) => host.hostId === failoverHostId);
+  const capabilityLabels: Record<keyof TessEntityHost["capabilities"], string> = {
+    microphone: gt`Microphone`,
+    camera: gt`Camera`,
+    screen: gt`Screen`,
+    touchId: gt`Touch ID`,
+    localModels: gt`Local models`,
+    foregroundComputerControl: gt`Computer control`,
+    backgroundWorkspace: gt`Hidden workspace`,
+    visibleBrowser: gt`Your browser`,
+    headlessBrowser: gt`Private browser`,
+    workers: gt`Coding agents`,
+  };
+  const installStateLabels: Record<NonNullable<TessEntityHost["installState"]>, string> = {
+    unknown: gt`Status unknown`,
+    not_installed: gt`Tess not installed`,
+    install_offered: gt`Install offered`,
+    installed: gt`Tess installed`,
+    paired: gt`Paired`,
+    excluded: gt`Excluded`,
+  };
+  const platformLabels: Record<TessEntityHostPlatform, string> = {
+    macos: gt`Mac`,
+    windows: gt`Windows computer`,
+    linux: gt`Linux machine`,
+    server: gt`Server`,
+    box: gt`Cloud box`,
+    phone_or_tablet: gt`Phone or tablet`,
+    unknown: gt`Computer`,
+  };
+  const auditEventLabels: Record<string, string> = {
+    device_key_enrolled: gt`Computer registered`,
+    pairing_requested: gt`Pairing requested`,
+    pairing_rejected: gt`Pairing refused`,
+    peer_link_created: gt`Computers linked`,
+    reverse_pairing_rejected: gt`Pairing refused from the other side`,
+    reverse_peer_link_created: gt`Link confirmed by the other computer`,
+    pairing_completed: gt`Pairing finished`,
+  };
+  const machineNameLabels = {
+    mac: platformLabels.macos,
+    windows: platformLabels.windows,
+    linux: platformLabels.linux,
+    server: platformLabels.server,
+    box: platformLabels.box,
+    phone: platformLabels.phone_or_tablet,
+    fallback: platformLabels.unknown,
+  };
+  const hostName = (host: TessEntityHost) => friendlyMachineName(host, nodes, machineNameLabels);
   const capabilityNames = (host: TessEntityHost) =>
-    Object.entries(host.capabilities)
-      .filter(([, enabled]) => enabled)
-      .map(([name]) => name)
+    (Object.keys(capabilityLabels) as Array<keyof typeof capabilityLabels>)
+      .filter((name) => host.capabilities[name])
+      .map((name) => capabilityLabels[name])
       .join(", ");
+  const yesNo = (ok: boolean) =>
+    ok ? (
+      <CheckIcon aria-label={gt`Yes`} className="inline size-3.5 text-success" />
+    ) : (
+      <XIcon aria-label={gt`No`} className="inline size-3.5 text-destructive" />
+    );
 
   return (
     <SettingsPageContainer>
       <div className="flex items-center justify-between gap-3">
         <div>
           <h1 className="text-lg font-semibold">
-            <T>Tess machines</T>
+            <T>Machines</T>
           </h1>
           <p className="text-sm text-muted-foreground">
-            <T>Tailnet ownership, pairing, load-aware movement, and fallback authentication.</T>
+            <T>Choose which computers Tess can live on, and how she moves between them.</T>
           </p>
         </div>
         <Button size="sm" variant="outline" disabled={busy} onClick={() => void act(refresh)}>
@@ -310,186 +368,376 @@ export function TessMachinesSettings() {
           role="status"
           className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm"
         >
-          {gt`Tess could not sync her state. She will retry. ${{ detail: status.heartbeatError }}`}
+          {gt`Tess couldn't sync across your machines. She'll try again.`}
         </div>
       ) : null}
 
-      <SettingsSection title={gt`Automatic behavior`}>
-        <div className="flex flex-wrap gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={status?.policy?.autoMoveEnabled ?? true}
-                disabled={busy || status === null}
-                aria-describedby={moveReadinessId}
-                onChange={(event) =>
-                  void act(() =>
-                    post("/api/tess/entity/policy", { autoMoveEnabled: event.target.checked }),
-                  )
-                }
-              />
-              <T>Move away from heavily loaded machines automatically</T>
-            </label>
-            <Badge variant="warning" size="sm" id={moveReadinessId}>
-              {notReadyYet}
-            </Badge>
-          </div>
-          <label className="flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={status?.policy?.shutdownGuardEnabled ?? true}
-              disabled={busy || status === null}
-              onChange={(event) =>
-                void act(() =>
-                  post("/api/tess/entity/policy", { shutdownGuardEnabled: event.target.checked }),
-                )
-              }
-            />
-            <T>Delay shutdown while Tess is active</T>
-          </label>
-        </div>
-        <div className="mt-4 max-w-xl">
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="text-sm font-medium" htmlFor="tess-failover-box">
-              <T>Always-on failover box</T>
-            </label>
-            <Badge variant="warning" size="sm" id={failoverReadinessId}>
-              {notReadyYet}
-            </Badge>
-          </div>
-          <select
-            id="tess-failover-box"
-            aria-describedby={failoverReadinessId}
-            className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
-            value={status?.policy?.failoverHostId ?? ""}
-            disabled={busy || status === null}
-            onChange={(event) =>
-              void act(() =>
-                post("/api/tess/entity/policy", {
-                  failoverHostId: event.target.value === "" ? null : event.target.value,
-                }),
-              )
-            }
-          >
-            <option value="">{gt`No dedicated failover box`}</option>
-            {failoverCandidates.map((host) => (
-              <option key={host.hostId} value={host.hostId}>
-                {host.label}
-              </option>
-            ))}
-          </select>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {status?.leaseRule === "preferred"
-              ? gt`With two voting machines, the always-on box can keep writing by itself. The other machine needs its vote to write.`
-              : status?.leaseRule === "confirming_preferred"
-                ? gt`Both machines must confirm the always-on box before it can write by itself.`
-                : gt`A machine needs votes from a majority of the voting machines to write. The always-on box receives its copy first.`}
-          </p>
-          {failoverHost === undefined ? null : (
-            <p className="mt-1 text-xs text-muted-foreground">
-              {failoverHost.lastStateSyncAt
-                ? gt`Last synced ${{ time: new Date(failoverHost.lastStateSyncAt).toLocaleString() }}`
-                : gt`Not synced yet`}
-            </p>
-          )}
-        </div>
-        <p className="mt-2 text-xs text-muted-foreground">
-          <T>Automatic moves never start while Tess is actively replying. Pins always win.</T>
-        </p>
-        <p className="mt-1 text-xs text-muted-foreground">
-          <T>
-            Shutdown guarantees: macOS can delay termination and show the Tess handoff prompt, but
-            the user or OS can still force quit. Windows can be asked to wait at query-session-end
-            and shows Tess as the blocking app; Electron cannot provide Tess's custom block reason,
-            and Windows may force the session closed. Linux uses a best-effort inhibitor where the
-            desktop honors it. No operating system guarantees a graceful handoff.
-          </T>
-        </p>
+      <SettingsSection
+        title={gt`Your machines`}
+        description={gt`Tess lives on one machine at a time. Pin her to keep her on one.`}
+      >
+        {hosts.length === 0 ? (
+          <SettingsRow
+            title={gt`No machines yet`}
+            description={gt`Pair a computer from the Tailscale list below to let Tess move there.`}
+          />
+        ) : null}
+        {hosts.map((host) => {
+          const active = status?.activeHostId === host.hostId;
+          const pinned = status?.pin.hostId === host.hostId;
+          const ready = tessEntityMachineReady(host.machineSetup);
+          const abilities = capabilityNames(host);
+          const setupLabel = ready
+            ? gt`Ready for Tess`
+            : host.machineSetup?.state === "setting_up"
+              ? gt`Setting up`
+              : host.machineSetup?.state === "setup_failed"
+                ? gt`Setup failed`
+                : gt`Not set up`;
+          return (
+            <div key={host.hostId} className="space-y-3 px-3 py-3 sm:px-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-medium">{hostName(host)}</span>
+                {active ? (
+                  <Badge variant="success" size="sm">
+                    <T>Tess is here</T>
+                  </Badge>
+                ) : null}
+                {pinned ? (
+                  <Badge variant="secondary" size="sm">
+                    <T>Pinned</T>
+                  </Badge>
+                ) : null}
+                <Badge variant={host.reachable ? "outline" : "warning"} size="sm">
+                  {host.reachable ? gt`Online` : gt`Offline`}
+                </Badge>
+                <Badge
+                  variant={
+                    ready
+                      ? "success"
+                      : host.machineSetup?.state === "setup_failed"
+                        ? "error"
+                        : "outline"
+                  }
+                  size="sm"
+                >
+                  {setupLabel}
+                </Badge>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {abilities ? gt`Can use: ${{ abilities }}` : gt`No special abilities`}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    aria-describedby={moveReadinessId}
+                    disabled={busy || active || !host.reachable || !ready}
+                    onClick={() =>
+                      void act(() => post("/api/tess/entity/move", { targetHostId: host.hostId }))
+                    }
+                  >
+                    {status?.localHostId === host.hostId ? (
+                      <T>Bring Tess back here</T>
+                    ) : (
+                      <T>Move here</T>
+                    )}
+                  </Button>
+                  <Badge variant="warning" size="sm" aria-hidden="true">
+                    {notReadyYet}
+                  </Badge>
+                </span>
+                {host.machineSetup?.approved === true ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => void setHostApproval(host, false)}
+                  >
+                    <T>Stop using</T>
+                  </Button>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy || (!host.reachable && status?.localHostId !== host.hostId)}
+                    onClick={() => void setHostApproval(host, true)}
+                  >
+                    <T>Approve and set up</T>
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() =>
+                    void act(() =>
+                      post("/api/tess/entity/pin", { hostId: pinned ? null : host.hostId }),
+                    )
+                  }
+                >
+                  {pinned ? <T>Unpin</T> : <T>Pin here</T>}
+                </Button>
+              </div>
+              {host.machineSetup?.detail ? (
+                <p className="text-xs text-muted-foreground">{host.machineSetup.detail}</p>
+              ) : null}
+              <details className="group text-xs text-muted-foreground">
+                <summary className="cursor-pointer select-none outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                  <T>Details</T>
+                </summary>
+                <div className="mt-2 space-y-2 rounded-lg bg-muted/40 p-3">
+                  <div className="flex flex-wrap gap-x-4 gap-y-1">
+                    <span>
+                      <T>Processor</T>:{" "}
+                      {host.resources ? `${host.resources.cpuPercent.toFixed(0)}%` : gt`unknown`}
+                    </span>
+                    <span>
+                      <T>Memory</T>:{" "}
+                      {host.resources ? `${host.resources.memoryPercent.toFixed(0)}%` : gt`unknown`}
+                    </span>
+                    <span>
+                      {host.platform ? platformLabels[host.platform] : platformLabels.unknown}
+                    </span>
+                    <span>{installStateLabels[host.installState ?? "paired"]}</span>
+                    <span>
+                      {host.voter === false
+                        ? gt`Doesn't take part in backup decisions`
+                        : gt`Takes part in backup decisions`}
+                    </span>
+                    {host.lastSeenAt ? (
+                      <span>{gt`Last seen ${{ time: formatWhen(host.lastSeenAt) }}`}</span>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1">
+                    <span>
+                      <T>Tess installed</T> {yesNo(host.machineSetup?.installed === true)}
+                    </span>
+                    <span>
+                      <T>Up to date</T> {yesNo(host.machineSetup?.versionCompatible === true)}
+                    </span>
+                    <span>
+                      <T>Workspace ready</T> {yesNo(host.machineSetup?.homeCreated === true)}
+                    </span>
+                  </div>
+                  <div>
+                    <T>Local models</T>:{" "}
+                    {host.machineSetup
+                      ? host.machineSetup.models
+                          .filter((model) => model.installed)
+                          .map((model) => model.label)
+                          .join(", ") || gt`none`
+                      : gt`unknown`}
+                  </div>
+                  <div>
+                    <T>Voices</T>:{" "}
+                    {host.machineSetup
+                      ? host.machineSetup.ttsTiers
+                          .map(
+                            (tier) => `${tier.label} (${tier.ready ? gt`ready` : gt`not ready`})`,
+                          )
+                          .join(", ") || gt`unknown`
+                      : gt`unknown`}
+                  </div>
+                  {host.machineSetup?.steps.some((step) => step.state !== "pending") ? (
+                    <div className="grid gap-1 md:grid-cols-2">
+                      {host.machineSetup.steps.map((step) => (
+                        <div key={step.id} className="flex items-center gap-2">
+                          {step.state === "completed" ? (
+                            <CheckIcon aria-hidden className="size-3.5 text-success" />
+                          ) : step.state === "failed" ? (
+                            <XIcon aria-hidden className="size-3.5 text-destructive" />
+                          ) : (
+                            <MinusIcon aria-hidden className="size-3.5" />
+                          )}
+                          <span>{step.label}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              </details>
+            </div>
+          );
+        })}
       </SettingsSection>
 
-      <SettingsSection title={gt`Tailscale`}>
-        <div className="mb-3 flex items-center gap-3 text-sm">
-          <span>{tailscaleConnected ? <T>Connected</T> : <T>Unavailable</T>}</span>
-          {tailscaleConnected === false ? (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() =>
-                void act(async () => {
-                  const result = await post("/api/tess/entity/tailscale/connect", {});
-                  setTailscaleConnected(result.connected);
-                  setNodes(result.nodes);
-                })
+      <SettingsSection
+        title={gt`Moving between machines`}
+        description={gt`Tess never moves while she's replying, and a pinned machine always wins.`}
+      >
+        <SettingsRow
+          title={gt`Move away from busy computers automatically`}
+          control={
+            <span className="flex items-center gap-2">
+              <Badge variant="warning" size="sm" id={moveReadinessId}>
+                {notReadyYet}
+              </Badge>
+              <Switch
+                aria-label={gt`Move away from busy computers automatically`}
+                aria-describedby={moveReadinessId}
+                checked={status?.policy?.autoMoveEnabled ?? true}
+                disabled={busy || status === null}
+                onCheckedChange={(checked) =>
+                  void act(() => post("/api/tess/entity/policy", { autoMoveEnabled: checked }))
+                }
+              />
+            </span>
+          }
+        />
+        <SettingsRow
+          title={gt`Hold off shutdown while Tess is busy`}
+          description={gt`Your computer is asked to wait while Tess finishes moving. If it shuts down anyway, she saves her place first.`}
+          control={
+            <Switch
+              aria-label={gt`Hold off shutdown while Tess is busy`}
+              checked={status?.policy?.shutdownGuardEnabled ?? true}
+              disabled={busy || status === null}
+              onCheckedChange={(checked) =>
+                void act(() => post("/api/tess/entity/policy", { shutdownGuardEnabled: checked }))
               }
-            >
-              <T>Connect to Tailscale</T>
-            </Button>
-          ) : null}
-        </div>
-        <div className="space-y-2">
-          {nodes.map((node) => {
-            const paired = knownNodeIds.has(node.nodeId);
-            const notice = pairingNotices[node.nodeId];
-            return (
-              <div key={node.nodeId} className="rounded-md border p-3 text-sm">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="font-medium">{node.hostName}</div>
-                    <div className="text-xs text-muted-foreground">
-                      {node.platform} · {node.online ? gt`online` : gt`offline`} ·{" "}
-                      {node.addresses[0] ?? gt`no tailnet address`}
-                    </div>
+            />
+          }
+        />
+        <SettingsRow
+          title={<label htmlFor="tess-failover-box">{gt`Always-on machine`}</label>}
+          description={
+            <>
+              {status?.leaseRule === "preferred"
+                ? gt`With two machines, this one can save Tess's data on its own. The other needs its agreement.`
+                : status?.leaseRule === "confirming_preferred"
+                  ? gt`Both machines must agree before this one can save Tess's data on its own.`
+                  : gt`Most of your machines must agree before one can save Tess's data. This one gets each update first.`}
+              {failoverHost === undefined ? null : (
+                <>
+                  {" "}
+                  {failoverHost.lastStateSyncAt
+                    ? gt`Last synced ${{ time: formatWhen(failoverHost.lastStateSyncAt) }}.`
+                    : gt`Not synced yet.`}
+                </>
+              )}
+            </>
+          }
+          control={
+            <span className="flex flex-wrap items-center gap-2">
+              <Badge variant="warning" size="sm" id={failoverReadinessId}>
+                {notReadyYet}
+              </Badge>
+              <select
+                id="tess-failover-box"
+                aria-describedby={failoverReadinessId}
+                className="h-8 min-w-40 rounded-lg border border-input bg-background px-2.5 text-sm"
+                value={status?.policy?.failoverHostId ?? ""}
+                disabled={busy || status === null}
+                onChange={(event) =>
+                  void act(() =>
+                    post("/api/tess/entity/policy", {
+                      failoverHostId: event.target.value === "" ? null : event.target.value,
+                    }),
+                  )
+                }
+              >
+                <option value="">{gt`None`}</option>
+                {failoverCandidates.map((host) => (
+                  <option key={host.hostId} value={host.hostId}>
+                    {hostName(host)}
+                  </option>
+                ))}
+              </select>
+            </span>
+          }
+        />
+      </SettingsSection>
+
+      <SettingsSection
+        title={gt`Tailscale`}
+        description={gt`Computers on your private network. Pair one so Tess can move there.`}
+        headerAction={
+          tailscaleConnected === null ? null : tailscaleConnected ? (
+            <Badge variant="success" size="sm">
+              <T>Connected</T>
+            </Badge>
+          ) : (
+            <span className="flex items-center gap-2">
+              <Badge variant="outline" size="sm">
+                <T>Not connected</T>
+              </Badge>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() =>
+                  void act(async () => {
+                    const result = await post("/api/tess/entity/tailscale/connect", {});
+                    setTailscaleConnected(result.connected);
+                    setNodes(result.nodes);
+                  })
+                }
+              >
+                <T>Connect to Tailscale</T>
+              </Button>
+            </span>
+          )
+        }
+      >
+        {nodes.length === 0 ? (
+          <SettingsRow
+            title={
+              tailscaleConnected === false
+                ? gt`Tailscale isn't connected`
+                : gt`No other computers found`
+            }
+            description={
+              tailscaleConnected === false
+                ? gt`Connect Tailscale to see your other computers here.`
+                : gt`Turn on Tailscale on your other computers and they'll show up here.`
+            }
+          />
+        ) : null}
+        {nodes.map((node) => {
+          const paired = knownNodeIds.has(node.nodeId);
+          const notice = pairingNotices[node.nodeId];
+          return (
+            <div key={node.nodeId} className="px-3 py-3 text-sm sm:px-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="font-medium">{node.hostName}</div>
+                  <div className="text-xs text-muted-foreground">
+                    {platformLabels[node.platform]} · {node.online ? gt`Online` : gt`Offline`}
                   </div>
-                  {paired ? (
-                    <span className="text-xs text-muted-foreground">
-                      <T>Paired</T>
-                    </span>
-                  ) : node.online ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() => void pairNode(node)}
-                    >
-                      <T>Pair this machine</T>
-                    </Button>
-                  ) : (
-                    <span className="text-xs text-muted-foreground">
-                      <T>Offline</T>
-                    </span>
-                  )}
                 </div>
-                {!paired ? (
-                  <div className="mt-3 rounded-md bg-muted/50 p-3 text-xs text-muted-foreground">
-                    {!node.online ? (
-                      <div className="mb-3 rounded-md border bg-background p-2">
-                        <p>
-                          {gt`Install Tess on ${{ hostName: node.hostName }}: download Tess on that machine, install and start it there, then return here. Approving a machine installs or updates Tess there and downloads her local models.`}
-                        </p>
-                        <a
-                          className="underline"
-                          href="https://github.com/Flame119052/tess/releases"
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          <T>Download Tess for that machine</T>
-                        </a>
-                      </div>
-                    ) : null}
+                {paired ? (
+                  <Badge variant="success" size="sm">
+                    <T>Paired</T>
+                  </Badge>
+                ) : null}
+              </div>
+              {!paired ? (
+                <div className="mt-3 space-y-2 rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground">
+                  {!node.online ? (
                     <p>
-                      <T>
-                        Pairing is confirmed on both machines. On the other computer, open Tess's
-                        Connections settings or run `tess pair`, copy the pairing code, and enter it
-                        here. Approving a machine installs or updates Tess there and downloads her
-                        local models.
-                      </T>
+                      {gt`${{ hostName: node.hostName }} is offline. Turn it on, make sure Tess is installed, then pair it.`}{" "}
+                      <a
+                        className="underline"
+                        href="https://github.com/Flame119052/tess/releases"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        <T>Download Tess</T>
+                      </a>
                     </p>
-                    {node.online ? (
-                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                  ) : (
+                    <>
+                      <p>
+                        <T>
+                          On that computer, open Tess, then Settings, then Connections, and copy its
+                          pairing code. Paste it here.
+                        </T>
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
                         <input
-                          className="min-w-52 flex-1 rounded-md border bg-background px-2 py-1.5 text-sm text-foreground"
+                          className="h-8 min-w-52 flex-1 rounded-lg border border-input bg-background px-2.5 text-sm text-foreground"
                           value={pairingCodes[node.nodeId] ?? ""}
                           onChange={(event) =>
                             setPairingCodes((current) => ({
@@ -497,8 +745,8 @@ export function TessMachinesSettings() {
                               [node.nodeId]: event.target.value,
                             }))
                           }
-                          placeholder={gt`Pairing code from the other machine`}
-                          aria-label={gt`Pairing code from the other machine`}
+                          placeholder={gt`Pairing code`}
+                          aria-label={gt`Pairing code from the other computer`}
                         />
                         <Button
                           size="sm"
@@ -506,303 +754,130 @@ export function TessMachinesSettings() {
                           disabled={busy || !(pairingCodes[node.nodeId] ?? "").trim()}
                           onClick={() => void pairNode(node)}
                         >
-                          <T>Confirm both sides</T>
+                          <T>Pair</T>
                         </Button>
                       </div>
-                    ) : null}
-                    {notice ? (
-                      <div className="mt-2 text-xs">
-                        <p>{notice.message}</p>
-                        {notice.downloadUrl ? (
-                          <a
-                            className="underline"
-                            href={notice.downloadUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            <T>Download Tess for that machine</T>
-                          </a>
-                        ) : null}
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-            );
-          })}
-          {nodes.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              <T>No computers were returned by tailscale status.</T>
-            </p>
-          ) : null}
-        </div>
+                    </>
+                  )}
+                  {notice ? (
+                    <p>
+                      {notice.message}{" "}
+                      {notice.downloadUrl ? (
+                        <a
+                          className="underline"
+                          href={notice.downloadUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          <T>Download Tess</T>
+                        </a>
+                      ) : null}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
       </SettingsSection>
 
-      <SettingsSection title={gt`Machines`}>
-        <div className="space-y-2">
-          {hosts.map((host) => {
-            const active = status?.activeHostId === host.hostId;
-            const pinned = status?.pin.hostId === host.hostId;
-            return (
-              <div key={host.hostId} className="rounded-md border p-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium">{host.label}</span>
-                  {active ? (
-                    <span className="rounded bg-primary px-1.5 py-0.5 text-xs text-primary-foreground">
-                      <T>active</T>
-                    </span>
-                  ) : null}
-                  {pinned ? (
-                    <span className="rounded bg-secondary px-1.5 py-0.5 text-xs">
-                      <T>pinned</T>
-                    </span>
-                  ) : null}
-                  <span className="text-xs text-muted-foreground">
-                    {host.kind} · {host.reachable ? "reachable" : "unreachable"} · v
-                    {host.stateVersion}
-                  </span>
-                  <span className="ms-auto flex flex-wrap items-center gap-2">
-                    <span className="flex items-center gap-2">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        aria-describedby={moveReadinessId}
-                        disabled={
-                          busy ||
-                          active ||
-                          !host.reachable ||
-                          !tessEntityMachineReady(host.machineSetup)
-                        }
-                        onClick={() =>
-                          void act(() =>
-                            post("/api/tess/entity/move", { targetHostId: host.hostId }),
-                          )
-                        }
-                      >
-                        {status?.localHostId === host.hostId ? (
-                          <T>Bring Tess back here</T>
-                        ) : (
-                          <T>Move here</T>
-                        )}
-                      </Button>
-                      <Badge variant="warning" size="sm" aria-hidden="true">
-                        {notReadyYet}
-                      </Badge>
-                    </span>
-                    {host.machineSetup?.approved === true ? (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={busy}
-                        onClick={() => void setHostApproval(host, false)}
-                      >
-                        <T>Unapprove</T>
-                      </Button>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={busy || (!host.reachable && status?.localHostId !== host.hostId)}
-                        onClick={() => void setHostApproval(host, true)}
-                      >
-                        <T>Approve and set up</T>
-                      </Button>
-                    )}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={() =>
-                        void act(() =>
-                          post("/api/tess/entity/pin", { hostId: pinned ? null : host.hostId }),
-                        )
-                      }
-                    >
-                      {pinned ? <T>Unpin</T> : <T>Pin</T>}
-                    </Button>
-                  </span>
-                </div>
-                <div className="mt-2 grid gap-1 text-xs text-muted-foreground md:grid-cols-3">
-                  <span>
-                    <T>CPU</T>:{" "}
-                    {host.resources ? `${host.resources.cpuPercent.toFixed(0)}%` : gt`unknown`}
-                  </span>
-                  <span>
-                    <T>Memory</T>:{" "}
-                    {host.resources ? `${host.resources.memoryPercent.toFixed(0)}%` : gt`unknown`}
-                  </span>
-                  <span>
-                    <T>Load</T>: {host.resources ? host.resources.load1.toFixed(2) : gt`unknown`}
-                  </span>
-                </div>
-                <div className="mt-1 text-xs text-muted-foreground">
-                  {host.installState ?? gt`paired`} · {gt`voter`}{" "}
-                  {host.voter === false ? gt`no` : gt`yes`} ·{" "}
-                  {capabilityNames(host) || gt`no interactive devices`}
-                </div>
-                <div className="mt-3 rounded-md bg-muted/40 p-2 text-xs">
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                    <span className="font-medium">
-                      {tessEntityMachineReady(host.machineSetup) ? (
-                        <T>Ready for Tess</T>
-                      ) : host.machineSetup?.state === "setting_up" ? (
-                        <T>Setting up</T>
-                      ) : host.machineSetup?.state === "setup_failed" ? (
-                        <T>Setup failed</T>
-                      ) : (
-                        <T>Not approved</T>
-                      )}
-                    </span>
-                    <span>
-                      <T>Install</T>: {host.machineSetup?.installed ? gt`yes` : gt`no`}
-                    </span>
-                    <span>
-                      <T>Compatible</T>: {host.machineSetup?.versionCompatible ? gt`yes` : gt`no`}
-                    </span>
-                    <span>
-                      <T>Home</T>: {host.machineSetup?.homeCreated ? gt`yes` : gt`no`}
-                    </span>
-                    <span>
-                      <T>Models</T>:{" "}
-                      {host.machineSetup
-                        ? host.machineSetup.models
-                            .filter((model) => model.installed)
-                            .map((model) => model.label)
-                            .join(", ") || gt`none`
-                        : gt`unknown`}
-                    </span>
-                    <span>
-                      <T>TTS tiers</T>:{" "}
-                      {host.machineSetup
-                        ? host.machineSetup.ttsTiers
-                            .map(
-                              (tier) => `${tier.label}: ${tier.ready ? gt`ready` : gt`not ready`}`,
-                            )
-                            .join(", ") || gt`unknown`
-                        : gt`unknown`}
-                    </span>
-                  </div>
-                  {host.machineSetup?.steps.some((step) => step.state !== "pending") ? (
-                    <div className="mt-2 grid gap-1 md:grid-cols-2">
-                      {host.machineSetup.steps.map((step) => (
-                        <div key={step.id} className="flex items-center gap-2">
-                          <span
-                            className={
-                              step.state === "completed"
-                                ? "text-success"
-                                : step.state === "failed"
-                                  ? "text-destructive"
-                                  : "text-muted-foreground"
-                            }
-                          >
-                            {step.state === "completed" ? "✓" : step.state === "failed" ? "×" : "•"}
-                          </span>
-                          <span>{step.label}</span>
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
-                  {host.machineSetup?.detail ? (
-                    <p className="mt-2 text-muted-foreground">{host.machineSetup.detail}</p>
-                  ) : null}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </SettingsSection>
+      <TessCallerDevicesSection hosts={hosts} hostName={hostName} />
 
-      <TessCallerDevicesSection hosts={hosts} />
+      <FoldedSettingsSection
+        id="tess-pairing-history"
+        title={gt`Pairing history`}
+        summary={gt`When computers linked to this one`}
+      >
+        {auditEntries.length === 0 ? (
+          <SettingsRow title={gt`Nothing yet`} description={gt`Pairings will be listed here.`} />
+        ) : (
+          auditEntries
+            .slice(-8)
+            .reverse()
+            .map((entry) => (
+              <SettingsRow
+                key={`${entry.at}-${entry.event}-${entry.detail}`}
+                title={auditEventLabels[entry.event] ?? humanizeKey(entry.event)}
+                description={`${formatWhen(entry.at)} · ${entry.detail}`}
+              />
+            ))
+        )}
+      </FoldedSettingsSection>
 
-      <SettingsSection title={gt`Pairing audit`}>
-        <p className="mb-3 text-sm text-muted-foreground">
-          <T>
-            Both machines append pairing and device-key enrollment events locally. This is the audit
-            trail for who paired, when, and which machine keys were exchanged.
-          </T>
-        </p>
-        <div className="space-y-2">
-          {auditEntries.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              <T>No pairing events have been recorded on this machine yet.</T>
-            </p>
-          ) : (
-            auditEntries
-              .slice(-8)
-              .reverse()
-              .map((entry) => (
-                <div
-                  key={`${entry.at}-${entry.event}-${entry.detail}`}
-                  className="rounded-md border p-3 text-sm"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium">{entry.event.replaceAll("_", " ")}</span>
-                    <span className="text-xs text-muted-foreground">
-                      {new Date(entry.at).toLocaleString()}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-xs text-muted-foreground">{entry.detail}</p>
-                </div>
-              ))
-          )}
-        </div>
-      </SettingsSection>
-
-      <SettingsSection title={gt`Fallback authentication`}>
-        <p className="mb-3 text-sm text-muted-foreground">
-          {auth?.passkeyRegistered ? (
-            <T>A passkey is registered.</T>
-          ) : (
-            <T>No passkey is registered.</T>
-          )}{" "}
-          {auth?.passwordConfigured ? (
-            <T>A password is configured.</T>
-          ) : (
-            <T>No password is configured.</T>
-          )}{" "}
-          {auth?.totpEnabled ? <T>TOTP is enabled.</T> : null}
-        </p>
+      <FoldedSettingsSection
+        id="tess-backup-signin"
+        title={gt`Backup sign-in`}
+        summary={auth?.passkeyRegistered || auth?.passwordConfigured ? gt`Set up` : gt`Not set up`}
+      >
+        <SettingsRow
+          title={gt`Passkey`}
+          description={gt`Approve important actions when your usual check isn't available.`}
+          control={
+            <span className="flex flex-wrap items-center gap-2">
+              <Badge variant={auth?.passkeyRegistered ? "success" : "outline"} size="sm">
+                {auth?.passkeyRegistered ? gt`Set up` : gt`Not set up`}
+              </Badge>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void setupPasskey()}
+              >
+                <T>Set up passkey</T>
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || auth?.passkeyRegistered !== true}
+                onClick={() => void testPasskey()}
+              >
+                <T>Test passkey</T>
+              </Button>
+            </span>
+          }
+        />
+        <SettingsRow
+          title={gt`Backup password`}
+          description={gt`At least 12 characters.`}
+          control={
+            <Badge variant={auth?.passwordConfigured ? "success" : "outline"} size="sm">
+              {auth?.passwordConfigured ? gt`Set up` : gt`Not set up`}
+            </Badge>
+          }
+        >
+          <div className="mt-3 grid max-w-xl gap-2 pb-2">
+            <input
+              className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
+              type="password"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              placeholder={gt`New backup password`}
+              aria-label={gt`New backup password`}
+            />
+            <input
+              className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
+              value={totpSecret}
+              onChange={(event) => setTotpSecret(event.target.value)}
+              placeholder={gt`Authenticator app secret (optional)`}
+              aria-label={gt`Authenticator app secret (optional)`}
+            />
+            <div>
+              <Button
+                size="sm"
+                disabled={busy || password.length < 12}
+                onClick={() => void setupPassword()}
+              >
+                <T>Save password</T>
+              </Button>
+            </div>
+          </div>
+        </SettingsRow>
         {authNotice ? (
-          <p className="mb-3 rounded-md border border-primary/30 bg-primary/10 p-3 text-sm">
+          <p className="px-3 py-3 text-sm sm:px-4" role="status">
             {authNotice}
           </p>
         ) : null}
-        <div className="grid max-w-xl gap-2">
-          <input
-            className="rounded-md border bg-background px-3 py-2 text-sm"
-            type="password"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            placeholder={gt`Fallback password, at least 12 characters`}
-          />
-          <input
-            className="rounded-md border bg-background px-3 py-2 text-sm"
-            value={totpSecret}
-            onChange={(event) => setTotpSecret(event.target.value)}
-            placeholder={gt`Optional TOTP base32 secret`}
-          />
-          <div className="flex gap-2">
-            <Button
-              size="sm"
-              disabled={busy || password.length < 12}
-              onClick={() => void setupPassword()}
-            >
-              <T>Save password fallback</T>
-            </Button>
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => void setupPasskey()}>
-              <T>Register passkey</T>
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy || auth?.passkeyRegistered !== true}
-              onClick={() => void testPasskey()}
-            >
-              <T>Test passkey</T>
-            </Button>
-          </div>
-        </div>
-      </SettingsSection>
+      </FoldedSettingsSection>
     </SettingsPageContainer>
   );
 }

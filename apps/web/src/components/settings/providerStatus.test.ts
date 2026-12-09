@@ -44,7 +44,7 @@ describe("getProviderSummary", () => {
         message: "Run codex login.",
       }),
     ).toEqual({
-      headline: "Not authenticated",
+      headline: "Signed out",
       detail: "Run codex login.",
     });
   });
@@ -97,7 +97,7 @@ it("shows compatibility in the version popover even when the installed version i
     recommendedVersion: "1.9.0",
   };
   expect(getProviderVersionAdvisoryPresentation(advisory, compatibility)).toEqual({
-    title: "Known broken version",
+    title: "This version has known problems",
     detail: compatibility.message,
     updateCommand: null,
     emphasis: "strong",
@@ -112,7 +112,7 @@ it("shows compatibility in the version popover even when the installed version i
       message: null,
     }),
   ).toEqual({
-    title: "Limited support",
+    title: "Some features may not work",
     detail: "Use >=2.1.0 for full support.",
     updateCommand: null,
     emphasis: "normal",

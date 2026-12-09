@@ -16,6 +16,7 @@ import {
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   type OrchestrationV2TurnItem,
   OrchestratorMcpFailure,
+  runtimeDriverKindLabel,
   type OrchestratorMcpCapabilitiesInput,
   type OrchestratorMcpCapabilitiesResult,
   type OrchestratorMcpModelOption,
@@ -3051,6 +3052,7 @@ const make = Effect.gen(function* () {
           return {
             providerInstanceId: provider.instanceId,
             driverKind: provider.driver,
+            driverLabel: provider.driverLabel ?? runtimeDriverKindLabel(provider.driver),
             displayName: provider.displayName ?? null,
             models: listed.map((model) => {
               const options = model.capabilities?.optionDescriptors ?? [];

@@ -19,6 +19,58 @@ export type ProviderDriverKind = typeof ProviderDriverKind.Type;
 
 export const isProviderDriverKind = Schema.is(ProviderDriverKind);
 
+const RUNS_ON_THIS_COMPUTER = "Runs on this computer";
+const RUNS_IN_THE_CLOUD = "Runs in the cloud";
+const CONNECTED_APP = "Connected app";
+
+const DRIVER_KIND_LABELS: Readonly<Record<string, string>> = {
+  acpRegistry: CONNECTED_APP,
+  antigravity: CONNECTED_APP,
+  claudeAgent: RUNS_ON_THIS_COMPUTER,
+  codex: RUNS_ON_THIS_COMPUTER,
+  cursor: RUNS_ON_THIS_COMPUTER,
+  devin: RUNS_IN_THE_CLOUD,
+  fx: RUNS_ON_THIS_COMPUTER,
+  grok: RUNS_ON_THIS_COMPUTER,
+  kiro: RUNS_ON_THIS_COMPUTER,
+  mistral: RUNS_ON_THIS_COMPUTER,
+  muse: RUNS_ON_THIS_COMPUTER,
+  opencode: RUNS_ON_THIS_COMPUTER,
+  pi: RUNS_ON_THIS_COMPUTER,
+  cli_subprocess: RUNS_ON_THIS_COMPUTER,
+  cliSubprocess: RUNS_ON_THIS_COMPUTER,
+  hosted_runtime: RUNS_IN_THE_CLOUD,
+  hostedRuntime: RUNS_IN_THE_CLOUD,
+};
+
+const CLOUD_RUNTIME_WORDS = new Set(["cloud", "hosted", "remote", "serverless"]);
+const LOCAL_RUNTIME_WORDS = new Set([
+  "binary",
+  "cli",
+  "command",
+  "executable",
+  "local",
+  "process",
+  "subprocess",
+]);
+
+/** A runtime or driver kind as plain words; never echo the wire value, which is internal. */
+export function runtimeDriverKindLabel(kind: string): string {
+  const known = DRIVER_KIND_LABELS[kind];
+  if (known !== undefined) return known;
+  const words = kind
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_\-.]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase()
+    .split(" ")
+    .filter((word) => word.length > 0);
+  if (words.some((word) => CLOUD_RUNTIME_WORDS.has(word))) return RUNS_IN_THE_CLOUD;
+  if (words.some((word) => LOCAL_RUNTIME_WORDS.has(word))) return RUNS_ON_THIS_COMPUTER;
+  return CONNECTED_APP;
+}
+
 export function nativeDriverForAcpRegistryAgent(agentId: unknown): "devin" | "mistral" | undefined {
   if (agentId === "devin") return "devin";
   if (agentId === "mistral" || agentId === "mistral-vibe") return "mistral";

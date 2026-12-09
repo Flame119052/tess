@@ -36,6 +36,7 @@ const SECRET_PROVIDER_KINDS: Readonly<
 };
 
 export function SecretsSettingsPanel() {
+  const gt = useGT();
   const setting = useSearchableSetting();
   const { scope, environment } = useSettingsScope();
   const connected = environment?.connection.phase === "connected";
@@ -44,10 +45,13 @@ export function SecretsSettingsPanel() {
       {connected &&
       environment.serverConfig !== null &&
       environment.serverConfig.secretProviderSettings !== true ? (
-        <SettingsSection {...setting("secret-providers")}>
+        <SettingsSection
+          {...setting("secret-providers")}
+          description={gt`Keep API keys and passwords in a password manager instead of in Tess.`}
+        >
           <p className="px-4 py-3 text-sm text-muted-foreground">
             <T>
-              Update Tess on <Var>{environment.label}</Var> to manage its secret providers.
+              Update Tess on <Var>{environment.label}</Var> to manage where it keeps secrets.
             </T>
           </p>
         </SettingsSection>
@@ -58,12 +62,12 @@ export function SecretsSettingsPanel() {
           projectScoped={scope.kind === "project" || scope.kind === "checkout"}
         />
       ) : (
-        <SettingsSection {...setting("secret-providers")}>
+        <SettingsSection
+          {...setting("secret-providers")}
+          description={gt`Keep API keys and passwords in a password manager instead of in Tess.`}
+        >
           <p className="px-4 py-3 text-sm text-muted-foreground">
-            <T>
-              Connect an environment to manage the secret providers its provider variables read
-              from.
-            </T>
+            <T>Connect a machine to manage where its secrets are kept.</T>
           </p>
         </SettingsSection>
       )}
@@ -108,6 +112,7 @@ function EnvironmentSecretProviders({
     <>
       <SettingsSection
         {...setting("secret-providers")}
+        description={gt`Keep API keys and passwords in a password manager instead of in Tess.`}
         headerAction={
           !readOnly ? (
             <Button size="xs" variant="outline" onClick={() => setDialog({ mode: "add" })}>
@@ -119,13 +124,13 @@ function EnvironmentSecretProviders({
       >
         {projectScoped ? (
           <p className="px-4 pt-3 text-xs text-muted-foreground">
-            <T>Environment-wide setting. Select an environment to change it.</T>
+            <T>This applies to the whole machine. Select the machine to change it.</T>
           </p>
         ) : null}
         {entries.length === 0 ? (
           <SettingsRow
-            title={gt`No secret providers configured.`}
-            description={gt`Add a 1Password account, then pick it as the source of a provider variable.`}
+            title={gt`No secret providers yet`}
+            description={gt`Add a 1Password account so Tess can read your API keys from it.`}
           />
         ) : (
           entries.map(([id, config]) => {

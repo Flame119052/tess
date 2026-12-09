@@ -40,6 +40,7 @@ export const ScreenControlWindow = Schema.Struct({
   windowId: PositiveInt,
   pid: PositiveInt,
   appName: Schema.String,
+  bundleId: Schema.optional(Schema.String),
   title: Schema.String,
   frame: ScreenControlFrame,
 });
@@ -49,6 +50,8 @@ export const ScreenControlAuditEntry = Schema.Struct({
   at: IsoDateTime,
   action: TrimmedNonEmptyString,
   detail: Schema.optional(Schema.String),
+  x: Schema.optional(Schema.Finite),
+  y: Schema.optional(Schema.Finite),
 });
 export type ScreenControlAuditEntry = typeof ScreenControlAuditEntry.Type;
 
@@ -141,6 +144,8 @@ export const ScreenControlEvent = Schema.Union([
     action: Schema.String,
     at: IsoDateTime,
     detail: Schema.optional(Schema.String),
+    x: Schema.optional(Schema.Finite),
+    y: Schema.optional(Schema.Finite),
   }),
   Schema.Struct({
     type: Schema.Literal("error"),

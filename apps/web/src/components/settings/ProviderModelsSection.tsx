@@ -211,7 +211,7 @@ export function ProviderModelsSection({
     if (!canManageCustomModels || driverKind === "antigravity" || isSaving) return;
     const normalized = normalizeCustomModelSlug(input);
     if (!normalized) {
-      setError(gt`Enter a model slug.`);
+      setError(gt`Enter a model name.`);
       return;
     }
     if (models.some((model) => !model.isCustom && model.slug === normalized)) {
@@ -219,7 +219,7 @@ export function ProviderModelsSection({
       return;
     }
     if (normalized.length > MAX_CUSTOM_MODEL_LENGTH) {
-      setError(gt`Model slugs must be ${{ max: MAX_CUSTOM_MODEL_LENGTH }} characters or less.`);
+      setError(gt`Model names must be ${{ max: MAX_CUSTOM_MODEL_LENGTH }} characters or less.`);
       return;
     }
     if (customModels.some((entry) => entry.slug === normalized)) {
@@ -431,7 +431,7 @@ export function ProviderModelsSection({
       >
         {visibleModels.length === 0 ? (
           <p className="px-2 py-2 text-xs text-muted-foreground">
-            {isFiltering ? gt`No models match.` : gt`No models reported for this provider yet.`}
+            {isFiltering ? gt`No models match.` : gt`No models yet. Sign in, then check again.`}
           </p>
         ) : null}
         {visibleModels.map((model, index) => {
@@ -500,7 +500,7 @@ export function ProviderModelsSection({
               event.preventDefault();
               void handleAdd();
             }}
-            placeholder={driverKind ? CUSTOM_MODEL_PLACEHOLDER_BY_KIND[driverKind] : "model-slug"}
+            placeholder={driverKind ? CUSTOM_MODEL_PLACEHOLDER_BY_KIND[driverKind] : gt`Model name`}
             spellCheck={false}
           />
           <div className="flex shrink-0 gap-2">
@@ -604,11 +604,6 @@ const ProviderModelRow = memo(function ProviderModelRow({
           align="start"
         >
           <span className={cn(nameClassName, "max-w-full shrink-0 truncate")}>{model.name}</span>
-          {model.name !== model.slug ? (
-            <code className="truncate font-mono text-2xs text-muted-foreground/70">
-              {model.slug}
-            </code>
-          ) : null}
         </SharedTooltipTrigger>
         {model.isCustom ? (
           <span className="shrink-0 text-2xs text-muted-foreground/70">

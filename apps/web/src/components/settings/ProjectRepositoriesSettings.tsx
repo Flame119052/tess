@@ -145,7 +145,7 @@ function CheckoutRepositories({ member }: { member: SidebarProjectGroupMember })
   return (
     <>
       <SettingsRow
-        title={member.environmentLabel ?? gt`Environment`}
+        title={member.environmentLabel ?? gt`Device`}
         description={member.workspaceRoot}
         control={
           <Button
@@ -264,6 +264,7 @@ function AddTrackedFolderDialog(props: {
   readonly onAdd: (folder: ProjectTrackedFolder) => void;
   readonly onClose: () => void;
 }) {
+  const gt = useGT();
   const inputId = useId();
   // Repositories next to the project folder are the common case, so the listing starts there.
   const [query, setQuery] = useState(
@@ -314,18 +315,18 @@ function AddTrackedFolderDialog(props: {
               <T>Add folder</T>
             </DialogTitle>
             <DialogDescription>
-              <T>Track a repository or folder anywhere on this project's machine.</T>
+              <T>Add a repository or folder from anywhere on this device.</T>
             </DialogDescription>
             <div className="flex flex-col gap-2 pt-1">
               <Label htmlFor={inputId}>
-                <T>Folder path</T>
+                <T>Folder</T>
               </Label>
               <Input
                 id={inputId}
                 font="mono"
                 autoComplete="off"
                 spellCheck={false}
-                placeholder="/path/to/repository"
+                placeholder={gt`Choose a folder on this device`}
                 value={query}
                 onChange={(event) => setQuery(event.currentTarget.value)}
               />
@@ -368,7 +369,7 @@ function AddTrackedFolderDialog(props: {
                 </p>
               ) : !props.canBrowse ? (
                 <p className="px-2 py-1.5 text-sm text-muted-foreground">
-                  <T>This connection cannot browse folders. Enter an absolute path.</T>
+                  <T>This connection cannot browse folders. Enter the folder's full location.</T>
                 </p>
               ) : null}
             </div>

@@ -28,15 +28,34 @@ export function LabsSettingsPanel() {
   const gt = useGT();
   return (
     <SettingsPageContainer>
-      <SettingsSection id="beta" title={gt`Beta`}>
+      <p className="px-3 text-sm text-muted-foreground sm:px-4">
+        <T>Early features that may change or have rough edges. Turn on the ones you want to try.</T>
+      </p>
+      <SettingsSection
+        id="beta"
+        title={gt`Sidebar`}
+        description={gt`A different way to arrange your threads.`}
+      >
         <BoringSidebarRow />
+      </SettingsSection>
+      <SettingsSection
+        id="labs-machines"
+        title={gt`Working across machines`}
+        description={gt`Let Tess use more than one computer.`}
+      >
         <LinkedEnvironmentsRow />
+        <FastWorktreeCheckoutRow />
+        <SimlockHostsRow />
+      </SettingsSection>
+      <SettingsSection
+        id="labs-agents"
+        title={gt`Agents and automation`}
+        description={gt`Extra help while agents work.`}
+      >
         <WorkflowsRow />
         <WorkflowSkippedRunsRow />
         <PromptSuggestionsRow />
         <McpGatewayRow />
-        <SimlockHostsRow />
-        <FastWorktreeCheckoutRow />
       </SettingsSection>
     </SettingsPageContainer>
   );
@@ -51,7 +70,7 @@ function BoringSidebarRow() {
     <SettingsRow
       {...searchableSetting("boring-sidebar")}
       devicePreference
-      description={gt`Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.`}
+      description={gt`Group threads into project folders. Pinned threads stay on top, and Snoozed and Settled threads stay below the folders.`}
       control={
         <Switch
           checked={settings.boringSidebarEnabled}
@@ -79,7 +98,7 @@ function BoringSidebarMultilineRow() {
       {...searchableSetting("boring-sidebar-multiline")}
       devicePreference
       className="px-0 py-2 sm:px-0"
-      description={gt`Show folder threads on two lines: the title, then the items you place on the sidebar thread card in Appearance.`}
+      description={gt`Show each thread on two lines: the title, then the details you chose in Appearance.`}
       control={
         <Switch
           checked={settings.boringSidebarMultilineRows}
@@ -105,12 +124,12 @@ function LinkedEnvironmentsRow() {
       settingKeys={["linkedEnvironmentsEnabled"]}
       description={
         <T>
-          Let agents here work on your other machines, and theirs here. Turn it on for each machine,
-          then link them in{" "}
+          Let agents here work on your other machines, and the other way round. Turn it on for each
+          machine, then link them in{" "}
           <Link to="/settings/connections" className="underline underline-offset-2">
             Connections
           </Link>
-          . While off, nothing new starts over a link; running tasks finish.
+          . Off: nothing new starts over a link; running tasks finish.
         </T>
       }
       control={
@@ -137,7 +156,7 @@ function WorkflowsRow() {
       serverScoped
       {...searchableSetting("workflows-beta")}
       settingKeys={["workflowsEnabled"]}
-      description={gt`Run multi-step workflows from files in the workflows folder of this server's Tess home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again.`}
+      description={gt`Run multi-step workflows from files in your workflows folder, and start them from the command palette. While off, workflows do not run and wait until you turn it back on.`}
       control={
         <ScopedSwitch
           settingKeys={["workflowsEnabled"]}
@@ -165,7 +184,7 @@ function WorkflowSkippedRunsRow() {
       serverScoped
       {...searchableSetting("workflow-skipped-runs")}
       settingKeys={["workflowSkippedRunsKept"]}
-      description={gt`How many skipped runs each workflow keeps in its history. Older skipped runs are deleted; runs that did something are always kept.`}
+      description={gt`How many skipped runs each workflow remembers. Older skipped runs are deleted. Runs that did something are always kept.`}
       resetAction={
         mixed || kept !== DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT ? (
           <SettingResetButton
@@ -213,7 +232,7 @@ function PromptSuggestionsRow() {
       serverScoped
       {...searchableSetting("prompt-suggestions-beta")}
       settingKeys={["promptSuggestionsEnabled"]}
-      description={gt`Show a predicted next message in the empty composer after a Claude or Codex turn. Tab uses it. Each is an extra cached request on your plan. Needs Codex 0.165+. Claude threads update on restart.`}
+      description={gt`Suggest your next message in the empty message box after Claude or Codex replies. Press Tab to use it. Each suggestion uses a little of your plan. Needs a recent version of Codex.`}
       control={
         <ScopedSwitch
           settingKeys={["promptSuggestionsEnabled"]}
@@ -238,7 +257,7 @@ function McpGatewayRow() {
       serverScoped
       {...searchableSetting("mcp-gateway-beta")}
       settingKeys={["mcpGatewayEnabled"]}
-      description={gt`Agents reach HTTP MCP servers through Tess, which signs them in and keeps the sign-in out of the agent's config. Servers signed in elsewhere sign in again here. Open threads switch over when their agent restarts.`}
+      description={gt`Agents connect to online tools through Tess, which handles the sign-in for them. Tools you signed in to elsewhere need to be signed in again here. Open threads switch over when their agent restarts.`}
       control={
         <ScopedSwitch
           settingKeys={["mcpGatewayEnabled"]}
@@ -276,7 +295,7 @@ function SimlockHostsRow() {
           <Link to="/settings/devices" className="underline underline-offset-2">
             Devices
           </Link>
-          . An alpha that may change or break. Tess never installs Simlock.
+          . This is very early and may change or break. Tess never installs Simlock for you.
         </T>
       }
       control={
@@ -315,7 +334,7 @@ function FastWorktreeCheckoutRow() {
       serverScoped
       {...searchableSetting("worktree-fast-checkout")}
       settingKeys={["fastWorktreeCheckout"]}
-      description={gt`On a Mac, clone new worktrees from a checkout cached in the Tess home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.`}
+      description={gt`On a Mac, create new worktrees faster by copying from a saved copy instead of writing every file. Falls back to the normal way when it can't. Turning it off deletes the saved copy.`}
       control={
         <ScopedSwitch
           settingKeys={["fastWorktreeCheckout"]}

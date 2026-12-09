@@ -79,6 +79,7 @@ import {
   TESS_RUNTIME_ACTIVITY_PATH,
   TESS_RUNTIME_ACTIVITY_LIST_PATH,
   TESS_RUNTIME_ACTIVITY_PAUSE_PATH,
+  TESS_RUNTIME_ACTIVITY_ENABLED_PATH,
   TESS_RUNTIME_ACTIVITY_RESUME_PATH,
   TESS_RUNTIME_ACTIVITY_EXCLUDE_PATH,
   TESS_RUNTIME_ACTIVITY_INCLUDE_PATH,
@@ -177,6 +178,7 @@ import {
   TessActivityEvent,
   TessActivityListRequest,
   TessActivityPauseRequest,
+  TessActivityEnabledRequest,
   TessRuntimeStreamEvent,
   TessRuntimeTurnRequest,
   TessRsiApprovalDecisionRequest,
@@ -347,6 +349,7 @@ const decodeRsiRollback = Schema.decodeUnknownEffect(TessRsiRollbackRequest);
 const decodeArchiveSessionAction = Schema.decodeUnknownEffect(TessSessionArchiveDeleteRequest);
 const decodeActivityList = Schema.decodeUnknownEffect(TessActivityListRequest);
 const decodeActivityPause = Schema.decodeUnknownEffect(TessActivityPauseRequest);
+const decodeActivityEnabled = Schema.decodeUnknownEffect(TessActivityEnabledRequest);
 const decodeActivityAppRule = Schema.decodeUnknownEffect(TessActivityAppRuleRequest);
 const decodeActivityDelete = Schema.decodeUnknownEffect(TessActivityDeleteRequest);
 const decodeActivityDeepLook = Schema.decodeUnknownEffect(TessActivityDeepLookRequest);
@@ -1744,6 +1747,19 @@ const activityPauseRoute = HttpRouter.add(
     if (body === undefined) return invalidBody("invalid_request");
     const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
     return yield* activityResponse(awareness.pause(body.durationMs), (status) => ({ status }));
+  }),
+);
+
+const activityEnabledRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_ACTIVITY_ENABLED_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const body = yield* readBody(decodeActivityEnabled);
+    if (body === undefined) return invalidBody("invalid_request");
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return yield* activityResponse(awareness.setEnabled(body.enabled), (status) => ({ status }));
   }),
 );
 
@@ -4044,6 +4060,7 @@ const connectorRoutes = Layer.mergeAll(
   ),
 );
 
+
 const runtimeRoutes = Layer.mergeAll(
   statusRoute,
   turnRoute,
@@ -4113,6 +4130,7 @@ const runtimeRoutes = Layer.mergeAll(
   activityStatusRoute,
   activityListRoute,
   activityPauseRoute,
+  activityEnabledRoute,
   activityResumeRoute,
   activityExcludeRoute,
   activityIncludeRoute,

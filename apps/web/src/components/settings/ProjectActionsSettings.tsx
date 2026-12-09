@@ -122,7 +122,7 @@ export function ProjectActionsSettings() {
         settingKeys={["defaultProjectScripts"]}
         mixed={mixed}
         title={gt`Actions`}
-        description={gt`Commands that run in this project's checkout or its worktree, with optional shortcuts.`}
+        description={gt`Buttons that run a command in this project, with optional keyboard shortcuts.`}
         onResetOverride={() => void persist(() => null)}
         control={
           <div className="flex flex-wrap items-center gap-1.5">
@@ -145,10 +145,10 @@ export function ProjectActionsSettings() {
                 <MenuPopup align="end">
                   <MenuGroup>
                     <MenuGroupLabel>
-                      <T>Import from t3.json</T>
+                      <T>Import from the project file</T>
                     </MenuGroupLabel>
                     <p className="px-2 pb-2 text-pretty text-sm text-muted-foreground">
-                      <T>Add actions declared by this checkout without editing them first.</T>
+                      <T>Add the actions this checkout already defines.</T>
                     </p>
                   </MenuGroup>
                   <MenuSeparator />
@@ -184,7 +184,7 @@ export function ProjectActionsSettings() {
       {mixed ? (
         <SettingsRow
           title={gt`Different actions across checkouts`}
-          description={gt`Narrow the selection above to one checkout to edit its list. Adding an action here adds it to every selected checkout.`}
+          description={gt`Pick one checkout above to edit its list. Adding an action here adds it to every selected checkout.`}
         />
       ) : (
         <ProjectActionsList
@@ -196,8 +196,8 @@ export function ProjectActionsSettings() {
       )}
       {t3File.status === "invalid" ? (
         <SettingsRow
-          title={gt`t3.json is invalid`}
-          description={gt`A t3.json exists in this checkout but fails to parse, so every action and icon it declares is ignored. Check the JSON syntax and icon values.`}
+          title={gt`The project file has a problem`}
+          description={gt`This checkout has a project file (t3.json) that could not be read, so its actions and icons are ignored. Fix the file to use them.`}
           className="text-warning"
         />
       ) : null}

@@ -3310,3 +3310,22 @@ describe("live subagents after their parent turn settles", () => {
     });
   });
 });
+
+describe("workEntryDisplayLabel for tools without a known presentation", () => {
+  it("shows an MCP tool id as plain words", () => {
+    const toolName = "mcp__github__create_issue";
+    expect(
+      workEntryDisplayLabel(
+        {
+          id: "tool",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          label: toolName,
+          toolTitle: toolName,
+          tone: "tool",
+          itemType: "dynamic_tool",
+        },
+        undefined,
+      ),
+    ).toBe("Create issue · Github");
+  });
+});

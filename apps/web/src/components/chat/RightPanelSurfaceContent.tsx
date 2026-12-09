@@ -19,10 +19,7 @@ import type { ComposerImageAttachment, DraftId } from "../../composerDraftStore"
 import type { ShortcutMatchContext } from "../../keybindings";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
 import { type RightPanelSurface, useRightPanelStore } from "../../rightPanelStore";
-import {
-  PersistentThreadTerminalPanel,
-  type PersistentThreadTerminalPanelProps,
-} from "../PersistentThreadTerminals";
+import type { PersistentThreadTerminalPanelProps } from "../PersistentThreadTerminals";
 import { IssueDetailPanel } from "../issue/IssueDetailPanel";
 import { getConfiguredPreviewUrls } from "../preview/previewEmptyStateLogic";
 import { pullRequestPanelContext } from "../pullRequest/pullRequestDetail.logic";
@@ -39,6 +36,11 @@ const DevicePanel = lazy(() =>
   import("../device/DevicePanel").then((module) => ({ default: module.DevicePanel })),
 );
 const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
+const PersistentThreadTerminalPanel = lazy(() =>
+  import("../PersistentThreadTerminals").then((module) => ({
+    default: module.PersistentThreadTerminalPanel,
+  })),
+);
 
 type RightPanelTerminalProps = Omit<
   PersistentThreadTerminalPanelProps,
@@ -109,12 +111,14 @@ export function RightPanelSurfaceContent(props: {
       );
     case "terminal":
       return (
-        <PersistentThreadTerminalPanel
-          {...props.terminal}
-          visible={visible}
-          threadRef={threadRef}
-          surface={surface}
-        />
+        <Suspense fallback={null}>
+          <PersistentThreadTerminalPanel
+            {...props.terminal}
+            visible={visible}
+            threadRef={threadRef}
+            surface={surface}
+          />
+        </Suspense>
       );
     case "diff":
       return (

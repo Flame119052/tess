@@ -260,6 +260,8 @@ export const ServerProvider = Schema.Struct({
   // Only instanceId is stable enough for provider routing.
   instanceId: ProviderInstanceId,
   driver: ProviderDriverKind,
+  /** Plain-language label for `driver`; older servers omit it. */
+  driverLabel: Schema.optional(TrimmedNonEmptyString),
   displayName: Schema.optional(TrimmedNonEmptyString),
   accentColor: Schema.optional(TrimmedNonEmptyString),
   // Validate driver-supplied remote icons against the driver's trusted origin.

@@ -18,7 +18,8 @@ import { callerDeviceHasOperation } from "@t3tools/shared/tessCallerDevice";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { usePreparedConnection } from "~/state/session";
 import { Button } from "../ui/button";
-import { SettingsSection } from "./settingsLayout";
+import { SettingsRow, SettingsSection } from "./settingsLayout";
+import { formatWhen } from "./tessFriendly";
 
 /** What a host may borrow over its peer link. Mic and speakers stay on the caller's own voice. */
 const LENDABLE: ReadonlyArray<TessCallerDeviceOperation> = [
@@ -35,8 +36,10 @@ const LENDABLE: ReadonlyArray<TessCallerDeviceOperation> = [
  */
 export function TessCallerDevicesSection({
   hosts,
+  hostName,
 }: {
   readonly hosts: ReadonlyArray<TessEntityHost>;
+  readonly hostName: (host: TessEntityHost) => string;
 }) {
   const gt = useGT();
   const connection = Option.getOrNull(usePreparedConnection(usePrimaryEnvironmentId()));
@@ -134,6 +137,10 @@ export function TessCallerDevicesSection({
     }
   };
 
+  const nameForLabel = (label: string) => {
+    const known = hosts.find((host) => host.label === label);
+    return known ? hostName(known) : label;
+  };
   const localEnvironmentId = state?.localDevice.environmentId;
   const lendable = state
     ? LENDABLE.filter((operation) => callerDeviceHasOperation(state.localDevice, operation))
@@ -146,27 +153,26 @@ export function TessCallerDevicesSection({
     state?.grants.find((grant) => grant.hostEnvironmentId === environmentId);
 
   return (
-    <SettingsSection title={gt`This computer's devices`}>
-      <p className="mb-3 text-sm text-muted-foreground">
-        <T>
-          When Tess runs on another machine, she can borrow this computer's screen, mouse and
-          keyboard, browser, and owner checks, but only for the machines you allow here. Every use
-          is logged on this computer.
-        </T>
-      </p>
+    <SettingsSection
+      title={gt`Lending this computer`}
+      description={gt`When Tess lives on another machine, she can borrow this computer's screen, keyboard, browser or ID checks, only for machines you allow here. Every use is logged.`}
+    >
       {connection === null || unavailable ? (
-        <p className="text-sm text-muted-foreground">
-          <T>This computer's devices are not available right now.</T>
-        </p>
+        <SettingsRow
+          title={gt`Not available right now`}
+          description={gt`This computer's devices can't be reached at the moment.`}
+        />
       ) : state === null ? null : (
-        <div className="space-y-3">
+        <div className="space-y-3 p-3 sm:px-4">
           {state.activeUses.map((use) => (
             <div
               key={use.useId}
               role="status"
               className="flex flex-wrap items-center gap-2 rounded-md border border-primary p-3 text-sm"
             >
-              <span className="font-medium">{inUse(use.hostLabel, use.operation)}</span>
+              <span className="font-medium">
+                {inUse(nameForLabel(use.hostLabel), use.operation)}
+              </span>
               <Button
                 className="ms-auto"
                 size="sm"
@@ -181,11 +187,11 @@ export function TessCallerDevicesSection({
 
           {pairedHosts.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              <T>Pair another machine above before it can use this computer's devices.</T>
+              <T>Pair another machine first. Then you can choose what it may use here.</T>
             </p>
           ) : lendable.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              <T>This computer has no screen, browser, or owner check to lend.</T>
+              <T>This computer has nothing it can lend.</T>
             </p>
           ) : (
             pairedHosts.map((host) => {
@@ -193,7 +199,7 @@ export function TessCallerDevicesSection({
               return (
                 <div key={host.hostId} className="rounded-md border p-3">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium">{host.label}</span>
+                    <span className="font-medium">{hostName(host)}</span>
                     {granted ? (
                       <Button
                         className="ms-auto"
@@ -208,7 +214,7 @@ export function TessCallerDevicesSection({
                           )
                         }
                       >
-                        <T>Revoke all</T>
+                        <T>Stop all</T>
                       </Button>
                     ) : null}
                   </div>
@@ -247,17 +253,22 @@ export function TessCallerDevicesSection({
           )}
 
           {state.recentAudit.length > 0 ? (
-            <div className="space-y-1">
-              {state.recentAudit
-                .slice(-8)
-                .reverse()
-                .map((entry) => (
-                  <div key={entry.useId} className="text-xs text-muted-foreground">
-                    {new Date(entry.startedAt).toLocaleString()} · {entry.hostLabel} ·{" "}
-                    {deviceName(entry.operation)} · {outcomeName(entry.outcome)}
-                  </div>
-                ))}
-            </div>
+            <details className="text-xs text-muted-foreground">
+              <summary className="cursor-pointer select-none outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                <T>Recent use</T>
+              </summary>
+              <div className="mt-2 space-y-1">
+                {state.recentAudit
+                  .slice(-8)
+                  .reverse()
+                  .map((entry) => (
+                    <div key={entry.useId}>
+                      {formatWhen(entry.startedAt)} · {nameForLabel(entry.hostLabel)} ·{" "}
+                      {deviceName(entry.operation)} · {outcomeName(entry.outcome)}
+                    </div>
+                  ))}
+              </div>
+            </details>
           ) : null}
         </div>
       )}

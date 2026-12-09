@@ -150,7 +150,7 @@ async function confirmProviderInstanceRemoval(
   question: string,
   consequence = "",
 ): Promise<boolean> {
-  const message = `${question}\n${resolveNow(msg("Its saved settings, including any custom binary path, will be removed."))}${consequence}`;
+  const message = `${question}\n${resolveNow(msg("Its saved settings will be removed."))}${consequence}`;
   const confirmed = await settlePromise(() =>
     ensureLocalApi().dialogs.confirm(message, { variant: "destructive" }),
   );
@@ -202,7 +202,7 @@ function ProviderLastChecked({ environmentId }: { environmentId: EnvironmentId }
   if (lastCheckedRelative.status === "invalid") {
     return (
       <span>
-        <T>Checked unavailable</T>
+        <T>Last check unknown</T>
       </span>
     );
   }
@@ -290,14 +290,14 @@ function EnvironmentUnavailablePlaceholder({
   const m = useMessages();
   const isLoading = access.kind === "loading";
   const title = isLoading
-    ? gt`Loading provider settings`
+    ? gt`Loading agent settings`
     : access.kind === "error"
       ? gt`Could not connect to this device`
-      : gt`Provider settings are unavailable`;
+      : gt`Agent settings are unavailable`;
   const description = isLoading
     ? access.reason === "permissions"
       ? gt`Checking what this session is allowed to change.`
-      : gt`Waiting for ${{ environment: environment.label }}'s configuration.`
+      : gt`Waiting for ${{ environment: environment.label }} to respond.`
     : connectionStatusTitle(environment.connection, m);
   const error = isLoading ? null : connectionErrorText(environment.connection, m);
   // Wedged devices can remain here indefinitely; a spinner would continuously repaint.
@@ -455,7 +455,7 @@ function ProviderSettingsPanelContent(target: ProviderSettingsTarget) {
           deviceTabs={deviceTabs}
           icon={<EnvironmentMachineIcon kind={resolveEnvironmentMachineKind(null)} />}
           title={gt`Device unavailable`}
-          description={gt`Reconnect this device to set up its provider, or select another device.`}
+          description={gt`Reconnect this device to set up its agents, or choose another device.`}
         />
       ) : null}
       {options.length === 0 && !targetEnvironmentMissing ? (
@@ -464,8 +464,8 @@ function ProviderSettingsPanelContent(target: ProviderSettingsTarget) {
           title={isReady ? gt`No connected devices` : gt`Loading devices`}
           description={
             isReady
-              ? gt`Connect an execution environment before configuring providers.`
-              : gt`Reading connected execution environments.`
+              ? gt`Connect a device before setting up agents.`
+              : gt`Looking for connected devices.`
           }
         />
       ) : null}
@@ -625,8 +625,8 @@ export function EnvironmentProviderSettings({
         if (result._tag === "Success" && !result.value.accepted) {
           toastManager.add({
             type: "warning",
-            title: gt`Authentication request expired`,
-            description: gt`Refresh the provider and start the authentication flow again.`,
+            title: gt`Sign-in request expired`,
+            description: gt`Refresh, then try signing in again.`,
           });
           return;
         }
@@ -634,11 +634,11 @@ export function EnvironmentProviderSettings({
           const error = squashAtomCommandFailure(result);
           toastManager.add({
             type: "error",
-            title: gt`Could not continue authentication`,
+            title: gt`Could not continue signing in`,
             description:
               error instanceof Error
                 ? (thrownErrorMessage(error, resolveNow) ?? error.message)
-                : gt`The authentication request expired.`,
+                : gt`The sign-in request expired.`,
           });
         }
       });
@@ -714,7 +714,7 @@ export function EnvironmentProviderSettings({
             description:
               error instanceof Error
                 ? (errorDisplayMessage(error, resolveNow) ?? error.message)
-                : gt`The provider update command could not be started.`,
+                : gt`The update could not be started.`,
           }),
         );
       }
@@ -834,7 +834,7 @@ export function EnvironmentProviderSettings({
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: gt`Could not update provider instance`,
+        title: gt`Could not save your changes`,
         description:
           error instanceof Error
             ? (thrownErrorMessage(error, resolveNow) ?? error.message)
@@ -848,8 +848,8 @@ export function EnvironmentProviderSettings({
     ) {
       toastManager.add({
         type: "error",
-        title: gt`Could not update provider instance`,
-        description: gt`This environment does not support this setting. Update Tess on it.`,
+        title: gt`Could not save your changes`,
+        description: gt`That device needs a newer version of Tess for this setting.`,
       });
       return false;
     }
@@ -883,7 +883,7 @@ export function EnvironmentProviderSettings({
   const deleteInstance = useStableCallback(
     async (instanceId: ProviderInstanceId, instance: ProviderInstanceConfig) => {
       const confirmed = await confirmProviderInstanceRemoval(
-        gt`Remove the ${{ provider: providerInstanceName(instance) }} provider instance?`,
+        gt`Remove ${{ provider: providerInstanceName(instance) }}?`,
       );
       if (!confirmed) return;
       const updateResult = await persistProviderInstance({
@@ -894,7 +894,7 @@ export function EnvironmentProviderSettings({
         const error = squashAtomCommandFailure(updateResult);
         toastManager.add({
           type: "error",
-          title: gt`Could not delete provider instance`,
+          title: gt`Could not remove it`,
           description:
             error instanceof Error
               ? (thrownErrorMessage(error, resolveNow) ?? error.message)
@@ -917,11 +917,11 @@ export function EnvironmentProviderSettings({
         const error = squashAtomCommandFailure(uninstallResult);
         toastManager.add({
           type: "warning",
-          title: gt`Provider deleted, but managed files remain`,
+          title: gt`Removed, but some downloaded files remain`,
           description:
             error instanceof Error
               ? (thrownErrorMessage(error, resolveNow) ?? error.message)
-              : gt`Managed binary cleanup failed.`,
+              : gt`Cleanup failed.`,
         });
       }
     },
@@ -934,7 +934,7 @@ export function EnvironmentProviderSettings({
       resolveProviderInstanceEnabled(instance) &&
       !resolveProviderInstanceEnabled({ driver: driverKind });
     const confirmed = await confirmProviderInstanceRemoval(
-      gt`Reset the ${{ provider: providerInstanceName(instance) }} provider to its defaults?`,
+      gt`Reset ${{ provider: providerInstanceName(instance) }} to its defaults?`,
       turnsOff ? ` ${gt`It will also be turned off.`}` : "",
     );
     if (!confirmed) return;
@@ -943,7 +943,7 @@ export function EnvironmentProviderSettings({
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: gt`Could not reset provider instance`,
+        title: gt`Could not reset it`,
         description:
           error instanceof Error
             ? (thrownErrorMessage(error, resolveNow) ?? error.message)
@@ -1039,14 +1039,14 @@ export function EnvironmentProviderSettings({
                   size="icon-xs"
                   variant="ghost-muted"
                   onClick={() => setIsAddInstanceDialogOpen(true)}
-                  aria-label={gt`Add provider`}
+                  aria-label={gt`Add an agent`}
                 >
                   <PlusIcon />
                 </Button>
               }
               label={
                 <>
-                  <T>Add provider</T>
+                  <T>Add an agent</T>
                 </>
               }
             />
@@ -1067,11 +1067,11 @@ export function EnvironmentProviderSettings({
                 >
                   <RefreshIcon refreshing={isRefreshingProviders} />
                   <span className="sr-only">
-                    <T>Refresh provider status</T>
+                    <T>Check again</T>
                   </span>
                   <span className="hidden min-w-0 truncate sm:inline">
                     {isRefreshingProviders ? (
-                      gt`Refreshing providers`
+                      gt`Checking…`
                     ) : (
                       <ProviderLastChecked environmentId={environmentId} />
                     )}
@@ -1080,7 +1080,7 @@ export function EnvironmentProviderSettings({
               }
               label={
                 <>
-                  <T>Refresh provider status</T>
+                  <T>Check again</T>
                 </>
               }
             />
@@ -1094,7 +1094,7 @@ export function EnvironmentProviderSettings({
           <SettingsGroup divided={false} className="overflow-hidden">
             <SettingsRow
               title={gt`Limited permissions`}
-              description={gt`This session can view ${{ environment: environmentLabel }}'s providers but can't change their settings.`}
+              description={gt`You can see the agents on ${{ environment: environmentLabel }} but not change them.`}
             />
           </SettingsGroup>
         ) : null}
@@ -1120,7 +1120,7 @@ export function EnvironmentProviderSettings({
                     onClick={() => setIsAddInstanceDialogOpen(true)}
                   >
                     <PlusIcon className="size-4 shrink-0" />
-                    <T>Add provider</T>
+                    <T>Add an agent</T>
                   </button>
                 ) : null}
               </div>
@@ -1138,8 +1138,8 @@ export function EnvironmentProviderSettings({
             ) : (
               <div className="p-6 text-sm text-muted-foreground">
                 {targetInstanceMissing
-                  ? gt`This provider instance is no longer available on this device.`
-                  : gt`No providers configured.`}
+                  ? gt`This agent is no longer available on this device.`
+                  : gt`No agents yet. Add one to get started.`}
               </div>
             )}
           </div>
@@ -1172,11 +1172,11 @@ export function EnvironmentProviderSettings({
             <span className="inline-flex items-center gap-1.5">
               {searchableSetting("provider-health-check-interval").title}
               <PolicyTooltip>
-                {gt`This interval is configured here, then the shared Background activity policy decides whether provider probes may run when the timer fires. Custom intervals appear as Advanced in Maintenance settings.`}
+                {gt`Tess may skip a check while it is saving power. You can change that in Maintenance.`}
               </PolicyTooltip>
             </span>
           }
-          description={gt`Refresh provider status, versions, and models in the background. Set to 0 to disable.`}
+          description={gt`How often Tess checks that your agents are signed in and up to date. Set to 0 to turn this off.`}
           resetAction={
             providerHealthRefreshIntervalSeconds !== defaultProviderHealthRefreshIntervalSeconds ? (
               <span

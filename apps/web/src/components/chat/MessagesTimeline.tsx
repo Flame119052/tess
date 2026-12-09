@@ -96,9 +96,15 @@ import {
   timelineTurnFoldRunIdsByEntryId,
   timelineRowHistoryEndOrdinal,
   liveAnswerPreview,
+  liveWorkEntryLabel,
   type MessagesTimelineRow,
   type TimelineLatestRun,
 } from "./MessagesTimeline.logic";
+import {
+  buildSimpleWorkSummaryLine,
+  groupSimpleWorkStepLabels,
+  simpleWorkStepLabel,
+} from "./simpleWorkSummary";
 import { type ThreadFindMatch } from "./threadFind";
 import { useThreadFindNavigation } from "./useThreadFindNavigation";
 import { TooltipProvider, TooltipScrollDismissArea } from "../ui/tooltip";
@@ -705,6 +711,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const pendingApprovalRequestIds = new Set(
     pendingApprovals.filter(isVisiblePendingApproval).map((approval) => approval.requestId),
   );
+  const interfaceMode = useClientSettings((settings) => settings.interfaceMode);
   const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
     timelineEntries,
     pendingApprovalRequestIds,
@@ -714,6 +721,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     expandedRunIds: visibleExpandedRunIds,
     expandedAttemptIds: visibleExpandedAttemptIds,
     expandedWorkGroupIds,
+    interfaceMode,
     isWorking,
     runlessWorkActive,
     activeTurnStartedAt,
@@ -742,7 +750,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   // Run status/timestamps change per stream event; keep them out of shared row context.
   const runs = useStableHandoffRuns(runsProp);
-  const minimapItems = deriveTimelineMinimapItems(rows);
+  const minimapItems = interfaceMode === "simple" ? [] : deriveTimelineMinimapItems(rows);
   const minimapRowIndices = minimapItems.map((item) => item.rowIndex);
   const restoreRowIndex =
     restoringThreadPosition && rememberedPosition?.atEnd === false
@@ -1667,7 +1675,40 @@ function getItemType(item: MessagesTimelineRow) {
     : `message:${item.message.id}`;
 }
 
+function SimpleWorkGroupSummary({ row }: { readonly row: Extract<TimelineRow, { kind: "work" }> }) {
+  const gt = useGT();
+  const messages = useMessages();
+  const ctx = use(TimelineRowCtx);
+  const interfaceMode = useClientSettings((settings) => settings.interfaceMode);
+  if (interfaceMode !== "simple") {
+    return (
+      <WorkGroupSection
+        anchorKey={row.id}
+        groupedEntries={row.groupedEntries}
+        isExpandedToolGroup={row.isExpandedToolGroup}
+        displayLabel={row.displayLabel}
+      />
+    );
+  }
+  return (
+    <section aria-label={gt`Activity`}>
+      <ul className="mt-1 flex flex-col gap-1 border-l border-border/50 pl-4 text-sm text-muted-foreground">
+        {groupSimpleWorkStepLabels(
+          row.groupedEntries.map((entry) =>
+            simpleWorkStepLabel(liveWorkEntryLabel(entry, ctx.workspaceRoot, false, messages), messages),
+          ),
+          messages,
+        ).map((step) => (
+          <li key={step.key}>{step.label}</li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
+  const interfaceMode = useClientSettings((settings) => settings.interfaceMode);
+  const simpleMode = interfaceMode === "simple";
   const isExpandedToolGroup = row.kind === "work" && row.isExpandedToolGroup;
   const isSubagentGroup = row.kind === "event" && row.projectedItem.item.type === "subagent";
   const isWorkLogRow =
@@ -1678,6 +1719,16 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
   const isExpandedToolGroupHeader =
     (row.kind === "work-toggle" || row.kind === "work-live" || row.kind === "thinking") &&
     row.expanded === true;
+  if (
+    simpleMode &&
+    (row.kind === "assistant-meta" ||
+      row.kind === "attempt-fold" ||
+      row.kind === "context-compaction" ||
+      row.kind === "worktree-setup" ||
+      (row.kind === "work-toggle" && row.expanded))
+  ) {
+    return null;
+  }
 
   return (
     <div
@@ -1711,6 +1762,9 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
         row.kind === "message" || row.kind === "assistant-meta" ? row.message.id : undefined
       }
       data-message-role={row.kind === "message" ? row.message.role : undefined}
+      data-message-streaming={
+        row.kind === "message" && row.message.streaming ? "true" : undefined
+      }
     >
       {isWorkLogRow ? (
         <WorkLogBlock
@@ -1723,14 +1777,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
                 : "standalone"
           }
         >
-          {row.kind === "work" ? (
-            <WorkGroupSection
-              anchorKey={row.id}
-              groupedEntries={row.groupedEntries}
-              isExpandedToolGroup={row.isExpandedToolGroup}
-              displayLabel={row.displayLabel}
-            />
-          ) : null}
+          {row.kind === "work" ? <SimpleWorkGroupSummary row={row} /> : null}
           {row.kind === "work-live" ? <LiveWorkEntryTimelineRow row={row} /> : null}
           {row.kind === "work-toggle" ? <WorkGroupToggleTimelineRow row={row} /> : null}
           {row.kind === "thinking" ? <ThinkingTimelineRow row={row} /> : null}
@@ -1903,9 +1950,21 @@ function WorkHistorySkeleton() {
 
 function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-fold" }> }) {
   const ctx = use(TimelineRowCtx);
+  const messages = useMessages();
+  const interfaceMode = useClientSettings((settings) => settings.interfaceMode);
   const { loading, error, toggle } = useDeferredWorkLoading(row, () =>
     ctx.onToggleTurnFold(row.runId),
   );
+  const displayLabel =
+    interfaceMode === "simple" && (row.stepCount ?? 0) > 0
+      ? buildSimpleWorkSummaryLine(
+          {
+            stepCount: row.stepCount ?? 0,
+            editedFileCount: row.editedFileCount ?? 0,
+          },
+          messages,
+        )
+      : row.label;
 
   return (
     <div className="group/timeline-row border-b border-border/60 pb-2 pe-0.5 pt-1">
@@ -1919,7 +1978,7 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
           className="flex cursor-pointer select-none items-center gap-1 rounded-md px-1 text-sm leading-relaxed text-muted-foreground tabular-nums transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
         >
           <span>
-            {row.label}
+            {displayLabel}
             {error ? ` · ${error}` : ""}
           </span>
           {row.expanded ? (

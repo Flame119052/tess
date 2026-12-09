@@ -1,7 +1,18 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { lazy, Suspense } from "react";
 
-import { TessMindSettingsPanel } from "../components/settings/TessMindSettingsPanel";
+const TessSettingsPage = lazy(() =>
+  import("../components/settings/TessSettingsPage").then((module) => ({
+    default: module.TessSettingsPage,
+  })),
+);
 
 export const Route = createFileRoute("/_chat/settings/tess")({
-  component: TessMindSettingsPanel,
+  component: function TessSettingsRoute() {
+    return (
+      <Suspense fallback={null}>
+        <TessSettingsPage />
+      </Suspense>
+    );
+  },
 });

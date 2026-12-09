@@ -108,8 +108,8 @@ async function withTessSettings(
     return route(url, request, init) ?? fetch(request, init);
   });
   await using screen = await render(<TessRuntimeSettingsSection prepared={preparedConnection()} />);
-  await expect.element(screen.getByText("Tess Runtime & Models")).toBeVisible();
-  await expect.element(screen.getByRole("combobox", { name: "Dreaming provider" })).toBeVisible();
+  await expect.element(screen.getByText("Tess's models")).toBeVisible();
+  await expect.element(screen.getByRole("combobox", { name: "Dreaming account" })).toBeVisible();
   await body(screen);
 }
 
@@ -136,14 +136,15 @@ it("saves a role back to the brain fallback from its provider picker", async () 
       return null;
     },
     async (screen) => {
-      await expect.element(screen.getByText("Pinned to acpRegistry_devin / swe-2.1")).toBeVisible();
+      await expect.element(screen.getByText("Uses Devin: SWE-2.1")).toBeVisible();
+      await screen.getByText("Coding agents Tess can run on").click();
       await expect.element(screen.getByText("Claude Code")).toBeVisible();
-      await expect.element(screen.getByText("ACP providers")).toBeVisible();
+      await expect.element(screen.getByText("Other agents")).toBeVisible();
 
-      const picker = screen.getByRole("combobox", { name: "Dreaming provider" });
+      const picker = screen.getByRole("combobox", { name: "Dreaming account" });
       await expect.element(picker).toBeVisible();
       await picker.click();
-      await page.getByRole("option", { name: "Follow brain" }).click();
+      await page.getByRole("option", { name: "Same as main model" }).click();
       await vi.waitFor(() => expect(writes).toHaveLength(1));
       expect(writes[0]).toEqual({ role: "dreaming", selection: null });
     },
@@ -168,7 +169,7 @@ it("connects the files connector with the entered root", async () => {
       return null;
     },
     async (screen) => {
-      const root = screen.getByRole("textbox", { name: "Filesystem connector root" });
+      const root = screen.getByRole("textbox", { name: "Folder Tess may use" });
       await expect.element(root).toBeVisible();
       await userEvent.fill(root, "/tmp/project");
       await screen.getByRole("button", { name: "Connect Files" }).click();

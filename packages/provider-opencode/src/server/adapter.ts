@@ -297,6 +297,7 @@ interface ActiveOpenCodeTurn {
   readonly rootNodeId: ProviderAdapter.ProviderAdapterV2TurnInput["rootNodeId"];
   readonly appThread: OrchestrationV2AppThread;
   readonly modelSelection: ModelSelection;
+  readonly interfaceMode?: ProviderAdapter.ProviderAdapterV2TurnInput["interfaceMode"];
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
   readonly providerThreadId: OrchestrationV2ProviderTurn["providerThreadId"];
@@ -2623,6 +2624,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             rootNodeId,
             appThread: state.appThread,
             modelSelection: state.appThread.modelSelection,
+            interfaceMode: state.parentSubagent.parentTurn.interfaceMode,
             runtimePolicy: state.parentSubagent.parentTurn.runtimePolicy,
             providerTurnId,
             providerThreadId: providerTurn.providerThreadId,
@@ -3628,6 +3630,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 harness: "OpenCode",
                 model: turn.modelSelection.model,
                 runtimePolicy: turn.runtimePolicy,
+                interfaceMode: turn.interfaceMode,
               }),
             ]
               .filter(Boolean)
@@ -3927,6 +3930,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 rootNodeId: turnInput.rootNodeId,
                 appThread: turnInput.appThread,
                 modelSelection: turnInput.modelSelection,
+                interfaceMode: turnInput.interfaceMode,
                 runtimePolicy: turnInput.runtimePolicy,
                 providerTurnId,
                 providerThreadId: turnInput.providerThread.id,

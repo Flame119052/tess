@@ -717,6 +717,7 @@ export function resolveModelPreferences(
 }
 
 const tessOwnerMigrationKeys = [
+  "tessUserName",
   "tessVoiceHudEnabled",
   "tessWakeWordEnabled",
   "tessWakeWordSensitivity",
@@ -728,17 +729,23 @@ const tessOwnerMigrationKeys = [
 ] as const;
 type TessOwnerMigrationKey = (typeof tessOwnerMigrationKeys)[number];
 
+const TESS_OWNER_SETTINGS_MIGRATION_REVISION = 2;
+const tessOwnerMigrationKeyRevision = (key: TessOwnerMigrationKey) =>
+  key === "tessUserName" ? 2 : 1;
+
 /** Browser storage used to own these Tess preferences. Non-default values move onto a still-default server once; after that, the server value is the only live source. */
 export function tessOwnerSettingsMigrationPatch(
   settings: Pick<ServerSettings, "tessOwnerSettingsMigrationRevision" | TessOwnerMigrationKey>,
   legacy: Pick<ClientSettings, TessOwnerMigrationKey>,
 ): ServerSettingsPatch | null {
-  if (settings.tessOwnerSettingsMigrationRevision > 0) return null;
+  if (settings.tessOwnerSettingsMigrationRevision >= TESS_OWNER_SETTINGS_MIGRATION_REVISION)
+    return null;
   const copy = (key: TessOwnerMigrationKey) =>
+    settings.tessOwnerSettingsMigrationRevision < tessOwnerMigrationKeyRevision(key) &&
     !Object.is(legacy[key], DEFAULT_CLIENT_SETTINGS[key]) &&
     Object.is(settings[key], DEFAULT_SERVER_SETTINGS[key]);
   return {
-    tessOwnerSettingsMigrationRevision: 1,
+    tessOwnerSettingsMigrationRevision: TESS_OWNER_SETTINGS_MIGRATION_REVISION,
     ...Object.fromEntries(
       tessOwnerMigrationKeys.flatMap((key) => (copy(key) ? [[key, legacy[key]]] : [])),
     ),

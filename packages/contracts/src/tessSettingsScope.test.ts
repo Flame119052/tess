@@ -24,4 +24,13 @@ describe("Tess setting scope registry", () => {
       expect(entriesByKey.get(key)?.scope, key).toMatch(/^(follows_tess|per_environment)$/u);
     }
   });
+
+  it("keeps screen-presence appearance choices on the device showing them", () => {
+    const scopeFor = (key: string) =>
+      TESS_SETTING_SCOPE_ENTRIES.find((entry) => entry.surface === "client" && entry.key === key)
+        ?.scope;
+    expect(scopeFor("tessScreenControlGlowEnabled")).toBe("per_environment");
+    expect(scopeFor("tessBackgroundOrbEnabled")).toBe("per_environment");
+    expect(scopeFor("tessBackgroundOrbSize")).toBe("per_environment");
+  });
 });

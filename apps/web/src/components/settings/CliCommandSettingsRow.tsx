@@ -17,7 +17,7 @@ import { useSearchableSetting } from "./settingsSearch";
 const FAILURE_TITLES = {
   install: msg("Could not install tess"),
   uninstall: msg("Could not remove tess"),
-  addToPath: msg("Could not add tess to PATH"),
+  addToPath: msg("Could not set up the terminal command"),
 } as const;
 
 /** The desktop `tess` command's state, and its actions with a toast on failure. */
@@ -62,25 +62,15 @@ export function CliCommandSettingsRow() {
   const installed = state.installedPath !== null;
   const description = state.shadowedBy
     ? resolve(
-        msg`Another tess at ${{ path: state.shadowedBy }} runs first in a new terminal. Remove it to use Tess's.`,
+        msg`Another program called tess runs first in new terminals. Remove it to use the one from Tess.`,
       )
     : !installed
-      ? resolve(msg("Run Tess's CLI as `tess` from any terminal."))
+      ? resolve(msg("Run Tess from any terminal by typing `tess`."))
       : state.onPath
-        ? resolve(
-            msg`Installed at ${{ path: state.installedPath }}. Open a new terminal to use it.`,
-          )
+        ? resolve(msg`Installed. Open a new terminal to use it.`)
         : state.pathSetup?.added
-          ? resolve(
-              msg`Installed at ${{ path: state.installedPath }} and added to PATH in ${{ file: state.pathSetup.file }}. Open a new terminal to use it.`,
-            )
-          : state.pathSetup
-            ? resolve(
-                msg`Installed at ${{ path: state.installedPath }}, which is not on your PATH yet.`,
-              )
-            : resolve(
-                msg`Installed at ${{ path: state.installedPath }}, which is not on your PATH yet. Add its folder to your PATH to run \`tess\`.`,
-              );
+          ? resolve(msg`Installed and set up. Open a new terminal to use it.`)
+          : resolve(msg`Installed, but your terminal can't find it yet.`);
 
   return (
     <SettingsRow
@@ -90,7 +80,7 @@ export function CliCommandSettingsRow() {
         <div className="flex gap-2">
           {state.pathSetup && !state.pathSetup.added ? (
             <Button size="sm" variant="outline" disabled={busy} onClick={() => run("addToPath")}>
-              <T>Add to PATH</T>
+              <T>Set up terminal</T>
             </Button>
           ) : null}
           <Button

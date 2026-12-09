@@ -74,7 +74,7 @@ export function missingTailscaleEndpointDescription(
 ): string {
   return state && state.mode !== "network-accessible" && !state.tailscaleServeEnabled
     ? resolve(msg("Turn on Network access to detect Tailscale."))
-    : resolve(msg("Start Tailscale to set up HTTPS access through MagicDNS."));
+    : resolve(msg("Start Tailscale to set up a secure link."));
 }
 
 export function resolveTailscaleServeBaseUrl(

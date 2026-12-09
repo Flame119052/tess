@@ -17,7 +17,7 @@ import { ToolActivityIconView, type WorkEntryIconName } from "./TimelineToolActi
 import { TimelineRowCtx } from "./timelineRowContext";
 import { WorkLogRow } from "./WorkLog";
 
-const APPROVAL_PRESENTATION = {
+export const APPROVAL_PRESENTATION = {
   command: {
     icon: "terminal",
     label: msg("Command approval"),
@@ -113,7 +113,10 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
             </>
           ) : (
             <span className="text-warning">
-              <T>Provider process is gone. Interrupt or restart the run to respond.</T>
+              <T>
+                The agent stopped running, so this can no longer be answered. Stop and restart the
+                run.
+              </T>
             </span>
           )}
           {approval.fullAccessOverride ? (

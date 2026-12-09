@@ -69,6 +69,7 @@ export const TESS_RUNTIME_SESSION_ARCHIVE_EVENTS_PATH = "/api/tess/runtime/sessi
 export const TESS_RUNTIME_ACTIVITY_PATH = "/api/tess/runtime/activity";
 export const TESS_RUNTIME_ACTIVITY_LIST_PATH = "/api/tess/runtime/activity/list";
 export const TESS_RUNTIME_ACTIVITY_PAUSE_PATH = "/api/tess/runtime/activity/pause";
+export const TESS_RUNTIME_ACTIVITY_ENABLED_PATH = "/api/tess/runtime/activity/enabled";
 export const TESS_RUNTIME_ACTIVITY_RESUME_PATH = "/api/tess/runtime/activity/resume";
 export const TESS_RUNTIME_ACTIVITY_EXCLUDE_PATH = "/api/tess/runtime/activity/exclude";
 export const TESS_RUNTIME_ACTIVITY_INCLUDE_PATH = "/api/tess/runtime/activity/include";
@@ -798,6 +799,8 @@ export type TessRuntimeBrainModel = typeof TessRuntimeBrainModel.Type;
 export const TessRuntimeBrainProvider = Schema.Struct({
   instanceId: ProviderInstanceId,
   driverKind: Schema.String,
+  /** Plain-language label for `driverKind`; older servers omit it. */
+  driverLabel: Schema.optional(Schema.String),
   displayName: Schema.NullOr(Schema.String),
   enabled: Schema.Boolean,
   supported: Schema.Boolean,
@@ -2355,6 +2358,11 @@ export const TessActivityPauseRequest = Schema.Struct({
   ),
 });
 export type TessActivityPauseRequest = typeof TessActivityPauseRequest.Type;
+
+export const TessActivityEnabledRequest = Schema.Struct({
+  enabled: Schema.Boolean,
+});
+export type TessActivityEnabledRequest = typeof TessActivityEnabledRequest.Type;
 
 export const TessActivityAppRuleRequest = Schema.Struct({
   app: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),

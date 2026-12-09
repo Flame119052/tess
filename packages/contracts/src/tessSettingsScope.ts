@@ -55,6 +55,12 @@ export const TESS_SETTING_SCOPE_ENTRIES = [
   },
   {
     surface: "server",
+    key: "tessUserName",
+    scope: "follows_tess",
+    reason: "How she addresses her owner is part of Tess, not of one machine.",
+  },
+  {
+    surface: "server",
     key: "tessSettingsReplayReceipts",
     scope: "follows_tess",
     reason:
@@ -112,6 +118,20 @@ export const TESS_SETTING_SCOPE_ENTRIES = [
   },
   {
     surface: "server",
+    key: "tessComputerUseDisabledModes",
+    scope: "per_environment",
+    reason:
+      "Which screens and browsers Tess may drive depends on the machine they belong to, so it stays with that machine.",
+  },
+  {
+    surface: "server",
+    key: "tessComputerUseBlockedApps",
+    scope: "per_environment",
+    reason:
+      "Which local apps Tess may never drive depends on the machine those apps run on, so it stays with that machine.",
+  },
+  {
+    surface: "server",
     key: "tessWakeModel",
     scope: "follows_tess",
     reason:
@@ -154,6 +174,13 @@ export const TESS_SETTING_SCOPE_ENTRIES = [
     scope: "follows_tess",
     reason:
       "Her voice-memory policy moves with her; host capacity only decides whether the model is present.",
+  },
+  {
+    surface: "client",
+    key: "tessUserName",
+    scope: "follows_tess",
+    reason:
+      "Legacy device copies of her owner's preferred name must converge on the server-side Tess value.",
   },
   {
     surface: "client",
@@ -207,6 +234,24 @@ export const TESS_SETTING_SCOPE_ENTRIES = [
   },
   {
     surface: "client",
+    key: "tessScreenControlGlowEnabled",
+    scope: "per_environment",
+    reason: "The screen edge light is a visual preference for the device Tess is controlling.",
+  },
+  {
+    surface: "client",
+    key: "tessBackgroundOrbEnabled",
+    scope: "per_environment",
+    reason: "The floating orb is a desktop presence preference for the device showing it.",
+  },
+  {
+    surface: "client",
+    key: "tessBackgroundOrbSize",
+    scope: "per_environment",
+    reason: "Orb size depends on the display and visibility needs of the device showing it.",
+  },
+  {
+    surface: "client",
     key: "voiceMicrophone",
     scope: "per_environment",
     reason: "A microphone is a physical device attached to one client machine.",
@@ -224,6 +269,7 @@ const TESS_FOLLOWS_SERVER_SETTING_KEYS = [
   "tessRuntime",
   "tessConnectors",
   "tessOwnerSettingsMigrationRevision",
+  "tessUserName",
   "tessVoiceHudEnabled",
   "tessWakeWordEnabled",
   "tessWakeWordSensitivity",

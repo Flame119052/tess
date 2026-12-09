@@ -56,7 +56,7 @@ function reportFailure(title: string, result: AtomCommandResult<unknown, unknown
     description:
       error instanceof Error
         ? (thrownErrorMessage(error, m) ?? error.message)
-        : m(msg("The ACP operation failed.")),
+        : m(msg("That did not work.")),
   });
 }
 
@@ -232,7 +232,7 @@ function InstanceSessionManagement(
       setNextCursor(result.value.nextCursor ?? result.value.longNextCursor ?? null);
       return;
     }
-    reportFailure(gt`Could not list ACP sessions`, result);
+    reportFailure(gt`Could not load past conversations`, result);
   };
 
   const recordOwnership = (sessionId: string, ownership: SessionOwnership) => {
@@ -272,7 +272,9 @@ function InstanceSessionManagement(
       });
       toastManager.add({
         type: "success",
-        title: result.value.imported ? gt`ACP session imported` : gt`ACP session already imported`,
+        title: result.value.imported
+          ? gt`Conversation imported`
+          : gt`Conversation already imported`,
       });
       return;
     }
@@ -285,7 +287,7 @@ function InstanceSessionManagement(
         nativeHistoryPending: true,
       });
     }
-    reportFailure(gt`Could not import ACP session`, result);
+    reportFailure(gt`Could not import the conversation`, result);
   };
 
   const deleteNativeSession = async (session: AcpRegistrySession) => {
@@ -293,7 +295,7 @@ function InstanceSessionManagement(
     if (projectId === null || deletingSessionId !== null || session.importedThreadId !== null)
       return;
     const confirmed = await ensureLocalApi().dialogs.confirm(
-      gt`Permanently delete native ACP session "${{ session: session.title ?? session.sessionId }}"?`,
+      gt`Permanently delete the conversation "${{ session: session.title ?? gt`Untitled` }}" from this agent?`,
       { variant: "destructive" },
     );
     if (
@@ -316,7 +318,7 @@ function InstanceSessionManagement(
       );
       return;
     }
-    reportFailure(gt`Could not delete ACP session`, result);
+    reportFailure(gt`Could not delete the conversation`, result);
   };
 
   const loadProviders = async (resetProviderId?: string) => {
@@ -347,7 +349,7 @@ function InstanceSessionManagement(
       );
       return;
     }
-    reportFailure(gt`Could not list ACP providers`, result);
+    reportFailure(gt`Could not load request destinations`, result);
   };
 
   const saveProvider = async (provider: AcpRegistryConfigurableProvider) => {
@@ -389,7 +391,7 @@ function InstanceSessionManagement(
       await loadProviders(provider.providerId);
       return;
     }
-    reportFailure(gt`Could not configure ACP provider`, result);
+    reportFailure(gt`Could not save the destination`, result);
   };
 
   const disableConfiguredProvider = async (provider: AcpRegistryConfigurableProvider) => {
@@ -397,7 +399,7 @@ function InstanceSessionManagement(
     if (projectId === null || savingProviderId !== null || loadingProviders || provider.required)
       return;
     const confirmed = await ensureLocalApi().dialogs.confirm(
-      gt`Disable ACP provider "${{ provider: provider.providerId }}"?`,
+      gt`Turn off "${{ provider: provider.providerId }}"?`,
       { variant: "destructive" },
     );
     if (
@@ -417,7 +419,7 @@ function InstanceSessionManagement(
       await loadProviders(provider.providerId);
       return;
     }
-    reportFailure(gt`Could not disable ACP provider`, result);
+    reportFailure(gt`Could not turn it off`, result);
   };
 
   const logoutProvider = async () => {
@@ -433,14 +435,14 @@ function InstanceSessionManagement(
       setNextCursor(null);
       return;
     }
-    reportFailure(gt`Could not log out of ACP agent`, result);
+    reportFailure(gt`Could not sign out`, result);
   };
 
   return (
     <div className="grid gap-3">
       <SettingsRow
-        title={gt`Native sessions`}
-        description={gt`Resume agent-owned conversations as Tess threads.`}
+        title={gt`Past conversations`}
+        description={gt`Bring conversations you had with this agent into Tess.`}
         status={
           canList && props.projects.length === 0
             ? gt`Add a project before importing sessions.`
@@ -456,7 +458,7 @@ function InstanceSessionManagement(
                 disabled={props.readOnly || loggingOut}
                 onClick={() => void logoutProvider()}
               >
-                {loggingOut ? gt`Logging out` : gt`Log out`}
+                {loggingOut ? gt`Signing out` : gt`Sign out`}
               </Button>
             ) : null}
             {canList && props.projects.length > 0 ? (
@@ -470,7 +472,7 @@ function InstanceSessionManagement(
                   }}
                 >
                   <SelectTrigger
-                    aria-label={gt`Project for ACP sessions`}
+                    aria-label={gt`Project for past conversations`}
                     className="w-40"
                     size="sm"
                   >
@@ -580,10 +582,13 @@ function InstanceSessionManagement(
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="text-xs font-medium text-foreground">
-                <T>Agent providers</T>
+                <T>Where requests go</T>
               </p>
               <p className="text-xs text-muted-foreground">
-                <T>Configure non-secret routing. Headers are write-only.</T>
+                <T>
+                  Choose where this agent sends its requests. Headers are saved but never shown
+                  again.
+                </T>
               </p>
             </div>
             <Button
@@ -613,7 +618,7 @@ function InstanceSessionManagement(
               }}
             >
               <SelectTrigger
-                aria-label={gt`Project for ACP providers`}
+                aria-label={gt`Project for request destinations`}
                 className="min-w-48"
                 size="xs"
               >

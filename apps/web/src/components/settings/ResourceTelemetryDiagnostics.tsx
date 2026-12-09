@@ -17,6 +17,7 @@ import {
 import type {
   BackgroundBooleanState,
   EnvironmentId,
+  HostPowerThermalState,
   ResourceAttributionEntry,
   ResourceTelemetryAggregate,
   ResourceTelemetryHistoryBucket,
@@ -150,6 +151,21 @@ function booleanStateLabel(
   if (value === "true") return labels.true;
   if (value === "false") return labels.false;
   return resolve(msg("Unknown"));
+}
+
+function thermalStateLabel(state: HostPowerThermalState, resolve: MessageResolver = m): string {
+  switch (state) {
+    case "nominal":
+      return resolve(msg("Cool"));
+    case "fair":
+      return resolve(msg("Warm"));
+    case "serious":
+      return resolve(msg("Hot"));
+    case "critical":
+      return resolve(msg("Too hot"));
+    case "unknown":
+      return resolve(msg("Unknown"));
+  }
 }
 
 function sourceStatusTone(status: ResourceTelemetrySourceStatus): "default" | "warning" | "danger" {
@@ -589,17 +605,17 @@ function ProcessTable({
       >
         <table className="w-full min-w-[1320px] table-fixed text-left text-xs">
           <colgroup>
-            <col className="w-[20%]" />
-            <col className="w-[10%]" />
+            <col className="w-[18%]" />
+            <col className="w-[9%]" />
+            <col className="w-[6%]" />
             <col className="w-[7%]" />
             <col className="w-[8%]" />
-            <col className="w-[9%]" />
-            <col className="w-[9%]" />
-            <col className="w-[9%]" />
-            <col className="w-[10%]" />
             <col className="w-[8%]" />
+            <col className="w-[8%]" />
+            <col className="w-[9%]" />
+            <col className="w-[7%]" />
             <col className="w-[6%]" />
-            <col className="w-[4%]" />
+            <col className="w-[14%]" />
           </colgroup>
           <thead className="sticky top-0 z-10 border-b border-border/60 bg-card text-3xs uppercase tracking-widest text-muted-foreground/65">
             <tr>
@@ -613,7 +629,7 @@ function ProcessTable({
                 <T>CPU</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>CPU Time</T>
+                <T>Processor time</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
                 <T>Memory</T>
@@ -625,16 +641,16 @@ function ProcessTable({
                 <T>Write/s</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>Read Total</T>
+                <T>Total read</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>Write Total</T>
+                <T>Total written</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
                 <T>PID</T>
               </th>
               <th className="px-2 py-2 text-right font-semibold sm:pr-4">
-                <T>Kill</T>
+                <T>Stop</T>
               </th>
             </tr>
           </thead>
@@ -737,13 +753,13 @@ function HistoryProcessTable({
                 <T>Category</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>CPU Time</T>
+                <T>Processor time</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
                 <T>Peak CPU</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>Peak Mem</T>
+                <T>Peak memory</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
                 <T>Read</T>
@@ -1184,7 +1200,7 @@ function ResourceTelemetryDiagnosticsBody({
               }
               detail={
                 snapshot
-                  ? gt`${{ thermalState: snapshot.power.thermalState }} thermal state`
+                  ? gt`Temperature: ${{ state: thermalStateLabel(snapshot.power.thermalState, messages) }}`
                   : undefined
               }
               tone={speedLimit !== null && speedLimit < 80 ? "warning" : "default"}
@@ -1285,7 +1301,7 @@ function ResourceTelemetryDiagnosticsBody({
                 />
                 <DetailRow
                   label={gt`Thermal`}
-                  value={snapshot.power.thermalState}
+                  value={thermalStateLabel(snapshot.power.thermalState, messages)}
                   valueClassName={
                     snapshot.power.thermalState === "serious" ||
                     snapshot.power.thermalState === "critical"
@@ -1394,9 +1410,7 @@ function ResourceTelemetryDiagnosticsBody({
         headerAction={
           snapshot ? (
             <span className="text-3xs text-muted-foreground/55">
-              <T>
-                Identity: <span className="font-mono">PID + start time</span>
-              </T>
+              <T>Matched by process ID and start time</T>
             </span>
           ) : null
         }

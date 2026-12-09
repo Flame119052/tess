@@ -626,6 +626,7 @@ describe("synchronized model preferences", () => {
 
   it("migrates legacy browser Tess owner settings exactly once", () => {
     const legacy = {
+      tessUserName: "Krish",
       tessVoiceHudEnabled: true,
       tessWakeWordEnabled: true,
       tessWakeWordSensitivity: "high" as const,
@@ -641,12 +642,14 @@ describe("synchronized model preferences", () => {
     };
     const patch = tessOwnerSettingsMigrationPatch(DEFAULT_SERVER_SETTINGS, legacy);
     expect(patch).toMatchObject({
-      tessOwnerSettingsMigrationRevision: 1,
+      tessOwnerSettingsMigrationRevision: 2,
+      tessUserName: "Krish",
       tessWakeWordEnabled: true,
       tessAutoSpeakResponses: false,
       ttsRate: 1.4,
     });
     const migrated = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, patch!);
+    expect(migrated.tessUserName).toBe("Krish");
     expect(migrated.tessVoiceProfile?.wakeAliases).toEqual(["tes"]);
     expect(tessOwnerSettingsMigrationPatch(migrated, legacy)).toBeNull();
   });
@@ -657,6 +660,7 @@ describe("synchronized model preferences", () => {
       tessWakeWordEnabled: true,
     });
     const patch = tessOwnerSettingsMigrationPatch(customized, {
+      tessUserName: DEFAULT_CLIENT_SETTINGS.tessUserName,
       tessVoiceHudEnabled: DEFAULT_CLIENT_SETTINGS.tessVoiceHudEnabled,
       tessWakeWordEnabled: DEFAULT_CLIENT_SETTINGS.tessWakeWordEnabled,
       tessWakeWordSensitivity: DEFAULT_CLIENT_SETTINGS.tessWakeWordSensitivity,
@@ -666,9 +670,28 @@ describe("synchronized model preferences", () => {
       tessModelSelection: DEFAULT_CLIENT_SETTINGS.tessModelSelection,
       ttsRate: DEFAULT_CLIENT_SETTINGS.ttsRate,
     });
-    expect(patch).toEqual({ tessOwnerSettingsMigrationRevision: 1 });
+    expect(patch).toEqual({ tessOwnerSettingsMigrationRevision: 2 });
     expect(applyServerSettingsPatch(customized, patch!).ttsRate).toBe(1.4);
     expect(applyServerSettingsPatch(customized, patch!).tessWakeWordEnabled).toBe(true);
+  });
+
+  it("migrates only the owner name for installs that finished the first Tess settings migration", () => {
+    const alreadyMigrated = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      tessOwnerSettingsMigrationRevision: 1,
+    });
+    const legacy = {
+      ...DEFAULT_CLIENT_SETTINGS,
+      tessUserName: "Krish",
+      tessWakeWordEnabled: true,
+    };
+    const patch = tessOwnerSettingsMigrationPatch(alreadyMigrated, legacy);
+    expect(patch).toEqual({
+      tessOwnerSettingsMigrationRevision: 2,
+      tessUserName: "Krish",
+    });
+    const migrated = applyServerSettingsPatch(alreadyMigrated, patch!);
+    expect(migrated.tessUserName).toBe("Krish");
+    expect(migrated.tessWakeWordEnabled).toBe(DEFAULT_SERVER_SETTINGS.tessWakeWordEnabled);
   });
 
   it("migrates saved lists independently without claiming empty legacy lists", () => {

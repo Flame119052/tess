@@ -25,6 +25,7 @@ import * as Stream from "effect/Stream";
 import * as ServerConfig from "../config.ts";
 import { TessBrowserManager } from "./browser/TessBrowserManager.ts";
 import { ExcalidrawSkill } from "./excalidraw/ExcalidrawSkill.ts";
+import { renderSvg } from "./excalidraw/renderSvg.ts";
 
 export class TessBrowserError extends Schema.TaggedError<TessBrowserError>()("TessBrowserError", {
   operation: Schema.String,
@@ -122,6 +123,7 @@ const makeWithManager = Effect.fn("TessBrowserService.makeWithManager")(function
         localUrl: current.active ? (drawing.host.localUrl ?? null) : null,
         title: typeof appState?.name === "string" ? appState.name : null,
         theme: appState?.theme === "dark" ? "dark" : appState?.theme === "light" ? "light" : null,
+        ...(scene ? { svg: renderSvg(scene) } : {}),
         nodeCount: scene?.elements.filter((element) => element.id.startsWith("n:")).length ?? 0,
         linkCount: scene?.elements.filter((element) => element.type === "arrow").length ?? 0,
         revision: current.revision,

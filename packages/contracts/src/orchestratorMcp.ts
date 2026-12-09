@@ -676,6 +676,8 @@ export type OrchestratorMcpModelOption = typeof OrchestratorMcpModelOption.Type;
 export const OrchestratorMcpProviderCapability = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   driverKind: ProviderDriverKind,
+  /** Plain-language label for `driverKind`; older servers omit it. */
+  driverLabel: Schema.optional(Schema.String),
   displayName: Schema.NullOr(Schema.String),
   models: Schema.Array(
     Schema.Struct({

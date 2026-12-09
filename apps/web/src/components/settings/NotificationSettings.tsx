@@ -27,7 +27,7 @@ export function NotificationSettings() {
       {...searchableSetting("thread-notifications")}
       description={
         permissionMessage ??
-        gt`System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while Tess is open.`
+        gt`Get an alert when a thread finishes, fails or needs your input. Applies to this device while Tess is open.`
       }
       control={
         <Select
@@ -46,7 +46,7 @@ export function NotificationSettings() {
             if (hasDesktopNotifications(value)) {
               if (typeof Notification === "undefined" || !window.isSecureContext) {
                 setPermissionMessage(
-                  gt`Notifications need a supported browser over HTTPS, or the desktop app. Sound only is still available.`,
+                  gt`Alerts need the desktop app or a secure browser connection. You can still choose sound only.`,
                 );
                 return;
               }
@@ -55,13 +55,13 @@ export function NotificationSettings() {
               setRequesting(false);
               if (permission._tag === "Failure") {
                 setPermissionMessage(
-                  gt`Notifications are unavailable in this browser. Sound only is still available.`,
+                  gt`This browser can't show alerts. You can still choose sound only.`,
                 );
                 return;
               }
               if (permission.value !== "granted") {
                 setPermissionMessage(
-                  gt`Allow notifications in your browser or system settings, then choose this option again. Sound only is still available.`,
+                  gt`Allow notifications in your browser or system settings, then choose this option again. You can still choose sound only.`,
                 );
                 return;
               }

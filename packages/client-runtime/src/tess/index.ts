@@ -77,6 +77,7 @@ export {
   listTessRuntimeProactiveSuggestions,
   listTessRuntimeSessions,
   pauseTessRuntimeActivity,
+  setTessRuntimeActivityEnabled,
   pinTessRuntimeMemory,
   previewTessRuntimeContext,
   readTessRuntimeSession,
@@ -177,3 +178,9 @@ export {
 } from "./browser.ts";
 export type { TessBrowserEventStream } from "./browser.ts";
 export { TessRuntimeClientError as TessBrowserClientError } from "./runtime.ts";
+export {
+  createTessModelDownloadController,
+  preflightTessModelDownload,
+  TessModelDownloadClientError,
+} from "./modelDownload.ts";
+export type { TessModelDownloadController } from "./modelDownload.ts";
