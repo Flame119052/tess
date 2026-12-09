@@ -32,6 +32,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as Result from "effect/Result";
 import * as HandoffGit from "./handoff/HandoffGit.ts";
 
 /**
@@ -55,20 +56,19 @@ export const ComputeForkRecord = Schema.Struct({
 export type ComputeForkRecord = typeof ComputeForkRecord.Type;
 
 const decodeRecordJson = Schema.decodeUnknownEffect(Schema.fromJsonString(ComputeForkRecord));
+const encodeRecordJson = Schema.encodeEffect(Schema.fromJsonString(ComputeForkRecord));
 
-const decodeLandedJson = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Struct({
-      resultId: Schema.String,
-      branch: Schema.String,
-      tip: Schema.String,
-      snapshot: Schema.String,
-      status: Schema.Literals(["completed", "failed", "cancelled", "interrupted"]),
-      summary: Schema.String,
-      landedAt: Schema.String,
-    }),
-  ),
-);
+const landedRecordSchema = Schema.Struct({
+  resultId: Schema.String,
+  branch: Schema.String,
+  tip: Schema.String,
+  snapshot: Schema.String,
+  status: Schema.Literals(["completed", "failed", "cancelled", "interrupted"]),
+  summary: Schema.String,
+  landedAt: Schema.String,
+});
+const decodeLandedJson = Schema.decodeUnknownEffect(Schema.fromJsonString(landedRecordSchema));
+const encodeLandedJson = Schema.encodeEffect(Schema.fromJsonString(landedRecordSchema));
 
 /** Files name themselves after the id; anything odd in one is flattened away. */
 const fileStem = (id: string) => id.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 128);
@@ -151,7 +151,10 @@ const make = Effect.gen(function* () {
       .makeDirectory(forksDir, { recursive: true })
       .pipe(Effect.orElseSucceed(() => undefined));
     yield* fileSystem
-      .writeFileString(forkPath(record.computeId), `${JSON.stringify(record)}\n`)
+      .writeFileString(
+        forkPath(record.computeId),
+        `${yield* encodeRecordJson(record).pipe(Effect.orElseSucceed(() => "{}"))}\n`,
+      )
       .pipe(Effect.ignore);
   });
 
@@ -201,7 +204,10 @@ const make = Effect.gen(function* () {
       .makeDirectory(landedDir, { recursive: true })
       .pipe(Effect.orElseSucceed(() => undefined));
     yield* fileSystem
-      .writeFileString(landedPath(record.resultId), `${JSON.stringify(record)}\n`)
+      .writeFileString(
+        landedPath(record.resultId),
+        `${yield* encodeLandedJson(record).pipe(Effect.orElseSucceed(() => "{}"))}\n`,
+      )
       .pipe(Effect.ignore);
   });
 
@@ -254,6 +260,7 @@ const make = Effect.gen(function* () {
   });
   type StoredEntry = typeof storedEntrySchema.Type;
   const decodeStored = Schema.decodeUnknownEffect(Schema.fromJsonString(storedEntrySchema));
+  const encodeStored = Schema.encodeEffect(Schema.fromJsonString(storedEntrySchema));
   const wireEntry = (stored: StoredEntry): ComputeOutboxEntry => {
     const { bundlePath: _bundlePath, nextAttemptAt: _next, ...entry } = stored;
     return entry;
@@ -270,7 +277,10 @@ const make = Effect.gen(function* () {
       .makeDirectory(outboxDir, { recursive: true })
       .pipe(Effect.orElseSucceed(() => undefined));
     yield* fileSystem
-      .writeFileString(outboxEntryPath(stored.resultId), `${JSON.stringify(stored)}\n`)
+      .writeFileString(
+        outboxEntryPath(stored.resultId),
+        `${yield* encodeStored(stored).pipe(Effect.orElseSucceed(() => "{}"))}\n`,
+      )
       .pipe(Effect.ignore);
   });
 
@@ -402,12 +412,12 @@ const make = Effect.gen(function* () {
         const forwarding = forwardingSvc.value;
         const links = linksSvc.value;
         const httpClient = httpSvc.value;
-        const thread = yield* threadsSvc.value.getThreadRecords(stored.threadId).pipe(
+        const thread = yield* threadsSvc.value.getThreadRecords(stored.threadId, []).pipe(
           Effect.map((records) => records.thread),
-          Effect.mapError((error) => error.message),
+          Effect.mapError(() => "the finished thread could not be read here"),
         );
         const hereId = yield* hereSvc.value.getEnvironmentId.pipe(
-          Effect.mapError((error) => error.message),
+          Effect.mapError(() => "this machine's identity could not be read"),
         );
         const scope: McpInvocationContext.McpThreadInvocationScope = {
           environmentId: hereId,
@@ -480,7 +490,7 @@ const make = Effect.gen(function* () {
             summary: stored.summary,
             attachmentId: prepared.attachmentId,
           })
-          .pipe(Effect.mapError((error) => error.message));
+          .pipe(Effect.mapError(() => "the delegating host refused to land the result"));
         yield* cleanupEntry(stored);
         return { resultId: stored.resultId, delivered: true, branch: landed.branch, error: null };
       });
@@ -554,14 +564,14 @@ const make = Effect.gen(function* () {
         yield* Stream.merge(
           Option.isSome(threadsSvc)
             ? threadsSvc.value.streamDomainEvents.pipe(
-                Stream.filter(
-                  (event) =>
-                    event.type === "run.updated" &&
-                    ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
-                      event.payload.status,
-                    ),
+                Stream.filterMap((event) =>
+                  event.type === "run.updated" &&
+                  ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
+                    event.payload.status,
+                  )
+                    ? Result.succeed({ threadId: event.threadId, status: event.payload.status })
+                    : Result.failVoid,
                 ),
-                Stream.map((event) => ({ threadId: event.threadId, status: event.payload.status })),
               )
             : Stream.empty,
           Stream.tick("30 seconds").pipe(Stream.map(() => null)),

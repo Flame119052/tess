@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - the upload endpoint in this test writes raw request bytes.
 import * as NodeFSP from "node:fs/promises";
 
 import { NodeHttpServer } from "@effect/platform-node";
@@ -91,7 +92,8 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
       const { root, host, box, outDir } = yield* setup;
       const git = yield* HandoffGit.HandoffGit.pipe(
         Effect.provide(
-          Layer.mergeAll(VcsProcess.layer, NodeServices.layer, NodeCrypto.layer).pipe(
+          Layer.mergeAll(NodeServices.layer, NodeCrypto.layer).pipe(
+            Layer.provideMerge(VcsProcess.layer),
             Layer.provideMerge(HandoffGit.layer),
           ),
         ),
@@ -177,7 +179,7 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
                   }),
             ),
           ) as never,
-        get: () => Effect.succeed(Option.some({ label: "Host", access: "full-access" })) as never,
+        get: () => Effect.succeedSome({ label: "Host", access: "full-access" }) as never,
       });
       const layerThreads = Layer.mock(ThreadManagement.ThreadManagementService)({
         getThreadRecords: (threadId) =>
@@ -196,7 +198,6 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
         configLayer,
         NodeServices.layer,
         NodeCrypto.layer,
-        VcsProcess.layer,
         Layer.mock(ServerEnvironment.ServerEnvironment)({
           getEnvironmentId: Effect.succeed(EnvironmentId.make("environment-box")),
         }),
@@ -207,7 +208,7 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
         layerForwarding,
         layerLinks,
         FetchHttpClient.layer,
-      );
+      ).pipe(Layer.provideMerge(VcsProcess.layer));
       const withGit = Layer.mergeAll(base, HandoffGit.layer.pipe(Layer.provide(base)));
       const ctx = yield* Layer.build(
         Layer.mergeAll(withGit, ComputeService.layer.pipe(Layer.provide(withGit))),

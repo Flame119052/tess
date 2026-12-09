@@ -1233,7 +1233,7 @@ const layerMakeRoutes = Layer.mergeAll(
     // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
     Layer.provide(PeerLinkRequests.layer),
     Layer.provide(
-      Layer.merge(
+      Layer.mergeAll(
         ThreadHandoff.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
         HandoffImport.layer,
         ComputeService.layer,
