@@ -49,6 +49,11 @@ export interface LoadGuardRequest {
   readonly effectId?: string;
   /** Work that must not wait, such as a continuation or a delegated result for a waiting parent. Read only when the run would wait. */
   readonly exempt?: Effect.Effect<boolean>;
+  /**
+   * Worktree preparation before the turn starts: it waits its turn but does not spend the
+   * admission. The provider-turn start re-grades and keeps this run's place in line.
+   */
+  readonly preparation?: boolean;
 }
 
 export interface LoadGuardService {
@@ -282,7 +287,19 @@ const make = Effect.gen(function* () {
       lastAdmittedAt = now;
       return finish("admit");
     });
-    if (admitted.has(input.runId) || forced.has(input.runId)) return yield* admitNow();
+    const admitPreparation = Effect.fn("LoadGuard.admitPreparation")(() => {
+      waiters.delete(input.runId);
+      const place = places.get(input.runId) ?? { since: now, order: (arrivals += 1) };
+      places.set(input.runId, { since: place.since, order: place.order, seenAt: now });
+      stalePlaceObserved.delete(input.runId);
+      if (input.effectId) effectRuns.set(input.effectId, input.runId);
+      return finish("admit");
+    });
+    if (input.preparation === true) {
+      if (admitted.has(input.runId) || forced.has(input.runId)) return yield* admitPreparation();
+    } else if (admitted.has(input.runId) || forced.has(input.runId)) {
+      return yield* admitNow();
+    }
     const grade = gradeLoad(yield* Ref.get(signals), thresholdsFor(current));
     const own = waiters.get(input.runId) ?? places.get(input.runId);
     const others = [...places.entries()].filter(([runId]) => {
@@ -322,7 +339,7 @@ const make = Effect.gen(function* () {
       });
       return yield* finish("hold");
     }
-    return yield* admitNow();
+    return input.preparation === true ? yield* admitPreparation() : yield* admitNow();
   });
 
   const release = Effect.fn("LoadGuard.release")(function* (runId: RunId) {

@@ -1459,7 +1459,9 @@ const make = Effect.gen(function* () {
         return yield* prepare;
       }
       // A busy machine should not also check out and set up a worktree it will not use yet.
-      const admitted = loadGuard.awaitAdmission({ threadId, runId }).pipe(Effect.andThen(prepare));
+      const admitted = loadGuard
+        .awaitAdmission({ threadId, runId, preparation: true })
+        .pipe(Effect.andThen(prepare));
       const afterSequence = yield* threads.getThreadEventSequence(threadId);
       const projection = yield* threads.getThreadRecords(threadId, ["runs"], { runIds: [runId] });
       if (projection.runs.find((run) => run.id === runId)?.status !== "preparing") return;

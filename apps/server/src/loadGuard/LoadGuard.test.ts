@@ -317,6 +317,24 @@ describe("LoadGuard", () => {
     ),
   );
 
+  it.effect("does not spend the admission on worktree preparation", () =>
+    withGuard({ loadGuard: { startSpacingSeconds: 0 } }, (pressure, guard) =>
+      Effect.gen(function* () {
+        assert.strictEqual(yield* guard.request({ ...first, preparation: true }), "admit");
+
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        assert.strictEqual(yield* guard.request(first), "hold");
+        assert.strictEqual(yield* guard.request(second), "hold");
+
+        yield* Ref.set(pressure, CALM_HOST_PRESSURE);
+        yield* resample;
+        assert.strictEqual(yield* guard.request(second), "hold");
+        assert.strictEqual(yield* guard.request(first), "admit");
+      }),
+    ),
+  );
+
   it.effect("holds only while the CPUs are busy, not for a high load average at idle", () =>
     withGuard({}, (_pressure, guard, loadSample) =>
       Effect.gen(function* () {
