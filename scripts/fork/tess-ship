@@ -224,6 +224,18 @@ require_local_stage_root() {
   # Record the pointer so readers without our env (launchd, the desktop handoff) agree.
   if [[ "$STAGE_ROOT" != "$STATE" ]]; then
     mkdir -p "$STATE"
+    local old_root=""
+    [[ -f "$STAGE_ROOT_FILE" ]] &&
+      old_root="$(/usr/bin/head -n 1 "$STAGE_ROOT_FILE" 2>/dev/null | /usr/bin/tr -d ' \t\r\n')"
+    # A root change must not strand the rollback bundle in the old root.
+    if [[ -n "$old_root" && "$old_root" != "$STAGE_ROOT" && -d "$old_root/previous" ]]; then
+      if [[ ! -e "$PREVIOUS" ]]; then
+        /bin/mv "$old_root/previous" "$PREVIOUS" &&
+          say "carried the previous rollback bundle from $old_root/previous to $PREVIOUS."
+      else
+        say "a previous rollback bundle also sits at $old_root/previous; $PREVIOUS is the one rollback will use."
+      fi
+    fi
     print -r -- "$STAGE_ROOT" >"$STAGE_ROOT_FILE.new" && /bin/mv -f "$STAGE_ROOT_FILE.new" "$STAGE_ROOT_FILE"
   fi
 }
@@ -231,19 +243,23 @@ require_local_stage_root() {
 stage_free_kb() { /bin/df -k "$STAGE_ROOT" 2>/dev/null | /usr/bin/awk 'NR == 2 { print $4 }'; }
 
 # Capacity scaled to the artifact: download + unpacked app + 1 GiB margin (3x the zip, min 1 GiB).
-# A roughly 1 GB update therefore needs about 4 GiB free, not a fixed 20 GiB floor.
-stage_required_kb() { print $(( (${1:-0} / 1024) * 3 + 1048576 )); }
+# A roughly 1 GB update therefore needs about 4 GiB free, not a fixed 20 GiB floor. Once the zip
+# is downloaded it already occupies its bytes, so the second check asks only for what's left.
+stage_required_kb() { # $1=artifact bytes, $2=1 when the artifact is already downloaded
+  local kb=$(( ${1:-0} / 1024 ))
+  print $(( kb * 3 + 1048576 - ${2:-0} * kb ))
+}
 
-require_stage_capacity() { # $1=artifact bytes (0 when unknown)
+require_stage_capacity() { # $1=artifact bytes (0 when unknown), $2=already-downloaded flag
   require_local_stage_root
-  local required_kb; required_kb=$(stage_required_kb "${1:-0}")
+  local required_kb; required_kb=$(stage_required_kb "${1:-0}" "${2:-0}")
   local free_kb; free_kb=$(stage_free_kb)
   if [[ -z "$free_kb" ]]; then
     say "could not read free space on the stage disk at $STAGE_ROOT; refusing to stage."
     return 1
   fi
   if (( free_kb < required_kb )); then
-    say "only $(( free_kb / 1048576 )) GiB free at $STAGE_ROOT; this update needs about $(( required_kb / 1048576 )) GiB (artifact, unpacking and margin). Nothing was downloaded or staged."
+    say "only $(( free_kb / 1048576 )) GiB free at $STAGE_ROOT; this update needs about $(( required_kb / 1048576 )) GiB more (artifact, unpacking and margin). Nothing was staged."
     notify "Tess update staging is paused: not enough free disk for the update."
     return 1
   fi
@@ -666,7 +682,7 @@ publish_directory() {
 
 # Verify the download and prepare the installable copy before publishing the ready manifest.
 stage_zip() {
-  require_stage_capacity "$(stat -f %z "$1" 2>/dev/null || print 0)" || return 1
+  require_stage_capacity "$(stat -f %z "$1" 2>/dev/null || print 0)" 1 || return 1
   local zip="$1" version="$2" commit="$3"
   rm -rf "$STAGED.new"
   mkdir -p "$STAGED.new"

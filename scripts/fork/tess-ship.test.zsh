@@ -1005,6 +1005,37 @@ run_stage_root_case() {
   [[ -e "$root/calls" ]] ||
     { case_failed "$root" "$name" "18 GiB free did not reach the download for a 1 GiB artifact"; return 1; }
 
+  # The narrow band: 4.2 GiB free passes the pre-check for a 1 GiB zip (needs 4), leaving 3.2 GiB
+  # after the download. The post-download check asks only for what is left (3 GiB), so staging
+  # proceeds instead of refusing, deleting the download, and looping every 5 minutes.
+  /usr/bin/truncate -s 1073741824 "$root/big.zip"
+  if HOME="$root/home" /bin/zsh -c '
+    source "$1"
+    stage_free_kb() { print 3355443; }
+    stage_zip "$2/big.zip" 9.9.9 fixture
+  ' zsh "$SCRIPT" "$root" >"$root/output-band" 2>&1; then
+    case_failed "$root" "$name" "stage_zip accepted a sparse non-zip file"
+    return 1
+  fi
+  [[ "$(cat "$root/output-band")" == *"could not be unpacked"* ]] ||
+    { case_failed "$root" "$name" "the downloaded zip was refused on capacity in the 3.2 GiB band"; return 1; }
+  [[ "$(cat "$root/output-band")" != *"GiB more"* ]] ||
+    { case_failed "$root" "$name" "the post-download check double-counted the downloaded zip"; return 1; }
+
+  # A stage-root change carries the rollback bundle over instead of stranding it in the old root.
+  make_bundle "$root/stage/previous/Tess (Nightly).app" "1.0.0" "codes.tess.app" "Tess (Nightly)"
+  if ! HOME="$root/home" TESS_SHIP_STAGE_ROOT="$root/other-stage" /bin/zsh -c '
+    source "$1"
+    require_local_stage_root
+  ' zsh "$SCRIPT" >"$root/output-carry" 2>&1; then
+    case_failed "$root" "$name" "the stage-root change failed"
+    return 1
+  fi
+  [[ "$(cat "$root/output-carry")" == *"carried the previous rollback bundle"* ]] ||
+    { case_failed "$root" "$name" "the rollback bundle carry-over was not reported"; return 1; }
+  [[ -d "$root/other-stage/previous/Tess (Nightly).app" && ! -e "$root/stage/previous" ]] ||
+    { case_failed "$root" "$name" "the rollback bundle did not move to the new stage root"; return 1; }
+
   # Install refuses a DellSSD stage root before doing any install work.
   if HOME="$root/home" TESS_SHIP_STAGE_ROOT=/Volumes/DellSSD/stage /bin/zsh -c '
     source "$1"
