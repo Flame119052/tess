@@ -164,11 +164,17 @@ export function readAppearanceModePreference(theme: Theme): ThemePreferenceMode 
     try {
       const raw = window.localStorage.getItem(THEME_APPEARANCE_MODE_STORAGE_KEY);
       if (isThemePreferenceMode(raw)) return raw;
+      if (
+        theme === "system" &&
+        window.localStorage.getItem(THEME_FOLLOW_SYSTEM_STORAGE_KEY) === null
+      ) {
+        return "dark";
+      }
     } catch {}
   }
 
   if (readStoredFollowSystem(theme)) return "system";
-  return getThemePreferenceMode(theme) ?? "light";
+  return getThemePreferenceMode(theme) ?? "dark";
 }
 
 function writeAppearanceModePreference(appearanceMode: ThemePreferenceMode): void {

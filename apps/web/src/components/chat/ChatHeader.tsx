@@ -65,6 +65,8 @@ interface ChatHeaderProps {
   onNewThreadInProject: () => void;
   onOpenProjectSettings?: (() => void) | undefined;
   onFindInThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
+  simpleMode?: boolean;
+  simpleStatusLabel?: string;
 }
 
 function resolveRenameCommit(input: {
@@ -90,6 +92,8 @@ export const ChatHeader = memo(function ChatHeader({
   onNewThreadInProject,
   onOpenProjectSettings,
   onFindInThread,
+  simpleMode = false,
+  simpleStatusLabel,
 }: ChatHeaderProps) {
   const gt = useGT();
   const projects = useProjects();
@@ -282,7 +286,7 @@ export const ChatHeader = memo(function ChatHeader({
         ariaLabel={gt`Thread breadcrumb`}
         className="flex-1 overflow-clip [overflow-clip-margin:2px]"
       >
-        {activeProject ? (
+        {activeProject && !simpleMode ? (
           <>
             <WorkspaceBreadcrumbItem className="shrink">
               <SharedTooltipTrigger
@@ -316,7 +320,7 @@ export const ChatHeader = memo(function ChatHeader({
             </WorkspaceBreadcrumbSeparator>
           </>
         ) : null}
-        {parentThreadLink ? (
+        {parentThreadLink && !simpleMode ? (
           <>
             <WorkspaceBreadcrumbItem>
               <SharedTooltipTrigger
@@ -370,7 +374,7 @@ export const ChatHeader = memo(function ChatHeader({
               onFocus={(event) => event.currentTarget.select()}
               onKeyDown={handleRenameKeyDown}
             />
-          ) : isServerThread ? (
+          ) : isServerThread && !simpleMode ? (
             <SharedTooltipTrigger
               render={
                 <button
@@ -408,7 +412,7 @@ export const ChatHeader = memo(function ChatHeader({
               <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
             </SharedTooltipTrigger>
           )}
-          {renamingTitle === null && activeThreadLinkOrigin ? (
+          {renamingTitle === null && activeThreadLinkOrigin && !simpleMode ? (
             <SharedTooltipTrigger
               render={<Badge variant="info" size="sm" />}
               label={
@@ -425,9 +429,14 @@ export const ChatHeader = memo(function ChatHeader({
               </T>
             </SharedTooltipTrigger>
           ) : null}
+          {simpleMode && simpleStatusLabel ? (
+            <span className="ml-2 shrink-0 text-xs font-normal text-muted-foreground">
+              {simpleStatusLabel}
+            </span>
+          ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
-      {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
+      {isServerThread && !simpleMode ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
     </div>
   );
 });

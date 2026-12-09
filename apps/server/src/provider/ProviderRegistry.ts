@@ -7,6 +7,7 @@ import {
   type ProviderRuntimeModeLimit,
   type SecretReference,
   type ServerProvider,
+  runtimeDriverKindLabel,
   type ServerProviderUpdateState,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -458,7 +459,10 @@ const correlateSnapshotWithSource = (
       ),
     );
   }
-  return Effect.succeed(snapshot);
+  return Effect.succeed({
+    ...snapshot,
+    driverLabel: runtimeDriverKindLabel(snapshot.driver),
+  });
 };
 
 const snapshotInstanceKey = (provider: ServerProvider): ProviderInstanceId => {

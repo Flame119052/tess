@@ -73,7 +73,7 @@ export function WorktreesDirectoryRow() {
   return (
     <SettingsRow
       {...setting("storage-worktrees-location")}
-      description={gt`Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the Tess home folder.`}
+      description={gt`Where new worktrees are saved, for example D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the default location.`}
       serverScoped
       settingKeys={["worktreesDirectory"]}
       resetAction={
@@ -298,9 +298,9 @@ function RetentionControl({
 }
 
 const KEEP_WHEN_LABELS = {
-  "any-local-files": msg("Any local files"),
-  "uncommitted-changes": msg("Uncommitted changes"),
-  "tracked-changes": msg("Edited tracked files"),
+  "any-local-files": msg("Any new or changed file"),
+  "uncommitted-changes": msg("Any unsaved edit"),
+  "tracked-changes": msg("Edits to existing files"),
 } as const;
 
 function lastRunSummary(
@@ -334,8 +334,8 @@ function CleanupResults({
                 ? entry.path
                 : entry.path?.split(/[\\/]/).findLast(Boolean)) ?? gt`Worktrees`)
             : entry.kind === "logs"
-              ? gt`Rotated logs`
-              : gt`Browser artifacts`;
+              ? gt`Old logs`
+              : gt`Browser captures`;
         return (
           <SettingsRow
             key={`${entry.path ?? entry.kind}:${entry.threadId ?? index}`}
@@ -542,7 +542,7 @@ function CleanupSection() {
           description={
             <span>
               {!hasRules
-                ? gt`Turn on a cleanup rule to use this.`
+                ? gt`Turn on a cleanup rule below to use this.`
                 : summaries.map(({ environment, label, description }) => (
                     <span key={environment.environmentId} className="block">
                       {supported.length > 1 ? `${label}: ` : ""}
@@ -617,7 +617,7 @@ function StorageCleanupScopeNotice() {
         )
         .map((environment) => environment.environmentId)}
     >
-      {gt`Update the selected environments to use storage cleanup, or choose a machine that supports it.`}
+      {gt`Update the selected machines to use storage cleanup, or choose a machine that supports it.`}
     </SettingsScopeNotice>
   );
 }
@@ -714,21 +714,21 @@ export function WorktreeCleanupSection() {
                     {mixedModes
                       ? gt`Mixed`
                       : mode === "inherit"
-                        ? gt`Inherit`
+                        ? gt`Machine default`
                         : mode === "off"
                           ? gt`Off`
-                          : gt`Custom`}
+                          : gt`Set here`}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectPopup align="end" alignItemWithTrigger={false}>
                   <SelectItem value="inherit">
-                    <T>Inherit</T>
+                    <T>Machine default</T>
                   </SelectItem>
                   <SelectItem value="off">
                     <T>Off</T>
                   </SelectItem>
                   <SelectItem value="custom">
-                    <T>Custom</T>
+                    <T>Set here</T>
                   </SelectItem>
                 </SelectPopup>
               </Select>
@@ -741,7 +741,7 @@ export function WorktreeCleanupSection() {
               title={gt`Delete worktrees with deleted threads`}
               status={ruleStatus("worktreeOnDelete")}
               managedPaths={lockablePath("worktreeOnDelete")}
-              description={gt`Remove unused worktrees when active or archived threads are deleted. Worktrees with local changes are kept.`}
+              description={gt`Remove a thread's worktree when the thread is deleted. Worktrees with unsaved changes are kept.`}
               serverScoped={!isProjectScope}
               control={
                 <Switch
@@ -755,7 +755,7 @@ export function WorktreeCleanupSection() {
               title={gt`Delete merged worktrees`}
               status={ruleStatus("worktreeOnMerge")}
               managedPaths={lockablePath("worktreeOnMerge")}
-              description={gt`Remove worktrees whose pull request is merged and whose commits are included in the default branch.`}
+              description={gt`Remove worktrees once their pull request is merged.`}
               serverScoped={!isProjectScope}
               control={
                 <Switch
@@ -769,7 +769,7 @@ export function WorktreeCleanupSection() {
               title={gt`Delete inactive worktrees`}
               status={ruleStatus("worktreeAfterDays")}
               managedPaths={lockablePath("worktreeAfterDays")}
-              description={gt`Remove worktrees after their threads have been inactive for this many days. Branches and thread history are kept.`}
+              description={gt`Remove worktrees after their thread has been idle for this many days. Branches and thread history are kept.`}
               serverScoped={!isProjectScope}
               control={
                 <RetentionControl
@@ -820,7 +820,7 @@ export function WorktreeCleanupSection() {
                 title={gt`Delete unchanged worktrees`}
                 status={ruleStatus("worktreeUnchanged")}
                 managedPaths={lockablePath("worktreeUnchanged")}
-                description={gt`Remove worktrees with no commits beyond the default branch.`}
+                description={gt`Remove worktrees that have no changes of their own.`}
                 serverScoped={!isProjectScope}
                 control={
                   <Switch
@@ -867,13 +867,13 @@ export function WorktreeCleanupSection() {
                       </SelectTrigger>
                       <SelectPopup align="end" alignItemWithTrigger={false}>
                         <SelectItem value="any-local-files">
-                          <T>Any local files</T>
+                          <T>Any new or changed file</T>
                         </SelectItem>
                         <SelectItem value="uncommitted-changes">
-                          <T>Uncommitted changes</T>
+                          <T>Any unsaved edit</T>
                         </SelectItem>
                         <SelectItem value="tracked-changes">
-                          <T>Edited tracked files</T>
+                          <T>Edits to existing files</T>
                         </SelectItem>
                       </SelectPopup>
                     </Select>
@@ -932,7 +932,7 @@ export function StorageCleanupSections() {
   if (!supportsStorageCleanup(connectedEnvironments)) {
     return (
       <>
-        <SettingsSection id="storage-artifacts" title={gt`Artifacts and logs`} variant="plain">
+        <SettingsSection id="storage-artifacts" title={gt`Saved files and logs`} variant="plain">
           <StorageCleanupScopeNotice />
         </SettingsSection>
         {databaseStorageNotice}
@@ -943,17 +943,17 @@ export function StorageCleanupSections() {
   // Machines report their databases after the page renders, so the notice goes last to push nothing down.
   return (
     <>
-      <SettingsSection id="storage-artifacts" title={gt`Artifacts and logs`}>
+      <SettingsSection id="storage-artifacts" title={gt`Saved files and logs`}>
         <AnimatedHeight>
           <SettingsRow
-            title={gt`Delete old browser artifacts`}
+            title={gt`Delete old browser captures`}
             status={artifactsStatus}
             managedPaths={["storageCleanup.browserArtifactsAfterDays"]}
-            description={gt`Delete saved browser captures after this many days. Older capture links will no longer open.`}
+            description={gt`Delete saved browser captures after this many days. Links to older captures stop working.`}
             serverScoped
             control={
               <RetentionControl
-                label={gt`Delete old browser artifacts`}
+                label={gt`Delete old browser captures`}
                 value={settings.browserArtifactsAfterDays}
                 onChange={(browserArtifactsAfterDays, onFailed) =>
                   update({ browserArtifactsAfterDays }, { onFailed })
@@ -964,14 +964,14 @@ export function StorageCleanupSections() {
         </AnimatedHeight>
         <AnimatedHeight>
           <SettingsRow
-            title={gt`Delete old rotated logs`}
+            title={gt`Delete old logs`}
             status={logsStatus}
             managedPaths={["storageCleanup.logsAfterDays"]}
-            description={gt`Delete inactive rotated log files after this many days. Current logs are kept.`}
+            description={gt`Delete old log files after this many days. Current logs are kept.`}
             serverScoped
             control={
               <RetentionControl
-                label={gt`Delete old rotated logs`}
+                label={gt`Delete old logs`}
                 value={settings.logsAfterDays}
                 onChange={(logsAfterDays, onFailed) => update({ logsAfterDays }, { onFailed })}
               />

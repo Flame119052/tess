@@ -58,6 +58,7 @@ import type {
 } from "@t3tools/provider-core/client";
 import {
   deriveProviderSettingsFields,
+  isAdvancedProviderField,
   ProviderSettingsForm,
   reconcileRowsDraft,
   seedRowsDraft,
@@ -503,8 +504,8 @@ export function ProviderEnvironmentSection(props: {
 
   return (
     <SettingsRow
-      title={gt`Variables`}
-      description={gt`API keys, base URLs, and other per-instance CLI settings.`}
+      title={gt`Environment variables`}
+      description={gt`Extra values passed to this agent when it starts, such as an API key.`}
       control={
         <Button type="button" size="sm" variant="outline" onClick={addVariable}>
           <PlusIcon className="size-3" />
@@ -860,7 +861,7 @@ export function ProviderInstanceCard({
   const statusStyle = PROVIDER_STATUS_STYLES[statusKey];
   const summary = enabled
     ? getProviderSummary(effectiveProvider, m)
-    : { headline: gt({ context: "provider status" })`Disabled`, detail: null };
+    : { headline: gt({ context: "provider status" })`Turned off`, detail: null };
   const authEmail = liveProvider?.auth.email?.trim();
   const isAuthenticated = enabled && liveProvider?.auth.status === "authenticated";
   const authLabel =
@@ -1096,7 +1097,7 @@ export function ProviderInstanceCard({
         {needsAttention ? statusDotNode : null}
         <span className="min-w-0 max-w-full">
           <T>
-            Authenticated as{" "}
+            Signed in as{" "}
             <Var>
               <ProviderAuthEmail email={authEmail} />
             </Var>
@@ -1193,7 +1194,7 @@ export function ProviderInstanceCard({
           {onRunVersionAction && updateCommand ? (
             <div className="flex items-center gap-2 text-3xs font-medium uppercase tracking-wider text-muted-foreground">
               <span aria-hidden className="h-px flex-1 bg-border" />
-              <T>or, update manually using</T>
+              <T>or update it yourself in a terminal</T>
               <span aria-hidden className="h-px flex-1 bg-border" />
             </div>
           ) : null}
@@ -1340,7 +1341,7 @@ export function ProviderInstanceCard({
             variant="ghost-destructive"
             disabled={readOnly}
             onClick={onDelete}
-            aria-label={gt`Delete instance ${{ instanceId }}`}
+            aria-label={gt`Remove ${{ provider: displayName }}`}
           >
             <Trash2Icon />
           </Button>
@@ -1381,7 +1382,6 @@ export function ProviderInstanceCard({
       {urlAuthAction && onAcceptUrlAuth ? (
         <div className="grid max-w-xl gap-1.5 pt-1 text-xs">
           <p>{urlAuthAction.message}</p>
-          <code className="break-all text-2xs">{urlAuthAction.url}</code>
           <Button
             render={
               <a
@@ -1397,41 +1397,31 @@ export function ProviderInstanceCard({
             disabled={readOnly}
           >
             <ExternalLinkIcon />
-            <T>Continue authentication</T>
+            <T>Continue signing in</T>
           </Button>
         </div>
       ) : null}
     </>
   );
 
-  const runtimeFields = driverOption ? (
-    <ProviderSettingsForm
-      definition={driverOption}
-      value={instance.config}
-      idPrefix={`provider-instance-${instanceId}`}
-      variant="settings"
-      onChange={updateConfig}
-      managed={instanceLocks && { keys: instanceLocks.configKeys, reason: instanceLocks.reason }}
-      environmentId={environmentId}
-    />
-  ) : (
-    <SettingsRow
-      title={gt`Driver`}
-      description={
-        (instance.driver === "grok" ? liveProvider?.unavailableReason : undefined) ?? (
-          <span>
-            <T>
-              This instance uses{" "}
-              <code className="text-foreground">
-                <Var>{String(instance.driver)}</Var>
-              </code>
-              , which is not available in this build. Its configuration is preserved.
-            </T>
-          </span>
-        )
-      }
-    />
-  );
+  const providerFields = driverOption
+    ? deriveProviderSettingsFields(driverOption, instance.config, m)
+    : [];
+  const hasBasicFields = providerFields.some((field) => !isAdvancedProviderField(field.key));
+  const hasAdvancedFields = providerFields.some((field) => isAdvancedProviderField(field.key));
+  const renderProviderFields = (group: "basic" | "advanced") =>
+    driverOption ? (
+      <ProviderSettingsForm
+        definition={driverOption}
+        value={instance.config}
+        idPrefix={`provider-instance-${instanceId}`}
+        variant="settings"
+        group={group}
+        onChange={updateConfig}
+        managed={instanceLocks && { keys: instanceLocks.configKeys, reason: instanceLocks.reason }}
+        environmentId={environmentId}
+      />
+    ) : null;
 
   return (
     <>
@@ -1460,7 +1450,7 @@ export function ProviderInstanceCard({
                 className="min-w-0 flex-1 @min-[32rem]/settings-row:w-56"
                 value={instance.displayName ?? ""}
                 onCommit={updateDisplayName}
-                placeholder={driverOption?.label ?? gt`Instance label`}
+                placeholder={driverOption?.label ?? gt`Name`}
                 spellCheck={false}
               />
             </div>
@@ -1515,74 +1505,91 @@ export function ProviderInstanceCard({
         </SettingsSection>
       ) : null}
 
-      {instance.driver === "codex" && readCodexSetupMode(instance.config) === "managed" ? (
-        <div
-          inert={readOnly}
-          aria-disabled={readOnly || undefined}
-          className={readOnly ? "opacity-50 select-none" : undefined}
-        >
-          <FoldedSettingsSection
-            key={instanceId}
-            id={`provider-instance-${instanceId}-runtime`}
-            title={gt`Runtime`}
-            headerPlacement="outside"
-          >
-            {runtime ?? runtimeFields}
-          </FoldedSettingsSection>
-        </div>
-      ) : !driverOption || deriveProviderSettingsFields(driverOption, undefined, m).length > 0 ? (
+      {!driverOption ? (
+        <SettingsSection title={gt`Details`}>
+          <SettingsRow
+            title={gt`Not available`}
+            description={
+              (instance.driver === "grok" ? liveProvider?.unavailableReason : undefined) ??
+              gt`This agent is not available in this version of Tess. Its settings are kept.`
+            }
+          />
+        </SettingsSection>
+      ) : hasBasicFields ? (
         <SettingsSection
-          title={gt`Runtime`}
+          title={gt`Settings`}
           inert={readOnly}
           aria-disabled={readOnly || undefined}
           className={readOnly ? "opacity-50 select-none" : undefined}
         >
-          {runtimeFields}
+          {renderProviderFields("basic")}
         </SettingsSection>
       ) : null}
 
-      <SettingsSection
-        title={gt`Environment`}
-        inert={readOnly || instanceLocks?.wholeEnvironment}
-        aria-disabled={readOnly || instanceLocks?.wholeEnvironment || undefined}
+      <div
+        inert={readOnly}
+        aria-disabled={readOnly || undefined}
         className={readOnly ? "opacity-50 select-none" : undefined}
       >
-        {instanceLocks?.wholeEnvironment ? (
-          <ManagedNotice>{instanceLocks.reason}</ManagedNotice>
-        ) : null}
-        <div className={instanceLocks?.wholeEnvironment ? "opacity-50" : undefined}>
-          <ProviderEnvironmentSection
-            environment={genericEnvironment}
-            onChange={updateGenericEnvironment}
-            secretSources={secretSources}
-            environmentId={environmentId}
-            managed={
-              instanceLocks && {
-                names: instanceLocks.environmentNames,
-                reason: instanceLocks.reason,
-              }
-            }
-          />
-        </div>
-      </SettingsSection>
+        <FoldedSettingsSection
+          key={instanceId}
+          id={`provider-instance-${instanceId}-advanced`}
+          title={gt`Advanced`}
+          headerPlacement="outside"
+        >
+          {instance.driver === "codex" && readCodexSetupMode(instance.config) === "managed"
+            ? (runtime ?? renderProviderFields("advanced"))
+            : hasAdvancedFields
+              ? renderProviderFields("advanced")
+              : null}
+          <div
+            inert={instanceLocks?.wholeEnvironment}
+            aria-disabled={instanceLocks?.wholeEnvironment || undefined}
+          >
+            {instanceLocks?.wholeEnvironment ? (
+              <ManagedNotice>{instanceLocks.reason}</ManagedNotice>
+            ) : null}
+            <div className={instanceLocks?.wholeEnvironment ? "opacity-50" : undefined}>
+              <ProviderEnvironmentSection
+                environment={genericEnvironment}
+                onChange={updateGenericEnvironment}
+                secretSources={secretSources}
+                environmentId={environmentId}
+                managed={
+                  instanceLocks && {
+                    names: instanceLocks.environmentNames,
+                    reason: instanceLocks.reason,
+                  }
+                }
+              />
+            </div>
+          </div>
+        </FoldedSettingsSection>
+      </div>
       {environmentId !== undefined && liveProvider?.driver === "acpRegistry" ? (
-        <AcpSessionManagementSection
-          environmentId={environmentId}
-          instanceId={instanceId}
-          provider={liveProvider}
-          projects={acpProjects}
-          readOnly={readOnly}
-        />
+        <FoldedSettingsSection
+          key={`${instanceId}-conversations`}
+          id={`provider-instance-${instanceId}-conversations`}
+          title={gt`Conversations and routing`}
+          headerPlacement="outside"
+        >
+          <div className="p-3 sm:p-4">
+            <AcpSessionManagementSection
+              environmentId={environmentId}
+              instanceId={instanceId}
+              provider={liveProvider}
+              projects={acpProjects}
+              readOnly={readOnly}
+            />
+          </div>
+        </FoldedSettingsSection>
       ) : null}
 
       {driverOption !== undefined ? (
         <SettingsSection title={gt`Models`}>
           <div className="px-3 py-3 sm:px-4">
             <p className="mb-3 text-xs text-muted-foreground">
-              <T>
-                Model preferences and custom models are saved on the selected environment and shared
-                across connected devices.
-              </T>
+              <T>Choose which models appear in the model picker. Changes apply to every device.</T>
             </p>
             <ProviderModelsSection
               canManageCustomModels={!readOnly}

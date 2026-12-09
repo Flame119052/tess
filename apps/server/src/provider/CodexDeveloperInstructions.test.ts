@@ -9,7 +9,7 @@ import { T3_CODE_DEVICE_TOOL_INSTRUCTIONS } from "@t3tools/provider-core/server/
 
 describe("buildCodexAdditionalContext", () => {
   describe.each([
-    { model: "custom-model", modelName: "Custom 🦊 Model", reasoningEffort: "xhigh" },
+    { model: "custom-model", modelName: "Custom 🦊 Model", reasoningEffort: "xhigh", interfaceMode: "simple" as const },
   ])("with runtime $model", (runtime) => {
     it.each([{ browser: true, device: true }])(
       "keeps every entry within Codex's per-entry cap with tools %j",
@@ -31,6 +31,14 @@ describe("buildCodexAdditionalContext", () => {
 });
 
 describe("Codex runtime context", () => {
+  it("adds plain-language guidance in Simple mode", () => {
+    const instructions = runtimeInstructions({ model: "gpt-6.1-sol", interfaceMode: "simple" });
+
+    NodeAssert.ok(instructions.includes("viewing Tess in Simple mode"));
+    NodeAssert.ok(instructions.includes("avoid jargon, file paths, commands, and code"));
+    NodeAssert.ok(!runtimeInstructions({ model: "gpt-6.1-sol" }).includes("Simple mode"));
+  });
+
   it("flattens multiline metadata into single-line runtime info", () => {
     const instructions = runtimeInstructions({
       model: "gpt\n5.3\ncodex",

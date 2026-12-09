@@ -18,7 +18,7 @@ import { providerInstanceEntriesFor } from "../../providerInstances";
 import { useEnvironmentProviders, useEnvironments } from "../../state/environments";
 import { firstManagedDenial } from "../../state/managedPolicy";
 import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
-import { resolveEnvModeLabel, WORKTREE_SUBMODULES_LABELS } from "../BranchToolbar.logic";
+import { WORKTREE_SUBMODULES_LABELS } from "../BranchToolbar.logic";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { runtimeModeConfig, runtimeModeOptions } from "../chat/runtimeModeConfig";
 import { PULL_REQUEST_MERGE_METHOD_LABELS } from "../pullRequest/pullRequestDetail.logic";
@@ -147,14 +147,14 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
         isProjectScope
           ? gt`Model for new threads in this project.`
           : !unavailable && modelSource !== "project" && automaticModel
-            ? gt`Default model for new threads, selected automatically. Projects can override it.`
-            : gt`Default model for new threads. Projects can override it.`
+            ? gt`The model new threads start with, picked for you. A project can choose its own.`
+            : gt`The model new threads start with. A project can choose its own.`
       }
       status={
         mixedModel
           ? automaticModel
-            ? gt`Automatic defaults differ. Select one environment or choose a shared model to edit effort.`
-            : gt`Defaults differ. Select one environment or choose a shared model to edit effort.`
+            ? gt`These differ between places. Pick one place, or choose a shared model, to change effort.`
+            : gt`These differ between places. Pick one place, or choose a shared model, to change effort.`
           : (presentation.providerNote ?? effortDisabledReason)
       }
       resetAction={
@@ -213,7 +213,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
           <span className="text-sm text-muted-foreground">
             {mixedModel
               ? gt({ context: "values differ across targets" })`Mixed`
-              : gt`No providers available`}
+              : gt`No agents available`}
           </span>
         )
       }
@@ -229,7 +229,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
       description={
         isProjectScope
           ? gt`Where new threads in this project start.`
-          : gt`Where new threads start. Projects and their t3.json can override it.`
+          : gt`Where new threads start working. A project can choose its own.`
       }
       resetAction={
         !isProjectScope && settings.defaultThreadEnvMode !== null ? (
@@ -250,17 +250,19 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
           <SelectTrigger size="sm" aria-label={gt`Default workspace`}>
             <SelectValue>
               {(value: string | null) =>
-                value === "local" || value === "worktree"
-                  ? resolveEnvModeLabel(value, m)
-                  : unavailable
-                    ? gt({ context: "setting value cannot be read" })`Unavailable`
-                    : gt({ context: "values differ across targets" })`Mixed`
+                value === "worktree"
+                  ? gt`New worktree`
+                  : value === "local"
+                    ? gt`This folder`
+                    : unavailable
+                      ? gt({ context: "setting value cannot be read" })`Unavailable`
+                      : gt({ context: "values differ across targets" })`Mixed`
               }
             </SelectValue>
           </SelectTrigger>
           <SelectPopup align="end" alignItemWithTrigger={false}>
-            <SelectItem value="local">{resolveEnvModeLabel("local", m)}</SelectItem>
-            <SelectItem value="worktree">{resolveEnvModeLabel("worktree", m)}</SelectItem>
+            <SelectItem value="local">{gt`This folder`}</SelectItem>
+            <SelectItem value="worktree">{gt`New worktree`}</SelectItem>
           </SelectPopup>
         </Select>
       }
@@ -273,7 +275,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
       settingKeys={["fallbackModelSelection"]}
       mixed={mixedFallback}
       {...searchableSetting("fallback-model")}
-      description={gt`Used for new threads when the default model's provider is out of usage.`}
+      description={gt`Used instead when the usual model's agent has hit its usage limit.`}
       resetAction={
         mixedFallback || settings.fallbackModelSelection !== null ? (
           <SettingResetButton
@@ -341,7 +343,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
           </div>
         ) : (
           <span className="text-sm text-muted-foreground">
-            <T>No providers available</T>
+            <T>No agents available</T>
           </span>
         )
       }
@@ -371,7 +373,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
             description={
               isProjectScope
                 ? gt`Permissions for new threads in this project.`
-                : gt`Default permissions for new threads. Projects can override them.`
+                : gt`What new threads are allowed to do. A project can choose its own.`
             }
             resetAction={
               settings.defaultRuntimeMode !== DEFAULT_SERVER_SETTINGS.defaultRuntimeMode ? (
@@ -447,8 +449,8 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
             title={gt`Automatically pull`}
             description={
               isProjectScope
-                ? gt`Keeps this project's default branch current when the checkout has no local changes or commits.`
-                : gt`Keeps the default branch current when the checkout has no local changes or commits. Projects can override it.`
+                ? gt`Keeps this project's main branch up to date when you have no unsaved work on it.`
+                : gt`Keeps the main branch up to date when you have no unsaved work on it. A project can choose its own.`
             }
             resetAction={
               settings.defaultAutoPull ? (
@@ -473,7 +475,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
             settingKeys={["removeAgentCreditsOnMerge"]}
             mixed={mixedAgentCredits}
             {...searchableSetting("remove-agent-credits-on-merge")}
-            description={gt`Remove recognized agent credit lines from merge and squash messages on hosts that support it, keeping human co-authors. Includes auto-merge. Excludes merge queues, stack merges, and existing commits.`}
+            description={gt`Leave agent credit lines out of merge messages, while keeping credit for people.`}
             resetAction={
               settings.removeAgentCreditsOnMerge ? (
                 <SettingResetButton
@@ -502,7 +504,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
             description={
               isProjectScope
                 ? gt`Pull requests in this project start with this method.`
-                : gt`Pull requests start with this method. Last selected reuses whatever you chose most recently on this device.`
+                : gt`How pull requests are merged by default. Last selected reuses your most recent choice on this device.`
             }
             resetAction={
               settings.pullRequestMergeMethod !== null ? (
@@ -576,8 +578,8 @@ export function WorktreeSubmodulesRow() {
       {...searchableSetting("worktree-submodules")}
       description={
         isProjectScope
-          ? gt`How new worktrees in this project populate git submodules.`
-          : gt`How new worktrees populate git submodules. Projects and their t3.json can override it.`
+          ? gt`Whether new worktrees also fetch this project's nested repositories (submodules).`
+          : gt`Whether new worktrees also fetch the project's nested repositories (submodules). A project can choose its own.`
       }
       resetAction={
         !isProjectScope && settings.worktreeSubmodules !== null ? (

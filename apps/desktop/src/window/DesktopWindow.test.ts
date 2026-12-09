@@ -12,6 +12,8 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Electron from "electron";
 import { vi } from "vite-plus/test";
 
+vi.mock("../overlays/DesktopPresence.ts", () => ({ createDesktopPresence: vi.fn() }));
+
 vi.mock("electron", async (importOriginal) => ({
   ...(await importOriginal<typeof import("electron")>()),
   session: {
@@ -20,6 +22,10 @@ vi.mock("electron", async (importOriginal) => ({
       setPermissionRequestHandler: vi.fn(),
       setUserAgent: vi.fn(),
     })),
+  },
+  globalShortcut: {
+    register: vi.fn(() => true),
+    unregister: vi.fn(),
   },
   screen: {
     getAllDisplays: vi.fn(() => [
@@ -121,6 +127,7 @@ function makeFakeBrowserWindow() {
     isMaximized: vi.fn(() => false),
     isMinimized: vi.fn(() => false),
     isVisible: vi.fn(() => true),
+    hide: vi.fn(),
     loadURL: vi.fn<(url: string) => Promise<void>>(() => Promise.resolve()),
     maximize: vi.fn(),
     on: vi.fn((eventName: string, listener: (...args: readonly unknown[]) => void) => {
@@ -260,6 +267,7 @@ function layerTest(input: {
   const layerDesktopAppSettings = Layer.succeed(DesktopAppSettings.DesktopAppSettings, {
     get: Effect.sync(() => desktopSettings),
     load: Effect.sync(() => desktopSettings),
+    setPresenceOrbBounds: () => Effect.die("unexpected orb bounds update"),
     setMainWindowBounds: (bounds, isMaximized) =>
       Effect.gen(function* () {
         if (input.beforeMainWindowBoundsUpdate) {

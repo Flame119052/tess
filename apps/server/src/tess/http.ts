@@ -79,6 +79,7 @@ import {
   TESS_RUNTIME_ACTIVITY_PATH,
   TESS_RUNTIME_ACTIVITY_LIST_PATH,
   TESS_RUNTIME_ACTIVITY_PAUSE_PATH,
+  TESS_RUNTIME_ACTIVITY_ENABLED_PATH,
   TESS_RUNTIME_ACTIVITY_RESUME_PATH,
   TESS_RUNTIME_ACTIVITY_EXCLUDE_PATH,
   TESS_RUNTIME_ACTIVITY_INCLUDE_PATH,
@@ -177,6 +178,7 @@ import {
   TessActivityEvent,
   TessActivityListRequest,
   TessActivityPauseRequest,
+  TessActivityEnabledRequest,
   TessRuntimeStreamEvent,
   TessRuntimeTurnRequest,
   TessRsiApprovalDecisionRequest,
@@ -265,6 +267,7 @@ import * as TessContextService from "./TessContextService.ts";
 import * as TessIntentDecisionService from "./TessIntentDecisionService.ts";
 import * as TessLiveAwarenessService from "./TessLiveAwarenessService.ts";
 import * as TessMemoryService from "./TessMemoryService.ts";
+import * as TessMemoryBudget from "./TessMemoryBudget.ts";
 import * as TessPersonalMemoryService from "./TessPersonalMemoryService.ts";
 import * as TessDreamService from "./TessDreamService.ts";
 import * as TessProactiveService from "./TessProactiveService.ts";
@@ -347,6 +350,7 @@ const decodeRsiRollback = Schema.decodeUnknownEffect(TessRsiRollbackRequest);
 const decodeArchiveSessionAction = Schema.decodeUnknownEffect(TessSessionArchiveDeleteRequest);
 const decodeActivityList = Schema.decodeUnknownEffect(TessActivityListRequest);
 const decodeActivityPause = Schema.decodeUnknownEffect(TessActivityPauseRequest);
+const decodeActivityEnabled = Schema.decodeUnknownEffect(TessActivityEnabledRequest);
 const decodeActivityAppRule = Schema.decodeUnknownEffect(TessActivityAppRuleRequest);
 const decodeActivityDelete = Schema.decodeUnknownEffect(TessActivityDeleteRequest);
 const decodeActivityDeepLook = Schema.decodeUnknownEffect(TessActivityDeepLookRequest);
@@ -612,8 +616,11 @@ const statusRoute = HttpRouter.add(
     const refused = yield* admitVoiceRead;
     if (refused) return refused;
     const runtime = yield* TessRuntimeService.TessRuntimeService;
-    return yield* runtime.status.pipe(
-      Effect.map((status) => HttpServerResponse.jsonUnsafe(status, { headers: NO_STORE })),
+    const memory = yield* TessMemoryBudget.TessMemoryBudget;
+    return yield* Effect.all([runtime.status, memory.read]).pipe(
+      Effect.map(([status, memoryStatus]) =>
+        HttpServerResponse.jsonUnsafe({ ...status, memory: memoryStatus }, { headers: NO_STORE }),
+      ),
       Effect.catchTags({
         TessRuntimeError: (error) => Effect.succeed(refusal(500, error.code)),
       }),
@@ -1744,6 +1751,19 @@ const activityPauseRoute = HttpRouter.add(
     if (body === undefined) return invalidBody("invalid_request");
     const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
     return yield* activityResponse(awareness.pause(body.durationMs), (status) => ({ status }));
+  }),
+);
+
+const activityEnabledRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_ACTIVITY_ENABLED_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const body = yield* readBody(decodeActivityEnabled);
+    if (body === undefined) return invalidBody("invalid_request");
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return yield* activityResponse(awareness.setEnabled(body.enabled), (status) => ({ status }));
   }),
 );
 
@@ -4044,6 +4064,7 @@ const connectorRoutes = Layer.mergeAll(
   ),
 );
 
+
 const runtimeRoutes = Layer.mergeAll(
   statusRoute,
   turnRoute,
@@ -4113,6 +4134,7 @@ const runtimeRoutes = Layer.mergeAll(
   activityStatusRoute,
   activityListRoute,
   activityPauseRoute,
+  activityEnabledRoute,
   activityResumeRoute,
   activityExcludeRoute,
   activityIncludeRoute,

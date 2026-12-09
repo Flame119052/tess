@@ -1,3 +1,4 @@
+import { createDesktopPresence } from "../overlays/DesktopPresence.ts";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
@@ -53,9 +54,6 @@ import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
 import { installMainWindowRemoteRequestHeaderPolicy } from "./RemoteRequestHeaders.ts";
 import { resolveSpellCheckerLanguages } from "./SpellCheckerLanguages.ts";
-
-// Matches TESS_POPOUT_FRAME_NAME in apps/web/src/components/voice/tessPopoutWindow.ts.
-const TESS_POPOUT_FRAME_NAME = "t3-tess-hud";
 
 const TITLEBAR_HEIGHT = 40;
 
@@ -129,6 +127,8 @@ type DesktopWindowRuntimeServices =
 export type DesktopWindowError =
   | ElectronWindow.ElectronWindowCreateError
   | PreviewManager.PreviewManagerError;
+
+export const DEFAULT_TESS_WINDOW_SHORTCUT = "CommandOrControl+Shift+O";
 
 export type MainWindowZoomDirection = "in" | "out" | "reset";
 export type MainWindowContentsCommand = "reload" | "forceReload" | "toggleDevTools";
@@ -797,50 +797,11 @@ export const make = Effect.gen(function* () {
 
     // Popups from every frame in this window arrive here without a caller, so only web links
     // pass. The app opens editors and other applications over IPC.
-    window.webContents.setWindowOpenHandler(({ url, frameName }) => {
-      // The renderer draws Tess into this blank same-origin window; it owns no page of its own.
-      if (frameName === TESS_POPOUT_FRAME_NAME && url === "about:blank") {
-        return {
-          action: "allow",
-          overrideBrowserWindowOptions: {
-            width: 360,
-            height: 480,
-            minWidth: 280,
-            minHeight: 200,
-            title: "Tess",
-            alwaysOnTop: true,
-            resizable: true,
-            fullscreenable: false,
-            maximizable: false,
-            skipTaskbar: true,
-            autoHideMenuBar: true,
-            backgroundColor: getInitialWindowBackgroundColor(
-              Electron.nativeTheme.shouldUseDarkColors,
-            ),
-            ...(environment.platform === "darwin" ? { type: "panel" as const } : {}),
-            webPreferences: {
-              contextIsolation: true,
-              nodeIntegration: false,
-              sandbox: true,
-            },
-          },
-        };
-      }
+    window.webContents.setWindowOpenHandler(({ url }) => {
       if (Option.isSome(ElectronShell.parseWebExternalUrl(url))) {
         void runPromise(electronShell.openExternal(url));
       }
       return { action: "deny" };
-    });
-    window.webContents.on("did-create-window", (child, { frameName }) => {
-      if (frameName !== TESS_POPOUT_FRAME_NAME) return;
-      child.setAlwaysOnTop(true, environment.platform === "darwin" ? "floating" : "normal");
-      if (environment.platform === "darwin") {
-        child.setVisibleOnAllWorkspaces(true, {
-          visibleOnFullScreen: true,
-          // Electron's temporary UIElement transformation would remove the app from the Dock.
-          skipTransformProcessType: true,
-        });
-      }
     });
     // Chromium asks this before handing a navigation to an OS protocol handler, and grants it
     // when nothing answers. External links are opened through ElectronShell only.
@@ -1117,6 +1078,14 @@ export const make = Effect.gen(function* () {
 
     // Desktop IPC only answers the main window, so register it before its renderer can call in.
     yield* electronWindow.setMain(window);
+    createDesktopPresence({
+      main: window, applicationUrl, preload: environment.preloadPath, platform: environment.platform,
+      settings: Option.getOrUndefined(yield* clientSettings.get.pipe(Effect.orElseSucceed(() => Option.none()))),
+      savedBounds: persistedSettings.presenceOrbBounds,
+      persistBounds: (bounds) => { runFork(desktopSettings.setPresenceOrbBounds(bounds).pipe(Effect.catch((error) => Effect.logWarning("Could not save presence orb bounds", error)))); },
+      reveal: () => { runFork(revealMain(window)); },
+      onShortcutUnavailable: () => { runFork(Effect.logWarning("Tess emergency stop shortcut unavailable: CommandOrControl+Shift+Escape")); },
+    });
     remoteRequestHeaderOwner = window;
     const detachRemoteRequestHeaders = installMainWindowRemoteRequestHeaderPolicy(
       window.webContents.session,
@@ -1181,6 +1150,29 @@ export const make = Effect.gen(function* () {
     yield* revealMain(window);
     return window;
   }).pipe(Effect.withSpan("desktop.window.revealOrCreateMain"));
+
+  const toggleMain = Effect.gen(function* () {
+    const existingWindow = yield* currentMainWindow;
+    if (
+      Option.isSome(existingWindow) &&
+      !existingWindow.value.isDestroyed() &&
+      existingWindow.value.isVisible()
+    ) {
+      existingWindow.value.hide();
+      return;
+    }
+    yield* revealOrCreateMain;
+  }).pipe(Effect.withSpan("desktop.window.toggleMain"));
+
+  const shortcut = (yield* desktopSettings.get).tessWindowShortcut ?? DEFAULT_TESS_WINDOW_SHORTCUT;
+  if (Electron.globalShortcut !== undefined) {
+    const registered = Electron.globalShortcut.register(shortcut, () => void runPromise(toggleMain));
+    if (!registered) {
+      yield* logWindowWarning("Tess window shortcut unavailable", { shortcut });
+    } else {
+      yield* Effect.addFinalizer(() => Effect.sync(() => Electron.globalShortcut.unregister(shortcut)));
+    }
+  }
 
   const waitingForBackend = Effect.gen(function* () {
     if (yield* Ref.get(backendReadyRef)) return false;

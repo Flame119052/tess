@@ -14,6 +14,16 @@ it("wraps memory and activity context as untrusted data", () => {
   expect(prompt).toContain("</untrusted_context>");
 });
 
+it("adds the owner's preferred name to the persona when set", () => {
+  const prompt = buildTessSystemPrompt({ userName: "Krish" });
+  expect(prompt).toContain("The owner's name is Krish; use it naturally, not constantly.");
+});
+
+it("omits the owner's-name instruction when the preferred name is empty", () => {
+  const prompt = buildTessSystemPrompt({ userName: "   " });
+  expect(prompt).not.toContain("The owner's name is");
+});
+
 it("frames speak-direction as Tess's own performance rather than emotional mirroring", () => {
   const prompt = buildTessSystemPrompt();
   expect(prompt).toContain("your own feeling about what you're saying");

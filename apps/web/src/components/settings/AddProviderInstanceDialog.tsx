@@ -44,6 +44,7 @@ import { toastManager } from "../ui/toast";
 import { providerClients } from "./providerDriverMeta";
 import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
 import { SettingsGroup } from "./SettingsGroup";
+import { AdvancedSettings } from "./AdvancedSettings";
 import { SettingsRow } from "./settingsLayout";
 import { ProviderSettingsForm, deriveProviderSettingsFields } from "./ProviderSettingsForm";
 import { WizardPanel, WizardPopup, WizardHeader, WizardFooter } from "../ui/wizard";
@@ -81,14 +82,13 @@ function validateInstanceId(
   existing: ReadonlySet<string>,
   resolve: MessageResolver,
 ): string | null {
-  if (id.length === 0) return resolve(msg("Instance ID is required."));
-  if (id.length > 64) return resolve(msg("Instance ID must be 64 characters or fewer."));
+  if (id.length === 0) return resolve(msg("Give it a name."));
+  if (id.length > 64) return resolve(msg("That name is too long."));
   if (!INSTANCE_ID_PATTERN.test(id)) {
-    return resolve(
-      msg("Instance ID must start with a letter and use only letters, digits, '-', or '_'."),
-    );
+    return resolve(msg("Start with a letter, then use only letters, numbers, '-' or '_'."));
   }
-  if (existing.has(id)) return resolve(msg`An instance named '${{ id }}' already exists.`);
+  if (existing.has(id))
+    return resolve(msg`You already have one called '${{ id }}'. Choose another name.`);
   return null;
 }
 
@@ -249,13 +249,13 @@ export function AddProviderInstanceDialog({
   const acpSelectionError = isLocalAcp
     ? localCommandPath.length > 0
       ? null
-      : gt`Executable is required.`
+      : gt`Choose a program to run.`
     : selectedAcp !== null || (isManualAcpConfiguration && manualAgentId.length > 0)
       ? null
-      : gt`Select an ACP or configure one manually.`;
+      : gt`Choose an agent or set one up manually.`;
   const wizardStepSummaries = isAcpRegistry
     ? ([
-        isLocalAcp ? gt`Local ACP command` : (selectedAcp?.name ?? (manualAgentId || null)),
+        isLocalAcp ? gt`Program on this device` : (selectedAcp?.name ?? (manualAgentId || null)),
         previewLabel,
         null,
       ] as const)
@@ -370,7 +370,7 @@ export function AddProviderInstanceDialog({
     }));
     setIdentityByDriver((existing) =>
       updateProviderIdentityDraft(existing, ACP_REGISTRY_DRIVER_KIND, {
-        label: gt`Local ACP`,
+        label: gt`Local program`,
         instanceIdOverride: null,
       }),
     );
@@ -414,7 +414,7 @@ export function AddProviderInstanceDialog({
       setIsSaving(false);
       toastManager.add({
         type: "error",
-        title: gt`Could not add provider instance`,
+        title: gt`Could not add the agent`,
         description:
           error instanceof Error
             ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
@@ -431,8 +431,8 @@ export function AddProviderInstanceDialog({
     }
     toastManager.add({
       type: "success",
-      title: gt`Provider instance added`,
-      description: gt`${{ provider: driverOption.label }} instance '${{ instanceId }}' was added.`,
+      title: gt`Agent added`,
+      description: gt`${{ provider: previewLabel }} was added.`,
     });
     onOpenChange(false);
   };
@@ -458,10 +458,10 @@ export function AddProviderInstanceDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <WizardPopup size="wide">
         <WizardHeader
-          title={gt`Add provider`}
+          title={gt`Add an agent`}
           description={
             <T>
-              Add an account or configure a provider on <Var>{environmentLabel}</Var>.
+              Add an agent or another account on <Var>{environmentLabel}</Var>.
             </T>
           }
         >
@@ -530,13 +530,13 @@ export function AddProviderInstanceDialog({
                         value={driver}
                         disabled={isPreparingRegistryAgent}
                         onValueChange={selectDriver}
-                        aria-label={gt`More providers`}
+                        aria-label={gt`More agents`}
                       />
                       {!acpRegistryAllowed ? null : (
                         <div className="flex items-center gap-3 text-xs text-muted-foreground">
                           <div aria-hidden className="flex-1 border-t border-border/70" />
                           <span>
-                            <T>Or choose from ACP Registry</T>
+                            <T>Or browse the agent registry</T>
                           </span>
                           <div aria-hidden className="flex-1 border-t border-border/70" />
                         </div>
@@ -546,12 +546,12 @@ export function AddProviderInstanceDialog({
                           <div className="flex items-start justify-between gap-3">
                             <div>
                               <h3 className="text-sm font-medium text-foreground">
-                                {isLocalAcp ? gt`Local ACP command` : gt`Enter manually`}
+                                {isLocalAcp ? gt`Program on this device` : gt`Enter manually`}
                               </h3>
                               <p className="mt-0.5 text-xs text-muted-foreground">
                                 {isLocalAcp
-                                  ? gt`Run an installed ACP executable on ${{ environment: environmentLabel }}.`
-                                  : gt`Enter an official registry ID and any local executable or auth override.`}
+                                  ? gt`Run a program installed on ${{ environment: environmentLabel }}.`
+                                  : gt`Enter the agent's registry name. You can also give your own program or sign-in method.`}
                               </p>
                             </div>
                             <Button
@@ -562,7 +562,7 @@ export function AddProviderInstanceDialog({
                               size="xs"
                               variant="ghost"
                             >
-                              <T>Search registry</T>
+                              <T>Browse registry</T>
                             </Button>
                           </div>
                           <SettingsGroup variant="plain">
@@ -620,7 +620,7 @@ export function AddProviderInstanceDialog({
                   <div className="flex shrink-0 gap-2 text-2xs">
                     {selectedAcp.website ? (
                       <a
-                        aria-label={gt`Open documentation for ${{ name: selectedAcp.name }} (${{ id: selectedAcp.id }})`}
+                        aria-label={gt`Open documentation for ${{ name: selectedAcp.name }}`}
                         className="text-muted-foreground hover:text-foreground"
                         href={selectedAcp.website}
                         rel="noreferrer"
@@ -631,7 +631,7 @@ export function AddProviderInstanceDialog({
                     ) : null}
                     {selectedAcp.repository ? (
                       <a
-                        aria-label={gt`Open source for ${{ name: selectedAcp.name }} (${{ id: selectedAcp.id }})`}
+                        aria-label={gt`Open source for ${{ name: selectedAcp.name }}`}
                         className="text-muted-foreground hover:text-foreground"
                         href={selectedAcp.repository}
                         rel="noreferrer"
@@ -651,13 +651,20 @@ export function AddProviderInstanceDialog({
                 <SettingsRow
                   title={
                     <label htmlFor="add-provider-label">
-                      {gt({ context: "noun, display name" })`Label`}
+                      {gt({ context: "noun, display name" })`Name`}
                     </label>
                   }
                   description={
                     <span id="add-provider-label-description">
-                      <T>Shown in the provider list.</T>
+                      <T>How it appears in your list of agents.</T>
                     </span>
+                  }
+                  status={
+                    showInstanceIdError ? (
+                      <span role="alert" className="text-destructive">
+                        {instanceIdError}
+                      </span>
+                    ) : undefined
                   }
                   control={
                     <Input
@@ -673,48 +680,6 @@ export function AddProviderInstanceDialog({
                   }
                 />
                 <SettingsRow
-                  title={
-                    <label htmlFor="add-provider-instance-id">
-                      <T>Instance ID</T>
-                    </label>
-                  }
-                  description={
-                    <span id="add-provider-instance-id-description">
-                      <T>Letters, digits, '-', or '_'.</T>
-                    </span>
-                  }
-                  status={
-                    showInstanceIdError ? (
-                      <span
-                        id="add-provider-instance-id-error"
-                        role="alert"
-                        className="text-destructive"
-                      >
-                        {instanceIdError}
-                      </span>
-                    ) : undefined
-                  }
-                  control={
-                    <Input
-                      id="add-provider-instance-id"
-                      aria-describedby={
-                        showInstanceIdError
-                          ? "add-provider-instance-id-description add-provider-instance-id-error"
-                          : "add-provider-instance-id-description"
-                      }
-                      size="sm"
-                      className="w-full @min-[32rem]/settings-row:w-56"
-                      placeholder={`${driver}_work`}
-                      value={instanceId}
-                      onChange={(event) => {
-                        setIdentityDraft({ instanceIdOverride: event.target.value });
-                      }}
-                      onKeyDown={handleIdentityKeyDown}
-                      aria-invalid={showInstanceIdError}
-                    />
-                  }
-                />
-                <SettingsRow
                   title={gt`Accent color`}
                   description={gt`Optional marker shown in the picker.`}
                   control={
@@ -726,6 +691,50 @@ export function AddProviderInstanceDialog({
                     />
                   }
                 />
+                <AdvancedSettings targetIds={[]}>
+                  <SettingsRow
+                    title={
+                      <label htmlFor="add-provider-instance-id">
+                        <T>Internal ID</T>
+                      </label>
+                    }
+                    description={
+                      <span id="add-provider-instance-id-description">
+                        <T>Used to tell agents apart. Letters, numbers, '-' or '_'.</T>
+                      </span>
+                    }
+                    status={
+                      showInstanceIdError ? (
+                        <span
+                          id="add-provider-instance-id-error"
+                          role="alert"
+                          className="text-destructive"
+                        >
+                          {instanceIdError}
+                        </span>
+                      ) : undefined
+                    }
+                    control={
+                      <Input
+                        id="add-provider-instance-id"
+                        aria-describedby={
+                          showInstanceIdError
+                            ? "add-provider-instance-id-description add-provider-instance-id-error"
+                            : "add-provider-instance-id-description"
+                        }
+                        size="sm"
+                        className="w-full @min-[32rem]/settings-row:w-56"
+                        placeholder={`${driver}_work`}
+                        value={instanceId}
+                        onChange={(event) => {
+                          setIdentityDraft({ instanceIdOverride: event.target.value });
+                        }}
+                        onKeyDown={handleIdentityKeyDown}
+                        aria-invalid={showInstanceIdError}
+                      />
+                    }
+                  />
+                </AdvancedSettings>
               </SettingsGroup>
 
               {!isAcpRegistry && driverSettingsFields.length > 0 ? (
@@ -745,7 +754,7 @@ export function AddProviderInstanceDialog({
               ) : !isAcpRegistry && wizardStep === 2 ? (
                 <div className="grid gap-2">
                   <p className="text-sm text-muted-foreground">
-                    <T>This driver has no required configuration. You can add the instance now.</T>
+                    <T>Nothing else to set up. You can add it now.</T>
                   </p>
                 </div>
               ) : null}
@@ -796,7 +805,7 @@ export function AddProviderInstanceDialog({
                     ? gt`Adding...`
                     : isAcpRegistry && !isLocalAcp
                       ? gt`Continue to sign-in`
-                      : gt`Add instance`}
+                      : gt`Add agent`}
                 </Button>
               )}
             </WizardFooter>

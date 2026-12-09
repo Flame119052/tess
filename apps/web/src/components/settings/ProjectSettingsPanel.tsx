@@ -246,7 +246,7 @@ export function ProjectSettingsPanel({
   if (members.length === 0)
     return (
       <p className="p-8 text-sm text-muted-foreground">
-        <T>This checkout is no longer available in the selected project and environment.</T>
+        <T>This checkout is no longer available in the selected project and device.</T>
       </p>
     );
   const scopedGroup = scopeProjectSettingsGroup(selected, members);
@@ -463,8 +463,8 @@ function ProjectDetail({
     <SettingsSection title={gt`Checkouts`}>
       <p className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
         <T>
-          Grouping rule decides how each checkout joins project groups in the sidebar. Changing it
-          can move a checkout to a different project.
+          The grouping rule decides which project each checkout belongs to in the sidebar. Changing
+          it can move a checkout to a different project.
         </T>
       </p>
       {Array.from(checkoutsByEnvironment, ([environmentId, members]) => {
@@ -472,7 +472,7 @@ function ProjectDetail({
           return members.map((member) => (
             <SettingsRow
               key={member.physicalProjectKey}
-              title={member.environmentLabel ?? gt`Environment`}
+              title={member.environmentLabel ?? gt`Device`}
               description={member.workspaceRoot}
               control={checkoutControls(member)}
             />
@@ -484,7 +484,7 @@ function ProjectDetail({
         const labels = environment
           ? settingsScopeEnvironmentLabels(environment, environments)
           : {
-              primary: firstMember.environmentLabel ?? gt`Environment`,
+              primary: firstMember.environmentLabel ?? gt`Device`,
               secondary: environmentId,
             };
         return (
@@ -550,7 +550,7 @@ function ProjectDetail({
           {!canEditGroup ? (
             <p className="px-3 py-2 text-sm text-muted-foreground sm:px-4">
               {group.memberProjects.length > 1
-                ? gt`Shared settings require permission to change every checkout in this group.`
+                ? gt`You need permission on every checkout in this group to change these.`
                 : gt`This connection cannot change this project.`}
             </p>
           ) : null}

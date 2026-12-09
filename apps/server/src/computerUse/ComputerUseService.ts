@@ -16,6 +16,7 @@ import {
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
@@ -25,6 +26,7 @@ import {
   isPrivateHost,
 } from "../browserExtension/BrowserExtensionService.ts";
 import { ScreenControlService } from "../screen/ScreenControlService.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import { TessBrowserService } from "../tess/TessBrowserService.ts";
 import { TessWorkerService, toTessWorkerView } from "../tess/TessWorkerService.ts";
 import { BackgroundWorkspaceService } from "../workspace/background/BackgroundWorkspaceService.ts";
@@ -57,6 +59,14 @@ const settle = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<Settlement<A>,
     Effect.map((value): Settlement<A> => ({ ok: true, value })),
     Effect.catch((error) => Effect.succeed<Settlement<A>>({ ok: false, message: message(error) })),
   );
+
+const MODE_NAMES: Record<ComputerUseMode, string> = {
+  privateBrowser: "Private browser",
+  pairedBrowser: "Your browser",
+  backgroundWorkspace: "Hidden workspace",
+  delegatedAgent: "Hand off to agents",
+  realScreen: "Your screen",
+};
 
 const routeError = (operation: string, mode: ComputerUseMode, cause: unknown) =>
   new ComputerUseError({ operation, mode, reason: message(cause), cause });
@@ -203,6 +213,15 @@ const make = Effect.gen(function* () {
   const backgroundWorkspace = yield* BackgroundWorkspaceService;
   const realScreen = yield* ScreenControlService;
   const workers = yield* TessWorkerService;
+  const settings = yield* Effect.serviceOption(ServerSettingsService);
+  const disabledModes = Option.match(settings, {
+    onNone: () => Effect.succeed<ReadonlyArray<ComputerUseMode>>([]),
+    onSome: (service) =>
+      service.getSettings.pipe(
+        Effect.map((value) => value.tessComputerUseDisabledModes),
+        Effect.orElseSucceed((): ReadonlyArray<ComputerUseMode> => []),
+      ),
+  });
   const events = yield* PubSub.unbounded<ComputerUseEvent>();
   const lastRouteRef = yield* Ref.make<ComputerUseRouteResult | null>(null);
   const delegatedWorkerRefs = yield* Ref.make<ReadonlySet<string>>(new Set());
@@ -333,6 +352,11 @@ const make = Effect.gen(function* () {
   const route = Effect.fn("ComputerUseService.route")(function* (input: ComputerUseRouteInput) {
     const choice = inferredMode(input);
     const fail = (cause: unknown) => Effect.fail(routeError("route", choice.mode, cause));
+    if ((yield* disabledModes).includes(choice.mode)) {
+      return yield* fail(
+        `${MODE_NAMES[choice.mode]} is turned off for Tess on this machine. Turn it on in Tess Home to use it.`,
+      );
+    }
     const complete = (
       routeTarget: ComputerUseTarget,
       options: {

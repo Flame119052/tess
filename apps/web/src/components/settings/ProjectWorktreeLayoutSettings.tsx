@@ -22,8 +22,8 @@ import { WORKTREE_LAYOUT_COMMAND_LABELS } from "../WorktreeLayoutApprovalDialogH
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
 const COMMAND_TITLES: Record<WorktreeLayoutCommandKind, string> = {
-  create: msg("Create command"),
-  remove: msg("Remove command"),
+  create: msg("Set-up command"),
+  remove: msg("Clean-up command"),
 };
 
 /** The `worktreeLayout` commands each checkout's `t3.json` declares, and whether they may run. */
@@ -78,7 +78,7 @@ function CheckoutWorktreeLayout({
     return (
       <SettingsSection id="project-worktree-layout" title={gt`Worktree layout`}>
         <SettingsRow
-          title={gt`Could not load the worktree layout commands`}
+          title={gt`Could not load the worktree commands`}
           description={query.error}
           control={
             <Button size="xs" variant="outline" onClick={query.refresh}>
@@ -119,14 +119,14 @@ function CheckoutWorktreeLayout({
       <p className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
         {policyDenial ?? (
           <T>
-            This project's <code>t3.json</code> sets up worktree threads with its own commands. They
-            run on this environment's machine with your permissions, and only as approved here: a
-            command whose text changes needs approval again.
+            This project has its own commands for setting up and removing worktrees. They run on
+            this device with your permissions, and only once approved here. If a command changes, it
+            needs approval again.
           </T>
         )}
         {showCheckout ? (
           <span className="mt-1 block truncate">
-            {member.environmentLabel ?? gt`Environment`} · {member.workspaceRoot}
+            {member.environmentLabel ?? gt`Device`} · {member.workspaceRoot}
           </span>
         ) : null}
       </p>
@@ -165,8 +165,8 @@ function CheckoutWorktreeLayout({
               }
               aria-label={
                 command.approved
-                  ? gt`Revoke approval of the ${{ kind: command.kind }} command`
-                  : gt`Approve the ${{ kind: command.kind }} command`
+                  ? gt`Revoke approval of the ${{ kind: m(COMMAND_TITLES[command.kind]) }}`
+                  : gt`Approve the ${{ kind: m(COMMAND_TITLES[command.kind]) }}`
               }
               onClick={() => void save(command, !command.approved)}
             >
@@ -181,7 +181,7 @@ function CheckoutWorktreeLayout({
       ))}
       {!canApprove ? (
         <p className="px-3 py-2 text-xs text-muted-foreground sm:px-4">
-          <T>This connection cannot approve commands. Use a client that can use the terminal.</T>
+          <T>This connection cannot approve commands. Use the app on the device itself.</T>
         </p>
       ) : null}
       {query.error ? (

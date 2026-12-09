@@ -9,6 +9,7 @@ import { AuthEnvironmentMaintainScope } from "@t3tools/contracts";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import {
   AlertTriangleIcon,
+  CheckCircle2Icon,
   CopyIcon,
   FolderOpenIcon,
   InfoIcon,
@@ -20,7 +21,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { useRef, useState, type ReactNode } from "react";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
 import type { MessageResolver } from "../../i18n/messages";
 import type {
   ServerProcessDiagnosticsEntry,
@@ -39,6 +40,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { Button } from "../ui/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { ScrollArea } from "../ui/scroll-area";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
@@ -71,6 +73,20 @@ function RelativeTimeNoWrap(props: { value: DateTime.Utc }) {
 function shortenTraceId(traceId: string): string {
   if (traceId.length <= 32) return traceId;
   return `${traceId.slice(0, 18)}...${traceId.slice(-10)}`;
+}
+
+function logLevelLabel(level: string, resolve: MessageResolver): string {
+  switch (level.toLowerCase()) {
+    case "warn":
+    case "warning":
+      return resolve(msg("Warning"));
+    case "error":
+      return resolve(msg("Error"));
+    case "fatal":
+      return resolve(msg("Critical"));
+    default:
+      return level;
+  }
 }
 
 function isStaleProcessSignalMessage(message: string | undefined): boolean {
@@ -226,13 +242,13 @@ function TraceIdCell({ traceId }: { traceId: string }) {
           <Button
             size="icon-micro"
             variant="ghost-muted"
-            aria-label={copied ? gt`Copied trace ID` : gt`Copy trace ID`}
+            aria-label={copied ? gt`Copied reference ID` : gt`Copy reference ID`}
             onClick={() => copyToClipboard(traceId)}
           >
             <CopyIcon className="size-3" />
           </Button>
         }
-        label={copied ? gt`Copied` : gt`Copy full trace ID`}
+        label={copied ? gt`Copied` : gt`Copy full reference ID`}
       />
     </div>
   );
@@ -242,7 +258,7 @@ function formatProcessType(
   process: ServerProcessDiagnosticsEntry,
   resolve: MessageResolver,
 ): string {
-  if (process.depth > 0) return resolve(msg("Subprocess"));
+  if (process.depth > 0) return resolve(msg("Child process"));
   if (/\b(codex|claude|opencode|cursor)\b/i.test(process.command))
     return resolve(msg({ context: "process type" })`Agent`);
   return resolve(msg({ context: "process type" })`Process`);
@@ -355,13 +371,13 @@ function ProcessDiagnosticsTable({
       >
         <table className="w-full min-w-[1040px] table-fixed text-left text-xs">
           <colgroup>
-            <col className="w-[24%]" />
-            <col className="w-[8%]" />
+            <col className="w-[22%]" />
+            <col className="w-[7%]" />
+            <col className="w-[9%]" />
+            <col className="w-[27%]" />
+            <col className="w-[7%]" />
             <col className="w-[10%]" />
-            <col className="w-[33%]" />
-            <col className="w-[8%]" />
-            <col className="w-[11%]" />
-            <col className="w-[6%]" />
+            <col className="w-[18%]" />
           </colgroup>
           <thead className="sticky top-0 z-10 border-b border-border/60 bg-card text-2xs uppercase tracking-widest text-muted-foreground/70">
             <tr>
@@ -378,13 +394,13 @@ function ProcessDiagnosticsTable({
                 <T>Command</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>PID</T>
+                <T>ID</T>
               </th>
               <th className="px-3 py-2 font-semibold">
                 <T>Type</T>
               </th>
               <th className="p-2 text-right font-semibold sm:pr-4">
-                <T>Kill</T>
+                <T>Stop</T>
               </th>
             </tr>
           </thead>
@@ -392,7 +408,7 @@ function ProcessDiagnosticsTable({
             {visibleProcesses.length === 0 ? (
               <tr>
                 <td colSpan={7} className="px-4 py-4 text-xs text-muted-foreground sm:px-5">
-                  {emptyLabel ?? gt`No live descendant processes found.`}
+                  {emptyLabel ?? gt`Nothing else is running.`}
                 </td>
               </tr>
             ) : null}
@@ -595,7 +611,7 @@ function ProcessResourceHistoryTable({
                 <T>Process</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>CPU Time</T>
+                <T>Processor time</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
                 <T>Current</T>
@@ -607,13 +623,13 @@ function ProcessResourceHistoryTable({
                 <T>Peak</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>Max Mem</T>
+                <T>Peak memory</T>
               </th>
               <th className="px-3 py-2 font-semibold">
                 <T>Command</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold sm:pr-5">
-                <T>PID</T>
+                <T>ID</T>
               </th>
             </tr>
           </thead>
@@ -735,6 +751,132 @@ function DiagnosticsRefreshButton({
   );
 }
 
+type DiagnosticsIssue = {
+  readonly id: string;
+  readonly tone: "warning" | "danger";
+  readonly text: string;
+};
+
+function DiagnosticsSummary({
+  issues,
+  isChecking,
+  programCount,
+  cpuPercent,
+  memoryBytes,
+  problemCount,
+  canOpenLogs,
+  isOpeningLogs,
+  isRefreshing,
+  onOpenLogs,
+  onRefresh,
+  onShowDetails,
+}: {
+  issues: ReadonlyArray<DiagnosticsIssue>;
+  isChecking: boolean;
+  programCount: number | null;
+  cpuPercent: number | null;
+  memoryBytes: number | null;
+  problemCount: number | null;
+  canOpenLogs: boolean;
+  isOpeningLogs: boolean;
+  isRefreshing: boolean;
+  onOpenLogs: () => void;
+  onRefresh: () => void;
+  onShowDetails: () => void;
+}) {
+  const gt = useGT();
+  const healthy = !isChecking && issues.length === 0;
+  const headline = isChecking
+    ? gt`Checking…`
+    : healthy
+      ? gt`Everything looks healthy`
+      : gt`${plural(
+          { count: issues.length },
+          {
+            one: part`${{ count: issues.length }} thing needs attention`,
+            other: part`${{ count: issues.length }} things need attention`,
+          },
+        )}`;
+  return (
+    <SettingsSection
+      id="diagnostics-health"
+      title={gt`Health`}
+      description={gt`A quick check of how Tess is running on this machine.`}
+      headerAction={
+        <DiagnosticsRefreshButton
+          isPending={isRefreshing}
+          label={gt`Check again`}
+          onClick={onRefresh}
+        />
+      }
+    >
+      <div className="flex items-start gap-3 px-4 py-4 sm:px-5">
+        {healthy ? (
+          <CheckCircle2Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-success" />
+        ) : isChecking ? (
+          <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+        ) : (
+          <AlertTriangleIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
+        )}
+        <div className="min-w-0 space-y-1.5">
+          <p className="text-sm font-medium text-foreground">{headline}</p>
+          {healthy ? (
+            <p className="text-xs text-muted-foreground">
+              <T>No problems found in Tess's recent activity.</T>
+            </p>
+          ) : (
+            <ul className="space-y-1 text-xs text-muted-foreground">
+              {issues.map((issue) => (
+                <li
+                  key={issue.id}
+                  className={cn(
+                    issue.tone === "danger" ? "text-destructive" : "text-warning-foreground",
+                  )}
+                >
+                  {issue.text}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+      <StatsGrid>
+        <StatBlock
+          label={gt`Programs running`}
+          value={programCount === null ? "..." : formatCount(programCount)}
+        />
+        <StatBlock
+          label={gt`Processor use`}
+          value={cpuPercent === null ? "..." : `${cpuPercent.toFixed(1)}%`}
+        />
+        <StatBlock
+          label={gt`Memory used`}
+          value={memoryBytes === null ? "..." : formatBytes(memoryBytes)}
+        />
+        <StatBlock
+          label={gt`Problems logged`}
+          value={problemCount === null ? "..." : formatCount(problemCount)}
+          tone={problemCount !== null && problemCount > 0 ? "danger" : "default"}
+        />
+      </StatsGrid>
+      <div className="flex flex-wrap items-center gap-2 border-t border-border/60 px-4 py-3 sm:px-5">
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={!canOpenLogs || isOpeningLogs}
+          onClick={onOpenLogs}
+        >
+          <FolderOpenIcon />
+          <T>Show log files</T>
+        </Button>
+        <Button size="sm" variant="ghost-muted" onClick={onShowDetails}>
+          <T>Show technical details</T>
+        </Button>
+      </div>
+    </SettingsSection>
+  );
+}
+
 export function DiagnosticsSettingsPanel() {
   const { environment } = useSettingsScope();
   // Signals and pending UI state belong to one environment, so a scope switch starts fresh.
@@ -805,6 +947,7 @@ function DiagnosticsSettingsBody() {
         }),
     m,
   );
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [isOpeningLogsDirectory, setIsOpeningLogsDirectory] = useState(false);
   const [openLogsDirectoryError, setOpenLogsDirectoryError] = useState<string | null>(null);
   const [signalingPid, setSignalingPid] = useState<number | null>(null);
@@ -872,18 +1015,18 @@ function DiagnosticsSettingsBody() {
       let confirmed = false;
       try {
         confirmed = await ensureLocalApi().dialogs.confirm(
-          gt`Send SIGKILL to process ${{ pid }}? This cannot be handled by the process.`,
+          gt`Force-stop process ${{ pid }}? It stops immediately and cannot save its work.`,
           { variant: "destructive" },
         );
       } catch (error) {
         clearSignaling();
         toastManager.add({
           type: "error",
-          title: gt`Could not confirm signal`,
+          title: gt`Could not confirm`,
           description:
             error instanceof Error
               ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
-              : gt`Failed to send ${{ signal }}.`,
+              : gt`Something went wrong. Try again.`,
         });
         return;
       }
@@ -909,11 +1052,11 @@ function DiagnosticsSettingsBody() {
         const error = squashAtomCommandFailure(result);
         toastManager.add({
           type: "error",
-          title: gt`Could not send ${{ signal }}`,
+          title: gt`Could not stop the process`,
           description:
             error instanceof Error
               ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
-              : gt`Failed to send ${{ signal }}.`,
+              : gt`Something went wrong. Try again.`,
         });
       }
       return;
@@ -924,16 +1067,16 @@ function DiagnosticsSettingsBody() {
       if (isStaleProcessSignalMessage(message)) {
         toastManager.add({
           type: "info",
-          title: gt`Process already exited`,
-          description: gt`The process is not a child of the T3 Server. It might already have exited.`,
+          title: gt`Already stopped`,
+          description: gt`That process is no longer running.`,
         });
         return;
       }
 
       toastManager.add({
         type: "error",
-        title: gt`Could not send ${{ signal }}`,
-        description: message ?? gt`Failed to send ${{ signal }}.`,
+        title: gt`Could not stop the process`,
+        description: message ?? gt`Something went wrong. Try again.`,
       });
       return;
     }
@@ -952,436 +1095,564 @@ function DiagnosticsSettingsBody() {
       <SettingsPageContainer>
         <p className="text-sm text-muted-foreground">
           {environmentId === null
-            ? gt`Connect an environment to see diagnostics.`
+            ? gt`Connect a machine to see how it is running.`
             : diagnosticsAccess.isPending
-              ? gt`Checking diagnostics access…`
+              ? gt`Checking access…`
               : diagnosticsAccess.error}
         </p>
       </SettingsPageContainer>
     );
   }
 
+  const issues: ReadonlyArray<DiagnosticsIssue> = [
+    ...(processDiagnosticsError || processError
+      ? [
+          {
+            id: "processes",
+            tone: "danger" as const,
+            text: gt`Tess couldn't read which programs it is running.`,
+          },
+        ]
+      : []),
+    ...(processResourceError || resourceError
+      ? [
+          {
+            id: "resources",
+            tone: "danger" as const,
+            text: gt`Tess couldn't read its recent resource use.`,
+          },
+        ]
+      : []),
+    ...(error || (traceDiagnosticsError && !traceDiagnosticsPartialFailure)
+      ? [
+          {
+            id: "activity",
+            tone: "danger" as const,
+            text: gt`Tess couldn't read its activity log.`,
+          },
+        ]
+      : []),
+    ...(traceDiagnosticsPartialFailure
+      ? [
+          {
+            id: "partial",
+            tone: "warning" as const,
+            text: gt`Some log files couldn't be read, so this check may be incomplete.`,
+          },
+        ]
+      : []),
+    ...(data && data.failureCount > 0
+      ? [
+          {
+            id: "failures",
+            tone: "danger" as const,
+            text: gt`${plural(
+              { count: data.failureCount },
+              {
+                one: part`${{ count: data.failureCount }} operation failed.`,
+                other: part`${{ count: data.failureCount }} operations failed.`,
+              },
+            )}`,
+          },
+        ]
+      : []),
+    ...(data && data.slowSpanCount > 0
+      ? [
+          {
+            id: "slow",
+            tone: "warning" as const,
+            text: gt`${plural(
+              { count: data.slowSpanCount },
+              {
+                one: part`${{ count: data.slowSpanCount }} operation was slow.`,
+                other: part`${{ count: data.slowSpanCount }} operations were slow.`,
+              },
+            )}`,
+          },
+        ]
+      : []),
+    ...(data && data.parseErrorCount > 0
+      ? [
+          {
+            id: "parse",
+            tone: "warning" as const,
+            text: gt`${plural(
+              { count: data.parseErrorCount },
+              {
+                one: part`${{ count: data.parseErrorCount }} log entry couldn't be read.`,
+                other: part`${{ count: data.parseErrorCount }} log entries couldn't be read.`,
+              },
+            )}`,
+          },
+        ]
+      : []),
+  ];
+  const showDetails = () => {
+    setDetailsOpen(true);
+    requestAnimationFrame(() =>
+      document.getElementById("diagnostics-details")?.scrollIntoView({ behavior: "smooth" }),
+    );
+  };
+
   return (
     <SettingsPageContainer width="expanded" className="gap-10">
-      <ResourceTelemetryDiagnostics environmentId={environmentId} />
+      <DiagnosticsSummary
+        issues={issues}
+        isChecking={isInitialLoading && isProcessInitialLoading}
+        programCount={processData ? processData.processCount : null}
+        cpuPercent={processData ? processData.totalCpuPercent : null}
+        memoryBytes={processData ? processData.totalRssBytes : null}
+        problemCount={data ? data.failureCount : null}
+        canOpenLogs={canOpenHostEditor && Boolean(observability?.logsDirectoryPath)}
+        isOpeningLogs={isOpeningLogsDirectory}
+        isRefreshing={isPending || isProcessPending || isResourcePending}
+        onOpenLogs={openLogsDirectory}
+        onRefresh={() => {
+          refresh();
+          refreshProcesses();
+          refreshResources();
+        }}
+        onShowDetails={showDetails}
+      />
+      {openLogsDirectoryError ? (
+        <p className="text-xs text-destructive">{openLogsDirectoryError}</p>
+      ) : null}
 
-      <SettingsSection
-        title={gt`Live Processes`}
-        headerAction={
-          <div className="flex items-center gap-1.5">
-            <DiagnosticsLastChecked checkedAt={processData?.readAt ?? null} />
-            <DiagnosticsRefreshButton
-              isPending={isProcessPending}
-              label={gt`Refresh process diagnostics`}
-              onClick={refreshProcesses}
-            />
-          </div>
-        }
-      >
-        <StatsGrid>
-          <StatBlock
-            label={gt`Child Processes`}
-            value={processData ? formatCount(processData.processCount) : "..."}
+      <Collapsible open={detailsOpen} onOpenChange={setDetailsOpen} id="diagnostics-details">
+        <CollapsibleTrigger className="group flex min-h-10 w-full items-center gap-1.5 rounded-md px-3 text-left text-sm font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-4">
+          <ChevronRightIcon
+            aria-hidden
+            className="size-4 shrink-0 transition-transform duration-150 group-data-panel-open:rotate-90 motion-reduce:transition-none"
           />
-          <StatBlock
-            label={gt`CPU`}
-            value={processData ? `${processData.totalCpuPercent.toFixed(1)}%` : "..."}
-            tooltip={gt`Total CPU across live child processes of the current server process. The desktop shell and other parent processes are not included.`}
-          />
-          <StatBlock
-            label={gt`Memory`}
-            value={processData ? formatBytes(processData.totalRssBytes) : "..."}
-            tooltip={gt`Total resident memory across live child processes of the current server process. The desktop shell and other parent processes are not included.`}
-          />
-          <StatBlock
-            label={gt`Server PID`}
-            value={processData ? String(processData.serverPid) : "..."}
-          />
-        </StatsGrid>
-        {processDiagnosticsError || processError ? (
-          <div className="space-y-2 border-t border-border/60 px-4 py-3 text-xs text-muted-foreground sm:px-5">
-            {processDiagnosticsError ? (
-              <div className="flex items-start gap-2 text-destructive">
-                <AlertTriangleIcon className="size-3.5 h-lh shrink-0" />
-                <span>{processDiagnosticsError.message}</span>
-              </div>
-            ) : null}
-            {processError ? (
-              <div className="flex items-start gap-2 text-destructive">
-                <AlertTriangleIcon className="size-3.5 h-lh shrink-0" />
-                <span>{processError}</span>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-        <ProcessDiagnosticsTable
-          processes={processData?.processes ?? []}
-          canMaintainEnvironment={canMaintainEnvironment}
-          signalingPid={signalingPid}
-          onSignal={signalProcess}
-          emptyLabel={
-            isProcessInitialLoading
-              ? gt`Loading live processes...`
-              : gt`No live descendant processes found.`
-          }
-        />
-      </SettingsSection>
+          <T>Technical details</T>
+          <span className="text-xs font-normal">
+            <T>Processes, resource history and logs for troubleshooting</T>
+          </span>
+        </CollapsibleTrigger>
+        {/* Kept mounted so the monitor keeps sampling while the details are folded. */}
+        <CollapsiblePanel keepMounted animate={false}>
+          <div className="flex flex-col gap-10 pt-4">
+            <ResourceTelemetryDiagnostics environmentId={environmentId} />
 
-      <SettingsSection
-        title={gt`Resource History`}
-        headerAction={
-          <div className="flex items-center gap-1.5">
-            <ResourceHistoryWindowSelector
-              selectedWindowMs={resourceWindowMs}
-              onSelect={setResourceWindowMs}
-            />
-            <DiagnosticsLastChecked checkedAt={resourceData?.readAt ?? null} />
-            <DiagnosticsRefreshButton
-              isPending={isResourcePending}
-              label={gt`Refresh resource history`}
-              onClick={refreshResources}
-            />
-          </div>
-        }
-      >
-        <StatsGrid>
-          <StatBlock
-            label={gt`CPU Time`}
-            value={resourceData ? formatCpuTime(resourceData.totalCpuSecondsApprox, m) : "..."}
-            tooltip={gt`Approximate active CPU time for the Tess server root process and its descendants during the selected window. It grows only while sampled processes use CPU and older samples leave as the window moves.`}
-          />
-          <StatBlock
-            label={gt`Samples`}
-            value={resourceData ? formatCount(resourceData.retainedSampleCount) : "..."}
-            tooltip={gt`In-memory process samples retained by the server. The server samples only while diagnostics is open, and this resets when the server restarts.`}
-          />
-          <StatBlock
-            label={gt`Interval`}
-            value={
-              resourceData
-                ? resourceData.sampleIntervalMs === 0
-                  ? gt`On demand`
-                  : formatDiagnosticsDuration(resourceData.sampleIntervalMs)
-                : "..."
-            }
-          />
-          <StatBlock
-            label={gt`Processes`}
-            value={resourceData ? formatCount(resourceData.topProcesses.length) : "..."}
-          />
-        </StatsGrid>
-        {processResourceError || resourceError ? (
-          <div className="space-y-2 border-t border-border/60 px-4 py-3 text-xs text-muted-foreground sm:px-5">
-            {processResourceError ? (
-              <div className="flex items-start gap-2 text-destructive">
-                <AlertTriangleIcon className="size-3.5 h-lh shrink-0" />
-                <span>{processResourceError.message}</span>
-              </div>
-            ) : null}
-            {resourceError ? (
-              <div className="flex items-start gap-2 text-destructive">
-                <AlertTriangleIcon className="size-3.5 h-lh shrink-0" />
-                <span>{resourceError}</span>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-        <ProcessResourceHistoryChart buckets={resourceData?.buckets ?? []} />
-        <ProcessResourceHistoryTable
-          processes={resourceData?.topProcesses ?? []}
-          emptyLabel={
-            isResourceInitialLoading
-              ? gt`Collecting process resource samples...`
-              : gt`No process resource samples found for this window.`
-          }
-        />
-      </SettingsSection>
+            <SettingsSection
+              title={gt`Running programs`}
+              headerAction={
+                <div className="flex items-center gap-1.5">
+                  <DiagnosticsLastChecked checkedAt={processData?.readAt ?? null} />
+                  <DiagnosticsRefreshButton
+                    isPending={isProcessPending}
+                    label={gt`Refresh process diagnostics`}
+                    onClick={refreshProcesses}
+                  />
+                </div>
+              }
+            >
+              <StatsGrid>
+                <StatBlock
+                  label={gt`Programs`}
+                  value={processData ? formatCount(processData.processCount) : "..."}
+                />
+                <StatBlock
+                  label={gt`CPU`}
+                  value={processData ? `${processData.totalCpuPercent.toFixed(1)}%` : "..."}
+                  tooltip={gt`CPU used by the programs Tess runs for this server. Tess itself and other apps are not included.`}
+                />
+                <StatBlock
+                  label={gt`Memory`}
+                  value={processData ? formatBytes(processData.totalRssBytes) : "..."}
+                  tooltip={gt`Memory used by the programs Tess runs for this server. Tess itself and other apps are not included.`}
+                />
+                <StatBlock
+                  label={gt`Tess process ID`}
+                  value={processData ? String(processData.serverPid) : "..."}
+                />
+              </StatsGrid>
+              {processDiagnosticsError || processError ? (
+                <div className="space-y-2 border-t border-border/60 px-4 py-3 text-xs text-muted-foreground sm:px-5">
+                  {processDiagnosticsError ? (
+                    <div className="flex items-start gap-2 text-destructive">
+                      <AlertTriangleIcon className="size-3.5 h-lh shrink-0" />
+                      <span>{processDiagnosticsError.message}</span>
+                    </div>
+                  ) : null}
+                  {processError ? (
+                    <div className="flex items-start gap-2 text-destructive">
+                      <AlertTriangleIcon className="size-3.5 h-lh shrink-0" />
+                      <span>{processError}</span>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+              <ProcessDiagnosticsTable
+                processes={processData?.processes ?? []}
+                canMaintainEnvironment={canMaintainEnvironment}
+                signalingPid={signalingPid}
+                onSignal={signalProcess}
+                emptyLabel={isProcessInitialLoading ? gt`Loading…` : gt`Nothing else is running.`}
+              />
+            </SettingsSection>
 
-      <SettingsSection
-        title={gt`Trace Diagnostics`}
-        headerAction={
-          <div className="flex items-center gap-1.5">
-            <DiagnosticsLastChecked checkedAt={data?.readAt ?? null} />
-            <SharedTooltipTrigger
-              render={
-                <Button
-                  size="icon-xs"
-                  variant="ghost-muted"
-                  disabled={
-                    !canOpenHostEditor ||
-                    !observability?.logsDirectoryPath ||
-                    isOpeningLogsDirectory
+            <SettingsSection
+              title={gt`Resource use over time`}
+              headerAction={
+                <div className="flex items-center gap-1.5">
+                  <ResourceHistoryWindowSelector
+                    selectedWindowMs={resourceWindowMs}
+                    onSelect={setResourceWindowMs}
+                  />
+                  <DiagnosticsLastChecked checkedAt={resourceData?.readAt ?? null} />
+                  <DiagnosticsRefreshButton
+                    isPending={isResourcePending}
+                    label={gt`Refresh resource history`}
+                    onClick={refreshResources}
+                  />
+                </div>
+              }
+            >
+              <StatsGrid>
+                <StatBlock
+                  label={gt`Processor time`}
+                  value={
+                    resourceData ? formatCpuTime(resourceData.totalCpuSecondsApprox, m) : "..."
                   }
-                  onClick={openLogsDirectory}
-                  aria-label={gt`Open logs folder`}
-                >
-                  <FolderOpenIcon />
-                </Button>
+                  tooltip={gt`Approximate CPU time used by Tess and the programs it runs in this period. It only grows while those programs work.`}
+                />
+                <StatBlock
+                  label={gt`Readings`}
+                  value={resourceData ? formatCount(resourceData.retainedSampleCount) : "..."}
+                  tooltip={gt`Readings Tess keeps in memory. It only records while this page is open, and they reset when it restarts.`}
+                />
+                <StatBlock
+                  label={gt`Recording`}
+                  value={
+                    resourceData
+                      ? resourceData.sampleIntervalMs === 0
+                        ? gt`On demand`
+                        : formatDiagnosticsDuration(resourceData.sampleIntervalMs)
+                      : "..."
+                  }
+                />
+                <StatBlock
+                  label={gt`Programs`}
+                  value={resourceData ? formatCount(resourceData.topProcesses.length) : "..."}
+                />
+              </StatsGrid>
+              {processResourceError || resourceError ? (
+                <div className="space-y-2 border-t border-border/60 px-4 py-3 text-xs text-muted-foreground sm:px-5">
+                  {processResourceError ? (
+                    <div className="flex items-start gap-2 text-destructive">
+                      <AlertTriangleIcon className="size-3.5 h-lh shrink-0" />
+                      <span>{processResourceError.message}</span>
+                    </div>
+                  ) : null}
+                  {resourceError ? (
+                    <div className="flex items-start gap-2 text-destructive">
+                      <AlertTriangleIcon className="size-3.5 h-lh shrink-0" />
+                      <span>{resourceError}</span>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+              <ProcessResourceHistoryChart buckets={resourceData?.buckets ?? []} />
+              <ProcessResourceHistoryTable
+                processes={resourceData?.topProcesses ?? []}
+                emptyLabel={
+                  isResourceInitialLoading
+                    ? gt`Taking readings…`
+                    : gt`No readings for this period yet.`
+                }
+              />
+            </SettingsSection>
+
+            <SettingsSection
+              title={gt`Activity log`}
+              headerAction={
+                <div className="flex items-center gap-1.5">
+                  <DiagnosticsLastChecked checkedAt={data?.readAt ?? null} />
+                  <SharedTooltipTrigger
+                    render={
+                      <Button
+                        size="icon-xs"
+                        variant="ghost-muted"
+                        disabled={
+                          !canOpenHostEditor ||
+                          !observability?.logsDirectoryPath ||
+                          isOpeningLogsDirectory
+                        }
+                        onClick={openLogsDirectory}
+                        aria-label={gt`Open logs folder`}
+                      >
+                        <FolderOpenIcon />
+                      </Button>
+                    }
+                    label={
+                      <>
+                        <T>Open logs folder</T>
+                      </>
+                    }
+                  />
+                  <DiagnosticsRefreshButton
+                    isPending={isPending}
+                    label={gt`Refresh activity log`}
+                    onClick={refresh}
+                  />
+                </div>
               }
-              label={
-                <>
-                  <T>Open logs folder</T>
-                </>
-              }
-            />
-            <DiagnosticsRefreshButton
-              isPending={isPending}
-              label={gt`Refresh trace diagnostics`}
-              onClick={refresh}
-            />
-          </div>
-        }
-      >
-        <StatsGrid>
-          <StatBlock label={gt`Spans`} value={data ? formatCount(data.recordCount) : "..."} />
-          <StatBlock
-            label={gt`Failures`}
-            value={data ? formatCount(data.failureCount) : "..."}
-            tone={data && data.failureCount > 0 ? "danger" : "default"}
-          />
-          <StatBlock
-            label={gt`Slow Spans`}
-            value={data ? formatCount(data.slowSpanCount) : "..."}
-            tooltip={
-              data
-                ? gt`Spans with a duration of ${{ duration: formatDiagnosticsDuration(data.slowSpanThresholdMs) }} or longer.`
-                : gt`Spans at or above the configured slow-span threshold.`
-            }
-            tone={data && data.slowSpanCount > 0 ? "warning" : "default"}
-          />
-          <StatBlock
-            label={gt`Parse Errors`}
-            value={data ? formatCount(data.parseErrorCount) : "..."}
-            tone={data && data.parseErrorCount > 0 ? "warning" : "default"}
-          />
-        </StatsGrid>
-        {openLogsDirectoryError || traceDiagnosticsError || error ? (
-          <div className="space-y-2 border-t border-border/60 px-4 py-3 text-xs text-muted-foreground sm:px-5">
-            {openLogsDirectoryError ? (
-              <div className="flex items-start gap-2 text-destructive">
-                <AlertTriangleIcon className="size-3.5 h-lh shrink-0" />
-                <span>{openLogsDirectoryError}</span>
-              </div>
-            ) : null}
-            {traceDiagnosticsError ? (
-              <div
-                className={cn(
-                  "flex items-start gap-2",
-                  traceDiagnosticsPartialFailure ? "text-warning-foreground" : "text-destructive",
-                )}
-              >
-                <AlertTriangleIcon className="size-3.5 h-lh shrink-0" />
-                <span>
-                  {traceDiagnosticsPartialFailure
-                    ? gt`Some trace files could not be read, so diagnostics may be incomplete. ${{ message: traceDiagnosticsError.message }}`
-                    : traceDiagnosticsError.message}
-                </span>
-              </div>
-            ) : null}
-            {error ? (
-              <div className="flex items-start gap-2 text-destructive">
-                <AlertTriangleIcon className="size-3.5 h-lh shrink-0" />
-                <span>{error}</span>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-      </SettingsSection>
-
-      <SettingsSection title={gt`Latest Failures`}>
-        {data && data.latestFailures.length > 0 ? (
-          <DiagnosticsTable headers={[gt`Span`, gt`Cause`, gt`Duration`, gt`Ended`]}>
-            {data.latestFailures.map((failure) => (
-              <tr key={`${failure.traceId}:${failure.spanId}`}>
-                <td className="px-4 py-3 align-top text-xs font-medium text-foreground first:sm:pl-5">
-                  {failure.name}
-                </td>
-                <td className="max-w-[360px] px-4 py-3 align-top text-muted-foreground">
-                  <ExpandableText text={failure.cause} />
-                </td>
-                <td className="px-4 py-3 align-top font-mono tabular-nums">
-                  {formatDiagnosticsDuration(failure.durationMs)}
-                </td>
-                <td className="whitespace-nowrap px-4 py-3 align-top font-mono tabular-nums text-muted-foreground last:sm:pr-5">
-                  <RelativeTimeNoWrap value={failure.endedAt} />
-                </td>
-              </tr>
-            ))}
-          </DiagnosticsTable>
-        ) : (
-          <EmptyRows
-            label={isInitialLoading ? gt`Loading failures...` : gt`No failed spans found.`}
-          />
-        )}
-      </SettingsSection>
-
-      <SettingsSection title={gt`Most Common Failures`}>
-        {data && data.commonFailures.length > 0 ? (
-          <DiagnosticsTable
-            headers={[gt`Span`, gt`Count`, gt`Cause`, gt`Last Seen`]}
-            minTableWidth="min-w-[760px]"
-          >
-            {data.commonFailures.map((failure) => (
-              <tr key={`${failure.name}:${failure.cause}`}>
-                <td className="px-4 py-3 align-top text-xs font-medium text-foreground first:sm:pl-5">
-                  {failure.name}
-                </td>
-                <td className="px-4 py-3 align-top font-mono tabular-nums">
-                  {formatCount(failure.count)}
-                </td>
-                <td className="max-w-[360px] px-4 py-3 align-top text-muted-foreground">
-                  <ExpandableText text={failure.cause} />
-                </td>
-                <td className="w-px whitespace-nowrap px-4 py-3 align-top font-mono tabular-nums text-muted-foreground last:sm:pr-5">
-                  <RelativeTimeNoWrap value={failure.lastSeenAt} />
-                </td>
-              </tr>
-            ))}
-          </DiagnosticsTable>
-        ) : (
-          <EmptyRows
-            label={
-              isInitialLoading ? gt`Loading failure groups...` : gt`No repeated failures found.`
-            }
-          />
-        )}
-      </SettingsSection>
-
-      <SettingsSection title={gt`Slowest Spans`}>
-        {data && data.slowestSpans.length > 0 ? (
-          <DiagnosticsTable
-            headers={[gt`Span`, gt`Duration`, gt`Ended`, gt`Trace`]}
-            minTableWidth="min-w-[900px]"
-            columnWidths={["w-[44%]", "w-[14%]", "w-[12%]", "w-[30%]"]}
-          >
-            {data.slowestSpans.map((span) => (
-              <tr key={`${span.traceId}:${span.spanId}`}>
-                <td className="px-4 py-3 align-top text-xs font-medium text-foreground first:sm:pl-5">
-                  {span.name}
-                </td>
-                <td className="px-4 py-3 align-top font-mono tabular-nums">
-                  {formatDiagnosticsDuration(span.durationMs)}
-                </td>
-                <td className="w-px whitespace-nowrap px-4 py-3 align-top font-mono tabular-nums text-muted-foreground">
-                  <RelativeTimeNoWrap value={span.endedAt} />
-                </td>
-                <td className="min-w-0 whitespace-nowrap px-4 py-3 align-top text-muted-foreground last:sm:pr-5">
-                  <TraceIdCell traceId={span.traceId} />
-                </td>
-              </tr>
-            ))}
-          </DiagnosticsTable>
-        ) : (
-          <EmptyRows label={isInitialLoading ? gt`Loading slow spans...` : gt`No spans found.`} />
-        )}
-      </SettingsSection>
-
-      <SettingsSection title={gt`Span Logs`}>
-        {data && data.latestWarningAndErrorLogs.length > 0 ? (
-          <ScrollArea
-            radius="none"
-            chainVerticalScroll
-            scrollFade
-            hideScrollbars
-            className="w-full max-w-full"
-          >
-            <table className="w-full min-w-[920px] table-fixed text-left text-xs">
-              <colgroup>
-                <col className="w-[11%]" />
-                <col className="w-[9%]" />
-                <col className="w-[24%]" />
-                <col className="w-[26%]" />
-                <col className="w-[30%]" />
-              </colgroup>
-              <thead className="border-b border-border/60 text-2xs uppercase tracking-widest text-muted-foreground/70">
-                <tr>
-                  <th className="whitespace-nowrap px-4 py-2.5 font-semibold sm:pl-5">
-                    <T>Time</T>
-                  </th>
-                  <th className="whitespace-nowrap px-4 py-2.5 font-semibold">
-                    <T>Level</T>
-                  </th>
-                  <th className="whitespace-nowrap px-4 py-2.5 font-semibold">
-                    <T>Span</T>
-                  </th>
-                  <th className="whitespace-nowrap px-4 py-2.5 font-semibold">
-                    <T>Message</T>
-                  </th>
-                  <th className="whitespace-nowrap px-4 py-2.5 font-semibold sm:pr-5">
-                    <T>Trace</T>
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border/60">
-                {data.latestWarningAndErrorLogs.map((event) => (
-                  <tr
-                    key={`${event.traceId}:${event.spanId}:${DateTime.formatIso(event.seenAt)}:${event.message}`}
-                    className="hover:bg-muted/15"
-                  >
-                    <td className="whitespace-nowrap px-4 py-3 align-top font-mono tabular-nums text-muted-foreground sm:pl-5">
-                      <RelativeTimeNoWrap value={event.seenAt} />
-                    </td>
-                    <td className="px-4 py-3 align-top">
-                      <span className="inline-flex rounded bg-muted px-1.5 py-0.5 font-mono text-2xs font-medium uppercase text-foreground/80">
-                        {event.level}
+            >
+              <StatsGrid>
+                <StatBlock
+                  label={gt`Operations`}
+                  value={data ? formatCount(data.recordCount) : "..."}
+                />
+                <StatBlock
+                  label={gt`Failed`}
+                  value={data ? formatCount(data.failureCount) : "..."}
+                  tone={data && data.failureCount > 0 ? "danger" : "default"}
+                />
+                <StatBlock
+                  label={gt`Slow`}
+                  value={data ? formatCount(data.slowSpanCount) : "..."}
+                  tooltip={
+                    data
+                      ? gt`Operations that took ${{ duration: formatDiagnosticsDuration(data.slowSpanThresholdMs) }} or longer.`
+                      : gt`Operations at or above the slow threshold.`
+                  }
+                  tone={data && data.slowSpanCount > 0 ? "warning" : "default"}
+                />
+                <StatBlock
+                  label={gt`Unreadable entries`}
+                  value={data ? formatCount(data.parseErrorCount) : "..."}
+                  tone={data && data.parseErrorCount > 0 ? "warning" : "default"}
+                />
+              </StatsGrid>
+              {openLogsDirectoryError || traceDiagnosticsError || error ? (
+                <div className="space-y-2 border-t border-border/60 px-4 py-3 text-xs text-muted-foreground sm:px-5">
+                  {openLogsDirectoryError ? (
+                    <div className="flex items-start gap-2 text-destructive">
+                      <AlertTriangleIcon className="size-3.5 h-lh shrink-0" />
+                      <span>{openLogsDirectoryError}</span>
+                    </div>
+                  ) : null}
+                  {traceDiagnosticsError ? (
+                    <div
+                      className={cn(
+                        "flex items-start gap-2",
+                        traceDiagnosticsPartialFailure
+                          ? "text-warning-foreground"
+                          : "text-destructive",
+                      )}
+                    >
+                      <AlertTriangleIcon className="size-3.5 h-lh shrink-0" />
+                      <span>
+                        {traceDiagnosticsPartialFailure
+                          ? gt`Some log files could not be read, so diagnostics may be incomplete. ${{ message: traceDiagnosticsError.message }}`
+                          : traceDiagnosticsError.message}
                       </span>
-                    </td>
-                    <td className="px-4 py-3 align-top">
-                      <div className="truncate font-medium text-foreground">{event.spanName}</div>
-                    </td>
-                    <td className="px-4 py-3 align-top text-muted-foreground">
-                      <ExpandableText
-                        collapsedClassName="line-clamp-2"
-                        expandLabel={gt`Show full message`}
-                        text={event.message}
-                      />
-                    </td>
-                    <td className="min-w-0 whitespace-nowrap px-4 py-3 align-top text-muted-foreground sm:pr-5">
-                      <TraceIdCell traceId={event.traceId} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </ScrollArea>
-        ) : (
-          <EmptyRows
-            label={isInitialLoading ? gt`Loading recent logs...` : gt`No warnings or errors found.`}
-          />
-        )}
-      </SettingsSection>
+                    </div>
+                  ) : null}
+                  {error ? (
+                    <div className="flex items-start gap-2 text-destructive">
+                      <AlertTriangleIcon className="size-3.5 h-lh shrink-0" />
+                      <span>{error}</span>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </SettingsSection>
 
-      <SettingsSection title={gt`Top Span Names`}>
-        {data && data.topSpansByCount.length > 0 ? (
-          <DiagnosticsTable
-            headers={[gt`Span`, gt`Count`, gt`Failures`, gt`Average`, gt`Max`]}
-            minTableWidth="min-w-[760px]"
-            columnWidths={["w-[48%]", "w-[13%]", "w-[13%]", "w-[13%]", "w-[13%]"]}
-          >
-            {data.topSpansByCount.map((span) => (
-              <tr key={span.name}>
-                <td className="px-4 py-3 align-top text-xs font-medium text-foreground first:sm:pl-5">
-                  {span.name}
-                </td>
-                <td className="whitespace-nowrap px-4 py-3 align-top font-mono tabular-nums">
-                  {formatCount(span.count)}
-                </td>
-                <td className="whitespace-nowrap px-4 py-3 align-top font-mono tabular-nums">
-                  {formatCount(span.failureCount)}
-                </td>
-                <td className="whitespace-nowrap px-4 py-3 align-top font-mono tabular-nums">
-                  {formatDiagnosticsDuration(span.averageDurationMs)}
-                </td>
-                <td className="whitespace-nowrap px-4 py-3 align-top font-mono tabular-nums last:sm:pr-5">
-                  {formatDiagnosticsDuration(span.maxDurationMs)}
-                </td>
-              </tr>
-            ))}
-          </DiagnosticsTable>
-        ) : (
-          <EmptyRows label={isInitialLoading ? gt`Loading span names...` : gt`No spans found.`} />
-        )}
-      </SettingsSection>
+            <SettingsSection title={gt`Latest failures`}>
+              {data && data.latestFailures.length > 0 ? (
+                <DiagnosticsTable headers={[gt`Operation`, gt`Cause`, gt`Duration`, gt`Ended`]}>
+                  {data.latestFailures.map((failure) => (
+                    <tr key={`${failure.traceId}:${failure.spanId}`}>
+                      <td className="px-4 py-3 align-top text-xs font-medium text-foreground first:sm:pl-5">
+                        {failure.name}
+                      </td>
+                      <td className="max-w-[360px] px-4 py-3 align-top text-muted-foreground">
+                        <ExpandableText text={failure.cause} />
+                      </td>
+                      <td className="px-4 py-3 align-top font-mono tabular-nums">
+                        {formatDiagnosticsDuration(failure.durationMs)}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 align-top font-mono tabular-nums text-muted-foreground last:sm:pr-5">
+                        <RelativeTimeNoWrap value={failure.endedAt} />
+                      </td>
+                    </tr>
+                  ))}
+                </DiagnosticsTable>
+              ) : (
+                <EmptyRows label={isInitialLoading ? gt`Loading…` : gt`No failures found.`} />
+              )}
+            </SettingsSection>
+
+            <SettingsSection title={gt`Most common failures`}>
+              {data && data.commonFailures.length > 0 ? (
+                <DiagnosticsTable
+                  headers={[gt`Operation`, gt`Count`, gt`Cause`, gt`Last seen`]}
+                  minTableWidth="min-w-[760px]"
+                >
+                  {data.commonFailures.map((failure) => (
+                    <tr key={`${failure.name}:${failure.cause}`}>
+                      <td className="px-4 py-3 align-top text-xs font-medium text-foreground first:sm:pl-5">
+                        {failure.name}
+                      </td>
+                      <td className="px-4 py-3 align-top font-mono tabular-nums">
+                        {formatCount(failure.count)}
+                      </td>
+                      <td className="max-w-[360px] px-4 py-3 align-top text-muted-foreground">
+                        <ExpandableText text={failure.cause} />
+                      </td>
+                      <td className="w-px whitespace-nowrap px-4 py-3 align-top font-mono tabular-nums text-muted-foreground last:sm:pr-5">
+                        <RelativeTimeNoWrap value={failure.lastSeenAt} />
+                      </td>
+                    </tr>
+                  ))}
+                </DiagnosticsTable>
+              ) : (
+                <EmptyRows label={isInitialLoading ? gt`Loading…` : gt`No repeated failures.`} />
+              )}
+            </SettingsSection>
+
+            <SettingsSection title={gt`Slowest operations`}>
+              {data && data.slowestSpans.length > 0 ? (
+                <DiagnosticsTable
+                  headers={[gt`Operation`, gt`Duration`, gt`Ended`, gt`Reference`]}
+                  minTableWidth="min-w-[900px]"
+                  columnWidths={["w-[44%]", "w-[14%]", "w-[12%]", "w-[30%]"]}
+                >
+                  {data.slowestSpans.map((span) => (
+                    <tr key={`${span.traceId}:${span.spanId}`}>
+                      <td className="px-4 py-3 align-top text-xs font-medium text-foreground first:sm:pl-5">
+                        {span.name}
+                      </td>
+                      <td className="px-4 py-3 align-top font-mono tabular-nums">
+                        {formatDiagnosticsDuration(span.durationMs)}
+                      </td>
+                      <td className="w-px whitespace-nowrap px-4 py-3 align-top font-mono tabular-nums text-muted-foreground">
+                        <RelativeTimeNoWrap value={span.endedAt} />
+                      </td>
+                      <td className="min-w-0 whitespace-nowrap px-4 py-3 align-top text-muted-foreground last:sm:pr-5">
+                        <TraceIdCell traceId={span.traceId} />
+                      </td>
+                    </tr>
+                  ))}
+                </DiagnosticsTable>
+              ) : (
+                <EmptyRows label={isInitialLoading ? gt`Loading…` : gt`Nothing recorded yet.`} />
+              )}
+            </SettingsSection>
+
+            <SettingsSection title={gt`Warnings and errors`}>
+              {data && data.latestWarningAndErrorLogs.length > 0 ? (
+                <ScrollArea
+                  radius="none"
+                  chainVerticalScroll
+                  scrollFade
+                  hideScrollbars
+                  className="w-full max-w-full"
+                >
+                  <table className="w-full min-w-[920px] table-fixed text-left text-xs">
+                    <colgroup>
+                      <col className="w-[11%]" />
+                      <col className="w-[9%]" />
+                      <col className="w-[24%]" />
+                      <col className="w-[26%]" />
+                      <col className="w-[30%]" />
+                    </colgroup>
+                    <thead className="border-b border-border/60 text-2xs uppercase tracking-widest text-muted-foreground/70">
+                      <tr>
+                        <th className="whitespace-nowrap px-4 py-2.5 font-semibold sm:pl-5">
+                          <T>Time</T>
+                        </th>
+                        <th className="whitespace-nowrap px-4 py-2.5 font-semibold">
+                          <T>Level</T>
+                        </th>
+                        <th className="whitespace-nowrap px-4 py-2.5 font-semibold">
+                          <T>Operation</T>
+                        </th>
+                        <th className="whitespace-nowrap px-4 py-2.5 font-semibold">
+                          <T>Message</T>
+                        </th>
+                        <th className="whitespace-nowrap px-4 py-2.5 font-semibold sm:pr-5">
+                          <T>Reference</T>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/60">
+                      {data.latestWarningAndErrorLogs.map((event) => (
+                        <tr
+                          key={`${event.traceId}:${event.spanId}:${DateTime.formatIso(event.seenAt)}:${event.message}`}
+                          className="hover:bg-muted/15"
+                        >
+                          <td className="whitespace-nowrap px-4 py-3 align-top font-mono tabular-nums text-muted-foreground sm:pl-5">
+                            <RelativeTimeNoWrap value={event.seenAt} />
+                          </td>
+                          <td className="px-4 py-3 align-top">
+                            <span className="inline-flex rounded bg-muted px-1.5 py-0.5 text-2xs font-medium text-foreground/80">
+                              {logLevelLabel(event.level, m)}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 align-top">
+                            <div className="truncate font-medium text-foreground">
+                              {event.spanName}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 align-top text-muted-foreground">
+                            <ExpandableText
+                              collapsedClassName="line-clamp-2"
+                              expandLabel={gt`Show full message`}
+                              text={event.message}
+                            />
+                          </td>
+                          <td className="min-w-0 whitespace-nowrap px-4 py-3 align-top text-muted-foreground sm:pr-5">
+                            <TraceIdCell traceId={event.traceId} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </ScrollArea>
+              ) : (
+                <EmptyRows
+                  label={isInitialLoading ? gt`Loading…` : gt`No warnings or errors found.`}
+                />
+              )}
+            </SettingsSection>
+
+            <SettingsSection title={gt`Busiest operations`}>
+              {data && data.topSpansByCount.length > 0 ? (
+                <DiagnosticsTable
+                  headers={[gt`Operation`, gt`Count`, gt`Failed`, gt`Average`, gt`Slowest`]}
+                  minTableWidth="min-w-[760px]"
+                  columnWidths={["w-[48%]", "w-[13%]", "w-[13%]", "w-[13%]", "w-[13%]"]}
+                >
+                  {data.topSpansByCount.map((span) => (
+                    <tr key={span.name}>
+                      <td className="px-4 py-3 align-top text-xs font-medium text-foreground first:sm:pl-5">
+                        {span.name}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 align-top font-mono tabular-nums">
+                        {formatCount(span.count)}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 align-top font-mono tabular-nums">
+                        {formatCount(span.failureCount)}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 align-top font-mono tabular-nums">
+                        {formatDiagnosticsDuration(span.averageDurationMs)}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 align-top font-mono tabular-nums last:sm:pr-5">
+                        {formatDiagnosticsDuration(span.maxDurationMs)}
+                      </td>
+                    </tr>
+                  ))}
+                </DiagnosticsTable>
+              ) : (
+                <EmptyRows label={isInitialLoading ? gt`Loading…` : gt`Nothing recorded yet.`} />
+              )}
+            </SettingsSection>
+          </div>
+        </CollapsiblePanel>
+      </Collapsible>
       {exportFormEnvironmentId === environmentId && <TelemetryExportSettings />}
     </SettingsPageContainer>
   );

@@ -50,6 +50,7 @@ export * from "./tessCallerDevices.ts";
 export * from "./tessWorkers.ts";
 export * from "./tessBrowser.ts";
 export * from "./tessSettingsScope.ts";
+export * from "./tessModelDownload.ts";
 export * from "./pullRequest.ts";
 export * from "./pullRequestReviewGuide.ts";
 export * from "./issue.ts";

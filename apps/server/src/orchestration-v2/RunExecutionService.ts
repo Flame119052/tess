@@ -674,6 +674,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
     ProviderAdapter.ProviderAdapterV2Error
   >;
   readonly message: ProviderAdapter.ProviderAdapterV2TurnMessage;
+  readonly interfaceMode?: ProviderAdapter.ProviderAdapterV2TurnInput["interfaceMode"];
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
 }
@@ -2254,6 +2255,7 @@ export const layer: Layer.Layer<
           rootNodeId: input.rootNode.id,
           providerThread: input.providerThread,
           message: input.message,
+          ...(input.interfaceMode === undefined ? {} : { interfaceMode: input.interfaceMode }),
           modelSelection: input.modelSelection,
           runtimePolicy: input.runtimePolicy,
           ...(appContext.length === 0 ? {} : { appContext }),

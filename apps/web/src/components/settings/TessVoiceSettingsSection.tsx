@@ -288,32 +288,15 @@ export function TessVoiceSettingsSection({
         </p>
         <SettingsRow
           {...setting("tess-wake-word")}
-          title={gt`Tess Voice HUD`}
-          description={gt`Show the floating Tess coordinator bar (toggle anytime with Mod+Shift+V).`}
-          control={withOverrideReset(
-            "tessVoiceHudEnabled",
-            <Switch
-              aria-label={gt`Tess Voice HUD`}
-              checked={settings.tessVoiceHudEnabled}
-              onCheckedChange={(checked) =>
-                void writeTessSettings({ tessVoiceHudEnabled: checked })
-              }
-            />,
-          )}
-        />
-        <SettingsRow
           title={gt`Wake word (“Tess”)`}
-          description={gt`Opt-in hands-free listening gated by Silero VAD. Say “Tess” or “Hey Tess” to interrupt and give a command.`}
+          description={gt`Opt-in hands-free listening. Say “Tess” or “Hey Tess” to interrupt and give a command.`}
           control={withOverrideReset(
             "tessWakeWordEnabled",
             <Switch
               aria-label={gt`Wake word “Tess”`}
               checked={settings.tessWakeWordEnabled}
               onCheckedChange={(checked) =>
-                void writeTessSettings({
-                  tessWakeWordEnabled: checked,
-                  ...(checked ? { tessVoiceHudEnabled: true } : {}),
-                })
+                void writeTessSettings({ tessWakeWordEnabled: checked })
               }
             />,
           )}
@@ -347,7 +330,7 @@ export function TessVoiceSettingsSection({
         <TessVoiceCalibrationRow prepared={prepared} />
         <SettingsRow
           title={gt`Speak Tess replies aloud`}
-          description={gt`Automatically read responses from your pinned Tess coordinator thread.`}
+          description={gt`Automatically read Tess’s replies aloud.`}
           control={withOverrideReset(
             "tessAutoSpeakResponses",
             <Switch
@@ -361,35 +344,35 @@ export function TessVoiceSettingsSection({
         />
       </SettingsSection>
 
-      <SettingsSection id="tess-model-execution" title={gt`Heavy Model Execution`}>
+      <SettingsSection id="tess-model-execution" title={gt`Where Tess thinks`}>
         <p className="mb-3 text-xs text-muted-foreground">
           <T>
-            Only approved machines can run Tess’s heavy inference. The voice front end (echo
-            cancellation, listening, name detection, and speech-to-text) always stays beside the
-            microphone. If a chosen machine cannot answer, execution falls back here.
+            Only approved machines can do Tess’s heavy thinking. Hearing you — echo cancellation,
+            listening, name detection, and turning speech into text — always stays beside the
+            microphone. If a chosen machine cannot answer, the work continues here.
           </T>
         </p>
         <SettingsRow
           title={gt`Tess’s mind`}
           description={
             settings.tessRuntime.providerMode === "subscription-cli"
-              ? gt`Subscription CLI chat runs on Tess’s active machine. To offload chat, configure an API model.`
-              : gt`Where chat inference runs while this machine is Tess’s active host: here, automatically on a less-loaded approved machine, or on one named machine.`
+              ? gt`Tess uses a signed-in coding account on her active machine, so there is no machine choice here.`
+              : gt`While this machine is Tess’s active host, her chat can run here, automatically on a less-loaded approved machine, or on one named machine.`
           }
           control={
             settings.tessRuntime.providerMode === "subscription-cli"
               ? null
-              : placementSelect("mind", gt`Tess mind execution`)
+              : placementSelect("mind", gt`Where Tess’s mind runs`)
           }
         />
         <SettingsRow
-          title={gt`Voice synthesis`}
-          description={gt`Where heavy speech-tier inference runs. Playback still comes back to the machine speaking to you.`}
-          control={placementSelect("tts", gt`Voice synthesis execution`)}
+          title={gt`Voice creation`}
+          description={gt`Where the heavy work of creating Tess’s voice runs. Playback still comes back to the machine speaking to you.`}
+          control={placementSelect("tts", gt`Where Tess’s voice is created`)}
         />
       </SettingsSection>
 
-      <SettingsSection id="tess-local-tts" title={gt`Local Voice Output (TTS)`}>
+      <SettingsSection id="tess-local-tts" title={gt`Local voice output`}>
         <p className="mb-3 text-xs text-muted-foreground">
           <T>
             Her voice and speaking rate follow Tess. Downloaded model files stay on each computer.
@@ -400,8 +383,8 @@ export function TessVoiceSettingsSection({
           title={gt`Voice & speaking rate`}
           description={
             supported
-              ? gt`Active engine: ${{ model: supported.model }}. Falls back to zero-RAM system voice when unloaded.`
-              : gt`Connect an environment to configure local neural text-to-speech.`
+              ? gt`Voice is ready on this computer. It falls back to the system voice when the local voice is unloaded.`
+              : gt`Connect a computer to configure Tess’s local voice.`
           }
           control={
             <div className="flex flex-wrap items-center gap-1.5">
@@ -415,7 +398,7 @@ export function TessVoiceSettingsSection({
                         if (machineOverrideActive) {
                           void writeTessSettings({ ttsVoiceId: value });
                         } else {
-                          void runAction(gt`Could not change TTS voice`, () =>
+                          void runAction(gt`Could not change Tess’s voice`, () =>
                             runEnvironmentSpeech(
                               updateEnvironmentTtsSettings(prepared, { voiceId: value }),
                             ),
@@ -424,16 +407,16 @@ export function TessVoiceSettingsSection({
                       }
                     }}
                   >
-                    <SelectTrigger size="sm" aria-label={gt`TTS voice preset`}>
+                    <SelectTrigger size="sm" aria-label={gt`Voice preset`}>
                       <SelectValue>
                         {supported.voices.find((voice) => voice.id === supported.voiceId)?.name ??
-                          supported.voiceId}
+                          gt`Voice preset`}
                       </SelectValue>
                     </SelectTrigger>
                     <SelectPopup align="end" alignItemWithTrigger={false}>
                       {supported.voices.map((voice) => (
                         <SelectItem key={voice.id} value={voice.id}>
-                          {voice.name} ({voice.accent})
+                          {voice.name}
                         </SelectItem>
                       ))}
                     </SelectPopup>
@@ -504,7 +487,7 @@ export function TessVoiceSettingsSection({
         >
           {activeModels.length > 0 && prepared ? (
             <div className="mt-3 divide-y divide-border/60 rounded-lg border border-border/60">
-              {activeModels.map((model) => {
+              {activeModels.map((model, modelIndex) => {
                 const isDownloading =
                   model.state === "downloading" ||
                   model.state === "verifying" ||
@@ -520,7 +503,11 @@ export function TessVoiceSettingsSection({
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-sm font-medium">{model.name}</span>
+                        <span className="text-sm font-medium">
+                          {model.engine === "system"
+                            ? gt`System voice`
+                            : gt`Voice ${{ number: modelIndex + 1 }}`}
+                        </span>
                         {model.recommended ? (
                           <Badge variant="outline">
                             <T>Recommended</T>
@@ -535,11 +522,15 @@ export function TessVoiceSettingsSection({
                           </T>
                         </Badge>
                       </div>
-                      <p className="mt-0.5 text-xs text-muted-foreground">{model.description}</p>
+                      <p className="mt-0.5 text-xs text-muted-foreground">
+                        {model.state === "installed" || model.active
+                          ? gt`Installed on this computer`
+                          : gt`Available to download`}
+                      </p>
                       {isDownloading ? (
                         <p className="mt-1 text-2xs text-muted-foreground">
                           {model.state === "verifying"
-                            ? gt`Verifying SHA-256…`
+                            ? gt`Verifying download…`
                             : gt`${{ percent }}% downloaded`}
                         </p>
                       ) : null}
@@ -552,7 +543,7 @@ export function TessVoiceSettingsSection({
                           variant="outline"
                           aria-label={gt`Cancel ${{ name: model.name }} download`}
                           onClick={() =>
-                            void runAction(gt`Could not cancel TTS download`, () =>
+                            void runAction(gt`Could not cancel voice download`, () =>
                               runEnvironmentSpeech(
                                 cancelEnvironmentTtsModelDownload(prepared, model.id),
                               ),
@@ -569,7 +560,7 @@ export function TessVoiceSettingsSection({
                           disabled={controlsDisabled}
                           onClick={() =>
                             void runAction(
-                              gt`Could not download TTS model`,
+                              gt`Could not download voice`,
                               () =>
                                 runEnvironmentSpeech(
                                   downloadEnvironmentTtsModel(prepared, model.id),
@@ -593,7 +584,7 @@ export function TessVoiceSettingsSection({
                           variant="outline"
                           disabled={controlsDisabled}
                           onClick={() =>
-                            void runAction(gt`Could not select TTS model`, () =>
+                            void runAction(gt`Could not select voice`, () =>
                               runEnvironmentSpeech(selectEnvironmentTtsModel(prepared, model.id)),
                             )
                           }
@@ -609,7 +600,7 @@ export function TessVoiceSettingsSection({
                           disabled={controlsDisabled}
                           aria-label={gt`Delete ${{ name: model.name }}`}
                           onClick={() =>
-                            void runAction(gt`Could not delete TTS model`, () =>
+                            void runAction(gt`Could not delete voice`, () =>
                               runEnvironmentSpeech(removeEnvironmentTtsModel(prepared, model.id)),
                             )
                           }
@@ -633,7 +624,7 @@ export function TessVoiceSettingsSection({
           <SettingsRow
             {...setting("tess-voice-memory")}
             title={gt`Combined voice memory`}
-            description={gt`Live RSS across STT (${{ stt: formatMb(memory.sttRssBytes) }}), Silero VAD (${{ vad: formatMb(memory.vadRssBytes) }}), TTS (${{ tts: formatMb(memory.ttsRssBytes) }}), and the voice sidecar (${{ sidecar: formatMb(memory.sidecarRssBytes) }}). The budget is ${{ budget: formatMb(memory.budgetBytes) }}.`}
+            description={gt`Live memory across hearing (${{ stt: formatMb(memory.sttRssBytes + memory.vadRssBytes) }}), speaking (${{ tts: formatMb(memory.ttsRssBytes) }}), and the voice helper (${{ sidecar: formatMb(memory.sidecarRssBytes) }}). The budget is ${{ budget: formatMb(memory.budgetBytes) }}.`}
             control={
               <div className="flex items-center gap-1.5">
                 <Badge variant="outline">

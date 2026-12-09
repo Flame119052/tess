@@ -17,6 +17,7 @@ import {
 import type {
   BackgroundBooleanState,
   EnvironmentId,
+  HostPowerThermalState,
   ResourceAttributionEntry,
   ResourceTelemetryAggregate,
   ResourceTelemetryHistoryBucket,
@@ -97,21 +98,21 @@ function categoryLabel(
 ): string {
   switch (category) {
     case "server":
-      return resolve(msg("Server"));
+      return resolve(msg("Tess server"));
     case "server-child":
-      return resolve(msg("Backend child"));
+      return resolve(msg("Helper process"));
     case "provider-root":
-      return resolve(msg("Provider"));
+      return resolve(msg("AI provider"));
     case "terminal-root":
       return resolve(msg("Terminal"));
     case "electron-main":
-      return resolve(msg("Electron main"));
+      return resolve(msg("Desktop app"));
     case "electron-renderer":
-      return resolve(msg("Renderer"));
+      return resolve(msg("Desktop window"));
     case "electron-gpu":
-      return "GPU";
+      return resolve(msg("Graphics"));
     case "electron-utility":
-      return resolve(msg("Electron utility"));
+      return resolve(msg("Desktop helper"));
     case "resource-monitor":
       return resolve(msg("Monitor"));
     case "unknown-t3":
@@ -132,11 +133,11 @@ function ioSemanticsLabel(
 ): string {
   switch (semantics) {
     case "storage":
-      return resolve(msg("Storage bytes"));
+      return resolve(msg("Bytes on disk"));
     case "logical":
-      return resolve(msg("Logical bytes"));
+      return resolve(msg("App bytes"));
     case "all-io":
-      return resolve(msg("All I/O bytes"));
+      return resolve(msg("All bytes"));
     case "unavailable":
       return resolve(msg("Unavailable"));
   }
@@ -150,6 +151,21 @@ function booleanStateLabel(
   if (value === "true") return labels.true;
   if (value === "false") return labels.false;
   return resolve(msg("Unknown"));
+}
+
+function thermalStateLabel(state: HostPowerThermalState, resolve: MessageResolver = m): string {
+  switch (state) {
+    case "nominal":
+      return resolve(msg("Cool"));
+    case "fair":
+      return resolve(msg("Warm"));
+    case "serious":
+      return resolve(msg("Hot"));
+    case "critical":
+      return resolve(msg("Too hot"));
+    case "unknown":
+      return resolve(msg("Unknown"));
+  }
 }
 
 function sourceStatusTone(status: ResourceTelemetrySourceStatus): "default" | "warning" | "danger" {
@@ -417,10 +433,10 @@ function ResourceHistoryChart({
           <span className="h-1.5 w-3 rounded-full bg-foreground/70" /> <T>CPU average</T>
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-1.5 w-3 rounded-full bg-info/70" /> <T>I/O reads</T>
+          <span className="h-1.5 w-3 rounded-full bg-info/70" /> <T>Disk reads</T>
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-1.5 w-3 rounded-full bg-warning/80" /> <T>I/O writes</T>
+          <span className="h-1.5 w-3 rounded-full bg-warning/80" /> <T>Disk writes</T>
         </span>
       </div>
       <div className="flex h-32 items-end gap-1 overflow-hidden rounded-lg border border-border/40 bg-muted/8 px-2 pt-3 pb-2">
@@ -589,17 +605,17 @@ function ProcessTable({
       >
         <table className="w-full min-w-[1320px] table-fixed text-left text-xs">
           <colgroup>
-            <col className="w-[20%]" />
-            <col className="w-[10%]" />
+            <col className="w-[18%]" />
+            <col className="w-[9%]" />
+            <col className="w-[6%]" />
             <col className="w-[7%]" />
             <col className="w-[8%]" />
-            <col className="w-[9%]" />
-            <col className="w-[9%]" />
-            <col className="w-[9%]" />
-            <col className="w-[10%]" />
             <col className="w-[8%]" />
+            <col className="w-[8%]" />
+            <col className="w-[9%]" />
+            <col className="w-[7%]" />
             <col className="w-[6%]" />
-            <col className="w-[4%]" />
+            <col className="w-[14%]" />
           </colgroup>
           <thead className="sticky top-0 z-10 border-b border-border/60 bg-card text-3xs uppercase tracking-widest text-muted-foreground/65">
             <tr>
@@ -613,28 +629,28 @@ function ProcessTable({
                 <T>CPU</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>CPU Time</T>
+                <T>Processor time</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
                 <T>Memory</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>Read/s</T>
+                <T>Read rate</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>Write/s</T>
+                <T>Write rate</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>Read Total</T>
+                <T>Total read</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>Write Total</T>
+                <T>Total written</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>PID</T>
+                <T>ID</T>
               </th>
               <th className="px-2 py-2 text-right font-semibold sm:pr-4">
-                <T>Kill</T>
+                <T>Stop</T>
               </th>
             </tr>
           </thead>
@@ -642,7 +658,7 @@ function ProcessTable({
             {visible.length === 0 ? (
               <tr>
                 <td colSpan={11} className="px-4 py-5 text-xs text-muted-foreground sm:px-5">
-                  <T>Waiting for the native process monitor.</T>
+                  <T>Waiting for the system monitor.</T>
                 </td>
               </tr>
             ) : null}
@@ -737,13 +753,13 @@ function HistoryProcessTable({
                 <T>Category</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>CPU Time</T>
+                <T>Processor time</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
                 <T>Peak CPU</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>Peak Mem</T>
+                <T>Peak memory</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
                 <T>Read</T>
@@ -752,10 +768,10 @@ function HistoryProcessTable({
                 <T>Write</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>Samples</T>
+                <T>Readings</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold sm:pr-5">
-                <T>PID</T>
+                <T>ID</T>
               </th>
             </tr>
           </thead>
@@ -763,7 +779,7 @@ function HistoryProcessTable({
             {processes.length === 0 ? (
               <tr>
                 <td colSpan={9} className="px-4 py-5 text-xs text-muted-foreground sm:px-5">
-                  <T>No retained process samples in this window.</T>
+                  <T>No process readings in this period.</T>
                 </td>
               </tr>
             ) : null}
@@ -828,16 +844,16 @@ function AttributionTable({ entries }: { entries: ReadonlyArray<ResourceAttribut
         <thead className="border-b border-border/60 text-3xs uppercase tracking-widest text-muted-foreground/65">
           <tr>
             <th className="px-4 py-2 font-semibold sm:pl-5">
-              <T>Component</T>
+              <T>Feature</T>
             </th>
             <th className="px-3 py-2 font-semibold">
               <T>Operation</T>
             </th>
             <th className="px-3 py-2 text-right font-semibold">
-              <T>Logical Read</T>
+              <T>Bytes read</T>
             </th>
             <th className="px-3 py-2 text-right font-semibold">
-              <T>Logical Write</T>
+              <T>Bytes written</T>
             </th>
             <th className="px-3 py-2 text-right font-semibold">
               <T>Count</T>
@@ -851,7 +867,7 @@ function AttributionTable({ entries }: { entries: ReadonlyArray<ResourceAttribut
           {entries.length === 0 ? (
             <tr>
               <td colSpan={6} className="px-4 py-5 text-xs text-muted-foreground sm:px-5">
-                <T>No instrumented application I/O has been recorded yet.</T>
+                <T>No app activity recorded yet.</T>
               </td>
             </tr>
           ) : null}
@@ -943,18 +959,18 @@ function ResourceTelemetryDiagnosticsBody({
       let confirmed = false;
       try {
         confirmed = await ensureLocalApi().dialogs.confirm(
-          gt`Send SIGKILL to process ${{ pid: process.identity.pid }}? This cannot be handled by the process.`,
+          gt`Force-stop process ${{ pid: process.identity.pid }}? It stops immediately and cannot save its work.`,
           { variant: "destructive" },
         );
       } catch (error) {
         clearSignaling();
         toastManager.add({
           type: "error",
-          title: gt`Could not confirm signal`,
+          title: gt`Could not confirm`,
           description:
             error instanceof Error
               ? (thrownErrorMessage(error, m) ?? error.message)
-              : gt`Failed to send ${{ signal }}.`,
+              : gt`Something went wrong. Try again.`,
         });
         return;
       }
@@ -983,21 +999,21 @@ function ResourceTelemetryDiagnosticsBody({
         if (result.value.signaled) return;
         toastManager.add({
           type: "error",
-          title: gt`Could not send ${{ signal }}`,
+          title: gt`Could not stop the program`,
           description: Option.getOrElse(
             result.value.message,
-            () => gt`Failed to send ${{ signal }} to process ${{ pid: process.identity.pid }}.`,
+            () => gt`Could not stop process ${{ pid: process.identity.pid }}. Try again.`,
           ),
         });
       })
       .catch((error: unknown) => {
         toastManager.add({
           type: "error",
-          title: gt`Could not send ${{ signal }}`,
+          title: gt`Could not stop the program`,
           description:
             error instanceof Error
               ? (thrownErrorMessage(error, m) ?? error.message)
-              : gt`Failed to send ${{ signal }}.`,
+              : gt`Something went wrong. Try again.`,
         });
       })
       .finally(() => {
@@ -1061,7 +1077,7 @@ function ResourceTelemetryDiagnosticsBody({
         headerAction={
           <div className="flex items-center gap-2">
             {snapshot ? (
-              <SourceStatusBadge label={gt`Native`} status={snapshot.health.native.status} />
+              <SourceStatusBadge label={gt`Monitor`} status={snapshot.health.native.status} />
             ) : null}
             <LastSampleLabel sampledAt={snapshot?.readAt ?? null} />
             <SharedTooltipTrigger
@@ -1071,14 +1087,14 @@ function ResourceTelemetryDiagnosticsBody({
                   variant="ghost"
                   disabled={telemetry.isPending}
                   onClick={telemetry.refresh}
-                  aria-label={gt`Refresh resource telemetry`}
+                  aria-label={gt`Refresh resource monitor`}
                 >
                   <RefreshIcon size="xs" refreshing={telemetry.isPending} />
                 </Button>
               }
               label={
                 <>
-                  <T>Refresh telemetry snapshot</T>
+                  <T>Take a fresh reading</T>
                 </>
               }
             />
@@ -1089,12 +1105,12 @@ function ResourceTelemetryDiagnosticsBody({
           <div className="flex flex-col gap-3 border-b border-border/60 bg-linear-to-r from-muted/45 via-muted/20 to-transparent px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
             <div>
               <div className="text-3xs font-semibold uppercase tracking-widest text-muted-foreground/70">
-                <T>Tess system footprint</T>
+                <T>What Tess is using</T>
               </div>
               <p className="mt-1 max-w-xl text-xs leading-relaxed text-muted-foreground">
                 <T>
-                  Live native counters for the server, providers, terminals, desktop processes, and
-                  the monitor itself.
+                  Live readings for Tess's server, AI providers, terminals, desktop windows, and the
+                  monitor itself.
                 </T>
               </p>
             </div>
@@ -1125,7 +1141,7 @@ function ResourceTelemetryDiagnosticsBody({
             />
             <IconStat
               icon={<MemoryStickIcon className="size-3.5" />}
-              label={gt`Resident memory`}
+              label={gt`Memory in use`}
               value={allT3 ? formatBytes(allT3.currentRssBytes) : "..."}
               detail={
                 allT3
@@ -1157,13 +1173,13 @@ function ResourceTelemetryDiagnosticsBody({
             />
             <IconStat
               icon={<HardDriveIcon className="size-3.5" />}
-              label={gt`Read throughput`}
+              label={gt`Reading`}
               value={allT3 ? formatRate(allT3.ioReadBytesPerSecond) : "..."}
               detail={allT3 ? gt`${{ bytes: formatBytes(allT3.ioReadBytes) }} observed` : undefined}
             />
             <IconStat
               icon={<DatabaseIcon className="size-3.5" />}
-              label={gt`Write throughput`}
+              label={gt`Writing`}
               value={allT3 ? formatRate(allT3.ioWriteBytesPerSecond) : "..."}
               detail={
                 allT3 ? gt`${{ bytes: formatBytes(allT3.ioWriteBytes) }} observed` : undefined
@@ -1178,13 +1194,13 @@ function ResourceTelemetryDiagnosticsBody({
             />
             <IconStat
               icon={<GaugeIcon className="size-3.5" />}
-              label={gt`CPU speed limit`}
+              label={gt`Speed limit`}
               value={
                 snapshot ? (speedLimit === null ? gt`Unknown` : `${speedLimit.toFixed(0)}%`) : "..."
               }
               detail={
                 snapshot
-                  ? gt`${{ thermalState: snapshot.power.thermalState }} thermal state`
+                  ? gt`Temperature: ${{ state: thermalStateLabel(snapshot.power.thermalState, messages) }}`
                   : undefined
               }
               tone={speedLimit !== null && speedLimit < 80 ? "warning" : "default"}
@@ -1199,7 +1215,7 @@ function ResourceTelemetryDiagnosticsBody({
           {snapshot ? (
             <div className="grid border-t border-border/60 bg-muted/10 md:grid-cols-3">
               <AggregateCard
-                label={gt`Backend + agents`}
+                label={gt`Server + agents`}
                 accentClass="bg-success/80"
                 aggregate={snapshot.groups.backend}
               />
@@ -1209,7 +1225,7 @@ function ResourceTelemetryDiagnosticsBody({
                 aggregate={snapshot.groups.electron}
               />
               <AggregateCard
-                label={gt`Monitor overhead`}
+                label={gt`Monitor itself`}
                 accentClass="bg-warning/80"
                 aggregate={snapshot.groups.monitor}
               />
@@ -1219,7 +1235,7 @@ function ResourceTelemetryDiagnosticsBody({
       </SettingsSection>
 
       <SettingsSection
-        title={gt`Host & collection`}
+        title={gt`This computer`}
         icon={<GaugeIcon className="size-4 text-muted-foreground" />}
         headerAction={
           collectorNeedsRetry ? (
@@ -1236,7 +1252,7 @@ function ResourceTelemetryDiagnosticsBody({
               <span className="flex size-6 items-center justify-center rounded-md bg-muted/60">
                 <BatteryIcon className="size-3.5" />
               </span>
-              <T>Host state</T>
+              <T>Computer state</T>
             </div>
             {hasHostPowerSignal && snapshot ? (
               <>
@@ -1272,7 +1288,7 @@ function ResourceTelemetryDiagnosticsBody({
                   }`}
                 />
                 <DetailRow
-                  label={gt`Session`}
+                  label={gt`Screen`}
                   value={
                     snapshot.power.suspended
                       ? gt`Suspended`
@@ -1284,8 +1300,8 @@ function ResourceTelemetryDiagnosticsBody({
                   }
                 />
                 <DetailRow
-                  label={gt`Thermal`}
-                  value={snapshot.power.thermalState}
+                  label={gt`Temperature`}
+                  value={thermalStateLabel(snapshot.power.thermalState, messages)}
                   valueClassName={
                     snapshot.power.thermalState === "serious" ||
                     snapshot.power.thermalState === "critical"
@@ -1297,12 +1313,12 @@ function ResourceTelemetryDiagnosticsBody({
             ) : (
               <div className="rounded-xl border border-dashed border-border/70 bg-muted/20 px-4 py-5">
                 <div className="text-sm font-medium text-foreground">
-                  <T>Desktop host signals not connected</T>
+                  <T>Computer details aren't available here</T>
                 </div>
                 <p className="mt-1.5 max-w-sm text-2xs leading-relaxed text-muted-foreground/70">
                   <T>
-                    Power, idle, lock, and thermal state are supplied by the desktop host. Process
-                    telemetry remains fully active in this browser session.
+                    Power, idle, lock, and temperature details come from the desktop app. Process
+                    activity is still fully measured in this browser session.
                   </T>
                 </p>
               </div>
@@ -1313,22 +1329,22 @@ function ResourceTelemetryDiagnosticsBody({
               <span className="flex size-6 items-center justify-center rounded-md bg-muted/60">
                 <GaugeIcon className="size-3.5" />
               </span>
-              <T>Collection health</T>
+              <T>Monitor health</T>
             </div>
             {snapshot ? (
               <>
-                <HealthSource label={gt`Native process monitor`} health={snapshot.health.native} />
-                <HealthSource label={gt`Electron main process`} health={snapshot.health.desktop} />
+                <HealthSource label={gt`System monitor`} health={snapshot.health.native} />
+                <HealthSource label={gt`Desktop app`} health={snapshot.health.desktop} />
                 <DetailRow
-                  label={gt`Collection time`}
+                  label={gt`Scan time`}
                   value={formatDurationMicros(snapshot.health.collectionDurationMicros)}
                 />
                 <DetailRow
-                  label={gt`Process scan`}
-                  value={gt`${{ retained: snapshot.health.retainedProcessCount }}/${{ scanned: snapshot.health.scannedProcessCount }} retained`}
+                  label={gt`Processes checked`}
+                  value={gt`${{ kept: snapshot.health.retainedProcessCount }} of ${{ scanned: snapshot.health.scannedProcessCount }} kept`}
                 />
                 <DetailRow
-                  label={gt`Inaccessible`}
+                  label={gt`Couldn't read`}
                   value={String(snapshot.health.inaccessibleProcessCount)}
                   valueClassName={
                     snapshot.health.inaccessibleProcessCount > 0
@@ -1337,13 +1353,13 @@ function ResourceTelemetryDiagnosticsBody({
                   }
                 />
                 <DetailRow
-                  label={gt`Sidecar`}
+                  label={gt`Helper`}
                   value={Option.match(snapshot.health.sidecarVersion, {
                     onNone: () => gt`Unavailable`,
                     onSome: (version) =>
                       `${version}${Option.match(snapshot.health.sidecarPid, {
                         onNone: () => "",
-                        onSome: (pid) => ` · PID ${pid}`,
+                        onSome: (pid) => ` · ID ${pid}`,
                       })}`,
                   })}
                 />
@@ -1351,7 +1367,7 @@ function ResourceTelemetryDiagnosticsBody({
               </>
             ) : (
               <div className="py-4 text-xs text-muted-foreground">
-                <T>Waiting for collector health.</T>
+                <T>Waiting for monitor details.</T>
               </div>
             )}
           </div>
@@ -1389,14 +1405,12 @@ function ResourceTelemetryDiagnosticsBody({
       </SettingsSection>
 
       <SettingsSection
-        title={gt`Live process tree`}
+        title={gt`Running processes`}
         icon={<CpuIcon className="size-4 text-muted-foreground" />}
         headerAction={
           snapshot ? (
             <span className="text-3xs text-muted-foreground/55">
-              <T>
-                Identity: <span className="font-mono">PID + start time</span>
-              </T>
+              <T>Tracked since each process started</T>
             </span>
           ) : null
         }
@@ -1412,20 +1426,20 @@ function ResourceTelemetryDiagnosticsBody({
       </SettingsSection>
 
       <SettingsSection
-        title={gt`Instrumented application I/O`}
+        title={gt`App activity`}
         icon={<DatabaseIcon className="size-4 text-muted-foreground" />}
         headerAction={
           <span className="text-3xs text-muted-foreground/55">
-            <T>Logical bytes by operation</T>
+            <T>Bytes by operation</T>
           </span>
         }
       >
         <div className="overflow-hidden rounded-[inherit]">
           <div className="bg-muted/15 px-4 py-3 text-2xs leading-relaxed text-muted-foreground sm:px-5">
             <T>
-              Native counters identify which process is reading or writing. These application-level
-              counters identify known Tess operations so process spikes can be correlated with
-              specific persistence and logging paths.
+              System counters show which process is reading or writing. These app-level counters
+              show the Tess features doing the same, so a spike in one process can be traced to a
+              specific feature.
             </T>
           </div>
           <AttributionTable entries={snapshot?.attribution.entries ?? []} />

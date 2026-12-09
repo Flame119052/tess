@@ -156,3 +156,13 @@ export const COMPLETE_LEGACY_LOCAL_STORAGE_CHANNEL = "desktop:complete-legacy-lo
 export const RESTART_AUDIO_SERVICE_CHANNEL = "desktop:restart-audio-service";
 
 export const START_FILE_DRAG_CHANNEL = "desktop:start-file-drag";
+
+export const PRESENCE_SET_STATE_CHANNEL = "desktop:presence-set-state";
+export const PRESENCE_GET_STATE_CHANNEL = "desktop:presence-get-state";
+export const PRESENCE_STATE_CHANNEL = "desktop:presence-state";
+export const PRESENCE_ACTION_CHANNEL = "desktop:presence-action";
+export const PRESENCE_ACTION_EVENT_CHANNEL = "desktop:presence-action-event";
+export const PRESENCE_RESIZE_ORB_CHANNEL = "desktop:presence-resize-orb";
+export const PRESENCE_GLOW_INTERACTIVE_CHANNEL = "desktop:presence-glow-interactive";
+
+export const PRESENCE_PREVIEW_GLOW_CHANNEL = "desktop:presence-preview-glow";

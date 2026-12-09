@@ -1,0 +1,111 @@
+name: Helper Checks
+
+# Fork-only: helpers push work to wip/** and read results here instead of
+# typechecking, testing and building on Krish's machines. ci.yml needs
+# Blacksmith runners, which the fork doesn't have.
+on:
+  push:
+    branches:
+      - "wip/**"
+  workflow_dispatch:
+    inputs:
+      build_desktop:
+        description: "Also build the desktop app"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helper-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Typecheck and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Install system libraries
+        run: sudo apt-get update -o Acquire::Languages=none && sudo apt-get install -y libsecret-1-dev pkg-config
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+
+      # Effect's TS377141 suggestions print ~1000 lines per run; keep only what failed.
+      - name: Typecheck
+        env:
+          NO_COLOR: "1"
+        run: |
+          set +e
+          vp run typecheck > "$RUNNER_TEMP/typecheck.log" 2>&1
+          status=$?
+          sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/typecheck.log" | grep -E -A3 "error TS[0-9]+|panic" | head -300
+          if [ "$status" -ne 0 ]; then
+            echo "::group::vp run --last-details"
+            vp run --last-details 2>&1 | grep -v TS377141 | tail -120
+            echo "::endgroup::"
+          fi
+          exit "$status"
+
+      - name: Tests for changed packages
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -o pipefail
+          base="$BEFORE"
+          if [[ -z "$base" || "$base" =~ ^0+$ ]] || ! git cat-file -e "$base" 2>/dev/null; then
+            base="$(git merge-base HEAD origin/main)"
+          fi
+          echo "Comparing against $base"
+          dirs=$(git diff --name-only "$base" HEAD | grep -E '^(apps|packages)/[^/]+/' | cut -d/ -f1-2 | sort -u)
+          status=0
+          for dir in $dirs; do
+            [[ -f "$dir/package.json" ]] || continue
+            node -e "process.exit(require('./$dir/package.json').scripts?.test ? 0 : 1)" || continue
+            echo "::group::Tests in $dir"
+            (cd "$dir" && vp test run --changed "$base" --passWithNoTests) || status=1
+            echo "::endgroup::"
+          done
+          exit $status
+
+  build:
+    name: Build web and desktop
+    if: ${{ github.event_name == 'push' || inputs.build_desktop }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Install system libraries
+        run: sudo apt-get update -o Acquire::Languages=none && sudo apt-get install -y libsecret-1-dev pkg-config
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Ensure Electron runtime is installed
+        run: vp run --filter @t3tools/desktop ensure:electron
+
+      - name: Build desktop
+        run: vp run build:desktop
+
+      - name: Verify preload bundle
+        run: node apps/desktop/scripts/verify-preload-bundle.mjs

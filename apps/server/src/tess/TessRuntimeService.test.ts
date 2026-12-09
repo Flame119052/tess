@@ -28,6 +28,8 @@ import {
   type ServerSettingsError,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import type { ServerSettings as ContractServerSettings } from "@t3tools/contracts";
+import type { DeepPartial } from "@t3tools/shared/Struct";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
@@ -432,6 +434,8 @@ interface RuntimeOptions {
   readonly registryLayer?: Layer.Layer<TessToolRegistry.TessToolRegistry>;
   /** Settings beyond the model and base URL a test needs, such as subscription mode. */
   readonly settings?: Record<string, unknown>;
+  /** Root server settings outside `tessRuntime`, such as the owner's preferred name. */
+  readonly serverSettings?: DeepPartial<ContractServerSettings>;
   /** The official-CLI driver subscription mode runs through; a fake in every test. */
   readonly driver?: TessSubscriptionAdapter.TessSubscriptionDriver;
   readonly supportLayer?: typeof layerTessRuntimeTestSupport;
@@ -505,6 +509,7 @@ const layerRuntime = (options: RuntimeOptions, requests: Requests) =>
     ),
     Layer.provide(
       ServerSettings.layerTest({
+        ...options.serverSettings,
         tessRuntime: {
           enabled: options.enabled ?? true,
           providerMode: "openai-compatible",
@@ -1192,6 +1197,23 @@ describe("TessRuntimeService", () => {
           );
           expect(sent[0]?.systemPrompt).not.toContain("Match your pacing");
           expect(sent[0]?.systemPrompt).toContain("Do not mirror the speaker's mood automatically");
+        }),
+    ),
+  );
+
+  it.effect("puts the synced owner name in the runtime prompt", () =>
+    withRuntime(
+      {
+        steps: [step(text("Of course."), finish)],
+        serverSettings: { tessUserName: "Krish" },
+      },
+      ({ runtime, requests }) =>
+        Effect.gen(function* () {
+          yield* runtime.runTurn({ input: "Can you help me?" }).pipe(Stream.runDrain);
+          const sent = yield* Ref.get(requests);
+          expect(sent[0]?.systemPrompt).toContain(
+            "The owner's name is Krish; use it naturally, not constantly.",
+          );
         }),
     ),
   );
@@ -1885,7 +1907,12 @@ describe("TessRuntimeService", () => {
     Effect.gen(function* () {
       const cli = yield* makeFakeCli();
       yield* withRuntime(
-        { steps: [], settings: subscriptionSettings, driver: cli.driver },
+        {
+          steps: [],
+          settings: subscriptionSettings,
+          serverSettings: { tessUserName: "Krish" },
+          driver: cli.driver,
+        },
         ({ runtime }) =>
           Effect.gen(function* () {
             // Warmed at startup, before the first word is spoken.
@@ -1912,6 +1939,9 @@ describe("TessRuntimeService", () => {
             // Only the voice-first constitution and Tess's own manifest reach the CLI.
             expect(opened?.systemPrompt).toContain(
               "You are Tess, Krishay's fast, voice-first personal assistant inside T3 Code.",
+            );
+            expect(opened?.systemPrompt).toContain(
+              "The owner's name is Krish; use it naturally, not constantly.",
             );
             expect(opened?.systemPrompt).toContain("Tools you may call:");
             expect(opened?.systemPrompt).toContain("- get_current_time:");

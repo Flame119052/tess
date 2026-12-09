@@ -34,16 +34,21 @@ import {
 import {
   AuthOrchestrationOperateScope,
   type TessDreamJournal,
+  type TessMemoryItem,
   type TessMindContextPreview,
+  type TessMindReviewEntry,
   type TessMindRole,
   type TessMindRoleConfig,
+  type TessMindTrait,
   type TessRsiProposal,
+  type TessRsiProposalStatus,
+  type TessTidyAction,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
-import { msg, T, useGT, Var } from "gt-react";
+import { msg, T, useGT } from "gt-react";
 import { useEffect, useState } from "react";
 
-import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { m } from "../../i18n/messages";
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
@@ -59,9 +64,12 @@ import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { formatBytes } from "../../lib/formatBytes";
+import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
+import { baseName, formatWhen, friendlyModelName, humanizeKey } from "./tessFriendly";
 
-type Tab = "memory" | "profile" | "dreams" | "models" | "improve" | "home" | "context";
+type Tab = "memory" | "profile" | "dreams" | "improve" | "models" | "advanced";
 type Prepared = PreparedConnection;
 
 /** Loads one server resource and runs actions that reload it; failures become toasts. */
@@ -101,42 +109,65 @@ function notifyFailure(error: unknown) {
   });
 }
 
-const day = (ms: number) => new Date(ms).toLocaleDateString();
-
 export function TessMindSettingsPanel() {
+  return (
+    <SettingsPageContainer>
+      <TessMindSettingsBody />
+    </SettingsPageContainer>
+  );
+}
+
+/** The tabbed mind UI without its own page container, so the Tess settings page can nest it. */
+export function TessMindSettingsBody({
+  area = "all",
+}: {
+  readonly area?: "all" | "tess" | "privacy";
+}) {
   const gt = useGT();
   const environmentId = usePrimaryEnvironmentId();
   const prepared = Option.getOrNull(usePreparedConnection(environmentId));
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-  const [tab, setTab] = useState<Tab>("memory");
+  const [selectedTab, setTab] = useState<Tab>(area === "tess" ? "profile" : "memory");
+  const simple = useClientSettings((settings) => settings.interfaceMode) === "simple";
+  const tab = selectedTab === "advanced" && simple ? "profile" : selectedTab;
+  const intro: Record<Tab, string> = {
+    memory: gt`Things Tess has remembered. Edit, pin or forget anything.`,
+    profile: gt`What Tess has learned about you, and how she should talk to you.`,
+    dreams: gt`While you're away, Tess looks back over recent conversations and suggests what to remember.`,
+    improve: gt`Small changes Tess tries so she gets better for you. Nothing changes without your approval.`,
+    models: gt`Choose which models run Tess's background jobs.`,
+    advanced: gt`Tess's own workspace and what she sees when she answers.`,
+  };
   return (
-    <SettingsPageContainer>
-      <ToggleGroup
-        aria-label={gt`Tess section`}
-        variant="segmented"
-        value={[tab]}
-        onValueChange={(next) => {
-          if (next[0]) setTab(next[0] as Tab);
-        }}
-      >
-        <Toggle value="memory">{gt`Memory`}</Toggle>
-        <Toggle value="profile">{gt`Profile`}</Toggle>
-        <Toggle value="dreams">{gt`Dreams`}</Toggle>
-        <Toggle value="models">{gt`Models`}</Toggle>
-        <Toggle value="improve">{gt`Self-improvement`}</Toggle>
-        <Toggle value="home">{gt`Home`}</Toggle>
-        <Toggle value="context">{gt`Context`}</Toggle>
-      </ToggleGroup>
+    <>
+      <div className="space-y-2">
+        <ToggleGroup
+          aria-label={gt`Tess section`}
+          variant="segmented"
+          value={[tab]}
+          onValueChange={(next) => {
+            if (next[0]) setTab(next[0] as Tab);
+          }}
+        >
+          {area !== "tess" ? <Toggle value="memory">{gt`Memory`}</Toggle> : null}
+          {area !== "privacy" ? <Toggle value="profile">{gt`About you`}</Toggle> : null}
+          {area !== "privacy" ? <Toggle value="dreams">{gt`Dreams`}</Toggle> : null}
+          {area !== "privacy" ? <Toggle value="improve">{gt`Improvements`}</Toggle> : null}
+          {area !== "privacy" ? <Toggle value="models">{gt`Models`}</Toggle> : null}
+          {area !== "privacy" && !simple ? <Toggle value="advanced">{gt`Advanced`}</Toggle> : null}
+        </ToggleGroup>
+        <p className="px-1 text-sm text-muted-foreground">{intro[tab]}</p>
+      </div>
       {prepared === null ? (
         <T>
           <p className="text-muted-foreground text-sm">
-            Connect to your T3 Code server to see what Tess knows.
+            Connect to your server to see what Tess remembers.
           </p>
         </T>
       ) : !canOperate ? (
         <T>
           <p className="text-muted-foreground text-sm">
-            Tess's memory needs operate access to this server.
+            You don't have permission to change Tess's memory on this server.
           </p>
         </T>
       ) : tab === "memory" ? (
@@ -149,12 +180,13 @@ export function TessMindSettingsPanel() {
         <ModelsTab prepared={prepared} />
       ) : tab === "improve" ? (
         <ImproveTab prepared={prepared} />
-      ) : tab === "home" ? (
-        <HomeTab prepared={prepared} />
       ) : (
-        <ContextTab prepared={prepared} />
+        <>
+          <HomeTab prepared={prepared} />
+          <ContextTab prepared={prepared} />
+        </>
       )}
-    </SettingsPageContainer>
+    </>
   );
 }
 
@@ -168,16 +200,46 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
   const endpoints = localModels.data?.endpoints ?? [];
   const titles: Record<TessMindRole, string> = {
     dream: gt`Dreaming`,
-    scout: gt`Scouting`,
-    researcher: gt`Research`,
-    reviewer: gt`Reviewing`,
-    judge: gt`Judge`,
+    scout: gt`Finding improvements`,
+    researcher: gt`Researching improvements`,
+    reviewer: gt`Reviewing improvements`,
+    judge: gt`Scoring answers`,
   };
   const modeLabels = {
     cloud: gt`Cloud`,
-    local: gt`Local`,
+    local: gt`On this computer`,
     off: gt`Off`,
   } as const;
+  const serverLabels = new Map<string, string>();
+  const serverLabel = (baseUrl: string) => {
+    const known = serverLabels.get(baseUrl);
+    if (known !== undefined) return known;
+    const host = (() => {
+      try {
+        return new URL(baseUrl);
+      } catch {
+        return null;
+      }
+    })();
+    const here = host !== null && ["localhost", "127.0.0.1", "[::1]"].includes(host.hostname);
+    const base = here ? gt`This computer` : (host?.hostname ?? baseUrl);
+    const sameBase = [
+      ...new Set([...endpoints.map((entry) => entry.baseUrl), ...roleServers]),
+    ].filter((other) => {
+      try {
+        const next = new URL(other);
+        const nextHere = ["localhost", "127.0.0.1", "[::1]"].includes(next.hostname);
+        return (nextHere ? gt`This computer` : next.hostname) === base;
+      } catch {
+        return false;
+      }
+    });
+    const label = sameBase.length > 1 && host !== null ? `${base} (${host.host})` : base;
+    serverLabels.set(baseUrl, label);
+    return label;
+  };
+
+  const roleServers = (roles.data?.roles ?? []).map((role) => role.localBaseUrl);
 
   const saveRole = (role: TessMindRoleConfig, patch: Partial<TessMindRoleConfig>) => {
     const current = roles.data;
@@ -217,15 +279,10 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
   };
 
   return (
-    <SettingsSection title={gt`Background models`}>
-      <T>
-        <p className="text-muted-foreground max-w-3xl text-sm">
-          Choose where each background job runs. Cloud jobs use one of your signed-in providers.
-          Local jobs use a model server on this machine and never fall back to the cloud. The choice
-          belongs to Tess and follows her between machines; if a local model is missing, that job
-          pauses instead of silently using the cloud.
-        </p>
-      </T>
+    <SettingsSection
+      title={gt`Models for background jobs`}
+      description={gt`Run each job in the cloud with one of your accounts, or on this computer. A job set to run on this computer waits instead of switching to the cloud. These choices follow Tess between machines.`}
+    >
       {(roles.data?.roles ?? []).map((role) => {
         const mode: keyof typeof modeLabels =
           role.backend === "local" ? "local" : role.backend === "off" ? "off" : "cloud";
@@ -237,16 +294,16 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
           !endpoint.models.includes(role.localModel);
         const description =
           mode === "off"
-            ? gt`This background job is paused.`
+            ? gt`Paused.`
             : mode === "local"
-              ? endpoint?.reachable === false
-                ? gt`The local model server is not answering, so this job will not run.`
+              ? endpoint?.reachable !== true
+                ? gt`Not installed on this machine yet.`
                 : localModelMissing
-                  ? gt`This exact local model is missing, so this job will not run.`
-                  : gt`Runs locally on this machine. It never falls back to the cloud.`
+                  ? gt`Waiting: the chosen local model isn't installed.`
+                  : gt`Runs on this computer.`
               : role.backend === "brain"
-                ? gt`Uses Tess's main brain. Pick a cloud model here to give this job its own model.`
-                : gt`Runs on the selected cloud provider.`;
+                ? gt`Uses Tess's main model. Pick a cloud model to give this job its own.`
+                : gt`Runs in the cloud.`;
         const activeEntry =
           instanceEntries.find((entry) => String(entry.instanceId) === role.providerInstanceId) ??
           instanceEntries[0];
@@ -279,7 +336,11 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
                       <T>Cloud</T>
                     </SelectItem>
                     <SelectItem value="local">
-                      <T>Local</T>
+                      {endpoints.some((candidate) => candidate.reachable) ? (
+                        <T>On this computer</T>
+                      ) : (
+                        <T>On this computer (not installed yet)</T>
+                      )}
                     </SelectItem>
                     <SelectItem value="off">
                       <T>Off</T>
@@ -304,7 +365,7 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
                       size="sm"
                       compact
                       popupAlign="end"
-                      triggerAriaLabel={gt`Background job cloud model`}
+                      triggerAriaLabel={gt`Cloud model for this job`}
                       disabled={roles.busy}
                       onInstanceModelChange={(instanceId, model) =>
                         saveRole(role, {
@@ -317,7 +378,7 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
                   ) : (
                     <T>
                       <span className="text-muted-foreground text-xs">
-                        No cloud provider is available on this server.
+                        You have no cloud accounts connected on this server.
                       </span>
                     </T>
                   )
@@ -331,8 +392,8 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
                         if (typeof value === "string") saveRole(role, { localBaseUrl: value });
                       }}
                     >
-                      <SelectTrigger size="sm" aria-label={gt`Local model server`}>
-                        <SelectValue>{role.localBaseUrl}</SelectValue>
+                      <SelectTrigger size="sm" aria-label={gt`Where the local model runs`}>
+                        <SelectValue>{serverLabel(role.localBaseUrl)}</SelectValue>
                       </SelectTrigger>
                       <SelectPopup align="end" alignItemWithTrigger={false}>
                         {[
@@ -342,7 +403,7 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
                           ]),
                         ].map((baseUrl) => (
                           <SelectItem key={baseUrl} value={baseUrl}>
-                            {baseUrl}
+                            {serverLabel(baseUrl)}
                           </SelectItem>
                         ))}
                       </SelectPopup>
@@ -355,16 +416,22 @@ function ModelsTab({ prepared }: { readonly prepared: Prepared }) {
                       }}
                     >
                       <SelectTrigger size="sm" aria-label={gt`Local model`}>
-                        <SelectValue>{role.localModel || gt`Choose a local model`}</SelectValue>
+                        <SelectValue>
+                          {role.localModel
+                            ? friendlyModelName(role.localModel)
+                            : gt`Choose a local model`}
+                        </SelectValue>
                       </SelectTrigger>
                       <SelectPopup align="end" alignItemWithTrigger={false}>
                         {role.localModel &&
                         !(endpoint?.models.includes(role.localModel) ?? false) ? (
-                          <SelectItem value={role.localModel}>{role.localModel}</SelectItem>
+                          <SelectItem value={role.localModel}>
+                            {friendlyModelName(role.localModel)}
+                          </SelectItem>
                         ) : null}
                         {(endpoint?.models ?? []).map((model) => (
                           <SelectItem key={model} value={model}>
-                            {model}
+                            {friendlyModelName(model)}
                           </SelectItem>
                         ))}
                       </SelectPopup>
@@ -404,6 +471,12 @@ function MemoryTab({ prepared }: { readonly prepared: Prepared }) {
       });
       if (preview.phase === "preview") setForgetToken({ id, token: preview.token });
     });
+  const layerLabels: Record<TessMemoryItem["layer"], string> = {
+    episodic: gt`Something that happened`,
+    semantic: gt`A fact`,
+    procedural: gt`How you like things done`,
+    profile: gt`About you`,
+  };
   return (
     <SettingsSection title={gt`What Tess remembers`}>
       <SettingsRow
@@ -418,6 +491,7 @@ function MemoryTab({ prepared }: { readonly prepared: Prepared }) {
           >
             <Input
               aria-label={gt`Search memories`}
+              placeholder={gt`Search memories`}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
@@ -428,7 +502,12 @@ function MemoryTab({ prepared }: { readonly prepared: Prepared }) {
         }
       />
       {memories.data?.memories.length === 0 ? (
-        <SettingsRow title={gt`Nothing remembered yet.`} />
+        <SettingsRow
+          title={query.trim() ? gt`No memories match that search.` : gt`Nothing remembered yet.`}
+          description={
+            query.trim() ? undefined : gt`As you talk with Tess, useful things will show up here.`
+          }
+        />
       ) : null}
       {memories.data?.memories.map((memory) => (
         <SettingsRow
@@ -444,7 +523,14 @@ function MemoryTab({ prepared }: { readonly prepared: Prepared }) {
               memory.text
             )
           }
-          description={`${memory.layer} · ${memory.subject} · ${memory.provenance} · ${day(memory.created)}`}
+          description={[
+            layerLabels[memory.layer],
+            memory.subject.startsWith("guest:") ? gt`About someone else` : null,
+            formatWhen(memory.created),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+          status={memory.pinned ? <Badge variant="outline">{gt`Pinned`}</Badge> : undefined}
           control={
             <div className="flex flex-wrap gap-1">
               {editing?.id === memory.id ? (
@@ -496,7 +582,7 @@ function MemoryTab({ prepared }: { readonly prepared: Prepared }) {
                 disabled={memories.busy}
                 onClick={() => void forget(memory.id)}
               >
-                {forgetToken?.id === memory.id ? gt`Confirm forget` : gt`Forget`}
+                {forgetToken?.id === memory.id ? gt`Forget for good` : gt`Forget`}
               </Button>
             </div>
           }
@@ -516,6 +602,21 @@ function ProfileTab({ prepared }: { readonly prepared: Prepared }) {
   const graph = useServerResource(prepared, (p) => getTessMindGraph(p, {}));
   const state = personal.data;
   const entityName = new Map(graph.data?.entities.map((e) => [e.id, e.name]));
+  const facetLabels: Record<TessMindTrait["facet"], string> = {
+    preference: gt`Preference`,
+    answer_style: gt`How you like answers`,
+    rhythm: gt`Routine`,
+    vocabulary: gt`Words you use`,
+    annoyance: gt`Pet peeve`,
+    constraint: gt`Rule`,
+    relationship: gt`People`,
+  };
+  const traitStatusLabels: Record<TessMindTrait["status"], string> = {
+    inferred: gt`Not confirmed`,
+    confirmed: gt`Confirmed`,
+    rejected: gt`Marked wrong`,
+    superseded: gt`Replaced`,
+  };
   const addAlias = async (said: string, target: string) => {
     const found = await getTessMindGraph(prepared, { entity: target });
     const entity =
@@ -547,19 +648,27 @@ function ProfileTab({ prepared }: { readonly prepared: Prepared }) {
   };
   return (
     <>
-      <SettingsSection title={gt`Profile card`}>
-        <SettingsRow
-          title={state?.card.text || gt`No profile card yet.`}
-          description={state ? gt`${{ bytes: state.card.bytes }} bytes` : undefined}
-        />
+      <SettingsSection title={gt`Your profile`}>
+        <SettingsRow title={state?.card.text || gt`Tess hasn't written a profile of you yet.`} />
       </SettingsSection>
-      <SettingsSection title={gt`What Tess infers about you`}>
-        {traits.data?.traits.length === 0 ? <SettingsRow title={gt`No inferences yet.`} /> : null}
+      <SettingsSection
+        title={gt`What Tess has picked up`}
+        description={gt`Tell Tess when she's right or wrong.`}
+      >
+        {traits.data?.traits.length === 0 ? (
+          <SettingsRow title={gt`Nothing yet. Tess learns as you talk.`} />
+        ) : null}
         {traits.data?.traits.map((trait) => (
           <SettingsRow
             key={trait.id}
             title={trait.statement}
-            description={gt`${{ facet: trait.facet }} · ${{ status: trait.status }} · confidence ${{ confidence: trait.confidence.toFixed(2) }}`}
+            description={`${facetLabels[trait.facet]} · ${traitStatusLabels[trait.status]} · ${
+              trait.confidence >= 0.8
+                ? gt`Very sure`
+                : trait.confidence >= 0.5
+                  ? gt`Fairly sure`
+                  : gt`Not very sure`
+            }`}
             control={
               <div className="flex gap-1">
                 {trait.status === "inferred" ? (
@@ -601,13 +710,15 @@ function ProfileTab({ prepared }: { readonly prepared: Prepared }) {
           />
         ))}
       </SettingsSection>
-      <SettingsSection title={gt`Aliases`}>
-        {state?.aliases.length === 0 ? <SettingsRow title={gt`No aliases yet.`} /> : null}
+      <SettingsSection
+        title={gt`Nicknames`}
+        description={gt`Teach Tess what a word or phrase of yours means.`}
+      >
+        {state?.aliases.length === 0 ? <SettingsRow title={gt`No nicknames yet.`} /> : null}
         {state?.aliases.map((alias) => (
           <SettingsRow
             key={alias.id}
-            title={`${alias.phrase} → ${entityName.get(alias.entityId) ?? alias.entityId}`}
-            description={alias.scope}
+            title={`${alias.phrase} → ${entityName.get(alias.entityId) ?? gt`someone or something`}`}
             control={
               <Button
                 size="sm"
@@ -625,8 +736,7 @@ function ProfileTab({ prepared }: { readonly prepared: Prepared }) {
           />
         ))}
         <SettingsRow
-          title={gt`Add an alias`}
-          description={gt`A phrase you use, and who or what Tess should take it to mean.`}
+          title={gt`Add a nickname`}
           control={
             <form
               className="flex gap-2"
@@ -663,7 +773,8 @@ function ProfileTab({ prepared }: { readonly prepared: Prepared }) {
           }
         />
       </SettingsSection>
-      <SettingsSection title={gt`Never say`}>
+      <SettingsSection title={gt`Words Tess won't say`}>
+        {state?.neverSay.length === 0 ? <SettingsRow title={gt`None yet.`} /> : null}
         {state?.neverSay.map((rule) => (
           <SettingsRow
             key={rule.id}
@@ -685,7 +796,7 @@ function ProfileTab({ prepared }: { readonly prepared: Prepared }) {
           />
         ))}
         <SettingsRow
-          title={gt`Add a phrase Tess must never say`}
+          title={gt`Add a word or phrase`}
           control={
             <form
               className="flex gap-2"
@@ -711,7 +822,8 @@ function ProfileTab({ prepared }: { readonly prepared: Prepared }) {
               }}
             >
               <Input
-                aria-label={gt`Phrase`}
+                aria-label={gt`Word or phrase`}
+                placeholder={gt`Word or phrase`}
                 value={phrase}
                 onChange={(event) => setPhrase(event.target.value)}
               />
@@ -737,10 +849,31 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
       await work();
       if (open) await openDream(open.id);
     });
+  const reviewSystemLabels: Record<TessMindReviewEntry["system"], string> = {
+    dream: gt`Dream`,
+    graph: gt`People and places`,
+    skill: gt`Skills`,
+    trait: gt`About you`,
+    "context-policy": gt`What Tess sees`,
+    retrieval: gt`Memory recall`,
+    persona: gt`Personality`,
+    proactivity: gt`Speaking up`,
+    "scene-decision": gt`Awareness`,
+    rsi: gt`Improvements`,
+    scratch: gt`Working space`,
+  };
+  const reviewStatusLabels: Record<TessMindReviewEntry["status"], string> = {
+    pending: gt`Waiting for you`,
+    applied: gt`Applied`,
+    accepted: gt`Accepted`,
+    rejected: gt`Rejected`,
+    rolled_back: gt`Undone`,
+  };
   return (
     <>
       <SettingsSection
-        title={gt`Dream journal`}
+        title={gt`Dreams`}
+        description={gt`Each dream is a set of suggested changes to what Tess remembers. Review them, or undo a whole dream.`}
         headerAction={
           <Button
             size="sm"
@@ -754,12 +887,17 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
           </Button>
         }
       >
-        {dreams.data?.dreams.length === 0 ? <SettingsRow title={gt`No dreams yet.`} /> : null}
+        {dreams.data?.dreams.length === 0 ? (
+          <SettingsRow
+            title={gt`No dreams yet.`}
+            description={gt`Tess dreams when you're away. You can also start one now.`}
+          />
+        ) : null}
         {dreams.data?.dreams.map((dream) => (
           <SettingsRow
             key={dream.id}
-            title={`${day(dream.created)} · ${dream.model}`}
-            description={dream.status}
+            title={formatWhen(dream.created)}
+            description={`${humanizeKey(dream.status)} · ${friendlyModelName(dream.model)}`}
             control={
               <div className="flex gap-1">
                 <Button
@@ -767,7 +905,7 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
                   variant="ghost"
                   onClick={() => void openDream(dream.id).catch(notifyFailure)}
                 >
-                  {gt`Open`}
+                  {gt`Review`}
                 </Button>
                 <Button
                   size="sm"
@@ -779,7 +917,7 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
                     )
                   }
                 >
-                  {gt`Roll back`}
+                  {gt`Undo`}
                 </Button>
               </div>
             }
@@ -787,12 +925,17 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
         ))}
       </SettingsSection>
       {open ? (
-        <SettingsSection title={gt`Changes from ${{ date: day(open.created) }}`}>
+        <SettingsSection title={gt`Changes from ${{ date: formatWhen(open.created) }}`}>
           {open.changes.map((change) => (
             <SettingsRow
               key={change.id}
               title={change.text}
-              description={`${change.operation} · ${change.status} · ${change.reason}`}
+              description={`${humanizeKey(change.operation)} · ${change.reason}`}
+              status={
+                change.status === "pending" ? undefined : (
+                  <Badge variant="outline">{humanizeKey(change.status)}</Badge>
+                )
+              }
               control={
                 change.status === "pending" ? (
                   <div className="flex gap-1">
@@ -827,7 +970,10 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
           ))}
         </SettingsSection>
       ) : null}
-      <SettingsSection title={gt`Review journal`}>
+      <SettingsSection
+        title={gt`Changes Tess has made`}
+        description={gt`Accept, reject or undo changes Tess made to herself.`}
+      >
         {reviews.data?.entries.length === 0 ? <SettingsRow title={gt`Nothing to review.`} /> : null}
         {reviews.data?.entries.map((entry) => {
           const decide = (decision: "accept" | "reject" | "rollback") =>
@@ -842,7 +988,7 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
             <SettingsRow
               key={entry.id}
               title={entry.summary}
-              description={`${entry.system} · ${entry.status} · ${entry.actor} · ${day(entry.created)}`}
+              description={`${reviewSystemLabels[entry.system]} · ${reviewStatusLabels[entry.status]} · ${formatWhen(entry.created)}`}
               control={
                 <div className="flex gap-1">
                   {entry.status === "pending" ? (
@@ -871,7 +1017,7 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
                       disabled={reviews.busy}
                       onClick={() => decide("rollback")}
                     >
-                      {gt`Roll back`}
+                      {gt`Undo`}
                     </Button>
                   ) : null}
                 </div>
@@ -885,13 +1031,6 @@ function DreamsTab({ prepared }: { readonly prepared: Prepared }) {
   );
 }
 
-const kb = (bytes: number) =>
-  bytes < 1024
-    ? `${bytes} B`
-    : bytes < 1048576
-      ? `${Math.round(bytes / 1024)} KB`
-      : `${(bytes / 1048576).toFixed(1)} MB`;
-
 /** Every tidy step dreaming took in scratch, each one undoable. */
 function TidyLog({
   prepared,
@@ -904,9 +1043,18 @@ function TidyLog({
   const home = useServerResource(prepared, getTessHome);
   const act = (work: () => Promise<unknown>) => void home.act(work).then(() => onChanged?.());
   const log = home.data?.tidyLog ?? [];
+  const tidyVerbs: Record<TessTidyAction["kind"], (name: string) => string> = {
+    trash: (name) => gt`Moved ${{ name }} to the trash`,
+    move: (name) => gt`Moved ${{ name }}`,
+    merge: (name) => gt`Merged ${{ name }}`,
+    archive: (name) => gt`Archived ${{ name }}`,
+    purge: (name) => gt`Deleted ${{ name }} for good`,
+    restore: (name) => gt`Restored ${{ name }}`,
+  };
   return (
     <SettingsSection
-      title={gt`Scratch tidying`}
+      title={gt`Tidy-ups`}
+      description={gt`Tess keeps her working space tidy. Every step can be undone.`}
       headerAction={
         <Button
           size="sm"
@@ -922,8 +1070,8 @@ function TidyLog({
       {log.map((action) => (
         <SettingsRow
           key={action.id}
-          title={`${action.kind} · ${action.from}${action.to ? ` → ${action.to}` : ""}`}
-          description={`${new Date(action.at).toLocaleString()} · ${action.reason}`}
+          title={tidyVerbs[action.kind](baseName(action.from))}
+          description={`${formatWhen(action.at)} · ${action.reason}`}
           control={
             action.kind === "restore" || action.kind === "purge" ? null : action.restored ? (
               <Badge variant="outline">{gt`Restored`}</Badge>
@@ -944,38 +1092,45 @@ function TidyLog({
   );
 }
 
-/** Tess's home repo: accepted improvements as commits, and the private scratch area. */
+/** Tess's own workspace: accepted improvements as saved versions, and the private scratch area. */
 function HomeTab({ prepared }: { readonly prepared: Prepared }) {
   const gt = useGT();
   const home = useServerResource(prepared, getTessHome);
   const data = home.data;
   return (
     <>
-      <SettingsSection title={gt`Home repo`}>
+      <SettingsSection
+        title={gt`Tess's workspace`}
+        description={gt`Where Tess keeps the improvements you approve, plus a scratch area for one-off tasks.`}
+      >
         <SettingsRow
-          title={<code className="text-xs">{data?.root ?? ""}</code>}
+          title={data?.created ? gt`Workspace` : gt`Not set up yet`}
           description={
             data?.created
-              ? gt`${{ count: data.pendingProposals.length }} improvements waiting for your approval on their own branches.`
-              : gt`Created the first time Tess proposes an improvement or takes on a one-off task.`
+              ? data.pendingProposals.length === 0
+                ? gt`Nothing is waiting for your approval.`
+                : gt`Improvements waiting for your approval: ${{ count: data.pendingProposals.length }}`
+              : gt`Tess sets this up the first time she suggests an improvement or takes on a one-off task.`
           }
           control={
             <Badge variant={data?.created ? "success" : "outline"}>
-              {data?.created ? gt`Ready` : gt`Not created yet`}
+              {data?.created ? gt`Ready` : gt`Not set up`}
             </Badge>
           }
         />
       </SettingsSection>
-      <SettingsSection title={gt`Accepted improvements`}>
-        {(data?.history.length ?? 0) === 0 ? <SettingsRow title={gt`No commits yet.`} /> : null}
+      <SettingsSection title={gt`Approved improvements`}>
+        {(data?.history.length ?? 0) === 0 ? (
+          <SettingsRow title={gt`No improvements approved yet.`} />
+        ) : null}
         {data?.history.map((commit) => (
           <SettingsRow
             key={commit.sha}
             title={commit.subject}
-            description={`${commit.sha.slice(0, 8)} · ${new Date(commit.at).toLocaleString()}`}
+            description={formatWhen(commit.at)}
             control={
               commit.revertOf ? (
-                <Badge variant="outline">{gt`Rollback`}</Badge>
+                <Badge variant="outline">{gt`Undone`}</Badge>
               ) : commit.proposalId ? (
                 <Badge variant="success">{gt`Approved`}</Badge>
               ) : null
@@ -983,23 +1138,20 @@ function HomeTab({ prepared }: { readonly prepared: Prepared }) {
           />
         ))}
       </SettingsSection>
-      <SettingsSection title={gt`Scratch`}>
-        {(data?.scratch.length ?? 0) === 0 ? (
-          <SettingsRow
-            title={gt`No scratch folders.`}
-            description={gt`One-off tasks that belong to no project work here. Scratch is never committed.`}
-          />
-        ) : null}
+      <SettingsSection
+        title={gt`Scratch space`}
+        description={gt`Tess uses this for one-off tasks that don't belong to a project.`}
+      >
+        {(data?.scratch.length ?? 0) === 0 ? <SettingsRow title={gt`Nothing here yet.`} /> : null}
         {data?.scratch.map((folder) => (
           <SettingsRow
             key={folder.name}
             title={folder.title}
-            description={gt`scratch/${{ name: folder.name }} · ${{ count: folder.files }} files · ${{ size: kb(folder.bytes) }} · ${{ date: new Date(folder.modifiedAt).toLocaleDateString() }}`}
+            description={gt`${{ count: folder.files }} files · ${{ size: formatBytes(folder.bytes) }} · updated ${{ date: formatWhen(folder.modifiedAt) }}`}
             control={folder.active ? <Badge variant="warning">{gt`In use`}</Badge> : null}
           />
         ))}
       </SettingsSection>
-      <TidyLog prepared={prepared} onChanged={home.reload} />
     </>
   );
 }
@@ -1036,15 +1188,31 @@ function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
   const weekly = useServerResource(prepared, getTessMindWeekly);
   const rsi = page.data;
   const week = weekly.data;
+  const proposalStatusLabels: Record<TessRsiProposalStatus, string> = {
+    pending: gt`Waiting for you`,
+    approved: gt`Approved`,
+    rejected: gt`Rejected`,
+    applied: gt`In use`,
+    rolled_back: gt`Undone`,
+  };
+  const details = (proposal: TessRsiProposal) => {
+    const changes = knobChanges(proposal.artifact);
+    return changes ? (
+      <details className="mt-1 text-xs text-muted-foreground">
+        <summary className="cursor-pointer select-none">{gt`Technical details`}</summary>
+        <p className="mt-1 break-words">{changes}</p>
+      </details>
+    ) : null;
+  };
   return (
     <>
-      <SettingsSection title={gt`Self-improvement`}>
+      <SettingsSection title={gt`Improvements`}>
         <SettingsRow
-          title={gt`Kill switch`}
-          description={gt`Stops every improvement cycle until you turn it off.`}
+          title={gt`Pause all improvements`}
+          description={gt`Stops Tess from trying anything new until you turn this off.`}
           control={
             <Switch
-              aria-label={gt`Kill switch`}
+              aria-label={gt`Pause all improvements`}
               checked={rsi?.killSwitchEngaged ?? false}
               disabled={rsi === null || page.busy}
               onCheckedChange={(engaged) =>
@@ -1054,8 +1222,8 @@ function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
           }
         />
         <SettingsRow
-          title={gt`Tune memory recall now`}
-          description={gt`Tries small changes to how Tess picks memories, scored on your own past turns. It only proposes; nothing changes until you approve. Also runs on its own once a day while you're away.`}
+          title={gt`Improve memory recall`}
+          description={gt`Tess tries small tweaks to how she picks memories and tests them on your past conversations. Nothing changes until you approve. This also runs on its own once a day while you're away.`}
           control={
             <Button
               size="sm"
@@ -1066,31 +1234,31 @@ function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
                   const run = await startTessRsiCycle(prepared, { layer: "tess-memory" });
                   toastManager.add({
                     type: "info",
-                    title: gt`Tuning finished`,
+                    title: gt`Finished`,
                     description:
                       run.cycle.variantsGenerated === 0
-                        ? gt`Not enough of your own turns to tune on yet. Talk with Tess a while and try again.`
+                        ? gt`Not enough conversations to learn from yet. Talk with Tess a while and try again.`
                         : run.proposals.length === 0
-                          ? gt`Tried ${{ count: run.cycle.variantsGenerated }} changes; none beat the current setup on your held-back turns.`
-                          : gt`Found a better setup. Review it below.`,
+                          ? gt`Tried ${{ count: run.cycle.variantsGenerated }} changes; none did better than what Tess does now.`
+                          : gt`Found a possible improvement. Review it below.`,
                   });
                 })
               }
             >
-              {gt`Tune now`}
+              {gt`Try now`}
             </Button>
           }
         />
+      </SettingsSection>
+      <SettingsSection title={gt`Waiting for your approval`}>
         {rsi?.pendingProposals.length === 0 ? (
-          <SettingsRow title={gt`No proposals waiting for you.`} />
+          <SettingsRow title={gt`Nothing waiting for you.`} />
         ) : null}
         {rsi?.pendingProposals.map((proposal) => (
           <SettingsRow
             key={proposal.id}
             title={proposal.title}
-            description={[proposal.summary, knobChanges(proposal.artifact)]
-              .filter(Boolean)
-              .join(" ")}
+            description={proposal.summary}
             control={
               <div className="flex gap-1">
                 <Button
@@ -1119,17 +1287,18 @@ function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
                 </Button>
               </div>
             }
-          />
+          >
+            {details(proposal)}
+          </SettingsRow>
         ))}
       </SettingsSection>
-      <SettingsSection title={gt`Recent changes`}>
+      <SettingsSection title={gt`Past changes`}>
+        {rsi?.recentProposals.length === 0 ? <SettingsRow title={gt`No changes yet.`} /> : null}
         {rsi?.recentProposals.map((proposal) => (
           <SettingsRow
             key={proposal.id}
             title={proposal.title}
-            description={[proposal.status, knobChanges(proposal.artifact)]
-              .filter(Boolean)
-              .join(": ")}
+            description={proposalStatusLabels[proposal.status]}
             control={
               proposal.status === "applied" || proposal.status === "approved" ? (
                 <Button
@@ -1142,33 +1311,36 @@ function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
                     )
                   }
                 >
-                  {gt`Roll back`}
+                  {gt`Undo`}
                 </Button>
               ) : undefined
             }
-          />
+          >
+            {details(proposal)}
+          </SettingsRow>
         ))}
       </SettingsSection>
       {week ? (
         <SettingsSection title={gt`This week`}>
           <SettingsRow
-            title={gt`Corrections from you`}
+            title={gt`Times you corrected Tess`}
             control={<Badge variant="outline">{week.corrections}</Badge>}
           />
           <SettingsRow
-            title={gt`Tasks completed`}
+            title={gt`Tasks finished`}
             control={<Badge variant="outline">{week.tasksCompleted}</Badge>}
           />
           <SettingsRow
-            title={gt`Model calls`}
-            description={gt`${{ input: week.modelCalls.inputTokens }} tokens in, ${{ output: week.modelCalls.outputTokens }} out`}
+            title={gt`Model requests`}
+            description={gt`About ${{ tokens: compactNumber(week.modelCalls.inputTokens + week.modelCalls.outputTokens) }} tokens used`}
             control={<Badge variant="outline">{week.modelCalls.calls}</Badge>}
           />
           <SettingsRow
-            title={gt`Audit log intact`}
+            title={gt`History check`}
+            description={gt`Confirms Tess's improvement history hasn't been altered.`}
             control={
               <Badge variant={week.ledgerOk ? "success" : "error"}>
-                {week.ledgerOk ? gt`Yes` : gt`No`}
+                {week.ledgerOk ? gt`Passed` : gt`Failed`}
               </Badge>
             }
           />
@@ -1177,6 +1349,9 @@ function ImproveTab({ prepared }: { readonly prepared: Prepared }) {
     </>
   );
 }
+
+const compactNumber = (value: number) =>
+  new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 }).format(value);
 
 const POLICY_PRE =
   "max-h-96 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted/40 p-2 text-xs";
@@ -1199,7 +1374,10 @@ function ContextTab({ prepared }: { readonly prepared: Prepared }) {
     void previewTessMindContext(prepared, { input, mode }).then(setPreview).catch(notifyFailure);
   return (
     <>
-      <SettingsSection title={gt`What Tess would see`}>
+      <SettingsSection
+        title={gt`Preview what Tess sees`}
+        description={gt`Type a message to see what Tess would be given to answer it.`}
+      >
         <SettingsRow
           title={gt`A message to Tess`}
           control={
@@ -1234,41 +1412,46 @@ function ContextTab({ prepared }: { readonly prepared: Prepared }) {
           </div>
         </SettingsRow>
         {preview ? (
-          <>
-            <SettingsRow
-              title={gt`Context`}
-              description={gt`${{ bytes: preview.bytes }} bytes in ${{ ms: Math.round(preview.ms) }} ms`}
-            >
-              <pre className={POLICY_PRE}>{preview.text}</pre>
-            </SettingsRow>
-            {preview.decisions.map((decision) => (
-              <SettingsRow
-                key={`${decision.slot}:${decision.id}`}
-                title={`${decision.slot} · ${decision.id}`}
-                description={decision.reason}
-                control={
-                  <Badge variant={decision.included ? "success" : "outline"}>
-                    {decision.included ? gt`Included` : gt`Left out`}
-                  </Badge>
-                }
-              />
-            ))}
-          </>
+          <SettingsRow
+            title={gt`What Tess would see`}
+            description={gt`${{ size: formatBytes(preview.bytes) }}, put together in ${{ ms: Math.round(preview.ms) }} ms`}
+          >
+            <pre className={POLICY_PRE}>{preview.text}</pre>
+          </SettingsRow>
         ) : null}
       </SettingsSection>
-      <SettingsSection title={gt`Context policy`}>
+      {preview ? (
+        <FoldedSettingsSection
+          id="tess-context-decisions"
+          title={gt`Why each item was included`}
+          summary={gt`${{ count: preview.decisions.length }} items`}
+        >
+          {preview.decisions.map((decision) => (
+            <SettingsRow
+              key={`${decision.slot}:${decision.id}`}
+              title={humanizeKey(decision.slot)}
+              description={decision.reason}
+              control={
+                <Badge variant={decision.included ? "success" : "outline"}>
+                  {decision.included ? gt`Included` : gt`Left out`}
+                </Badge>
+              }
+            />
+          ))}
+        </FoldedSettingsSection>
+      ) : null}
+      <FoldedSettingsSection
+        id="tess-context-policy"
+        title={gt`How Tess builds what she sees`}
+        summary={gt`Advanced`}
+      >
         <SettingsRow
-          title={gt`Current policy`}
-          description={
-            <T>
-              Changes go through the review journal; revision{" "}
-              <Var>{settings.data?.revision ?? 0}</Var>.
-            </T>
-          }
+          title={gt`Current rules`}
+          description={gt`Changes to these rules are reviewed first. Version ${{ revision: settings.data?.revision ?? 0 }}.`}
         >
           <pre className={POLICY_PRE}>{prettyJson(settings.data?.contextPolicy ?? "")}</pre>
         </SettingsRow>
-      </SettingsSection>
+      </FoldedSettingsSection>
     </>
   );
 }

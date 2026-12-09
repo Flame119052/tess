@@ -170,6 +170,7 @@ import { environmentPresentations } from "../state/presentation";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { environmentProjects } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
+import { useTessVoice } from "./tess/TessVoiceStrip";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -269,6 +270,7 @@ import {
 } from "./ui/combobox";
 import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
+import { SidebarTasks } from "./sidebar/SidebarTasks";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
@@ -1032,6 +1034,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
   const folderRowsMultiline = useClientSettings((settings) => settings.boringSidebarMultilineRows);
   const storedRowLayout = useClientSettings((settings) => settings.sidebarRowLayout);
+  const interfaceMode = useClientSettings((settings) => settings.interfaceMode);
   const newThreadContext = useHandleNewThread();
   // Row callbacks capture only the handler; the rest of the context changes with the route.
   const { handleNewThread } = newThreadContext;
@@ -1159,7 +1162,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ),
         );
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
-  const threads = useQuietThreadShells(isSearchingThreads);
+  const allThreads = useQuietThreadShells(isSearchingThreads);
+  const tess = useTessVoice();
+  const tessThreadKey = tess?.coordinatorThreadRef
+    ? scopedThreadKey(tess.coordinatorThreadRef)
+    : null;
+  const threads =
+    tessThreadKey === null
+      ? allThreads
+      : allThreads.filter((thread) => threadShellKey(thread) !== tessThreadKey);
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
     promotingDraftThreadKeys.length === 0
@@ -1231,7 +1242,25 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const stayOnRouteThread = (threadKey: string) =>
     setDepartingThreadKey((current) => (current === threadKey ? null : current));
   const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
-  const rowLayout = resolveSidebarRowLayout(storedRowLayout);
+  const rowLayout =
+    interfaceMode === "simple"
+      ? resolveSidebarRowLayout(storedRowLayout, {
+          top: ["title", "spacer", "time"],
+          middle: [],
+          bottom: [],
+          hidden: [
+            "projectIcon",
+            "projectName",
+            "environment:wide",
+            "branch:wide",
+            "terminals",
+            "pullRequest",
+            "issues",
+            "agents",
+            "subagents",
+          ],
+        })
+      : resolveSidebarRowLayout(storedRowLayout);
   // Pinning from a row keeps rows in place while the menu is open.
   const projectScopeItems = useOrderWhileOpen(
     lookupProjectScopeItems,
@@ -3537,6 +3566,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           </SidebarGroup>
         }
       >
+        <SidebarTasks />
         <SidebarGroup className="flex-1" role="presentation">
           {isSearchingThreads ? (
             threadSearchResults.length > 0 ? (
@@ -3577,7 +3607,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         }
                         environmentLabel={environmentLabelById.get(thread.environmentId) ?? null}
                         environmentMachine={
-                          environmentMachineById.get(thread.environmentId) ?? "server"
+                          interfaceMode === "simple"
+                            ? null
+                            : (environmentMachineById.get(thread.environmentId) ?? "server")
                         }
                         providerEntryByInstanceId={
                           providerEntriesByEnvironment.get(thread.environmentId) ??
@@ -3773,7 +3805,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           jumpLabel={showJumpHints ? (jumpLabelByKey.get(threadKey) ?? null) : null}
                           environmentLabel={environmentLabelById.get(thread.environmentId) ?? null}
                           environmentMachine={
-                            environmentMachineById.get(thread.environmentId) ?? "server"
+                            interfaceMode === "simple"
+                              ? null
+                              : (environmentMachineById.get(thread.environmentId) ?? "server")
                           }
                           project={
                             projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ?? null

@@ -258,14 +258,14 @@
           const storedFollowSystem = getStoredItem(THEME_FOLLOW_SYSTEM_STORAGE_KEY);
           const preferenceMode =
             theme === "light" || theme === "dark" ? theme : (legacyMode ?? baseAppearance);
-          const appearanceMode = isThemePreferenceMode(storedAppearanceMode)
+          let appearanceMode = isThemePreferenceMode(storedAppearanceMode)
             ? storedAppearanceMode
             : storedFollowSystem === "true"
               ? "system"
               : storedFollowSystem === "false"
                 ? preferenceMode
                 : theme === "system"
-                  ? "system"
+                  ? "dark"
                   : preferenceMode;
           // A valid mix half for the wanted appearance takes over: it decides
           // light vs dark even when the base theme cannot render that mode.

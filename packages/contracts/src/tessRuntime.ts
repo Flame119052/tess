@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
-import { NonBlankString, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { NonBlankString, NonNegativeInt, PositiveInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import {
   IdentityDeviceKeyStorage,
   IdentityVerificationAttestation,
@@ -69,6 +69,7 @@ export const TESS_RUNTIME_SESSION_ARCHIVE_EVENTS_PATH = "/api/tess/runtime/sessi
 export const TESS_RUNTIME_ACTIVITY_PATH = "/api/tess/runtime/activity";
 export const TESS_RUNTIME_ACTIVITY_LIST_PATH = "/api/tess/runtime/activity/list";
 export const TESS_RUNTIME_ACTIVITY_PAUSE_PATH = "/api/tess/runtime/activity/pause";
+export const TESS_RUNTIME_ACTIVITY_ENABLED_PATH = "/api/tess/runtime/activity/enabled";
 export const TESS_RUNTIME_ACTIVITY_RESUME_PATH = "/api/tess/runtime/activity/resume";
 export const TESS_RUNTIME_ACTIVITY_EXCLUDE_PATH = "/api/tess/runtime/activity/exclude";
 export const TESS_RUNTIME_ACTIVITY_INCLUDE_PATH = "/api/tess/runtime/activity/include";
@@ -798,6 +799,8 @@ export type TessRuntimeBrainModel = typeof TessRuntimeBrainModel.Type;
 export const TessRuntimeBrainProvider = Schema.Struct({
   instanceId: ProviderInstanceId,
   driverKind: Schema.String,
+  /** Plain-language label for `driverKind`; older servers omit it. */
+  driverLabel: Schema.optional(Schema.String),
   displayName: Schema.NullOr(Schema.String),
   enabled: Schema.Boolean,
   supported: Schema.Boolean,
@@ -1376,6 +1379,29 @@ export const TessRuntimeSubscriptionStatus = Schema.Struct({
 });
 export type TessRuntimeSubscriptionStatus = typeof TessRuntimeSubscriptionStatus.Type;
 
+export const TESS_MEMORY_BUDGET_BYTES = 1024 ** 3;
+
+export const TessMemoryProcess = Schema.Struct({
+  pid: PositiveInt,
+  parentPid: NonNegativeInt,
+  name: Schema.String,
+  residentBytes: NonNegativeInt,
+});
+export type TessMemoryProcess = typeof TessMemoryProcess.Type;
+
+/** Resident memory across Tess's server process tree. `heaviestProcesses` is capped for the wire. */
+export const TessMemoryBudgetStatus = Schema.Struct({
+  sampledAt: NonNegativeInt,
+  budgetBytes: NonNegativeInt,
+  totalResidentBytes: NonNegativeInt,
+  processCount: NonNegativeInt,
+  overBudget: Schema.Boolean,
+  biggestProcess: Schema.NullOr(TessMemoryProcess),
+  heaviestProcesses: Schema.Array(TessMemoryProcess),
+  error: Schema.NullOr(Schema.String),
+});
+export type TessMemoryBudgetStatus = typeof TessMemoryBudgetStatus.Type;
+
 export const TessRuntimeStatus = Schema.Struct({
   enabled: Schema.Boolean,
   configured: Schema.Boolean,
@@ -1388,6 +1414,7 @@ export const TessRuntimeStatus = Schema.Struct({
   pendingConfirmations: Schema.Array(TessPendingConfirmation),
   subscription: TessRuntimeSubscriptionStatus,
   session: TessSessionStatus,
+  memory: Schema.optionalKey(TessMemoryBudgetStatus),
 });
 export type TessRuntimeStatus = typeof TessRuntimeStatus.Type;
 
@@ -2355,6 +2382,11 @@ export const TessActivityPauseRequest = Schema.Struct({
   ),
 });
 export type TessActivityPauseRequest = typeof TessActivityPauseRequest.Type;
+
+export const TessActivityEnabledRequest = Schema.Struct({
+  enabled: Schema.Boolean,
+});
+export type TessActivityEnabledRequest = typeof TessActivityEnabledRequest.Type;
 
 export const TessActivityAppRuleRequest = Schema.Struct({
   app: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),

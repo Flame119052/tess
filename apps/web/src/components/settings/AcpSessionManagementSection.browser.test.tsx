@@ -234,7 +234,7 @@ it.each([true])(
     await expect
       .element(
         screen.getByRole("combobox", {
-          name: canList ? "Project for ACP sessions" : "Project for ACP providers",
+          name: canList ? "Project for past conversations" : "Project for request destinations",
         }),
       )
       .toHaveFocus();
@@ -253,7 +253,7 @@ it.each([true])(
     await expect
       .element(
         screen.getByRole("combobox", {
-          name: canList ? "Project for ACP sessions" : "Project for ACP providers",
+          name: canList ? "Project for past conversations" : "Project for request destinations",
         }),
       )
       .toHaveTextContent("Second");
@@ -293,7 +293,7 @@ it.each([true])(
     await expect
       .element(
         screen.getByRole("combobox", {
-          name: canList ? "Project for ACP sessions" : "Project for ACP providers",
+          name: canList ? "Project for past conversations" : "Project for request destinations",
         }),
       )
       .toHaveTextContent("Antigravity");

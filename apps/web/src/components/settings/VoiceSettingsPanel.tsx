@@ -145,7 +145,7 @@ import { ModelBenchmarks, orderSpeechLanguages } from "./SpeechModelComparison";
 import { languageLabel, SpeechLanguageSelect } from "./SpeechLanguageSelect";
 import { filterSpeechModels, type SpeechModelSort } from "./speechModelBrowser";
 import { AdvancedSettings } from "./AdvancedSettings";
-import { TessPrivacySettingsSection } from "./TessPrivacySettingsSection";
+import { friendlySpeechModelName } from "./tessFriendly";
 import { TessRuntimeSettingsSection } from "./TessRuntimeSettingsSection";
 import { TessVoiceSettingsSection } from "./TessVoiceSettingsSection";
 import {
@@ -244,6 +244,7 @@ function ModelCard(props: ModelCardProps) {
   const gt = useGT();
   const locale = useLocale();
   const { model } = props;
+  const displayName = friendlySpeechModelName(model.name);
   const downloading = model.state === "downloading" || model.state === "verifying";
   const percent = speechModelDownloadPercent(model.downloaded ?? 0, model.size);
   return (
@@ -257,7 +258,7 @@ function ModelCard(props: ModelCardProps) {
       >
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-sm font-medium leading-5">{model.name}</span>
+            <span className="text-sm font-medium leading-5">{displayName}</span>
             {props.recommendation ? (
               <ModelBadge
                 icon={<StarIcon className="mr-1 size-3" />}
@@ -298,10 +299,8 @@ function ModelCard(props: ModelCardProps) {
             </p>
           ) : null}
           {model.linkedFrom ? (
-            <p className="mt-0.5 break-all text-2xs text-muted-foreground">
-              <T>
-                Using your file at <Var>{model.linkedFrom}</Var>
-              </T>
+            <p className="mt-0.5 text-2xs text-muted-foreground">
+              <T>Using your existing file on this computer</T>
             </p>
           ) : null}
           <ModelBenchmarks
@@ -329,7 +328,7 @@ function ModelCard(props: ModelCardProps) {
             <div className="mt-2">
               <div
                 role="progressbar"
-                aria-label={gt`${{ name: model.name }} download progress`}
+                aria-label={gt`${{ name: displayName }} download progress`}
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={percent}
@@ -354,7 +353,7 @@ function ModelCard(props: ModelCardProps) {
             <Button
               size="icon-sm"
               variant="outline"
-              aria-label={gt`Cancel ${{ name: model.name }} download`}
+              aria-label={gt`Cancel ${{ name: displayName }} download`}
               disabled={!props.canCancel}
               onClick={props.onCancel}
             >
@@ -382,8 +381,8 @@ function ModelCard(props: ModelCardProps) {
               disabled={props.busy}
               aria-label={
                 model.linkedFrom
-                  ? gt`Stop using your ${{ name: model.name }} file; the file stays on disk`
-                  : gt`Delete ${{ name: model.name }}`
+                  ? gt`Stop using your ${{ name: displayName }} file; the file stays on disk`
+                  : gt`Delete ${{ name: displayName }}`
               }
               onClick={props.onDelete}
             >
@@ -1800,9 +1799,9 @@ export function VoiceSettingsPanel() {
                 : destination.cloudProvider
                   ? gt`The provider detects your language automatically.`
                   : model?.supportsLanguageDetection
-                    ? gt`${{ model: model.model }} detects the language automatically.`
+                    ? gt`${{ model: friendlySpeechModelName(model.model) }} detects the language automatically.`
                     : model
-                      ? gt`${{ model: model.model }} uses one fixed language.`
+                      ? gt`${{ model: friendlySpeechModelName(model.model) }} uses one fixed language.`
                       : gt`This model uses one fixed language.`
             }
             control={
@@ -2013,8 +2012,7 @@ export function VoiceSettingsPanel() {
         prepared={tessHost.prepared}
         enginePrepared={tessHost.prepared ?? enginePrepared}
       />
-      <TessPrivacySettingsSection prepared={tessHost.prepared ?? enginePrepared} />
-      <TessRuntimeSettingsSection prepared={tessHost.prepared ?? enginePrepared} />
+      <TessRuntimeSettingsSection prepared={tessHost.prepared ?? enginePrepared} area="brain" />
     </SettingsPageContainer>
   );
 }

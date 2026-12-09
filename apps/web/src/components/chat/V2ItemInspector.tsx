@@ -40,6 +40,7 @@ import { CommandOutputPanel, useCommandOutputStreaming } from "./CommandOutputPa
 import { resolveExternalWebLinkHref } from "./externalLinkContextMenu";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { ShellCommandBlock } from "./ShellCommandBlock";
+import { humanizeToolIdentifier } from "./toolDisplayName";
 import type { TurnItemSource } from "./timelineRowContext";
 import {
   fileChangeInspectorPaths,
@@ -306,8 +307,11 @@ function ToolCallBody(
   },
 ) {
   const call = toolCallLines({ command: props.command, args: props.args });
+  const toolName = props.tool?.toolName?.trim();
+  const rawToolId = toolName && humanizeToolIdentifier(toolName) !== toolName ? toolName : null;
   return (
     <div className={cn("space-y-1.5", monoClassName)}>
+      {rawToolId ? <div className="text-muted-foreground">{rawToolId}</div> : null}
       <ToolOutputImages {...props} />
       {call.command ? <ShellCommandBlock command={call.command} /> : null}
       {call.args ? (

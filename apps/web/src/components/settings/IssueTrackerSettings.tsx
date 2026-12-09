@@ -240,7 +240,7 @@ function TrackerRow({
                 title={<label htmlFor={inputId}>{tracker.credential.label}</label>}
                 description={
                   <>
-                    <T>Stored on the server.</T>
+                    <T>Saved on this device.</T>
                     {tracker.credential.helpUrl ? (
                       <>
                         {" "}
@@ -362,7 +362,7 @@ function ProjectBindings({
     <>
       <SettingsRow
         title={gt`Projects`}
-        description={gt`Pick one or more ${{ tracker: tracker.displayName }} ${{ scope: tracker.scopeNoun }}s for each project. Their issues list beside the repository's own, and agents file new issues in the first one unless asked for another.`}
+        description={gt`Choose which ${{ tracker: tracker.displayName }} ${{ scope: tracker.scopeNoun }}s each project uses. Their issues show next to the repository's own, and agents file new issues in the first one unless told otherwise.`}
       />
       {projects.map((project) => {
         // A project bound to another tracker or account keeps that binding; this picker shows it unbound.
@@ -386,7 +386,7 @@ function ProjectBindings({
                 >
                   <SelectValue>
                     {value.length === 0
-                      ? gt`Not bound`
+                      ? gt`Not linked`
                       : value
                           .map(
                             (key) => tracker.scopes.find((scope) => scope.key === key)?.name ?? key,

@@ -87,6 +87,7 @@ import {
   formatSearchToolLabel,
 } from "@t3tools/shared/toolActivityCopy";
 import { isHostPath } from "@t3tools/shared/path";
+import { humanizeToolIdentifier } from "./toolDisplayName";
 
 export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
   if (entry.kind === "message") {
@@ -215,7 +216,9 @@ export function workEntryDisplayLabel(
   if (action === "read" && !entry.viewedImagePath) {
     return resolve(msg("Read file"));
   }
-  const heading = normalizeCompactToolLabel(entry.toolTitle || entry.label);
+  const rawHeading = normalizeCompactToolLabel(entry.toolTitle || entry.label);
+  const heading =
+    entry.itemType === "dynamic_tool" ? humanizeToolIdentifier(rawHeading) : rawHeading;
   return `${heading.charAt(0).toUpperCase()}${heading.slice(1)}`;
 }
 
@@ -305,7 +308,7 @@ export function workEntryIsVisibleInGroup(
   );
 }
 const TIMELINE_MINIMAP_ITEM_SPACING = 8;
-export const TIMELINE_MINIMAP_MIN_ITEMS = 2;
+export const TIMELINE_MINIMAP_MIN_ITEMS = 3;
 export const TIMELINE_MINIMAP_TARGET_OFFSET = 24;
 // Relative to the timeline, not the viewport, so an open terminal shrinks the rail and
 // endpoint previews (centered on their strip) still fit above and below it.
@@ -631,6 +634,8 @@ type MessagesTimelineRowContent =
       createdAt: string;
       runId: RunId;
       label: string;
+      stepCount?: number;
+      editedFileCount?: number;
       expanded: boolean;
     }
   | {
@@ -806,6 +811,8 @@ interface TurnFold {
   /** Every entry in the segment, including the cards a fold never hides. */
   entryIds: ReadonlySet<string>;
   label: string;
+  stepCount: number;
+  editedFileCount: number;
 }
 
 interface SupersededAttemptFold {
@@ -1301,6 +1308,16 @@ function deriveTurnFolds(input: {
   const { groupsByRunId, runlessKey } = groupTimelineEntriesByTurn(input.timelineEntries);
 
   const foldsByAnchorEntryId = new Map<string, TurnFold>();
+  const workStepStats = (entries: ReadonlyArray<TimelineEntry>) => {
+    const editedFiles = new Set<string>();
+    let stepCount = 0;
+    for (const entry of entries) {
+      if (entry.kind !== "work") continue;
+      stepCount += 1;
+      for (const filePath of entry.entry.changedFiles ?? []) editedFiles.add(filePath);
+    }
+    return { stepCount, editedFileCount: editedFiles.size };
+  };
   for (const [runId, group] of groupsByRunId) {
     if (
       input.unfoldedRunIds.has(runId) ||
@@ -1405,6 +1422,7 @@ function deriveTurnFolds(input: {
     const segmentHiddenIds = (entries: ReadonlyArray<TimelineEntry>) =>
       new Set(entries.flatMap((entry) => (hiddenEntryIds.has(entry.id) ? [entry.id] : [])));
     const firstSegment = group.entries.slice(0, group.steerSegments[0]?.startIndex);
+    const firstStats = workStepStats(firstSegment);
     foldsByAnchorEntryId.set(group.anchorEntryId, {
       runId,
       anchorEntryId: group.anchorEntryId,
@@ -1412,6 +1430,8 @@ function deriveTurnFolds(input: {
       hiddenEntryIds: segmentHiddenIds(firstSegment),
       entryIds: new Set(firstSegment.map((entry) => entry.id)),
       label,
+      stepCount: firstStats.stepCount,
+      editedFileCount: firstStats.editedFileCount,
     });
     for (const [index, { startIndex, steer }] of group.steerSegments.entries()) {
       const entries = group.entries.slice(startIndex, group.steerSegments[index + 1]?.startIndex);
@@ -1424,12 +1444,15 @@ function deriveTurnFolds(input: {
           .map(timelineEntryEnd)
           .reduce<string | null>(maxIsoTimestamp, null) ?? steer.createdAt,
       );
+      const segmentStats = workStepStats(entries);
       foldsByAnchorEntryId.set(anchorEntry.id, {
         runId: RunId.make(`${runId}:steer:${steer.id}`),
         anchorEntryId: anchorEntry.id,
         createdAt: steer.createdAt,
         hiddenEntryIds: segmentHiddenIds(entries),
         entryIds: new Set(entries.map((entry) => entry.id)),
+        stepCount: segmentStats.stepCount,
+        editedFileCount: segmentStats.editedFileCount,
         label:
           segmentMs !== null
             ? resolve(msg`Continued for ${{ duration: formatDuration(segmentMs, resolve) }}`)
@@ -1759,6 +1782,7 @@ export function deriveMessagesTimelineRows(
     expandedRunIds?: ReadonlySet<RunId>;
     expandedAttemptIds?: ReadonlySet<RunAttemptId>;
     expandedWorkGroupIds?: ReadonlySet<string>;
+    interfaceMode?: "simple" | "dev";
     isWorking: boolean;
     /** Native subagent work has no app run; runless entries form the live response. */
     runlessWorkActive?: boolean;
@@ -1948,7 +1972,7 @@ export function deriveMessagesTimelineRows(
             entry: (latestRunningToolEntry ?? latestVisibleToolEntry).entry,
             groupedEntries: visibleActiveToolEntries.map((entry) => entry.entry),
             groupId,
-            expanded: input.expandedWorkGroupIds?.has(groupId) ?? false,
+            expanded: input.interfaceMode === "simple" || (input.expandedWorkGroupIds?.has(groupId) ?? false),
             active: latestToolKeepsActivityLive,
             ...(latestThoughtEntry ? { thought: latestThoughtEntry.entry } : {}),
           };
@@ -2113,6 +2137,8 @@ export function deriveMessagesTimelineRows(
             ),
         runId: turnFold.runId,
         label: turnFold.label,
+        stepCount: turnFold.stepCount,
+        editedFileCount: turnFold.editedFileCount,
         expanded,
       });
     }
@@ -2272,7 +2298,7 @@ export function deriveMessagesTimelineRows(
         const activeInProgressToolEntries = visibleGroupedEntries.filter(workEntryIsInActiveRun);
         if (activeInProgressToolEntries.length > 0) {
           const groupId = workGroupId(timelineEntry.id);
-          const expanded = input.expandedWorkGroupIds?.has(groupId) ?? false;
+          const expanded = input.interfaceMode === "simple" || (input.expandedWorkGroupIds?.has(groupId) ?? false);
           const latestActiveToolEntry = activeInProgressToolEntries.at(-1)!;
           nextRows.push({
             kind: "work-live",
@@ -2309,7 +2335,7 @@ export function deriveMessagesTimelineRows(
           });
         } else {
           const groupId = workGroupId(timelineEntry.id);
-          const expanded = input.expandedWorkGroupIds?.has(groupId) ?? false;
+          const expanded = input.interfaceMode === "simple" || (input.expandedWorkGroupIds?.has(groupId) ?? false);
           const summaryKind = toolGroupSummaryKind(visibleGroupedEntries);
           const primarySourceEntry = visibleGroupedEntries.find(
             (entry) => entry.toolSource !== undefined,
@@ -2582,7 +2608,7 @@ export function deriveMessagesTimelineRows(
     const failedGroupAnchor = latestToolFailed ? activeWorkAnchor : undefined;
     if (failedGroupAnchor) {
       const groupId = workGroupId(failedGroupAnchor.id);
-      const expanded = input.expandedWorkGroupIds?.has(groupId) ?? false;
+      const expanded = input.interfaceMode === "simple" || (input.expandedWorkGroupIds?.has(groupId) ?? false);
       const groupedEntries = visibleActiveToolEntries.map((entry) => entry.entry);
       nextRows.push({
         kind: "thinking",

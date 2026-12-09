@@ -157,6 +157,7 @@ import {
 import { ActivityShimmerOverlay } from "../chat/TimelineRowParts";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
+import { useClientSettings } from "../../hooks/useSettings";
 import { ThreadDetailsIssueRows } from "../chat/ThreadDetailsIssueRows";
 import { IssueGlyph, issueStatePresentation } from "../issue/issuePresentation";
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
@@ -326,7 +327,7 @@ function SidebarThreadTooltip({
   projectIconFallbacks: ReadonlyArray<ProjectFaviconProject>;
   projectDisplayName: string | null;
   environmentLabel: string | null;
-  environmentMachine: EnvironmentMachineKind;
+  environmentMachine: EnvironmentMachineKind | null;
   providerEntry: SidebarProviderEntry | null;
   providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>;
   showInstanceBadge: boolean;
@@ -375,7 +376,7 @@ function SidebarThreadTooltip({
             <div className="min-w-0 truncate text-foreground/75">{projectDisplayName}</div>
           </div>
         ) : null}
-        {environmentLabel ? (
+        {environmentLabel && environmentMachine !== null ? (
           <div className="flex min-w-0 items-center gap-2">
             <EnvironmentMachineIcon
               kind={environmentMachine}
@@ -692,7 +693,7 @@ type SidebarThreadRowProps = {
   readOpensPullRequestsInRightPanel: () => boolean;
   jumpLabel: string | null;
   environmentLabel: string | null;
-  environmentMachine: EnvironmentMachineKind;
+  environmentMachine: EnvironmentMachineKind | null;
   project: EnvironmentProject | null;
   /** Projects whose icons the row tries, in order, when its own checkout has none. */
   projectIconFallbacks?: ReadonlyArray<EnvironmentProject> | undefined;
@@ -793,6 +794,8 @@ const NO_INTENT_PREFETCH = {
 } as const;
 
 export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowProps) {
+  const interfaceMode = useClientSettings((settings) => settings.interfaceMode);
+  const simpleMode = interfaceMode === "simple";
   const gt = useGT();
   const messages = useMessages();
   const {
@@ -1418,7 +1421,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     <SidebarThreadHostPressureIcon environmentId={thread.environmentId} threadId={thread.id} />
   );
 
-  const environmentIcon = (
+  const environmentIcon = props.environmentMachine === null ? null : (
     <EnvironmentMachineIcon
       aria-hidden
       kind={props.environmentMachine}
@@ -1435,7 +1438,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     />
   ) : null;
   const compactEnvironment =
-    props.environmentLabel === null ? null : (
+    props.environmentLabel === null || environmentIcon === null ? null : (
       <SharedTooltipTrigger
         render={
           <span
@@ -1504,6 +1507,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         {runningSubagents}
       </SharedTooltipTrigger>
     ) : null;
+  const simpleReadyLabel = status === "ready" ? gt({ context: "thread status" })`Ready` : null;
   // The status takes the time's place, wherever the layout puts the time.
   const statusNode = pendingSync ? (
     <PendingSyncLabel />
@@ -1556,6 +1560,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       </span>
     )
   ) : null;
+  const simpleStatusTimeNode = simpleMode ? (
+    <span className="inline-flex items-center gap-1 text-xs whitespace-nowrap">
+      {topStatus?.label ?? simpleReadyLabel}
+      {topStatus !== null || simpleReadyLabel !== null ? <span aria-hidden>·</span> : null}
+      <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
+    </span>
+  ) : null;
   const itemNode = (token: SidebarRowToken): ReactNode => {
     switch (token.id) {
       case "projectIcon":
@@ -1572,7 +1583,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           </span>
         ) : null;
       case "environment":
-        if (props.environmentLabel === null) return null;
+        if (props.environmentLabel === null || environmentIcon === null) return null;
         return token.form === "compact" ? (
           compactEnvironment
         ) : (
@@ -1621,7 +1632,15 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         return (
           // Inline, the status shrinks last rather than spilling, and its icon matches the line's text.
           <span className="min-w-0 shrink-[0.01] truncate text-secondary-label text-xs tabular-nums [&_svg]:size-3.5">
-            {statusNode ?? activityTime}
+            {simpleMode ? (
+              <span className="inline-flex items-center gap-1 [&_svg]:hidden">
+                {statusNode ?? simpleReadyLabel}
+                {statusNode !== null || simpleReadyLabel !== null ? <span aria-hidden>·</span> : null}
+                {activityTime}
+              </span>
+            ) : (
+              (statusNode ?? activityTime)
+            )}
           </span>
         );
       case "title":
@@ -1880,6 +1899,20 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       <TopStatusIcon icon={topStatus.icon} className="size-3" />
                       {topStatus.label}
                     </span>
+                  ) : simpleMode ? (
+                    <span className="inline-flex items-center gap-1 text-xs whitespace-nowrap">
+                      {topStatus?.label ?? simpleReadyLabel}
+                      {topStatus !== null || simpleReadyLabel !== null ? (
+                        <span aria-hidden>·</span>
+                      ) : null}
+                      <RelativeTimeLabel
+                        timestamp={
+                          variantAction === "unsettle"
+                            ? resolveSettledThreadTimestamp(thread)
+                            : resolveThreadActivityTimestamp(thread)
+                        }
+                      />
+                    </span>
                   ) : (
                     <span className="text-xs">
                       <RelativeTimeLabel
@@ -2079,7 +2112,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     "flex items-center self-center justify-self-end tabular-nums text-secondary-label",
                   )}
                 >
-                  {statusInSlot && statusNode !== null ? (
+                  {statusInSlot && simpleStatusTimeNode !== null ? (
+                    simpleStatusTimeNode
+                  ) : statusInSlot && statusNode !== null ? (
                     statusNode
                   ) : timeInStatusSlot ? (
                     <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
@@ -2184,7 +2219,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   projectIconFallbacks?: ReadonlyArray<EnvironmentProject> | undefined;
   projectDisplayName: string | null;
   environmentLabel: string | null;
-  environmentMachine: EnvironmentMachineKind;
+  environmentMachine: EnvironmentMachineKind | null;
   providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>;
   isHighlighted: boolean;
   scrollIntoView: boolean;

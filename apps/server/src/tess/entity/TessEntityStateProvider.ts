@@ -515,6 +515,7 @@ export const layerRuntimeStateProvider = Layer.effect(
                 : settings.tessRuntime.apiKey,
           },
           tessOwnerSettingsMigrationRevision: settings.tessOwnerSettingsMigrationRevision,
+          tessUserName: settings.tessUserName,
           tessVoiceHudEnabled: settings.tessVoiceHudEnabled,
           tessWakeWordEnabled: settings.tessWakeWordEnabled,
           tessWakeWordSensitivity: settings.tessWakeWordSensitivity,
@@ -704,6 +705,7 @@ export const layerRuntimeStateProvider = Layer.effect(
                   : { tessConnectors: state.settings.tessConnectors }),
                 tessOwnerSettingsMigrationRevision:
                   state.settings.tessOwnerSettingsMigrationRevision,
+                tessUserName: state.settings.tessUserName,
                 tessVoiceHudEnabled: state.settings.tessVoiceHudEnabled,
                 tessWakeWordEnabled: state.settings.tessWakeWordEnabled,
                 tessWakeWordSensitivity: state.settings.tessWakeWordSensitivity,

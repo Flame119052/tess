@@ -137,6 +137,12 @@ const tessTestActivityAwarenessService: TessActivityAwarenessService.TessActivit
     ingest: () => Effect.void,
     pause: () => Effect.succeed(emptyActivityStatus),
     resume: () => Effect.succeed(emptyActivityStatus),
+    setEnabled: (enabled) =>
+      Effect.succeed({
+        ...emptyActivityStatus,
+        settings: { ...emptyActivityStatus.settings, enabled },
+        recording: enabled,
+      }),
     exclude: () => Effect.succeed(emptyActivityStatus),
     include: () => Effect.succeed(emptyActivityStatus),
     deleteRange: () => Effect.succeed({ deleted: 0 }),

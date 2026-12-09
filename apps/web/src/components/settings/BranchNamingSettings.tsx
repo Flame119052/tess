@@ -40,7 +40,7 @@ export function BranchNamingSettings() {
         serverScoped
         settingKeys={["branchNamingMode"]}
         {...searchableSetting("worktree-branch-naming")}
-        description={gt`Choose how new worktree branches are named from your first message.`}
+        description={gt`How new branches are named, based on your first message.`}
         status={
           !modeMixed && settings.branchNamingMode === "semantic"
             ? gt`The model chooses a prefix that describes the work, such as feat/add-search, fix/login-timeout, or refactor/auth.`
@@ -129,7 +129,7 @@ export function BranchNamingSettings() {
           serverScoped
           settingKeys={["branchNameInstructions"]}
           title={gt`Branch naming instructions`}
-          description={gt`Appended to the naming prompt. The model returns the complete branch name; no prefix or suffix is added.`}
+          description={gt`Extra guidance for naming branches. The model writes the whole name; nothing is added to it.`}
           resetAction={
             instructionsMixed || settings.branchNameInstructions !== "" ? (
               <SettingResetButton
@@ -150,7 +150,7 @@ export function BranchNamingSettings() {
               defaultValue={instructionsMixed ? "" : settings.branchNameInstructions}
               placeholder={
                 instructionsMixed
-                  ? gt`Mixed. Enter instructions to apply to all selected targets.`
+                  ? gt`Mixed. Enter instructions to use everywhere selected.`
                   : gt`Use julius/ followed by the issue ID and a short description.`
               }
               onBlur={(event) => {

@@ -4,7 +4,7 @@ import {
   CHATGPT_WORKSPACE_ADMIN_REQUEST,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
 } from "@t3tools/shared/usageLimits";
-import { msg, T, useGT } from "gt-react";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { memo } from "react";
 import { m } from "../../i18n/messages";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
@@ -31,6 +31,20 @@ export function copyAdminRequest() {
     () => toastManager.add({ type: "error", title: m(msg("Could not copy the request")) }),
   );
 }
+
+// What to do next, per kind of failure. The provider's own words stay below it.
+const ERROR_NEXT_STEP = {
+  usage_limit: msg("You've hit a usage limit. Wait for it to reset or pick another model."),
+  transport_error: msg("Couldn't reach the model. Check your connection, then send again."),
+  permission_error: msg(
+    "Access was denied. Check you're signed in and your plan includes this model.",
+  ),
+  validation_error: msg(
+    "The model couldn't accept that request. Try rewording it or removing attachments.",
+  ),
+  provider_error: msg("The model hit a problem. Try sending again."),
+  unknown: null,
+} as const satisfies Record<OrchestrationV2ProviderFailureClass, string | null>;
 
 export function getThreadErrorBannerMessage(error: string): string {
   let payload: unknown;
@@ -91,7 +105,9 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
   onDismiss?: () => void;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   if (!error) return null;
+  const nextStep = errorClass ? ERROR_NEXT_STEP[errorClass] : null;
   const workspaceLimit = errorCode === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
   const chatGptLimit = workspaceLimit || errorCode === CHATGPT_USAGE_LIMIT_CODE;
   const variant = errorClass === "usage_limit" || chatGptLimit ? "warning" : "error";
@@ -116,7 +132,16 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
               ) : null}
             </div>
           ) : (
-            <ExpandableText text={error} collapsedText={getThreadErrorBannerMessage(error)} />
+            <div className="space-y-1">
+              {nextStep ? <p className="font-medium">{messages(nextStep)}</p> : null}
+              <ExpandableText
+                text={error}
+                collapsedText={getThreadErrorBannerMessage(error)}
+                {...(nextStep
+                  ? { className: "text-xs opacity-80", expandLabel: gt`Show details` }
+                  : {})}
+              />
+            </div>
           )}
         </AlertDescription>
         {(chatGptLimit || onDismiss) && (

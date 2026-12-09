@@ -1,5 +1,7 @@
 import type {
   DesktopBridge,
+  DesktopPresenceState,
+  DesktopPresenceAction,
   DesktopPreviewAnnotationVoiceEvent,
   DesktopPreviewFindResultEvent,
   DesktopPreviewOpenLinkEvent,
@@ -101,6 +103,22 @@ function unwrapEnsureSshEnvironmentResult(result: unknown) {
 }
 
 contextBridge.exposeInMainWorld("desktopBridge", {
+  previewPresenceGlow: () => ipcRenderer.invoke(IpcChannels.PRESENCE_PREVIEW_GLOW_CHANNEL),
+  setPresenceState: (state) => ipcRenderer.invoke(IpcChannels.PRESENCE_SET_STATE_CHANNEL, state),
+  getPresenceState: () => ipcRenderer.invoke(IpcChannels.PRESENCE_GET_STATE_CHANNEL),
+  presenceAction: (action) => ipcRenderer.invoke(IpcChannels.PRESENCE_ACTION_CHANNEL, action),
+  resizePresenceOrb: (size) => ipcRenderer.invoke(IpcChannels.PRESENCE_RESIZE_ORB_CHANNEL, size),
+  setPresenceGlowInteractive: (interactive) => ipcRenderer.invoke(IpcChannels.PRESENCE_GLOW_INTERACTIVE_CHANNEL, interactive),
+  onPresenceState: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: DesktopPresenceState) => listener(state);
+    ipcRenderer.on(IpcChannels.PRESENCE_STATE_CHANNEL, handler);
+    return () => { ipcRenderer.removeListener(IpcChannels.PRESENCE_STATE_CHANNEL, handler); };
+  },
+  onPresenceAction: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, action: DesktopPresenceAction) => listener(action);
+    ipcRenderer.on(IpcChannels.PRESENCE_ACTION_EVENT_CHANNEL, handler);
+    return () => { ipcRenderer.removeListener(IpcChannels.PRESENCE_ACTION_EVENT_CHANNEL, handler); };
+  },
   getDatabaseMigrationProgress: () =>
     ipcRenderer.invoke(IpcChannels.GET_DATABASE_MIGRATION_PROGRESS_CHANNEL),
   getAppBranding: () => {

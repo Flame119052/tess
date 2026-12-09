@@ -391,7 +391,12 @@ export function resolveMultipleModelTargets(input: {
       (entry) => entry.instanceId === selection.instanceId,
     );
     if (!provider?.enabled || !provider.isAvailable || provider.status !== "ready") {
-      return { error: m(msg`Provider for ${{ model: selection.model }} is unavailable.`) };
+      const model =
+        provider?.models.find((candidate) => candidate.slug === selection.model)?.name ??
+        selection.model;
+      return {
+        error: m(msg`${{ model }} isn't available right now. Check its provider in Settings.`),
+      };
     }
     const providerBlockReason = getAntigravitySendBlockReason(provider.snapshot, selection.model);
     if (providerBlockReason) return { error: providerBlockReason };

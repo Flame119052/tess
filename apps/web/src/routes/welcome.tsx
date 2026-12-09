@@ -6,6 +6,8 @@ import * as Option from "effect/Option";
 
 import { NoProjectsHero } from "../components/NoProjectsHero";
 import { WelcomePage } from "../components/onboarding/WelcomePage";
+import { TessPrologue } from "../components/onboarding/TessPrologue";
+import { hasSeenTessPrologue } from "../components/onboarding/tessScore";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 
@@ -45,24 +47,28 @@ function WelcomeRouteView() {
   // The root can remount this pending outlet after navigation; do not reopen setup.
   const isWelcomeRoute = useLocation({ select: (location) => location.pathname === "/welcome" });
   const [dismissed, setDismissed] = useState(false);
+  const [prologueDone, setPrologueDone] = useState(() => hasSeenTessPrologue());
   const openNewThread = useNewThreadHandler();
   if (waitingForCatalog) return null;
   if (environmentId === null || !isWelcomeRoute || dismissed) return <NoProjectsHero />;
   return (
-    <WelcomePage
-      key={environmentId}
-      environmentId={environmentId}
-      reviewProjects={reviewProjects}
-      onDone={async (projectRef) => {
-        setDismissed(true);
-        if (projectRef !== undefined) {
-          await openNewThread(projectRef, { replace: true }).catch(() =>
-            navigate({ to: "/", replace: true }),
-          );
-          return;
-        }
-        await navigate({ to: "/", replace: true });
-      }}
-    />
+    <>
+      <WelcomePage
+        key={environmentId}
+        environmentId={environmentId}
+        reviewProjects={reviewProjects}
+        onDone={async (projectRef) => {
+          setDismissed(true);
+          if (projectRef !== undefined) {
+            await openNewThread(projectRef, { replace: true }).catch(() =>
+              navigate({ to: "/", replace: true }),
+            );
+            return;
+          }
+          await navigate({ to: "/", replace: true });
+        }}
+      />
+      {prologueDone ? null : <TessPrologue onDone={() => setPrologueDone(true)} />}
+    </>
   );
 }

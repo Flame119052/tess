@@ -66,6 +66,17 @@ describe("buildRuntimeInstructions", () => {
     assert.notInclude(buildRuntimeInstructions({ harness: "Codex" }), "t3_feedback");
   });
 
+  it("adds plain-language guidance only in Simple mode", () => {
+    const simple = buildRuntimeInstructions({ harness: "Codex", interfaceMode: "simple" });
+    assert.include(simple, "viewing Tess in Simple mode");
+    assert.include(simple, "avoid jargon, file paths, commands, and code unless the user asks");
+    assert.notInclude(buildRuntimeInstructions({ harness: "Codex" }), "Simple mode");
+    assert.notInclude(
+      buildRuntimeInstructions({ harness: "Codex", interfaceMode: "dev" }),
+      "Simple mode",
+    );
+  });
+
   it("lists a multi-folder thread's folders and leaves single-folder text unchanged", () => {
     const base = { runtimeMode: "full-access", interactionMode: "default" } as const;
     const single = buildRuntimeInstructions({ harness: "Codex" });
