@@ -541,13 +541,32 @@ const make = Effect.gen(function* () {
     return { primary, peer: yield* probe(primary), origins };
   });
 
+  /** Linking is the onboarding step, so an unlocked lab is turned on instead of refusing. */
+  const enableForOnboarding = Effect.fn("PeerLinks.enableForOnboarding")(function* () {
+    if (yield* enabled) return;
+    if (policy !== undefined && isManagedSettingPath(policy, "linkedEnvironmentsEnabled")) {
+      return yield* new PeerLinkError({
+        reason: "disabled",
+        message: managedPolicyDeniedMessage(policy.organization, "linked environments"),
+      });
+    }
+    yield* serverSettings.updateSettings({ linkedEnvironmentsEnabled: true }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new PeerLinkError({
+            reason: "storage",
+            message: "Linked environments could not be turned on here. The server log has details.",
+            cause,
+          }),
+      ),
+    );
+  });
+
   const linkWith = Effect.fn("PeerLinks.link")(function* (
     input: PeerLinkCreateInput,
     keepLinked: boolean,
   ) {
-    if (!(yield* enabled)) {
-      return yield* new PeerLinkError({ reason: "disabled", message: LINKED_ENVIRONMENTS_OFF });
-    }
+    yield* enableForOnboarding();
     const urls = [input.url, ...(input.alternateUrls ?? [])];
     // The user picked a machine: link through the addresses that answer as
     // it, so one that now answers as another never receives the pairing code.

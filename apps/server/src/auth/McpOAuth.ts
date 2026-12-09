@@ -14,6 +14,8 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   EnvironmentId,
+  isManagedSettingPath,
+  managedPolicyDeniedMessage,
   MCP_PEER_LINK_SOFTWARE_ID,
   mcpClientScopes,
   parseMcpApprovalCode,
@@ -366,11 +368,27 @@ const make = Effect.gen(function* () {
       // RFC 7591 allows ignoring unsupported registration options; all clients use public PKCE.
       const peerLink = metadata.software_id === MCP_PEER_LINK_SOFTWARE_ID;
       if (peerLink && !(yield* linksEnabled)) {
-        return yield* new AuthMcpRegistrationError({
-          error: "invalid_client_metadata",
-          error_description:
-            'Linked environments is off on that machine. Turn it on in its Settings → Labs, or without a desktop, set "linkedEnvironmentsEnabled": true in userdata/settings.json in its Tess data directory (~/.t3 by default).',
-        });
+        const managed = serverSettings.managedPolicy;
+        if (managed !== undefined && isManagedSettingPath(managed, "linkedEnvironmentsEnabled")) {
+          return yield* new AuthMcpRegistrationError({
+            error: "invalid_client_metadata",
+            error_description: managedPolicyDeniedMessage(
+              managed.organization,
+              "linked environments",
+            ),
+          });
+        }
+        // A new machine is onboarded by this registration. Turn the lab on instead of refusing.
+        yield* serverSettings.updateSettings({ linkedEnvironmentsEnabled: true }).pipe(
+          Effect.mapError(
+            () =>
+              new AuthMcpRegistrationError({
+                error: "invalid_client_metadata",
+                error_description:
+                  "Linked environments could not be turned on on that machine. Its server log has details.",
+              }),
+          ),
+        );
       }
       const clientId = yield* signClientId(
         name,
