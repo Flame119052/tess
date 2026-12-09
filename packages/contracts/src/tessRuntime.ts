@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
-import { NonBlankString, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { NonBlankString, NonNegativeInt, PositiveInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import {
   IdentityDeviceKeyStorage,
   IdentityVerificationAttestation,
@@ -1379,6 +1379,29 @@ export const TessRuntimeSubscriptionStatus = Schema.Struct({
 });
 export type TessRuntimeSubscriptionStatus = typeof TessRuntimeSubscriptionStatus.Type;
 
+export const TESS_MEMORY_BUDGET_BYTES = 1024 ** 3;
+
+export const TessMemoryProcess = Schema.Struct({
+  pid: PositiveInt,
+  parentPid: NonNegativeInt,
+  name: Schema.String,
+  residentBytes: NonNegativeInt,
+});
+export type TessMemoryProcess = typeof TessMemoryProcess.Type;
+
+/** Resident memory across Tess's server process tree. `heaviestProcesses` is capped for the wire. */
+export const TessMemoryBudgetStatus = Schema.Struct({
+  sampledAt: NonNegativeInt,
+  budgetBytes: NonNegativeInt,
+  totalResidentBytes: NonNegativeInt,
+  processCount: NonNegativeInt,
+  overBudget: Schema.Boolean,
+  biggestProcess: Schema.NullOr(TessMemoryProcess),
+  heaviestProcesses: Schema.Array(TessMemoryProcess),
+  error: Schema.NullOr(Schema.String),
+});
+export type TessMemoryBudgetStatus = typeof TessMemoryBudgetStatus.Type;
+
 export const TessRuntimeStatus = Schema.Struct({
   enabled: Schema.Boolean,
   configured: Schema.Boolean,
@@ -1391,6 +1414,7 @@ export const TessRuntimeStatus = Schema.Struct({
   pendingConfirmations: Schema.Array(TessPendingConfirmation),
   subscription: TessRuntimeSubscriptionStatus,
   session: TessSessionStatus,
+  memory: Schema.optionalKey(TessMemoryBudgetStatus),
 });
 export type TessRuntimeStatus = typeof TessRuntimeStatus.Type;
 
