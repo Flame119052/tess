@@ -1738,7 +1738,7 @@ describe("external usage settings", () => {
     expect(collectLimitNotices(presentations)).toEqual(["Host · codex: Could not read limits."]);
   });
 
-  it("shows the reason an account's limits are unsupported, but not a bare unsupported", () => {
+  it("shows when an enabled account has no subscription limits", () => {
     const unsupported = (message?: string) =>
       provider({
         usageLimits: {
@@ -1759,7 +1759,61 @@ describe("external usage settings", () => {
     expect(notices(unsupported("Sign in with Google to see Antigravity limits."))).toEqual([
       "codex: Sign in with Google to see Antigravity limits.",
     ]);
-    expect(notices(unsupported())).toEqual([]);
+    expect(notices(unsupported())).toEqual(["codex: This account has no subscription limits."]);
+  });
+
+  it("shows a Muse instance awaiting its first report and another instance with no source", () => {
+    const muse = {
+      ...provider({
+        driver: ProviderDriverKind.make("muse"),
+        instanceId: ProviderInstanceId.make("muse"),
+        displayName: "Muse Code",
+      }),
+      usageLimitsReportedDuringTurn: true as const,
+    };
+    const acp = provider({
+      driver: ProviderDriverKind.make("acpRegistry"),
+      instanceId: ProviderInstanceId.make("local-acp"),
+      displayName: "Local agent",
+    });
+    const entry = { target: { label: "Laptop" } };
+    const presentations = new Map([
+      [EnvironmentId.make("a"), { entry, serverConfig: { providers: [muse, acp] } }],
+      [
+        EnvironmentId.make("b"),
+        { entry, serverConfig: { providers: [{ ...muse, enabled: false }] } },
+      ],
+    ]);
+    expect(collectLimitNotices(presentations)).toEqual([
+      "Laptop · Muse Code: Limits appear after this agent reports usage during a turn.",
+      "Laptop · Local agent: No subscription usage source is available.",
+    ]);
+  });
+
+  it("shows a configured instance whose driver is unavailable", () => {
+    const grok = ProviderDriverKind.make("grok");
+    const presentation = {
+      entry: { target: { label: "Laptop" } },
+      serverConfig: {
+        providers: [
+          provider({
+            instanceId: ProviderInstanceId.make("retired"),
+            driver: grok,
+            enabled: false,
+            installed: false,
+            availability: "unavailable",
+          }),
+        ],
+        settings: {
+          providerInstances: {
+            retired: { driver: grok, displayName: "Legacy Grok", enabled: true },
+          },
+        },
+      },
+    };
+    expect(collectLimitNotices(new Map([[EnvironmentId.make("a"), presentation]]))).toEqual([
+      "Legacy Grok: Agent is unavailable on this environment.",
+    ]);
   });
 
   it("shows informational notes without hiding the windows they accompany", () => {

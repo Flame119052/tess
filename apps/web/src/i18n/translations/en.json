@@ -22331,5 +22331,8 @@
   "2e20f48aff40b8de": "With two voting machines, the always-on box can keep writing by itself. The other machine needs its vote to write.",
   "083fe854f2d4d493": "Both machines must confirm the always-on box before it can write by itself.",
   "3635c42eebe69486": "A machine needs votes from a majority of the voting machines to write. The always-on box receives its copy first.",
-  "ac07584e401ef82e": "Subscription CLI chat runs on Tess’s active machine. To offload chat, configure an API model."
+  "ac07584e401ef82e": "Subscription CLI chat runs on Tess’s active machine. To offload chat, configure an API model.",
+  "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
+  "e67a0002ce22b987": "No subscription usage source is available.",
+  "f67e3456378d8df2": "Agent is unavailable on this environment."
 }

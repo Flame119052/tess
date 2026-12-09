@@ -22602,5 +22602,8 @@
   "2e20f48aff40b8de": "Con dos equipos con derecho a voto, el equipo siempre activo puede seguir escribiendo por sí solo. El otro equipo necesita su voto para escribir.",
   "083fe854f2d4d493": "Ambos equipos deben confirmar el equipo siempre activo antes de que pueda escribir por sí solo.",
   "3635c42eebe69486": "Para escribir, un equipo necesita los votos de la mayoría de los equipos con derecho a voto. El equipo siempre activo recibe su copia primero.",
-  "ac07584e401ef82e": "El chat mediante la CLI de suscripción se ejecuta en el equipo activo de Tess. Para ejecutarlo en otro equipo, configura un modelo de API."
+  "ac07584e401ef82e": "El chat mediante la CLI de suscripción se ejecuta en el equipo activo de Tess. Para ejecutarlo en otro equipo, configura un modelo de API.",
+  "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
+  "e67a0002ce22b987": "No subscription usage source is available.",
+  "f67e3456378d8df2": "Agent is unavailable on this environment."
 }
