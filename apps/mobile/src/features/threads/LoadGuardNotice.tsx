@@ -28,6 +28,8 @@ function useReasonLabel() {
         return gt`The disk is busy. It starts when the load drops.`;
       case "eventLoop":
         return gt`T3 Code is slow to respond. It starts when the load drops.`;
+      case "disk":
+        return gt`Disk space is running low. It starts when space frees up.`;
     }
   };
 }

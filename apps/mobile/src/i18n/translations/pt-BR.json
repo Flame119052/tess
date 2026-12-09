@@ -12427,5 +12427,6 @@
   "e67a0002ce22b987": "No subscription usage source is available.",
   "f67e3456378d8df2": "Agent is unavailable on this environment.",
   "12cfe90504e54c45": "Entre neste agente para ver os limites de uso.",
-  "a09e365251e9cc30": "Não foi possível confirmar o login deste agente."
+  "a09e365251e9cc30": "Não foi possível confirmar o login deste agente.",
+  "58b0fc94f12291c9": "O espaço em disco está acabando. Começa quando houver espaço livre."
 }

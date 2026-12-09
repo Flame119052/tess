@@ -11411,5 +11411,6 @@
   "e67a0002ce22b987": "No subscription usage source is available.",
   "f67e3456378d8df2": "Agent is unavailable on this environment.",
   "12cfe90504e54c45": "登录此代理以查看用量限制。",
-  "a09e365251e9cc30": "无法验证此代理的登录状态。"
+  "a09e365251e9cc30": "无法验证此代理的登录状态。",
+  "58b0fc94f12291c9": "磁盘空间不足。释放空间后会自动开始。"
 }

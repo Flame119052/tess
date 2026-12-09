@@ -11672,5 +11672,6 @@
   "e67a0002ce22b987": "No subscription usage source is available.",
   "f67e3456378d8df2": "Agent is unavailable on this environment.",
   "12cfe90504e54c45": "이 에이전트에 로그인하면 사용량 한도를 확인할 수 있습니다.",
-  "a09e365251e9cc30": "이 에이전트의 로그인 상태를 확인할 수 없습니다."
+  "a09e365251e9cc30": "이 에이전트의 로그인 상태를 확인할 수 없습니다.",
+  "58b0fc94f12291c9": "디스크 공간이 부족합니다. 공간이 확보되면 시작됩니다."
 }

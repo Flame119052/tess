@@ -12308,5 +12308,6 @@
   "e67a0002ce22b987": "No subscription usage source is available.",
   "f67e3456378d8df2": "Agent is unavailable on this environment.",
   "12cfe90504e54c45": "Logga in hos den här agenten för att se användningsgränserna.",
-  "a09e365251e9cc30": "Det gick inte att verifiera den här agentens inloggning."
+  "a09e365251e9cc30": "Det gick inte att verifiera den här agentens inloggning.",
+  "58b0fc94f12291c9": "Diskutrymmet börjar ta slut. Det startar när det finns mer utrymme."
 }

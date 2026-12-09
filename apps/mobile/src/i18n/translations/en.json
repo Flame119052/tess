@@ -12253,5 +12253,6 @@
   "e67a0002ce22b987": "No subscription usage source is available.",
   "f67e3456378d8df2": "Agent is unavailable on this environment.",
   "12cfe90504e54c45": "Sign in to this agent to see usage limits.",
-  "a09e365251e9cc30": "Could not verify this agent's sign-in."
+  "a09e365251e9cc30": "Could not verify this agent's sign-in.",
+  "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up."
 }
