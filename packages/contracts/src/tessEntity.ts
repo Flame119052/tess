@@ -679,6 +679,8 @@ export const TessEntityPortableSettings = Schema.Struct({
   providerInstances: Schema.optionalKey(ProviderInstanceConfigMap),
   /** Instance ids whose credentials stay on the host, so this machine signs in itself. */
   providerSignInOnThisMachine: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The sentence shown beside those instances. */
+  providerSignInLabel: Schema.optionalKey(Schema.String),
 });
 export type TessEntityPortableSettings = typeof TessEntityPortableSettings.Type;
 

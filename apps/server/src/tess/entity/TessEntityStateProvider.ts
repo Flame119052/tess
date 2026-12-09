@@ -533,6 +533,7 @@ export const layerRuntimeStateProvider = Layer.effect(
           ttsModelUnloadTimeout: settings.ttsModelUnloadTimeout,
           providerInstances: followedProviders.instances,
           providerSignInOnThisMachine: followedProviders.signInOnThisMachine,
+          providerSignInLabel: followedProviders.signInLabel,
         },
         conversations: portableRuntime.conversations,
         sessionStatuses,
