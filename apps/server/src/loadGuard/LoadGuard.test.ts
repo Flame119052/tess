@@ -290,6 +290,20 @@ describe("LoadGuard", () => {
     ),
   );
 
+  it.effect("lets a run still in line start now after a stall pruned its waiter", () =>
+    withGuard({}, (pressure, guard) =>
+      Effect.gen(function* () {
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        assert.strictEqual(yield* guard.request(first), "hold");
+        yield* TestClock.adjust("20 seconds");
+        assert.deepStrictEqual((yield* guard.state).held, []);
+        assert.isTrue(yield* guard.startNow(first.runId));
+        assert.strictEqual(yield* guard.request(first), "admit");
+      }),
+    ),
+  );
+
   it.effect("keeps a start-now override across a stall", () =>
     withGuard({}, (pressure, guard) =>
       Effect.gen(function* () {

@@ -391,7 +391,8 @@ const make = Effect.gen(function* () {
 
   const startNow = Effect.fn("LoadGuard.startNow")((runId: RunId) =>
     Effect.sync(() => {
-      if (!waiters.has(runId)) return false;
+      // A stalled run's waiter is pruned after 15 s, but its place stays in line for an hour.
+      if (!waiters.has(runId) && !places.has(runId)) return false;
       forced.add(runId);
       return true;
     }),
