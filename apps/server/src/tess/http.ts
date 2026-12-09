@@ -2790,7 +2790,9 @@ const entityTailscalePairRoute = (
         const resolved = yield* links.resolve(probe.descriptor.environmentId).pipe(Effect.option);
         if (Option.isNone(resolved)) {
           if (createdForwardLink) {
-            yield* links.unlink(probe.descriptor.environmentId).pipe(Effect.ignore);
+            yield* links
+              .unlink(probe.descriptor.environmentId, { recordRemoval: false })
+              .pipe(Effect.ignore);
           }
           return HttpServerResponse.jsonUnsafe(
             {
@@ -2803,7 +2805,9 @@ const entityTailscalePairRoute = (
         }
         const client = yield* HttpClient.HttpClient;
         const rollbackForwardLink = createdForwardLink
-          ? links.unlink(probe.descriptor.environmentId).pipe(Effect.ignore)
+          ? links
+              .unlink(probe.descriptor.environmentId, { recordRemoval: false })
+              .pipe(Effect.ignore)
           : Effect.void;
         const reverseUrls = yield* localReversePairingUrls.pipe(Effect.orElseSucceed(() => []));
         const auth = yield* EnvironmentAuth.EnvironmentAuth;

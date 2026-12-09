@@ -194,6 +194,9 @@ function LinkedEnvironmentRow({
           </div>
           <p className="text-xs text-muted-foreground">
             {m(accessConfig[link.access].label)} · {status}
+            {link.autoLinkedViaLabel
+              ? gt` · Linked automatically via ${{ label: link.autoLinkedViaLabel }}`
+              : null}
           </p>
           <p className="truncate text-xs text-muted-foreground/80">{link.urls.join(", ")}</p>
         </div>

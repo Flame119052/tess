@@ -27,6 +27,12 @@ side lists and revokes it in Sharing & access like any other session, and owns i
 
 - **Registration alone turns nothing on.** Public peer-link registration never enables Linked
   environments; only redeeming the pairing code for the link does, so the owner's off switch sticks.
+- **A newly linked machine is introduced to the mesh.** Linking a machine at full access offers
+  it, both ways, to every other machine linked at full access, without a pairing code per pair;
+  each receiving machine creates its link itself after its own checks (see
+  [environment auth](./04_environment-auth.md#non-standard-principals)). Automatic links are
+  marked with the introducing machine in Connections, and either side's automatic-linking
+  switch, or a removal recorded here, stops them.
 - **A host-held GitHub App brokers repository reads.** A machine the host approved may refresh
   short-lived installation tokens for the one repository through the host's broker
   (`/api/github-app/installation-token`, full-access peer links only—the one `mcp-client` route

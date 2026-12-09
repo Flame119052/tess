@@ -131,6 +131,17 @@ See [SECURITY.md](../../SECURITY.md) for the overall threat model.
   peer-link registration never turns Linked environments on; only redeeming a pairing code for a
   peer link does (managed-policy locks aside), so registration alone cannot undo the owner's off
   switch.
+- **Automatic introductions between linked machines.** When a machine links a new one at full
+  access, it offers that machine to its other full-access links over those links
+  (`/api/peer-link/auto-link-offer`, the same peer-link-only route shape as client pairing). The
+  offer carries a one-time pairing code the new machine minted for exactly that link, fetched
+  by the introducer over its own full-access link there; the code travels only to the machine
+  meant to redeem it, and the receiving machine creates the link itself through the normal
+  pairing flow—no new session type, and the link stays visible and unlinkable. Only a
+  full-access peer link whose own environment is the introducer may offer, the receiving
+  machine's automatic-linking switch and Linked environments must both be on, and a machine the
+  owner unlinked there (a tombstone) is refused both ways. Introductions that could not be
+  delivered wait in an outbox and retry; they hold no codes.
 - **The GitHub App token broker is the one `mcp-client` exception outside `/mcp`.**
   `POST /api/github-app/installation-token` accepts only a full-access peer-link session and only
   serves the short-lived, single-repository installation tokens the host-held

@@ -12309,5 +12309,7 @@
   "f67e3456378d8df2": "Agent is unavailable on this environment.",
   "12cfe90504e54c45": "Logga in hos den här agenten för att se användningsgränserna.",
   "a09e365251e9cc30": "Det gick inte att verifiera den här agentens inloggning.",
-  "58b0fc94f12291c9": "Diskutrymmet börjar ta slut. Det startar när det finns mer utrymme."
+  "58b0fc94f12291c9": "Diskutrymmet börjar ta slut. Det startar när det finns mer utrymme.",
+  "268aca356c4cef5b": "Automatisk länkning",
+  "1a14e2df495f27c0": "När en maskin länkas med full åtkomst erbjuds den till de andra länkade maskinerna och de länkar åt båda hållen. En maskin som tagits bort på en maskin förblir borttagen där."
 }

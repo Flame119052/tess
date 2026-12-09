@@ -24244,5 +24244,9 @@
   "8a7fde7c3ead39fc": "Przewodnik przeglądu gotowy",
   "6d7f7e9d1c304fbf": "Przewodnik przeglądu nie powiódł się",
   "3c0251c48f1b09b1": "Otwórz przewodnik",
-  "f105ebba00bd4f07": "Nie udało się rozpocząć przewodnika przeglądu"
+  "f105ebba00bd4f07": "Nie udało się rozpocząć przewodnika przeglądu",
+  "268aca356c4cef5b": "Automatyczne łączenie",
+  "31ec8e0e41e443d0": "Nowa maszyna połączona tutaj z pełnym dostępem jest oferowana innym połączonym maszynom i łączą się one w obie strony. Usunięte maszyny pozostają usunięte. Automatyczne łącza są oznaczone w Połączeniach.",
+  "afd561149aa29e82": [" · Połączono automatycznie przez ", ["label"]],
+  "83c9cc87e236ad2a": "auto łączenie nowa maszyna siatka wprowadź połączone środowiska obie strony"
 }

@@ -20,6 +20,7 @@ import { EnvironmentHttpApi, type RepositoryIdentity } from "@t3tools/contracts"
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as Layer from "effect/Layer";
@@ -1209,6 +1210,18 @@ const layerMakeRoutes = Layer.mergeAll(
   // Runs moves that waited for a turn to end, and settles any a restart cut short.
   Layer.effectDiscard(
     ThreadHandoff.ThreadHandoff.pipe(Effect.flatMap((handoff) => handoff.start_())),
+  ),
+  // Offers a newly linked machine to the rest of the mesh again when a member was asleep.
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const links = yield* PeerLinks.PeerLinks;
+      yield* links.retryAutoLinkOffers.pipe(Effect.ignore);
+      yield* Effect.sleep(Duration.minutes(1)).pipe(
+        Effect.andThen(links.retryAutoLinkOffers.pipe(Effect.ignore)),
+        Effect.forever,
+        Effect.forkScoped,
+      );
+    }),
   ),
 )
   .pipe(

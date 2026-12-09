@@ -13472,5 +13472,7 @@
   "f67e3456378d8df2": "Agent is unavailable on this environment.",
   "12cfe90504e54c45": "Zaloguj się do tego agenta, aby zobaczyć limity użycia.",
   "a09e365251e9cc30": "Nie udało się zweryfikować logowania do tego agenta.",
-  "58b0fc94f12291c9": "Kończy się miejsce na dysku. Ruszy, gdy zwolni się miejsce."
+  "58b0fc94f12291c9": "Kończy się miejsce na dysku. Ruszy, gdy zwolni się miejsce.",
+  "268aca356c4cef5b": "Automatyczne łączenie",
+  "1a14e2df495f27c0": "Gdy maszyna zostanie połączona z pełnym dostępem, jest oferowana innym połączonym maszynom i łączą się one w obie strony. Maszyna usunięta na maszynie pozostaje tam usunięta."
 }

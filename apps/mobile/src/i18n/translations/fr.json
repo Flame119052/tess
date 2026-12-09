@@ -12455,5 +12455,7 @@
   "f67e3456378d8df2": "Agent is unavailable on this environment.",
   "12cfe90504e54c45": "Connectez-vous à cet agent pour voir les limites d’utilisation.",
   "a09e365251e9cc30": "Impossible de vérifier la connexion de cet agent.",
-  "58b0fc94f12291c9": "L'espace disque est presque plein. Il démarre dès que de l'espace se libère."
+  "58b0fc94f12291c9": "L'espace disque est presque plein. Il démarre dès que de l'espace se libère.",
+  "268aca356c4cef5b": "Liaison automatique",
+  "1a14e2df495f27c0": "Lorsqu'une machine est liée avec un accès complet, elle est proposée aux autres machines liées et elles se lient dans les deux sens. Une machine supprimée sur une machine y reste supprimée."
 }

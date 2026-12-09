@@ -22665,5 +22665,9 @@
   "8a7fde7c3ead39fc": "Review-Leitfaden bereit",
   "6d7f7e9d1c304fbf": "Review-Leitfaden fehlgeschlagen",
   "3c0251c48f1b09b1": "Leitfaden öffnen",
-  "f105ebba00bd4f07": "Review-Leitfaden konnte nicht gestartet werden"
+  "f105ebba00bd4f07": "Review-Leitfaden konnte nicht gestartet werden",
+  "268aca356c4cef5b": "Automatische Verknüpfung",
+  "31ec8e0e41e443d0": "Eine neue Maschine, die hier mit Vollzugriff verknüpft ist, wird deinen anderen verknüpften Maschinen angeboten, und sie verknüpfen sich gegenseitig. Entfernte Maschinen bleiben entfernt. Automatische Verknüpfungen sind in Verbindungen gekennzeichnet.",
+  "afd561149aa29e82": [" · Automatisch verknüpft über ", ["label"]],
+  "83c9cc87e236ad2a": "automatisch verknüpfen neuer rechner mesh einführen verknüpfte umgebungen beidseitig"
 }

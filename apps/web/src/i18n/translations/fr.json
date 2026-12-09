@@ -22714,5 +22714,9 @@
   "8a7fde7c3ead39fc": "Guide de revue prêt",
   "6d7f7e9d1c304fbf": "Échec du guide de revue",
   "3c0251c48f1b09b1": "Ouvrir le guide",
-  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue"
+  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue",
+  "268aca356c4cef5b": "Liaison automatique",
+  "31ec8e0e41e443d0": "Une nouvelle machine liée ici avec un accès complet est proposée à vos autres machines liées, et elles se lient dans les deux sens. Les machines supprimées le restent. Les liaisons automatiques l'indiquent dans Connexions.",
+  "afd561149aa29e82": [" · Liée automatiquement via ", ["label"]],
+  "83c9cc87e236ad2a": "liaison automatique nouvelle machine maillage introduire machines liées deux sens"
 }

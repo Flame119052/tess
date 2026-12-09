@@ -22504,5 +22504,9 @@
   "8a7fde7c3ead39fc": "Granskningsguiden är klar",
   "6d7f7e9d1c304fbf": "Granskningsguiden misslyckades",
   "3c0251c48f1b09b1": "Öppna guiden",
-  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide"
+  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide",
+  "268aca356c4cef5b": "Automatisk länkning",
+  "31ec8e0e41e443d0": "En ny maskin som länkats här med full åtkomst erbjuds till dina andra länkade maskiner, och de länkar åt båda hållen. Borttagna maskiner förblir borttagna. Automatiska länkar anges i Anslutningar.",
+  "afd561149aa29e82": [" · Automatiskt länkad via ", ["label"]],
+  "83c9cc87e236ad2a": "auto länk ny maskin mesh introducera länkade miljöer båda riktningarna"
 }
