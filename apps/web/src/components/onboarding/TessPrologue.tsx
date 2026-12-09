@@ -21,7 +21,7 @@ import {
 import * as Option from "effect/Option";
 import { MonitorIcon, MousePointerIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
-import { useGT } from "gt-react";
+import { T, useGT } from "gt-react";
 import { useContext, useEffect, useRef, useState } from "react";
 
 import {
@@ -50,6 +50,7 @@ import { desktopSnapShotAtom, refreshDesktopSnapShotState } from "../../state/de
 import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
 import { PermissionChecklist } from "../permissions/PermissionChecklist";
 import { SettingsAppPicker } from "../settings/SettingsAppPicker";
+import { voiceChoice } from "./onboardingChoices";
 import { TESS_SCORE_TIMELINE, scoreFrame, scheduleTessScore, markTessPrologueSeen } from "./tessScore";
 import { VoiceDownloadSetup } from "./TessVoiceDownloadSetup";
 
@@ -1158,6 +1159,7 @@ function VoiceSetup() {
   const update = useUpdatePrimarySettings();
   const wake = usePrimarySettings((settings) => settings.tessWakeWordEnabled);
   const speak = usePrimarySettings((settings) => settings.tessAutoSpeakResponses);
+  const outputTier = usePrimarySettings((settings) => settings.ttsOutputTier);
   const [micState, setMicState] = useState<string>(gt`Not requested yet`);
   const [modelState, setModelState] = useState<string>(gt`Checking…`);
 
@@ -1198,8 +1200,70 @@ function VoiceSetup() {
     tess?.state.phase === "listening" ||
     tess?.state.phase === "thinking" ||
     tess?.state.phase === "speaking";
+  const privateVoiceSelected = outputTier === "local-low" || outputTier === "local-high";
+  const cloudVoiceSelected = outputTier === "cloud-expressive";
+  const chooseTier = (tier: "local-low" | "cloud-expressive") => {
+    update(voiceChoice(tier));
+  };
+  const tierCardClass = (selected: boolean) =>
+    cn(
+      "block w-full cursor-pointer rounded-2xl border p-4 text-left transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-tess-ember",
+      selected
+        ? "border-tess-ember/70 bg-tess-ember/10"
+        : "border-white/10 bg-white/[0.025] hover:border-white/24",
+    );
   return (
     <div className="flex flex-col gap-5 text-white/82">
+      <div>
+        <p className="leading-6 text-white/68">
+          <T>Choose how Tess sounds. Your choice saves as soon as you tap it.</T>
+        </p>
+        <div role="group" className="mt-3 grid gap-3" aria-label={gt`Tess’s voice`}>
+          <button
+            type="button"
+            aria-pressed={privateVoiceSelected}
+            className={tierCardClass(privateVoiceSelected)}
+            onClick={() => chooseTier("local-low")}
+          >
+            <span className="flex items-start justify-between gap-3">
+              <span>
+                <span className="flex flex-wrap items-center gap-2 text-sm font-medium text-white">
+                  <T>Private voice on this computer</T>
+                  <span className="rounded-full border border-tess-ember/40 px-2 py-0.5 text-xs text-tess-ember">
+                    <T>Recommended</T>
+                  </span>
+                </span>
+                <span className="mt-1 block text-sm text-white/58">
+                  <T>Nothing leaves your computer.</T>
+                </span>
+              </span>
+              {privateVoiceSelected ? (
+                <span className="mt-1 shrink-0 text-xs text-white/52">{gt`Chosen`}</span>
+              ) : null}
+            </span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={cloudVoiceSelected}
+            className={tierCardClass(cloudVoiceSelected)}
+            onClick={() => chooseTier("cloud-expressive")}
+          >
+            <span className="flex items-start justify-between gap-3">
+              <span>
+                <span className="block text-sm font-medium text-white">
+                  <T>Expressive cloud voice</T>
+                </span>
+                <span className="mt-1 block text-sm text-white/58">
+                  <T>Richer, needs internet.</T>
+                </span>
+              </span>
+              {cloudVoiceSelected ? (
+                <span className="mt-1 shrink-0 text-xs text-white/52">{gt`Chosen`}</span>
+              ) : null}
+            </span>
+          </button>
+        </div>
+      </div>
       <p className="leading-6 text-white/68">
         {gt`Tess listens locally for “Hey Tess”. Nothing is always-on until you turn it on here.`}
       </p>
