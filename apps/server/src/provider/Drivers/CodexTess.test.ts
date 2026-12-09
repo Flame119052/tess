@@ -159,7 +159,7 @@ describe("CodexTess", () => {
       expect(client.notifications).toEqual([{ method: "initialized", params: undefined }]);
       const initialize = client.requestsFor("initialize")[0];
       expect(initialize?.params).toMatchObject({
-        clientInfo: { name: "T3 Code" },
+        clientInfo: { name: "Tess" },
         capabilities: { experimentalApi: true },
       });
       const threadStart = client.requestsFor("thread/start")[0];

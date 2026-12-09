@@ -271,15 +271,18 @@ it.effect(
       yield* fs.writeFileString(`${home.root}/scratch/tokyo-flights/a.csv`, "jal");
       yield* fs.writeFileString(`${home.root}/scratch/flights-tokyo-march/b.csv`, "ana");
 
-      yield* home.tidy;
-      expect(yield* fs.exists(`${home.root}/scratch/flights-tokyo-march`)).toBe(false);
+      const actions = yield* home.tidy;
+      const merge = actions.find((action) => action.kind === "merge");
+      expect(merge).toBeDefined();
+      expect(yield* fs.exists(`${home.root}/${merge!.from}`)).toBe(false);
+      expect(yield* fs.exists(`${home.root}/${merge!.to}`)).toBe(true);
       const entry = (yield* mind.run((s) => s.reviews.list({ system: "scratch" })))[0]!;
       expect(entry.summary).toBe("Tidied scratch: 1 merge");
 
       yield* mind.run((s) =>
         s.reviews.decide({ id: entry.id, decision: "rollback", expectedRevision: entry.revision }),
       );
-      expect(yield* fs.exists(`${home.root}/scratch/flights-tokyo-march/b.csv`)).toBe(true);
+      expect(yield* fs.exists(`${home.root}/${merge!.from}`)).toBe(true);
     }).pipe(Effect.provide(layerWithMind), Effect.scoped),
 );
 
