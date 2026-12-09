@@ -23,6 +23,10 @@ vi.mock("electron", async (importOriginal) => ({
       setUserAgent: vi.fn(),
     })),
   },
+  globalShortcut: {
+    register: vi.fn(() => true),
+    unregister: vi.fn(),
+  },
   screen: {
     getAllDisplays: vi.fn(() => [
       {
@@ -123,6 +127,7 @@ function makeFakeBrowserWindow() {
     isMaximized: vi.fn(() => false),
     isMinimized: vi.fn(() => false),
     isVisible: vi.fn(() => true),
+    hide: vi.fn(),
     loadURL: vi.fn<(url: string) => Promise<void>>(() => Promise.resolve()),
     maximize: vi.fn(),
     on: vi.fn((eventName: string, listener: (...args: readonly unknown[]) => void) => {
