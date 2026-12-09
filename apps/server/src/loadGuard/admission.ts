@@ -47,10 +47,6 @@ export const DEFAULT_LOAD_THRESHOLDS: LoadThresholds = {
 };
 
 /**
- * The sustained floor of a sample window: the minimum ratio among samples inside it, or null
- * until at least two samples cover the window. A one-off spike never grades CPU pressure.
- */
-/**
  * Load average counts disk waits and stays high after a spike, so it grades CPU pressure
  * only while the CPUs are nearly all busy — the same rule HostResources grades pressure
  * with. A zero load average (Windows) stays calm whatever the CPUs do.
@@ -58,9 +54,15 @@ export const DEFAULT_LOAD_THRESHOLDS: LoadThresholds = {
 export function busiedLoadRatio(loadPerCpu: number | null, cpuIdle: number | null): number | null {
   if (loadPerCpu === null) return null;
   if (loadPerCpu === 0) return 0;
-  return cpuIdle !== null && cpuIdle < SATURATED_CPU_IDLE ? loadPerCpu : null;
+  if (cpuIdle === null) return null;
+  // An idle sample counts as zero so the window's floor drops at once, not when busy samples age out.
+  return cpuIdle < SATURATED_CPU_IDLE ? loadPerCpu : 0;
 }
 
+/**
+ * The sustained floor of a sample window: the minimum ratio among samples inside it, or null
+ * until at least two samples cover the window. A one-off spike never grades CPU pressure.
+ */
 export function sustainedLoadRatio(
   samples: ReadonlyArray<{ readonly at: number; readonly ratio: number }>,
   now: number,

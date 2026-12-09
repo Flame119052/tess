@@ -141,7 +141,7 @@ describe("admission", () => {
 
   it("counts a load average only while the CPUs are actually busy", () => {
     // A Mac read 9.6 on 8 cores at 85% idle: load counts disk waits, so it must not grade.
-    assert.strictEqual(busiedLoadRatio(5, 0.85), null);
+    assert.strictEqual(busiedLoadRatio(5, 0.85), 0);
     assert.strictEqual(busiedLoadRatio(5, 0.05), 5);
     assert.strictEqual(busiedLoadRatio(5, null), null);
     assert.strictEqual(busiedLoadRatio(0, 0.85), 0);
