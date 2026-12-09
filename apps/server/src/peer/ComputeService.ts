@@ -1,4 +1,13 @@
-import { type ComputeLandedResult, type ThreadId } from "@t3tools/contracts";
+import {
+  type ComputeLandedResult,
+  type ComputeOutboxEntry,
+  ComputeOutboxEntry as ComputeOutboxEntrySchema,
+  EnvironmentId,
+  ProjectId as ProjectIdValue,
+  ThreadId as ThreadIdValue,
+  type ComputeResultStatus,
+  type ThreadId,
+} from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -9,6 +18,20 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { forkParked } from "../serverActivation.ts";
+import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { AttachmentToolkit } from "../mcp/toolkits/attachment/tools.ts";
+import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
+import * as PeerForwarding from "./PeerForwarding.ts";
+import * as PeerLinks from "./PeerLinks.ts";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import * as HandoffGit from "./handoff/HandoffGit.ts";
 
 /**
@@ -80,6 +103,32 @@ export class ComputeService extends Context.Service<
       { readonly branch: string; readonly alreadyLanded: boolean },
       HandoffGit.HandoffGitError
     >;
+    /**
+     * Packs a finished fork's worktree into the durable outbox. Idempotent:
+     * a result already pending there is returned as it stands.
+     */
+    readonly prepareResult: (
+      record: ComputeForkRecord,
+      status: ComputeResultStatus,
+      summary: string,
+    ) => Effect.Effect<ComputeOutboxEntry, HandoffGit.HandoffGitError>;
+    /** Every pending result in the outbox, oldest first. */
+    readonly listOutbox: () => Effect.Effect<ReadonlyArray<ComputeOutboxEntry>>;
+    /**
+     * One delivery attempt to the delegating host: upload the bundle, land
+     * it there, and only on that acknowledgement remove the worktree and
+     * the outbox entry. Any failure leaves the entry, with backoff recorded.
+     */
+    readonly deliver: (resultId: string) => Effect.Effect<{
+      readonly resultId: string;
+      readonly delivered: boolean;
+      readonly branch: string | null;
+      readonly error: string | null;
+    }>;
+    /** Removes a pending result, its worktree, and its fork record. */
+    readonly discard: (resultId: string) => Effect.Effect<boolean>;
+    /** Watches forked threads: prepares and delivers results as runs end. */
+    readonly start_: () => Effect.Effect<void, never, Scope.Scope>;
   }
 >()("t3/peer/ComputeService") {}
 
@@ -186,6 +235,345 @@ const make = Effect.gen(function* () {
     return landedResult;
   });
 
+  const threadsSvc = yield* Effect.serviceOption(ThreadManagement.ThreadManagementService);
+  const forwardingSvc = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+  const linksSvc = yield* Effect.serviceOption(PeerLinks.PeerLinks);
+  const httpSvc = yield* Effect.serviceOption(HttpClient.HttpClient);
+  const identitiesSvc = yield* Effect.serviceOption(
+    RepositoryIdentityResolver.RepositoryIdentityResolver,
+  );
+  const hereSvc = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+
+  const outboxDir = path.join(config.stateDir, "compute", "outbox");
+  const outboxEntryPath = (resultId: string) => path.join(outboxDir, `${fileStem(resultId)}.json`);
+
+  const storedEntrySchema = Schema.Struct({
+    ...ComputeOutboxEntrySchema.fields,
+    bundlePath: Schema.String,
+    nextAttemptAt: Schema.Number,
+  });
+  type StoredEntry = typeof storedEntrySchema.Type;
+  const decodeStored = Schema.decodeUnknownEffect(Schema.fromJsonString(storedEntrySchema));
+  const wireEntry = (stored: StoredEntry): ComputeOutboxEntry => {
+    const { bundlePath: _bundlePath, nextAttemptAt: _next, ...entry } = stored;
+    return entry;
+  };
+
+  const readStored = Effect.fn("ComputeService.readStored")(function* (resultId: string) {
+    const text = yield* readJson(outboxEntryPath(resultId));
+    if (text === null) return Option.none<StoredEntry>();
+    return yield* decodeStored(text).pipe(Effect.option);
+  });
+
+  const writeStored = Effect.fn("ComputeService.writeStored")(function* (stored: StoredEntry) {
+    yield* fileSystem
+      .makeDirectory(outboxDir, { recursive: true })
+      .pipe(Effect.orElseSucceed(() => undefined));
+    yield* fileSystem
+      .writeFileString(outboxEntryPath(stored.resultId), `${JSON.stringify(stored)}\n`)
+      .pipe(Effect.ignore);
+  });
+
+  const listStored = Effect.fn("ComputeService.listStored")(function* () {
+    const names = yield* fileSystem
+      .readDirectory(outboxDir)
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    const stored = yield* Effect.forEach(
+      names.filter((name) => name.endsWith(".json")),
+      (name) =>
+        Effect.gen(function* () {
+          const text = yield* readJson(path.join(outboxDir, name));
+          if (text === null) return Option.none<StoredEntry>();
+          return yield* decodeStored(text).pipe(Effect.option);
+        }),
+      { concurrency: 4 },
+    );
+    return stored
+      .filter(Option.isSome)
+      .map((entry) => entry.value)
+      .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt));
+  });
+
+  const prepareResult: ComputeService["Service"]["prepareResult"] = Effect.fn(
+    "ComputeService.prepareResult",
+  )(function* (record, status, summary) {
+    const existing = yield* readStored(record.computeId);
+    if (Option.isSome(existing)) return wireEntry(existing.value);
+    if (Option.isNone(handoffGit)) {
+      return yield* new HandoffGit.HandoffGitStepError({
+        step: "pack",
+        detail: "Packing a compute result is not available on this machine.",
+      });
+    }
+    yield* fileSystem
+      .makeDirectory(outboxDir, { recursive: true })
+      .pipe(Effect.orElseSucceed(() => undefined));
+    const packed = yield* handoffGit.value.pack({
+      cwd: record.worktreePath,
+      handoffId: record.computeId,
+      outDir: outboxDir,
+    });
+    const repositoryKey = Option.isSome(identitiesSvc)
+      ? ((yield* identitiesSvc.value
+          .resolve(record.repoRoot)
+          .pipe(Effect.orElseSucceed(() => null)))?.canonicalKey ?? null)
+      : null;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const stored: StoredEntry = {
+      resultId: record.computeId,
+      threadId: ThreadIdValue.make(record.threadId),
+      projectId: record.projectId === "" ? null : ProjectIdValue.make(record.projectId),
+      worktreePath: record.worktreePath,
+      branch: record.branch,
+      baseCommit: record.baseCommit,
+      tip: packed.tip,
+      snapshot: packed.snapshot,
+      status,
+      summary: summary.slice(0, 100_000),
+      resultBranch: record.resultBranch,
+      hostEnvironmentId: EnvironmentId.make(record.hostEnvironmentId),
+      repositoryKey,
+      attempts: 0,
+      lastError: null,
+      createdAt: now,
+      updatedAt: now,
+      bundlePath: packed.bundlePath,
+      nextAttemptAt: 0,
+    };
+    yield* writeStored(stored);
+    return wireEntry(stored);
+  });
+
+  const listOutbox: ComputeService["Service"]["listOutbox"] = Effect.fn(
+    "ComputeService.listOutbox",
+  )(function* () {
+    return (yield* listStored()).map(wireEntry);
+  });
+
+  /** After the host's ack (or an explicit discard): worktree, branch, entry, record. */
+  const cleanupEntry = Effect.fn("ComputeService.cleanupEntry")(function* (stored: StoredEntry) {
+    if (Option.isSome(handoffGit)) {
+      const record = yield* forkById(stored.resultId);
+      const repoRoot = Option.isSome(record) ? record.value.repoRoot : stored.worktreePath;
+      yield* handoffGit.value
+        .removeComputeWorktree({
+          repoRoot,
+          worktreePath: stored.worktreePath,
+          branch: stored.branch,
+        })
+        .pipe(Effect.ignore);
+    }
+    yield* fileSystem.remove(stored.bundlePath, { force: true }).pipe(Effect.ignore);
+    yield* fileSystem.remove(outboxEntryPath(stored.resultId), { force: true }).pipe(Effect.ignore);
+    yield* removeFork(stored.resultId);
+  });
+
+  const discard: ComputeService["Service"]["discard"] = Effect.fn("ComputeService.discard")(
+    function* (resultId) {
+      const stored = yield* readStored(resultId);
+      if (Option.isNone(stored)) return false;
+      yield* cleanupEntry(stored.value);
+      return true;
+    },
+  );
+
+  const backoffMs = (attempts: number) =>
+    Math.min(30 * 60_000, 30_000 * 2 ** Math.min(attempts, 10));
+
+  const deliver: ComputeService["Service"]["deliver"] = Effect.fn("ComputeService.deliver")(
+    function* (resultId) {
+      const storedOpt = yield* readStored(resultId);
+      if (Option.isNone(storedOpt)) {
+        return {
+          resultId,
+          delivered: false,
+          branch: null,
+          error: `No pending result ${resultId} in this machine's outbox.`,
+        };
+      }
+      const stored = storedOpt.value;
+      const attempt = Effect.gen(function* () {
+        if (Option.isNone(forwardingSvc) || Option.isNone(linksSvc) || Option.isNone(httpSvc)) {
+          return yield* Effect.fail("delivery is not wired on this machine");
+        }
+        if (Option.isNone(threadsSvc) || Option.isNone(hereSvc)) {
+          return yield* Effect.fail("delivery is not wired on this machine");
+        }
+        const forwarding = forwardingSvc.value;
+        const links = linksSvc.value;
+        const httpClient = httpSvc.value;
+        const thread = yield* threadsSvc.value.getThreadRecords(stored.threadId).pipe(
+          Effect.map((records) => records.thread),
+          Effect.mapError((error) => error.message),
+        );
+        const hereId = yield* hereSvc.value.getEnvironmentId.pipe(
+          Effect.mapError((error) => error.message),
+        );
+        const scope: McpInvocationContext.McpThreadInvocationScope = {
+          environmentId: hereId,
+          requestNamespace: `compute:${stored.threadId}`,
+          thread: {
+            threadId: stored.threadId,
+            providerSessionId: `compute:${stored.threadId}`,
+            providerInstanceId: thread.providerInstanceId,
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 0,
+        };
+        const bundleBytes = Number(
+          (yield* fileSystem
+            .stat(stored.bundlePath)
+            .pipe(Effect.mapError((error) => error.message))).size,
+        );
+        const prepared = yield* forwarding
+          .call(
+            scope,
+            AttachmentToolkit.tools.t3_attachment_prepare_upload,
+            stored.hostEnvironmentId,
+            {
+              upload: {
+                type: "file",
+                name: `${stored.resultId}.bundle`,
+                mimeType: "application/x-git-bundle",
+                sizeBytes: bundleBytes,
+              },
+            },
+          )
+          .pipe(Effect.mapError((error) => error.message));
+        const resolved = yield* links
+          .resolve(stored.hostEnvironmentId)
+          .pipe(Effect.mapError((error) => error.message));
+        const bytes = yield* fileSystem
+          .readFile(stored.bundlePath)
+          .pipe(Effect.mapError(() => "The result bundle could not be read."));
+        const response = yield* httpClient
+          .execute(
+            HttpClientRequest.post(`${resolved.url}${prepared.relativeUrl}`).pipe(
+              HttpClientRequest.setBody(HttpBody.uint8Array(bytes, "application/x-git-bundle")),
+            ),
+          )
+          .pipe(Effect.mapError(() => "The delegating host stopped answering mid-upload."));
+        if (response.status !== 204) {
+          const detail = (yield* response.text.pipe(Effect.orElseSucceed(() => ""))).trim();
+          return yield* Effect.fail(
+            `The delegating host refused the result bundle (HTTP ${response.status})${detail === "" ? "." : `: ${detail.slice(0, 300)}`}`,
+          );
+        }
+        const label =
+          (yield* links.get(stored.hostEnvironmentId).pipe(
+            Effect.map((link) => Option.getOrUndefined(link)?.label),
+            Effect.orElseSucceed(() => undefined),
+          )) ?? hereId;
+        const landed = yield* forwarding
+          .call(scope, ProjectToolkit.tools.t3_compute_land, stored.hostEnvironmentId, {
+            environmentId: stored.hostEnvironmentId,
+            resultId: stored.resultId,
+            sourceEnvironmentId: hereId,
+            sourceThreadId: stored.threadId,
+            sourceLabel: label,
+            repositoryKey: stored.repositoryKey,
+            resultBranch: stored.resultBranch,
+            tip: stored.tip,
+            snapshot: stored.snapshot,
+            status: stored.status,
+            summary: stored.summary,
+            attachmentId: prepared.attachmentId,
+          })
+          .pipe(Effect.mapError((error) => error.message));
+        yield* cleanupEntry(stored);
+        return { resultId: stored.resultId, delivered: true, branch: landed.branch, error: null };
+      });
+      return yield* attempt.pipe(
+        Effect.catch((message) =>
+          Effect.gen(function* () {
+            const text = typeof message === "string" ? message : "Delivery failed.";
+            const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+            yield* writeStored({
+              ...stored,
+              attempts: stored.attempts + 1,
+              lastError: text,
+              updatedAt: DateTime.formatIso(yield* DateTime.now),
+              nextAttemptAt: nowMs + backoffMs(stored.attempts),
+            });
+            return {
+              resultId: stored.resultId,
+              delivered: false,
+              branch: null,
+              error: text,
+            };
+          }),
+        ),
+      );
+    },
+  );
+
+  const deliverDue = Effect.fn("ComputeService.deliverDue")(function* () {
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const due = (yield* listStored()).filter((entry) => entry.nextAttemptAt <= nowMs);
+    yield* Effect.forEach(due, (entry) => deliver(entry.resultId), { discard: true });
+  });
+
+  const terminalStatus = (status: string): ComputeResultStatus =>
+    status === "failed" || status === "cancelled" || status === "interrupted"
+      ? status
+      : "completed";
+
+  const prepareAndDeliver = Effect.fn("ComputeService.prepareAndDeliver")(function* (
+    threadId: ThreadId,
+    status: string,
+  ) {
+    if (Option.isNone(threadsSvc)) return;
+    const record = yield* forkByThread(threadId);
+    if (Option.isNone(record)) return;
+    const existing = yield* readStored(record.value.computeId);
+    if (Option.isSome(existing)) {
+      yield* deliver(record.value.computeId);
+      return;
+    }
+    const summary = yield* threadsSvc.value
+      .getThreadRecords(threadId, ["messages"], { messageRoles: ["assistant"] })
+      .pipe(
+        Effect.map(
+          (records) =>
+            records.messages.toReversed().find((message) => message.text.trim() !== "")?.text ??
+            "(The compute task ended without a reply.)",
+        ),
+        Effect.orElseSucceed(() => "(The compute task ended without a reply.)"),
+      );
+    yield* prepareResult(record.value, terminalStatus(status), summary).pipe(
+      Effect.andThen(deliver(record.value.computeId)),
+      Effect.ignoreCause({ log: true }),
+    );
+  });
+
+  const start_: ComputeService["Service"]["start_"] = () =>
+    forkParked(
+      Effect.gen(function* () {
+        yield* deliverDue().pipe(Effect.ignoreCause({ log: true }));
+        yield* Stream.merge(
+          Option.isSome(threadsSvc)
+            ? threadsSvc.value.streamDomainEvents.pipe(
+                Stream.filter(
+                  (event) =>
+                    event.type === "run.updated" &&
+                    ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
+                      event.payload.status,
+                    ),
+                ),
+                Stream.map((event) => ({ threadId: event.threadId, status: event.payload.status })),
+              )
+            : Stream.empty,
+          Stream.tick("30 seconds").pipe(Stream.map(() => null)),
+        ).pipe(
+          Stream.runForEach((event) =>
+            event === null ? deliverDue() : prepareAndDeliver(event.threadId, event.status),
+          ),
+          Effect.ignoreCause({ log: true }),
+        );
+      }).pipe(Effect.ignoreCause({ log: true })),
+    );
+
   return ComputeService.of({
     registerFork,
     forkByThread,
@@ -194,6 +582,11 @@ const make = Effect.gen(function* () {
     landed,
     recordLanded,
     landOnHost,
+    prepareResult,
+    listOutbox,
+    deliver,
+    discard,
+    start_,
   });
 });
 

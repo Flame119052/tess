@@ -1213,6 +1213,10 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.effectDiscard(
     ThreadHandoff.ThreadHandoff.pipe(Effect.flatMap((handoff) => handoff.start_())),
   ),
+  // Prepares and delivers compute results from this machine's outbox.
+  Layer.effectDiscard(
+    ComputeService.ComputeService.pipe(Effect.flatMap((compute) => compute.start_())),
+  ),
 )
   .pipe(
     Layer.provide(

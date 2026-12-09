@@ -4,6 +4,8 @@ import {
   ComputeFork,
   ComputeLandInput,
   ComputeLandResult,
+  ComputeOutboxRetryInput,
+  ComputeOutboxRetryResult,
   NonNegativeInt,
   ModelSelection,
   TrimmedNonEmptyString,
@@ -244,10 +246,21 @@ const ComputeLandTool = Tool.make("t3_compute_land", {
   .annotate(Tool.Idempotent, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
 
+const ComputeOutboxRetryTool = Tool.make("t3_compute_outbox_retry", {
+  ...shared,
+  description:
+    "Try delivering one pending compute result from this machine's outbox to its delegating host now. Returns whether it landed; a result with no pending entry is reported, not an error.",
+  parameters: ComputeOutboxRetryInput,
+  success: ComputeOutboxRetryResult,
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, true);
+
 export const ProjectToolkit = Toolkit.make(
   ThreadLaunchTool,
   ThreadImportTool,
   ComputeLandTool,
+  ComputeOutboxRetryTool,
   ProjectListTool,
   ProjectReadTool,
   ProjectCreateTool,

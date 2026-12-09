@@ -51,6 +51,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
+import * as ComputeService from "./ComputeService.ts";
 import * as HandoffGit from "./handoff/HandoffGit.ts";
 import { AttachmentToolkit } from "../mcp/toolkits/attachment/tools.ts";
 import * as FileSystem from "effect/FileSystem";
@@ -176,6 +177,7 @@ const make = Effect.gen(function* () {
   const handoffGit = yield* Effect.serviceOption(HandoffGit.HandoffGit);
   const computeHttp = yield* Effect.serviceOption(HttpClient.HttpClient);
   const computeFs = yield* Effect.serviceOption(FileSystem.FileSystem);
+  const computeSvc = yield* Effect.serviceOption(ComputeService.ComputeService);
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
@@ -960,6 +962,45 @@ const make = Effect.gen(function* () {
    * A task completed here first (cancelled, or its parent stopped) is
    * stopped there, and done once that stop is recorded here.
    */
+  /**
+   * A forked task's result text, once it has landed here. Nudges the remote
+   * outbox (its watcher may already be delivering); a result still pending
+   * there fails transiently so the follower backs off and tries again, and
+   * a discarded one completes the task with that said.
+   */
+  const computeLandNote = Effect.fn("RemoteDelegation.computeLandNote")(function* (
+    scope: ThreadScope,
+    remote: OrchestrationV2RemoteTaskChild,
+    text: string,
+  ) {
+    if (remote.computeId === undefined || Option.isNone(computeSvc)) return text;
+    const resultId = remote.computeId;
+    const landedNow = () =>
+      computeSvc.value.landed(resultId).pipe(Effect.orElseSucceed(() => null));
+    const note = (branch: string) =>
+      `${text}\n\nLanded on this machine as ${branch} (from ${remote.label}).`;
+    const first = yield* landedNow();
+    if (first !== null && Option.isSome(first)) return note(first.value.branch);
+    const nudged = yield* forwarding
+      .call(scope, ProjectToolkit.tools.t3_compute_outbox_retry, remote.environmentId, {
+        resultId,
+      })
+      .pipe(Effect.option);
+    const second = yield* landedNow();
+    if (second !== null && Option.isSome(second)) return note(second.value.branch);
+    if (Option.isSome(nudged)) {
+      if (nudged.value.delivered)
+        return note(nudged.value.branch ?? remote.resultBranch ?? "its branch");
+      if (nudged.value.error?.startsWith("No pending result")) {
+        return `${text}\n\nThe result in ${remote.label} was discarded before it could land here.`;
+      }
+    }
+    return yield* new OrchestratorMcpFailure({
+      code: "orchestration_error",
+      message: `The compute result ${resultId} has not landed yet; still waiting for ${remote.label}.`,
+    });
+  });
+
   const followOnce = Effect.fn("RemoteDelegation.followOnce")(function* (
     parentThreadId: ThreadId,
     taskId: NodeId,
@@ -1042,11 +1083,16 @@ const make = Effect.gen(function* () {
     // thread there with none has nothing left to wait for.
     if (waited.runId === null) {
       const reply = yield* lastReply(scope, remote, null);
+      const landedText = yield* computeLandNote(
+        scope,
+        remote,
+        reply.text ?? "The thread in the linked environment has no run to follow.",
+      );
       yield* complete(
         parentThreadId,
         taskId,
         reply.text === undefined ? "failed" : "completed",
-        reply.text ?? "The thread in the linked environment has no run to follow.",
+        landedText,
         "ran-out",
       );
       return yield* settled(parentThreadId, taskId);
@@ -1097,11 +1143,12 @@ const make = Effect.gen(function* () {
       resultRun.status === "failed",
       resultRun.status === "completed",
     );
+    const landedText = yield* computeLandNote(scope, remote, result.text ?? noReply);
     yield* complete(
       parentThreadId,
       taskId,
       terminalStatus(resultRun.status),
-      result.text ?? noReply,
+      landedText,
       "ran-out",
       undefined,
       result.executedModel,
