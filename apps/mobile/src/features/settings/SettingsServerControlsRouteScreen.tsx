@@ -606,6 +606,21 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                       onValueChange={(value) => write({ keepAwakeWhileAgentsWork: value })}
                     />
                   </View>
+                  <View className="border-t border-border-subtle">
+                    <SettingsSwitchRow
+                      icon="clock"
+                      label={gt`Queue when busy`}
+                      subtitle={managedSubtitle(
+                        "loadGuard",
+                        projectSelected
+                          ? gt`Environment-wide setting. Select All projects to change it.`
+                          : gt`When this machine runs short of memory or slows down, new turns and tasks wait in a queue and start by themselves once the load drops. Running turns are not paused.`,
+                      )}
+                      value={uniform("loadGuard")?.enabled ?? false}
+                      disabled={disabledFor("loadGuard")}
+                      onValueChange={(value) => write({ loadGuard: { enabled: value } })}
+                    />
+                  </View>
                 </SettingsSection>
               </>
             ) : null}

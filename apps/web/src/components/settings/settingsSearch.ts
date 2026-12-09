@@ -961,6 +961,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("caffeinate sleep prevent stay awake power laptop lid inhibit")],
   },
   {
+    id: "load-guard",
+    title: msg("Queue new work when this machine is busy"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [msg("load guard busy overloaded memory swap slow reconnecting pause queue wait")],
+  },
+  {
     id: "background-activity",
     title: msg("Background activity"),
     to: "/settings/maintenance",

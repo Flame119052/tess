@@ -38,6 +38,7 @@ const layerProvidedClientConnection = layerSnapshotLoader.pipe(
       environmentThemes: true,
       usageLimitSources: true,
       hostPressure: true,
+      loadGuard: true,
       usageLimitsCommand: true,
       modelCapabilityProfiles: true,
     }),
