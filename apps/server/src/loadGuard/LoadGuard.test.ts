@@ -290,6 +290,20 @@ describe("LoadGuard", () => {
     ),
   );
 
+  it.effect("keeps sampling after a failed sample", () =>
+    withGuard({}, (pressure, guard, _loadSample, failReads) =>
+      Effect.gen(function* () {
+        yield* Ref.set(failReads, true);
+        yield* resample;
+        yield* Ref.set(failReads, false);
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        assert.strictEqual((yield* guard.state).level, "severe");
+        assert.deepStrictEqual((yield* guard.state).reasons, ["memory"]);
+      }),
+    ),
+  );
+
   it.effect("lets a run still in line start now after a stall pruned its waiter", () =>
     withGuard({}, (pressure, guard) =>
       Effect.gen(function* () {

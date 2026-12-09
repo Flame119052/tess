@@ -8,6 +8,7 @@ import type {
 } from "@t3tools/contracts";
 import { CALM_LOAD_GUARD_STATE } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -262,9 +263,12 @@ const make = Effect.gen(function* () {
   });
 
   yield* sample().pipe(
+    Effect.catchCauseIf(
+      (cause) => !Cause.hasInterruptsOnly(cause),
+      (cause) => Effect.logWarning("load guard sample failed", cause),
+    ),
     Effect.andThen(Effect.sleep(SAMPLE_INTERVAL)),
     Effect.forever,
-    Effect.catchCause((cause) => Effect.logWarning("load guard sampling stopped", cause)),
     Effect.forkScoped,
   );
 
