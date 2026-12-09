@@ -95,7 +95,15 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
           Effect.flatMap((target) =>
             fs.realPath(file).pipe(Effect.orElseSucceed(() => path.resolve(binDir, target))),
           ),
-          Effect.catch(() => readPosixLauncherTarget(file)),
+          Effect.catch(() =>
+            readPosixLauncherTarget(file).pipe(
+              Effect.flatMap((target) =>
+                target === undefined
+                  ? Effect.undefined
+                  : fs.realPath(target).pipe(Effect.orElseSucceed(() => target)),
+              ),
+            ),
+          ),
           Effect.option,
         );
   const owned = (target: string | undefined, launcherName: string) =>

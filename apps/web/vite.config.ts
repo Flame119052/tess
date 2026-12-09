@@ -18,6 +18,7 @@ import { cliTestFiles } from "../../scripts/lib/cli-test-files";
 import { loadRepoEnv } from "../../scripts/lib/public-config";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
+import { desktopFrontendPlugin } from "./vite/desktopFrontend";
 import { tailwindPlugins } from "./vite/tailwind";
 import { warmBundledDevPlugin } from "./vite/warmBundledDev";
 import { formatAppDisplayName, resolveWebAppStageLabel } from "./src/branding.logic";
@@ -409,6 +410,7 @@ export default defineConfig(({ command, mode }) => {
       },
     },
     assetsInclude: ["**/*.wasm"],
+<<<<<<< HEAD
     plugins: isTest
       ? // Keep route code-splitting so route-level tests do not eagerly pull every screen module.
         [tanstackRouter({ autoCodeSplitting: true })]
@@ -437,6 +439,34 @@ export default defineConfig(({ command, mode }) => {
           warmBundledDevPlugin(),
           bundledDev ? bundledDevStableNamesPlugin() : undefined,
         ],
+=======
+    plugins: [
+      bootstrapTitlePlugin(),
+      devCompressionPlugin(),
+      desktopFrontendPlugin(),
+      chunkCycleGuardPlugin(),
+      dropUnreferencedAssetsPlugin(),
+      wholeCjkFontsOnlyPlugin(),
+      builtDev
+        ? undefined
+        : thirdPartyLicensesPlugin({
+            bundleName: "web",
+            configFile: new URL("../../third-party-licenses.config.json", import.meta.url),
+            packageManifests: [
+              { bundle: "web", path: new URL("./package.json", import.meta.url) },
+              { bundle: "server", path: new URL("../server/package.json", import.meta.url) },
+              { bundle: "desktop", path: new URL("../desktop/package.json", import.meta.url) },
+            ],
+          }),
+      tanstackRouter({ autoCodeSplitting: true }),
+      // Hashes each <T> and message template before React Compiler reads the file. Builds only until generaltranslation/gt#3093: it doubles dev start, and the runtime computes the same hashes.
+      { ...gtCompiler(), apply: "build" },
+      react({ compiler: true }),
+      tailwindPlugins(bundledDev),
+      warmBundledDevPlugin(),
+      bundledDev ? bundledDevStableNamesPlugin() : undefined,
+    ],
+>>>>>>> 3f3643b93ee62e1eb509270f9c280890fb3fca96
     optimizeDeps: {
       include: [
         "@pierre/diffs",
@@ -464,6 +494,12 @@ export default defineConfig(({ command, mode }) => {
     resolve: {
       tsconfigPaths: true,
       dedupe: ["react", "react-dom"],
+    },
+    // Dev transforms default to esnext, so Safari gets `using` it cannot parse.
+    // Mirror the build's baseline-widely-available list; Oxc lowers `using` for
+    // chrome111 (its compat data has no Safari entry, so safari16.4 alone won't).
+    oxc: {
+      target: ["chrome111", "edge111", "firefox114", "safari16.4", "ios16.4"],
     },
     experimental: {
       bundledDev,

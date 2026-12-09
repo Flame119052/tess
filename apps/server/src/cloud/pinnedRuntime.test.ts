@@ -22,9 +22,11 @@ import {
   pinnedRuntimePaths,
   preferTessRuntime,
   PinnedRuntimeInstallError,
+  pointServicePathAtRuntime,
   type PinnedRuntimeProgress,
   prunePinnedRuntimes,
 } from "./pinnedRuntime.ts";
+<<<<<<< HEAD
 import { SERVICE_LAUNCHER_PROTOCOL } from "./serviceProtocol.ts";
 import { isUnpublishedRelease } from "./pinnedRuntime.ts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Exercises Windows path semantics on every test host.
@@ -33,6 +35,9 @@ import { isVersionExecutable } from "./pinnedRuntime.ts";
 import { resolveLauncherPath } from "./pinnedRuntime.ts";
 import { posixLauncherScript } from "./pinnedRuntime.ts";
 import { findPosixLauncher } from "./pinnedRuntime.ts";
+=======
+import { SERVICE_LAUNCHER_CONTEXT_ENV, SERVICE_LAUNCHER_PROTOCOL } from "./serviceProtocol.ts";
+>>>>>>> 3f3643b93ee62e1eb509270f9c280890fb3fca96
 
 const version = "1.2.3";
 const archiveName = `t3-${version}-linux-x64.tar.gz`;
@@ -677,6 +682,7 @@ it.layer(NodeServices.layer)("prunePinnedRuntimes", (it) => {
   );
 });
 
+<<<<<<< HEAD
 // NTFS reports no exec bits, and these lookups pass over files without them.
 const posixHost = HostProcess.Platform.defaultValue() !== "win32";
 
@@ -759,4 +765,24 @@ it.layer(NodeServices.layer)("launcher lookup on PATH", (it) => {
       assert.equal(yield* fs.exists(resolved.entryPath), true);
     }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
   );
+=======
+it.layer(NodeServices.layer)("pointServicePathAtRuntime", (it) => {
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "points only a service child's PATH at its own runtime",
+    () =>
+      Effect.gen(function* () {
+        const installedPath = "/home/user/.t3/runtime/versions/1.0.0:/usr/bin:/bin";
+        const service = { PATH: installedPath, [SERVICE_LAUNCHER_CONTEXT_ENV]: "{}" };
+        const foreground = { PATH: installedPath };
+        for (const environment of [service, foreground]) {
+          yield* pointServicePathAtRuntime("/home/user/.t3", "1.1.0").pipe(
+            Effect.provideService(HostProcess.Platform, "darwin"),
+            Effect.provideService(HostProcess.Environment, environment),
+          );
+        }
+        assert.equal(service.PATH, "/home/user/.t3/runtime/versions/1.1.0:/usr/bin:/bin");
+        assert.equal(foreground.PATH, installedPath);
+      }),
+  );
+>>>>>>> 3f3643b93ee62e1eb509270f9c280890fb3fca96
 });

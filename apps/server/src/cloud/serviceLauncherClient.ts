@@ -15,6 +15,7 @@ import packageJson from "../../package.json" with { type: "json" };
 import {
   generatedWindowsShimTarget,
   isVersionExecutable,
+  launcherOwnsVersionsDir,
   pinnedRuntimePaths,
   preferTessRuntime,
   pinnedRuntimeVersionsDir,
@@ -239,12 +240,25 @@ export const repointLaunchers = Effect.fn("cloud.service_launcher_client.repoint
     const realVersionsDir = yield* fs
       .realPath(versionsDir)
       .pipe(Effect.orElseSucceed(() => versionsDir));
+<<<<<<< HEAD
     const target = yield* preferTessRuntime(
       fs,
       path,
       pinnedRuntimePaths(path, input.baseDir, input.targetVersion, platform),
       platform,
     );
+=======
+    // The service does not see the installer's bin dir or PATH; the installer records its launcher.
+    const recorded = yield* fs
+      .readFileString(path.join(path.dirname(versionsDir), "launchers"))
+      .pipe(Effect.orElseSucceed(() => ""));
+    for (const launcher of recorded.split(/\r?\n/)) {
+      if (path.isAbsolute(launcher) && path.basename(launcher) === "t3") {
+        candidates.add(path.resolve(launcher));
+      }
+    }
+    const target = pinnedRuntimePaths(path, input.baseDir, input.targetVersion, platform);
+>>>>>>> 3f3643b93ee62e1eb509270f9c280890fb3fca96
     for (const launchedAs of candidates) {
       yield* Effect.scoped(
         Effect.gen(function* () {
@@ -262,9 +276,20 @@ export const repointLaunchers = Effect.fn("cloud.service_launcher_client.repoint
             ? path.resolve(path.dirname(launchedAs), linkTarget.value)
             : yield* readPosixLauncherTarget(launchedAs);
           if (current === undefined) return;
+<<<<<<< HEAD
           if (
             !isVersionExecutable(path, versionsDir, current) &&
             !isVersionExecutable(path, realVersionsDir, current)
+=======
+          // The installer may have reached the same T3 home through a symlink.
+          if (
+            !launcherOwnsVersionsDir(path, versionsDir, current) &&
+            !launcherOwnsVersionsDir(
+              path,
+              realVersionsDir,
+              yield* fs.realPath(current).pipe(Effect.orElseSucceed(() => current)),
+            )
+>>>>>>> 3f3643b93ee62e1eb509270f9c280890fb3fca96
           )
             return;
           yield* writePosixLauncher({

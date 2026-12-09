@@ -86,10 +86,22 @@ export type ConnectionHop = typeof ConnectionHop.Type;
 /** What a failed connection attempt can be attributed to. */
 export const ConnectionFailureCause = Schema.Literals([
   "clock_skew",
+<<<<<<< HEAD
   "timeout",
   "refused",
   "dns",
   "tls",
+=======
+  "session_expired",
+  "session_revoked",
+  "missing_credential",
+  "dpop_proof_rejected",
+  "not_linked",
+  "relay_error",
+  "tunnel_pending",
+  "tunnel_not_enabled",
+  "approval_pending",
+>>>>>>> 3f3643b93ee62e1eb509270f9c280890fb3fca96
 ]);
 export type ConnectionFailureCause = typeof ConnectionFailureCause.Type;
 

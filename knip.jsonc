@@ -77,6 +77,8 @@
         "ffi-rs",
         "onnxruntime-node",
         "phonemizer",
+        "koffi",
+        "speech-rule-engine",
         "transcribe-cpp",
       ],
     },

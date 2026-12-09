@@ -19,6 +19,37 @@ export function useConnectionController() {
     environmentCatalog.setEnabled,
     "environment toggle",
   );
+<<<<<<< HEAD
+=======
+  const setEnvironmentPinnedMutation = useAtomCommand(
+    environmentCatalog.setPinned,
+    "environment pin",
+  );
+  const refreshRelayEnvironments = useAtomCommand(
+    relayEnvironmentDiscovery.refresh,
+    "relay environment refresh",
+  );
+
+  const registeredIds = useMemo(
+    () => relayManagedEnvironmentIds(connectedEnvironments),
+    [connectedEnvironments],
+  );
+  const relayEnvironments = useMemo<ReadonlyArray<RelayEnvironmentView>>(
+    () =>
+      [...discovery.environments.values()].map((entry) => ({
+        environment: entry.environment,
+        availability: entry.availability,
+        status: Option.getOrNull(entry.status),
+        error: errorDisplayMessage(Option.getOrNull(entry.error), messages),
+        traceId: Option.getOrNull(entry.error)?.traceId ?? null,
+      })),
+    [discovery.environments, messages],
+  );
+  const availableRelayEnvironments = useMemo(
+    () => relayEnvironments.filter((entry) => !registeredIds.has(entry.environment.environmentId)),
+    [registeredIds, relayEnvironments],
+  );
+>>>>>>> 3f3643b93ee62e1eb509270f9c280890fb3fca96
 
   const connectPairingUrl = (pairingUrl: string, expectedEnvironmentId?: EnvironmentId) =>
     connectPairingUrlMutation({
@@ -29,13 +60,14 @@ export function useConnectionController() {
     removeEnvironmentMutation(environmentId);
   const setEnvironmentEnabled = (environmentId: EnvironmentId, enabled: boolean) =>
     setEnvironmentEnabledMutation({ environmentId, enabled });
+  const setEnvironmentPinned = (environmentId: EnvironmentId, pinned: boolean) =>
+    setEnvironmentPinnedMutation({ environmentId, pinned });
   const updateEnvironment = (
     environmentId: EnvironmentId,
-    updates: { readonly label: string; readonly displayUrl: string },
+    updates: { readonly displayUrl: string },
   ) =>
     updateBearer({
       environmentId,
-      label: updates.label,
       httpBaseUrl: updates.displayUrl,
     });
 
@@ -44,6 +76,7 @@ export function useConnectionController() {
     connectPairingUrl,
     removeEnvironment,
     setEnvironmentEnabled,
+    setEnvironmentPinned,
     updateEnvironment,
   };
 }

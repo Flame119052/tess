@@ -161,9 +161,13 @@ it.effect("reads a collected reference again once it is invalidated", () =>
           openai: source("voice#key"),
           xai: "",
           openrouter: "",
+<<<<<<< HEAD
           eleven: "",
           cartesia: "",
           inworld: "",
+=======
+          elevenlabs: "",
+>>>>>>> 3f3643b93ee62e1eb509270f9c280890fb3fca96
         },
         usageLimitSources,
         textGenerators: {},
