@@ -535,6 +535,25 @@ describe("TessEntityService", () => {
       ),
   );
 
+  it.effect("an answered refusal keeps a machine reachable only for a bounded repair window", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        cluster.network.answeredRefusals = new Set(["vps"]);
+        yield* imac.service.heartbeatNow;
+        expect(
+          (yield* imac.service.listHosts).find((host) => host.hostId === "vps")?.reachable,
+        ).toBe(true);
+        yield* imac.service.heartbeatNow;
+        yield* imac.service.heartbeatNow;
+        yield* imac.service.heartbeatNow;
+        expect(
+          (yield* imac.service.listHosts).find((host) => host.hostId === "vps")?.reachable,
+        ).toBe(false);
+      }),
+    ),
+  );
+
   it.effect("marks a machine unreachable only after repeated heartbeat misses", () =>
     withCluster((cluster) =>
       Effect.gen(function* () {

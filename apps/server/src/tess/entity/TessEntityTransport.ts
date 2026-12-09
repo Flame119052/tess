@@ -74,8 +74,8 @@ export class TessEntityTransportError extends Schema.TaggedError<
   operation: Schema.String,
   detail: Schema.String,
   /**
-   * The peer sent an HTTP response. A refusal still proves the Tailscale URL
-   * answered, so the host is reachable even when the call was not accepted.
+   * The peer sent an HTTP response. A refusal still proves the URL answered;
+   * the entity service counts it reachable only for a bounded repair window.
    */
   answered: Schema.optionalKey(Schema.Boolean),
 }) {

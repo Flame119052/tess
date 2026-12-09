@@ -209,7 +209,8 @@ export interface TessEntityServiceConfig {
   readonly hasActiveReply?: Effect.Effect<boolean>;
   /**
    * A peer answered and refused the signed heartbeat, usually because it has
-   * not learned this machine's device key yet. Best effort; the host stays reachable.
+   * not learned this machine's device key yet. Best effort repair; the host
+   * counts reachable only for a bounded window of these refusals.
    */
   readonly onPeerSignatureRefused?: (host: TessEntityHost) => Effect.Effect<void>;
 }
@@ -2183,15 +2184,19 @@ export const make = Effect.fn("TessEntityService.make")(function* (
                 config.onPeerSignatureRefused !== undefined
                   ? config.onPeerSignatureRefused(host).pipe(Effect.ignore)
                   : Effect.void;
+              // An answer proves the URL lives, but a refusal is not a working
+              // heartbeat: reachable only until the misses run out, so a peer
+              // that keeps refusing (bad key, 401/403/5xx, undecodable) goes
+              // unreachable instead of forever.
               return repair.pipe(
-                Effect.andThen(noteReached(host.hostId)),
-                Effect.andThen(
+                Effect.andThen(noteMiss(host.hostId)),
+                Effect.flatMap((misses) =>
                   update((state) => ({
                     ...state,
                     hosts: upsertHost(state.hosts, {
                       ...host,
                       lastSeenAt: self.lastSeenAt,
-                      reachable: true,
+                      reachable: misses < HEARTBEAT_MISSES_BEFORE_UNREACHABLE,
                     }),
                   })),
                 ),
