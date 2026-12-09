@@ -515,7 +515,7 @@ describe("pools", () => {
     expect(collectLimitAccounts(input)).toHaveLength(1);
   });
 
-  it("merges identical Antigravity windows read through different machine credentials", () => {
+  it("keeps identical Antigravity windows from different credentials independent", () => {
     const antigravity = ProviderDriverKind.make("antigravity");
     const windows = [
       {
@@ -575,14 +575,14 @@ describe("pools", () => {
     ]);
 
     const accounts = collectLimitAccounts(input);
-    expect(accounts).toHaveLength(1);
-    expect(accounts[0]?.environments).toEqual([
-      { environmentId: "env-a", label: "Laptop" },
-      { environmentId: "env-b", label: "omarchy" },
+    expect(accounts).toHaveLength(2);
+    expect(accounts.map((account) => account.environments)).toEqual([
+      [{ environmentId: "env-a", label: "Laptop" }],
+      [{ environmentId: "env-b", label: "omarchy" }],
     ]);
     const [pool] = collectLimitPools(accounts, now);
     expect(pool?.windows).toHaveLength(4);
-    expect(pool?.windows.every((window) => window.members.length === 1)).toBe(true);
+    expect(pool?.windows.every((window) => window.members.length === 2)).toBe(true);
   });
 
   it("labels same-named accounts by machine when their windows cannot prove one login", () => {

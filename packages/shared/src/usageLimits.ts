@@ -280,45 +280,11 @@ const nativeReport = (provider: ServerProvider): AccountReport => ({
   usageLimits: provider.usageLimits,
 });
 
-function usageWindowsIdentity(limits: ServerProviderUsageLimits | undefined): string | null {
-  // One matching percentage is weak evidence; several independently reset quotas matching exactly
-  // is how we recognize one account read through separate machine credentials.
-  if (!limits || limits.unavailable || limits.windows.length < 2) return null;
-  if (limits.windows.filter((window) => window.resetsAt !== undefined).length < 2) return null;
-  const windows = limits.windows
-    .map((window) => ({
-      id: window.id,
-      kind: window.kind,
-      ...(window.modelIds ? { modelIds: [...window.modelIds].sort() } : {}),
-      ...(window.providerIds ? { providerIds: [...window.providerIds].sort() } : {}),
-      usedPercent: window.usedPercent,
-      ...(window.resetsAt ? { resetsAt: window.resetsAt } : {}),
-      ...(window.windowDurationMins !== undefined
-        ? { windowDurationMins: window.windowDurationMins }
-        : {}),
-    }))
-    .sort((left, right) => left.id.localeCompare(right.id) || left.kind.localeCompare(right.kind));
-  return JSON.stringify(windows);
-}
-
-function identicalWindowsKey(report: AccountReport): string | null {
-  const windows = usageWindowsIdentity(report.usageLimits);
-  if (windows === null) return null;
-  return JSON.stringify([
-    report.driver,
-    report.email?.trim().toLowerCase() ?? "",
-    report.workspaceId ?? "",
-    windows,
-  ]);
-}
-
 // Include every enabled login, even unreadable workspaces.
 function accountKeyResolver(reports: Iterable<AccountReport>) {
-  const reportList = [...reports];
   const workspaces = new Map<string, Set<string>>();
   const codexWorkspaceEmails = new Map<string, Set<string>>();
-  const identicalCounts = new Map<string, number>();
-  for (const report of reportList) {
+  for (const report of reports) {
     const key = accountKey(report.driver, report.email, report.usageLimits);
     if (key && report.workspaceId) {
       workspaces.set(key, (workspaces.get(key) ?? new Set()).add(report.workspaceId));
@@ -330,14 +296,8 @@ function accountKeyResolver(reports: Iterable<AccountReport>) {
         (codexWorkspaceEmails.get(report.workspaceId) ?? new Set()).add(email),
       );
     }
-    const identicalKey = identicalWindowsKey(report);
-    if (identicalKey) {
-      identicalCounts.set(identicalKey, (identicalCounts.get(identicalKey) ?? 0) + 1);
-    }
   }
   return (report: AccountReport): string | null => {
-    const identicalKey = identicalWindowsKey(report);
-    if (identicalKey && (identicalCounts.get(identicalKey) ?? 0) > 1) return identicalKey;
     // Codex's workspace id is the ChatGPT account id from auth.json. An unauthenticated
     // machine can lack the email, so join it only to the unambiguous owner of that account id.
     if (report.driver === "codex" && report.workspaceId && !report.email?.trim()) {
