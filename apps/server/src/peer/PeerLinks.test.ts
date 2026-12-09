@@ -335,8 +335,10 @@ it.effect("lists a tailnet peer that answers after 4 seconds as reachable", () =
             const url = new URL(raw);
             if (url.hostname.endsWith(".ts.net")) {
               url.hostname = "127.0.0.1";
+              // @effect-diagnostics-next-line globalFetch:off -- The fixture rewrites a tailnet name onto the loopback peer.
               return fetch(url, init);
             }
+            // @effect-diagnostics-next-line globalFetch:off -- The fixture rewrites a tailnet name onto the loopback peer.
             return fetch(input, init);
           }),
         ),

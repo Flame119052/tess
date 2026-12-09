@@ -272,7 +272,7 @@ interface Network {
   countOfflineMerges?: () => void;
   authenticateHeartbeats?: boolean;
   /** Hosts that answer the heartbeat and refuse it, the way a peer without our device key does. */
-  readonly answeredRefusals?: Set<string>;
+  answeredRefusals?: Set<string>;
   afterLeaseVote?: (
     hostId: string,
     leaseOwnerId: string,
