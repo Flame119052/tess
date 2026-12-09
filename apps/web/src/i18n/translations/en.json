@@ -17243,6 +17243,8 @@
   "1133859d617c8eea": "CLAUDE_CONFIG_DIR path",
   "edc61db5a86061b3": "Auto-compact after",
   "7fd508716da071e1": "Compact idle threads",
+  "9be73a9db98483ce": "Create a key in OpenDesign Cloud. Tess stores it separately on this host.",
+  "9f6e89d05220881c": "Paste a model ID from OpenDesign Cloud if Tess cannot load the catalog.",
   "5c23fb5b38762b09": "GCP project",
   "fddda8ab066bb6b8": "GCP location",
   "ec1c7c1a84bb3b28": "ACP source",

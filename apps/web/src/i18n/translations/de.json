@@ -17480,6 +17480,8 @@
   "1133859d617c8eea": "CLAUDE_CONFIG_DIR-Pfad",
   "edc61db5a86061b3": "Automatisch komprimieren nach",
   "7fd508716da071e1": "Inaktive Threads komprimieren",
+  "9be73a9db98483ce": "Erstelle in OpenDesign Cloud einen Schlüssel. Tess speichert ihn separat auf diesem Rechner.",
+  "9f6e89d05220881c": "Füge eine Modell-ID aus OpenDesign Cloud ein, wenn Tess den Katalog nicht laden kann.",
   "5c23fb5b38762b09": "GCP-Projekt",
   "fddda8ab066bb6b8": "GCP-Standort",
   "ec1c7c1a84bb3b28": "ACP-Quelle",

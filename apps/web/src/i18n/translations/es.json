@@ -17434,6 +17434,8 @@
   "1133859d617c8eea": "Ruta de CLAUDE_CONFIG_DIR",
   "edc61db5a86061b3": "Compactar automáticamente tras",
   "7fd508716da071e1": "Compactar hilos inactivos",
+  "9be73a9db98483ce": "Crea una clave en OpenDesign Cloud. Tess la guarda por separado en este equipo.",
+  "9f6e89d05220881c": "Pega un ID de modelo de OpenDesign Cloud si Tess no puede cargar el catálogo.",
   "5c23fb5b38762b09": "Proyecto de GCP",
   "fddda8ab066bb6b8": "Ubicación de GCP",
   "ec1c7c1a84bb3b28": "Fuente ACP",

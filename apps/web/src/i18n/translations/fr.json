@@ -17502,6 +17502,8 @@
   "1133859d617c8eea": "Chemin CLAUDE_CONFIG_DIR",
   "edc61db5a86061b3": "Compactage automatique après",
   "7fd508716da071e1": "Compacter les fils inactifs",
+  "9be73a9db98483ce": "Créez une clé dans OpenDesign Cloud. Tess la stocke séparément sur cette machine.",
+  "9f6e89d05220881c": "Collez un identifiant de modèle OpenDesign Cloud si Tess ne parvient pas à charger le catalogue.",
   "5c23fb5b38762b09": "Projet GCP",
   "fddda8ab066bb6b8": "Région GCP",
   "ec1c7c1a84bb3b28": "Source ACP",

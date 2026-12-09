@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   DEFAULT_SERVER_SETTINGS,
+  OPENDESIGN_DRIVER_KIND,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -22,6 +23,38 @@ import {
 } from "./modelOptions";
 
 describe("mobile model options", () => {
+  it("routes OpenDesign models to their own instance alongside OpenCode", () => {
+    const config = {
+      providers: [
+        {
+          driver: "opencode",
+          displayName: "OpenCode",
+          instanceId: "opencode",
+          model: "zen/example",
+        },
+        {
+          driver: OPENDESIGN_DRIVER_KIND,
+          displayName: "OpenDesign",
+          instanceId: "opendesign_work",
+          model: "opendesign/vendor/example",
+        },
+      ].map(({ model, ...provider }) => ({
+        ...provider,
+        installed: true,
+        enabled: true,
+        auth: { status: "authenticated" },
+        models: [{ slug: model, name: "Example", isCustom: false, capabilities: null }],
+      })),
+    } as unknown as ServerConfig;
+
+    const groups = groupByProvider(buildModelOptions(config, null, undefined, null));
+    expect(groups.map(({ providerLabel }) => providerLabel)).toEqual(["OpenCode", "OpenDesign"]);
+    expect(groups[1]?.models[0]?.selection).toEqual({
+      instanceId: "opendesign_work",
+      model: "opendesign/vendor/example",
+    });
+  });
+
   it("reuses options for the same config and rebuilds them for a pushed one", () => {
     const provider = {
       instanceId: "codex",

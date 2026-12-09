@@ -19,6 +19,8 @@ export type ProviderDriverKind = typeof ProviderDriverKind.Type;
 
 export const isProviderDriverKind = Schema.is(ProviderDriverKind);
 
+export const OPENDESIGN_DRIVER_KIND = ProviderDriverKind.make("opendesign");
+
 export function nativeDriverForAcpRegistryAgent(agentId: unknown): "devin" | "mistral" | undefined {
   if (agentId === "devin") return "devin";
   if (agentId === "mistral" || agentId === "mistral-vibe") return "mistral";

@@ -6,7 +6,12 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { ProviderInstanceId, ProviderSessionId, ThreadId } from "@t3tools/contracts";
+import {
+  OPENDESIGN_DRIVER_KIND,
+  ProviderInstanceId,
+  ProviderSessionId,
+  ThreadId,
+} from "@t3tools/contracts";
 import type { OpenCodeSettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
@@ -30,7 +35,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ProviderMaintenance from "@t3tools/provider-core/server/maintenanceResolver";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
-import { OpenCodeDriver, openCodeUpdateFor } from "./driver.ts";
+import { OpenCodeDriver, OpenDesignDriver, openCodeUpdateFor } from "./driver.ts";
 import {
   OPENCODE_2_RESPONSES,
   OPENCODE_2_WORKSPACE_RESPONSES,
@@ -162,6 +167,84 @@ const makeOpenCode2ProjectInstance = (
   });
 
 it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
+  it.effect("routes an OpenDesign instance through its own OpenCode 2 server and catalog", () =>
+    Effect.gen(function* () {
+      const key = "fixture-opendesign-key";
+      const model = "vendor/fixture";
+      const url = "http://127.0.0.1:4096";
+      const replays = HttpClient.make((request) => {
+        if (request.url === "https://amr-link.open-design.ai/v1/models") {
+          assert.strictEqual(request.headers.authorization, `Bearer ${key}`);
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(request, Response.json({ data: [{ id: model }] })),
+          );
+        }
+        const path = new URL(request.url).pathname;
+        const response =
+          path === "/api/model"
+            ? Response.json({
+                location: { directory: "/work" },
+                data: [
+                  openCode2Model("opencode", "other-model", "Other model"),
+                  openCode2Model("opendesign", model, "Fixture"),
+                ],
+              })
+            : path === "/api/provider"
+              ? Response.json({ location: { directory: "/work" }, data: [] })
+              : new Response(OPENCODE_2_RESPONSES["/api/info"].body, {
+                  headers: { "content-type": "application/json" },
+                });
+        return Effect.succeed(HttpClientResponse.fromWeb(request, response));
+      });
+      let started = false;
+      const runtime = {
+        ...openCode2Runtime,
+        startOpenCodeServerProcess: (input) =>
+          Effect.gen(function* () {
+            started = true;
+            assert.strictEqual(input.environment?.OPENDESIGN_API_KEY, key);
+            assert.notInclude(input.environment?.OPENCODE_CONFIG_CONTENT ?? "", key);
+            assert.include(
+              input.environment?.OPENCODE_CONFIG_CONTENT ?? "",
+              "opendesign/vendor/fixture",
+            );
+            return {
+              url,
+              version: yield* input.verify!(url),
+              isRunning: Effect.succeed(true),
+              exitCode: Effect.never,
+            };
+          }),
+      } satisfies OpenCodeRuntime.OpenCodeRuntime["Service"];
+      const instance = yield* OpenDesignDriver.create({
+        instanceId: ProviderInstanceId.make("opendesign_test"),
+        displayName: undefined,
+        environment: [],
+        config: { ...OpenDesignDriver.defaultConfig(), apiKey: key },
+        enabled: true,
+      }).pipe(
+        Effect.provideService(HttpClient.HttpClient, replays),
+        Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, runtime),
+      );
+      const ready = yield* instance.snapshot.streamChanges.pipe(
+        Stream.filter((snapshot) => snapshot.status === "ready"),
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust("5 seconds");
+      const [snapshot] = yield* Fiber.join(ready);
+      assert.isTrue(started);
+      assert.strictEqual(instance.orchestrationAdapter.driver, OPENDESIGN_DRIVER_KIND);
+      assert.strictEqual(snapshot?.driver, OPENDESIGN_DRIVER_KIND);
+      assert.strictEqual(snapshot?.displayName, "OpenDesign");
+      assert.deepEqual(
+        snapshot?.models.map(({ slug }) => slug),
+        ["opendesign/vendor/fixture"],
+      );
+    }),
+  );
+
   it.effect("never starts a 1.x server for an OpenCode 2 instance", () =>
     Effect.gen(function* () {
       serverStarts.length = 0;

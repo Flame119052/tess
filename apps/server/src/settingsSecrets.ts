@@ -25,7 +25,7 @@ import { devinClient } from "@t3tools/provider-devin/client";
 import { kiroClient } from "@t3tools/provider-kiro/client";
 import { mistralClient } from "@t3tools/provider-mistral/client";
 import { museClient } from "@t3tools/provider-muse/client";
-import { openCodeClient } from "@t3tools/provider-opencode/client";
+import { openCodeClient, openDesignClient } from "@t3tools/provider-opencode/client";
 import { piClient } from "@t3tools/provider-pi/client";
 import {
   readSecretFieldValues,
@@ -47,6 +47,7 @@ const providerSecretFields = new Map([
     mistralClient,
     museClient,
     openCodeClient,
+    openDesignClient,
     piClient,
     acpRegistryClient,
   ].map(

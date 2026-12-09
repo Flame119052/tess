@@ -16531,6 +16531,8 @@
   "1133859d617c8eea": "CLAUDE_CONFIG_DIR 경로",
   "edc61db5a86061b3": "자동 압축 기준",
   "7fd508716da071e1": "유휴 스레드 압축",
+  "9be73a9db98483ce": "OpenDesign Cloud에서 키를 만드세요. Tess가 이 호스트에 키를 별도로 저장합니다.",
+  "9f6e89d05220881c": "Tess가 카탈로그를 불러오지 못하면 OpenDesign Cloud의 모델 ID를 붙여넣으세요.",
   "5c23fb5b38762b09": "GCP 프로젝트",
   "fddda8ab066bb6b8": "GCP 위치",
   "ec1c7c1a84bb3b28": "ACP 소스",
