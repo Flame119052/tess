@@ -148,10 +148,7 @@ const make = Effect.gen(function* () {
 
   const pruneWaiters = (now: number) => {
     for (const [runId, waiter] of waiters) {
-      if (now - waiter.lastAskedAt > WAITER_STALE_MS) {
-        waiters.delete(runId);
-        forced.delete(runId);
-      }
+      if (now - waiter.lastAskedAt > WAITER_STALE_MS) waiters.delete(runId);
     }
     for (const [runId, place] of places) {
       if (now - place.seenAt > PLACE_MEMORY_MS) {
