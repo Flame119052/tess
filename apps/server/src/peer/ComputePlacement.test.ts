@@ -1,0 +1,77 @@
+import { EnvironmentId } from "@t3tools/contracts";
+import { assert, describe, it } from "@effect/vitest";
+
+import { pickComputeEnvironment, type ComputeCandidate } from "./ComputePlacement.ts";
+
+const candidate = (overrides: Partial<ComputeCandidate>): ComputeCandidate => ({
+  environmentId: EnvironmentId.make("environment-x"),
+  label: "Box",
+  reachable: true,
+  cpuUsedPercent: 20,
+  memoryAvailableGb: 8,
+  memoryTotalGb: 16,
+  diskFreeGb: 100,
+  severePressure: false,
+  openTasks: 0,
+  hasProvider: true,
+  protectedHost: false,
+  ...overrides,
+});
+
+describe("pickComputeEnvironment", () => {
+  it("picks the least loaded eligible machine", () => {
+    const busy = candidate({
+      environmentId: EnvironmentId.make("environment-busy"),
+      label: "Busy",
+      cpuUsedPercent: 90,
+      memoryAvailableGb: 1,
+    });
+    const idle = candidate({
+      environmentId: EnvironmentId.make("environment-idle"),
+      label: "Idle",
+    });
+    assert.equal(pickComputeEnvironment([busy, idle])?.label, "Idle");
+    assert.equal(pickComputeEnvironment([idle, busy])?.label, "Idle");
+  });
+
+  it("excludes unreachable, stalling, diskless, and providerless machines", () => {
+    const good = candidate({ label: "Good" });
+    const excluded = [
+      candidate({ label: "Down", reachable: false, cpuUsedPercent: 0 }),
+      candidate({ label: "Stalling", severePressure: true, cpuUsedPercent: 0 }),
+      candidate({ label: "Full disk", diskFreeGb: 0.5, cpuUsedPercent: 0 }),
+      candidate({ label: "No provider", hasProvider: false, cpuUsedPercent: 0 }),
+      candidate({ label: "No RAM", memoryAvailableGb: 0.1, cpuUsedPercent: 0 }),
+    ];
+    assert.equal(pickComputeEnvironment([...excluded, good])?.label, "Good");
+    assert.equal(pickComputeEnvironment(excluded), null);
+    assert.equal(pickComputeEnvironment([]), null);
+  });
+
+  it("spreads work by open tasks, and protects the host machine", () => {
+    const loaded = candidate({ label: "Loaded", openTasks: 3 });
+    const free = candidate({ label: "Free" });
+    assert.equal(pickComputeEnvironment([loaded, free])?.label, "Free");
+
+    const imac = candidate({
+      label: "iMac",
+      protectedHost: true,
+      cpuUsedPercent: 0,
+      memoryAvailableGb: 64,
+      memoryTotalGb: 64,
+    });
+    const other = candidate({ label: "omarchy", cpuUsedPercent: 80 });
+    assert.equal(pickComputeEnvironment([imac, other])?.label, "omarchy");
+    assert.equal(pickComputeEnvironment([imac])?.label, "iMac");
+  });
+
+  it("weighs disk pressure and unknown CPU without excluding", () => {
+    const tightDisk = candidate({ label: "Tight", diskFreeGb: 5, cpuUsedPercent: 40 });
+    const roomy = candidate({ label: "Roomy", cpuUsedPercent: 60 });
+    assert.equal(pickComputeEnvironment([tightDisk, roomy])?.label, "Roomy");
+
+    const unknownCpu = candidate({ label: "Unknown", cpuUsedPercent: null });
+    const knownBusy = candidate({ label: "KnownBusy", cpuUsedPercent: 95 });
+    assert.equal(pickComputeEnvironment([knownBusy, unknownCpu])?.label, "Unknown");
+  });
+});

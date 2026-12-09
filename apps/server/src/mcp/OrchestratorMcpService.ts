@@ -3120,14 +3120,22 @@ const make = Effect.gen(function* () {
         input.target === undefined
           ? undefined
           : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
-      if (input.target !== undefined && environmentId !== undefined) {
+      if (
+        input.target !== undefined &&
+        (environmentId !== undefined || input.target.placement === "auto")
+      ) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        // Automatic placement picks the least-loaded linked machine; an
+        // explicit environmentId is taken as named.
+        const placed =
+          environmentId === undefined ? yield* remoteDelegation.place(scope, input) : undefined;
+        const chosenEnvironmentId = environmentId ?? placed!.environmentId;
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
           ...(title === undefined ? {} : { title }),
-          target: { ...input.target, environmentId },
+          target: { ...input.target, environmentId: chosenEnvironmentId },
         });
         return yield* input.mode === "wait"
           ? awaitTask(scope, taskId, taskId, input.timeoutMs)

@@ -52,6 +52,8 @@ import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolv
 import { forkParked } from "../serverActivation.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as ComputeService from "./ComputeService.ts";
+import { pickComputeEnvironment, type ComputeCandidate } from "./ComputePlacement.ts";
+import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
 import * as HandoffGit from "./handoff/HandoffGit.ts";
 import { AttachmentToolkit } from "../mcp/toolkits/attachment/tools.ts";
 import * as FileSystem from "effect/FileSystem";
@@ -106,6 +108,15 @@ export class RemoteDelegation extends Context.Service<
         };
       },
     ) => Effect.Effect<{ readonly taskId: NodeId }, OrchestratorMcpFailure>;
+    /**
+     * Picks a linked environment for a task that asked for automatic
+     * placement: reachable, with a usable provider, scored by free CPU,
+     * RAM and disk and by tasks already open there.
+     */
+    readonly place: (
+      scope: ThreadScope,
+      input: OrchestratorMcpDelegateTaskInput,
+    ) => Effect.Effect<{ readonly environmentId: EnvironmentId }, OrchestratorMcpFailure>;
     /**
      * A `t3_thread_send` there that started or queued a run on the thread of
      * one of this thread's tasks that has its result: like a follow-up to a
@@ -278,6 +289,101 @@ const make = Effect.gen(function* () {
     }
     return chosen.providerInstanceId;
   });
+
+  const place: RemoteDelegation["Service"]["place"] = Effect.fn("RemoteDelegation.place")(
+    function* (scope, input) {
+      yield* threads.getThreadRecords(scope.thread.threadId, []).pipe(
+        Effect.mapError(
+          () =>
+            new OrchestratorMcpFailure({
+              code: "thread_not_found",
+              message: "The calling thread was not found.",
+            }),
+        ),
+      );
+      const target = input.target ?? {};
+      const requestedInstance = target.providerInstanceId;
+      const listed = yield* links.list.pipe(
+        Effect.mapError(
+          (error) =>
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: error.message,
+            }),
+        ),
+      );
+      const open = yield* projections.getOpenRemoteDelegatedTasks.pipe(
+        Effect.orElseSucceed(() => []),
+      );
+      const openByEnvironment = new Map<string, number>();
+      for (const task of open.slice(0, 200)) {
+        const { task: read } = yield* readTask(task.parentThreadId, task.taskId).pipe(
+          Effect.orElseSucceed(() => ({ task: undefined })),
+        );
+        const env = read?.remoteChild?.environmentId;
+        if (env !== undefined) openByEnvironment.set(env, (openByEnvironment.get(env) ?? 0) + 1);
+      }
+      const candidates: Array<ComputeCandidate> = [];
+      for (const link of listed) {
+        const environmentId = link.environmentId;
+        const openTasks = openByEnvironment.get(environmentId) ?? 0;
+        const machine = yield* forwarding
+          .call(scope, EnvironmentToolkit.tools.t3_environment_read, environmentId, {})
+          .pipe(Effect.option);
+        const { providers } = yield* forwarding
+          .call(scope, RemoteCapabilitiesTool, environmentId, {})
+          .pipe(Effect.orElseSucceed(() => ({ providers: [] as never })));
+        const hasProvider = providers.some(
+          (provider) =>
+            provider.canRunChildTask &&
+            (requestedInstance !== undefined
+              ? provider.providerInstanceId === requestedInstance
+              : target.driverKind !== undefined
+                ? provider.driverKind === target.driverKind &&
+                  (target.model === undefined ||
+                    provider.models.some((model) => model.id === target.model))
+                : // No driver or instance named: delegation inherits as-is and
+                  // the remote validates, so any child-capable provider there
+                  // makes the machine placeable.
+                  true),
+        );
+        const read = Option.isSome(machine) ? machine.value.machine : undefined;
+        candidates.push({
+          environmentId,
+          label: link.label,
+          reachable: link.status === "reachable",
+          cpuUsedPercent: read?.cpuUsedPercent ?? null,
+          // Unknown machine load (an older peer) excludes nothing.
+          memoryAvailableGb: read?.memoryAvailableGb ?? 1,
+          memoryTotalGb: read?.memoryTotalGb ?? 0,
+          diskFreeGb: read?.diskFreeGb ?? null,
+          severePressure:
+            read?.pressure.memory === "severe" ||
+            read?.pressure.cpu === "severe" ||
+            read?.pressure.io === "severe" ||
+            read?.pressure.disk === "severe",
+          openTasks,
+          hasProvider,
+          protectedHost: /imac/i.test(link.label),
+        });
+      }
+      const picked = pickComputeEnvironment(candidates);
+      if (picked === null) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `No linked machine can take this task now. Linked: ${
+            candidates
+              .map(
+                (candidate) =>
+                  `${candidate.label} (${candidate.reachable ? "reachable" : "not answering"}${candidate.hasProvider ? "" : ", no usable provider"})`,
+              )
+              .join(", ") || "none"
+          }. Link a machine with t3_environment_link, or name target.environmentId.`,
+        });
+      }
+      return { environmentId: picked.environmentId };
+    },
+  );
 
   const delegate: RemoteDelegation["Service"]["delegate"] = Effect.fn("RemoteDelegation.delegate")(
     function* (scope, input) {
@@ -1316,7 +1422,7 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.ignoreCause({ log: true })),
     );
 
-  return RemoteDelegation.of({ delegate, followUp, cancel, runStatus, start });
+  return RemoteDelegation.of({ delegate, place, followUp, cancel, runStatus, start });
 });
 
 /** A defect, logged, as a failure, so a retry covers it. */

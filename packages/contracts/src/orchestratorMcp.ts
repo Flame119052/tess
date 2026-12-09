@@ -128,6 +128,12 @@ export const OrchestratorMcpTarget = Schema.Struct({
         "With `environmentId`: its project to run in. Default: the one with this project's repository.",
     }),
   ),
+  placement: Schema.optional(
+    Schema.Literal("auto").annotate({
+      description:
+        "Pick the linked machine by reachability, free CPU, RAM and disk, and signed-in providers, spreading work so none piles up; the iMac host gets the least. Omit `environmentId` with it.",
+    }),
+  ),
 });
 export type OrchestratorMcpTarget = typeof OrchestratorMcpTarget.Type;
 
