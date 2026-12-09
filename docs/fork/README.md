@@ -25,9 +25,16 @@ merge, open a PR or ship. Ask first only for:
 1. **Your own checkout, made from local `main`.** Never edit `~/Developer/t3code`: other agents commit there. `tess-ship` itself reads and writes only that repo's `main` ref, never its files.
    - If T3 already put you in a worktree, check it is on `main`: `git merge-base --is-ancestor main HEAD`, or rebase it
      onto `main`.
-   - Otherwise make one:
-     `git -C ~/Developer/t3code worktree add /Volumes/DellSSD/t3code/<slug> -b fix/<slug> main`
-   - The internal disk is nearly full. Worktrees live on `/Volumes/DellSSD`; the build happens on GitHub.
+   - Otherwise make one on a disk that is not DellSSD:
+     `git -C ~/Developer/t3code worktree add ~/.tess/worktrees/manual/<slug> -b fix/<slug> main`
+     Tess-created worktrees already default to the local worktrees directory
+     (`worktreesDirectory` is unset). Never point `worktreesDirectory` or a manual worktree
+     at `/Volumes/DellSSD`: the sparsebundle is being retired (see
+     [dellssd-migration.md](dellssd-migration.md)).
+   - Check free space first (`df -h ~`). The internal disk is tight and omarchy (the Dell
+     itself, over `ssh omarchy`) had only about 9.5 GiB free when this was written, so a big
+     worktree belongs on the worker that runs it, via the parent's dispatch, not on DellSSD.
+     The build happens on GitHub.
 2. **Install.** Run `vp i`. If `.t3/setup-running` names a live process, wait for it instead.
 3. **Reproduce it first.** Get a failing test, a log line or a screenshot of the bug. If you can't reproduce it, say so
    and say what you found.

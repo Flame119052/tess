@@ -1,5 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- the integration fixture checks the chromium executable exists synchronously before building the test layer.
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -11,7 +13,10 @@ import { TessBrowserService, layer as tessBrowserLayer } from "./TessBrowserServ
 
 const executable =
   process.env.TESS_CHROMIUM ??
-  "/Volumes/DellSSD/ms-playwright/chromium_headless_shell-1148/chrome-mac/headless_shell";
+  NodePath.join(
+    NodeOS.homedir(),
+    "Library/Caches/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-mac-arm64/chrome-headless-shell",
+  );
 
 const layerConfig = ServerConfig.layerTest(process.cwd(), {
   prefix: "t3-tess-browser-service-",
