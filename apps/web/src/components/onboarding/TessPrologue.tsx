@@ -51,12 +51,14 @@ import { useEnvironmentScope, usePreparedConnection } from "../../state/session"
 import { PermissionChecklist } from "../permissions/PermissionChecklist";
 import { SettingsAppPicker } from "../settings/SettingsAppPicker";
 import { TESS_SCORE_TIMELINE, scoreFrame, scheduleTessScore, markTessPrologueSeen } from "./tessScore";
+import { VoiceDownloadSetup } from "./TessVoiceDownloadSetup";
 
 const PROLOGUE_STEP_KEY = "tess:prologue-step";
 
 type SetupStepId =
   | "you"
   | "privacy"
+  | "voice-download"
   | "voice"
   | "providers"
   | "tailscale"
@@ -66,6 +68,7 @@ type SetupStepId =
 
 const SETUP_STEPS: ReadonlyArray<{ id: SetupStepId }> = [
   { id: "you" },
+  { id: "voice-download" },
   { id: "voice" },
   { id: "providers" },
   { id: "tailscale" },
@@ -750,28 +753,34 @@ function StepShell({
 }) {
   const gt = useGT();
   const tess = useTessVoice();
-  const titleFor = (id: SetupStepId) =>
-    id === "you"
-      ? gt`Let's make this feel like you.`
-      : id === "privacy"
-        ? gt`What should stay just yours?`
-        : id === "voice"
-          ? gt`How shall we talk?`
-          : id === "providers"
-            ? gt`Who shall I work with?`
-            : id === "tailscale"
-              ? gt`May I meet your other computers?`
-              : id === "computers"
-                ? gt`Where shall we work together?`
-                : id === "permissions"
-                  ? gt`You decide how far I can reach.`
-                  : gt`I'll be here when you need me.`;
+  const titleFor = (id: SetupStepId) => {
+    switch (id) {
+      case "you":
+        return gt`Let's make this feel like you.`;
+      case "privacy":
+        return gt`What should stay just yours?`;
+      case "voice-download":
+        return gt`Shall we give Tess her voice?`;
+      case "voice":
+        return gt`How shall we talk?`;
+      case "providers":
+        return gt`Who shall I work with?`;
+      case "tailscale":
+        return gt`May I meet your other computers?`;
+      case "computers":
+        return gt`Where shall we work together?`;
+      case "permissions":
+        return gt`You decide how far I can reach.`;
+      case "finish":
+        return gt`I'll be here when you need me.`;
+    }
+  };
   const title = titleFor(step.id);
   const previous = SETUP_STEPS.slice(Math.max(0, index - 2), index).map((item) => titleFor(item.id));
   const scene =
     step.id === "privacy"
       ? 3
-      : step.id === "voice"
+      : step.id === "voice" || step.id === "voice-download"
         ? 2
         : step.id === "providers"
           ? 6
@@ -1779,6 +1788,7 @@ export function TessPrologue({ onDone }: { readonly onDone: () => void }) {
         >
           {step.id === "you" ? <YouSetup /> : null}
           {step.id === "privacy" ? <PrivacySetup /> : null}
+          {step.id === "voice-download" ? <VoiceDownloadSetup /> : null}
           {step.id === "voice" ? <VoiceSetup /> : null}
           {step.id === "providers" ? <ProvidersSetup /> : null}
           {step.id === "tailscale" ? (
