@@ -161,11 +161,11 @@ jobs:
         run: |
           gh label create upstream-sync --color 1d76db --description "Automated sync from pingdotgg/t3code" --force
           date_tag="${SYNC_BRANCH#sync/upstream-}"
-          title="chore(sync): upstream merge conflicts (${date_tag})"
+          title="chore(sync): upstream merge conflicts"
 
           body_file="/tmp/conflict-issue.md"
           {
-            echo "Daily sync from \`pingdotgg/t3code@main\` (\`${UPSTREAM_SHA}\`, **${COMMIT_COUNT}** commit(s)) hit merge conflicts. \`main\` was not modified."
+            echo "Last checked ${date_tag}. Daily sync from \`pingdotgg/t3code@main\` (\`${UPSTREAM_SHA}\`, **${COMMIT_COUNT}** commit(s)) hit merge conflicts. \`main\` was not modified."
             echo ""
             echo "### Conflicting files"
             echo '```text'
