@@ -827,6 +827,59 @@ run_download_release_asset_case() {
 }
 
 
+run_dellssd_at_risk_case() {
+  local name="dellssd-at-risk-blocks-remote-backed-work-before-git"
+  local root="$TEST_ROOT/$name"
+  mkdir -p "$root/home/.dellssd"
+  : >"$root/home/.dellssd/da-wedged"
+  make_bundle "$root/apps/Tess (Nightly).app" "1.0.0" "codes.tess.app" "Tess (Nightly)"
+
+  # git_main is stubbed to record calls: a wedged DellSSD must refuse before any of them run,
+  # and the installed bundle (the running session's app) must be left exactly as it was.
+  if HOME="$root/home" GIT_CALLS="$root/git-calls" /bin/zsh -c '
+    source "$1"
+    APP="$2"
+    git_main() { print -r -- "$*" >>"$GIT_CALLS"; return 1; }
+    main merge feat/nothing
+  ' zsh "$SCRIPT" "$root/apps/Tess (Nightly).app" >"$root/output" 2>&1; then
+    case_failed "$root" "$name" "merge started work while DellSSD was at risk"
+    return 1
+  fi
+  [[ "$(cat "$root/output")" == *"DellSSD is at risk"* ]] ||
+    { case_failed "$root" "$name" "merge did not name the DellSSD risk"; return 1; }
+  [[ ! -e "$root/git-calls" ]] ||
+    { case_failed "$root" "$name" "git ran on the checkout before the guard refused: $(cat "$root/git-calls")"; return 1; }
+  [[ "$(plist_value "$root/apps/Tess (Nightly).app" CFBundleShortVersionString)" == 1.0.0 ]] ||
+    { case_failed "$root" "$name" "the installed bundle changed while DellSSD was at risk"; return 1; }
+
+  # The launchd check waits the wedge out quietly instead of failing every five minutes.
+  if ! HOME="$root/home" GIT_CALLS="$root/git-calls-check" /bin/zsh -c '
+    source "$1"
+    git_main() { print -r -- "$*" >>"$GIT_CALLS"; return 1; }
+    main check
+  ' zsh "$SCRIPT" >"$root/output-check" 2>&1; then
+    case_failed "$root" "$name" "check failed instead of waiting out the wedge"
+    return 1
+  fi
+  [[ "$(cat "$root/output-check")" == *"skipping this check"* ]] ||
+    { case_failed "$root" "$name" "check did not say it was skipping"; return 1; }
+  [[ ! -e "$root/git-calls-check" ]] ||
+    { case_failed "$root" "$name" "check ran git while DellSSD was at risk"; return 1; }
+
+  # The legacy shim installs tess-ship by reading the checkout; it must refuse that read too.
+  local shim="${SELF_TEST:h}/t3-ship"
+  if HOME="$root/home" TESS_SHIP_REPO_DIR="$root/no-repo" /bin/zsh "$shim" hold >"$root/output-shim" 2>&1; then
+    case_failed "$root" "$name" "the shim installed tess-ship from the checkout while DellSSD was at risk"
+    return 1
+  fi
+  [[ "$(cat "$root/output-shim")" == *"DellSSD is at risk"* ]] ||
+    { case_failed "$root" "$name" "the shim refusal did not name the DellSSD risk"; return 1; }
+  [[ ! -e "$root/home/.local/bin/tess-ship" ]] ||
+    { case_failed "$root" "$name" "the shim installed tess-ship while DellSSD was at risk"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
 run_userdata_resolution_case() {
   local name="tess-ship-userdata-resolves-either-home"
   local root="$TEST_ROOT/$name"
@@ -880,5 +933,6 @@ run_state_env_case || failed=1
 run_newest_release_assets_case || failed=1
 run_download_release_asset_case || failed=1
 run_userdata_resolution_case || failed=1
+run_dellssd_at_risk_case || failed=1
 
 exit "$failed"

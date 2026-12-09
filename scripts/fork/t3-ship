@@ -8,6 +8,11 @@ REPO_DIR="${TESS_SHIP_REPO_DIR:-/Users/krishay/Developer/t3code}"
 BIN="$HOME/.local/bin/tess-ship"
 
 if [[ ! -e "$BIN" ]]; then
+  # Reading the checkout to install tess-ship is remote-backed work: refuse it while DellSSD is wedged.
+  if [[ "${TESS_SHIP_DELLSSD_AT_RISK:-0}" == 1 || -e "$HOME/.dellssd/da-wedged" ]]; then
+    print -ru2 -- "t3-ship: DellSSD is at risk (blocked I/O); refusing to read $REPO_DIR to install tess-ship. Nothing was started."
+    exit 1
+  fi
   /bin/mkdir -p "${BIN:h}"
   if ! git -C "$REPO_DIR" show refs/heads/main:scripts/fork/tess-ship >"$BIN.new" 2>/dev/null; then
     rm -f "$BIN.new"
