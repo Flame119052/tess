@@ -16,10 +16,35 @@ export function humanizeKey(value: string): string {
 }
 
 const TITLE_WORD = /^[a-z][a-z0-9]*$/;
+const BUILD_STAMP = /(?:[-@])(?:20\d{6}|20\d{2}-\d{2}-\d{2}(?:-v\d+)?)$/;
+
+/** "llama3.2" -> "Llama 3.2", so a family name reads the way it sounds. */
+function familyWords(value: string): string {
+  return value
+    .replace(/([a-z])(\d)/gi, "$1 $2")
+    .split(/[-_\s]+/)
+    .filter((part) => part.length > 0)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+/** "7b-instruct" -> "7B Instruct": a size keeps its short form, the rest reads as words. */
+function tagWords(value: string): string {
+  return value
+    .split(/[-_]+/)
+    .filter((part) => part.length > 0)
+    .map((part) =>
+      /^\d+[a-z]$/.test(part)
+        ? part.slice(0, -1) + part.slice(-1).toUpperCase()
+        : part.charAt(0).toUpperCase() + part.slice(1),
+    )
+    .join(" ");
+}
 
 /**
  * A model id as a person would say it. A name the server sent wins; known families are formatted
- * by the shared helper; anything else keeps its own words with the dashes taken out.
+ * by the shared helper; local ids lose their tag; anything else keeps its own words with the
+ * dashes taken out.
  */
 export function friendlyModelName(
   id: string,
@@ -27,10 +52,18 @@ export function friendlyModelName(
 ): string {
   const named = known.find((model) => model.id === id)?.name.trim();
   if (named && named !== id) return named;
-  const formatted = formatModelSlugName(id);
-  if (formatted !== id) return formatted.replace(/-([A-Z][a-z])/g, " $1");
-  if (!/^[a-z0-9][a-z0-9.\-_]*$/.test(id) || !/[-_]/.test(id)) return id;
-  const parts = id.split(/[-_]/).filter((part) => part.length > 0);
+  // Download stamps (`-20250929`, `-2025-09-29`) belong to the artifact, not the model's name.
+  const base = id.replace(BUILD_STAMP, "") || id;
+  const formatted = formatModelSlugName(base);
+  if (formatted !== base) return formatted.replace(/-([A-Z][a-z])/g, " $1");
+  const colon = base.indexOf(":");
+  if (colon > 0 && !base.slice(0, colon).includes("/")) {
+    const tag = base.slice(colon + 1);
+    const family = familyWords(base.slice(0, colon));
+    return tag.length === 0 || tag === "latest" ? family : `${family} ${tagWords(tag)}`;
+  }
+  if (!/^[a-z0-9][a-z0-9.\-_]*$/.test(base) || !/[-_]/.test(base)) return base;
+  const parts = base.split(/[-_]/).filter((part) => part.length > 0);
   const words: string[] = [];
   for (const part of parts) {
     const previous = words.at(-1);
@@ -115,6 +148,20 @@ export function friendlyMachineName(
     default:
       return labels.fallback;
   }
+}
+
+const SNAKE_WORD = /\b[a-z0-9]+(?:_[a-z0-9]+)+\b/g;
+const REASON_PREFIX = /^[a-z0-9]+(?:_[a-z0-9]+)+:\s*/;
+const BOOLEAN_TAIL = /:\s*(?:true|false)\b/g;
+
+/** A server-written audit line in plain words: no `snake_case`, no `: true`, no reason codes. */
+export function plainAuditDetail(detail: string): string {
+  return detail
+    .replace(REASON_PREFIX, "")
+    .replace(SNAKE_WORD, (word) => humanizeKey(word).toLowerCase())
+    .replace(BOOLEAN_TAIL, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
 }
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;

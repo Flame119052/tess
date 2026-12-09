@@ -19,9 +19,11 @@ import { Switch } from "../ui/switch";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { TessCallerDevicesSection } from "./TessCallerDevicesSection";
-import { formatWhen, friendlyMachineName, humanizeKey } from "./tessFriendly";
+import { formatWhen, friendlyMachineName, humanizeKey, plainAuditDetail } from "./tessFriendly";
 
 const jsonHeaders = { "content-type": "application/json" };
+/** A refusal without a sentence arrives as a code; those read as a plain line. */
+const LOOKS_LIKE_CODE = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
 const post = async (path: string, body: unknown) => {
   const response = await fetch(path, {
     method: "POST",
@@ -359,7 +361,7 @@ export function TessMachinesSettings() {
       </div>
       {error ? (
         <div className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm">
-          {error}
+          {LOOKS_LIKE_CODE.test(error) ? gt`Something went wrong. Try again.` : error}
         </div>
       ) : null}
 
@@ -480,14 +482,17 @@ export function TessMachinesSettings() {
                   {pinned ? <T>Unpin</T> : <T>Pin here</T>}
                 </Button>
               </div>
-              {host.machineSetup?.detail ? (
-                <p className="text-xs text-muted-foreground">{host.machineSetup.detail}</p>
+              {host.machineSetup?.detail && !ready ? (
+                <p className="text-xs text-muted-foreground">
+                  <T>Setup isn't finished. Details has the reason.</T>
+                </p>
               ) : null}
               <details className="group text-xs text-muted-foreground">
                 <summary className="cursor-pointer select-none outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
                   <T>Details</T>
                 </summary>
                 <div className="mt-2 space-y-2 rounded-lg bg-muted/40 p-3">
+                  {host.machineSetup?.detail ? <p>{host.machineSetup.detail}</p> : null}
                   <div className="flex flex-wrap gap-x-4 gap-y-1">
                     <span>
                       <T>Processor</T>:{" "}
