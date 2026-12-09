@@ -8,7 +8,7 @@ import * as Schema from "effect/Schema";
 /** Shown where a credential cannot be copied onto this machine. */
 export const SIGN_IN_ON_THIS_MACHINE = "Sign in on this machine";
 
-const UNSAFE_NAME = /refresh|cookie|keychain|session/i;
+const SENSITIVE_NAME = /token|secret|password|auth|key|credential|cookie|session|refresh|keychain/i;
 const API_KEY_NAME = /(^|_)API_KEY$/i;
 const KEPT_CONFIG_KEYS = new Set(["model", "modelId", "modelSelection"]);
 
@@ -28,9 +28,16 @@ const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
 const keepVariable = (
   variable: ProviderInstanceEnvironmentVariable,
 ): { readonly keep: boolean; readonly signIn: boolean } => {
-  if (UNSAFE_NAME.test(variable.name)) return { keep: false, signIn: true };
-  const secret = typeof variable.value !== "string";
-  if (secret && !API_KEY_NAME.test(variable.name)) return { keep: false, signIn: true };
+  if (typeof variable.value !== "string") {
+    // A secret reference: the value itself never leaves the host.
+    if (!API_KEY_NAME.test(variable.name)) return { keep: false, signIn: true };
+    // The reference is kept, but it resolves empty here until the person signs in.
+    return { keep: true, signIn: true };
+  }
+  // Fail closed: a literal follows only when clearly non-sensitive.
+  if (variable.sensitive || SENSITIVE_NAME.test(variable.name)) {
+    return { keep: false, signIn: true };
+  }
   return { keep: true, signIn: false };
 };
 
@@ -39,7 +46,7 @@ const safeConfig = (config: unknown): { readonly config: unknown; readonly signI
   const kept: Record<string, unknown> = {};
   let signIn = false;
   for (const [key, value] of Object.entries(config)) {
-    if (UNSAFE_NAME.test(key)) {
+    if (SENSITIVE_NAME.test(key)) {
       signIn = true;
       continue;
     }
@@ -50,7 +57,10 @@ const safeConfig = (config: unknown): { readonly config: unknown; readonly signI
 
 const decodeInstances = Schema.decodeUnknownSync(ProviderInstanceConfigMap);
 
-/** Host providers this machine may keep. API-key references stay; refresh tokens do not. */
+/**
+ * Host providers this machine may keep. API-key references stay but are flagged
+ * for sign-in here; every other credential, literal or referenced, does not follow.
+ */
 export const followHostProviders = (
   host: ProviderInstanceConfigMap,
   overrides: Readonly<Record<string, ProviderFollowOverride>> = {},
