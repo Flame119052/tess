@@ -279,6 +279,7 @@ import * as TessPrivacyService from "./TessPrivacyService.ts";
 import * as TessEntityAuthServiceModule from "./entity/TessEntityAuthService.ts";
 import * as TessEntityServiceModule from "./entity/TessEntityService.ts";
 import * as TessEntityTransportModule from "./entity/TessEntityTransport.ts";
+import * as GitHubAppBroker from "../github/GitHubAppBroker.ts";
 import * as TessMachineSetupServiceModule from "./TessMachineSetupService.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TtsService from "../speech/TtsService.ts";
@@ -2283,6 +2284,7 @@ const entityHostApprovalRoute = (
       if (body === undefined) return invalidBody("invalid_request");
       const machineSetup = yield* TessMachineSetupServiceModule.TessMachineSetupService;
       const transport = yield* TessEntityTransportModule.TessEntityTransport;
+      const githubApp = yield* GitHubAppBroker.GitHubAppBroker;
       const status = yield* entity.getStatus;
       const target = status.hosts.find((host) => host.hostId === body.hostId);
       if (target === undefined) {
@@ -2304,7 +2306,22 @@ const entityHostApprovalRoute = (
       return yield* setupEffect.pipe(
         Effect.flatMap((setup) => {
           const host = { ...target, machineSetup: setup };
-          return entity.registerHost(host).pipe(Effect.as({ host }));
+          const environmentId = host.environmentId;
+          return entity.registerHost(host).pipe(
+            Effect.tap(() =>
+              environmentId === null
+                ? Effect.void
+                : (approved
+                    ? githubApp.allow(environmentId)
+                    : githubApp.revoke(environmentId)
+                  ).pipe(
+                    Effect.catch(() =>
+                      Effect.logWarning("The GitHub App grant for this machine was not updated."),
+                    ),
+                  ),
+            ),
+            Effect.as({ host }),
+          );
         }),
         Effect.map((response) => HttpServerResponse.jsonUnsafe(response, { headers: NO_STORE })),
         Effect.catch((error) => {
