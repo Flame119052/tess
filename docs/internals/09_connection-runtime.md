@@ -18,6 +18,12 @@ consume the runtime. Keeping retry and session ownership here prevents competing
   wins. On mobile, a passed probe also keeps
   shell and thread subscriptions as they are: a socket that answers it has delivered every earlier
   update.
+- How long silence counts as dead depends on the route. A loopback server that is dead closes its
+  socket at once, so silence there means a busy host (a server on a memory-starved Mac stalls for
+  tens of seconds, and its heartbeat stalls with it). Loopback therefore waits minutes before a
+  ping or probe timeout replaces the socket; a remote route, whose silence can be a lost network,
+  keeps the short limits. Reconnecting a slow host only adds sockets and work to a machine that is
+  already struggling.
 - Android stops JS timers while the app is in the background (iOS runs them only during its short
   background grace). Pings, debounces, and periodic checks go quiet there, so anything that must
   reach a host as the app backgrounds is sent from the AppState event, not behind a timer.

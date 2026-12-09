@@ -8,6 +8,4 @@ type RpcClientFactory = typeof makeWsRpcProtocolClient;
 export type WsRpcProtocolClient =
   RpcClientFactory extends Effect.Effect<infer Client, any, any> ? Client : never;
 
-// A server busy for a few seconds stops answering pings. Allow 15 seconds
-// without any frame before dropping the socket.
-export const PING_TIMEOUT = "15 seconds";
+export { LOOPBACK_PING_TIMEOUT, PING_TIMEOUT } from "./pingTimeouts.ts";

@@ -1,0 +1,67 @@
+import * as Schema from "effect/Schema";
+
+import { NonNegativeInt, RunId, ThreadId } from "./baseSchemas.ts";
+
+/** How hard the machine is pressed, as far as starting new agent work is concerned. */
+export const LoadGuardLevel = Schema.Literals(["calm", "elevated", "severe"]);
+export type LoadGuardLevel = typeof LoadGuardLevel.Type;
+
+export const LoadGuardReason = Schema.Literals([
+  "memory",
+  "cpu",
+  "io",
+  "swap",
+  "eventLoop",
+  "disk",
+]);
+export type LoadGuardReason = typeof LoadGuardReason.Type;
+
+/** A run that has not started because the machine is busy. */
+export const LoadGuardHeldRun = Schema.Struct({
+  threadId: ThreadId,
+  runId: RunId,
+  /** Server epoch milliseconds when it began waiting. */
+  since: NonNegativeInt,
+  /** What was busiest when it began waiting. */
+  reason: LoadGuardReason,
+});
+export type LoadGuardHeldRun = typeof LoadGuardHeldRun.Type;
+
+export const LoadGuardState = Schema.Struct({
+  enabled: Schema.Boolean,
+  level: LoadGuardLevel,
+  /** What is pressing the machine now, busiest first. */
+  reasons: Schema.Array(LoadGuardReason),
+  /** Waiting runs, oldest first. */
+  held: Schema.Array(LoadGuardHeldRun),
+});
+export type LoadGuardState = typeof LoadGuardState.Type;
+
+export const CALM_LOAD_GUARD_STATE: LoadGuardState = {
+  enabled: true,
+  level: "calm",
+  reasons: [],
+  held: [],
+};
+
+/** Nothing to show: not pressed, nothing waiting. Clients hold no state for it. */
+export function isIdleLoadGuardState(state: LoadGuardState): boolean {
+  return state.held.length === 0 && (state.level === "calm" || !state.enabled);
+}
+
+/** Where a waiting run shows up: the thread that owns it. */
+export function loadGuardHeldRun(
+  state: LoadGuardState | undefined,
+  threadId: ThreadId,
+): LoadGuardHeldRun | undefined {
+  return state?.held.find((held) => held.threadId === threadId);
+}
+
+export const LoadGuardStartNowInput = Schema.Struct({ runId: RunId });
+export type LoadGuardStartNowInput = typeof LoadGuardStartNowInput.Type;
+
+export const LoadGuardStartNowResult = Schema.Struct({
+  /** False when the run was not waiting, because it already started or ended. */
+  released: Schema.Boolean,
+});
+export type LoadGuardStartNowResult = typeof LoadGuardStartNowResult.Type;

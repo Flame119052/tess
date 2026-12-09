@@ -1463,6 +1463,43 @@ export const StorageCleanupSettings = Schema.Struct({
 });
 export type StorageCleanupSettings = typeof StorageCleanupSettings.Type;
 
+/**
+ * When this machine is too busy, new runs wait in a queue instead of starting. Running turns are
+ * never touched. `pauseAt: "elevated"` waits at the first sign of pressure; `"severe"` only when
+ * the machine is struggling, with new runs trickling in one per `startSpacingSeconds` before then.
+ */
+export const LoadGuardSettings = Schema.Struct({
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  pauseAt: Schema.Literals(["elevated", "severe"]).pipe(
+    Schema.withDecodingDefault(Effect.succeed("severe" as const)),
+  ),
+  /** Gap between runs released from the queue, and between starts while pressure is elevated. */
+  startSpacingSeconds: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 600 })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(45)),
+  ),
+  /** A run waits this long at most; 0 waits as long as the machine stays busy. */
+  maxWaitMinutes: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 240 })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(20)),
+  ),
+  /** Sustained load average per core at which CPU pressure counts as elevated. */
+  cpuLoadElevatedRatio: Schema.Number.check(Schema.isBetween({ minimum: 0.25, maximum: 64 })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(2)),
+  ),
+  /** Sustained load average per core at which CPU pressure counts as severe. */
+  cpuLoadSevereRatio: Schema.Number.check(Schema.isBetween({ minimum: 0.25, maximum: 64 })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(4)),
+  ),
+  /** Free disk on the data volume below which disk pressure counts as elevated. */
+  diskFreeElevatedGiB: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(20)),
+  ),
+  /** Free disk on the data volume below which disk pressure counts as severe. */
+  diskFreeSevereGiB: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(8)),
+  ),
+});
+export type LoadGuardSettings = typeof LoadGuardSettings.Type;
+
 export const DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT = 500;
 export const MAX_WORKFLOW_SKIPPED_RUNS_KEPT = 10_000;
 const WorkflowSkippedRunsKept = Schema.Int.check(
@@ -1620,6 +1657,10 @@ export const ServerSettings = Schema.Struct({
   worktreeCleanup: WorktreeCleanup.pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   storageCleanup: StorageCleanupSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(Schema.decodeSync(StorageCleanupSettings)({}))),
+  ),
+
+  loadGuard: LoadGuardSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(Schema.decodeSync(LoadGuardSettings)({}))),
   ),
 
   worktreesDirectory: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
@@ -2188,6 +2229,30 @@ export const ServerSettingsPatch = Schema.Struct({
       worktreeUnchanged: Schema.optionalKey(Schema.Boolean),
       browserArtifactsAfterDays: Schema.optionalKey(StorageRetentionDays),
       logsAfterDays: Schema.optionalKey(StorageRetentionDays),
+    }),
+  ),
+  loadGuard: Schema.optionalKey(
+    Schema.Struct({
+      enabled: Schema.optionalKey(Schema.Boolean),
+      pauseAt: Schema.optionalKey(Schema.Literals(["elevated", "severe"])),
+      startSpacingSeconds: Schema.optionalKey(
+        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 600 })),
+      ),
+      maxWaitMinutes: Schema.optionalKey(
+        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 240 })),
+      ),
+      cpuLoadElevatedRatio: Schema.optionalKey(
+        Schema.Number.check(Schema.isBetween({ minimum: 0.25, maximum: 64 })),
+      ),
+      cpuLoadSevereRatio: Schema.optionalKey(
+        Schema.Number.check(Schema.isBetween({ minimum: 0.25, maximum: 64 })),
+      ),
+      diskFreeElevatedGiB: Schema.optionalKey(
+        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 })),
+      ),
+      diskFreeSevereGiB: Schema.optionalKey(
+        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 })),
+      ),
     }),
   ),
   worktreesDirectory: Schema.optionalKey(TrimmedString),

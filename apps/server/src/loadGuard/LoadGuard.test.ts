@@ -1,0 +1,400 @@
+import { assert, describe, it } from "@effect/vitest";
+import {
+  CALM_HOST_PRESSURE,
+  RunId,
+  ThreadId,
+  type HostPressure,
+  type ServerSettings as ServerSettingsValue,
+} from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import type { DeepPartial } from "@t3tools/shared/Struct";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import { ChildProcessSpawner } from "effect/process";
+
+import * as HostResources from "../resourceTelemetry/HostResources.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as LoadGuard from "./LoadGuard.ts";
+
+const SEVERE_MEMORY: HostPressure = { ...CALM_HOST_PRESSURE, memory: "severe" };
+const first = { threadId: ThreadId.make("thread:first"), runId: RunId.make("run:first") };
+const second = { threadId: ThreadId.make("thread:second"), runId: RunId.make("run:second") };
+
+interface LoadSample {
+  readonly loadPerCpu: number | null;
+  readonly cpuIdle: number | null;
+}
+
+const withGuard = <A, E>(
+  settings: DeepPartial<ServerSettingsValue>,
+  use: (
+    pressure: Ref.Ref<HostPressure>,
+    guard: LoadGuard.LoadGuardService,
+    loadSample: Ref.Ref<LoadSample>,
+    failReads: Ref.Ref<boolean>,
+  ) => Effect.Effect<A, E>,
+) =>
+  Effect.gen(function* () {
+    const pressure = yield* Ref.make<HostPressure>(CALM_HOST_PRESSURE);
+    const loadSample = yield* Ref.make<LoadSample>({ loadPerCpu: 0, cpuIdle: 1 });
+    const failReads = yield* Ref.make(false);
+    const layer = LoadGuard.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(HostResources.HostResources, {
+            read: Effect.never,
+            pressure: Stream.empty,
+            readPressure: Effect.gen(function* () {
+              if (yield* Ref.get(failReads)) return yield* Effect.die("pressure read failed");
+              return yield* Ref.get(pressure);
+            }),
+            readLoadSample: Ref.get(loadSample),
+          }),
+          ServerSettings.layerTest(settings),
+          Layer.succeed(HostProcess.Platform, "linux"),
+          Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make(() => Effect.die("the guard must not spawn off macOS")),
+          ),
+        ),
+      ),
+    );
+    return yield* Effect.gen(function* () {
+      const guard = yield* LoadGuard.LoadGuard;
+      return yield* use(pressure, guard, loadSample, failReads);
+    }).pipe(Effect.provide(layer));
+  });
+
+const resample = TestClock.adjust("10 seconds");
+
+describe("LoadGuard", () => {
+  it.effect("starts runs without waiting while the machine is calm", () =>
+    withGuard({}, (_pressure, guard) =>
+      Effect.gen(function* () {
+        assert.strictEqual(yield* guard.request(first), "admit");
+        assert.deepStrictEqual((yield* guard.state).held, []);
+      }),
+    ),
+  );
+
+  it.effect(
+    "holds new runs under severe pressure, shows them, and starts the oldest first when it drops",
+    () =>
+      withGuard({}, (pressure, guard) =>
+        Effect.gen(function* () {
+          yield* Ref.set(pressure, SEVERE_MEMORY);
+          yield* resample;
+          assert.strictEqual(yield* guard.request(first), "hold");
+          yield* TestClock.adjust("1 second");
+          assert.strictEqual(yield* guard.request(second), "hold");
+          const held = yield* guard.state;
+          assert.strictEqual(held.level, "severe");
+          assert.deepStrictEqual(held.reasons, ["memory"]);
+          assert.deepStrictEqual(
+            held.held.map((run) => [run.runId, run.reason]),
+            [
+              [first.runId, "memory"],
+              [second.runId, "memory"],
+            ],
+          );
+
+          yield* Ref.set(pressure, CALM_HOST_PRESSURE);
+          yield* resample;
+          assert.strictEqual(yield* guard.request(second), "hold");
+          assert.strictEqual(yield* guard.request(first), "admit");
+          assert.strictEqual(yield* guard.request(second), "hold");
+          yield* TestClock.adjust("46 seconds");
+          assert.strictEqual(yield* guard.request(second), "admit");
+          assert.deepStrictEqual((yield* guard.state).held, []);
+        }),
+      ),
+  );
+
+  it.effect("never holds a run that was already let through when it asks again", () =>
+    withGuard({}, (pressure, guard) =>
+      Effect.gen(function* () {
+        assert.strictEqual(yield* guard.request(first), "admit");
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        assert.strictEqual(yield* guard.request(first), "admit");
+      }),
+    ),
+  );
+
+  it.effect("starts a waiting run at once when asked to start now", () =>
+    withGuard({}, (pressure, guard) =>
+      Effect.gen(function* () {
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        assert.strictEqual(yield* guard.request(first), "hold");
+        assert.isFalse(yield* guard.startNow(second.runId));
+        assert.isTrue(yield* guard.startNow(first.runId));
+        assert.strictEqual(yield* guard.request(first), "admit");
+        assert.deepStrictEqual((yield* guard.state).held, []);
+      }),
+    ),
+  );
+
+  it.effect("lets work that must not wait through", () =>
+    withGuard({}, (pressure, guard) =>
+      Effect.gen(function* () {
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        assert.strictEqual(
+          yield* guard.request({ ...first, exempt: Effect.succeed(true) }),
+          "admit",
+        );
+        assert.deepStrictEqual((yield* guard.state).held, []);
+      }),
+    ),
+  );
+
+  it.effect("stops holding a run after the longest wait", () =>
+    withGuard({}, (pressure, guard) =>
+      Effect.gen(function* () {
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        let started = false;
+        yield* guard
+          .awaitAdmission(first)
+          .pipe(Effect.andThen(Effect.sync(() => void (started = true))), Effect.forkChild);
+        yield* TestClock.adjust("19 minutes");
+        assert.isFalse(started);
+        yield* TestClock.adjust("2 minutes");
+        assert.isTrue(started);
+      }),
+    ),
+  );
+
+  it.effect("waits for admission, then continues once the load drops", () =>
+    withGuard({}, (pressure, guard) =>
+      Effect.gen(function* () {
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        let started = false;
+        yield* guard
+          .awaitAdmission(first)
+          .pipe(Effect.andThen(Effect.sync(() => void (started = true))), Effect.forkChild);
+        yield* TestClock.adjust("30 seconds");
+        assert.isFalse(started);
+        yield* Ref.set(pressure, CALM_HOST_PRESSURE);
+        yield* TestClock.adjust("30 seconds");
+        assert.isTrue(started);
+      }),
+    ),
+  );
+
+  it.effect("starts everything when turned off", () =>
+    withGuard({ loadGuard: { enabled: false } }, (pressure, guard) =>
+      Effect.gen(function* () {
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        assert.strictEqual(yield* guard.request(first), "admit");
+        assert.strictEqual((yield* guard.state).level, "calm");
+      }),
+    ),
+  );
+
+  it.effect("tells agents why a thread waits without changing the queue", () =>
+    withGuard({}, (pressure, guard) =>
+      Effect.gen(function* () {
+        assert.strictEqual(yield* guard.holdReason(first.threadId), null);
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        assert.strictEqual(yield* guard.holdReason(first.threadId), "memory");
+        assert.deepStrictEqual((yield* guard.state).held, []);
+      }),
+    ),
+  );
+
+  it("reads swap use from sysctl output", () => {
+    assert.strictEqual(
+      LoadGuard.parseSwapUsedBytes(
+        "total = 8192.00M  used = 7781.06M  free = 410.94M  (encrypted)",
+      ),
+      7781.06 * 1024 ** 2,
+    );
+    assert.strictEqual(LoadGuard.parseSwapUsedBytes("nothing"), null);
+  });
+
+  it.effect("serves runs that arrive in the same millisecond in arrival order", () =>
+    withGuard({}, (pressure, guard) =>
+      Effect.gen(function* () {
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        assert.strictEqual(yield* guard.request(first), "hold");
+        assert.strictEqual(yield* guard.request(second), "hold");
+        yield* Ref.set(pressure, CALM_HOST_PRESSURE);
+        yield* resample;
+        assert.strictEqual(yield* guard.request(second), "hold");
+        assert.strictEqual(yield* guard.request(first), "admit");
+      }),
+    ),
+  );
+
+  it.effect("releases a cancelled deferred start and its override", () =>
+    withGuard({}, (pressure, guard) =>
+      Effect.gen(function* () {
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        assert.strictEqual(yield* guard.request({ ...first, effectId: "effect:first" }), "hold");
+        assert.strictEqual(yield* guard.request({ ...second, effectId: "effect:second" }), "hold");
+        assert.isTrue(yield* guard.startNow(first.runId));
+        yield* guard.releaseEffects(["effect:first"]);
+        assert.isFalse(yield* guard.startNow(first.runId));
+        assert.deepStrictEqual(
+          (yield* guard.state).held.map((item) => item.runId),
+          [second.runId],
+        );
+        yield* Ref.set(pressure, CALM_HOST_PRESSURE);
+        yield* resample;
+        assert.strictEqual(yield* guard.request(second), "admit");
+      }),
+    ),
+  );
+
+  it.effect("preserves arrival order when waiters miss a heartbeat during a stall", () =>
+    withGuard({ loadGuard: { startSpacingSeconds: 0 } }, (pressure, guard) =>
+      Effect.gen(function* () {
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        assert.strictEqual(yield* guard.request(first), "hold");
+        assert.strictEqual(yield* guard.request(second), "hold");
+        yield* TestClock.adjust("20 seconds");
+        yield* Ref.set(pressure, CALM_HOST_PRESSURE);
+        yield* resample;
+        assert.strictEqual(yield* guard.request(second), "hold");
+        assert.strictEqual(yield* guard.request(first), "admit");
+        assert.strictEqual(yield* guard.request(second), "admit");
+      }),
+    ),
+  );
+
+  it.effect("does not let an abandoned place block newer work indefinitely", () =>
+    withGuard({ loadGuard: { startSpacingSeconds: 0 } }, (pressure, guard) =>
+      Effect.gen(function* () {
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        assert.strictEqual(yield* guard.request(first), "hold");
+        yield* TestClock.adjust("20 seconds");
+        yield* Ref.set(pressure, CALM_HOST_PRESSURE);
+        yield* resample;
+        assert.strictEqual(yield* guard.request(second), "hold");
+        yield* TestClock.adjust("10 seconds");
+        assert.strictEqual(yield* guard.request(second), "admit");
+      }),
+    ),
+  );
+
+  it.effect("keeps sampling after a failed sample", () =>
+    withGuard({}, (pressure, guard, _loadSample, failReads) =>
+      Effect.gen(function* () {
+        yield* Ref.set(failReads, true);
+        yield* resample;
+        yield* Ref.set(failReads, false);
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        assert.strictEqual((yield* guard.state).level, "severe");
+        assert.deepStrictEqual((yield* guard.state).reasons, ["memory"]);
+      }),
+    ),
+  );
+
+  it.effect("lets a run still in line start now after a stall pruned its waiter", () =>
+    withGuard({}, (pressure, guard) =>
+      Effect.gen(function* () {
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        assert.strictEqual(yield* guard.request(first), "hold");
+        yield* TestClock.adjust("20 seconds");
+        assert.deepStrictEqual((yield* guard.state).held, []);
+        assert.isTrue(yield* guard.startNow(first.runId));
+        assert.strictEqual(yield* guard.request(first), "admit");
+      }),
+    ),
+  );
+
+  it.effect("keeps a start-now override across a stall", () =>
+    withGuard({}, (pressure, guard) =>
+      Effect.gen(function* () {
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        assert.strictEqual(yield* guard.request(first), "hold");
+        assert.isTrue(yield* guard.startNow(first.runId));
+        yield* TestClock.adjust("20 seconds");
+        assert.strictEqual(yield* guard.request(first), "admit");
+      }),
+    ),
+  );
+
+  it.effect("keeps a run's place and wait through a stall longer than the stale limit", () =>
+    withGuard({ loadGuard: { maxWaitMinutes: 20 } }, (pressure, guard) =>
+      Effect.gen(function* () {
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        assert.strictEqual(yield* guard.request(first), "hold");
+        yield* TestClock.adjust("19 minutes");
+        assert.strictEqual(yield* guard.request(first), "hold");
+        yield* TestClock.adjust("2 minutes");
+        assert.strictEqual(yield* guard.request(first), "admit");
+      }),
+    ),
+  );
+
+  it.effect("does not spend the admission on worktree preparation", () =>
+    withGuard({ loadGuard: { startSpacingSeconds: 0 } }, (pressure, guard) =>
+      Effect.gen(function* () {
+        assert.strictEqual(yield* guard.request({ ...first, preparation: true }), "admit");
+
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        assert.strictEqual(yield* guard.request(first), "hold");
+        assert.strictEqual(yield* guard.request(second), "hold");
+
+        yield* Ref.set(pressure, CALM_HOST_PRESSURE);
+        yield* resample;
+        assert.strictEqual(yield* guard.request(second), "hold");
+        assert.strictEqual(yield* guard.request(first), "admit");
+      }),
+    ),
+  );
+
+  it.effect("holds only while the CPUs are busy, not for a high load average at idle", () =>
+    withGuard({}, (_pressure, guard, loadSample) =>
+      Effect.gen(function* () {
+        yield* Ref.set(loadSample, { loadPerCpu: 5, cpuIdle: 0.05 });
+        yield* TestClock.adjust("40 seconds");
+        assert.deepStrictEqual((yield* guard.state).reasons, ["cpu"]);
+        assert.strictEqual(yield* guard.request(first), "hold");
+        yield* guard.release(first.runId);
+
+        yield* Ref.set(loadSample, { loadPerCpu: 5, cpuIdle: 0.85 });
+        yield* TestClock.adjust("40 seconds");
+        assert.strictEqual((yield* guard.state).level, "calm");
+        assert.strictEqual(yield* guard.request(first), "admit");
+      }),
+    ),
+  );
+
+  it.effect("forgets a run that was stopped while it waited", () =>
+    withGuard({}, (pressure, guard) =>
+      Effect.gen(function* () {
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* resample;
+        const waiting = yield* guard.awaitAdmission(first).pipe(Effect.forkChild);
+        yield* TestClock.adjust("4 seconds");
+        assert.strictEqual((yield* guard.state).held.length, 1);
+        yield* Fiber.interrupt(waiting);
+        assert.deepStrictEqual((yield* guard.state).held, []);
+        assert.isFalse(yield* guard.startNow(first.runId));
+        yield* Ref.set(pressure, CALM_HOST_PRESSURE);
+        yield* resample;
+        assert.strictEqual(yield* guard.request(second), "admit");
+      }),
+    ),
+  );
+});

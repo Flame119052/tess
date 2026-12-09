@@ -9588,6 +9588,8 @@
   "cc219dda86f357ab": "Reprend les fils interrompus après une mise à jour ou un redémarrage.",
   "ed2b58aa84b4ca1c": "Empêcher la mise en veille pendant que les agents travaillent",
   "6422aaf10e826a7a": "Empêche l’ordinateur de se mettre en veille pendant que les agents travaillent. Fermer le capot d’un portable le met quand même en veille.",
+  "79776ade5a6c0130": "Mettre en file quand occupé",
+  "8f18e173c540e0a8": "Quand cette machine manque de mémoire ou ralentit, les nouveaux tours et tâches attendent dans une file et démarrent tout seuls dès que la charge baisse. Les tours en cours ne sont pas mis en pause.",
   "5debd2174f396089": "Les checkouts de projet sélectionnés utilisent des valeurs différentes",
   "2e07ac73a545eb58": "Les environnements sélectionnés utilisent des valeurs différentes",
   "3c65f5fcf5915911": "Mixte",
@@ -10335,6 +10337,13 @@
   "0014ce0aaf1bd68a": "Lecture seule",
   "048b8a737af895ac": "Rien dans ce fil pour l’instant.",
   "d148218513d9950a": "Rejoignez un réseau sur lequel il se trouve, comme son réseau Tailscale, puis réessayez. Vous pouvez continuer à lire ici.",
+  "54bf8984820f05c0": "La mémoire est presque épuisée. Il démarre dès que la charge baisse.",
+  "6427453a7f3afea6": "Cette machine déplace de la mémoire vers le disque. Il démarre dès que la charge baisse.",
+  "fdac169160b6bbef": "Le processeur est occupé. Il démarre dès que la charge baisse.",
+  "2737a0ca3e5805bf": "Le disque est occupé. Il démarre dès que la charge baisse.",
+  "4346b13b879dddc4": "T3 Code répond lentement. Il démarre dès que la charge baisse.",
+  "977cfc4547402d7d": "En attente : cette machine est occupée",
+  "2eeb2777b4b59949": "Démarrer quand même",
   "182f9f0359f6e72d": [["denial"], " Changez le mode de ce fil pour continuer."],
   "15fbf832826c8bb5": ["Passer en ", ["mode"]],
   "191fbce0f977ee6b": "App",
@@ -12445,5 +12454,6 @@
   "e67a0002ce22b987": "No subscription usage source is available.",
   "f67e3456378d8df2": "Agent is unavailable on this environment.",
   "12cfe90504e54c45": "Connectez-vous à cet agent pour voir les limites d’utilisation.",
-  "a09e365251e9cc30": "Impossible de vérifier la connexion de cet agent."
+  "a09e365251e9cc30": "Impossible de vérifier la connexion de cet agent.",
+  "58b0fc94f12291c9": "L'espace disque est presque plein. Il démarre dès que de l'espace se libère."
 }

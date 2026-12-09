@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
+  CALM_LOAD_GUARD_STATE,
   CheckpointId,
   CheckpointScopeId,
   CommandId,
@@ -25,6 +26,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -43,6 +45,7 @@ import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as LoadGuard from "../loadGuard/LoadGuard.ts";
 
 const threadId = ThreadId.make("thread:effect-worker-restart");
 const oldSessionId = ProviderSessionId.make("provider-session:effect-worker-restart:old");
@@ -50,6 +53,7 @@ const providerThreadId = ProviderThreadId.make("provider-thread:effect-worker-re
 const providerTurnId = ProviderTurnId.make("provider-turn:effect-worker-restart");
 const attemptId = RunAttemptId.make("run-attempt:effect-worker-restart");
 const runId = RunId.make("run:effect-worker-restart");
+const isDeferred = Schema.is(EffectWorker.OrchestrationEffectDeferred);
 
 function restartEffect(
   now: DateTime.Utc,
@@ -85,6 +89,23 @@ function restartEffect(
   };
 }
 
+function loadGuardLayer(
+  request: LoadGuard.LoadGuardService["request"] | undefined,
+  releaseEffects: LoadGuard.LoadGuardService["releaseEffects"] = () => Effect.void,
+) {
+  if (request === undefined) return Layer.empty;
+  return Layer.succeed(LoadGuard.LoadGuard, {
+    state: Effect.succeed(CALM_LOAD_GUARD_STATE),
+    changes: Stream.make(CALM_LOAD_GUARD_STATE),
+    request,
+    awaitAdmission: () => Effect.void,
+    holdReason: () => Effect.succeed(null),
+    releaseEffects,
+    release: () => Effect.void,
+    startNow: () => Effect.succeed(false),
+  });
+}
+
 function layerExecutorFor(input: {
   readonly events: Ref.Ref<ReadonlyArray<string>>;
   readonly failFirstStart?: Ref.Ref<boolean>;
@@ -93,6 +114,8 @@ function layerExecutorFor(input: {
   readonly interrupt?: ProviderTurnControlService.ProviderTurnControlServiceV2Shape["interrupt"];
   readonly rollback?: CheckpointRollbackService.CheckpointRollbackServiceV2Shape["execute"];
   readonly respond?: RuntimeRequestService.RuntimeRequestServiceV2["Service"]["respond"];
+  readonly loadGuardRequest?: LoadGuard.LoadGuardService["request"];
+  readonly loadGuardReleaseEffects?: LoadGuard.LoadGuardService["releaseEffects"];
 }) {
   const record = (event: string) => Ref.update(input.events, (events) => [...events, event]);
   const layerDependencies = Layer.mergeAll(
@@ -170,6 +193,7 @@ function layerExecutorFor(input: {
         execute: () => Effect.void,
       }),
     ),
+    loadGuardLayer(input.loadGuardRequest, input.loadGuardReleaseEffects),
   );
   return EffectWorker.layerExecutor.pipe(
     Layer.provide(
@@ -321,6 +345,7 @@ it.effect("keeps requeueing a failed claim while the database is locked", () =>
     const requeued = yield* Ref.make(false);
     const firstLockTimeout = yield* Deferred.make<void>();
     const layerOutbox = Layer.mock(EffectOutbox.EffectOutboxV2)({
+      onCancellations: () => () => {},
       claimNext: () => Effect.succeedSome(claimedEffect),
       get: () => Effect.succeedSome(claimedEffect),
       awaitCancellation: () => Effect.never,
@@ -397,6 +422,7 @@ it.effect("arms cancellation before the durable pre-execution check", () =>
     const executionCount = yield* Ref.make(0);
     const settlementCount = yield* Ref.make(0);
     const layerOutbox = Layer.mock(EffectOutbox.EffectOutboxV2)({
+      onCancellations: () => () => {},
       claimNext: () => Effect.succeedSome(claimedEffect),
       awaitCancellation: () => {
         cancellationArmed = true;
@@ -463,6 +489,7 @@ it.effect("terminalizes a process-bound claim when success settlement fails", ()
     const terminalErrors = yield* Ref.make<ReadonlyArray<string>>([]);
     const executionCount = yield* Ref.make(0);
     const layerOutbox = Layer.mock(EffectOutbox.EffectOutboxV2)({
+      onCancellations: () => () => {},
       claimNext: () => Effect.succeedSome(claimedEffect),
       get: () => Effect.succeedSome(claimedEffect),
       awaitCancellation: () => Effect.never,
@@ -671,4 +698,137 @@ it.effect.each([3, 4])(
         processLossCount > 3 ? ["recover-child"] : ["dispatch", "recover-child"],
       );
     }),
+);
+
+it.effect("holds a turn start while the machine is busy and starts nothing", () =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const events = yield* Ref.make<ReadonlyArray<string>>([]);
+    const asked = yield* Ref.make<ReadonlyArray<RunId>>([]);
+    const layer = layerExecutorFor({
+      events,
+      loadGuardRequest: (input) =>
+        Ref.update(asked, (runs) => [...runs, input.runId]).pipe(Effect.as("hold" as const)),
+    });
+    const exit = yield* Effect.gen(function* () {
+      const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+      return yield* Effect.exit(
+        executor.execute({
+          ...restartEffect(now, { type: "detach" }),
+          request: { type: "provider-turn.start", runId },
+        }),
+      );
+    }).pipe(Effect.provide(layer));
+    const failure = Exit.isFailure(exit) ? Cause.findErrorOption(exit.cause) : Option.none();
+    assert.isTrue(Option.exists(failure, isDeferred));
+    assert.deepEqual(yield* Ref.get(asked), [runId]);
+    assert.deepEqual(yield* Ref.get(events), []);
+  }),
+);
+
+it.effect("releases only the interrupted start effect", () =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const events = yield* Ref.make<ReadonlyArray<string>>([]);
+    const entered = yield* Deferred.make<void>();
+    const released = yield* Ref.make<ReadonlyArray<string>>([]);
+    const effect = {
+      ...restartEffect(now, { type: "detach" }),
+      request: { type: "provider-turn.start" as const, runId },
+    };
+    const layer = layerExecutorFor({
+      events,
+      loadGuardRequest: () =>
+        Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)),
+      loadGuardReleaseEffects: (ids) => Ref.set(released, ids),
+    });
+    yield* Effect.gen(function* () {
+      const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+      const fiber = yield* Effect.forkChild(executor.execute(effect));
+      yield* Deferred.await(entered);
+      yield* Fiber.interrupt(fiber);
+      assert.deepEqual(yield* Ref.get(released), [effect.id]);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("puts a deferred claim back without counting a failure", () =>
+  Effect.gen(function* () {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const effectId = "effect:worker-defer";
+    const workerId = "worker-defer";
+    const claimedEffect: EffectOutbox.OrchestrationEffectV2 = {
+      id: effectId,
+      commandId: CommandId.make("command:worker-defer"),
+      threadId,
+      request: { type: "provider-turn.start", runId },
+      status: "running",
+      attemptCount: 1,
+      availableAt: now,
+      leaseOwner: workerId,
+      createdAt: now,
+      updatedAt: now,
+      completedAt: null,
+      lastError: null,
+    };
+    const deferred = yield* Ref.make<ReadonlyArray<number>>([]);
+    const layerOutbox = Layer.mock(EffectOutbox.EffectOutboxV2)({
+      onCancellations: () => () => {},
+      claimNext: () => Effect.succeedSome(claimedEffect),
+      get: () => Effect.succeedSome(claimedEffect),
+      awaitCancellation: () => Effect.never,
+      clearCancellation: () => Effect.void,
+      defer: (input) =>
+        Ref.update(deferred, (all) => [...all, input.delayMs]).pipe(Effect.as(true)),
+    });
+    const layerExecutor = Layer.succeed(
+      EffectWorker.OrchestrationEffectExecutorV2,
+      EffectWorker.OrchestrationEffectExecutorV2.of({
+        execute: () =>
+          Effect.fail(new EffectWorker.OrchestrationEffectDeferred({ effectId, delayMs: 5_000 })),
+      }),
+    );
+    const layerWorker = EffectWorker.layerWithOptions({ workerId }).pipe(
+      Layer.provide(Layer.merge(layerOutbox, layerExecutor)),
+    );
+    yield* EffectWorker.OrchestrationEffectWorkerV2.pipe(
+      Effect.flatMap((worker) => worker.runOnce()),
+      Effect.provide(layerWorker),
+    );
+    assert.deepEqual(yield* Ref.get(deferred), [5_000]);
+  }),
+);
+
+it.effect("releases held starts when the outbox reports cancellation", () =>
+  Effect.gen(function* () {
+    let listener: ((ids: ReadonlyArray<string>) => Effect.Effect<void>) | undefined;
+    let unsubscribed = false;
+    const released = yield* Ref.make<ReadonlyArray<string>>([]);
+    const guard = yield* LoadGuard.LoadGuard;
+    const layerOutbox = Layer.mock(EffectOutbox.EffectOutboxV2)({
+      onCancellations: (callback) => {
+        listener = callback;
+        return () => {
+          unsubscribed = true;
+        };
+      },
+    });
+    const layerExecutor = Layer.succeed(EffectWorker.OrchestrationEffectExecutorV2, {
+      execute: () => Effect.void,
+    });
+    const layerGuard = Layer.succeed(LoadGuard.LoadGuard, {
+      ...guard,
+      releaseEffects: (ids) => Ref.set(released, ids),
+    });
+    const layerWorker = EffectWorker.layerWithOptions().pipe(
+      Layer.provide(Layer.mergeAll(layerOutbox, layerExecutor, layerGuard)),
+    );
+    yield* Effect.gen(function* () {
+      yield* EffectWorker.OrchestrationEffectWorkerV2;
+      assert.isDefined(listener);
+      if (listener) yield* listener(["effect:cancelled"]);
+      assert.deepEqual(yield* Ref.get(released), ["effect:cancelled"]);
+    }).pipe(Effect.provide(layerWorker));
+    assert.isTrue(unsubscribed);
+  }),
 );

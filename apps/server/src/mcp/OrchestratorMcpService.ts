@@ -2,11 +2,13 @@ import {
   CommandId,
   ProviderDriverKind,
   type RunId,
+  type LoadGuardState,
   idleCompactionOf,
   isProviderAvailable,
   MessageId,
   type ModelSelection,
   NodeId,
+  MACHINE_BUSY_NOTE,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   TurnItemId,
   type OrchestrationV2Run,
@@ -91,6 +93,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import * as LoadGuard from "../loadGuard/LoadGuard.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
@@ -1463,6 +1466,20 @@ function timelineItemsWithinBudget(
     : { items, start: 0 };
 }
 
+export function machineBusyForRun(
+  state: LoadGuardState,
+  threadId: ThreadId,
+  runId: RunId | null,
+  status: OrchestratorMcpDelegateTaskResult["status"] | OrchestrationV2Run["status"],
+) {
+  if (runId === null || (status !== "queued" && status !== "starting" && status !== "preparing"))
+    return {};
+  const held = state.held.find((item) => item.threadId === threadId && item.runId === runId);
+  return held === undefined
+    ? {}
+    : { machineBusy: { reason: held.reason, note: MACHINE_BUSY_NOTE } };
+}
+
 const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
@@ -1474,6 +1491,15 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const loadGuard = yield* LoadGuard.LoadGuard;
+
+  /** Only a run recorded as held can be waiting for the machine. */
+  const machineBusyFor = (
+    threadId: ThreadId,
+    runId: RunId | null,
+    status: OrchestratorMcpDelegateTaskResult["status"] | OrchestrationV2Run["status"],
+  ) =>
+    loadGuard.state.pipe(Effect.map((state) => machineBusyForRun(state, threadId, runId, status)));
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -2213,6 +2239,9 @@ const make = Effect.gen(function* () {
           ? null
           : pendingTaskApproval(childControls, task.id, childRun),
       waitTimedOut,
+      ...(task.childThreadId === null
+        ? {}
+        : yield* machineBusyFor(task.childThreadId, childRun?.id ?? null, status)),
     } satisfies OrchestratorMcpDelegateTaskResult;
     const response: OrchestratorMcpDelegateTaskResult =
       endsTaskWait(result) || task.completionDelivery?.state === "disposed"
@@ -4014,6 +4043,7 @@ const make = Effect.gen(function* () {
         ...(result.run.delegatedTaskId === undefined ? {} : { taskId: result.run.delegatedTaskId }),
         status: result.run.status,
         delivery: result.delivery,
+        ...(yield* machineBusyFor(input.threadId, result.run.id, result.run.status)),
         ...(result.delivery !== "queued"
           ? {}
           : {

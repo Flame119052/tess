@@ -1,3 +1,4 @@
+import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import { msg } from "gt-i18n";
 import { translatableDetail } from "../errors/translatable.ts";
 import {
@@ -32,7 +33,12 @@ import * as RpcClientError from "effect/rpc/RpcClientError";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Socket from "effect/socket/Socket";
 
-import { makeWsRpcProtocolClient, PING_TIMEOUT, type WsRpcProtocolClient } from "./protocol.ts";
+import {
+  LOOPBACK_PING_TIMEOUT,
+  makeWsRpcProtocolClient,
+  PING_TIMEOUT,
+  type WsRpcProtocolClient,
+} from "./protocol.ts";
 import { UNRESPONSIVE_HOST_HINT } from "../errors/network.ts";
 import type {
   ConnectionAttemptError,
@@ -74,6 +80,7 @@ export interface RpcSessionOptions {
   readonly environmentThemes?: boolean;
   readonly usageLimitSources?: boolean;
   readonly hostPressure?: boolean;
+  readonly loadGuard?: boolean;
   readonly usageLimitsCommand?: boolean;
   readonly providerCatalogsOnDemand?: boolean;
   readonly providerCatalogDigests?: boolean;
@@ -119,12 +126,18 @@ type HostPressureUpdatedEvent = Extract<
   { readonly type: "hostPressureUpdated" }
 >;
 
+type LoadGuardUpdatedEvent = Extract<
+  ServerConfigStreamEvent,
+  { readonly type: "loadGuardUpdated" }
+>;
+
 interface ServerConfigReplayState {
   readonly projection: ServerConfigProjection;
   readonly revision: number;
   readonly themesEvent: EnvironmentThemesUpdatedEvent | undefined;
   readonly sourcesEvent: UsageLimitSourcesUpdatedEvent | undefined;
   readonly pressureEvent: HostPressureUpdatedEvent | undefined;
+  readonly loadGuardEvent: LoadGuardUpdatedEvent | undefined;
 }
 
 interface BufferedServerConfigEvent {
@@ -146,11 +159,19 @@ function serverConfigReplayEvents(
     ...(state.themesEvent === undefined ? [] : [state.themesEvent]),
     ...(state.sourcesEvent === undefined ? [] : [state.sourcesEvent]),
     ...(state.pressureEvent === undefined ? [] : [state.pressureEvent]),
+    ...(state.loadGuardEvent === undefined ? [] : [state.loadGuardEvent]),
   ];
 }
 
 const isSocketErrorReason = Schema.is(Socket.SocketErrorReason);
-const PING_TIMEOUT_SECONDS = Duration.toSeconds(PING_TIMEOUT);
+
+const pingTimeoutFor = (connection: PreparedConnection) => {
+  const tunneled = connection.target._tag === "SshConnectionTarget";
+  const loopback = URL.canParse(connection.socketUrl)
+    ? isLocalLoopbackHost(new URL(connection.socketUrl).hostname)
+    : false;
+  return loopback && !tunneled ? LOOPBACK_PING_TIMEOUT : PING_TIMEOUT;
+};
 
 function mapSessionRpcError(
   error: InitialConfigError | ProbeError | ServerConfigSubscriptionError | ConnectionAttemptError,
@@ -194,6 +215,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     ...(options.environmentThemes === true ? { environmentThemes: true } : {}),
     ...(options.usageLimitSources === true ? { usageLimitSources: true } : {}),
     ...(options.hostPressure === true ? { hostPressure: true } : {}),
+    ...(options.loadGuard === true ? { loadGuard: true } : {}),
     ...(options.usageLimitsCommand === true ? { usageLimitsCommand: true } : {}),
     ...(options.providerCatalogsOnDemand === true ? { providerCatalogsOnDemand: true } : {}),
     ...(options.providerCatalogDigests === true ? { providerCatalogDigests: true } : {}),
@@ -213,6 +235,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
 
     const connected = yield* Deferred.make<void>();
     const disconnected = yield* Deferred.make<never, ConnectionTransientError>();
+    const pingTimeout = pingTimeoutFor(connection);
     let pingTimedOut = false;
     const socketFailure = () =>
       new ConnectionTransientErrorClass({
@@ -226,7 +249,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
             )
           : pingTimedOut
             ? translatableDetail(
-                msg`${{ host: connection.label }} stopped responding for ${{ seconds: String(PING_TIMEOUT_SECONDS) }}s.`,
+                msg`${{ host: connection.label }} stopped responding for ${{ seconds: String(Duration.toSeconds(pingTimeout)) }}s.`,
                 UNRESPONSIVE_HOST_HINT,
               )
             : translatableDetail(msg`${{ host: connection.label }} disconnected.`)),
@@ -270,7 +293,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       RpcClient.Protocol,
       RpcClient.makeProtocolSocket({
         pingInterval: options.pingInterval,
-        pingTimeout: PING_TIMEOUT,
+        pingTimeout,
         retryTransientErrors: false,
         retryPolicy: Schedule.recurs(0),
         // RpcClient runs this before it fails the open requests.
@@ -364,6 +387,10 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
                 event.type === "hostPressureUpdated"
                   ? event
                   : Option.getOrUndefined(current)?.pressureEvent,
+              loadGuardEvent:
+                event.type === "loadGuardUpdated"
+                  ? event
+                  : Option.getOrUndefined(current)?.loadGuardEvent,
             } satisfies ServerConfigReplayState;
             return [
               Option.some({ event, replay: next, revision: next.revision }),

@@ -119,6 +119,7 @@ export const TESS_SETTING_SCOPE_ENTRIES: ReadonlyArray<TessSettingScopeEntry> = 
       "responseStreamingMode",
       "enableProviderUpdateChecks",
       "autoUpdateProviders",
+      "loadGuard",
       "continueThreadsAfterServerUpdate",
       "keepAwakeWhileAgentsWork",
       "sidebarAutoSettleAfterDays",

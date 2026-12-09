@@ -967,7 +967,7 @@ describe("EnvironmentSupervisor", () => {
         }).pipe(Effect.provide(harness.dependencies));
 
         yield* awaitState(supervisor.state, (state) => state.phase === "connected");
-        // Well under PING_TIMEOUT (15 s), which is all that catches it today.
+        // Well under PING_TIMEOUT (60 s), which is all that catches it otherwise.
         yield* TestClock.adjust("10 seconds");
 
         expect(yield* Ref.get(harness.hostChecks)).toContain("BearerConnectionTarget");
@@ -1239,6 +1239,97 @@ describe("EnvironmentSupervisor", () => {
       expect(yield* Ref.get(harness.releaseCount)).toBe(1);
     }).pipe(Effect.provide(TestClock.layer())),
   );
+
+  // The server's own event loop can stall for tens of seconds under machine load. A dead
+  // loopback server closes its socket at once, so silence there only means busy.
+  describe("a busy but alive host", () => {
+    const loopbackEntry: ConnectionCatalogEntry = {
+      ...TARGET_ENTRY,
+      target: new PrimaryConnectionTarget({
+        ...TARGET,
+        httpBaseUrl: "http://127.0.0.1:3773",
+        wsBaseUrl: "ws://127.0.0.1:3773",
+      }),
+    };
+    const stalledHost = {
+      probe: () => Effect.never,
+      checkHost: (): ConnectionDriver.RouteCheck => "silent",
+    };
+
+    it.effect("keeps a loopback session whose foreground probe goes unanswered for minutes", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeSilentSocketHarness(stalledHost);
+        const supervisor = yield* EnvironmentSupervisor.make(loopbackEntry, {
+          initiallyDesired: true,
+        }).pipe(Effect.provide(harness.dependencies));
+        yield* awaitState(supervisor.state, (state) => state.phase === "connected");
+
+        yield* harness.wake("application-active");
+        yield* TestClock.adjust("2 minutes");
+
+        expect(yield* Ref.get(harness.sessionCount)).toBe(1);
+        expect(yield* SubscriptionRef.get(supervisor.state)).toMatchObject({
+          phase: "connected",
+          generation: 1,
+        });
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+
+    it.effect("keeps a loopback session whose request goes unanswered for minutes", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeSilentSocketHarness(stalledHost);
+        const supervisor = yield* EnvironmentSupervisor.make(loopbackEntry, {
+          initiallyDesired: true,
+        }).pipe(Effect.provide(harness.dependencies));
+        yield* awaitState(supervisor.state, (state) => state.phase === "connected");
+
+        yield* TestClock.adjust("2 minutes");
+
+        expect(yield* Ref.get(harness.sessionCount)).toBe(1);
+        expect(yield* SubscriptionRef.get(supervisor.state)).toMatchObject({
+          phase: "connected",
+          generation: 1,
+        });
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+
+    it.effect("gives a remote host a minute to answer a request before replacing its socket", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeSilentSocketHarness(stalledHost);
+        const supervisor = yield* EnvironmentSupervisor.make(TARGET_ENTRY, {
+          initiallyDesired: true,
+        }).pipe(Effect.provide(harness.dependencies));
+        yield* awaitState(supervisor.state, (state) => state.phase === "connected");
+
+        yield* TestClock.adjust("55 seconds");
+        expect(yield* Ref.get(harness.sessionCount)).toBe(1);
+
+        yield* TestClock.adjust("10 seconds");
+        yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "connected" && state.generation === 2,
+        );
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+
+    it.effect("still replaces a loopback session at once when the user asks to retry", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeSilentSocketHarness(stalledHost);
+        const supervisor = yield* EnvironmentSupervisor.make(loopbackEntry, {
+          initiallyDesired: true,
+        }).pipe(Effect.provide(harness.dependencies));
+        yield* awaitState(supervisor.state, (state) => state.phase === "connected");
+
+        yield* supervisor.retryNow;
+        yield* TestClock.adjust("3 seconds");
+
+        yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "connected" && state.generation === 2,
+        );
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+  });
 
   it.effect("does not churn a healthy session when credentials change", () =>
     Effect.gen(function* () {
