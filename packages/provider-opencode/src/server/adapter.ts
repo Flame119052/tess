@@ -473,6 +473,7 @@ interface PendingOpenCodeRequest {
 
 export interface OpenCodeAdapterV2Options {
   readonly instanceId: ProviderInstanceId;
+  readonly driverKind?: ProviderDriverKind;
   readonly settings: OpenCodeSettings;
   readonly environment: NodeJS.ProcessEnv;
   readonly nativeEventLogger?: ProviderEventLoggers.EventNdjsonLogger;
@@ -496,11 +497,13 @@ function formatOpenCodeProtocolLogPayload(event: OpenCodeProtocolLogEvent) {
 
 export function makeOpenCodeProtocolLogger(input: {
   readonly nativeEventLogger: ProviderEventLoggers.EventNdjsonLogger | undefined;
+  readonly driverKind?: ProviderDriverKind;
   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
   readonly providerInstanceId: ProviderInstanceId;
   readonly providerSessionId: ProviderSessionId;
   readonly threadId: ThreadId;
 }): (event: OpenCodeProtocolLogEvent) => Effect.Effect<void, never> {
+  const driver = input.driverKind ?? OPENCODE_PROVIDER;
   return (event) =>
     Effect.gen(function* () {
       // Per-token deltas; the part's final message.part.updated is still logged.
@@ -517,7 +520,7 @@ export function makeOpenCodeProtocolLogger(input: {
             }),
             kind: "protocol",
             protocol: OPENCODE_SDK_PROTOCOL,
-            provider: OPENCODE_PROVIDER,
+            provider: driver,
             providerInstanceId: input.providerInstanceId,
             providerSessionId: input.providerSessionId,
             createdAt: observedAt,
@@ -534,19 +537,20 @@ export function makeOpenCodeProtocolLogger(input: {
           : Effect.logWarning("Failed to write native OpenCode event log.", {
               errorTag: causeErrorTag(cause),
               reasonCount: cause.reasons.length,
-              provider: OPENCODE_PROVIDER,
+              provider: driver,
               threadId: input.threadId,
             }),
       ),
     );
 }
 
-function protocolError(
+function openCodeProtocolError(
+  driver: ProviderDriverKind,
   detail: string,
   payload?: unknown,
 ): ProviderAdapter.ProviderAdapterProtocolError {
   return new ProviderAdapter.ProviderAdapterProtocolError({
-    driver: OPENCODE_PROVIDER,
+    driver,
     detail,
     ...(payload === undefined ? {} : { payload }),
   });
@@ -555,7 +559,10 @@ function protocolError(
 function nativeThreadId(providerThread: OrchestrationV2ProviderThread): string {
   const nativeId = providerThread.nativeThreadRef?.nativeId;
   if (nativeId === null || nativeId === undefined) {
-    throw protocolError(`Provider thread ${providerThread.id} has no OpenCode session id`);
+    throw openCodeProtocolError(
+      providerThread.driver,
+      `Provider thread ${providerThread.id} has no OpenCode session id`,
+    );
   }
   return nativeId;
 }
@@ -923,6 +930,7 @@ function taskSessionId(part: ToolPart): string | null {
 }
 
 function makeProviderThread(input: {
+  readonly driver: ProviderDriverKind;
   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
   readonly providerInstanceId: ProviderInstanceId;
   readonly providerSessionId: OrchestrationV2ProviderThread["providerSessionId"];
@@ -935,16 +943,16 @@ function makeProviderThread(input: {
   const createdAt = dateTimeFromEpoch(input.nativeSession.time.created, input.now);
   return {
     id: input.idAllocator.derive.providerThread({
-      driver: OPENCODE_PROVIDER,
+      driver: input.driver,
       nativeThreadId: input.nativeSession.id,
     }),
-    driver: OPENCODE_PROVIDER,
+    driver: input.driver,
     providerInstanceId: input.providerInstanceId,
     providerSessionId: input.providerSessionId,
     appThreadId: input.appThreadId,
     ownerNodeId: input.ownerNodeId ?? null,
     nativeThreadRef: {
-      driver: OPENCODE_PROVIDER,
+      driver: input.driver,
       nativeId: input.nativeSession.id,
       strength: "strong",
     },
@@ -959,9 +967,13 @@ function makeProviderThread(input: {
   };
 }
 
-function providerRef(nativeId: string, strength: "strong" | "weak" = "strong") {
+function openCodeRef(
+  driver: ProviderDriverKind,
+  nativeId: string,
+  strength: "strong" | "weak" = "strong",
+) {
   return {
-    driver: OPENCODE_PROVIDER,
+    driver,
     nativeId,
     strength,
   } satisfies OrchestrationV2ProviderRef;
@@ -1092,6 +1104,11 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
   const fileSystem = yield* FileSystem.FileSystem;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+  const driver = options.driverKind ?? OPENCODE_PROVIDER;
+  const providerRef = (nativeId: string, strength?: "strong" | "weak") =>
+    openCodeRef(driver, nativeId, strength);
+  const protocolError = (detail: string, payload?: unknown) =>
+    openCodeProtocolError(driver, detail, payload);
   const messageIdClock = yield* Ref.make({ epochMillis: -1, counter: 0 });
 
   // The user's skill switches ride along, or a turn would drop them. Subagents
@@ -1109,7 +1126,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
 
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: options.instanceId,
-    driver: OPENCODE_PROVIDER,
+    driver,
     checksVersionAtHandshake: true,
     getCapabilities: Effect.fn("OpencodeAdapter.getCapabilities")(function () {
       return Effect.succeed(OpenCodeProviderCapabilitiesV2);
@@ -1213,7 +1230,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
         const now = yield* DateTime.now;
         let sessionEntity: OrchestrationV2ProviderSession = {
           id: input.providerSessionId,
-          driver: OPENCODE_PROVIDER,
+          driver,
           providerInstanceId: options.instanceId,
           status: "ready",
           cwd,
@@ -1258,6 +1275,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           Queue.offer(events, event).pipe(Effect.asVoid);
 
         const logProtocolEvent = makeOpenCodeProtocolLogger({
+          driverKind: driver,
           nativeEventLogger: options.nativeEventLogger,
           idAllocator,
           providerInstanceId: options.instanceId,
@@ -1340,7 +1358,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             sessionEntity = { ...sessionEntity, status, lastError, updatedAt };
             yield* emitProviderEvent({
               type: "provider_session.updated",
-              driver: OPENCODE_PROVIDER,
+              driver,
               providerSession: sessionEntity,
             });
           });
@@ -1355,7 +1373,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             state.providerThread = { ...state.providerThread, ...patch, updatedAt };
             yield* emitProviderEvent({
               type: "provider_thread.updated",
-              driver: OPENCODE_PROVIDER,
+              driver,
               providerThread: state.providerThread,
             });
           });
@@ -1420,7 +1438,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           state.providerTurns.set(String(providerTurn.id), providerTurn);
           return emitProviderEvent({
             type: "provider_turn.updated",
-            driver: OPENCODE_PROVIDER,
+            driver,
             threadId: turn.threadId,
             providerTurn,
           });
@@ -1440,17 +1458,17 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           const completedAt = isCompleted ? dateTimeFromEpoch(part.time?.end, emittedAt) : null;
           const nativeItemRef = providerRef(part.id);
           const nodeId = idAllocator.derive.nodeFromProviderItem({
-            driver: OPENCODE_PROVIDER,
+            driver,
             nativeItemId: part.id,
           });
           const turnItemId = idAllocator.derive.turnItemFromProviderItem({
-            driver: OPENCODE_PROVIDER,
+            driver,
             nativeItemId: part.id,
           });
           const ordinal = itemOrdinal(turn, part.id);
           yield* emitProviderEvent({
             type: "node.updated",
-            driver: OPENCODE_PROVIDER,
+            driver,
             node: {
               id: nodeId,
               threadId: turn.threadId,
@@ -1471,7 +1489,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           });
           if (part.type === "text") {
             const messageId = idAllocator.derive.messageFromProviderItem({
-              driver: OPENCODE_PROVIDER,
+              driver,
               nativeItemId: part.id,
             });
             const message: OrchestrationV2ConversationMessage = {
@@ -1490,12 +1508,12 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             };
             yield* emitProviderEvent({
               type: "message.updated",
-              driver: OPENCODE_PROVIDER,
+              driver,
               message,
             });
             yield* emitProviderEvent({
               type: "turn_item.updated",
-              driver: OPENCODE_PROVIDER,
+              driver,
               turnItem: {
                 id: turnItemId,
                 threadId: turn.threadId,
@@ -1521,7 +1539,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           }
           yield* emitProviderEvent({
             type: "turn_item.updated",
-            driver: OPENCODE_PROVIDER,
+            driver,
             turnItem: {
               id: turnItemId,
               threadId: turn.threadId,
@@ -1569,11 +1587,11 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           const now = yield* DateTime.now;
           const nativeItemRef = providerRef(part.id);
           const nodeId = idAllocator.derive.nodeFromProviderItem({
-            driver: OPENCODE_PROVIDER,
+            driver,
             nativeItemId: part.id,
           });
           const turnItemId = idAllocator.derive.turnItemFromProviderItem({
-            driver: OPENCODE_PROVIDER,
+            driver,
             nativeItemId: part.id,
           });
           turn.usage.hasSubagents = true;
@@ -1604,11 +1622,11 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           if (childSessionId !== null && context.childSessionId === null) {
             context.childSessionId = childSessionId;
             context.childThreadId = idAllocator.derive.subagentThread({
-              driver: OPENCODE_PROVIDER,
+              driver,
               nativeThreadId: childSessionId,
             });
             context.childProviderThreadId = idAllocator.derive.providerThread({
-              driver: OPENCODE_PROVIDER,
+              driver,
               nativeThreadId: childSessionId,
             });
             subagentsByChildSessionId.set(childSessionId, context);
@@ -1636,7 +1654,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             });
             const childProviderThread: OrchestrationV2ProviderThread = {
               id: context.childProviderThreadId,
-              driver: OPENCODE_PROVIDER,
+              driver,
               providerInstanceId: options.instanceId,
               providerSessionId: inputProviderSessionId,
               appThreadId: context.childThreadId,
@@ -1704,12 +1722,12 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             });
             yield* emitProviderEvent({
               type: "app_thread.created",
-              driver: OPENCODE_PROVIDER,
+              driver,
               appThread: childThread,
             });
             yield* emitProviderEvent({
               type: "provider_thread.updated",
-              driver: OPENCODE_PROVIDER,
+              driver,
               providerThread: childProviderThread,
             });
           }
@@ -1744,7 +1762,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             parentNodeId: turn.rootNodeId,
             origin: "provider_native",
             createdBy: "agent",
-            driver: OPENCODE_PROVIDER,
+            driver,
             providerInstanceId: options.instanceId,
             providerThreadId: context.childProviderThreadId,
             childThreadId: context.childThreadId,
@@ -1760,7 +1778,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           };
           yield* emitProviderEvent({
             type: "node.updated",
-            driver: OPENCODE_PROVIDER,
+            driver,
             node: {
               id: nodeId,
               threadId: turn.threadId,
@@ -1781,12 +1799,12 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           });
           yield* emitProviderEvent({
             type: "subagent.updated",
-            driver: OPENCODE_PROVIDER,
+            driver,
             subagent,
           });
           yield* emitProviderEvent({
             type: "turn_item.updated",
-            driver: OPENCODE_PROVIDER,
+            driver,
             turnItem: {
               id: turnItemId,
               threadId: turn.threadId,
@@ -1805,7 +1823,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               type: "subagent",
               subagentId: nodeId,
               origin: "provider_native",
-              driver: OPENCODE_PROVIDER,
+              driver,
               providerInstanceId: options.instanceId,
               childThreadId: context.childThreadId,
               prompt,
@@ -1874,11 +1892,11 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           const completedAt = toolCompletedAt(part, now);
           const nativeItemRef = providerRef(part.id);
           const nodeId = idAllocator.derive.nodeFromProviderItem({
-            driver: OPENCODE_PROVIDER,
+            driver,
             nativeItemId: part.id,
           });
           const turnItemId = idAllocator.derive.turnItemFromProviderItem({
-            driver: OPENCODE_PROVIDER,
+            driver,
             nativeItemId: part.id,
           });
           const base = {
@@ -1964,7 +1982,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               });
           yield* emitProviderEvent({
             type: "node.updated",
-            driver: OPENCODE_PROVIDER,
+            driver,
             node: {
               id: nodeId,
               threadId: turn.threadId,
@@ -1985,7 +2003,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           });
           yield* emitProviderEvent({
             type: "turn_item.updated",
-            driver: OPENCODE_PROVIDER,
+            driver,
             turnItem,
           });
         });
@@ -2000,17 +2018,17 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             turn.planId = yield* idAllocator.allocate.plan({
               threadId: turn.threadId,
               ...(turn.runId === null ? {} : { runId: turn.runId }),
-              driver: OPENCODE_PROVIDER,
+              driver,
             });
           }
           const planId = turn.planId;
           const nativeItemId = `${state.nativeSessionId}:todo:${turn.providerTurnId}`;
           const nodeId = idAllocator.derive.nodeFromProviderItem({
-            driver: OPENCODE_PROVIDER,
+            driver,
             nativeItemId,
           });
           const turnItemId = idAllocator.derive.turnItemFromProviderItem({
-            driver: OPENCODE_PROVIDER,
+            driver,
             nativeItemId,
           });
           // A cancelled todo is not outstanding work, and plan steps have no
@@ -2034,7 +2052,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           const completed = todos.length > 0 && steps.every((step) => step.status === "completed");
           yield* emitProviderEvent({
             type: "node.updated",
-            driver: OPENCODE_PROVIDER,
+            driver,
             node: {
               id: nodeId,
               threadId: turn.threadId,
@@ -2055,7 +2073,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           });
           yield* emitProviderEvent({
             type: "plan.updated",
-            driver: OPENCODE_PROVIDER,
+            driver,
             plan: {
               id: planId,
               threadId: turn.threadId,
@@ -2068,7 +2086,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           });
           yield* emitProviderEvent({
             type: "turn_item.updated",
-            driver: OPENCODE_PROVIDER,
+            driver,
             turnItem: {
               id: turnItemId,
               threadId: turn.threadId,
@@ -2162,7 +2180,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           const { state, turn, subagent } = owner;
           const now = yield* DateTime.now;
           const requestId = yield* idAllocator.allocate.runtimeRequest({
-            driver: OPENCODE_PROVIDER,
+            driver,
             providerTurnId: turn.providerTurnId,
             nativeRequestId,
           });
@@ -2214,7 +2232,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           state.runtimeRequests.set(String(requestId), runtimeRequest);
           yield* emitProviderEvent({
             type: "node.updated",
-            driver: OPENCODE_PROVIDER,
+            driver,
             node: {
               id: nodeId,
               threadId: turn.threadId,
@@ -2235,13 +2253,13 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           });
           yield* emitProviderEvent({
             type: "turn_item.updated",
-            driver: OPENCODE_PROVIDER,
+            driver,
             turnItem: runtimeRequestTurnItem(pending, "waiting", null, now),
           });
           // A response can commit as soon as the actionable request is published.
           yield* emitProviderEvent({
             type: "runtime_request.updated",
-            driver: OPENCODE_PROVIDER,
+            driver,
             threadId: turn.threadId,
             runtimeRequest,
           });
@@ -2265,14 +2283,14 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             pending.state.runtimeRequests.set(String(pending.requestId), resolved);
             yield* emitProviderEvent({
               type: "runtime_request.updated",
-              driver: OPENCODE_PROVIDER,
+              driver,
               threadId: pending.turn.threadId,
               runtimeRequest: resolved,
             });
           }
           yield* emitProviderEvent({
             type: "node.updated",
-            driver: OPENCODE_PROVIDER,
+            driver,
             node: {
               id: pending.nodeId,
               threadId: pending.turn.threadId,
@@ -2293,7 +2311,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           });
           yield* emitProviderEvent({
             type: "turn_item.updated",
-            driver: OPENCODE_PROVIDER,
+            driver,
             turnItem: runtimeRequestTurnItem(
               pending,
               status === "resolved" ? "completed" : "cancelled",
@@ -2433,7 +2451,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               if (!turn.isRoot) {
                 yield* emitProviderEvent({
                   type: "node.updated",
-                  driver: OPENCODE_PROVIDER,
+                  driver,
                   node: {
                     id: turn.rootNodeId,
                     threadId: turn.threadId,
@@ -2465,7 +2483,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 status === "failed"
                   ? {
                       type: "turn.terminal",
-                      driver: OPENCODE_PROVIDER,
+                      driver,
                       providerThreadId: turn.providerThreadId,
                       providerTurnId: turn.providerTurnId,
                       runOrdinal: turn.runOrdinal,
@@ -2484,7 +2502,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                     }
                   : {
                       type: "turn.terminal",
-                      driver: OPENCODE_PROVIDER,
+                      driver,
                       providerThreadId: turn.providerThreadId,
                       providerTurnId: turn.providerTurnId,
                       runOrdinal: turn.runOrdinal,
@@ -2598,11 +2616,11 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           const now = yield* DateTime.now;
           const startedAt = dateTimeFromEpoch(message.time.created, now);
           const rootNodeId = idAllocator.derive.nodeFromProviderItem({
-            driver: OPENCODE_PROVIDER,
+            driver,
             nativeItemId: `${state.nativeSessionId}:root:${message.id}`,
           });
           const providerTurnId = idAllocator.derive.providerTurn({
-            driver: OPENCODE_PROVIDER,
+            driver,
             nativeTurnId: message.id,
           });
           const providerTurn: OrchestrationV2ProviderTurn = {
@@ -2659,7 +2677,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           state.providerTurns.set(String(providerTurnId), providerTurn);
           yield* emitProviderEvent({
             type: "node.updated",
-            driver: OPENCODE_PROVIDER,
+            driver,
             node: {
               id: rootNodeId,
               threadId: turn.threadId,
@@ -2689,11 +2707,11 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
         ) {
           const now = yield* DateTime.now;
           const messageId = idAllocator.derive.messageFromProviderItem({
-            driver: OPENCODE_PROVIDER,
+            driver,
             nativeItemId: part.messageID,
           });
           const turnItemId = idAllocator.derive.turnItemFromProviderItem({
-            driver: OPENCODE_PROVIDER,
+            driver,
             nativeItemId: part.messageID,
           });
           const projected: OrchestrationV2ConversationMessage = {
@@ -2712,12 +2730,12 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           };
           yield* emitProviderEvent({
             type: "message.updated",
-            driver: OPENCODE_PROVIDER,
+            driver,
             message: projected,
           });
           yield* emitProviderEvent({
             type: "turn_item.updated",
-            driver: OPENCODE_PROVIDER,
+            driver,
             turnItem: {
               createdBy: "agent",
               creationSource: "provider",
@@ -2753,10 +2771,10 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           const now = yield* DateTime.now;
           yield* emitProviderEvent({
             type: "turn_item.updated",
-            driver: OPENCODE_PROVIDER,
+            driver,
             turnItem: {
               id: idAllocator.derive.turnItemFromProviderItem({
-                driver: OPENCODE_PROVIDER,
+                driver,
                 nativeItemId,
               }),
               threadId: turn.threadId,
@@ -2768,7 +2786,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               parentItemId: null,
               ordinal: itemOrdinal(turn, nativeItemId),
               type: "compaction",
-              driver: OPENCODE_PROVIDER,
+              driver,
               status: "completed",
               title: "Context compacted",
               startedAt: turn.startedAt,
@@ -2993,7 +3011,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           continuationRequests.offer({
             threadId,
             providerThreadId: state.providerThread.id,
-            driver: OPENCODE_PROVIDER,
+            driver,
             detail: null,
             delivery: "adapter_buffered",
             dispatchIfCurrent: (dispatch) =>
@@ -3577,7 +3595,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                   createdBy: info.role === "user" ? "user" : "agent",
                   creationSource: "provider",
                   id: idAllocator.derive.messageFromProviderItem({
-                    driver: OPENCODE_PROVIDER,
+                    driver,
                     nativeItemId: info.id,
                   }),
                   threadId: providerThread.appThreadId ?? input.threadId,
@@ -3747,7 +3765,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
 
         const runtimeSession: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
           instanceId: options.instanceId,
-          driver: OPENCODE_PROVIDER,
+          driver,
           providerSessionId: input.providerSessionId,
           providerSession: sessionEntity,
           events: Stream.fromEffectRepeat(Queue.take(events)),
@@ -3773,6 +3791,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               const nativeSession = unwrapData("session.create", response);
               const createdAt = yield* DateTime.now;
               const created = makeProviderThread({
+                driver,
                 idAllocator,
                 providerInstanceId: options.instanceId,
                 providerSessionId: input.providerSessionId,
@@ -3800,7 +3819,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 Effect.mapError(
                   (cause) =>
                     new ProviderAdapter.ProviderAdapterEnsureThreadError({
-                      driver: OPENCODE_PROVIDER,
+                      driver,
                       threadId: threadInput.threadId,
                       cause,
                     }),
@@ -3848,7 +3867,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 Effect.mapError(
                   (cause) =>
                     new ProviderAdapter.ProviderAdapterResumeThreadError({
-                      driver: OPENCODE_PROVIDER,
+                      driver,
                       providerSessionId: input.providerSessionId,
                       providerThreadId: threadInput.providerThread.id,
                       cause,
@@ -3876,7 +3895,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               }
               if (state.activeTurn !== null) {
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                  driver: OPENCODE_PROVIDER,
+                  driver,
                   detail: `OpenCode provider thread ${turnInput.providerThread.id} already has an active turn`,
                   reason: "previous_turn_active",
                 });
@@ -3903,7 +3922,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               const startedAt = yield* DateTime.now;
               const syntheticNativeTurnId = `${sessionId}:attempt:${turnInput.attemptId}`;
               const providerTurnId = idAllocator.derive.providerTurn({
-                driver: OPENCODE_PROVIDER,
+                driver,
                 nativeTurnId: syntheticNativeTurnId,
               });
               const providerTurn: OrchestrationV2ProviderTurn = {
@@ -3987,7 +4006,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                       }
                       if (state.activeTurn !== null) {
                         return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                          driver: OPENCODE_PROVIDER,
+                          driver,
                           detail: `OpenCode provider thread ${turnInput.providerThread.id} already has an active turn`,
                           reason: "previous_turn_active",
                         });
@@ -4147,7 +4166,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                   Effect.mapError(
                     (cause) =>
                       new ProviderAdapter.ProviderAdapterTurnStartError({
-                        driver: OPENCODE_PROVIDER,
+                        driver,
                         threadId: turnInput.threadId,
                         providerThreadId: turnInput.providerThread.id,
                         runId: turnInput.runId,
@@ -4278,7 +4297,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 Effect.mapError(
                   (cause) =>
                     new ProviderAdapter.ProviderAdapterSteerRunError({
-                      driver: OPENCODE_PROVIDER,
+                      driver,
                       providerThreadId: steerInput.providerThread.id,
                       providerTurnId: steerInput.providerTurnId,
                       cause,
@@ -4348,7 +4367,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                         orElse: () =>
                           Effect.fail(
                             new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
-                              driver: OPENCODE_PROVIDER,
+                              driver,
                               providerThreadId: interruptInput.providerThread.id,
                               providerTurnId: interruptInput.providerTurnId,
                               timeoutMs: OPENCODE_STOP_CONFIRM_TIMEOUT_MS,
@@ -4374,7 +4393,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                   cause._tag === "ProviderAdapterInterruptTimeoutError"
                     ? cause
                     : new ProviderAdapter.ProviderAdapterInterruptError({
-                        driver: OPENCODE_PROVIDER,
+                        driver,
                         providerThreadId: interruptInput.providerThread.id,
                         providerTurnId: interruptInput.providerTurnId,
                         cause,
@@ -4438,7 +4457,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 Effect.mapError(
                   (cause) =>
                     new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
-                      driver: OPENCODE_PROVIDER,
+                      driver,
                       requestId: requestInput.requestId,
                       cause,
                     }),
@@ -4450,7 +4469,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               Effect.mapError(
                 (cause) =>
                   new ProviderAdapter.ProviderAdapterReadThreadSnapshotError({
-                    driver: OPENCODE_PROVIDER,
+                    driver,
                     providerThreadId: snapshotInput.providerThread.id,
                     cause,
                   }),
@@ -4541,7 +4560,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 Effect.mapError(
                   (cause) =>
                     new ProviderAdapter.ProviderAdapterRollbackThreadError({
-                      driver: OPENCODE_PROVIDER,
+                      driver,
                       providerThreadId: rollbackInput.providerThread.id,
                       checkpointId: rollbackInput.target.checkpointId,
                       cause,
@@ -4584,6 +4603,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               const nativeSession = unwrapData("session.fork", response);
               const forkedAt = yield* DateTime.now;
               const providerThread = makeProviderThread({
+                driver,
                 idAllocator,
                 providerInstanceId: options.instanceId,
                 providerSessionId: input.providerSessionId,
@@ -4608,7 +4628,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 Effect.mapError(
                   (cause) =>
                     new ProviderAdapter.ProviderAdapterForkThreadError({
-                      driver: OPENCODE_PROVIDER,
+                      driver,
                       providerThreadId: forkInput.sourceProviderThread.id,
                       cause,
                     }),
@@ -4624,7 +4644,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           Effect.mapError(
             (cause) =>
               new ProviderAdapter.ProviderAdapterOpenSessionError({
-                driver: OPENCODE_PROVIDER,
+                driver,
                 providerSessionId: input.providerSessionId,
                 cause,
               }),

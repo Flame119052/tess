@@ -18838,6 +18838,8 @@
   "1133859d617c8eea": "Ścieżka CLAUDE_CONFIG_DIR",
   "edc61db5a86061b3": "Automatyczne kompaktowanie po",
   "7fd508716da071e1": "Kompaktuj bezczynne wątki",
+  "9be73a9db98483ce": "Utwórz klucz w OpenDesign Cloud. Tess przechowuje go oddzielnie na tym komputerze.",
+  "9f6e89d05220881c": "Wklej identyfikator modelu z OpenDesign Cloud, jeśli Tess nie może wczytać katalogu.",
   "5c23fb5b38762b09": "Projekt GCP",
   "fddda8ab066bb6b8": "Lokalizacja GCP",
   "ec1c7c1a84bb3b28": "Źródło ACP",

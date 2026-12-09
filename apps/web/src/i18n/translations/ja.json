@@ -16602,6 +16602,8 @@
   "1133859d617c8eea": "CLAUDE_CONFIG_DIR のパス",
   "edc61db5a86061b3": "自動圧縮のしきい値",
   "7fd508716da071e1": "アイドル状態のスレッドを圧縮",
+  "9be73a9db98483ce": "OpenDesign Cloud でキーを作成してください。Tess はこのホストにキーを別途保存します。",
+  "9f6e89d05220881c": "Tess がカタログを読み込めない場合は、OpenDesign Cloud のモデル ID を貼り付けてください。",
   "5c23fb5b38762b09": "GCP プロジェクト",
   "fddda8ab066bb6b8": "GCP のロケーション",
   "ec1c7c1a84bb3b28": "ACP のソース",

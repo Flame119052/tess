@@ -60,3 +60,34 @@ export const OpenCodeSettings = makeProviderSettingsSchema(
   },
 );
 export type OpenCodeSettings = typeof OpenCodeSettings.Type;
+
+export const OpenDesignModelId = TrimmedString.check(
+  Schema.isMaxLength(256),
+  Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9._:/+-]*$/),
+);
+
+export const OpenDesignSettings = makeProviderSettingsSchema(
+  {
+    enabled: OpenCodeSettings.fields.enabled,
+    binaryPath: OpenCodeSettings.fields.binaryPath,
+    apiKey: SettingsSecretValue.pipe(
+      secretSetting,
+      Schema.withDecodingDefault(Effect.succeed("")),
+      Schema.annotateKey({
+        title: "API key",
+        description: "Create a key in OpenDesign Cloud. Tess stores it separately on this host.",
+        providerSettingsForm: { control: "password", clearWhenEmpty: "omit" },
+      }),
+    ),
+    modelId: Schema.Union([Schema.Literal(""), OpenDesignModelId]).pipe(
+      Schema.withDecodingDefault(Effect.succeed("")),
+      Schema.annotateKey({
+        title: "Model ID",
+        description: "Paste a model ID from OpenDesign Cloud if Tess cannot load the catalog.",
+        providerSettingsForm: { clearWhenEmpty: "omit" },
+      }),
+    ),
+  },
+  { order: ["apiKey", "modelId", "binaryPath"] },
+);
+export type OpenDesignSettings = typeof OpenDesignSettings.Type;

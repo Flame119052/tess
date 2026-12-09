@@ -17360,6 +17360,8 @@
   "1133859d617c8eea": "Sökväg för CLAUDE_CONFIG_DIR",
   "edc61db5a86061b3": "Komprimera automatiskt efter",
   "7fd508716da071e1": "Komprimera inaktiva trådar",
+  "9be73a9db98483ce": "Skapa en nyckel i OpenDesign Cloud. Tess lagrar den separat på den här datorn.",
+  "9f6e89d05220881c": "Klistra in ett modell-ID från OpenDesign Cloud om Tess inte kan läsa in katalogen.",
   "5c23fb5b38762b09": "GCP-projekt",
   "fddda8ab066bb6b8": "GCP-plats",
   "ec1c7c1a84bb3b28": "ACP-källa",

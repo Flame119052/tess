@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   makeProviderSettingsSchema,
+  OPENDESIGN_DRIVER_KIND,
   ProviderDriverKind,
   SettingsSecretValue,
   TrimmedString,
@@ -16,6 +17,17 @@ import {
 } from "./ProviderSettingsForm";
 
 describe("ProviderSettingsForm helpers", () => {
+  it("offers OpenDesign as a separate provider with a secret key and model ID", () => {
+    const definition = providerClients.get(OPENDESIGN_DRIVER_KIND)!;
+    expect(definition.label).toBe("OpenDesign");
+    expect(definition.icon).toBeDefined();
+    const fields = deriveProviderSettingsFields(definition);
+    expect(fields.map((field) => field.key)).toEqual(["apiKey", "modelId", "binaryPath"]);
+    expect(fields[0]).toMatchObject({ control: "password", secret: true });
+    expect(fields[1]?.accepts?.("vendor/fixture-chat")).toBe(true);
+    expect(fields[1]?.accepts?.("invalid model ID")).toBe(false);
+  });
+
   it("keeps every masked field as a stored secret and offers a reference only where typed so", () => {
     const settingsSchema = makeProviderSettingsSchema({
       token: TrimmedString.pipe(

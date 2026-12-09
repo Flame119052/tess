@@ -1281,6 +1281,55 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("stores and redacts OpenDesign keys independently of other provider instances", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const first = ProviderInstanceId.make("opendesign_first");
+      const second = ProviderInstanceId.make("opendesign_second");
+      const fixtureKeys = ["first-fixture-key", "second-fixture-key"];
+      for (const [index, instanceId] of [first, second].entries()) {
+        yield* service.updateProviderInstance({
+          operation: "create",
+          instanceId,
+          instance: {
+            driver: ProviderDriverKind.make("opendesign"),
+            config: { apiKey: fixtureKeys[index], modelId: "test-model" },
+          },
+        });
+      }
+
+      const saved = yield* service.getSettings;
+      const client = ServerSettingsModule.redactServerSettingsForClient(saved, {
+        secretReferences: true,
+      });
+      const disk = yield* fs.readFileString(config.settingsPath);
+      for (const value of fixtureKeys) {
+        assert.notInclude(disk, value);
+        assert.notInclude(JSON.stringify(client), value);
+      }
+      assert.deepInclude(client.providerInstances[first]?.config, {
+        apiKey: SECRET_REDACTED,
+        modelId: "test-model",
+      });
+
+      const updated = yield* service.updateProviderInstance({
+        operation: "upsert",
+        instanceId: first,
+        instance: {
+          ...client.providerInstances[first]!,
+          config: { apiKey: SECRET_REDACTED, modelId: "other-model" },
+        },
+      });
+      assert.deepInclude(updated.providerInstances[first]?.config, {
+        apiKey: fixtureKeys[0],
+        modelId: "other-model",
+      });
+      assert.propertyVal(updated.providerInstances[second]?.config, "apiKey", fixtureKeys[1]);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect(
     "keeps source control host secrets in the secret store and tells clients only that one is set",
     () =>

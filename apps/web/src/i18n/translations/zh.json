@@ -16268,6 +16268,8 @@
   "1133859d617c8eea": "CLAUDE_CONFIG_DIR 路径",
   "edc61db5a86061b3": "自动压缩阈值",
   "7fd508716da071e1": "压缩空闲会话",
+  "9be73a9db98483ce": "请在 OpenDesign Cloud 中创建密钥。Tess 会将密钥单独存储在此主机上。",
+  "9f6e89d05220881c": "如果 Tess 无法加载目录，请粘贴 OpenDesign Cloud 中的模型 ID。",
   "5c23fb5b38762b09": "GCP 项目",
   "fddda8ab066bb6b8": "GCP 位置",
   "ec1c7c1a84bb3b28": "ACP 来源",
