@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import {
   CALM_HOST_PRESSURE,
   RunId,
@@ -55,6 +55,7 @@ const withGuard = <A, E>(
 
 const resample = TestClock.adjust("10 seconds");
 
+describe("LoadGuard", () => {
 it.effect("starts runs without waiting while the machine is calm", () =>
   withGuard({}, (_pressure, guard) =>
     Effect.gen(function* () {
@@ -291,3 +292,4 @@ it.effect("forgets a run that was stopped while it waited", () =>
     }),
   ),
 );
+});

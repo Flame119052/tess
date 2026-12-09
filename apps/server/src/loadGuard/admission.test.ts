@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import type { LoadGuardSettings } from "@t3tools/contracts";
 
 import { admits, gradeLoad, type LoadSignals } from "./admission.ts";
@@ -24,6 +24,7 @@ const context = {
   waitingSince: null,
 };
 
+describe("admission", () => {
 it("grades the busiest signal and lists the others after it", () => {
   assert.deepStrictEqual(gradeLoad(calm), { level: "calm", reasons: [] });
   assert.deepStrictEqual(
@@ -78,4 +79,5 @@ it("stops holding a run that has waited past the limit", () => {
 
 it("starts everything when turned off", () => {
   assert.isTrue(admits({ ...context, level: "severe", settings: { ...settings, enabled: false } }));
+});
 });

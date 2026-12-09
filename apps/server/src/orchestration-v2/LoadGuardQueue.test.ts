@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import {
   CALM_HOST_PRESSURE,
   CommandId,
@@ -94,6 +94,7 @@ const makeHarness = (pressure: Ref.Ref<HostPressure>, started: string[]) => {
   );
 };
 
+describe("LoadGuardQueue", () => {
 it.effect("a task that arrives under load waits, then starts by itself once the load drops", () => {
   const started: string[] = [];
   return Effect.gen(function* () {
@@ -156,4 +157,5 @@ it.effect("queued tasks start oldest first, one per spacing, as the load stays l
       assert.deepStrictEqual(started, [first.request.runId, second.request.runId]);
     }).pipe(Effect.provide(makeHarness(pressure, started)));
   });
+});
 });
