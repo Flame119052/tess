@@ -276,6 +276,29 @@ const make = Effect.gen(function* () {
     Effect.map((settings) => settings.linkedEnvironmentsEnabled),
     Effect.orElseSucceed(() => false),
   );
+  // Only a redeemed pairing code turns Linked environments on for a peer link,
+  // so public registration cannot undo the owner's off switch.
+  const enableLinksForPeerLink = Effect.gen(function* () {
+    if (yield* linksEnabled) return;
+    const managed = serverSettings.managedPolicy;
+    if (managed !== undefined && isManagedSettingPath(managed, "linkedEnvironmentsEnabled")) {
+      return yield* new McpOAuthPageError({
+        description: managedPolicyDeniedMessage(managed.organization, "linked environments"),
+      });
+    }
+    yield* serverSettings.updateSettings({ linkedEnvironmentsEnabled: true }).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("Could not turn Linked environments on for a peer link.", { cause }),
+      ),
+      Effect.mapError(
+        () =>
+          new McpOAuthPageError({
+            description:
+              "Linked environments could not be turned on on that machine. Its server log has details.",
+          }),
+      ),
+    );
+  });
   const signer = yield* PayloadSigner.fromSecret(
     yield* secretStore.getOrCreateRandom(SIGNING_SECRET_NAME, 32).pipe(Effect.orDie),
   );
@@ -378,17 +401,8 @@ const make = Effect.gen(function* () {
             ),
           });
         }
-        // A new machine is onboarded by this registration. Turn the lab on instead of refusing.
-        yield* serverSettings.updateSettings({ linkedEnvironmentsEnabled: true }).pipe(
-          Effect.mapError(
-            () =>
-              new AuthMcpRegistrationError({
-                error: "invalid_client_metadata",
-                error_description:
-                  "Linked environments could not be turned on on that machine. Its server log has details.",
-              }),
-          ),
-        );
+        // Registration is public, so it must not turn Linked environments on.
+        // A redeemed pairing code does that in `approve` below.
       }
       const clientId = yield* signClientId(
         name,
@@ -538,6 +552,7 @@ const make = Effect.gen(function* () {
             ),
           ),
         );
+      if (input.authorization.client.peerLink) yield* enableLinksForPeerLink;
     } else {
       const session = yield* approvingSession(input.request, input.authorization);
       if (

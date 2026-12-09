@@ -45,24 +45,32 @@ const layerEnvironmentAuth = EnvironmentAuth.layer.pipe(
   Layer.provideMerge(ServerEnvironment.layerIdentity),
   Layer.provide(layerConfig),
 );
-const makeLayerRoutes = (capture: (auth: EnvironmentAuth.EnvironmentAuth["Service"]) => void) =>
-  Layer.mergeAll(
+const makeLayerRoutes = (
+  capture: (auth: EnvironmentAuth.EnvironmentAuth["Service"]) => void,
+  captureSettings?: (settings: ServerSettings.ServerSettingsService["Service"]) => void,
+  linkedEnvironmentsEnabled = true,
+) => {
+  const settingsLayer = ServerSettings.layerTest({ linkedEnvironmentsEnabled });
+  return Layer.mergeAll(
     Layer.effectDiscard(
       EnvironmentAuth.EnvironmentAuth.pipe(Effect.tap((auth) => Effect.sync(() => capture(auth)))),
+    ),
+    Layer.effectDiscard(
+      ServerSettings.ServerSettingsService.pipe(
+        Effect.tap((settings) => Effect.sync(() => captureSettings?.(settings))),
+      ),
     ),
     HttpApiBuilder.layer(AuthTestApi).pipe(
       Layer.provide(AuthHttp.layer),
       Layer.provide(
-        McpOAuthHttp.layer.pipe(
-          Layer.provide(McpOAuth.layer),
-          Layer.provide(ServerSettings.layerTest({ linkedEnvironmentsEnabled: true })),
-        ),
+        McpOAuthHttp.layer.pipe(Layer.provide(McpOAuth.layer), Layer.provide(settingsLayer)),
       ),
       Layer.provide(AuthHttp.layerAuthenticatedAuth),
       Layer.provide(ServerHttp.layerApiBodyLimit),
     ),
   ).pipe(
     Layer.provideMerge(layerEnvironmentAuth),
+    Layer.provide(settingsLayer),
     Layer.provide(layerConfig),
     Layer.provideMerge(
       HttpPlatform.layer.pipe(
@@ -72,6 +80,7 @@ const makeLayerRoutes = (capture: (auth: EnvironmentAuth.EnvironmentAuth["Servic
     ),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
+};
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const ORIGIN = "https://box.example.ts.net";
@@ -93,22 +102,34 @@ const form = (body: Record<string, string>) => ({
 type Handler = (request: Request) => Effect.Effect<Response>;
 
 const withRoutes = <A, E>(
-  use: (handler: Handler, auth: EnvironmentAuth.EnvironmentAuth["Service"]) => Effect.Effect<A, E>,
+  use: (
+    handler: Handler,
+    auth: EnvironmentAuth.EnvironmentAuth["Service"],
+    settings: ServerSettings.ServerSettingsService["Service"],
+  ) => Effect.Effect<A, E>,
+  options?: { readonly linkedEnvironmentsEnabled?: boolean },
 ) =>
   Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;
     const context = Context.make(SecureRandom.SecureRandom, random);
     let routerAuth: EnvironmentAuth.EnvironmentAuth["Service"] | undefined;
-    const layerRoutes = makeLayerRoutes((auth) => {
-      routerAuth = auth;
-    });
+    let routerSettings: ServerSettings.ServerSettingsService["Service"] | undefined;
+    const layerRoutes = makeLayerRoutes(
+      (auth) => {
+        routerAuth = auth;
+      },
+      (settings) => {
+        routerSettings = settings;
+      },
+      options?.linkedEnvironmentsEnabled ?? true,
+    );
     return yield* Effect.acquireUseRelease(
       Effect.sync(() => HttpRouter.toWebHandler(layerRoutes, { disableLogger: true })),
       (web) =>
         Effect.gen(function* () {
           const handler: Handler = (request) => Effect.promise(() => web.handler(request, context));
           yield* handler(at("/.well-known/oauth-authorization-server"));
-          return yield* use(handler, routerAuth!);
+          return yield* use(handler, routerAuth!, routerSettings!);
         }),
       (web) => Effect.promise(() => web.dispose()),
     );
@@ -628,6 +649,52 @@ it.live(
         );
         expect(readOnlyClient.access).toBe("read-only");
       }),
+    ),
+);
+
+it.live(
+  "registering a peer link does not turn Linked environments on; redeeming its pairing code does",
+  () =>
+    withRoutes(
+      (handler, auth, settings) =>
+        Effect.gen(function* () {
+          expect(yield* settings.getSettings).toMatchObject({
+            linkedEnvironmentsEnabled: false,
+          });
+          const peer = yield* handler(
+            at("/oauth/mcp/register", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: encodeJson({
+                client_name: "Studio",
+                software_id: MCP_PEER_LINK_SOFTWARE_ID,
+                redirect_uris: [REDIRECT],
+              }),
+            }),
+          ).pipe(Effect.flatMap(json<{ client_id: string }>));
+          // Public registration alone must not flip the owner's off switch.
+          expect(yield* settings.getSettings).toMatchObject({
+            linkedEnvironmentsEnabled: false,
+          });
+
+          const pairing = yield* auth.issuePairingCredential({
+            access: "auto",
+            purpose: "peer-link",
+          });
+          const approved = yield* decide(handler, authorizeParams(peer.client_id), {
+            _tag: "pairing-code",
+            access: "auto",
+            code: pairing.credential,
+          });
+          expect(approved.status).toBe(200);
+          expect(new URL(approved.redirectTo!).searchParams.get("code")).toEqual(
+            expect.any(String),
+          );
+          expect(yield* settings.getSettings).toMatchObject({
+            linkedEnvironmentsEnabled: true,
+          });
+        }),
+      { linkedEnvironmentsEnabled: false },
     ),
 );
 
