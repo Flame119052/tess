@@ -24,19 +24,35 @@ const SEVERE_MEMORY: HostPressure = { ...CALM_HOST_PRESSURE, memory: "severe" };
 const first = { threadId: ThreadId.make("thread:first"), runId: RunId.make("run:first") };
 const second = { threadId: ThreadId.make("thread:second"), runId: RunId.make("run:second") };
 
+interface LoadSample {
+  readonly loadPerCpu: number | null;
+  readonly cpuIdle: number | null;
+}
+
 const withGuard = <A, E>(
   settings: DeepPartial<ServerSettingsValue>,
-  use: (pressure: Ref.Ref<HostPressure>, guard: LoadGuard.LoadGuardService) => Effect.Effect<A, E>,
+  use: (
+    pressure: Ref.Ref<HostPressure>,
+    guard: LoadGuard.LoadGuardService,
+    loadSample: Ref.Ref<LoadSample>,
+    failReads: Ref.Ref<boolean>,
+  ) => Effect.Effect<A, E>,
 ) =>
   Effect.gen(function* () {
     const pressure = yield* Ref.make<HostPressure>(CALM_HOST_PRESSURE);
+    const loadSample = yield* Ref.make<LoadSample>({ loadPerCpu: 0, cpuIdle: 1 });
+    const failReads = yield* Ref.make(false);
     const layer = LoadGuard.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
           Layer.succeed(HostResources.HostResources, {
             read: Effect.never,
             pressure: Stream.empty,
-            readPressure: Ref.get(pressure),
+            readPressure: Effect.gen(function* () {
+              if (yield* Ref.get(failReads)) return yield* Effect.die("pressure read failed");
+              return yield* Ref.get(pressure);
+            }),
+            readLoadSample: Ref.get(loadSample),
           }),
           ServerSettings.layerTest(settings),
           Layer.succeed(HostProcess.Platform, "linux"),
@@ -49,7 +65,7 @@ const withGuard = <A, E>(
     );
     return yield* Effect.gen(function* () {
       const guard = yield* LoadGuard.LoadGuard;
-      return yield* use(pressure, guard);
+      return yield* use(pressure, guard, loadSample, failReads);
     }).pipe(Effect.provide(layer));
   });
 
@@ -296,6 +312,23 @@ describe("LoadGuard", () => {
         yield* TestClock.adjust("19 minutes");
         assert.strictEqual(yield* guard.request(first), "hold");
         yield* TestClock.adjust("2 minutes");
+        assert.strictEqual(yield* guard.request(first), "admit");
+      }),
+    ),
+  );
+
+  it.effect("holds only while the CPUs are busy, not for a high load average at idle", () =>
+    withGuard({}, (_pressure, guard, loadSample) =>
+      Effect.gen(function* () {
+        yield* Ref.set(loadSample, { loadPerCpu: 5, cpuIdle: 0.05 });
+        yield* TestClock.adjust("40 seconds");
+        assert.deepStrictEqual((yield* guard.state).reasons, ["cpu"]);
+        assert.strictEqual(yield* guard.request(first), "hold");
+        yield* guard.release(first.runId);
+
+        yield* Ref.set(loadSample, { loadPerCpu: 5, cpuIdle: 0.85 });
+        yield* TestClock.adjust("40 seconds");
+        assert.strictEqual((yield* guard.state).level, "calm");
         assert.strictEqual(yield* guard.request(first), "admit");
       }),
     ),

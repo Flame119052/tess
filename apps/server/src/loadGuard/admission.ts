@@ -6,6 +6,8 @@ import type {
   LoadGuardSettings,
 } from "@t3tools/contracts";
 
+import { SATURATED_CPU_IDLE } from "../resourceTelemetry/HostResources.ts";
+
 /*
  * Measured on a 16 GB Mac (Dec 1 to 8): 46 of 261 server stalls lasted over 15 s, always with memory
  * pressure and swap growing. Load average is no guide (400 while an idle timer ran on time).
@@ -48,6 +50,17 @@ export const DEFAULT_LOAD_THRESHOLDS: LoadThresholds = {
  * The sustained floor of a sample window: the minimum ratio among samples inside it, or null
  * until at least two samples cover the window. A one-off spike never grades CPU pressure.
  */
+/**
+ * Load average counts disk waits and stays high after a spike, so it grades CPU pressure
+ * only while the CPUs are nearly all busy — the same rule HostResources grades pressure
+ * with. A zero load average (Windows) stays calm whatever the CPUs do.
+ */
+export function busiedLoadRatio(loadPerCpu: number | null, cpuIdle: number | null): number | null {
+  if (loadPerCpu === null) return null;
+  if (loadPerCpu === 0) return 0;
+  return cpuIdle !== null && cpuIdle < SATURATED_CPU_IDLE ? loadPerCpu : null;
+}
+
 export function sustainedLoadRatio(
   samples: ReadonlyArray<{ readonly at: number; readonly ratio: number }>,
   now: number,

@@ -3,6 +3,7 @@ import type { LoadGuardSettings } from "@t3tools/contracts";
 
 import {
   admits,
+  busiedLoadRatio,
   DEFAULT_LOAD_THRESHOLDS,
   gradeLoad,
   sustainedLoadRatio,
@@ -124,6 +125,15 @@ describe("admission", () => {
     assert.strictEqual(sustainedLoadRatio(samples, 20_000, 30_000), 3);
     assert.strictEqual(sustainedLoadRatio(samples.slice(0, 1), 20_000, 30_000), null);
     assert.strictEqual(sustainedLoadRatio(samples, 20_000, 5_000), null);
+  });
+
+  it("counts a load average only while the CPUs are actually busy", () => {
+    // A Mac read 9.6 on 8 cores at 85% idle: load counts disk waits, so it must not grade.
+    assert.strictEqual(busiedLoadRatio(5, 0.85), null);
+    assert.strictEqual(busiedLoadRatio(5, 0.05), 5);
+    assert.strictEqual(busiedLoadRatio(5, null), null);
+    assert.strictEqual(busiedLoadRatio(0, 0.85), 0);
+    assert.strictEqual(busiedLoadRatio(null, 0.05), null);
   });
 
   it("grades free disk against the configured thresholds", () => {

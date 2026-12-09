@@ -1,5 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - load average is a plain synchronous OS read.
-import * as NodeOS from "node:os";
 import type {
   LoadGuardHeldRun,
   LoadGuardReason,
@@ -25,6 +23,7 @@ import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   admits,
+  busiedLoadRatio,
   EVENT_LOOP_STALL_MAX_AGE_MS,
   gradeLoad,
   sustainedLoadRatio,
@@ -225,10 +224,14 @@ const make = Effect.gen(function* () {
     }
     const now = yield* Clock.currentTimeMillis;
     pruneWaiters(now);
-    const cores = Math.max(1, NodeOS.availableParallelism());
+    const loadSample =
+      hostResources.readLoadSample !== undefined
+        ? yield* hostResources.readLoadSample
+        : { loadPerCpu: null, cpuIdle: null };
+    const busied = busiedLoadRatio(loadSample.loadPerCpu, loadSample.cpuIdle);
     loadHistory = [
       ...loadHistory.filter((entry) => now - entry.at <= CPU_LOAD_WINDOW_MS),
-      { at: now, ratio: (NodeOS.loadavg()[0] ?? 0) / cores },
+      ...(busied !== null ? [{ at: now, ratio: busied }] : []),
     ];
     const [pressure, growth, stall, diskFree] = yield* Effect.all(
       [
