@@ -13,6 +13,7 @@ import {
   GITHUB_APP_CALLBACK_PATH,
   GITHUB_APP_ONBOARDING_PATH,
   GITHUB_APP_REPOSITORY,
+  GITHUB_APP_RESET_PATH,
   GITHUB_APP_REVOKE_PATH,
   GITHUB_APP_TOKEN_PATH,
   onboardingPage,
@@ -25,7 +26,8 @@ const html = (body: string, status = 200) =>
   HttpServerResponse.text(body, {
     status,
     contentType: "text/html; charset=utf-8",
-    headers: NO_STORE,
+    // The callback URL carries GitHub's one-time code; never refer it onward.
+    headers: { ...NO_STORE, "referrer-policy": "no-referrer" },
   });
 
 const jsonError = (status: number, reason: string, detail: string) =>
@@ -60,7 +62,7 @@ export const layer = Layer.mergeAll(
       const existing = yield* broker.installUrl();
       if (Option.isSome(existing)) {
         return html(
-          `<!doctype html><html><body><p>The app already exists. Install it on ${GITHUB_APP_REPOSITORY} only.</p><p><a href="${existing.value}">Install</a></p></body></html>`,
+          `<!doctype html><html><body><p>The app already exists. Install it on ${GITHUB_APP_REPOSITORY} only.</p><p><a href="${existing.value}">Install</a></p><form method="post" action="${GITHUB_APP_RESET_PATH}"><button type="submit">Reset the GitHub App</button></form></body></html>`,
         );
       }
       const started = yield* Effect.result(broker.begin());
@@ -156,6 +158,17 @@ export const layer = Layer.mergeAll(
         { revoked: body.value.environmentId },
         { headers: NO_STORE },
       );
+    }),
+  ),
+  HttpRouter.add(
+    "POST",
+    GITHUB_APP_RESET_PATH,
+    Effect.gen(function* () {
+      if (Option.isNone(yield* owner))
+        return jsonError(401, "unauthorized", "Open this on the host.");
+      const broker = yield* GitHubAppBroker.GitHubAppBroker;
+      yield* broker.reset();
+      return HttpServerResponse.jsonUnsafe({ reset: true }, { headers: NO_STORE });
     }),
   ),
 );

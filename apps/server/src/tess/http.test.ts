@@ -656,6 +656,7 @@ const withServer = <A, E>(
           Layer.mock(GitHubAppBroker.GitHubAppBroker)({
             allow: () => Effect.void,
             revoke: () => Effect.void,
+            reset: () => Effect.void,
             installUrl: () => Effect.succeedNone,
             begin: () => Effect.die("unused"),
             complete: () => Effect.die("unused"),

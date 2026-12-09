@@ -10,6 +10,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { HttpBody, HttpClient, HttpClientRequest } from "effect/http";
 
@@ -109,6 +110,8 @@ export class GitHubAppBroker extends Context.Service<
     readonly allow: (environmentId: string) => Effect.Effect<void, GitHubAppOnboardingError>;
     /** Further token refresh for this machine fails. */
     readonly revoke: (environmentId: string) => Effect.Effect<void, GitHubAppOnboardingError>;
+    /** Deletes the app record, every stored app secret, and all machine grants. */
+    readonly reset: () => Effect.Effect<void, GitHubAppOnboardingError>;
     readonly issue: (
       environmentId: string,
     ) => Effect.Effect<IssuedInstallationToken, GitHubAppOnboardingError>;
@@ -144,6 +147,9 @@ export const make = Effect.gen(function* () {
   const http = yield* HttpClient.HttpClient;
   const random = yield* SecureRandom.SecureRandom;
   const pending = yield* Ref.make(new Map<string, number>());
+  const serialized = yield* Semaphore.make(1);
+  const storageError = (detail: string) =>
+    new GitHubAppOnboardingError({ reason: "storage", detail });
 
   const file = (name: string) => path.join(config.stateDir, name);
 
@@ -192,11 +198,18 @@ export const make = Effect.gen(function* () {
     ),
   );
 
+  // A grants file that exists but cannot be read fails closed: treating it as
+  // empty would silently approve no one on read and wipe every grant on write.
   const readGrants = readFile(GRANT_FILE).pipe(
     Effect.flatMap((raw) =>
       Option.isNone(raw) ? Effect.succeed(emptyGrants) : decodeGrants(raw.value),
     ),
-    Effect.orElseSucceed(() => emptyGrants),
+    Effect.mapError(() => storageError("The machine grants could not be read.")),
+    Effect.tapError(() =>
+      Effect.logWarning(
+        "The GitHub App machine grants could not be read; refusing to use or change them.",
+      ),
+    ),
   );
 
   const writeGrants = (grants: Grants) => writeFile(GRANT_FILE, encodeGrants(grants));
@@ -236,12 +249,12 @@ export const make = Effect.gen(function* () {
 
   const takeState = Effect.fn("GitHubAppBroker.takeState")(function* (state: string) {
     const now = yield* Clock.currentTimeMillis;
-    const states = yield* Ref.get(pending);
-    const expiresAt = states.get(state);
-    yield* Ref.update(pending, (current) => {
-      const next = new Map(current);
+    const expiresAt = yield* Ref.modify(pending, (states) => {
+      const found = states.get(state);
+      if (found === undefined) return [undefined, states] as const;
+      const next = new Map(states);
       next.delete(state);
-      return next;
+      return [found, next] as const;
     });
     if (expiresAt === undefined || expiresAt <= now) {
       return yield* new GitHubAppOnboardingError({
@@ -270,11 +283,16 @@ export const make = Effect.gen(function* () {
             HttpClientRequest.setHeaders(headers),
             HttpClientRequest.setBody(HttpBody.jsonUnsafe(body)),
           );
-    const response = yield* http.execute(request).pipe(
+    // One timeout spans the exchange and the body read, so a peer that sends
+    // headers and then stalls still fails within the budget.
+    const { response, raw } = yield* Effect.gen(function* () {
+      const received = yield* http.execute(request);
+      const text = yield* received.text;
+      return { response: received, raw: text };
+    }).pipe(
       Effect.timeout(Duration.seconds(20)),
       Effect.mapError(() => githubError),
     );
-    const raw = yield* response.text.pipe(Effect.mapError(() => githubError));
     if (response.status < 200 || response.status >= 300) {
       return yield* githubError;
     }
@@ -314,21 +332,56 @@ export const make = Effect.gen(function* () {
 
   const allow: GitHubAppBroker["Service"]["allow"] = Effect.fn("GitHubAppBroker.allow")(
     function* (environmentId) {
-      const grants = yield* readGrants;
-      yield* writeGrants({
-        allowed: [...new Set([...grants.allowed, environmentId])],
-        revoked: grants.revoked.filter((id) => id !== environmentId),
-      });
+      yield* serialized.withPermits(1)(
+        Effect.gen(function* () {
+          const grants = yield* readGrants;
+          yield* writeGrants({
+            allowed: [...new Set([...grants.allowed, environmentId])],
+            revoked: grants.revoked.filter((id) => id !== environmentId),
+          });
+        }),
+      );
     },
   );
 
   const revoke: GitHubAppBroker["Service"]["revoke"] = Effect.fn("GitHubAppBroker.revoke")(
     function* (environmentId) {
-      const grants = yield* readGrants;
-      yield* writeGrants({
-        allowed: grants.allowed.filter((id) => id !== environmentId),
-        revoked: [...new Set([...grants.revoked, environmentId])],
-      });
+      yield* serialized.withPermits(1)(
+        Effect.gen(function* () {
+          const grants = yield* readGrants;
+          yield* writeGrants({
+            allowed: grants.allowed.filter((id) => id !== environmentId),
+            revoked: [...new Set([...grants.revoked, environmentId])],
+          });
+        }),
+      );
+    },
+  );
+
+  const removeFile = Effect.fn("GitHubAppBroker.removeFile")(function* (name: string) {
+    yield* fs.remove(file(name)).pipe(
+      Effect.catchIf(
+        (cause) => cause.reason._tag === "NotFound",
+        () => Effect.void,
+      ),
+      Effect.mapError(() => storageError("The app record could not be deleted.")),
+    );
+  });
+
+  const reset: GitHubAppBroker["Service"]["reset"] = Effect.fn("GitHubAppBroker.reset")(
+    function* () {
+      yield* serialized.withPermits(1)(
+        Effect.gen(function* () {
+          yield* Ref.set(pending, new Map());
+          for (const name of [KEY_SECRET, CLIENT_SECRET, WEBHOOK_SECRET]) {
+            yield* secrets
+              .remove(name)
+              .pipe(Effect.mapError(() => storageError("An app secret could not be deleted.")));
+          }
+          yield* removeFile(GRANT_FILE);
+          yield* removeFile(APP_FILE);
+        }),
+      );
     },
   );
 
@@ -407,7 +460,7 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  return GitHubAppBroker.of({ installUrl, begin, complete, allow, revoke, issue });
+  return GitHubAppBroker.of({ installUrl, begin, complete, allow, revoke, reset, issue });
 });
 
 export const layer = Layer.effect(GitHubAppBroker, make);

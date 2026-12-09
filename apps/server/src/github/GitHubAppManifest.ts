@@ -8,6 +8,7 @@ export const GITHUB_APP_ONBOARDING_PATH = "/api/github-app/onboarding";
 export const GITHUB_APP_CALLBACK_PATH = "/api/github-app/onboarding/callback";
 export const GITHUB_APP_TOKEN_PATH = "/api/github-app/installation-token";
 export const GITHUB_APP_REVOKE_PATH = "/api/github-app/revoke";
+export const GITHUB_APP_RESET_PATH = "/api/github-app/reset";
 
 /** GitHub's page that creates an app from a posted manifest. */
 export const GITHUB_APP_NEW_URL = "https://github.com/settings/apps/new";
