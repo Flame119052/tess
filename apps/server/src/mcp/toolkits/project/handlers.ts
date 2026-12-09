@@ -886,6 +886,44 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       return yield* compute.deliver(input.resultId);
     }),
   ),
+  t3_compute_outbox_list: McpToolAccess.reads(() =>
+    Effect.gen(function* () {
+      const compute = yield* Effect.serviceOption(ComputeService.ComputeService).pipe(
+        Effect.flatMap(
+          Option.match({
+            onNone: () =>
+              Effect.fail(
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: "The compute outbox is not available on this machine.",
+                }),
+              ),
+            onSome: Effect.succeed,
+          }),
+        ),
+      );
+      return { entries: yield* compute.listOutbox() };
+    }),
+  ),
+  t3_compute_outbox_discard: McpToolAccess.writes((input) =>
+    Effect.gen(function* () {
+      const compute = yield* Effect.serviceOption(ComputeService.ComputeService).pipe(
+        Effect.flatMap(
+          Option.match({
+            onNone: () =>
+              Effect.fail(
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: "The compute outbox is not available on this machine.",
+                }),
+              ),
+            onSome: Effect.succeed,
+          }),
+        ),
+      );
+      return { resultId: input.resultId, discarded: yield* compute.discard(input.resultId) };
+    }),
+  ),
   t3_project_list: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
       const projects = yield* access;
