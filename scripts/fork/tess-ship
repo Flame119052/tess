@@ -190,6 +190,19 @@ trap on_exit EXIT
 
 git_main() { git -C "$REPO_DIR" "$@"; }
 
+# A wedged DellSSD (the watcher's da-wedged marker, or the simulated-loss fixture) holds every
+# remote-backed path: plumbing on the checkout or a download can block in the kernel on stuck I/O.
+# This only refuses to start work; it never touches the running app, so the session carries on.
+dellssd_at_risk() {
+  [[ "${TESS_SHIP_DELLSSD_AT_RISK:-0}" == 1 || -e "$HOME/.dellssd/da-wedged" ]]
+}
+
+require_storage_safe() {
+  if dellssd_at_risk; then
+    die "DellSSD is at risk (blocked I/O). Nothing was started and the running Tess session is untouched. Clear the wedge, then run this again; 'tess-ship status' still shows the ground state."
+  fi
+}
+
 # Every ship git operation is plumbing on refs/heads/main; the working tree and index are never read or written.
 fetch_origin() { # $1=branch, which lands in refs/remotes/origin/$1
   # Braced so "${1}:refs" is not read as a zsh :r modifier.
@@ -243,6 +256,7 @@ sync_main() {
 }
 
 cmd_merge() {
+  require_storage_safe
   local branch="${1:-}"
   [[ -n "$branch" ]] || die "usage: tess-ship merge <branch>"
   take_lock; recover_pending
@@ -275,6 +289,7 @@ cmd_merge() {
 }
 
 cmd_sync() {
+  require_storage_safe
   take_lock; recover_pending
   fetch_origin main
   if git_main merge-base --is-ancestor refs/remotes/origin/main refs/heads/main; then
@@ -301,6 +316,7 @@ dispatch_release() {
 }
 
 cmd_release() {
+  require_storage_safe
   local retry="${1:-}"
   take_lock
   if [[ "$retry" == --retry ]]; then
@@ -511,6 +527,8 @@ cmd_check() {
   recover_pending
   [[ -f "$STATE/hold" ]] && { say "updates are on hold; nothing was staged."; return 0; }
   waiter_alive && return 0
+  # The 5-minute launchd check just waits out a wedge; the next run retries.
+  dellssd_at_risk && { say "DellSSD is at risk; skipping this check."; return 0; }
   check_for_update
 }
 
