@@ -85,8 +85,9 @@ const serveB = (descriptor: ExecutionEnvironmentDescriptor) =>
 const makeA = (
   descriptor: ExecutionEnvironmentDescriptor,
   secrets?: typeof ServerSecretStore.layer,
+  httpClientLayer?: Layer.Layer<HttpClient.HttpClient>,
 ) =>
-  layerLinkingEnvironment(descriptor, secrets).pipe(
+  layerLinkingEnvironment(descriptor, secrets, undefined, undefined, httpClientLayer).pipe(
     Layer.build,
     Effect.map((context) => ({
       links: Context.get(context, PeerLinks.PeerLinks),
@@ -322,6 +323,53 @@ it.effect("lists a peer asleep at every address as unreachable within one probe 
       yield* TestClock.adjust(Duration.seconds(3));
       const listed = yield* Fiber.join(listing);
       expect(listed.map((link) => link.status)).toEqual(["unreachable"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("lists a tailnet peer that answers after 4 seconds as reachable", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const port = new URL(b.url).port;
+      const tailnet = `http://paperclip-vps.tail56a61a.ts.net:${port}`;
+      const httpClientLayer = FetchHttpClient.layer.pipe(
+        Layer.provide(
+          Layer.succeed(FetchHttpClient.Fetch, (input, init) => {
+            const raw =
+              typeof input === "string"
+                ? input
+                : input instanceof URL
+                  ? input.toString()
+                  : input.url;
+            const url = new URL(raw);
+            if (url.hostname.endsWith(".ts.net")) {
+              url.hostname = "127.0.0.1";
+              return fetch(url, init);
+            }
+            return fetch(input, init);
+          }),
+        ),
+      );
+      const a = yield* makeA(laptop, undefined, httpClientLayer);
+      const pairing = yield* b.auth.issuePairingCredential();
+      yield* a.links.link({
+        url: b.url,
+        pairingCode: pairing.credential,
+        access: "auto",
+      });
+      // The stored address is the tailnet name. Fetch still delivers it to the fixture.
+      yield* a.sql`
+        UPDATE peer_environment_links
+        SET urls_json = ${JSON.stringify([tailnet])}
+        WHERE environment_id = ${box.environmentId}
+      `;
+      yield* Ref.set(b.descriptorDelay, Duration.seconds(4));
+      const listing = yield* a.links.list.pipe(Effect.forkScoped);
+      yield* Queue.take(b.descriptorHeld);
+      yield* TestClock.adjust(Duration.seconds(4));
+      const listed = yield* Fiber.join(listing);
+      expect(listed.map((link) => link.status)).toEqual(["reachable"]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

@@ -58,8 +58,22 @@ export const probeTimeout = (origin: string) =>
   URL.canParse(origin) && isLocalLoopbackHost(new URL(origin).hostname)
     ? Duration.seconds(3)
     : Duration.seconds(10);
-/** How long a listing waits on a link's addresses; a real call still gives a waking peer `probeTimeout`. */
+/**
+ * How long a listing waits on a loopback or LAN address. A tailnet name gets
+ * `probeTimeout` instead: a MagicDNS round trip has been measured past 3 seconds
+ * while the peer's own loopback still answered in under a second, and the
+ * shorter budget listed that live link as unreachable.
+ */
 const LIST_PROBE_TIMEOUT = Duration.seconds(3);
+
+/** The budget `list` gives one link. Tailnet addresses share the real-call budget. */
+const listProbeTimeout = (urls: ReadonlyArray<string>) => {
+  const tailnet = urls.find((url) => {
+    const parsed = URL.parse(url);
+    return parsed !== null && isTailnetHost(parsed.hostname);
+  });
+  return tailnet === undefined ? LIST_PROBE_TIMEOUT : probeTimeout(tailnet);
+};
 
 /** Node's TLS verification code in a failed request's cause chain, if any. */
 export const certificateErrorCode = (error: unknown) => {
@@ -676,7 +690,7 @@ const make = Effect.gen(function* () {
       peerRoutes(link.urls).map((url) =>
         answersAs(url, link.environmentId).pipe(Effect.flatMap(Effect.fromOption)),
       ),
-    ).pipe(Effect.timeoutOption(LIST_PROBE_TIMEOUT), Effect.orElseSucceed(Option.none));
+    ).pipe(Effect.timeoutOption(listProbeTimeout(link.urls)), Effect.orElseSucceed(Option.none));
     if (Option.isNone(answered)) return { ...link, status: "unreachable" };
     return {
       ...(yield* withLabel(yield* healRoutes(link), answered.value.label)),

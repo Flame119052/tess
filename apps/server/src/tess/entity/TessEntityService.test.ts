@@ -271,6 +271,8 @@ interface Network {
   ) => Effect.Effect<void, TessEntityServiceModule.TessEntityError>;
   countOfflineMerges?: () => void;
   authenticateHeartbeats?: boolean;
+  /** Hosts that answer the heartbeat and refuse it, the way a peer without our device key does. */
+  readonly answeredRefusals?: Set<string>;
   afterLeaseVote?: (
     hostId: string,
     leaseOwnerId: string,
@@ -293,6 +295,14 @@ const networkTransport = (network: Network): TessEntityTransportShape => {
   ): Effect.Effect<A, TessEntityTransportError> =>
     Effect.gen(function* () {
       const key = `${target.hostId}`;
+      if (network.answeredRefusals?.has(key)) {
+        return yield* new TessEntityTransportError({
+          hostId: target.hostId,
+          operation,
+          detail: "peer_signature_required",
+          answered: true,
+        });
+      }
       if (network.blocked.has(key) || !network.services.has(target.hostId)) {
         return yield* new TessEntityTransportError({
           hostId: target.hostId,
@@ -511,6 +521,38 @@ const replicate = (fixture: HostFixture, text: string) =>
   });
 
 describe("TessEntityService", () => {
+  it.effect(
+    "keeps a machine reachable when its Tailscale URL answers and refuses the heartbeat",
+    () =>
+      withCluster((cluster) =>
+        Effect.gen(function* () {
+          const imac = cluster.byId("imac");
+          cluster.network.answeredRefusals = new Set(["vps"]);
+          yield* imac.service.heartbeatNow;
+          const vps = (yield* imac.service.listHosts).find((host) => host.hostId === "vps");
+          expect(vps?.reachable).toBe(true);
+        }),
+      ),
+  );
+
+  it.effect("marks a machine unreachable only after repeated heartbeat misses", () =>
+    withCluster((cluster) =>
+      Effect.gen(function* () {
+        const imac = cluster.byId("imac");
+        cluster.network.blocked.add("vps");
+        yield* imac.service.heartbeatNow;
+        expect(
+          (yield* imac.service.listHosts).find((host) => host.hostId === "vps")?.reachable,
+        ).toBe(true);
+        yield* imac.service.heartbeatNow;
+        yield* imac.service.heartbeatNow;
+        expect(
+          (yield* imac.service.listHosts).find((host) => host.hostId === "vps")?.reachable,
+        ).toBe(false);
+      }),
+    ),
+  );
+
   it.effect("activates immediately on a single-machine install", () =>
     withCluster((cluster) =>
       Effect.gen(function* () {

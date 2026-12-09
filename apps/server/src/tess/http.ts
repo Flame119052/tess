@@ -3674,9 +3674,15 @@ const entityPeerEnrollDeviceRoute = (
         return refusal(403, "peer_environment_mismatch");
       }
       const status = yield* entity.getStatus;
+      // A peer may refresh its own key after it is already linked. It may not
+      // enroll a key for this machine, or for some other host.
       if (
+        body.environmentId === status.localHostId ||
         status.hosts.some(
-          (host) => host.environmentId === body.environmentId || host.hostId === body.environmentId,
+          (host) =>
+            (host.environmentId === body.environmentId || host.hostId === body.environmentId) &&
+            host.environmentId !== session.peerEnvironmentId &&
+            host.hostId !== session.peerEnvironmentId,
         )
       ) {
         return refusal(403, "local_pairing_required");

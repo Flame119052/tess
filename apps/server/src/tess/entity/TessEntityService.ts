@@ -39,6 +39,7 @@ import {
   type TessMigrationPhase,
   type TessMigrationRecord,
 } from "@t3tools/contracts";
+import { isTailnetHost } from "@t3tools/shared/hostClassification";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -67,7 +68,29 @@ import {
   upsertMigration,
   type TessEntityStoredState,
 } from "./TessEntityStore.ts";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
 import { TessEntityTransport, TessEntityTransportError } from "./TessEntityTransport.ts";
+
+/** One slow tailnet hop must not mark a machine down. Three misses in a row does. */
+const HEARTBEAT_MISSES_BEFORE_UNREACHABLE = 3;
+const isTransportError = Schema.is(TessEntityTransportError);
+
+const hostUsesTailnet = (host: TessEntityHost) =>
+  host.urls.some((url) => {
+    const parsed = URL.parse(url);
+    return parsed !== null && isTailnetHost(parsed.hostname);
+  });
+
+const heartbeatBudget = (host: TessEntityHost, leaseDurationMs: number) => {
+  const leaseSlice = Duration.millis(Math.max(1, Math.floor(leaseDurationMs / 8)));
+  if (!hostUsesTailnet(host)) return leaseSlice;
+  const tailnet = host.urls.find((url) => {
+    const parsed = URL.parse(url);
+    return parsed !== null && isTailnetHost(parsed.hostname);
+  });
+  const probe = tailnet === undefined ? leaseSlice : PeerLinks.probeTimeout(tailnet);
+  return Duration.greaterThan(probe, leaseSlice) ? probe : leaseSlice;
+};
 
 // Heartbeats omit the recipient's discovery ID and the time it last copied state to this peer.
 const withKnownHostMetadata = (hosts: ReadonlyArray<TessEntityHost>, host: TessEntityHost) => {
@@ -184,6 +207,11 @@ export interface TessEntityServiceConfig {
   readonly sampleResources?: () => import("@t3tools/contracts").TessEntityResourceUsage;
   /** True while a user-facing reply is active. Automatic migration must never interrupt it. */
   readonly hasActiveReply?: Effect.Effect<boolean>;
+  /**
+   * A peer answered and refused the signed heartbeat, usually because it has
+   * not learned this machine's device key yet. Best effort; the host stays reachable.
+   */
+  readonly onPeerSignatureRefused?: (host: TessEntityHost) => Effect.Effect<void>;
 }
 
 const entityError = (
@@ -503,6 +531,7 @@ export const make = Effect.fn("TessEntityService.make")(function* (
   const fencedLocalGenerationsRef = yield* Ref.make(new Set<number>());
   const activationRepairNeededRef = yield* Ref.make(true);
   const heartbeatErrorRef = yield* Ref.make<string | null>(null);
+  const heartbeatMissesRef = yield* Ref.make(new Map<string, number>());
   // Measured peer clock offsets in milliseconds (positive: peer ahead), smoothed per host
   // with an exponential average. Entity safety assumes real clock offsets stay well inside
   // the lease skew margin; a measured violation makes solo takeover unsafe.
@@ -2096,11 +2125,25 @@ export const make = Effect.fn("TessEntityService.make")(function* (
       policy: current.policy,
     };
     const peers = current.hosts.filter((host) => host.hostId !== config.localHost.hostId);
+    const noteReached = (hostId: string) =>
+      Ref.update(heartbeatMissesRef, (misses) => {
+        if (!misses.has(hostId)) return misses;
+        const next = new Map(misses);
+        next.delete(hostId);
+        return next;
+      });
+    const noteMiss = (hostId: string) =>
+      Ref.modify(heartbeatMissesRef, (misses) => {
+        const count = (misses.get(hostId) ?? 0) + 1;
+        const next = new Map(misses);
+        next.set(hostId, count);
+        return [count, next];
+      });
     yield* Effect.forEach(
       peers,
       (host) =>
         transport.heartbeat(host, heartbeat).pipe(
-          Effect.timeout(Duration.millis(config.leaseDurationMs / 8)),
+          Effect.timeout(heartbeatBudget(host, config.leaseDurationMs)),
           Effect.tap((receipt) =>
             Effect.flatMap(Clock.currentTimeMillis, (receivedLocalMs) => {
               // NTP-style estimate: ((peerRecv - t0) + (peerSend - t1)) / 2, where the
@@ -2119,21 +2162,54 @@ export const make = Effect.fn("TessEntityService.make")(function* (
             }),
           ),
           Effect.tap(() =>
-            update((state) => ({
-              ...state,
-              hosts: upsertHost(state.hosts, {
-                ...host,
-                lastSeenAt: self.lastSeenAt,
-                reachable: true,
-              }),
-            })),
+            noteReached(host.hostId).pipe(
+              Effect.andThen(
+                update((state) => ({
+                  ...state,
+                  hosts: upsertHost(state.hosts, {
+                    ...host,
+                    lastSeenAt: self.lastSeenAt,
+                    reachable: true,
+                  }),
+                })),
+              ),
+            ),
           ),
-          Effect.catch(() =>
-            update((state) => ({
-              ...state,
-              hosts: upsertHost(state.hosts, { ...host, reachable: false }),
-            })),
-          ),
+          Effect.catch((error) => {
+            const answered = isTransportError(error) && error.answered === true;
+            if (answered) {
+              const repair =
+                error.detail === "peer_signature_required" &&
+                config.onPeerSignatureRefused !== undefined
+                  ? config.onPeerSignatureRefused(host).pipe(Effect.ignore)
+                  : Effect.void;
+              return repair.pipe(
+                Effect.andThen(noteReached(host.hostId)),
+                Effect.andThen(
+                  update((state) => ({
+                    ...state,
+                    hosts: upsertHost(state.hosts, {
+                      ...host,
+                      lastSeenAt: self.lastSeenAt,
+                      reachable: true,
+                    }),
+                  })),
+                ),
+              );
+            }
+            return noteMiss(host.hostId).pipe(
+              Effect.flatMap((misses) =>
+                update((state) => ({
+                  ...state,
+                  hosts: upsertHost(state.hosts, {
+                    ...host,
+                    reachable:
+                      misses >= HEARTBEAT_MISSES_BEFORE_UNREACHABLE ? false : host.reachable,
+                  }),
+                })),
+              ),
+            );
+          }),
         ),
       { concurrency: "unbounded", discard: true },
     );
