@@ -56,7 +56,13 @@ import { subscribeComposerDraftModelReconciliation } from "./state/use-composer-
 import { environmentThreadShells, foregroundReturnsAtom, threadEnvironment } from "./state/threads";
 import { environmentShell, shellCachesReadAtom } from "./state/shell";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
+<<<<<<< HEAD
 import { shouldHandleAppLink, restoreDraftLinkState } from "./lib/appLinking";
+=======
+import { consumeInitialAppURL, restoreDraftLinkState, shouldHandleAppLink } from "./lib/appLinking";
+import { consumeAndroidLaunchIntent } from "./native/androidLaunchIntent";
+import { hasCloudPublicConfig } from "./features/cloud/publicConfig";
+>>>>>>> 3f3643b93ee62e1eb509270f9c280890fb3fca96
 import { takeScheduledTaskNewLink } from "./features/settings/scheduled-task-editor-state";
 import {
   pairingFormLinkAction,
@@ -149,8 +155,20 @@ const appLinking = {
     "t3code-preview://",
   ],
   config: { initialRouteName: "Home" },
+<<<<<<< HEAD
   filter: (url: string) => shouldHandleAppLink(url),
   getInitialURL: async () => (await Linking.getInitialURL()) ?? (await launchWorkspaceURL()),
+=======
+  filter: (url: string) => shouldHandleAppLink(url, hasCloudPublicConfig()),
+  getInitialURL: async () =>
+    (await consumeInitialAppURL({
+      getInitialURL: () => Linking.getInitialURL(),
+      clearInitialURL: () => Linking.clearInitialURL(),
+      consumeNativeLaunchIntent: () => consumeAndroidLaunchIntent("url"),
+      cloudConfigured: hasCloudPublicConfig(),
+      isAndroid: Platform.OS === "android",
+    })) ?? (await launchWorkspaceURL()),
+>>>>>>> 3f3643b93ee62e1eb509270f9c280890fb3fca96
   getActionFromState: (
     state: Parameters<typeof getActionFromState>[0],
     options: Parameters<typeof getActionFromState>[1],

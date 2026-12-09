@@ -62,6 +62,10 @@ import { readEnvironmentScope } from "~/state/session";
 import { useManagedPolicy, usePrimaryManagedPolicy } from "~/state/managedPolicy";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { ManagedControl } from "../ManagedPolicy";
+<<<<<<< HEAD
+=======
+import { openUseInAnotherApp } from "../mcp/useInAnotherAppDialogStore";
+>>>>>>> 3f3643b93ee62e1eb509270f9c280890fb3fca96
 import { ConnectionStatusDot } from "../ConnectionStatusDot";
 import { ITEM_ROW_CLASSNAME, ITEM_ROW_INNER_CLASSNAME } from "./itemRows";
 import {

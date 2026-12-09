@@ -56,6 +56,65 @@ export function HostedEmptyState() {
   );
 }
 
+<<<<<<< HEAD
+=======
+function T3ConnectSteps() {
+  const { isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: false });
+  const loadFailed = useClerkLoadFailed();
+  const { openAuthPrompt } = useT3ConnectAuthPrompt();
+  // The connection runtime adds compatible computers by itself, which unmounts this screen.
+  // A checkbox adds one it left out: a computer removed on this device earlier.
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<EnvironmentId>>(() => new Set());
+  return (
+    <>
+      <SetupStep number={1}>
+        {loadFailed ? (
+          <Button size="sm" onClick={retryClerkLoad}>
+            <T>Retry sign-in</T>
+          </Button>
+        ) : isSignedIn ? (
+          <p className="flex items-center gap-1.5 text-muted-foreground">
+            <CheckIcon className="size-4" />
+            <T>Signed in</T>
+          </p>
+        ) : (
+          <Button size="sm" disabled={!isLoaded} onClick={openAuthPrompt}>
+            <T>Sign in</T>
+          </Button>
+        )}
+      </SetupStep>
+      <SetupStep number={2}>
+        <RunOnComputer command="t3 connect" />
+        {isSignedIn ? (
+          <div className="mt-4 space-y-1.5">
+            <CloudEnvironmentConnectRows
+              primaryEnvironmentId={null}
+              savedEnvironments={[]}
+              refreshWhileEmpty
+              selection={{
+                selectedIds,
+                onChange: (environmentId, selected) =>
+                  setSelectedIds((current) => {
+                    const next = new Set(current);
+                    if (selected) next.add(environmentId);
+                    else next.delete(environmentId);
+                    return next;
+                  }),
+              }}
+              empty={
+                <p className="text-xs text-muted-foreground">
+                  <T>Waiting for your computer…</T>
+                </p>
+              }
+            />
+          </div>
+        ) : null}
+      </SetupStep>
+    </>
+  );
+}
+
+>>>>>>> 3f3643b93ee62e1eb509270f9c280890fb3fca96
 function PairingSteps() {
   return (
     <>

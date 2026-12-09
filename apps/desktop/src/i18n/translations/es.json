@@ -1,6 +1,15 @@
 {
+<<<<<<< HEAD
   "38f3d166e28c05b9": "Tess failed to start",
   "4f4bb31730729787": "This Tess data directory is unavailable",
+=======
+  "eb8939d7f18bd058": "T3 Code no pudo iniciarse",
+  "eb7a98801da6a8d7": "Este directorio de T3 no está disponible",
+  "64e0499bb84f2dbc": "Introduce la URL raíz de un servidor de desarrollo de T3 Code activo en este dispositivo, en tu LAN o en tu tailnet.",
+  "be9c862bf6362cf6": "Introduce la ruta completa de una carpeta de compilación que contenga index.html.",
+  "2fcf62b16083c240": "No se pudo guardar la preferencia de interfaz",
+  "e65bbe9fcd576a10": "Aceptar",
+>>>>>>> 3f3643b93ee62e1eb509270f9c280890fb3fca96
   "0d4569fb5cff90e0": "Buscando una versión más reciente…",
   "be924a534cb8ecc5": [
     "La versión ",
@@ -38,12 +47,54 @@
   "4f12f349194f1c68": "El backend de WSL sigue sin estar disponible",
   "8274b854d133baab": "Tess will use the Windows backend for this launch and retry WSL the next time the app starts.",
   "1d2cdba7f33a334f": "No se pudo iniciar el backend de WSL",
+<<<<<<< HEAD
   "0b8dadf8bcc7d774": "Falling back to the Windows backend so Tess can open. Re-enable the WSL backend from Settings > Sharing & access once the WSL distro is fixed.",
   "a1f11fa90ecc089d": "Another Tess server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `tess update`. If the older launcher cannot update, run `tess service uninstall` and optionally reinstall with `tess service install` from a current CLI. Use the Tess installer if the CLI is missing, and pass `--base-dir` with the service's Tess data directory to each command. Then reopen Tess. You can also set a separate T3CODE_HOME and pair with the running server.",
   "6a0c30405bcc23cf": "The Tess background service is using this Tess data directory (PID {pid}, port {port}, version {version}). Stop it with `tess service uninstall`, passing `--base-dir` with this Tess data directory, and reopen Tess. You can also set a separate T3CODE_HOME and pair with the running server.",
   "c68c72d3a62f655a": "The Tess background service is using this Tess data directory (PID {pid}, port {port}). Stop it with `tess service uninstall`, passing `--base-dir` with this Tess data directory, and reopen Tess. You can also set a separate T3CODE_HOME and pair with the running server.",
   "755019407264cc2f": "Another Tess server (for example `tess serve`, or one started over SSH) is using this Tess data directory (PID {pid}, port {port}, version {version}). If a Tess app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Tess. You can also set a separate T3CODE_HOME and pair with the running server.",
   "7d05d0df5e7499ea": "Another Tess server (for example `tess serve`, or one started over SSH) is using this Tess data directory (PID {pid}, port {port}). If a Tess app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Tess. You can also set a separate T3CODE_HOME and pair with the running server.",
+=======
+  "c3833e8fb4e7d79b": "Se usa el backend de Windows para que T3 Code pueda abrirse. Vuelve a activar el backend de WSL en Ajustes > Compartir y acceso cuando la distro de WSL esté arreglada.",
+  "f2fcf18e12c0e62e": "Otro servidor de T3 Code, como el servicio en segundo plano, está usando este directorio de datos, o hay configurado un servicio en segundo plano antiguo para él. Detén ese servidor o prueba `t3 update`. Si el lanzador antiguo no puede actualizarse, ejecuta `t3 service uninstall` y, si quieres, reinstálalo con `t3 service install` desde una CLI actual. Usa `npx t3@latest` si falta `t3` o está desactualizado, y pasa `--base-dir` con el directorio de T3 del servicio a cada comando. Después vuelve a abrir T3 Code. También puedes definir otro T3CODE_HOME y emparejarte con el servidor en ejecución.",
+  "f8a451b31416092a": [
+    "El servicio en segundo plano de T3 Code está usando este directorio de T3 (PID ",
+    ["pid"],
+    ", puerto ",
+    ["port"],
+    ", versión ",
+    ["version"],
+    "). Detenlo con `t3 service uninstall`, pasando `--base-dir` con este directorio de T3, y vuelve a abrir T3 Code. También puedes definir otro T3CODE_HOME y emparejarte con el servidor en ejecución."
+  ],
+  "d330689bf4d09b3c": [
+    "El servicio en segundo plano de T3 Code está usando este directorio de T3 (PID ",
+    ["pid"],
+    ", puerto ",
+    ["port"],
+    "). Detenlo con `t3 service uninstall`, pasando `--base-dir` con este directorio de T3, y vuelve a abrir T3 Code. También puedes definir otro T3CODE_HOME y emparejarte con el servidor en ejecución."
+  ],
+  "57a607f86f2e172e": [
+    "Otro servidor de T3 Code (por ejemplo, `t3 serve` o uno iniciado por SSH) está usando este directorio de T3 (PID ",
+    ["pid"],
+    ", puerto ",
+    ["port"],
+    ", versión ",
+    ["version"],
+    "). Si lo inició por SSH una app de T3 Code en otra máquina, esa app lo reinicia: quita o desconecta allí ese entorno SSH, o cierra esa app. Después detén el servidor y vuelve a abrir T3 Code. También puedes definir otro T3CODE_HOME y emparejarte con el servidor en ejecución."
+  ],
+  "ced465c680b76749": [
+    "Otro servidor de T3 Code (por ejemplo, `t3 serve` o uno iniciado por SSH) está usando este directorio de T3 (PID ",
+    ["pid"],
+    ", puerto ",
+    ["port"],
+    "). Si lo inició por SSH una app de T3 Code en otra máquina, esa app lo reinicia: quita o desconecta allí ese entorno SSH, o cierra esa app. Después detén el servidor y vuelve a abrir T3 Code. También puedes definir otro T3CODE_HOME y emparejarte con el servidor en ejecución."
+  ],
+  "8d0e24a49eef1cd1": "Comprueba el servidor de desarrollo y vuelve a intentarlo.",
+  "84da4a267b180590": "Compila la app web en esta carpeta. La ventana se recarga cuando aparece index.html.",
+  "248cca9d2ff58753": "Frontend personalizado no disponible",
+  "54aa046892677e0e": "Reintentar",
+  "986a47a9a75b3176": "Usar el frontend incluido",
+>>>>>>> 3f3643b93ee62e1eb509270f9c280890fb3fca96
   "90ccaf218f2b1927": "Configurar Grabación de pantalla",
   "bec9cd92b8557fb9": "Configurar Accesibilidad",
   "b4083a48aa3b4572": "Configurar Acceso total al disco",
@@ -76,8 +127,16 @@
   "b99b41c2bbd45a69": "Bloquear",
   "50f30c68d9047924": [["origin"], " quiere conocer tu ubicación"],
   "d2531b5fc19c58b3": [["origin"], " quiere ver el texto y las imágenes copiados al portapapeles"],
+<<<<<<< HEAD
   "e65bbe9fcd576a10": "Aceptar",
   "50bef036365e5728": "Allow Tess in System Settings › Privacy & Security, then restart Tess.",
+=======
+  "3e5d36d1fd7f2bf4": "Permite T3 Code en Ajustes del Sistema › Privacidad y seguridad y, después, reinicia T3 Code.",
+  "3dc72d36f773ee32": "Salir",
+  "21da1557b49dac2b": "Permanecer",
+  "91e43e48467582a4": "¿Salir de esta página?",
+  "024cc23f99870bbd": "Es posible que los cambios que hiciste no se guarden.",
+>>>>>>> 3f3643b93ee62e1eb509270f9c280890fb3fca96
   "2605288cfd106cc8": ["Vista previa · ", ["title"]],
   "5fc83e63e028cfed": "Vista previa del navegador",
   "9a977b37cce7d9ea": "Llave de acceso sin nombre",
@@ -145,6 +204,10 @@
   "cc423ba542c74378": "Recargar",
   "f3ff0e3448460f67": "Forzar recarga",
   "27887a295c8c4ffa": "Mostrar u ocultar las herramientas de desarrollo",
+  "dd0d11e600a7b1c0": "Usar interfaz personalizada…",
+  "2460235e5d97a094": "Interfaz guardada no disponible",
+  "65b878f79a7dbd5a": "Restaurar interfaz predeterminada",
+  "0ab7f3c4b5dc0f32": "Restaurar interfaz incluida",
   "3f9808d216329e7f": "Tamaño real",
   "02adc8412a6aa3bf": "Acercar",
   "5cba23e34a00dd4f": "Alejar",
@@ -154,6 +217,20 @@
   "e70c04e71faf3b55": "Zoom",
   "212f81a832f97856": "Traer todo al frente",
   "b6cdad5a66a21f36": "Ayuda",
+  "cfbdf75fdb0c8102": "Interfaz personalizada",
+  "a2177e063575e325": "T3 Code cargará esta interfaz al iniciarse. Puedes volver a la anterior desde Ver.",
+  "8186594f19285dea": "URL del servidor de desarrollo o carpeta de compilación",
+  "d0e24bc088b596e9": "Explorar…",
+  "823f1de841139edb": "Usa solo código de confianza.",
+  "bcc8af7701664bbc": "Esta interfaz y sus futuras modificaciones pueden acceder a tus entornos conectados y ejecutar comandos con tus permisos.",
+  "913be9aaf7c9ef7c": "Úsala bajo tu responsabilidad. La responsabilidad de T3 Tools es limitada.",
+  "5b9857a9cd0e7a6f": "Términos de servicio",
+  "da5fddb339325f89": "Guía de interfaces personalizadas",
+  "cb27bf7770f47446": "Confiar y usar",
+  "0b5b18ce5695dd0c": "Ha cambiado la identidad del servidor de la interfaz",
+  "15966797423d9820": "¿Confías en este servidor de interfaz?",
+  "b98a6454af6f04d4": "Con HTTP sin cifrar, otras personas pueden ver tu código y el tráfico de recarga en caliente. Usa HTTPS o Tailscale en redes compartidas.",
+  "4a406815f8830c75": "Compara esta huella con la que aparece en el terminal del servidor. Continúa solo si coinciden y confías en la red.",
   "45e4a6de6b15817b": "Sin sugerencias",
   "65f3b974446a77d7": "Copiar enlace",
   "699e785bd8e7ccee": "Copiar dirección de correo",

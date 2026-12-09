@@ -751,6 +751,7 @@ it.each([
   expect(mocks.voice.setup.step).toBe(landedState === "installed" && !error ? 1 : 0);
 });
 
+<<<<<<< HEAD
 it("does not resend a failed recording after consent is revoked", async () => {
   setup({ destination: "env-a" });
   mocks.transcripts = [new Error("inference failed")];
@@ -764,6 +765,40 @@ it("does not resend a failed recording after consent is revoked", async () => {
   expect(mocks.transcribeCalls).toEqual(["env-a"]);
   expect(mocks.microphoneRequests).toEqual(["env-a"]);
   expect(mocks.committed).not.toHaveBeenCalled();
+=======
+it("reopens setup on a running download without abandoning it", async () => {
+  setup({ destination: "env-a" });
+  mocks.modelState = "missing-model";
+  mocks.statusModelId = "english";
+  mocks.models = [catalogModel("english", ["en"], true)];
+  let finish = () => {};
+  mocks.download.mockImplementation(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = () => {
+          mocks.models = [{ ...mocks.models[0]!, state: "installed", active: true }];
+          mocks.modelState = "ready";
+          resolve();
+        };
+      }),
+  );
+  await using _screen = await render(<Probe />);
+  await act(() => mocks.voice.start());
+  const download = mocks.voice.setup.download();
+  await vi.waitFor(() => expect(mocks.voice.setup.downloading).toBe(true));
+  await act(() => mocks.voice.setup.setOpen(false));
+  await act(() => mocks.voice.start());
+  expect(mocks.voice.setup.open).toBe(true);
+  expect(mocks.voice.setup.downloading).toBe(true);
+  expect(mocks.voice.setup.model?.id).toBe("english");
+  await act(async () => {
+    finish();
+    await download;
+  });
+  await vi.waitFor(() => expect(mocks.voice.setup.step).toBe(1));
+  expect(mocks.download).toHaveBeenCalledOnce();
+  expect(mocks.voice.setup.downloading).toBe(false);
+>>>>>>> 3f3643b93ee62e1eb509270f9c280890fb3fca96
 });
 
 it("revokes across windows even before the storage event and survives stale preference writes", async () => {

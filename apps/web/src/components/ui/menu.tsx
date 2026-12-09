@@ -9,6 +9,7 @@ import { Input, type InputProps } from "./input";
 import { Spinner } from "./spinner";
 import { usePortalContainer } from "./portal-container";
 import { OpenPopupRegistration, PopupActionsProvider, usePopupActionsRef } from "./open-popups";
+import { usePortalContainer } from "./portal-container";
 
 function Menu<Payload>(props: MenuPrimitive.Root.Props<Payload>) {
   const actionsRef = usePopupActionsRef(props.actionsRef);
@@ -50,7 +51,11 @@ function MenuPopup({
   width?: "default" | "content";
 }) {
   return (
+<<<<<<< HEAD
     <MenuPrimitive.Portal keepMounted={keepMounted} container={usePortalContainer()}>
+=======
+    <MenuPrimitive.Portal container={usePortalContainer()} keepMounted={keepMounted}>
+>>>>>>> 3f3643b93ee62e1eb509270f9c280890fb3fca96
       {/* A kept-mounted portal stays mounted while closed, so it cannot tell when it is open. */}
       {keepMounted ? null : <OpenPopupRegistration />}
       <MenuPrimitive.Positioner

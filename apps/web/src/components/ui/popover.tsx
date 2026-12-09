@@ -5,6 +5,7 @@ import { cn } from "~/lib/utils";
 import { renderClosingPositioner } from "./closing-positioner";
 import { usePortalContainer } from "./portal-container";
 import { OpenPopupRegistration, PopupActionsProvider, usePopupActionsRef } from "./open-popups";
+import { usePortalContainer } from "./portal-container";
 
 const PopoverCreateHandle = PopoverPrimitive.createHandle;
 
@@ -72,7 +73,11 @@ function PopoverPopup({
   // guards.
   const Viewport = keepMounted ? "div" : PopoverPrimitive.Viewport;
   return (
+<<<<<<< HEAD
     <PopoverPrimitive.Portal keepMounted={keepMounted} container={usePortalContainer()}>
+=======
+    <PopoverPrimitive.Portal container={usePortalContainer()} keepMounted={keepMounted}>
+>>>>>>> 3f3643b93ee62e1eb509270f9c280890fb3fca96
       {/* A kept-mounted portal stays mounted while closed, so it cannot tell when it is open. */}
       {keepMounted ? null : <OpenPopupRegistration />}
       {touchBackdrop ? (
