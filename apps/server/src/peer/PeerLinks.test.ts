@@ -28,9 +28,11 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as GitHubAppBroker from "../github/GitHubAppBroker.ts";
 import {
   descriptorOf,
   layerLinkingEnvironment,
+  linkTo,
   servePeer,
   type ServedPeer,
 } from "./PeerLinks.testkit.ts";
@@ -94,6 +96,7 @@ const makeA = (
       peer: Context.get(context, PeerMcpClient.PeerMcpClient),
       sql: Context.get(context, SqlClient.SqlClient),
       settings: Context.get(context, ServerSettings.ServerSettingsService),
+      broker: Context.get(context, GitHubAppBroker.GitHubAppBroker),
     })),
   );
 
@@ -178,6 +181,24 @@ it.effect("links with a pairing code, and the peer holds its agents to the limit
         removed: true,
         endedThere: false,
       });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("unlinking a peer revokes its GitHub token grant", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      yield* linkTo(a.links, b);
+      yield* a.broker.allow(box.environmentId);
+
+      expect(yield* a.links.unlink(box.environmentId)).toEqual({
+        removed: true,
+        endedThere: true,
+      });
+      const issued = yield* a.broker.issue(box.environmentId).pipe(Effect.flip);
+      expect(issued.reason).toBe("revoked");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

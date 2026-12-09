@@ -42,6 +42,7 @@ import { isLocalLoopbackHost, isTailnetHost } from "@t3tools/shared/hostClassifi
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as GitHubAppBroker from "../github/GitHubAppBroker.ts";
 
 const PeerHttpApi = HttpApi.make(EnvironmentHttpApi.identifier)
   .add(EnvironmentHttpApi.groups.metadata)
@@ -268,6 +269,8 @@ const make = Effect.gen(function* () {
   const httpClient = yield* HttpClient.HttpClient;
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  // Optional: compositions without the broker simply have no grants to revoke.
+  const githubApp = yield* Effect.serviceOption(GitHubAppBroker.GitHubAppBroker);
   const isOwnLoopback = yield* LoopbackHost;
   const enabled = serverSettings.getSettings.pipe(
     Effect.map((settings) => settings.linkedEnvironmentsEnabled),
@@ -809,6 +812,17 @@ const make = Effect.gen(function* () {
             new TextDecoder().decode(token.value),
           );
         }
+      }
+      // Unlinking revokes the peer's GitHub token grant too, so linking again
+      // needs fresh approval on this host. Best effort, like ending it there.
+      if (deleted.length > 0 && Option.isSome(githubApp)) {
+        yield* githubApp.value.revoke(environmentId).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("The GitHub App grant for the unlinked peer was not revoked.", {
+              cause,
+            }),
+          ),
+        );
       }
       return { removed: deleted.length > 0, endedThere };
     },
