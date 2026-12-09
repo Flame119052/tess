@@ -111,6 +111,8 @@ import * as TessMindIdleScheduler from "./tess/mind/TessMindIdleScheduler.ts";
 import * as TessMindPrivacyEraser from "./tess/mind/TessMindPrivacyEraser.ts";
 import * as TessMindHttp from "./tess/mind/http.ts";
 import * as TessHomeService from "./tess/home/TessHomeService.ts";
+import * as GitHubAppBroker from "./github/GitHubAppBroker.ts";
+import * as GitHubAppHttp from "./github/http.ts";
 import * as TessHomeHttp from "./tess/home/http.ts";
 import * as TessMindService from "./tess/mind/TessMindService.ts";
 import * as TessNotificationService from "./tess/TessNotificationService.ts";
@@ -1173,6 +1175,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ttsEventsRouteLayer,
     // tess: Tess's fast agent runtime routes
     TessHttp.layer,
+    GitHubAppHttp.layer,
     TessMindHttp.layer,
     TessHomeHttp.layer,
     TessWorkersHttp.layer,
@@ -1521,6 +1524,7 @@ const layerMakeServer = Layer.unwrap(
           Layer.provide(ServerEnvironment.layer.pipe(Layer.provide(ServerSecretStore.layer))),
         ),
       ),
+      Layer.provide(GitHubAppBroker.layer.pipe(Layer.provide(ServerSecretStore.layer))),
       Layer.provide(layerLauncher),
       Layer.provide(layerActivation),
       Layer.provideMerge(layerHttpServer),

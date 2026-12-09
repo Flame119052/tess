@@ -42,6 +42,7 @@ import { isLocalLoopbackHost, isTailnetHost } from "@t3tools/shared/hostClassifi
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as GitHubAppBroker from "../github/GitHubAppBroker.ts";
 
 const PeerHttpApi = HttpApi.make(EnvironmentHttpApi.identifier)
   .add(EnvironmentHttpApi.groups.metadata)
@@ -58,8 +59,22 @@ export const probeTimeout = (origin: string) =>
   URL.canParse(origin) && isLocalLoopbackHost(new URL(origin).hostname)
     ? Duration.seconds(3)
     : Duration.seconds(10);
-/** How long a listing waits on a link's addresses; a real call still gives a waking peer `probeTimeout`. */
+/**
+ * How long a listing waits on a loopback or LAN address. A tailnet name gets
+ * `probeTimeout` instead: a MagicDNS round trip has been measured past 3 seconds
+ * while the peer's own loopback still answered in under a second, and the
+ * shorter budget listed that live link as unreachable.
+ */
 const LIST_PROBE_TIMEOUT = Duration.seconds(3);
+
+/** The budget `list` gives one link. Tailnet addresses share the real-call budget. */
+const listProbeTimeout = (urls: ReadonlyArray<string>) => {
+  const tailnet = urls.find((url) => {
+    const parsed = URL.parse(url);
+    return parsed !== null && isTailnetHost(parsed.hostname);
+  });
+  return tailnet === undefined ? LIST_PROBE_TIMEOUT : probeTimeout(tailnet);
+};
 
 /** Node's TLS verification code in a failed request's cause chain, if any. */
 export const certificateErrorCode = (error: unknown) => {
@@ -254,6 +269,8 @@ const make = Effect.gen(function* () {
   const httpClient = yield* HttpClient.HttpClient;
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  // Optional: compositions without the broker simply have no grants to revoke.
+  const githubApp = yield* Effect.serviceOption(GitHubAppBroker.GitHubAppBroker);
   const isOwnLoopback = yield* LoopbackHost;
   const enabled = serverSettings.getSettings.pipe(
     Effect.map((settings) => settings.linkedEnvironmentsEnabled),
@@ -527,13 +544,32 @@ const make = Effect.gen(function* () {
     return { primary, peer: yield* probe(primary), origins };
   });
 
+  /** Linking is the onboarding step, so an unlocked lab is turned on instead of refusing. */
+  const enableForOnboarding = Effect.fn("PeerLinks.enableForOnboarding")(function* () {
+    if (yield* enabled) return;
+    if (policy !== undefined && isManagedSettingPath(policy, "linkedEnvironmentsEnabled")) {
+      return yield* new PeerLinkError({
+        reason: "disabled",
+        message: managedPolicyDeniedMessage(policy.organization, "linked environments"),
+      });
+    }
+    yield* serverSettings.updateSettings({ linkedEnvironmentsEnabled: true }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new PeerLinkError({
+            reason: "storage",
+            message: "Linked environments could not be turned on here. The server log has details.",
+            cause,
+          }),
+      ),
+    );
+  });
+
   const linkWith = Effect.fn("PeerLinks.link")(function* (
     input: PeerLinkCreateInput,
     keepLinked: boolean,
   ) {
-    if (!(yield* enabled)) {
-      return yield* new PeerLinkError({ reason: "disabled", message: LINKED_ENVIRONMENTS_OFF });
-    }
+    yield* enableForOnboarding();
     const urls = [input.url, ...(input.alternateUrls ?? [])];
     // The user picked a machine: link through the addresses that answer as
     // it, so one that now answers as another never receives the pairing code.
@@ -676,7 +712,7 @@ const make = Effect.gen(function* () {
       peerRoutes(link.urls).map((url) =>
         answersAs(url, link.environmentId).pipe(Effect.flatMap(Effect.fromOption)),
       ),
-    ).pipe(Effect.timeoutOption(LIST_PROBE_TIMEOUT), Effect.orElseSucceed(Option.none));
+    ).pipe(Effect.timeoutOption(listProbeTimeout(link.urls)), Effect.orElseSucceed(Option.none));
     if (Option.isNone(answered)) return { ...link, status: "unreachable" };
     return {
       ...(yield* withLabel(yield* healRoutes(link), answered.value.label)),
@@ -776,6 +812,17 @@ const make = Effect.gen(function* () {
             new TextDecoder().decode(token.value),
           );
         }
+      }
+      // Unlinking revokes the peer's GitHub token grant too, so linking again
+      // needs fresh approval on this host. Best effort, like ending it there.
+      if (deleted.length > 0 && Option.isSome(githubApp)) {
+        yield* githubApp.value.revoke(environmentId).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("The GitHub App grant for the unlinked peer was not revoked.", {
+              cause,
+            }),
+          ),
+        );
       }
       return { removed: deleted.length > 0, endedThere };
     },

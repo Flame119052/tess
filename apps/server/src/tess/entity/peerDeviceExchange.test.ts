@@ -1,0 +1,85 @@
+import { EnvironmentId, type ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
+import { expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Ref from "effect/Ref";
+import { HttpClient, HttpClientResponse } from "effect/http";
+
+import { exchangeLinkedDeviceKey } from "./peerDeviceExchange.ts";
+
+const environmentId = EnvironmentId.make("environment-peer");
+const descriptor = {
+  environmentId: EnvironmentId.make("environment-here"),
+  label: "Here",
+  platform: { os: "linux", arch: "x64" },
+  serverVersion: "0.0.0-test",
+  capabilities: { repositoryIdentity: true },
+} as ExecutionEnvironmentDescriptor;
+
+it.effect("enrolls the device key a linked machine reports, then offers ours", () =>
+  Effect.gen(function* () {
+    const enrolled = yield* Ref.make<string | null>(null);
+    const paths = yield* Ref.make<ReadonlyArray<string>>([]);
+    const device = {
+      deviceId: "peer-device",
+      algorithm: "ES256" as const,
+      publicKey: "peer-key",
+      keyStorage: "software_file" as const,
+    };
+    const http = HttpClient.make((request) =>
+      Ref.update(paths, (seen) => [...seen, new URL(request.url).pathname]).pipe(
+        Effect.as(
+          HttpClientResponse.fromWeb(
+            request,
+            new URL(request.url).pathname.endsWith("/device-identity")
+              ? Response.json({
+                  environmentId,
+                  label: "Peer",
+                  device,
+                  operations: [],
+                })
+              : Response.json({ ok: true }),
+          ),
+        ),
+      ),
+    );
+    const exchanged = yield* exchangeLinkedDeviceKey({
+      environmentId,
+      http,
+      links: {
+        resolve: () =>
+          Effect.succeed({
+            url: "http://127.0.0.1:9",
+            token: "link-token",
+          } as never),
+      },
+      identity: {
+        enrollDevice: (input) =>
+          Ref.set(enrolled, input.deviceId).pipe(
+            Effect.as({
+              deviceId: input.deviceId,
+              environmentId: input.environmentId,
+              label: input.label,
+              publicKey: input.publicKey,
+              keyStorage: input.keyStorage,
+              source: input.source,
+              operations: input.operations,
+              enrolledAt: "1970-01-01T00:00:00.000Z",
+            } as never),
+          ),
+        deviceIdentity: Effect.succeed({
+          deviceId: "local-device",
+          algorithm: "ES256",
+          publicKey: "local-key",
+          keyStorage: "software_file",
+        }),
+      },
+      environment: { getDescriptor: Effect.succeed(descriptor) },
+    });
+    expect(exchanged).toBe(true);
+    expect(yield* Ref.get(enrolled)).toBe("peer-device");
+    expect(yield* Ref.get(paths)).toEqual([
+      "/api/tess/entity/peer/device-identity",
+      "/api/tess/entity/peer/enroll-device",
+    ]);
+  }),
+);

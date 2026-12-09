@@ -12,7 +12,9 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Duration from "effect/Duration";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -37,6 +39,7 @@ import * as PeerLinks from "./PeerLinks.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as GitHubAppBroker from "../github/GitHubAppBroker.ts";
 
 class PeerTestApi extends HttpApi.make("environment")
   .add(EnvironmentHttpApi.groups.metadata)
@@ -90,6 +93,8 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
     const bearers = yield* Ref.make<ReadonlyArray<string>>([]);
     const probes = yield* Ref.make(0);
     const asleep = yield* Ref.make(false);
+    const descriptorDelay = yield* Ref.make<Duration.Duration | null>(null);
+    const descriptorHeld = yield* Queue.unbounded<void>();
     const unanswered = yield* Queue.unbounded<void>();
     const wake = yield* Deferred.make<void>();
     const layerEnvironment = Layer.succeed(ServerEnvironment.ServerEnvironment, {
@@ -103,6 +108,11 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
           const request = yield* HttpServerRequest.HttpServerRequest;
           if (request.url.startsWith("/.well-known/t3/environment")) {
             yield* Ref.update(probes, (count) => count + 1);
+            const delay = yield* Ref.get(descriptorDelay);
+            if (delay !== null) {
+              yield* Queue.offer(descriptorHeld, undefined);
+              yield* Effect.sleep(delay);
+            }
             if (yield* Ref.get(asleep)) {
               yield* Queue.offer(unanswered, undefined);
               yield* Deferred.await(wake);
@@ -162,6 +172,10 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
       probes,
       /** While set, its descriptor never answers, as a machine that is asleep. */
       asleep,
+      /** Holds the descriptor for this long before answering, on the test clock. */
+      descriptorDelay,
+      /** One entry each time a descriptor request starts its delay. */
+      descriptorHeld,
       /** One entry per descriptor request it left unanswered while asleep. */
       unanswered,
       /** The sessions linking created there, which its Connections lists. */
@@ -189,13 +203,14 @@ export const layerLinkingEnvironment = <E = never>(
     E | Layer.Error<typeof Sqlite.layerMemory>
   > = Sqlite.layerMemory,
   settings = ServerSettings.layerTest({ linkedEnvironmentsEnabled: true }),
+  httpClientLayer: Layer.Layer<HttpClient.HttpClient> = FetchHttpClient.layer,
 ) =>
   PeerMcpClient.layer.pipe(
     Layer.provideMerge(PeerLinks.layer),
     Layer.provideMerge(settings),
     Layer.provideMerge(database),
     Layer.provideMerge(secrets),
-    Layer.provide(FetchHttpClient.layer),
+    Layer.provide(httpClientLayer),
     // Peers here are served on 127.0.0.1, so only `localhost` stands for this machine.
     Layer.provide(Layer.succeed(PeerLinks.LoopbackHost, (host) => host === "localhost")),
     // Services that act for this environment, such as delegation, name it too.
@@ -207,6 +222,14 @@ export const layerLinkingEnvironment = <E = never>(
     ),
     Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-peer-link-here-" })),
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.provideMerge(
+      GitHubAppBroker.layer.pipe(
+        Layer.provide(secrets),
+        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-peer-link-here-" })),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Layer.provide(httpClientLayer),
+      ),
+    ),
     Layer.fresh,
   );
 
