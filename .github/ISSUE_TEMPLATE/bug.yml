@@ -1,0 +1,23 @@
+name: Bug
+description: Something in Tess doesn't work as expected
+labels: ["kind:bug", "status:inbox"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw instead. Screenshots or a short recording help a lot.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Tess version and platform
+      placeholder: "0.1.14-nightly.20261208, macOS 27 arm64"
+    validations:
+      required: true
+  - type: input
+    id: provider
+    attributes:
+      label: Agent provider, if it matters
+      placeholder: "Claude Code, Codex, OpenCode..."
