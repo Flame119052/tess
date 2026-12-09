@@ -127,7 +127,17 @@ See [SECURITY.md](../../SECURITY.md) for the overall threat model.
   the linked environment (since full-access agents can already run `t3 auth pairing create`). The
   linked side enforces this itself, and the operation stays a human-triggered RPC/HTTP route rather
   than an MCP tool. The same route mints a code that links another environment at a chosen access
-  level, and the linking side's RPC requires the caller to hold that level's scopes.
+  level, and the linking side's RPC requires the caller to hold that level's scopes. Public
+  peer-link registration never turns Linked environments on; only redeeming a pairing code for a
+  peer link does (managed-policy locks aside), so registration alone cannot undo the owner's off
+  switch.
+- **The GitHub App token broker is the one `mcp-client` exception outside `/mcp`.**
+  `POST /api/github-app/installation-token` accepts only a full-access peer-link session and only
+  serves the short-lived, single-repository installation tokens the host-held
+  [broker](../../apps/server/src/github/GitHubAppBroker.ts) issues. The broker checks the host's
+  per-machine allow/revoke grants—a grants file that cannot be read fails closed—and the app key
+  never leaves the host. Unlinking a peer revokes its grant, and an owner reset deletes the app
+  record, its secrets, and all grants.
 
 ### Reusable dev credential
 
