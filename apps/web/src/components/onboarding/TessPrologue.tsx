@@ -79,10 +79,32 @@ const SETUP_STEPS: ReadonlyArray<{ id: SetupStepId }> = [
   { id: "finish" },
 ];
 
+const LEGACY_NUMERIC_SETUP_STEPS: ReadonlyArray<SetupStepId> = [
+  "you",
+  "voice",
+  "providers",
+  "tailscale",
+  "computers",
+  "permissions",
+  "privacy",
+  "finish",
+];
+
+function setupStepIndex(id: string): number {
+  return SETUP_STEPS.findIndex((step) => step.id === id);
+}
+
 function readTessPrologueStep(): number {
   try {
-    const value = Number(window.localStorage.getItem(PROLOGUE_STEP_KEY));
-    return Number.isInteger(value) && value > 0 && value < SETUP_STEPS.length ? value : 0;
+    const value = window.localStorage.getItem(PROLOGUE_STEP_KEY);
+    if (value === null) return 0;
+    const stepIndex = setupStepIndex(value);
+    if (stepIndex >= 0) return stepIndex;
+    const legacyIndex = Number(value);
+    const legacyId = Number.isInteger(legacyIndex)
+      ? LEGACY_NUMERIC_SETUP_STEPS[legacyIndex]
+      : undefined;
+    return legacyId === undefined ? 0 : Math.max(0, setupStepIndex(legacyId));
   } catch {
     return 0;
   }
@@ -90,9 +112,9 @@ function readTessPrologueStep(): number {
 
 function writeTessPrologueStep(step: number | null): void {
   try {
-    if (step === null) window.localStorage.removeItem(PROLOGUE_STEP_KEY);
-    else if (step < SETUP_STEPS.length)
-      window.localStorage.setItem(PROLOGUE_STEP_KEY, String(step));
+    const id = step === null ? undefined : SETUP_STEPS[step]?.id;
+    if (id === undefined) window.localStorage.removeItem(PROLOGUE_STEP_KEY);
+    else window.localStorage.setItem(PROLOGUE_STEP_KEY, id);
   } catch {
     // Private windows can refuse storage; setup simply restarts.
   }
