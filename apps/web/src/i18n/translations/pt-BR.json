@@ -22610,5 +22610,7 @@
   "ac07584e401ef82e": "O chat pela CLI de assinatura roda na máquina ativa da Tess. Para executá-lo em outra máquina, configure um modelo via API.",
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "e67a0002ce22b987": "No subscription usage source is available.",
-  "f67e3456378d8df2": "Agent is unavailable on this environment."
+  "f67e3456378d8df2": "Agent is unavailable on this environment.",
+  "12cfe90504e54c45": "Entre neste agente para ver os limites de uso.",
+  "a09e365251e9cc30": "Não foi possível confirmar o login deste agente."
 }

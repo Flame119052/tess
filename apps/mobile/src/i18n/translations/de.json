@@ -12431,5 +12431,7 @@
   "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt.",
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "e67a0002ce22b987": "No subscription usage source is available.",
-  "f67e3456378d8df2": "Agent is unavailable on this environment."
+  "f67e3456378d8df2": "Agent is unavailable on this environment.",
+  "12cfe90504e54c45": "Melde dich bei diesem Agenten an, um die Nutzungslimits zu sehen.",
+  "a09e365251e9cc30": "Die Anmeldung dieses Agenten konnte nicht überprüft werden."
 }

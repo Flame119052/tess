@@ -22334,5 +22334,7 @@
   "ac07584e401ef82e": "Subscription CLI chat runs on Tess’s active machine. To offload chat, configure an API model.",
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "e67a0002ce22b987": "No subscription usage source is available.",
-  "f67e3456378d8df2": "Agent is unavailable on this environment."
+  "f67e3456378d8df2": "Agent is unavailable on this environment.",
+  "12cfe90504e54c45": "Sign in to this agent to see usage limits.",
+  "a09e365251e9cc30": "Could not verify this agent's sign-in."
 }

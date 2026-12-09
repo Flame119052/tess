@@ -1790,6 +1790,76 @@ describe("external usage settings", () => {
     ]);
   });
 
+  it.each([
+    {
+      name: "signed-out Codex",
+      snapshot: provider({
+        displayName: "Codex",
+        status: "error",
+        auth: { status: "unauthenticated" },
+        message: "Codex CLI is not authenticated. Run `codex login` and try again.",
+      }),
+      notice: "Codex: Codex CLI is not authenticated. Run `codex login` and try again.",
+    },
+    {
+      name: "signed-out Claude",
+      snapshot: provider({
+        driver: ProviderDriverKind.make("claudeAgent"),
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        displayName: "Claude Code",
+        status: "error",
+        auth: { status: "unauthenticated" },
+        message: "Claude Code is not authenticated. Run `claude auth login` and try again.",
+      }),
+      notice:
+        "Claude Code: Claude Code is not authenticated. Run `claude auth login` and try again.",
+    },
+    {
+      name: "signed-out Grok Build without a provider message",
+      snapshot: provider({
+        driver: ProviderDriverKind.make("cursor"),
+        instanceId: ProviderInstanceId.make("cursor"),
+        displayName: "Grok Build",
+        status: "error",
+        auth: { status: "unauthenticated" },
+      }),
+      notice: "Grok Build: Sign in to this agent to see usage limits.",
+    },
+    {
+      name: "failed Muse CLI check",
+      snapshot: provider({
+        driver: ProviderDriverKind.make("muse"),
+        instanceId: ProviderInstanceId.make("muse"),
+        displayName: "Muse Code",
+        status: "error",
+        auth: { status: "unknown" },
+        message: "Muse Code CLI version check timed out.",
+        usageLimitsReportedDuringTurn: true,
+      }),
+      notice: "Muse Code: Muse Code CLI version check timed out.",
+    },
+    {
+      name: "ready Muse CLI with unverified sign-in",
+      snapshot: provider({
+        driver: ProviderDriverKind.make("muse"),
+        instanceId: ProviderInstanceId.make("muse"),
+        displayName: "Muse Code",
+        status: "ready",
+        auth: { status: "unknown" },
+        usageLimitsReportedDuringTurn: true,
+      }),
+      notice: "Muse Code: Could not verify this agent's sign-in.",
+    },
+  ])("explains missing limits for $name", ({ snapshot, notice }) => {
+    const presentation = {
+      entry: { target: { label: "Laptop" } },
+      serverConfig: { providers: [snapshot] },
+    };
+    expect(collectLimitNotices(new Map([[EnvironmentId.make("a"), presentation]]))).toEqual([
+      notice,
+    ]);
+  });
+
   it("shows a configured instance whose driver is unavailable", () => {
     const grok = ProviderDriverKind.make("grok");
     const presentation = {

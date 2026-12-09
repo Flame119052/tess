@@ -1,5 +1,6 @@
 import type {
   ProviderConsumeResetCreditInput,
+  ServerProvider,
   ServerProviderResetCredits,
   ServerProviderUsageLimits,
   ServerProviderUsageWindow,
@@ -83,6 +84,22 @@ export function limitsNotice(
   return limits.windows.length === 0 ? resolve(msg("No limits reported.")) : null;
 }
 
+function missingLimitsNotice(provider: ServerProvider, resolve: M): string {
+  const available = provider.installed && isProviderAvailable(provider);
+  if (available && provider.auth.status === "unauthenticated") {
+    return provider.message ?? resolve(msg("Sign in to this agent to see usage limits."));
+  }
+  if (!available || provider.status !== "ready") {
+    return provider.message ?? resolve(msg("Agent is unavailable on this environment."));
+  }
+  if (provider.usageLimitsReportedDuringTurn) {
+    return provider.auth.status === "authenticated"
+      ? resolve(msg("Limits appear after this agent reports usage during a turn."))
+      : resolve(msg("Could not verify this agent's sign-in."));
+  }
+  return resolve(msg("No subscription usage source is available."));
+}
+
 /** @public */
 export function collectLimitNotices(
   presentations: LimitPresentations,
@@ -116,13 +133,7 @@ export function collectLimitNotices(
       const limits =
         provider.installed && isProviderAvailable(provider) ? provider.usageLimits : undefined;
       if (!limits) {
-        const notice =
-          !provider.installed || !isProviderAvailable(provider)
-            ? resolve(msg("Agent is unavailable on this environment."))
-            : provider.usageLimitsReportedDuringTurn
-              ? resolve(msg("Limits appear after this agent reports usage during a turn."))
-              : resolve(msg("No subscription usage source is available."));
-        notices.add(`${subject}: ${notice}`);
+        notices.add(`${subject}: ${missingLimitsNotice(provider, resolve)}`);
         continue;
       }
       for (const note of limits.notes ?? []) {

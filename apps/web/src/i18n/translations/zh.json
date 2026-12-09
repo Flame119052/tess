@@ -21151,5 +21151,7 @@
   "ac07584e401ef82e": "订阅 CLI 聊天会在 Tess 的当前活动机器上运行。要将聊天交给其他机器运行，请配置 API 模型。",
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "e67a0002ce22b987": "No subscription usage source is available.",
-  "f67e3456378d8df2": "Agent is unavailable on this environment."
+  "f67e3456378d8df2": "Agent is unavailable on this environment.",
+  "12cfe90504e54c45": "登录此代理以查看用量限制。",
+  "a09e365251e9cc30": "无法验证此代理的登录状态。"
 }

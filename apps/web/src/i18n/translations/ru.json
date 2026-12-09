@@ -24063,5 +24063,7 @@
   "ac07584e401ef82e": "Чат через CLI по подписке работает на активной машине Tess. Чтобы выполнять чат на другой машине, настройте модель с доступом через API.",
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "e67a0002ce22b987": "No subscription usage source is available.",
-  "f67e3456378d8df2": "Agent is unavailable on this environment."
+  "f67e3456378d8df2": "Agent is unavailable on this environment.",
+  "12cfe90504e54c45": "Войдите в этот агент, чтобы увидеть лимиты использования.",
+  "a09e365251e9cc30": "Не удалось проверить вход в этот агент."
 }

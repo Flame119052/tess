@@ -21490,5 +21490,7 @@
   "ac07584e401ef82e": "구독 CLI 채팅은 Tess의 활성 머신에서 실행됩니다. 채팅을 다른 머신에서 실행하려면 API 모델을 구성하세요.",
   "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
   "e67a0002ce22b987": "No subscription usage source is available.",
-  "f67e3456378d8df2": "Agent is unavailable on this environment."
+  "f67e3456378d8df2": "Agent is unavailable on this environment.",
+  "12cfe90504e54c45": "이 에이전트에 로그인하면 사용량 한도를 확인할 수 있습니다.",
+  "a09e365251e9cc30": "이 에이전트의 로그인 상태를 확인할 수 없습니다."
 }
