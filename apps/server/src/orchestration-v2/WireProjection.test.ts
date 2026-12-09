@@ -8,6 +8,7 @@ import {
   NodeId,
   EventId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
   TurnItemId,
@@ -24,6 +25,7 @@ import * as Schema from "effect/Schema";
 import { coalesceLiveUpdatedEvents } from "./ThreadLiveEventCoalescer.ts";
 import {
   makeLiveBodyDeduper,
+  projectThreadProjectionForWire,
   projectTurnItemForWire,
   projectTurnItemForDetail,
   projectDomainEventForWire,
@@ -79,6 +81,60 @@ describe("orchestration V2 wire projection", () => {
     };
     expect(JSON.stringify(projectDomainEventForWire(event))).not.toContain(item.summary);
     expect(item.summary).toBe("PRIVATE_HANDOFF_TRANSCRIPT");
+  });
+
+  it("omits the fork-only completionWake never from subagents on the wire", () => {
+    const now = DateTime.makeUnsafe("2026-08-13T00:00:00.000Z");
+    const subagent = (id: string, completionWake: "always" | "never") => ({
+      id: NodeId.make(id),
+      threadId: ThreadId.make("thread-1"),
+      runId: null,
+      parentNodeId: NodeId.make("node-parent"),
+      origin: "app_owned" as const,
+      createdBy: "agent" as const,
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerThreadId: null,
+      childThreadId: null,
+      nativeTaskRef: null,
+      prompt: "task",
+      title: null,
+      model: null,
+      completionWake,
+      status: "cancelled" as const,
+      result: null,
+      startedAt: null,
+      completedAt: null,
+      updatedAt: now,
+    });
+    const never = subagent("node-never", "never");
+    const always = subagent("node-always", "always");
+    const projection = {
+      subagents: [never, always],
+      checkpoints: [],
+      contextHandoffs: [],
+      turnItems: [],
+      visibleTurnItems: [],
+    } as unknown as OrchestrationV2ThreadProjection;
+    const projected = projectThreadProjectionForWire(projection);
+    expect(projected.subagents).toHaveLength(2);
+    expect(projected.subagents[0]).not.toHaveProperty("completionWake");
+    expect(projected.subagents[1]).toBe(always);
+    expect(never.completionWake).toBe("never");
+
+    const event = {
+      id: EventId.make("event-1"),
+      type: "subagent.updated" as const,
+      threadId: ThreadId.make("thread-1"),
+      occurredAt: now,
+      payload: never,
+    };
+    const projectedEvent = projectDomainEventForWire(event);
+    expect(projectedEvent.type).toBe("subagent.updated");
+    if (projectedEvent.type === "subagent.updated") {
+      expect(projectedEvent.payload).not.toHaveProperty("completionWake");
+    }
+    expect(event.payload.completionWake).toBe("never");
   });
 
   it("keeps transcript bodies out of shell rows", () => {
