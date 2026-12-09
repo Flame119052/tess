@@ -1,8 +1,6 @@
 name: Daily Upstream Sync
 
 on:
-  schedule:
-    - cron: "0 4 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -161,11 +159,10 @@ jobs:
         run: |
           gh label create upstream-sync --color 1d76db --description "Automated sync from pingdotgg/t3code" --force
           date_tag="${SYNC_BRANCH#sync/upstream-}"
-          title="chore(sync): upstream merge conflicts"
 
           body_file="/tmp/conflict-issue.md"
           {
-            echo "Last checked ${date_tag}. Daily sync from \`pingdotgg/t3code@main\` (\`${UPSTREAM_SHA}\`, **${COMMIT_COUNT}** commit(s)) hit merge conflicts. \`main\` was not modified."
+            echo "Last checked ${date_tag}. Sync from \`pingdotgg/t3code@main\` (\`${UPSTREAM_SHA}\`, **${COMMIT_COUNT}** commit(s)) hit merge conflicts. \`main\` was not modified."
             echo ""
             echo "### Conflicting files"
             echo '```text'
@@ -185,12 +182,4 @@ jobs:
             echo "Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           } > "$body_file"
 
-          existing_issue="$(gh issue list --state open --label upstream-sync --search "$title in:title" --json number --jq '.[0].number // empty')"
-          if [ -n "$existing_issue" ]; then
-            gh issue edit "$existing_issue" --body-file "$body_file"
-          else
-            gh issue create \
-              --label upstream-sync \
-              --title "$title" \
-              --body-file "$body_file"
-          fi
+          gh issue edit 40 --body-file "$body_file"
