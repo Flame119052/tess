@@ -304,6 +304,16 @@ export function projectTurnItemForDetail(item: OrchestrationV2TurnItem): Orchest
   }
 }
 
+/**
+ * Released clients do not know the fork-only `completionWake: "never"` and reject the whole
+ * snapshot over it; no client reads the field, so omit that one value on the wire.
+ */
+function projectSubagentForWire(subagent: OrchestrationV2Subagent): OrchestrationV2Subagent {
+  if (subagent.completionWake !== "never") return subagent;
+  const { completionWake: _never, ...projected } = subagent;
+  return projected;
+}
+
 export function projectContextHandoffForWire(
   handoff: OrchestrationV2ContextHandoff,
 ): OrchestrationV2ContextHandoff {
@@ -325,6 +335,7 @@ export function projectThreadProjectionForWire(
   };
   return {
     ...projection,
+    subagents: projection.subagents.map(projectSubagentForWire),
     checkpoints: projection.checkpoints.map(capCheckpointFiles),
     contextHandoffs: projection.contextHandoffs.map(projectContextHandoffForWire),
     turnItems: projection.turnItems.map(project),
@@ -344,7 +355,9 @@ export function projectDomainEventForWire(
       ? { ...event, payload: projectContextHandoffForWire(event.payload) }
       : event.type === "checkpoint.captured"
         ? { ...event, payload: capCheckpointFiles(event.payload) }
-        : event;
+        : event.type === "subagent.updated"
+          ? { ...event, payload: projectSubagentForWire(event.payload) }
+          : event;
 }
 
 // Keyed on the stored event PubSub hands every subscriber, so all of them share one projection

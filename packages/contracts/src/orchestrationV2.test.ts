@@ -20,6 +20,7 @@ import {
   OrchestrationV2RpcSchemas,
   OrchestrationV2ShellStreamItem,
   OrchestrationV2ThreadHistoryPage,
+  OrchestrationV2ThreadProjectionJson,
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemJson,
   withMessageSenderNote,
@@ -598,6 +599,44 @@ describe("repositoryRewindCheckpoint", () => {
     expect(repositoryRewindCheckpoint(checkpoints, target)?.ordinalWithinScope ?? null).toBe(
       restores,
     );
+  });
+});
+
+describe("thread projection subagents", () => {
+  const at = DateTime.formatIso(now);
+  const subagent = (id: string, completionWake: string) => ({
+    id,
+    threadId: "thread-1",
+    runId: null,
+    parentNodeId: "node-1",
+    origin: "app_owned",
+    createdBy: "agent",
+    driver: "codex",
+    providerInstanceId: "codex",
+    providerThreadId: null,
+    childThreadId: null,
+    nativeTaskRef: null,
+    prompt: "task",
+    title: null,
+    model: null,
+    completionWake,
+    status: "cancelled",
+    result: null,
+    startedAt: null,
+    completedAt: null,
+    updatedAt: at,
+  });
+
+  it("drops a subagent record with an unknown field value instead of failing the thread", () => {
+    const decodeSubagents = Schema.decodeUnknownSync(
+      OrchestrationV2ThreadProjectionJson.fields.subagents,
+    );
+    const decoded = decodeSubagents([
+      subagent("node-good", "always"),
+      subagent("node-future", "sometimes"),
+      subagent("node-also-good", "never"),
+    ]);
+    expect(decoded.map((record) => record.id)).toEqual(["node-good", "node-also-good"]);
   });
 });
 
