@@ -89,7 +89,7 @@ const heartbeatBudget = (host: TessEntityHost, leaseDurationMs: number) => {
     return parsed !== null && isTailnetHost(parsed.hostname);
   });
   const probe = tailnet === undefined ? leaseSlice : PeerLinks.probeTimeout(tailnet);
-  return Duration.greaterThan(probe, leaseSlice) ? probe : leaseSlice;
+  return Duration.toMillis(probe) > Duration.toMillis(leaseSlice) ? probe : leaseSlice;
 };
 
 // Heartbeats omit the recipient's discovery ID and the time it last copied state to this peer.

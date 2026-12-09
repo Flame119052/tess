@@ -1,29 +1,33 @@
-import { ProviderInstanceId, type ProviderInstanceConfigMap } from "@t3tools/contracts";
+import { ProviderInstanceConfigMap, ProviderInstanceId } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
+import * as Schema from "effect/Schema";
 
 import { SIGN_IN_ON_THIS_MACHINE, followHostProviders } from "./providerFollow.ts";
 
 const id = ProviderInstanceId.make("codex");
+const decodeHost = Schema.decodeUnknownSync(ProviderInstanceConfigMap);
 
-const host = {
+const host = decodeHost({
   [id]: {
     driver: "codex",
     enabled: true,
     environment: [
       {
         name: "OPENAI_API_KEY",
-        value: { provider: "settings", reference: "openai-api-key" },
+        value: "",
         sensitive: true,
+        secret: { provider: "settings", reference: "openai-api-key" },
       },
       {
         name: "CODEX_REFRESH_TOKEN",
-        value: { provider: "settings", reference: "codex-refresh" },
+        value: "",
         sensitive: true,
+        secret: { provider: "settings", reference: "codex-refresh" },
       },
     ],
     config: { model: "gpt-5.4", refreshToken: "do-not-copy", cookie: "session" },
   },
-} as ProviderInstanceConfigMap;
+});
 
 describe("followHostProviders", () => {
   it("follows enabled and model, keeps API key references, and drops refresh tokens", () => {
