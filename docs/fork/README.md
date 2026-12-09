@@ -293,6 +293,9 @@ There is no standing Dev app and no copy of his threads.
 
 In the fork's GitHub Actions tab, run **Agent Upstream Sync** on `main`. The repository needs the
 `OPENAI_API_KEY` Actions secret and permission for GitHub Actions to create pull requests.
+The runner uses OpenCode with GPT 6.1 Terra at xhigh reasoning effort. A local proxy counts reported usage and stops new
+requests once it reaches $80. In-flight requests may take the total above $80; unknown usage stops the agent.
+The summary and PR show the reported spend. If the agent stops early, the workflow commits a WIP merge and opens a draft for manual repair.
 The runner merges upstream, resolves conflicts, runs checks, and opens a sync branch PR into the fork's
 `main`; review the feature report and PR before merging. Each run gets a new branch. The existing daily
 sync uses the same concurrency group, so the two workflows do not run at the same time.
