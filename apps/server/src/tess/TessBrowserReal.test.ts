@@ -11,7 +11,10 @@ import { ExcalidrawSkill } from "./excalidraw/ExcalidrawSkill.ts";
 
 const executable =
   process.env.TESS_CHROMIUM ??
-  "/Volumes/DellSSD/ms-playwright/chromium_headless_shell-1148/chrome-mac/headless_shell";
+  NodePath.join(
+    NodeOS.homedir(),
+    "Library/Caches/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-mac-arm64/chrome-headless-shell",
+  );
 
 describe.skipIf(!NodeFS.existsSync(executable))("Tess browser real Chromium", () => {
   it("renders and exports a local Excalidraw board", async () => {

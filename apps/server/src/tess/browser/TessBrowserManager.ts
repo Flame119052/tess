@@ -34,13 +34,44 @@ const message = (s: unknown) =>
     .trim()
     .slice(0, 320);
 
+/** Local Playwright caches, newest first. DellSSD is retired as a dependency, so it is never a candidate. */
+async function localPlaywrightCandidates(): Promise<string[]> {
+  const roots = [
+    NodePath.join(NodeOS.homedir(), "Library", "Caches", "ms-playwright"),
+    NodePath.join(NodeOS.homedir(), ".cache", "ms-playwright"),
+  ];
+  const candidates: string[] = [];
+  for (const root of roots) {
+    let entries: string[] = [];
+    try {
+      entries = await NodeFSP.readdir(root);
+    } catch {
+      continue;
+    }
+    for (const entry of entries.sort().reverse()) {
+      if (entry.startsWith("chromium_headless_shell-")) {
+        candidates.push(
+          NodePath.join(root, entry, "chrome-headless-shell-mac-arm64", "chrome-headless-shell"),
+          NodePath.join(root, entry, "chrome-mac", "headless_shell"),
+          NodePath.join(root, entry, "chrome-linux", "headless_shell"),
+        );
+      } else if (entry.startsWith("chromium-")) {
+        candidates.push(
+          NodePath.join(root, entry, "chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium"),
+          NodePath.join(root, entry, "chrome-linux", "chrome"),
+        );
+      }
+    }
+  }
+  return candidates;
+}
+
 async function executable(override?: string) {
   const paths = override
     ? [override]
     : [
         process.env.TESS_CHROMIUM,
-        "/Volumes/DellSSD/ms-playwright/chromium_headless_shell-1148/chrome-mac/headless_shell",
-        "/Volumes/DellSSD/ms-playwright/chromium-1148/chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+        ...(await localPlaywrightCandidates()),
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         "/Applications/Chromium.app/Contents/MacOS/Chromium",
         "/usr/bin/chromium",
