@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off - load average is a plain synchronous OS read.
+import * as NodeOS from "node:os";
 import type {
   LoadGuardHeldRun,
   LoadGuardReason,
@@ -25,7 +27,9 @@ import {
   admits,
   EVENT_LOOP_STALL_MAX_AGE_MS,
   gradeLoad,
+  sustainedLoadRatio,
   type LoadSignals,
+  type LoadThresholds,
   type Waiter,
 } from "./admission.ts";
 
@@ -37,6 +41,8 @@ const ADMITTED_MEMORY_MS = 15 * 60_000;
 const PLACE_MEMORY_MS = 60 * 60_000;
 const STALE_PLACE_GRACE_MS = 10_000;
 const SWAP_WINDOW_MS = 60_000;
+/** Sustained CPU load is the floor across this window of samples. */
+const CPU_LOAD_WINDOW_MS = 30_000;
 
 export interface LoadGuardRequest {
   readonly threadId: ThreadId;
@@ -100,6 +106,10 @@ const make = Effect.gen(function* () {
       pauseAt: "severe",
       startSpacingSeconds: 0,
       maxWaitMinutes: 0,
+      cpuLoadElevatedRatio: 2,
+      cpuLoadSevereRatio: 4,
+      diskFreeElevatedGiB: 20,
+      diskFreeSevereGiB: 8,
     })),
   );
 
@@ -108,6 +118,14 @@ const make = Effect.gen(function* () {
     pressure: { memory: "none", cpu: "none", io: "none" },
     swapGrowthBytesPerMinute: null,
     eventLoopStallMs: null,
+    sustainedCpuLoadRatio: null,
+    diskFreeBytes: null,
+  });
+  const thresholdsFor = (current: LoadGuardSettings): LoadThresholds => ({
+    cpuElevatedRatio: current.cpuLoadElevatedRatio,
+    cpuSevereRatio: current.cpuLoadSevereRatio,
+    diskElevatedBytes: current.diskFreeElevatedGiB * 1024 ** 3,
+    diskSevereBytes: current.diskFreeSevereGiB * 1024 ** 3,
   });
   const waiters = new Map<RunId, Waiter & { readonly threadId: ThreadId }>();
   const places = new Map<
@@ -121,6 +139,7 @@ const make = Effect.gen(function* () {
   const admitted = new Map<RunId, number>();
   let lastAdmittedAt: number | null = null;
   let swapHistory: Array<{ readonly at: number; readonly bytes: number }> = [];
+  let loadHistory: Array<{ readonly at: number; readonly ratio: number }> = [];
 
   const heldRuns = (): ReadonlyArray<LoadGuardHeldRun> =>
     [...waiters.entries()]
@@ -134,7 +153,7 @@ const make = Effect.gen(function* () {
 
   const publish = Effect.fnUntraced(function* () {
     const current = yield* settings;
-    const grade = gradeLoad(yield* Ref.get(signals));
+    const grade = gradeLoad(yield* Ref.get(signals), thresholdsFor(current));
     const next: LoadGuardState = {
       enabled: current.enabled,
       level: current.enabled ? grade.level : "calm",
@@ -200,13 +219,24 @@ const make = Effect.gen(function* () {
       forced.clear();
       stalePlaceObserved.clear();
       effectRuns.clear();
+      loadHistory = [];
       yield* publish();
       return;
     }
     const now = yield* Clock.currentTimeMillis;
     pruneWaiters(now);
-    const [pressure, growth, stall] = yield* Effect.all(
-      [hostResources.readPressure, swapGrowth(now), eventLoop.latestNoticeableStall],
+    const cores = Math.max(1, NodeOS.availableParallelism());
+    loadHistory = [
+      ...loadHistory.filter((entry) => now - entry.at <= CPU_LOAD_WINDOW_MS),
+      { at: now, ratio: (NodeOS.loadavg()[0] ?? 0) / cores },
+    ];
+    const [pressure, growth, stall, diskFree] = yield* Effect.all(
+      [
+        hostResources.readPressure,
+        swapGrowth(now),
+        eventLoop.latestNoticeableStall,
+        hostResources.readDiskFreeBytes ?? Effect.succeed(null),
+      ],
       { concurrency: "unbounded" },
     );
     const stallAge = stall === undefined ? null : now - Date.parse(stall.detectedAt);
@@ -217,6 +247,8 @@ const make = Effect.gen(function* () {
         stall !== undefined && stallAge !== null && stallAge <= EVENT_LOOP_STALL_MAX_AGE_MS
           ? stall.durationMs
           : null,
+      sustainedCpuLoadRatio: sustainedLoadRatio(loadHistory, now, CPU_LOAD_WINDOW_MS),
+      diskFreeBytes: diskFree,
     });
     yield* publish();
   });
@@ -248,7 +280,7 @@ const make = Effect.gen(function* () {
       return finish("admit");
     });
     if (admitted.has(input.runId) || forced.has(input.runId)) return yield* admitNow();
-    const grade = gradeLoad(yield* Ref.get(signals));
+    const grade = gradeLoad(yield* Ref.get(signals), thresholdsFor(current));
     const own = waiters.get(input.runId) ?? places.get(input.runId);
     const others = [...places.entries()].filter(([runId]) => {
       if (runId === input.runId) return false;
@@ -324,7 +356,7 @@ const make = Effect.gen(function* () {
       if (waiter.threadId === threadId) return waiter.reason;
     }
     const now = yield* Clock.currentTimeMillis;
-    const grade = gradeLoad(yield* Ref.get(signals));
+    const grade = gradeLoad(yield* Ref.get(signals), thresholdsFor(current));
     const wouldStart = admits({
       now,
       level: grade.level,

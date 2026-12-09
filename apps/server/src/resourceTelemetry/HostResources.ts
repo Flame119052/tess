@@ -34,6 +34,8 @@ export class HostResources extends Context.Service<
     readonly pressure: Stream.Stream<HostPressure>;
     /** The latest pressure, sampling once when nobody listens. */
     readonly readPressure: Effect.Effect<HostPressure>;
+    /** Free bytes on the data volume; absent on partial implementations. */
+    readonly readDiskFreeBytes?: Effect.Effect<number | null>;
   }
 >()("t3/resourceTelemetry/HostResources") {}
 
@@ -694,7 +696,14 @@ const make = Effect.fn("makeHostResources")(function* () {
   const readPressure = Stream.runHead(pressure).pipe(
     Effect.map((latest) => (latest._tag === "Some" ? latest.value : CALM_HOST_PRESSURE)),
   );
-  return HostResources.of({ read: Cache.get(cache, "host"), pressure, readPressure });
+  return HostResources.of({
+    read: Cache.get(cache, "host"),
+    pressure,
+    readPressure,
+    readDiskFreeBytes: readDiskSpace(config.baseDir).pipe(
+      Effect.map((volume) => volume?.free ?? null),
+    ),
+  });
 });
 
 export const layer = Layer.effect(HostResources, make());

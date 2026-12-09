@@ -6,7 +6,14 @@ import { NonNegativeInt, RunId, ThreadId } from "./baseSchemas.ts";
 export const LoadGuardLevel = Schema.Literals(["calm", "elevated", "severe"]);
 export type LoadGuardLevel = typeof LoadGuardLevel.Type;
 
-export const LoadGuardReason = Schema.Literals(["memory", "cpu", "io", "swap", "eventLoop"]);
+export const LoadGuardReason = Schema.Literals([
+  "memory",
+  "cpu",
+  "io",
+  "swap",
+  "eventLoop",
+  "disk",
+]);
 export type LoadGuardReason = typeof LoadGuardReason.Type;
 
 /** A run that has not started because the machine is busy. */

@@ -968,6 +968,20 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("load guard busy overloaded memory swap slow reconnecting pause queue wait")],
   },
   {
+    id: "load-guard-cpu",
+    title: msg("Processor load thresholds for queueing"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [msg("load guard cpu load average per core threshold queue wait")],
+  },
+  {
+    id: "load-guard-disk",
+    title: msg("Disk space thresholds for queueing"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [msg("load guard disk free space gib threshold queue wait")],
+  },
+  {
     id: "background-activity",
     title: msg("Background activity"),
     to: "/settings/maintenance",

@@ -24,7 +24,49 @@ export interface LoadSignals {
   readonly swapGrowthBytesPerMinute: number | null;
   /** The longest recent stall of the server's own event loop; null when none. */
   readonly eventLoopStallMs: number | null;
+  /** Lowest load-average-per-core ratio across the recent sample window; null until sustained. */
+  readonly sustainedCpuLoadRatio?: number | null;
+  /** Free bytes on the data volume; null when unreadable. */
+  readonly diskFreeBytes?: number | null;
 }
+
+export interface LoadThresholds {
+  readonly cpuElevatedRatio: number;
+  readonly cpuSevereRatio: number;
+  readonly diskElevatedBytes: number;
+  readonly diskSevereBytes: number;
+}
+
+export const DEFAULT_LOAD_THRESHOLDS: LoadThresholds = {
+  cpuElevatedRatio: 2,
+  cpuSevereRatio: 4,
+  diskElevatedBytes: 20 * GiB,
+  diskSevereBytes: 8 * GiB,
+};
+
+/**
+ * The sustained floor of a sample window: the minimum ratio among samples inside it, or null
+ * until at least two samples cover the window. A one-off spike never grades CPU pressure.
+ */
+export function sustainedLoadRatio(
+  samples: ReadonlyArray<{ readonly at: number; readonly ratio: number }>,
+  now: number,
+  windowMs: number,
+): number | null {
+  const recent = samples.filter((sample) => now - sample.at <= windowMs);
+  if (recent.length < 2) return null;
+  return Math.min(...recent.map((sample) => sample.ratio));
+}
+
+const gradeBelow = (
+  freeBytes: number | null,
+  elevatedBytes: number,
+  severeBytes: number,
+): LoadGuardLevel => {
+  if (freeBytes === null) return "calm";
+  if (freeBytes < Math.min(severeBytes, elevatedBytes)) return "severe";
+  return freeBytes < elevatedBytes ? "elevated" : "calm";
+};
 
 const RANK: Record<LoadGuardLevel, number> = { calm: 0, elevated: 1, severe: 2 };
 const FROM_HOST: Record<HostPressureLevel, LoadGuardLevel> = {
@@ -42,7 +84,19 @@ export interface LoadGrade {
   readonly reasons: ReadonlyArray<LoadGuardReason>;
 }
 
-export function gradeLoad(signals: LoadSignals): LoadGrade {
+export function gradeLoad(
+  signals: LoadSignals,
+  thresholds: LoadThresholds = DEFAULT_LOAD_THRESHOLDS,
+): LoadGrade {
+  const cpuFromLoad = gradeAbove(
+    signals.sustainedCpuLoadRatio ?? null,
+    thresholds.cpuElevatedRatio,
+    Math.max(thresholds.cpuSevereRatio, thresholds.cpuElevatedRatio),
+  );
+  const cpuLevel =
+    RANK[cpuFromLoad] > RANK[FROM_HOST[signals.pressure.cpu]]
+      ? cpuFromLoad
+      : FROM_HOST[signals.pressure.cpu];
   const graded: ReadonlyArray<readonly [LoadGuardReason, LoadGuardLevel]> = [
     ["memory", FROM_HOST[signals.pressure.memory]],
     [
@@ -61,8 +115,18 @@ export function gradeLoad(signals: LoadSignals): LoadGrade {
         SWAP_GROWTH_SEVERE_BYTES_PER_MINUTE,
       ),
     ],
-    ["cpu", FROM_HOST[signals.pressure.cpu]],
+    // Raw load average alone is no guide (400 while an idle timer ran on time); only the
+    // sustained floor across the sample window counts, against the configured ratios.
+    ["cpu", cpuLevel],
     ["io", FROM_HOST[signals.pressure.io]],
+    [
+      "disk",
+      gradeBelow(
+        signals.diskFreeBytes ?? null,
+        thresholds.diskElevatedBytes,
+        thresholds.diskSevereBytes,
+      ),
+    ],
   ];
   const busy = graded
     .filter(([, level]) => level !== "calm")

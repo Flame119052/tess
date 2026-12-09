@@ -1481,6 +1481,22 @@ export const LoadGuardSettings = Schema.Struct({
   maxWaitMinutes: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 240 })).pipe(
     Schema.withDecodingDefault(Effect.succeed(20)),
   ),
+  /** Sustained load average per core at which CPU pressure counts as elevated. */
+  cpuLoadElevatedRatio: Schema.Number.check(Schema.isBetween({ minimum: 0.25, maximum: 64 })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(2)),
+  ),
+  /** Sustained load average per core at which CPU pressure counts as severe. */
+  cpuLoadSevereRatio: Schema.Number.check(Schema.isBetween({ minimum: 0.25, maximum: 64 })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(4)),
+  ),
+  /** Free disk on the data volume below which disk pressure counts as elevated. */
+  diskFreeElevatedGiB: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(20)),
+  ),
+  /** Free disk on the data volume below which disk pressure counts as severe. */
+  diskFreeSevereGiB: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(8)),
+  ),
 });
 export type LoadGuardSettings = typeof LoadGuardSettings.Type;
 
@@ -2224,6 +2240,18 @@ export const ServerSettingsPatch = Schema.Struct({
       ),
       maxWaitMinutes: Schema.optionalKey(
         Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 240 })),
+      ),
+      cpuLoadElevatedRatio: Schema.optionalKey(
+        Schema.Number.check(Schema.isBetween({ minimum: 0.25, maximum: 64 })),
+      ),
+      cpuLoadSevereRatio: Schema.optionalKey(
+        Schema.Number.check(Schema.isBetween({ minimum: 0.25, maximum: 64 })),
+      ),
+      diskFreeElevatedGiB: Schema.optionalKey(
+        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 })),
+      ),
+      diskFreeSevereGiB: Schema.optionalKey(
+        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 })),
       ),
     }),
   ),

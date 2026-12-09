@@ -95,67 +95,70 @@ const makeHarness = (pressure: Ref.Ref<HostPressure>, started: string[]) => {
 };
 
 describe("LoadGuardQueue", () => {
-it.effect("a task that arrives under load waits, then starts by itself once the load drops", () => {
-  const started: string[] = [];
-  return Effect.gen(function* () {
-    const pressure = yield* Ref.make<HostPressure>(CALM_HOST_PRESSURE);
-    return yield* Effect.gen(function* () {
-      const queue = yield* EffectOutbox.EffectOutboxV2;
-      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-      const guard = yield* LoadGuard.LoadGuard;
+  it.effect(
+    "a task that arrives under load waits, then starts by itself once the load drops",
+    () => {
+      const started: string[] = [];
+      return Effect.gen(function* () {
+        const pressure = yield* Ref.make<HostPressure>(CALM_HOST_PRESSURE);
+        return yield* Effect.gen(function* () {
+          const queue = yield* EffectOutbox.EffectOutboxV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const guard = yield* LoadGuard.LoadGuard;
 
-      yield* Ref.set(pressure, SEVERE_MEMORY);
-      yield* TestClock.adjust("10 seconds");
-      yield* queue.enqueue([first]);
-      yield* worker.runOnce();
+          yield* Ref.set(pressure, SEVERE_MEMORY);
+          yield* TestClock.adjust("10 seconds");
+          yield* queue.enqueue([first]);
+          yield* worker.runOnce();
 
-      assert.deepStrictEqual(started, []);
-      const waiting = Option.getOrThrow(yield* queue.get(first.id));
-      assert.strictEqual(waiting.status, "pending");
-      assert.strictEqual(waiting.attemptCount, 0);
-      assert.deepStrictEqual(
-        (yield* guard.state).held.map((held) => held.runId),
-        [first.request.runId],
-      );
+          assert.deepStrictEqual(started, []);
+          const waiting = Option.getOrThrow(yield* queue.get(first.id));
+          assert.strictEqual(waiting.status, "pending");
+          assert.strictEqual(waiting.attemptCount, 0);
+          assert.deepStrictEqual(
+            (yield* guard.state).held.map((held) => held.runId),
+            [first.request.runId],
+          );
 
-      yield* Ref.set(pressure, CALM_HOST_PRESSURE);
-      yield* TestClock.adjust("10 seconds");
-      yield* worker.runOnce();
+          yield* Ref.set(pressure, CALM_HOST_PRESSURE);
+          yield* TestClock.adjust("10 seconds");
+          yield* worker.runOnce();
 
-      assert.deepStrictEqual(started, [first.request.runId]);
-      assert.strictEqual(Option.getOrThrow(yield* queue.get(first.id)).status, "succeeded");
-      assert.deepStrictEqual((yield* guard.state).held, []);
-    }).pipe(Effect.provide(makeHarness(pressure, started)));
+          assert.deepStrictEqual(started, [first.request.runId]);
+          assert.strictEqual(Option.getOrThrow(yield* queue.get(first.id)).status, "succeeded");
+          assert.deepStrictEqual((yield* guard.state).held, []);
+        }).pipe(Effect.provide(makeHarness(pressure, started)));
+      });
+    },
+  );
+
+  it.effect("queued tasks start oldest first, one per spacing, as the load stays low", () => {
+    const started: string[] = [];
+    return Effect.gen(function* () {
+      const pressure = yield* Ref.make<HostPressure>(CALM_HOST_PRESSURE);
+      return yield* Effect.gen(function* () {
+        const queue = yield* EffectOutbox.EffectOutboxV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+
+        yield* Ref.set(pressure, SEVERE_MEMORY);
+        yield* TestClock.adjust("10 seconds");
+        yield* queue.enqueue([first]);
+        yield* worker.runOnce();
+        yield* TestClock.adjust("1 second");
+        yield* queue.enqueue([second]);
+        yield* worker.runOnce();
+        assert.deepStrictEqual(started, []);
+
+        yield* Ref.set(pressure, CALM_HOST_PRESSURE);
+        yield* TestClock.adjust("10 seconds");
+        yield* worker.runOnce();
+        yield* worker.runOnce();
+        assert.deepStrictEqual(started, [first.request.runId]);
+
+        yield* TestClock.adjust("50 seconds");
+        yield* worker.runOnce();
+        assert.deepStrictEqual(started, [first.request.runId, second.request.runId]);
+      }).pipe(Effect.provide(makeHarness(pressure, started)));
+    });
   });
-});
-
-it.effect("queued tasks start oldest first, one per spacing, as the load stays low", () => {
-  const started: string[] = [];
-  return Effect.gen(function* () {
-    const pressure = yield* Ref.make<HostPressure>(CALM_HOST_PRESSURE);
-    return yield* Effect.gen(function* () {
-      const queue = yield* EffectOutbox.EffectOutboxV2;
-      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-
-      yield* Ref.set(pressure, SEVERE_MEMORY);
-      yield* TestClock.adjust("10 seconds");
-      yield* queue.enqueue([first]);
-      yield* worker.runOnce();
-      yield* TestClock.adjust("1 second");
-      yield* queue.enqueue([second]);
-      yield* worker.runOnce();
-      assert.deepStrictEqual(started, []);
-
-      yield* Ref.set(pressure, CALM_HOST_PRESSURE);
-      yield* TestClock.adjust("10 seconds");
-      yield* worker.runOnce();
-      yield* worker.runOnce();
-      assert.deepStrictEqual(started, [first.request.runId]);
-
-      yield* TestClock.adjust("50 seconds");
-      yield* worker.runOnce();
-      assert.deepStrictEqual(started, [first.request.runId, second.request.runId]);
-    }).pipe(Effect.provide(makeHarness(pressure, started)));
-  });
-});
 });
