@@ -373,6 +373,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                   bundle: {
                     attachmentId: input.computeFork!.attachmentId,
                     baseCommit: input.computeFork!.baseCommit,
+                    baseRemoteUrl: input.computeFork!.baseRemoteUrl,
                   },
                   uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
                 });

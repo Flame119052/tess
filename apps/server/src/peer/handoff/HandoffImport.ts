@@ -54,6 +54,7 @@ export class HandoffImport extends Context.Service<
       readonly bundle: {
         readonly attachmentId: string;
         readonly baseCommit: string;
+        readonly baseRemoteUrl?: string | null | undefined;
       };
     }) => Effect.Effect<ThreadImportService.ImportedWorkspace, OrchestratorMcpFailure>;
   }
@@ -235,6 +236,7 @@ const make = Effect.gen(function* () {
           branch,
           bundlePath,
           tip: input.bundle.baseCommit,
+          baseRemoteUrl: input.bundle.baseRemoteUrl,
         })
         .pipe(
           Effect.mapError(
@@ -245,6 +247,10 @@ const make = Effect.gen(function* () {
               }),
           ),
         );
+      // Ours, marked: the janitor only ever removes worktrees carrying this.
+      yield* fileSystem
+        .writeFileString(path.join(worktreePath, ".tess-compute-worktree"), `${input.computeId}\n`)
+        .pipe(Effect.ignore);
       return {
         worktreePath,
         branch: applied.branch,

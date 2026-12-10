@@ -1638,4 +1638,56 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
       }),
     ),
   );
+
+  it.effect("creates the clone once and forks the exact unpushed commit into it", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, origin, outDir, root } = yield* repos;
+        yield* workOnLaptop(laptop);
+        const packed = yield* handoff.packCommit({ cwd: laptop, name: "sync1", outDir });
+        assert.equal(packed.baseRemoteUrl, origin);
+
+        const countWorktrees = (repo: string) =>
+          sh(repo, ["worktree", "list", "--porcelain"]).pipe(
+            Effect.map(
+              (out) => out.split("\n").filter((line) => line.startsWith("worktree ")).length,
+            ),
+          );
+        const repoRoot = path.join(root, "fresh-clone");
+        const first = path.join(root, "sync-wt-1");
+        yield* handoff.applyCommit({
+          repoRoot,
+          worktreePath: first,
+          branch: "compute/sync1",
+          bundlePath: packed.bundlePath,
+          tip: packed.tip,
+          baseRemoteUrl: packed.baseRemoteUrl,
+        });
+        assert.equal(yield* sh(first, ["rev-parse", "HEAD"]), packed.tip);
+        assert.equal(
+          yield* fileSystem.readFileString(path.join(first, "app.ts")),
+          "export const version = 2;\n",
+        );
+        assert.equal(yield* countWorktrees(repoRoot), 2);
+
+        // The clone is reused, not recreated: a sentinel survives job two.
+        yield* fileSystem.writeFileString(path.join(repoRoot, "SENTINEL"), "clone once\n");
+        const second = path.join(root, "sync-wt-2");
+        yield* handoff.applyCommit({
+          repoRoot,
+          worktreePath: second,
+          branch: "compute/sync2",
+          bundlePath: packed.bundlePath,
+          tip: packed.tip,
+          baseRemoteUrl: packed.baseRemoteUrl,
+        });
+        assert.isTrue(yield* fileSystem.exists(path.join(repoRoot, "SENTINEL")));
+        assert.equal(yield* sh(second, ["rev-parse", "HEAD"]), packed.tip);
+        assert.equal(yield* countWorktrees(repoRoot), 3);
+      }),
+    ),
+  );
 });

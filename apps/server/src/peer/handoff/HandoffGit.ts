@@ -176,6 +176,8 @@ export class HandoffGit extends Context.Service<
         readonly bundleBytes: number;
         readonly branch: string | null;
         readonly tip: string;
+        /** Origin's URL, so a worker with no clone yet can clone it once. */
+        readonly baseRemoteUrl: string | null;
       },
       HandoffGitError
     >;
@@ -189,6 +191,8 @@ export class HandoffGit extends Context.Service<
       readonly branch: string;
       readonly bundlePath: string;
       readonly tip: string;
+      /** Clone source when `repoRoot` has no checkout yet; cloned once, reused after. */
+      readonly baseRemoteUrl?: string | null | undefined;
     }) => Effect.Effect<
       { readonly branch: string; readonly undo: Effect.Effect<void> },
       HandoffGitError
@@ -1808,7 +1812,17 @@ const make = Effect.gen(function* () {
         yield* fileSystem.remove(bundlePath, { force: true }).pipe(Effect.ignore);
         return yield* new HandoffTooLargeError({ bundleBytes });
       }
-      return { bundlePath, bundleBytes, branch, tip };
+      const remote = yield* git(topLevel, ["remote", "get-url", "origin"], {
+        allowNonZeroExit: true,
+      });
+      return {
+        bundlePath,
+        bundleBytes,
+        branch,
+        tip,
+        baseRemoteUrl:
+          remote.exitCode === 0 && remote.stdout.trim() !== "" ? remote.stdout.trim() : null,
+      };
     },
   );
 
@@ -1824,6 +1838,45 @@ const make = Effect.gen(function* () {
         return Effect.forEach(undo.toReversed(), (step) => step, { discard: true });
       });
       return yield* Effect.gen(function* () {
+        // Clone once, reuse forever: a missing checkout is cloned from the
+        // sender's origin, then every later job forks worktrees from it.
+        // The clone is never rolled back with a failed job.
+        const hasGitDir = yield* fileSystem
+          .exists(path.join(input.repoRoot, ".git"))
+          .pipe(Effect.orElseSucceed(() => false));
+        if (!hasGitDir) {
+          const noHooksEnv = withGitConfigs(
+            {},
+            [
+              ["core.hooksPath", "/dev/null"],
+              ["submodule.recurse", "false"],
+              ...HOOK_EVENT_DISABLES,
+            ],
+            hostPlatform,
+          );
+          const parentDir = path.dirname(input.repoRoot);
+          yield* fileSystem
+            .makeDirectory(parentDir, { recursive: true })
+            .pipe(Effect.mapError((cause) => new HandoffGitStepError({ step: "clone", cause })));
+          if (
+            input.baseRemoteUrl !== undefined &&
+            input.baseRemoteUrl !== null &&
+            input.baseRemoteUrl !== ""
+          ) {
+            yield* git(
+              parentDir,
+              [...NO_HOOKS_ARGS, "clone", "--quiet", "--", input.baseRemoteUrl, input.repoRoot],
+              {
+                env: noHooksEnv,
+              },
+            );
+          } else {
+            yield* fileSystem
+              .makeDirectory(input.repoRoot, { recursive: true })
+              .pipe(Effect.mapError((cause) => new HandoffGitStepError({ step: "clone", cause })));
+            yield* git(input.repoRoot, [...NO_HOOKS_ARGS, "init", "--quiet"], { env: noHooksEnv });
+          }
+        }
         const repoRoot = yield* outPath(input.repoRoot, ["rev-parse", "--show-toplevel"]);
         const resolvedCommonDir = yield* outPath(repoRoot, [
           "rev-parse",

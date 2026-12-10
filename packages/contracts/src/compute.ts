@@ -21,6 +21,8 @@ export const ComputeFork = Schema.Struct({
   baseBranch: Schema.NullOr(Schema.String),
   /** The branch the finished result lands on in the delegating environment. */
   resultBranch: TrimmedNonEmptyString,
+  /** Origin URL to clone once when this machine has no checkout of the repo yet. */
+  baseRemoteUrl: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type ComputeFork = typeof ComputeFork.Type;
 

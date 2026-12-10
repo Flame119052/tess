@@ -785,6 +785,7 @@ const make = Effect.gen(function* () {
           baseCommit: packed.tip,
           baseBranch: packed.branch,
           resultBranch: `remote/${slug}/${computeId.slice(0, 12)}`,
+          baseRemoteUrl: packed.baseRemoteUrl,
         };
       });
       const launched = yield* forwarding.call(
