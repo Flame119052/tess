@@ -12,6 +12,10 @@ import {
   type PeerLinkCreateInput,
   PeerLinkError,
   type PeerLinkName,
+  type PeerAutoLinkOfferInput,
+  type PeerAutoLinkOfferResult,
+  type PeerAutoLinkPreflightInput,
+  type PeerAutoLinkPreflightResult,
   type PeerLinkSummary,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -39,6 +43,8 @@ import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 import { isLocalLoopbackHost, isTailnetHost } from "@t3tools/shared/hostClassification";
 
+import { makePeerAutoLink, type PeerAutoLink } from "./PeerAutoLink.ts";
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -120,7 +126,20 @@ export class PeerLinks extends Context.Service<
   {
     /** Whether the Linked environments beta (Settings → Labs) is on here. */
     readonly enabled: Effect.Effect<boolean>;
-    readonly link: (input: PeerLinkCreateInput) => Effect.Effect<PeerLink, PeerLinkError>;
+    /** Whether automatic introductions between linked machines are on here. */
+    readonly autoLinkEnabled: Effect.Effect<boolean>;
+    /** Whether this environment was removed here, so no automatic introduction may relink it. */
+    readonly autoLinkRemoved: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<boolean, PeerLinkError>;
+    readonly link: (
+      input: PeerLinkCreateInput,
+      options?: {
+        /** Records the link as introduced automatically by this machine, not made by hand. */
+        readonly autoViaEnvironmentId?: EnvironmentId;
+        readonly autoViaLabel?: string;
+      },
+    ) => Effect.Effect<PeerLink, PeerLinkError>;
     /**
      * Links like `link`, except that a machine whose link has not expired is
      * left as it is, with its pairing code unused.
@@ -135,9 +154,15 @@ export class PeerLinks extends Context.Service<
     readonly get: (
       environmentId: EnvironmentId,
     ) => Effect.Effect<Option.Option<PeerLink>, PeerLinkError>;
-    /** Forgets the link here, then asks the peer to end the link's session. */
+    /**
+     * Forgets the link here, then asks the peer to end the link's session.
+     * An owner unlinking records the machine as removed, so an automatic
+     * introduction never relinks it; a caller undoing its own failed link
+     * passes `recordRemoval: false`.
+     */
     readonly unlink: (
       environmentId: EnvironmentId,
+      options?: { readonly recordRemoval?: boolean },
     ) => Effect.Effect<{ readonly removed: boolean; readonly endedThere: boolean }, PeerLinkError>;
     /** An address that answers as the linked peer, with its token, ready to call. */
     readonly resolve: (
@@ -153,6 +178,34 @@ export class PeerLinks extends Context.Service<
       environmentId: EnvironmentId,
       expiresAt: DateTime.Utc,
     ) => Effect.Effect<void>;
+    /** The stored links as they are, without asking any peer whether it answers. */
+    readonly storedLinks: Effect.Effect<ReadonlyArray<PeerLink>, PeerLinkError>;
+    /**
+     * Offers a machine just linked here to the other machines this one links
+     * to at full access, both ways. A manual link's caller runs this after
+     * linking; `link` also starts it in the background.
+     */
+    readonly introduceAutoLinks: (newEnvironmentId: EnvironmentId) => Effect.Effect<void>;
+    /** Retries introductions a member could not take yet, such as one that was asleep. */
+    readonly retryAutoLinkOffers: Effect.Effect<void>;
+    /** Whether an automatic introduction would be taken here, without creating anything. */
+    readonly receiveAutoLinkPreflight: (
+      caller: {
+        readonly peerLink: boolean;
+        readonly access: AuthMcpClientAccess;
+        readonly peerEnvironmentId?: EnvironmentId;
+      },
+      input: PeerAutoLinkPreflightInput,
+    ) => Effect.Effect<PeerAutoLinkPreflightResult, PeerLinkError>;
+    /** Takes an automatic introduction from the machine carrying it over its link here. */
+    readonly receiveAutoLinkOffer: (
+      caller: {
+        readonly peerLink: boolean;
+        readonly access: AuthMcpClientAccess;
+        readonly peerEnvironmentId?: EnvironmentId;
+      },
+      offer: PeerAutoLinkOfferInput,
+    ) => Effect.Effect<PeerAutoLinkOfferResult, PeerLinkError>;
   }
 >()("t3/peer/PeerLinks") {}
 
@@ -167,6 +220,8 @@ interface PeerLinkRow {
   readonly last_reached_at: string | null;
   readonly last_error: string | null;
   readonly fenced: number;
+  readonly auto_via_environment_id: string | null;
+  readonly auto_via_label: string | null;
 }
 
 const decodeUrls = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
@@ -271,11 +326,36 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   // Optional: compositions without the broker simply have no grants to revoke.
   const githubApp = yield* Effect.serviceOption(GitHubAppBroker.GitHubAppBroker);
+  // Optional for the same reason: unlink still forgets the link without it.
+  const environmentAuth = yield* Effect.serviceOption(EnvironmentAuth.EnvironmentAuth);
   const isOwnLoopback = yield* LoopbackHost;
   const enabled = serverSettings.getSettings.pipe(
     Effect.map((settings) => settings.linkedEnvironmentsEnabled),
     Effect.orElseSucceed(() => false),
   );
+  const autoLinkEnabled = serverSettings.getSettings.pipe(
+    Effect.map((settings) => settings.autoLinkEnvironmentsEnabled),
+    Effect.orElseSucceed(() => false),
+  );
+  // Filled in once the service below exists; a link made meanwhile introduces nothing.
+  const autoLinkRef: { -readonly [K in keyof PeerAutoLink]: PeerAutoLink[K] } = {
+    introduce: () => Effect.void,
+    retryPending: Effect.void,
+    receive: () =>
+      Effect.fail(
+        new PeerLinkError({
+          reason: "storage",
+          message: "Automatic linking is not available here.",
+        }),
+      ),
+    receivePreflight: () =>
+      Effect.fail(
+        new PeerLinkError({
+          reason: "storage",
+          message: "Automatic linking is not available here.",
+        }),
+      ),
+  };
 
   const policy = serverSettings.managedPolicy;
   const policyDenial =
@@ -342,6 +422,12 @@ const make = Effect.gen(function* () {
       expiresAt: DateTime.makeUnsafe(row.fenced === 1 ? row.expires_at : row.linked_at),
       lastReachedAt: row.last_reached_at === null ? null : DateTime.makeUnsafe(row.last_reached_at),
       lastError: row.last_error,
+      ...(row.auto_via_environment_id
+        ? {
+            autoLinkedViaEnvironmentId: EnvironmentId.make(row.auto_via_environment_id),
+            autoLinkedViaLabel: row.auto_via_label ?? "",
+          }
+        : {}),
     } satisfies PeerLink;
   }, Effect.catch(failStorage));
 
@@ -356,6 +442,15 @@ const make = Effect.gen(function* () {
       NodeSqliteClient.readOnly,
       Effect.catch(failStorage),
       Effect.map((rows) => Option.fromNullishOr(rows[0])),
+    );
+
+  const isAutoLinkRemoved = (environmentId: EnvironmentId) =>
+    sql<{ environment_id: string }>`
+      SELECT environment_id FROM peer_link_tombstones
+      WHERE environment_id = ${environmentId}
+    `.pipe(
+      Effect.catch(failStorage),
+      Effect.map((rows) => rows.length > 0),
     );
 
   /** Signs in to the peer's `/mcp` with a pairing code: register, decide, exchange. */
@@ -568,8 +663,24 @@ const make = Effect.gen(function* () {
   const linkWith = Effect.fn("PeerLinks.link")(function* (
     input: PeerLinkCreateInput,
     keepLinked: boolean,
+    autoVia: { readonly environmentId: EnvironmentId; readonly label: string } | undefined,
   ) {
-    yield* enableForOnboarding();
+    // An automatic link never turns Linked environments on: both switches
+    // must already be on here, checked before anything is probed or signed in.
+    if (autoVia !== undefined) {
+      if (!(yield* enabled)) {
+        return yield* new PeerLinkError({ reason: "disabled", message: LINKED_ENVIRONMENTS_OFF });
+      }
+      if (!(yield* autoLinkEnabled)) {
+        return yield* new PeerLinkError({
+          reason: "disabled",
+          message:
+            "Automatic linking is off on this machine. Turn it on in Settings → Labs to accept an introduction.",
+        });
+      }
+    } else {
+      yield* enableForOnboarding();
+    }
     const urls = [input.url, ...(input.alternateUrls ?? [])];
     // The user picked a machine: link through the addresses that answer as
     // it, so one that now answers as another never receives the pairing code.
@@ -587,7 +698,15 @@ const make = Effect.gen(function* () {
       stored !== undefined && DateTime.isGreaterThan(stored.expiresAt, yield* DateTime.now)
         ? stored
         : undefined;
-    if (keepLinked && current !== undefined) return { link: current, alreadyLinked: true };
+    if (keepLinked && current !== undefined) {
+      // Linking a machine by hand, even to keep the link it has, undoes a removal.
+      if (autoVia === undefined) {
+        yield* sql`
+          DELETE FROM peer_link_tombstones WHERE environment_id = ${peer.environmentId}
+        `.pipe(Effect.ignoreCause({ log: true }));
+      }
+      return { link: current, alreadyLinked: true };
+    }
     // Anything can answer as a linked machine, so an address alone renews its
     // link only where the link already reaches it, and never moves it.
     if (
@@ -613,6 +732,14 @@ const make = Effect.gen(function* () {
         message: `${peer.label} runs a Tess version that cannot keep a linked agent's limits. Update it, then link again.`,
       });
     }
+    if (autoVia !== undefined) {
+      if (yield* isAutoLinkRemoved(peer.environmentId)) {
+        return yield* new PeerLinkError({
+          reason: "pairing_rejected",
+          message: `${peer.label} was removed on this machine, so it is not linked again automatically. Link it by hand if that was a mistake.`,
+        });
+      }
+    }
     const issued = yield* signIn(
       primary,
       input,
@@ -629,6 +756,9 @@ const make = Effect.gen(function* () {
       expiresAt: DateTime.add(now, { seconds: issued.expires_in }),
       lastReachedAt: now,
       lastError: null,
+      ...(autoVia === undefined
+        ? {}
+        : { autoLinkedViaEnvironmentId: autoVia.environmentId, autoLinkedViaLabel: autoVia.label }),
     };
     // The token goes under a name of its own before the row points at it,
     // so the row and its token are replaced together.
@@ -643,11 +773,13 @@ const make = Effect.gen(function* () {
       yield* sql`
         INSERT INTO peer_environment_links (
           environment_id, secret_name, label, urls_json, access, linked_at, expires_at,
-          last_reached_at, last_error, fenced
+          last_reached_at, last_error, fenced, auto_via_environment_id, auto_via_label
         ) VALUES (
           ${linked.environmentId}, ${secretName}, ${linked.label}, ${urlsJson}, ${linked.access},
           ${DateTime.formatIso(linked.linkedAt)}, ${DateTime.formatIso(linked.expiresAt)},
-          ${DateTime.formatIso(now)}, NULL, 1
+          ${DateTime.formatIso(now)}, NULL, 1,
+          ${autoVia === undefined ? null : autoVia.environmentId},
+          ${autoVia === undefined ? null : autoVia.label}
         )
         ON CONFLICT (environment_id) DO UPDATE SET
           secret_name = excluded.secret_name,
@@ -658,8 +790,15 @@ const make = Effect.gen(function* () {
           linked_at = excluded.linked_at,
           expires_at = excluded.expires_at,
           last_reached_at = excluded.last_reached_at,
-          last_error = NULL
+          last_error = NULL,
+          auto_via_environment_id = excluded.auto_via_environment_id,
+          auto_via_label = excluded.auto_via_label
       `.pipe(Effect.catch(failStorage));
+      if (autoVia === undefined) {
+        yield* sql`
+          DELETE FROM peer_link_tombstones WHERE environment_id = ${linked.environmentId}
+        `.pipe(Effect.ignoreCause({ log: true }));
+      }
       return previous;
     }).pipe(Effect.onError(() => secrets.remove(secretName).pipe(Effect.ignore)));
     // Linking again replaces the old token. A racing link may leave its own
@@ -667,13 +806,34 @@ const make = Effect.gen(function* () {
     if (Option.isSome(previous) && previous.value.secret_name !== secretName) {
       yield* secrets.remove(previous.value.secret_name).pipe(Effect.ignore);
     }
+    // A machine linked by hand is offered to the rest of the mesh. Links made
+    // from an introduction do not fan out again; the machine that introduced
+    // them already offered them everywhere it links.
+    if (autoVia === undefined && linked.access === "full-access") {
+      const storedCount = yield* readRows.pipe(
+        Effect.map((rows) => rows.length),
+        Effect.orElseSucceed(() => 0),
+      );
+      if (storedCount > 1 && (yield* autoLinkEnabled)) {
+        yield* Effect.forkDetach(autoLinkRef.introduce(linked.environmentId)).pipe(Effect.ignore);
+      }
+    }
     return { link: linked, alreadyLinked: false };
   });
 
-  const link: PeerLinks["Service"]["link"] = (input) =>
-    linkWith(input, false).pipe(Effect.map((result) => result.link));
+  const link: PeerLinks["Service"]["link"] = (input, options) =>
+    linkWith(
+      input,
+      false,
+      options?.autoViaEnvironmentId === undefined
+        ? undefined
+        : {
+            environmentId: options.autoViaEnvironmentId,
+            label: options.autoViaLabel ?? "",
+          },
+    ).pipe(Effect.map((result) => result.link));
   const linkUnlessLinked: PeerLinks["Service"]["linkUnlessLinked"] = (input) =>
-    linkWith(input, true);
+    linkWith(input, true, undefined);
 
   /** A peer's label follows its machine name, so the link takes the one its own address answers with. */
   const withLabel = (link: PeerLink, label: string) =>
@@ -787,10 +947,10 @@ const make = Effect.gen(function* () {
   );
 
   const unlink: PeerLinks["Service"]["unlink"] = Effect.fn("PeerLinks.unlink")(
-    function* (environmentId) {
-      const deleted = yield* sql<{ secret_name: string; urls_json: string }>`
+    function* (environmentId, options) {
+      const deleted = yield* sql<{ secret_name: string; urls_json: string; label: string }>`
         DELETE FROM peer_environment_links WHERE environment_id = ${environmentId}
-        RETURNING secret_name, urls_json
+        RETURNING secret_name, urls_json, label
       `.pipe(Effect.catch(failStorage));
       let endedThere = false;
       for (const row of deleted) {
@@ -810,6 +970,55 @@ const make = Effect.gen(function* () {
             environmentId,
             row.urls_json,
             new TextDecoder().decode(token.value),
+          );
+        }
+      }
+      // Unlinking is the owner removing the machine here: an automatic
+      // introduction must not bring it back. Linking it by hand clears this.
+      if (deleted.length > 0 && options?.recordRemoval !== false) {
+        const now = yield* DateTime.now;
+        for (const row of deleted) {
+          yield* sql`
+            INSERT INTO peer_link_tombstones (environment_id, label, removed_at)
+            VALUES (${environmentId}, ${row.label}, ${DateTime.formatIso(now)})
+            ON CONFLICT (environment_id) DO UPDATE SET
+              label = excluded.label,
+              removed_at = excluded.removed_at
+          `.pipe(Effect.catch(failStorage));
+        }
+      }
+      // Removing a machine here also ends the link session it holds here, so
+      // unlinking is a full way out in both directions. Best effort, like
+      // ending ours there. Sessions minted before peer ids were stored on
+      // the row carry only the client label the link was made under.
+      if (
+        deleted.length > 0 &&
+        options?.recordRemoval !== false &&
+        Option.isSome(environmentAuth)
+      ) {
+        const auth = environmentAuth.value;
+        yield* auth
+          .revokePeerLinkSessions(environmentId)
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("The unlinked peer's sessions here were not revoked.", { cause }),
+            ),
+          );
+        for (const row of deleted) {
+          const label = `${LINK_CLIENT_NAME_PREFIX}${row.label}`;
+          yield* auth.listSessions().pipe(
+            Effect.flatMap((sessions) =>
+              Effect.forEach(
+                sessions.filter(
+                  (session) => session.subject === "mcp-client" && session.client.label === label,
+                ),
+                (session) => auth.revokeSession(session.sessionId).pipe(Effect.ignore),
+                { discard: true },
+              ),
+            ),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("The unlinked peer's sessions here were not revoked.", { cause }),
+            ),
           );
         }
       }
@@ -918,8 +1127,14 @@ const make = Effect.gen(function* () {
       WHERE environment_id = ${environmentId} AND expires_at < ${DateTime.formatIso(expiresAt)}
     `.pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
 
-  return PeerLinks.of({
+  const storedLinks: PeerLinks["Service"]["storedLinks"] = Effect.gen(function* () {
+    return yield* Effect.forEach(yield* readRows, toLink);
+  });
+
+  const service = PeerLinks.of({
     enabled,
+    autoLinkEnabled,
+    autoLinkRemoved: isAutoLinkRemoved,
     link,
     linkUnlessLinked,
     list,
@@ -929,7 +1144,34 @@ const make = Effect.gen(function* () {
     resolve,
     recordOutcome,
     recordExpiry,
+    storedLinks,
+    introduceAutoLinks: Effect.fn("PeerLinks.introduceAutoLinks")(
+      (newEnvironmentId: EnvironmentId) => autoLinkRef.introduce(newEnvironmentId),
+    ),
+    retryAutoLinkOffers: Effect.suspend(() => autoLinkRef.retryPending),
+    receiveAutoLinkOffer: Effect.fn("PeerLinks.receiveAutoLinkOffer")(
+      (
+        caller: {
+          readonly peerLink: boolean;
+          readonly access: AuthMcpClientAccess;
+          readonly peerEnvironmentId?: EnvironmentId;
+        },
+        offer: PeerAutoLinkOfferInput,
+      ) => autoLinkRef.receive(caller, offer),
+    ),
+    receiveAutoLinkPreflight: Effect.fn("PeerLinks.receiveAutoLinkPreflight")(
+      (
+        caller: {
+          readonly peerLink: boolean;
+          readonly access: AuthMcpClientAccess;
+          readonly peerEnvironmentId?: EnvironmentId;
+        },
+        input: PeerAutoLinkPreflightInput,
+      ) => autoLinkRef.receivePreflight(caller, input),
+    ),
   });
+  Object.assign(autoLinkRef, makePeerAutoLink({ sql, httpClient, environment, links: service }));
+  return service;
 });
 
 export const layer = Layer.effect(PeerLinks, make);

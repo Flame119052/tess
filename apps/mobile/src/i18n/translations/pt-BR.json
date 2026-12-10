@@ -12428,5 +12428,7 @@
   "f67e3456378d8df2": "Agent is unavailable on this environment.",
   "12cfe90504e54c45": "Entre neste agente para ver os limites de uso.",
   "a09e365251e9cc30": "Não foi possível confirmar o login deste agente.",
-  "58b0fc94f12291c9": "O espaço em disco está acabando. Começa quando houver espaço livre."
+  "58b0fc94f12291c9": "O espaço em disco está acabando. Começa quando houver espaço livre.",
+  "268aca356c4cef5b": "Vinculação automática",
+  "1a14e2df495f27c0": "Quando uma máquina é vinculada com acesso total, ela é oferecida às outras máquinas vinculadas e elas se vinculam nos dois sentidos. Uma máquina removida em uma máquina permanece removida lá."
 }

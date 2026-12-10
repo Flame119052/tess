@@ -12254,5 +12254,7 @@
   "f67e3456378d8df2": "Agent is unavailable on this environment.",
   "12cfe90504e54c45": "Sign in to this agent to see usage limits.",
   "a09e365251e9cc30": "Could not verify this agent's sign-in.",
-  "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up."
+  "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up.",
+  "268aca356c4cef5b": "Automatic linking",
+  "1a14e2df495f27c0": "When a machine is linked at full access, it is offered to the other linked machines and they link both ways. A machine removed on a machine stays removed there."
 }

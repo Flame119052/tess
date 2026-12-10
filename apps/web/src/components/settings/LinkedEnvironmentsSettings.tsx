@@ -194,6 +194,9 @@ function LinkedEnvironmentRow({
           </div>
           <p className="text-xs text-muted-foreground">
             {m(accessConfig[link.access].label)} · {status}
+            {link.autoLinkedViaLabel
+              ? gt` · Linked automatically via ${{ label: link.autoLinkedViaLabel }}`
+              : null}
           </p>
           <p className="truncate text-xs text-muted-foreground/80">{link.urls.join(", ")}</p>
         </div>
@@ -702,7 +705,7 @@ export function useForgetPeerLink(environmentId: EnvironmentId, link: PeerLinkSu
   const [busy, setBusy] = useState(false);
   const forget = async () => {
     const confirmed = await (requestConfirmDialog(
-      gt`Forget ${{ label: link.label }}? Agents here stop working there, and their session on ${{ label: link.label }} ends too if it answers.`,
+      gt`Forget ${{ label: link.label }}? Agents here stop working there, their session on ${{ label: link.label }} ends too if it answers, and ${{ label: link.label }}'s session here is revoked too.`,
       { variant: "destructive" },
     ) ?? Promise.resolve(false));
     if (!confirmed) return;

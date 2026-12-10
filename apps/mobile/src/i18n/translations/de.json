@@ -12443,5 +12443,7 @@
   "f67e3456378d8df2": "Agent is unavailable on this environment.",
   "12cfe90504e54c45": "Melde dich bei diesem Agenten an, um die Nutzungslimits zu sehen.",
   "a09e365251e9cc30": "Die Anmeldung dieses Agenten konnte nicht überprüft werden.",
-  "58b0fc94f12291c9": "Der Speicherplatz wird knapp. Es startet, sobald wieder Platz frei ist."
+  "58b0fc94f12291c9": "Der Speicherplatz wird knapp. Es startet, sobald wieder Platz frei ist.",
+  "268aca356c4cef5b": "Automatische Verknüpfung",
+  "1a14e2df495f27c0": "Wenn eine Maschine mit Vollzugriff verknüpft ist, wird sie den anderen verknüpften Maschinen angeboten und sie verknüpfen sich gegenseitig. Eine auf einer Maschine entfernte Maschine bleibt dort entfernt."
 }

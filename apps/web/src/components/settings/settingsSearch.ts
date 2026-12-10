@@ -600,6 +600,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("beta link another machine vps peer agents work there delegate")],
   },
   {
+    id: "auto-link-environments",
+    title: msg("Automatic linking"),
+    to: "/settings/labs",
+    scope: "environment",
+    searchTerms: [msg("auto link new machine mesh introduce linked environments both ways")],
+  },
+  {
     id: "workflows-beta",
     title: msg("Workflows"),
     to: "/settings/labs",

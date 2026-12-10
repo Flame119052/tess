@@ -19,6 +19,13 @@ export const PeerLink = Schema.Struct({
   expiresAt: Schema.DateTimeUtc,
   lastReachedAt: Schema.NullOr(Schema.DateTimeUtc),
   lastError: Schema.NullOr(Schema.String),
+  /**
+   * When this link was created by an automatic introduction instead of a
+   * pairing code the user fetched here: the linked machine that offered it.
+   * Absent on links made by hand.
+   */
+  autoLinkedViaEnvironmentId: Schema.optionalKey(EnvironmentId),
+  autoLinkedViaLabel: Schema.optionalKey(Schema.String),
 });
 export type PeerLink = typeof PeerLink.Type;
 
@@ -60,6 +67,57 @@ export const PeerLinkCreateInput = Schema.Struct({
   expectedLabel: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type PeerLinkCreateInput = typeof PeerLinkCreateInput.Type;
+
+/** An automatic introduction over an existing full-access link. Its pairing code was
+ * minted by the offered machine for this link alone; the receiver links itself,
+ * unless it removed that machine or automatic linking is off there. */
+export const PeerAutoLinkOfferInput = Schema.Struct({
+  /** The machine making the introduction; the carrier link must be its own. */
+  viaEnvironmentId: EnvironmentId,
+  viaLabel: Schema.String,
+  /** The machine offered: the receiving machine links to this one. */
+  newEnvironmentId: EnvironmentId,
+  newLabel: Schema.String,
+  /** Addresses the offered machine answers at, most preferred first. */
+  urls: Schema.Array(TrimmedNonEmptyString),
+  access: AuthMcpClientAccess,
+  pairingCode: TrimmedNonEmptyString,
+});
+export type PeerAutoLinkOfferInput = typeof PeerAutoLinkOfferInput.Type;
+
+/**
+ * Asks whether an automatic introduction would be taken here, before any
+ * pairing code is minted for it: the same checks the offer itself makes.
+ */
+export const PeerAutoLinkPreflightInput = Schema.Struct({
+  viaEnvironmentId: EnvironmentId,
+  viaLabel: Schema.String,
+  newEnvironmentId: EnvironmentId,
+  newLabel: Schema.String,
+  access: AuthMcpClientAccess,
+});
+export type PeerAutoLinkPreflightInput = typeof PeerAutoLinkPreflightInput.Type;
+
+export const PeerAutoLinkPreflightResult = Schema.Struct({
+  accepts: Schema.Boolean,
+  reason: Schema.optionalKey(Schema.Literals(["auto_link_off", "removed", "disabled"])),
+});
+export type PeerAutoLinkPreflightResult = typeof PeerAutoLinkPreflightResult.Type;
+
+export const PeerAutoLinkOfferResult = Schema.Struct({
+  status: Schema.Literals(["linked", "already_linked", "skipped", "unsupported"]),
+  reason: Schema.optionalKey(
+    Schema.Literals([
+      /** Automatic linking is turned off on the receiving machine. */
+      "auto_link_off",
+      /** The offered machine was removed here, so it stays removed. */
+      "removed",
+      /** Linked environments is off on the receiving machine. */
+      "disabled",
+    ]),
+  ),
+});
+export type PeerAutoLinkOfferResult = typeof PeerAutoLinkOfferResult.Type;
 
 export const PeerLinkRemoveInput = Schema.Struct({ environmentId: EnvironmentId });
 export type PeerLinkRemoveInput = typeof PeerLinkRemoveInput.Type;
@@ -221,7 +279,14 @@ export const PeerLinkClientPairingRequest = Schema.Struct({
    * Set when the pairing is for a link from another environment, not for the client itself: the
    * credential is then a link pairing code at this access, and `scopes` is not used.
    */
-  link: Schema.optionalKey(Schema.Struct({ access: AuthMcpClientAccess })),
+  link: Schema.optionalKey(
+    Schema.Struct({
+      access: AuthMcpClientAccess,
+      /** For an automatic introduction: the environment the code is for. This machine
+       * refuses to mint it while automatic linking is off here, or that machine was removed here. */
+      auto: Schema.optionalKey(Schema.Struct({ forEnvironmentId: EnvironmentId })),
+    }),
+  ),
 });
 export type PeerLinkClientPairingRequest = typeof PeerLinkClientPairingRequest.Type;
 
