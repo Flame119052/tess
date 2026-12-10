@@ -235,7 +235,7 @@ const ThreadImportTool = Tool.make("t3_thread_import", {
 const ComputeLandTool = Tool.make("t3_compute_land", {
   ...shared,
   description:
-    "Land a finished compute result from a linked environment: its bundle becomes `resultBranch` in the project with its repository. The same result lands once; a retry reports `alreadyLanded`. Only a linked environment landing its own result may call this.",
+    "Land a finished compute result from the peer this machine delegated it to, at full access only: its bundle becomes the exact recorded `remote/<machine>/<task>` branch in the project with its repository. The same result lands once; a retry reports `alreadyLanded`.",
   parameters: ComputeLandInput,
   success: ComputeLandResult,
   dependencies: [

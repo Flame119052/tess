@@ -104,3 +104,35 @@ describe("load guard", () => {
     assert.equal(pickComputeEnvironment([older])?.label, "Older");
   });
 });
+
+describe("guard tiers and read-only links", () => {
+  it("ranks a reporting calm machine above an unknown one", () => {
+    const unknown = candidate({
+      label: "Unknown",
+      cpuUsedPercent: 0,
+      memoryAvailableGb: 64,
+      memoryTotalGb: 64,
+    });
+    const calm = candidate({ label: "Calm", loadGuardState: "calm", cpuUsedPercent: 95 });
+    assert.equal(pickComputeEnvironment([unknown, calm])?.label, "Calm");
+  });
+
+  it("ranks an unknown machine above a busy one", () => {
+    const unknown = candidate({ label: "Unknown", cpuUsedPercent: 95 });
+    const busy = candidate({
+      label: "Busy",
+      loadGuardState: "busy",
+      cpuUsedPercent: 0,
+      memoryAvailableGb: 64,
+      memoryTotalGb: 64,
+    });
+    assert.equal(pickComputeEnvironment([busy, unknown])?.label, "Unknown");
+  });
+
+  it("never picks a read-only link", () => {
+    const readOnly = candidate({ label: "ReadOnly", readOnly: true, loadGuardState: "calm" });
+    const busy = candidate({ label: "Busy", loadGuardState: "busy" });
+    assert.equal(pickComputeEnvironment([readOnly, busy])?.label, "Busy");
+    assert.equal(pickComputeEnvironment([readOnly]), null);
+  });
+});

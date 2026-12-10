@@ -384,6 +384,9 @@ const make = Effect.gen(function* () {
             read?.pressure.disk === "severe",
           openTasks,
           hasProvider,
+          readOnly: link.access === "read-only",
+          // The label is this machine's own PeerLinks record, never a
+          // peer-sent descriptor label.
           protectedHost: /imac/i.test(link.label),
           loadGuardState: read?.loadGuard?.state,
           queuedCount: read?.loadGuard?.queuedCount,

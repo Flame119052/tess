@@ -17,6 +17,8 @@ export interface ComputeCandidate {
   readonly protectedHost: boolean;
   /** Load-guard state there; absent on older peers (treated as unknown). */
   readonly loadGuardState?: "calm" | "busy" | "queueing" | undefined;
+  /** A read-only link can never take delegated work. */
+  readonly readOnly?: boolean | undefined;
   readonly queuedCount?: number | undefined;
 }
 
@@ -48,15 +50,17 @@ export const pickComputeEnvironment = (
   const eligible = candidates.filter(
     (candidate) =>
       candidate.reachable &&
+      candidate.readOnly !== true &&
       candidate.hasProvider &&
       !candidate.severePressure &&
       !(candidate.diskFreeGb !== null && candidate.diskFreeGb < 2) &&
       candidate.memoryAvailableGb >= 0.5,
   );
   if (eligible.length === 0) return null;
-  // Prefer a calm machine over queueing new work on a busy one; only when
-  // none is calm does the least-queued eligible machine take it.
+  // Rank by guard knowledge: a reporting calm machine beats an unknown
+  // one, which beats a busy/queueing one. Only the best tier present wins.
   const calm = eligible.filter((candidate) => candidate.loadGuardState === "calm");
-  const pool = calm.length > 0 ? calm : eligible;
+  const unknown = eligible.filter((candidate) => candidate.loadGuardState === undefined);
+  const pool = calm.length > 0 ? calm : unknown.length > 0 ? unknown : eligible;
   return pool.toSorted((a, b) => score(a) - score(b))[0] ?? null;
 };
