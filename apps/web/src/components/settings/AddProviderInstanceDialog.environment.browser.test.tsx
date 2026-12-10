@@ -196,7 +196,7 @@ describe("AddProviderInstanceDialog environment routing", () => {
     await click("Show more");
     await click("Use local command");
     await click("Next");
-    expect(document.body.textContent).toContain("Executable is required.");
+    expect(document.body.textContent).toContain("Choose a program to run.");
     expect(settingsHooks.mutate).not.toHaveBeenCalled();
 
     await type("#add-provider-acpRegistry-manual-commandPath", "dsh");
