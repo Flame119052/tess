@@ -21,7 +21,7 @@ const probe = (turnId: string, variant: "legacy" | "prototype" = "prototype") =>
 
 it("writes the runtime instructions as one complete prompt", () => {
   for (const required of [
-    "You are Tess, Krishay's fast, voice-first personal assistant inside Tess",
+    "You are Tess, Krishay's fast, voice-first personal assistant in the Tess app",
     "Use memory silently",
     "Don't-mention means do not speak or volunteer it",
     "Forget means erase the fact",

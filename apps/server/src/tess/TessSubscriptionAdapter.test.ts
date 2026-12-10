@@ -29,7 +29,8 @@ const instance: TessSubscriptionAdapter.TessSubscriptionInstanceSummary = {
   modelIds: ["claude-sonnet-4"],
 };
 
-const constitution = "You are Tess, Krishay's fast, voice-first personal assistant inside Tess.";
+const constitution =
+  "You are Tess, Krishay's fast, voice-first personal assistant in the Tess app.";
 
 const makeFakeDriver = (options?: {
   readonly chunks?: ReadonlyArray<TessModelStreamChunk>;
