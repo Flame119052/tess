@@ -6,7 +6,7 @@ import type {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
-import { CALM_LOAD_GUARD_STATE } from "@t3tools/contracts";
+import { CALM_LOAD_GUARD_STATE, DEFAULT_LOAD_GUARD_SETTINGS } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -29,7 +29,6 @@ import {
   gradeLoad,
   sustainedLoadRatio,
   type LoadSignals,
-  type LoadThresholds,
   type Waiter,
 } from "./admission.ts";
 
@@ -44,12 +43,17 @@ const SWAP_WINDOW_MS = 60_000;
 /** Sustained CPU load is the floor across this window of samples. */
 const CPU_LOAD_WINDOW_MS = 30_000;
 
+/** Who started a run: `user` sent it from a client, `agent` from another agent or delegation. */
+export type LoadGuardRunOrigin = "user" | "agent";
+
 export interface LoadGuardRequest {
   readonly threadId: ThreadId;
   readonly runId: RunId;
   readonly effectId?: string;
   /** Work that must not wait, such as a continuation or a delegated result for a waiting parent. Read only when the run would wait. */
   readonly exempt?: Effect.Effect<boolean>;
+  /** Where this run came from, read only when the run would wait; a user's own turn is never held. */
+  readonly origin?: Effect.Effect<LoadGuardRunOrigin>;
   /**
    * Worktree preparation before the turn starts: it waits its turn but does not spend the
    * admission. The provider-turn start re-grades and keeps this run's place in line.
@@ -106,31 +110,21 @@ const make = Effect.gen(function* () {
 
   const settings = settingsService.getSettings.pipe(
     Effect.map((current): LoadGuardSettings => current.loadGuard),
+    // Without readable settings nothing waits, as before this feature had switches.
     Effect.orElseSucceed((): LoadGuardSettings => ({
+      ...DEFAULT_LOAD_GUARD_SETTINGS,
       enabled: false,
-      pauseAt: "severe",
-      startSpacingSeconds: 0,
-      maxWaitMinutes: 0,
-      cpuLoadElevatedRatio: 2,
-      cpuLoadSevereRatio: 4,
-      diskFreeElevatedGiB: 20,
-      diskFreeSevereGiB: 8,
     })),
   );
 
   const published = yield* SubscriptionRef.make<LoadGuardState>(CALM_LOAD_GUARD_STATE);
   const signals = yield* Ref.make<LoadSignals>({
     pressure: { memory: "none", cpu: "none", io: "none" },
+    memoryFreeShare: null,
     swapGrowthBytesPerMinute: null,
     eventLoopStallMs: null,
     sustainedCpuLoadRatio: null,
     diskFreeBytes: null,
-  });
-  const thresholdsFor = (current: LoadGuardSettings): LoadThresholds => ({
-    cpuElevatedRatio: current.cpuLoadElevatedRatio,
-    cpuSevereRatio: current.cpuLoadSevereRatio,
-    diskElevatedBytes: current.diskFreeElevatedGiB * 1024 ** 3,
-    diskSevereBytes: current.diskFreeSevereGiB * 1024 ** 3,
   });
   const waiters = new Map<RunId, Waiter & { readonly threadId: ThreadId }>();
   const places = new Map<
@@ -154,15 +148,16 @@ const make = Effect.gen(function* () {
         runId,
         since: waiter.since,
         reason: waiter.reason,
+        ...(waiter.measure === undefined ? {} : { measure: waiter.measure }),
       }));
 
   const publish = Effect.fnUntraced(function* () {
     const current = yield* settings;
-    const grade = gradeLoad(yield* Ref.get(signals), thresholdsFor(current));
+    const grade = gradeLoad(yield* Ref.get(signals), current);
     const next: LoadGuardState = {
       enabled: current.enabled,
       level: current.enabled ? grade.level : "calm",
-      reasons: current.enabled ? grade.reasons : [],
+      reasons: current.enabled ? grade.causes.map((cause) => cause.reason) : [],
       held: current.enabled ? heldRuns() : [],
     };
     yield* SubscriptionRef.update(published, (previous) =>
@@ -239,18 +234,20 @@ const make = Effect.gen(function* () {
       ...loadHistory.filter((entry) => now - entry.at <= CPU_LOAD_WINDOW_MS),
       ...(busied !== null ? [{ at: now, ratio: busied }] : []),
     ];
-    const [pressure, growth, stall, diskFree] = yield* Effect.all(
+    const [pressure, growth, stall, diskFree, memoryFree] = yield* Effect.all(
       [
         hostResources.readPressure,
         swapGrowth(now),
         eventLoop.latestNoticeableStall,
         hostResources.readDiskFreeBytes ?? Effect.succeed(null),
+        hostResources.readMemoryFreeShare ?? Effect.succeed(null),
       ],
       { concurrency: "unbounded" },
     );
     const stallAge = stall === undefined ? null : now - Date.parse(stall.detectedAt);
     yield* Ref.set(signals, {
       pressure,
+      memoryFreeShare: memoryFree,
       swapGrowthBytesPerMinute: growth,
       eventLoopStallMs:
         stall !== undefined && stallAge !== null && stallAge <= EVENT_LOOP_STALL_MAX_AGE_MS
@@ -304,7 +301,8 @@ const make = Effect.gen(function* () {
     } else if (admitted.has(input.runId) || forced.has(input.runId)) {
       return yield* admitNow();
     }
-    const grade = gradeLoad(yield* Ref.get(signals), thresholdsFor(current));
+    const grade = gradeLoad(yield* Ref.get(signals), current);
+    const lead = grade.causes[0];
     const own = waiters.get(input.runId) ?? places.get(input.runId);
     const others = [...places.entries()].filter(([runId]) => {
       if (runId === input.runId) return false;
@@ -328,17 +326,29 @@ const make = Effect.gen(function* () {
       });
     if (!decide()) {
       if (input.exempt !== undefined && (yield* input.exempt)) return yield* admitNow();
-      const reason: LoadGuardReason =
-        waiters.get(input.runId)?.reason ?? grade.reasons[0] ?? "memory";
+      // Work the user started himself is never held back; only work another agent started is.
+      if (
+        current.scope === "agentStarted" &&
+        input.origin !== undefined &&
+        (yield* input.origin) === "user"
+      ) {
+        return yield* admitNow();
+      }
       const place = own ?? { since: now, order: (arrivals += 1) };
       places.set(input.runId, { since: place.since, order: place.order, seenAt: now });
       stalePlaceObserved.delete(input.runId);
       if (input.effectId) effectRuns.set(input.effectId, input.runId);
+      const previous = waiters.get(input.runId);
       waiters.set(input.runId, {
         threadId: input.threadId,
         since: place.since,
         order: place.order,
-        reason: waiters.get(input.runId)?.reason ?? reason,
+        reason: previous?.reason ?? lead?.reason ?? "memory",
+        ...(previous?.measure !== undefined
+          ? { measure: previous.measure }
+          : lead?.measure === undefined
+            ? {}
+            : { measure: lead.measure }),
         lastAskedAt: now,
       });
       return yield* finish("hold");
@@ -380,7 +390,7 @@ const make = Effect.gen(function* () {
       if (waiter.threadId === threadId) return waiter.reason;
     }
     const now = yield* Clock.currentTimeMillis;
-    const grade = gradeLoad(yield* Ref.get(signals), thresholdsFor(current));
+    const grade = gradeLoad(yield* Ref.get(signals), current);
     const wouldStart = admits({
       now,
       level: grade.level,
@@ -390,7 +400,7 @@ const make = Effect.gen(function* () {
       anyoneWaiting: waiters.size > 0,
       waitingSince: null,
     });
-    return wouldStart ? null : (grade.reasons[0] ?? "memory");
+    return wouldStart ? null : (grade.causes[0]?.reason ?? "memory");
   });
 
   const startNow = Effect.fn("LoadGuard.startNow")((runId: RunId) =>

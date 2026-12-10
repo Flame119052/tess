@@ -1,30 +1,24 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { LoadGuardSettings } from "@t3tools/contracts";
+import { DEFAULT_LOAD_GUARD_SETTINGS, type LoadGuardSettings } from "@t3tools/contracts";
 
 import {
   admits,
   busiedLoadRatio,
-  DEFAULT_LOAD_THRESHOLDS,
   gradeLoad,
   sustainedLoadRatio,
   type LoadSignals,
 } from "./admission.ts";
 
+const GiB = 1024 ** 3;
 const calm: LoadSignals = {
   pressure: { memory: "none", cpu: "none", io: "none" },
+  memoryFreeShare: 0.8,
   swapGrowthBytesPerMinute: 0,
   eventLoopStallMs: null,
+  sustainedCpuLoadRatio: 0,
+  diskFreeBytes: 100 * GiB,
 };
-const settings: LoadGuardSettings = {
-  enabled: true,
-  pauseAt: "severe",
-  startSpacingSeconds: 45,
-  maxWaitMinutes: 20,
-  cpuLoadElevatedRatio: 2,
-  cpuLoadSevereRatio: 4,
-  diskFreeElevatedGiB: 20,
-  diskFreeSevereGiB: 8,
-};
+const settings: LoadGuardSettings = { ...DEFAULT_LOAD_GUARD_SETTINGS };
 const context = {
   now: 1_000_000,
   level: "calm" as const,
@@ -37,24 +31,34 @@ const context = {
 
 describe("admission", () => {
   it("grades the busiest signal and lists the others after it", () => {
-    assert.deepStrictEqual(gradeLoad(calm), { level: "calm", reasons: [] });
+    assert.deepStrictEqual(gradeLoad(calm, settings), { level: "calm", causes: [] });
     assert.deepStrictEqual(
-      gradeLoad({
-        ...calm,
-        pressure: { ...calm.pressure, memory: "elevated" },
-        eventLoopStallMs: 20_000,
-      }),
-      { level: "severe", reasons: ["eventLoop", "memory"] },
+      gradeLoad(
+        {
+          ...calm,
+          pressure: { ...calm.pressure, memory: "elevated" },
+          eventLoopStallMs: 20_000,
+        },
+        settings,
+      ),
+      {
+        level: "severe",
+        causes: [
+          { reason: "eventLoop", level: "severe" },
+          { reason: "memory", level: "elevated" },
+        ],
+      },
     );
   });
 
-  it("treats a swap growing a few gigabytes a minute as severe and a stall of seconds as elevated", () => {
-    assert.strictEqual(
-      gradeLoad({ ...calm, swapGrowthBytesPerMinute: 4 * 1024 ** 3 }).level,
-      "severe",
-    );
-    assert.strictEqual(gradeLoad({ ...calm, eventLoopStallMs: 6_000 }).level, "elevated");
-    assert.strictEqual(gradeLoad({ ...calm, eventLoopStallMs: 1_000 }).level, "calm");
+  it("grades a swap growing a few gigabytes a minute as severe, with its rate", () => {
+    const grade = gradeLoad({ ...calm, swapGrowthBytesPerMinute: 4 * GiB }, settings);
+    assert.strictEqual(grade.level, "severe");
+    assert.deepStrictEqual(grade.causes, [
+      { reason: "swap", level: "severe", measure: { value: 4, unit: "gibibytesPerMinute" } },
+    ]);
+    assert.strictEqual(gradeLoad({ ...calm, eventLoopStallMs: 6_000 }, settings).level, "elevated");
+    assert.strictEqual(gradeLoad({ ...calm, eventLoopStallMs: 1_000 }, settings).level, "calm");
   });
 
   it("starts everything while calm and nothing while severe", () => {
@@ -106,25 +110,60 @@ describe("admission", () => {
     );
   });
 
-  it("grades sustained CPU load against the configured ratios", () => {
-    assert.deepStrictEqual(gradeLoad({ ...calm, sustainedCpuLoadRatio: 2.5 }), {
-      level: "elevated",
-      reasons: ["cpu"],
-    });
-    assert.deepStrictEqual(gradeLoad({ ...calm, sustainedCpuLoadRatio: 9 }), {
+  it("holds while memory is short, naming the share that is free", () => {
+    assert.deepStrictEqual(gradeLoad({ ...calm, memoryFreeShare: 0.05 }, settings), {
       level: "severe",
-      reasons: ["cpu"],
-    });
-    assert.deepStrictEqual(gradeLoad({ ...calm, sustainedCpuLoadRatio: 1.2 }), {
-      level: "calm",
-      reasons: [],
+      causes: [{ reason: "memory", level: "severe", measure: { value: 5, unit: "percentFree" } }],
     });
     assert.deepStrictEqual(
+      gradeLoad({ ...calm, memoryFreeShare: 0.05 }, { ...settings, memoryFreePercent: 4 }),
+      { level: "calm", causes: [] },
+    );
+    assert.deepStrictEqual(
       gradeLoad(
-        { ...calm, sustainedCpuLoadRatio: 1.2 },
-        { ...DEFAULT_LOAD_THRESHOLDS, cpuElevatedRatio: 1, cpuSevereRatio: 3 },
+        { ...calm, memoryFreeShare: 0.05, pressure: { ...calm.pressure, memory: "severe" } },
+        { ...settings, memoryEnabled: false },
       ),
-      { level: "elevated", reasons: ["cpu"] },
+      { level: "calm", causes: [] },
+    );
+  });
+
+  it("holds while sustained CPU load is over its threshold", () => {
+    assert.deepStrictEqual(gradeLoad({ ...calm, sustainedCpuLoadRatio: 4.5 }, settings), {
+      level: "severe",
+      causes: [{ reason: "cpu", level: "severe", measure: { value: 4.5, unit: "loadPerCore" } }],
+    });
+    assert.deepStrictEqual(
+      gradeLoad({ ...calm, sustainedCpuLoadRatio: 4.5 }, { ...settings, cpuLoadPerCore: 8 }),
+      { level: "calm", causes: [] },
+    );
+    assert.deepStrictEqual(
+      gradeLoad(
+        { ...calm, sustainedCpuLoadRatio: 9, pressure: { ...calm.pressure, cpu: "severe" } },
+        { ...settings, cpuEnabled: false },
+      ),
+      { level: "calm", causes: [] },
+    );
+  });
+
+  it("holds while free disk is under its threshold, naming the space left", () => {
+    assert.deepStrictEqual(gradeLoad({ ...calm, diskFreeBytes: 4 * GiB }, settings), {
+      level: "severe",
+      causes: [
+        {
+          reason: "disk",
+          level: "severe",
+          measure: { value: 4, unit: "gibibytesFree" },
+        },
+      ],
+    });
+    assert.deepStrictEqual(
+      gradeLoad({ ...calm, diskFreeBytes: 4 * GiB }, { ...settings, diskFreeGiB: 2 }),
+      { level: "calm", causes: [] },
+    );
+    assert.deepStrictEqual(
+      gradeLoad({ ...calm, diskFreeBytes: 4 * GiB }, { ...settings, diskEnabled: false }),
+      { level: "calm", causes: [] },
     );
   });
 
@@ -146,28 +185,5 @@ describe("admission", () => {
     assert.strictEqual(busiedLoadRatio(5, null), null);
     assert.strictEqual(busiedLoadRatio(0, 0.85), 0);
     assert.strictEqual(busiedLoadRatio(null, 0.05), null);
-  });
-
-  it("grades free disk against the configured thresholds", () => {
-    const GiB = 1024 ** 3;
-    assert.deepStrictEqual(gradeLoad({ ...calm, diskFreeBytes: 10 * GiB }), {
-      level: "elevated",
-      reasons: ["disk"],
-    });
-    assert.deepStrictEqual(gradeLoad({ ...calm, diskFreeBytes: 4 * GiB }), {
-      level: "severe",
-      reasons: ["disk"],
-    });
-    assert.deepStrictEqual(gradeLoad({ ...calm, diskFreeBytes: 40 * GiB }), {
-      level: "calm",
-      reasons: [],
-    });
-    assert.deepStrictEqual(
-      gradeLoad(
-        { ...calm, diskFreeBytes: 4 * GiB },
-        { ...DEFAULT_LOAD_THRESHOLDS, diskElevatedBytes: 3 * GiB, diskSevereBytes: 2 * GiB },
-      ),
-      { level: "calm", reasons: [] },
-    );
   });
 });

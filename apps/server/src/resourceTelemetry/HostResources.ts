@@ -36,6 +36,8 @@ export class HostResources extends Context.Service<
     readonly readPressure: Effect.Effect<HostPressure>;
     /** Free bytes on the data volume; absent on partial implementations. */
     readonly readDiskFreeBytes?: Effect.Effect<number | null>;
+    /** Share of memory still available, 0 to 1; absent on partial implementations. */
+    readonly readMemoryFreeShare?: Effect.Effect<number | null>;
     /**
      * One-minute load average per CPU and the share of CPU time idle since the previous
      * reading; absent on partial implementations. Load can far exceed busy CPUs (it counts
@@ -729,6 +731,13 @@ const make = Effect.fn("makeHostResources")(function* () {
     readLoadSample,
     readDiskFreeBytes: readDiskSpace(config.baseDir).pipe(
       Effect.map((volume) => volume?.free ?? null),
+    ),
+    readMemoryFreeShare: Cache.get(cache, "host").pipe(
+      Effect.map((snapshot) =>
+        snapshot.totalMemoryBytes === 0
+          ? null
+          : snapshot.availableMemoryBytes / snapshot.totalMemoryBytes,
+      ),
     ),
   });
 });

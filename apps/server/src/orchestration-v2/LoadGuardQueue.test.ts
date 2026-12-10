@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   CALM_HOST_PRESSURE,
   CommandId,
+  MessageId,
   RunId,
   ThreadId,
   type HostPressure,
@@ -46,7 +47,18 @@ const startEffect = (name: string) => ({
 const first = startEffect("first");
 const second = startEffect("second");
 
-const makeHarness = (pressure: Ref.Ref<HostPressure>, started: string[]) => {
+const makeHarness = (
+  pressure: Ref.Ref<HostPressure>,
+  started: string[],
+  options: {
+    /** The thread's creator; the run's message creator defaults to the same. */
+    readonly createdBy?: "user" | "agent";
+    /** Who typed the turn, when it differs from the thread's creator. */
+    readonly messageCreatedBy?: "user" | "agent";
+    readonly loadGuard?: { readonly scope: "all" | "agentStarted" };
+  } = {},
+) => {
+  const messageCreator = options.messageCreatedBy ?? options.createdBy ?? "user";
   const guard = LoadGuard.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -55,7 +67,7 @@ const makeHarness = (pressure: Ref.Ref<HostPressure>, started: string[]) => {
           pressure: Stream.empty,
           readPressure: Ref.get(pressure),
         }),
-        ServerSettings.layerTest(),
+        ServerSettings.layerTest(options.loadGuard ? { loadGuard: options.loadGuard } : {}),
         Layer.succeed(HostProcess.Platform, "linux"),
         Layer.succeed(
           ChildProcessSpawner.ChildProcessSpawner,
@@ -76,8 +88,20 @@ const makeHarness = (pressure: Ref.Ref<HostPressure>, started: string[]) => {
         Layer.mock(ThreadManagement.ThreadManagementService)({}),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getRun: (_thread, runId) =>
-            Effect.succeed({ id: runId, status: "queued" } as OrchestrationV2Run),
-          getMessagesById: () => Effect.succeed(new Map()),
+            Effect.succeed({
+              id: runId,
+              status: "queued",
+              userMessageId: MessageId.make(`message:${runId}`),
+            } as OrchestrationV2Run),
+          getMessagesById: (_thread, messageIds) =>
+            Effect.succeed(
+              new Map(
+                messageIds.map((messageId) => [
+                  messageId,
+                  { id: messageId, createdBy: messageCreator } as never,
+                ]),
+              ),
+            ),
         }),
         Layer.mock(ProjectionMaintenance.ProjectionMaintenanceV2)({}),
         ServerSettings.layerTest(),
@@ -159,6 +183,135 @@ describe("LoadGuardQueue", () => {
         yield* worker.runOnce();
         assert.deepStrictEqual(started, [first.request.runId, second.request.runId]);
       }).pipe(Effect.provide(makeHarness(pressure, started)));
+    });
+  });
+
+  it.effect(
+    "starts a turn the user started even while the machine is busy, when only agents wait",
+    () => {
+      const started: string[] = [];
+      return Effect.gen(function* () {
+        const pressure = yield* Ref.make<HostPressure>(SEVERE_MEMORY);
+        return yield* Effect.gen(function* () {
+          const queue = yield* EffectOutbox.EffectOutboxV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const guard = yield* LoadGuard.LoadGuard;
+
+          yield* TestClock.adjust("10 seconds");
+          yield* queue.enqueue([first]);
+          yield* worker.runOnce();
+
+          assert.deepStrictEqual(started, [first.request.runId]);
+          assert.deepStrictEqual((yield* guard.state).held, []);
+        }).pipe(
+          Effect.provide(
+            makeHarness(pressure, started, {
+              createdBy: "user",
+              loadGuard: { scope: "agentStarted" },
+            }),
+          ),
+        );
+      });
+    },
+  );
+
+  it.effect(
+    "holds a turn an agent started while the machine is busy, when only agents wait",
+    () => {
+      const started: string[] = [];
+      return Effect.gen(function* () {
+        const pressure = yield* Ref.make<HostPressure>(SEVERE_MEMORY);
+        return yield* Effect.gen(function* () {
+          const queue = yield* EffectOutbox.EffectOutboxV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const guard = yield* LoadGuard.LoadGuard;
+
+          yield* TestClock.adjust("10 seconds");
+          yield* queue.enqueue([first]);
+          yield* worker.runOnce();
+
+          assert.deepStrictEqual(started, []);
+          assert.deepStrictEqual(
+            (yield* guard.state).held.map((held) => held.runId),
+            [first.request.runId],
+          );
+
+          yield* Ref.set(pressure, CALM_HOST_PRESSURE);
+          yield* TestClock.adjust("10 seconds");
+          yield* worker.runOnce();
+          assert.deepStrictEqual(started, [first.request.runId]);
+        }).pipe(
+          Effect.provide(
+            makeHarness(pressure, started, {
+              createdBy: "agent",
+              loadGuard: { scope: "agentStarted" },
+            }),
+          ),
+        );
+      });
+    },
+  );
+
+  it.effect(
+    "starts a user's turn typed into a thread an agent created, when only agents wait",
+    () => {
+      const started: string[] = [];
+      return Effect.gen(function* () {
+        const pressure = yield* Ref.make<HostPressure>(SEVERE_MEMORY);
+        return yield* Effect.gen(function* () {
+          const queue = yield* EffectOutbox.EffectOutboxV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+
+          yield* TestClock.adjust("10 seconds");
+          yield* queue.enqueue([first]);
+          yield* worker.runOnce();
+
+          assert.deepStrictEqual(started, [first.request.runId]);
+        }).pipe(
+          Effect.provide(
+            makeHarness(pressure, started, {
+              createdBy: "agent",
+              messageCreatedBy: "user",
+              loadGuard: { scope: "agentStarted" },
+            }),
+          ),
+        );
+      });
+    },
+  );
+
+  it.effect("holds an agent's follow-up in the user's own thread, when only agents wait", () => {
+    const started: string[] = [];
+    return Effect.gen(function* () {
+      const pressure = yield* Ref.make<HostPressure>(SEVERE_MEMORY);
+      return yield* Effect.gen(function* () {
+        const queue = yield* EffectOutbox.EffectOutboxV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const guard = yield* LoadGuard.LoadGuard;
+
+        yield* TestClock.adjust("10 seconds");
+        yield* queue.enqueue([first]);
+        yield* worker.runOnce();
+
+        assert.deepStrictEqual(started, []);
+        assert.deepStrictEqual(
+          (yield* guard.state).held.map((held) => held.runId),
+          [first.request.runId],
+        );
+
+        yield* Ref.set(pressure, CALM_HOST_PRESSURE);
+        yield* TestClock.adjust("10 seconds");
+        yield* worker.runOnce();
+        assert.deepStrictEqual(started, [first.request.runId]);
+      }).pipe(
+        Effect.provide(
+          makeHarness(pressure, started, {
+            createdBy: "user",
+            messageCreatedBy: "agent",
+            loadGuard: { scope: "agentStarted" },
+          }),
+        ),
+      );
     });
   });
 });

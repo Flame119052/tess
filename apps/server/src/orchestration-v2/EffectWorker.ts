@@ -1,4 +1,4 @@
-import { CommandId, type RunId, type ThreadId } from "@t3tools/contracts";
+import { CommandId, messageIsAgentWork, type RunId, type ThreadId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -136,21 +136,28 @@ export const layerExecutor: Layer.Layer<
     const settings = yield* ServerSettings.ServerSettingsService;
     const loadGuard = yield* LoadGuard.LoadGuard;
     // A continuation, or the result a waiting parent is owed, starts work already under way.
-    const startsNothingNew = Effect.fn("EffectWorker.startsNothingNew")(
+    // The run's own message, not the thread's creator, says who started this turn. Without it,
+    // the turn counts as the user's, so a hiccup never holds work started by hand.
+    const turnStart = Effect.fn("EffectWorker.turnStart")(
       function* (threadId: ThreadId, runId: RunId) {
         const run = yield* projectionStore.getRun(threadId, runId);
-        if (run === undefined) return true;
-        if (
-          run.restartContinuationOfRunId !== undefined ||
-          run.usageLimitContinuationOfRunId !== undefined ||
-          run.manualContinuationOfRunId !== undefined
-        ) {
-          return true;
-        }
-        const messages = yield* projectionStore.getMessagesById(threadId, [run.userMessageId]);
-        return messages.get(run.userMessageId)?.delegatedCompletion !== undefined;
+        if (run === undefined) return { exempt: true, origin: "user" as const };
+        const message = (yield* projectionStore.getMessagesById(threadId, [run.userMessageId])).get(
+          run.userMessageId,
+        );
+        return {
+          exempt:
+            run.restartContinuationOfRunId !== undefined ||
+            run.usageLimitContinuationOfRunId !== undefined ||
+            run.manualContinuationOfRunId !== undefined ||
+            message?.delegatedCompletion !== undefined,
+          origin:
+            message !== undefined && messageIsAgentWork(message)
+              ? ("agent" as const)
+              : ("user" as const),
+        };
       },
-      Effect.orElseSucceed(() => false),
+      Effect.orElseSucceed(() => ({ exempt: false, origin: "user" as const })),
     );
     const startRun = (
       effect: EffectOutbox.OrchestrationEffectV2,
@@ -315,32 +322,37 @@ export const layerExecutor: Layer.Layer<
                   }),
               ),
             );
-            return loadGuard
-              .request({
-                threadId: effect.threadId,
-                runId,
-                effectId: effect.id,
-                exempt: startsNothingNew(effect.threadId, runId),
-              })
-              .pipe(
-                Effect.onInterrupt(() => loadGuard.releaseEffects([effect.id])),
-                Effect.flatMap(
-                  (
-                    verdict,
-                  ): Effect.Effect<
-                    void,
-                    OrchestrationEffectExecutionError | OrchestrationEffectDeferred
-                  > =>
-                    verdict === "admit"
-                      ? start
-                      : Effect.fail(
-                          new OrchestrationEffectDeferred({
-                            effectId: effect.id,
-                            delayMs: LOAD_GUARD_RECHECK_MS,
-                          }),
-                        ),
-                ),
-              );
+            return turnStart(effect.threadId, runId).pipe(
+              Effect.flatMap(({ exempt, origin }) =>
+                loadGuard
+                  .request({
+                    threadId: effect.threadId,
+                    runId,
+                    effectId: effect.id,
+                    exempt: Effect.succeed(exempt),
+                    origin: Effect.succeed(origin),
+                  })
+                  .pipe(
+                    Effect.onInterrupt(() => loadGuard.releaseEffects([effect.id])),
+                    Effect.flatMap(
+                      (
+                        verdict,
+                      ): Effect.Effect<
+                        void,
+                        OrchestrationEffectExecutionError | OrchestrationEffectDeferred
+                      > =>
+                        verdict === "admit"
+                          ? start
+                          : Effect.fail(
+                              new OrchestrationEffectDeferred({
+                                effectId: effect.id,
+                                delayMs: LOAD_GUARD_RECHECK_MS,
+                              }),
+                            ),
+                    ),
+                  ),
+              ),
+            );
           }
           case "provider-turn.interrupt": {
             const request = effect.request;

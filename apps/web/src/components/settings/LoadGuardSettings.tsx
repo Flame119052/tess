@@ -1,11 +1,12 @@
 import { useState } from "react";
-import type { LoadGuardSettings } from "@t3tools/contracts";
+import type { LoadGuardPauseAt, LoadGuardScope } from "@t3tools/contracts";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import * as Equal from "effect/Equal";
 import { msg, useGT, useMessages } from "gt-react";
 
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Switch } from "../ui/switch";
 import { SettingResetButton, SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import {
@@ -14,16 +15,15 @@ import {
   useUpdateScopedSettings,
 } from "./useScopedSettings";
 
-type LoadGuardChoice = "off" | "severe" | "elevated";
+const LOAD_GUARD_SCOPE_LABELS: Record<LoadGuardScope, string> = {
+  all: msg("All threads"),
+  agentStarted: msg("Only work an agent started"),
+};
 
-const LOAD_GUARD_CHOICE_LABELS: Record<LoadGuardChoice, string> = {
-  off: msg("Off"),
+const LOAD_GUARD_PAUSE_LABELS: Record<LoadGuardPauseAt, string> = {
   severe: msg("When it is struggling"),
   elevated: msg("As soon as it is busy"),
 };
-
-const choiceOf = (settings: LoadGuardSettings): LoadGuardChoice =>
-  settings.enabled ? settings.pauseAt : "off";
 
 function ThresholdInput(props: {
   readonly ariaLabel: string;
@@ -70,7 +70,7 @@ export function LoadGuardSettingsRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const mixed = useScopedSettingsMixed(["loadGuard"]);
-  const choice = choiceOf(settings.loadGuard);
+  const loadGuard = settings.loadGuard;
   return (
     <>
       <SettingsRow
@@ -78,9 +78,9 @@ export function LoadGuardSettingsRow() {
         settingKeys={["loadGuard"]}
         id={searchableSetting("load-guard").id}
         title={searchableSetting("load-guard").title}
-        description={gt`When this machine runs short of memory or slows down, new turns and delegated tasks wait in a queue instead of making it unresponsive. Running turns keep going, and queued work starts by itself, oldest first, once the load drops. Each queued item has a Start now anyway button.`}
+        description={gt`When this machine runs short of memory, disk space, or processing power, new work waits in a queue instead of making it unresponsive. Running turns keep going, and queued work starts by itself, oldest first, once the load drops. Each queued item has a Start now anyway button. Swap, event-loop stalls and disk I/O always count unless this is off.`}
         resetAction={
-          Equal.equals(settings.loadGuard, DEFAULT_UNIFIED_SETTINGS.loadGuard) ? null : (
+          Equal.equals(loadGuard, DEFAULT_UNIFIED_SETTINGS.loadGuard) ? null : (
             <SettingResetButton
               ariaLabel={gt`Reset queueing when busy to default`}
               onClick={() => updateSettings({ loadGuard: DEFAULT_UNIFIED_SETTINGS.loadGuard })}
@@ -88,34 +88,48 @@ export function LoadGuardSettingsRow() {
           )
         }
         control={
+          <Switch
+            checked={loadGuard.enabled}
+            disabled={mixed}
+            onCheckedChange={(checked) =>
+              updateSettings({ loadGuard: { enabled: Boolean(checked) } })
+            }
+            aria-label={gt`Queue while this machine is busy`}
+          />
+        }
+      />
+      <SettingsRow
+        serverScoped
+        settingKeys={["loadGuard"]}
+        id={searchableSetting("load-guard-scope").id}
+        title={searchableSetting("load-guard-scope").title}
+        description={
+          mixed || loadGuard.scope === "all"
+            ? gt`Every thread waits, including a turn you start yourself.`
+            : gt`Turns you start yourself always start. Only work another thread started, such as a subagent or a delegated task, waits.`
+        }
+        control={
           <Select
-            value={mixed ? null : choice}
-            onValueChange={(value) => {
-              if (value === "off") {
-                updateSettings({ loadGuard: { enabled: false } });
-              } else if (value === "severe" || value === "elevated") {
-                updateSettings({ loadGuard: { enabled: true, pauseAt: value } });
-              }
-            }}
+            value={mixed ? null : loadGuard.scope}
+            onValueChange={(value) =>
+              updateSettings({ loadGuard: { scope: value as LoadGuardScope } })
+            }
           >
-            <SelectTrigger size="sm" className="w-full sm:w-52" aria-label={gt`Queue when busy`}>
+            <SelectTrigger size="sm" className="w-full sm:w-56" aria-label={gt`What waits`}>
               <SelectValue>
-                {(value: LoadGuardChoice | null) =>
+                {(value: LoadGuardScope | null) =>
                   value === null
                     ? gt({ context: "values differ across targets" })`Mixed`
-                    : m(LOAD_GUARD_CHOICE_LABELS[value])
+                    : m(LOAD_GUARD_SCOPE_LABELS[value])
                 }
               </SelectValue>
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
-              <SelectItem hideIndicator value="severe">
-                {m(LOAD_GUARD_CHOICE_LABELS.severe)}
+              <SelectItem hideIndicator value="all">
+                {m(LOAD_GUARD_SCOPE_LABELS.all)}
               </SelectItem>
-              <SelectItem hideIndicator value="elevated">
-                {m(LOAD_GUARD_CHOICE_LABELS.elevated)}
-              </SelectItem>
-              <SelectItem hideIndicator value="off">
-                {m(LOAD_GUARD_CHOICE_LABELS.off)}
+              <SelectItem hideIndicator value="agentStarted">
+                {m(LOAD_GUARD_SCOPE_LABELS.agentStarted)}
               </SelectItem>
             </SelectPopup>
           </Select>
@@ -124,30 +138,96 @@ export function LoadGuardSettingsRow() {
       <SettingsRow
         serverScoped
         settingKeys={["loadGuard"]}
-        id={searchableSetting("load-guard-cpu").id}
-        title={searchableSetting("load-guard-cpu").title}
-        description={gt`Sustained processor load per core at which new work waits. Two numbers: busy, then struggling.`}
+        id={searchableSetting("load-guard-pause-at").id}
+        title={searchableSetting("load-guard-pause-at").title}
+        description={gt`Struggling: only severe pressure holds work, while a machine that is merely busy lets it start one item at a time. Busy: a busy machine holds work too.`}
+        control={
+          <Select
+            value={mixed ? null : loadGuard.pauseAt}
+            onValueChange={(value) => {
+              if (value === "severe" || value === "elevated") {
+                updateSettings({ loadGuard: { pauseAt: value } });
+              }
+            }}
+          >
+            <SelectTrigger size="sm" className="w-full sm:w-56" aria-label={gt`When to wait`}>
+              <SelectValue>
+                {(value: LoadGuardPauseAt | null) =>
+                  value === null
+                    ? gt({ context: "values differ across targets" })`Mixed`
+                    : m(LOAD_GUARD_PAUSE_LABELS[value])
+                }
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              <SelectItem hideIndicator value="severe">
+                {m(LOAD_GUARD_PAUSE_LABELS.severe)}
+              </SelectItem>
+              <SelectItem hideIndicator value="elevated">
+                {m(LOAD_GUARD_PAUSE_LABELS.elevated)}
+              </SelectItem>
+            </SelectPopup>
+          </Select>
+        }
+      />
+      <SettingsRow
+        serverScoped
+        settingKeys={["loadGuard"]}
+        id={searchableSetting("load-guard-memory").id}
+        title={searchableSetting("load-guard-memory").title}
+        description={gt`Free memory below this share of the machine's memory, and when macOS reports memory pressure.`}
         control={
           <div className="flex items-center gap-2">
             <ThresholdInput
-              key={String(settings.loadGuard.cpuLoadElevatedRatio)}
-              ariaLabel={gt`Processor load busy threshold`}
-              value={settings.loadGuard.cpuLoadElevatedRatio}
-              min={0.25}
-              max={64}
-              step={0.5}
-              disabled={mixed || !settings.loadGuard.enabled}
-              onCommit={(value) => updateSettings({ loadGuard: { cpuLoadElevatedRatio: value } })}
+              key={String(loadGuard.memoryFreePercent)}
+              ariaLabel={gt`Memory free threshold in percent`}
+              value={loadGuard.memoryFreePercent}
+              min={0}
+              max={100}
+              step={1}
+              disabled={mixed || !loadGuard.enabled}
+              onCommit={(value) =>
+                updateSettings({ loadGuard: { memoryFreePercent: Math.round(value) } })
+              }
             />
+            <span className="text-muted-foreground text-xs">%</span>
+            <Switch
+              checked={loadGuard.memoryEnabled}
+              disabled={mixed || !loadGuard.enabled}
+              onCheckedChange={(checked) =>
+                updateSettings({ loadGuard: { memoryEnabled: Boolean(checked) } })
+              }
+              aria-label={gt`Wait when memory is low`}
+            />
+          </div>
+        }
+      />
+      <SettingsRow
+        serverScoped
+        settingKeys={["loadGuard"]}
+        id={searchableSetting("load-guard-cpu").id}
+        title={searchableSetting("load-guard-cpu").title}
+        description={gt`Sustained processor load per core at which new work waits. Load counts disk waits too, so it is counted only while the CPUs are nearly all busy.`}
+        control={
+          <div className="flex items-center gap-2">
             <ThresholdInput
-              key={String(settings.loadGuard.cpuLoadSevereRatio)}
-              ariaLabel={gt`Processor load struggling threshold`}
-              value={settings.loadGuard.cpuLoadSevereRatio}
+              key={String(loadGuard.cpuLoadPerCore)}
+              ariaLabel={gt`Processor load per core threshold`}
+              value={loadGuard.cpuLoadPerCore}
               min={0.25}
               max={64}
               step={0.5}
-              disabled={mixed || !settings.loadGuard.enabled}
-              onCommit={(value) => updateSettings({ loadGuard: { cpuLoadSevereRatio: value } })}
+              disabled={mixed || !loadGuard.enabled}
+              onCommit={(value) => updateSettings({ loadGuard: { cpuLoadPerCore: value } })}
+            />
+            <span className="text-muted-foreground text-xs">{gt`per core`}</span>
+            <Switch
+              checked={loadGuard.cpuEnabled}
+              disabled={mixed || !loadGuard.enabled}
+              onCheckedChange={(checked) =>
+                updateSettings({ loadGuard: { cpuEnabled: Boolean(checked) } })
+              }
+              aria-label={gt`Wait when the processor is busy`}
             />
           </div>
         }
@@ -157,32 +237,29 @@ export function LoadGuardSettingsRow() {
         settingKeys={["loadGuard"]}
         id={searchableSetting("load-guard-disk").id}
         title={searchableSetting("load-guard-disk").title}
-        description={gt`Free disk space on this machine's data volume below which new work waits, in GiB. Two numbers: busy, then struggling.`}
+        description={gt`Free disk space on this machine's data volume, in GiB, below which new work waits.`}
         control={
           <div className="flex items-center gap-2">
             <ThresholdInput
-              key={String(settings.loadGuard.diskFreeElevatedGiB)}
-              ariaLabel={gt`Disk free busy threshold in GiB`}
-              value={settings.loadGuard.diskFreeElevatedGiB}
+              key={String(loadGuard.diskFreeGiB)}
+              ariaLabel={gt`Disk free threshold in GiB`}
+              value={loadGuard.diskFreeGiB}
               min={0}
               max={4096}
               step={1}
-              disabled={mixed || !settings.loadGuard.enabled}
+              disabled={mixed || !loadGuard.enabled}
               onCommit={(value) =>
-                updateSettings({ loadGuard: { diskFreeElevatedGiB: Math.round(value) } })
+                updateSettings({ loadGuard: { diskFreeGiB: Math.round(value) } })
               }
             />
-            <ThresholdInput
-              key={String(settings.loadGuard.diskFreeSevereGiB)}
-              ariaLabel={gt`Disk free struggling threshold in GiB`}
-              value={settings.loadGuard.diskFreeSevereGiB}
-              min={0}
-              max={4096}
-              step={1}
-              disabled={mixed || !settings.loadGuard.enabled}
-              onCommit={(value) =>
-                updateSettings({ loadGuard: { diskFreeSevereGiB: Math.round(value) } })
+            <span className="text-muted-foreground text-xs">{gt`GiB free`}</span>
+            <Switch
+              checked={loadGuard.diskEnabled}
+              disabled={mixed || !loadGuard.enabled}
+              onCheckedChange={(checked) =>
+                updateSettings({ loadGuard: { diskEnabled: Boolean(checked) } })
               }
+              aria-label={gt`Wait when disk space is low`}
             />
           </div>
         }

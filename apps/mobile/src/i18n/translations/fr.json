@@ -5680,6 +5680,11 @@
   "8d4299c18369f2e4": "Ce compte n’a pas de limites d’abonnement.",
   "b44af9ec1c794684": "Impossible de lire les limites.",
   "7f885e0e9626b3d2": "Aucune limite signalée.",
+  "12cfe90504e54c45": "Connectez-vous à cet agent pour voir les limites d’utilisation.",
+  "f67e3456378d8df2": "Agent is unavailable on this environment.",
+  "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
+  "a09e365251e9cc30": "Impossible de vérifier la connexion de cet agent.",
+  "e67a0002ce22b987": "No subscription usage source is available.",
   "0c6e1cc420310b66": [
     ["source"],
     " : aucun compte Codex, Claude ou Grok. Ignorés : ",
@@ -9722,6 +9727,8 @@
   "2c1b72057929c0eb": ["Retirer ", ["item"]],
   "1c1929d5704758d3": "Environnements associés",
   "c7bf5f50c9f01bd4": "Permet aux agents d’une machine de travailler sur vos autres machines, et aux leurs de travailler sur celle-ci. Activez l’option sur chaque machine. Tant qu’elle est désactivée, rien de nouveau ne démarre via une association ; les tâches en cours se terminent.",
+  "268aca356c4cef5b": "Liaison automatique",
+  "1a14e2df495f27c0": "Lorsqu'une machine est liée avec un accès complet, elle est proposée aux autres machines liées et elles se lient dans les deux sens. Une machine supprimée sur une machine y reste supprimée.",
   "eaa192350a5a77de": "Checkout rapide des worktrees",
   "93965d22f7d7540c": "On a Mac, clone new worktrees from a checkout cached in the Tess home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.",
   "053874d81eaeaa89": "Limites d’utilisation",
@@ -10338,12 +10345,26 @@
   "048b8a737af895ac": "Rien dans ce fil pour l’instant.",
   "d148218513d9950a": "Rejoignez un réseau sur lequel il se trouve, comme son réseau Tailscale, puis réessayez. Vous pouvez continuer à lire ici.",
   "54bf8984820f05c0": "La mémoire est presque épuisée. Il démarre dès que la charge baisse.",
+  "5519d23f35cafe68": ["Memory: ", ["reading"], " free. It starts when the load drops."],
   "6427453a7f3afea6": "Cette machine déplace de la mémoire vers le disque. Il démarre dès que la charge baisse.",
+  "461c2b345aa2bb21": [
+    "Swapping memory to disk at ",
+    ["reading"],
+    " a minute. It starts when the load drops."
+  ],
   "fdac169160b6bbef": "Le processeur est occupé. Il démarre dès que la charge baisse.",
+  "7a2cbd049f4d8366": [
+    "Processor load: ",
+    ["reading"],
+    " per core. It starts when the load drops."
+  ],
   "2737a0ca3e5805bf": "Le disque est occupé. Il démarre dès que la charge baisse.",
   "4346b13b879dddc4": "T3 Code répond lentement. Il démarre dès que la charge baisse.",
+  "58b0fc94f12291c9": "L'espace disque est presque plein. Il démarre dès que de l'espace se libère.",
+  "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
   "977cfc4547402d7d": "En attente : cette machine est occupée",
   "2eeb2777b4b59949": "Démarrer quand même",
+  "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
   "182f9f0359f6e72d": [["denial"], " Changez le mode de ce fil pour continuer."],
   "15fbf832826c8bb5": ["Passer en ", ["mode"]],
   "191fbce0f977ee6b": "App",
@@ -12449,13 +12470,5 @@
   "729aee320c60dae6": "Tout masquer",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Appels d’outils dans la discussion",
-  "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours.",
-  "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
-  "e67a0002ce22b987": "No subscription usage source is available.",
-  "f67e3456378d8df2": "Agent is unavailable on this environment.",
-  "12cfe90504e54c45": "Connectez-vous à cet agent pour voir les limites d’utilisation.",
-  "a09e365251e9cc30": "Impossible de vérifier la connexion de cet agent.",
-  "58b0fc94f12291c9": "L'espace disque est presque plein. Il démarre dès que de l'espace se libère.",
-  "268aca356c4cef5b": "Liaison automatique",
-  "1a14e2df495f27c0": "Lorsqu'une machine est liée avec un accès complet, elle est proposée aux autres machines liées et elles se lient dans les deux sens. Une machine supprimée sur une machine y reste supprimée."
+  "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours."
 }
