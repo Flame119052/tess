@@ -1,8 +1,11 @@
 import type { TessBrowserCommandRequest, TessExcalidrawCommandRequest } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 
 import { TessBrowserError, TessBrowserService } from "./TessBrowserService.ts";
+
+const isTessBrowserError = Schema.is(TessBrowserError);
 import * as TessToolRegistry from "./TessToolRegistry.ts";
 
 type JsonSchema = {
@@ -52,7 +55,7 @@ const run = <A, E>(
         output: JSON.stringify({
           ok: false,
           say: error instanceof Error ? error.message : "I couldn't do that.",
-          ...(error instanceof TessBrowserError && error.code ? { code: error.code } : {}),
+          ...(isTessBrowserError(error) && error.code ? { code: error.code } : {}),
         }),
         isError: true,
       }),

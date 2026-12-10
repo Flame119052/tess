@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off -- standalone model eval.
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalFetch:off -- standalone model eval.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";

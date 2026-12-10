@@ -67,6 +67,7 @@ async function localPlaywrightCandidates(): Promise<string[]> {
   return candidates;
 }
 
+// @effect-diagnostics-next-line extendsNativeError:off - promise-based CDP boundary; the service converts this throw into TessBrowserError at its edge.
 export class TessBrowserStaleRefError extends Error {
   readonly code = "STALE_REF";
   constructor(ref: string, cause?: unknown) {
@@ -307,7 +308,11 @@ export class TessBrowserManager {
           state.refs.clear();
           state.snapshots.clear();
         }
-        state.loaderId = frame.loaderId;
+        if (frame.loaderId === undefined) {
+          delete state.loaderId;
+        } else {
+          state.loaderId = frame.loaderId;
+        }
       }
     });
     await Promise.all([

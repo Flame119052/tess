@@ -41,7 +41,9 @@ it.layer(layerTest)("TessBrowserService", (it) => {
         expect(diff).toHaveProperty("diff.changes");
         const found = yield* service.executeBrowser({ action: "find", query: "missing" });
         expect(found).toMatchObject({ tree: "" });
-        const stale = yield* Effect.flip(service.executeBrowser({ action: "click", ref: "b999" }));
+        const stale = yield* service
+          .executeBrowser({ action: "click", ref: "b999" })
+          .pipe(Effect.catch((error) => Effect.succeed(error)));
         expect(stale).toMatchObject({ code: "STALE_REF" });
         const browserState = yield* service.browserState;
         expect(browserState.running).toBe(true);

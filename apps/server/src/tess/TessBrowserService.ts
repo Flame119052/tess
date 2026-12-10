@@ -40,8 +40,10 @@ export class TessBrowserError extends Schema.TaggedError<TessBrowserError>()("Te
 const errorMessage = (error: unknown) =>
   error instanceof Error && error.message.length > 0 ? error.message : "The browser action failed.";
 
+const isTessBrowserError = Schema.is(TessBrowserError);
+
 const asError = (operation: string, cause: unknown) =>
-  cause instanceof TessBrowserError
+  isTessBrowserError(cause)
     ? cause
     : new TessBrowserError({
         operation,
