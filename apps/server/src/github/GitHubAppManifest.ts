@@ -21,7 +21,7 @@ export interface GitHubAppManifest {
   readonly redirect_url: string;
   readonly public: false;
   readonly request_oauth_on_install: false;
-  readonly hook_attributes: { readonly active: false };
+  readonly hook_attributes: { readonly url: string; readonly active: false };
   readonly default_permissions: typeof PERMISSIONS;
   readonly default_events: readonly [];
   readonly description: string;
@@ -36,7 +36,8 @@ export const githubAppManifest = (origin: string): GitHubAppManifest => {
     redirect_url: `${base}${GITHUB_APP_CALLBACK_PATH}`,
     public: false,
     request_oauth_on_install: false,
-    hook_attributes: { active: false },
+    // GitHub refuses a manifest whose hook has no url, even with the hook turned off.
+    hook_attributes: { url: base, active: false },
     default_permissions: PERMISSIONS,
     default_events: [],
     description: `Reads ${GITHUB_APP_REPOSITORY} for Tess machines. Install it on that repository only.`,

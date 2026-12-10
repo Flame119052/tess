@@ -87,7 +87,10 @@ it("the manifest can only read contents and metadata", () => {
   expect(manifest.default_permissions).toEqual({ contents: "read", metadata: "read" });
   expect(manifest.public).toBe(false);
   expect(manifest.default_events).toEqual([]);
-  expect(manifest.hook_attributes).toEqual({ active: false });
+  expect(manifest.hook_attributes).toEqual({
+    url: "https://krishs-imac.tail56a61a.ts.net",
+    active: false,
+  });
   expect(manifest.request_oauth_on_install).toBe(false);
   expect(manifest.redirect_url).toBe(
     "https://krishs-imac.tail56a61a.ts.net/api/github-app/onboarding/callback",
