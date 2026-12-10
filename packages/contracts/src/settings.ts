@@ -1467,40 +1467,107 @@ export type StorageCleanupSettings = typeof StorageCleanupSettings.Type;
 export const LoadGuardScope = Schema.Literals(["all", "agentStarted"]);
 export type LoadGuardScope = typeof LoadGuardScope.Type;
 
+/** How much pressure makes the guard hold work: only severe, or elevated too. */
+export const LoadGuardPauseAt = Schema.Literals(["elevated", "severe"]);
+export type LoadGuardPauseAt = typeof LoadGuardPauseAt.Type;
+
+const LoadGuardSpacingSeconds = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 600 }));
+const LoadGuardMaxWaitMinutes = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 240 }));
+const LoadGuardThresholdNumber = Schema.Number.check(
+  Schema.isBetween({ minimum: 0.25, maximum: 64 }),
+);
+const LoadGuardThresholdGiB = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 }));
+const LoadGuardFreePercent = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 }));
+
+const LoadGuardSettingsValue = Schema.Struct({
+  enabled: Schema.Boolean,
+  /** `agentStarted` holds only work a user did not start himself, such as a subagent or a delegated task. */
+  scope: LoadGuardScope,
+  /** `severe` holds only severe pressure; `elevated` also spaces out starts while it is elevated. */
+  pauseAt: LoadGuardPauseAt,
+  /** Gap between runs released from the queue, and between starts while pressure is elevated. */
+  startSpacingSeconds: LoadGuardSpacingSeconds,
+  /** A run waits this long at most; 0 waits as long as the machine stays busy. */
+  maxWaitMinutes: LoadGuardMaxWaitMinutes,
+  /** Waits while less than `memoryFreePercent` of memory is free, and while the system reports pressure. */
+  memoryEnabled: Schema.Boolean,
+  memoryFreePercent: LoadGuardFreePercent,
+  /** Waits while sustained processor load per core reaches `cpuLoadPerCore`. */
+  cpuEnabled: Schema.Boolean,
+  cpuLoadPerCore: LoadGuardThresholdNumber,
+  /** Waits while free space on the data volume is below `diskFreeGiB`. */
+  diskEnabled: Schema.Boolean,
+  diskFreeGiB: LoadGuardThresholdGiB,
+});
+
+type LoadGuardSettingsValue = typeof LoadGuardSettingsValue.Type;
+
+/** Every key settings could hold, including the retired two-step thresholds older builds wrote. */
+const LoadGuardSettingsInput = Schema.Struct({
+  enabled: Schema.optionalKey(Schema.Boolean),
+  scope: Schema.optionalKey(LoadGuardScope),
+  pauseAt: Schema.optionalKey(LoadGuardPauseAt),
+  startSpacingSeconds: Schema.optionalKey(LoadGuardSpacingSeconds),
+  maxWaitMinutes: Schema.optionalKey(LoadGuardMaxWaitMinutes),
+  memoryEnabled: Schema.optionalKey(Schema.Boolean),
+  memoryFreePercent: Schema.optionalKey(LoadGuardFreePercent),
+  cpuEnabled: Schema.optionalKey(Schema.Boolean),
+  cpuLoadPerCore: Schema.optionalKey(LoadGuardThresholdNumber),
+  cpuLoadSevereRatio: Schema.optionalKey(LoadGuardThresholdNumber),
+  diskEnabled: Schema.optionalKey(Schema.Boolean),
+  diskFreeGiB: Schema.optionalKey(LoadGuardThresholdGiB),
+  diskFreeSevereGiB: Schema.optionalKey(LoadGuardThresholdGiB),
+});
+
+const DEFAULT_LOAD_GUARD_SETTINGS_VALUE: LoadGuardSettingsValue = {
+  enabled: true,
+  scope: "all",
+  pauseAt: "severe",
+  startSpacingSeconds: 45,
+  maxWaitMinutes: 20,
+  memoryEnabled: true,
+  memoryFreePercent: 10,
+  cpuEnabled: true,
+  cpuLoadPerCore: 4,
+  diskEnabled: true,
+  diskFreeGiB: 8,
+};
+
 /**
  * When this machine is too busy, new runs wait in a queue instead of starting. Running turns are
  * never touched. Each criterion has its own switch and threshold, and work waits when any criterion
  * that is on is over its threshold. Swap growth, the server's own event-loop stalls and disk busy
  * always count.
  */
-export const LoadGuardSettings = Schema.Struct({
-  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  /** `agentStarted` holds only work a user did not start himself, such as a subagent or a delegated task. */
-  scope: LoadGuardScope.pipe(Schema.withDecodingDefault(Effect.succeed("all" as const))),
-  /** Gap between runs released from the queue, and between starts while pressure is elevated. */
-  startSpacingSeconds: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 600 })).pipe(
-    Schema.withDecodingDefault(Effect.succeed(45)),
+export const LoadGuardSettings = LoadGuardSettingsInput.pipe(
+  Schema.decodeTo(
+    LoadGuardSettingsValue,
+    SchemaTransformation.transform({
+      // A file from before the switches kept its severe thresholds elsewhere; carry them over
+      // so a tuned machine does not start holding at the defaults.
+      decode: (raw): LoadGuardSettingsValue => ({
+        enabled: raw.enabled ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.enabled,
+        scope: raw.scope ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.scope,
+        pauseAt: raw.pauseAt ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.pauseAt,
+        startSpacingSeconds:
+          raw.startSpacingSeconds ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.startSpacingSeconds,
+        maxWaitMinutes: raw.maxWaitMinutes ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.maxWaitMinutes,
+        memoryEnabled: raw.memoryEnabled ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.memoryEnabled,
+        memoryFreePercent:
+          raw.memoryFreePercent ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.memoryFreePercent,
+        cpuEnabled: raw.cpuEnabled ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.cpuEnabled,
+        cpuLoadPerCore:
+          raw.cpuLoadPerCore ??
+          raw.cpuLoadSevereRatio ??
+          DEFAULT_LOAD_GUARD_SETTINGS_VALUE.cpuLoadPerCore,
+        diskEnabled: raw.diskEnabled ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.diskEnabled,
+        diskFreeGiB:
+          raw.diskFreeGiB ?? raw.diskFreeSevereGiB ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.diskFreeGiB,
+      }),
+      encode: (value) => value,
+    }),
   ),
-  /** A run waits this long at most; 0 waits as long as the machine stays busy. */
-  maxWaitMinutes: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 240 })).pipe(
-    Schema.withDecodingDefault(Effect.succeed(20)),
-  ),
-  /** Waits while less than `memoryFreePercent` of memory is free, and while the system reports pressure. */
-  memoryEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  memoryFreePercent: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 })).pipe(
-    Schema.withDecodingDefault(Effect.succeed(10)),
-  ),
-  /** Waits while sustained processor load per core reaches `cpuLoadPerCore`. */
-  cpuEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  cpuLoadPerCore: Schema.Number.check(Schema.isBetween({ minimum: 0.25, maximum: 64 })).pipe(
-    Schema.withDecodingDefault(Effect.succeed(4)),
-  ),
-  /** Waits while free space on the data volume is below `diskFreeGiB`. */
-  diskEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  diskFreeGiB: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 })).pipe(
-    Schema.withDecodingDefault(Effect.succeed(8)),
-  ),
-});
+);
 export type LoadGuardSettings = typeof LoadGuardSettings.Type;
 
 export const DEFAULT_LOAD_GUARD_SETTINGS: LoadGuardSettings = Schema.decodeSync(LoadGuardSettings)(
@@ -2247,6 +2314,7 @@ export const ServerSettingsPatch = Schema.Struct({
     Schema.Struct({
       enabled: Schema.optionalKey(Schema.Boolean),
       scope: Schema.optionalKey(LoadGuardScope),
+      pauseAt: Schema.optionalKey(LoadGuardPauseAt),
       startSpacingSeconds: Schema.optionalKey(
         Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 600 })),
       ),

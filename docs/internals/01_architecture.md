@@ -59,10 +59,13 @@ covers all threads; the setting can restrict the guard to work an agent started.
 
 Settings give memory (the share still free), processor load (sustained load average per core, counted
 only while the CPUs are nearly all busy) and free disk on the data volume their own switch and
-threshold. Swap growth, the server's own event-loop stalls and system I/O pressure always count. Load
-average alone is no guide: on a thrashing Mac it climbs past 400 while a tiny process still runs on
-time. A deferred start blocks later effects on the same thread (the outbox is FIFO per thread); Stop is
-not stuck behind it because it cancels unsettled `provider-turn.start` effects.
+threshold. A sensitivity choice decides whether a merely busy machine spaces starts one at a time or
+holds them too. Swap growth, the server's own event-loop stalls and system I/O pressure always count.
+Load average alone is no guide: on a thrashing Mac it climbs past 400 while a tiny process still runs
+on time. Who a turn belongs to comes from its user message, not the thread's creator: a user typing
+into an agent's thread is the user's, an agent's follow-up in the user's thread is agent work. A
+deferred start blocks later effects on the same thread (the outbox is FIFO per thread); Stop is not
+stuck behind it because it cancels unsettled `provider-turn.start` effects.
 
 ## Turn completion and checkpoints
 

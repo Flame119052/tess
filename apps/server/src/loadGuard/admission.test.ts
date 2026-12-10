@@ -66,6 +66,14 @@ describe("admission", () => {
     assert.isFalse(admits({ ...context, level: "severe" }));
   });
 
+  it("lets one run through per spacing while elevated, or none when set to pause at elevated", () => {
+    const elevated = { ...context, level: "elevated" as const };
+    assert.isTrue(admits(elevated));
+    assert.isFalse(admits({ ...elevated, lastAdmittedAt: elevated.now - 10_000 }));
+    assert.isTrue(admits({ ...elevated, lastAdmittedAt: elevated.now - 60_000 }));
+    assert.isFalse(admits({ ...elevated, settings: { ...settings, pauseAt: "elevated" } }));
+  });
+
   it("lets only the oldest waiter start once calm again, one per spacing", () => {
     const draining = { ...context, anyoneWaiting: true };
     assert.isFalse(admits({ ...draining, isOldestWaiter: false }));

@@ -464,8 +464,9 @@ describe("LoadGuard", () => {
   );
 
   it.effect("starts work while processor load is switched off", () =>
-    withGuard({ loadGuard: { cpuEnabled: false } }, (_pressure, guard, loadSample) =>
+    withGuard({ loadGuard: { cpuEnabled: false } }, (pressure, guard, loadSample) =>
       Effect.gen(function* () {
+        yield* Ref.set(pressure, { ...CALM_HOST_PRESSURE, cpu: "severe" });
         yield* Ref.set(loadSample, { loadPerCpu: 9, cpuIdle: 0.02 });
         yield* TestClock.adjust("40 seconds");
         assert.deepStrictEqual((yield* guard.state).reasons, []);

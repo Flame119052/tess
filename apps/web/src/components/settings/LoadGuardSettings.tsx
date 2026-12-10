@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { LoadGuardScope } from "@t3tools/contracts";
+import type { LoadGuardPauseAt, LoadGuardScope } from "@t3tools/contracts";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import * as Equal from "effect/Equal";
 import { msg, useGT, useMessages } from "gt-react";
@@ -18,6 +18,11 @@ import {
 const LOAD_GUARD_SCOPE_LABELS: Record<LoadGuardScope, string> = {
   all: msg("All threads"),
   agentStarted: msg("Only work an agent started"),
+};
+
+const LOAD_GUARD_PAUSE_LABELS: Record<LoadGuardPauseAt, string> = {
+  severe: msg("When it is struggling"),
+  elevated: msg("As soon as it is busy"),
 };
 
 function ThresholdInput(props: {
@@ -73,7 +78,7 @@ export function LoadGuardSettingsRow() {
         settingKeys={["loadGuard"]}
         id={searchableSetting("load-guard").id}
         title={searchableSetting("load-guard").title}
-        description={gt`When this machine runs short of memory, disk space, or processing power, new work waits in a queue instead of making it unresponsive. Running turns keep going, and queued work starts by itself, oldest first, once the load drops. Each queued item has a Start now anyway button.`}
+        description={gt`When this machine runs short of memory, disk space, or processing power, new work waits in a queue instead of making it unresponsive. Running turns keep going, and queued work starts by itself, oldest first, once the load drops. Each queued item has a Start now anyway button. Swap, event-loop stalls and disk I/O always count unless this is off.`}
         resetAction={
           Equal.equals(loadGuard, DEFAULT_UNIFIED_SETTINGS.loadGuard) ? null : (
             <SettingResetButton
@@ -83,40 +88,86 @@ export function LoadGuardSettingsRow() {
           )
         }
         control={
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <Select
-              value={mixed ? null : loadGuard.scope}
-              onValueChange={(value) =>
-                updateSettings({ loadGuard: { scope: value as LoadGuardScope } })
+          <Switch
+            checked={loadGuard.enabled}
+            disabled={mixed}
+            onCheckedChange={(checked) =>
+              updateSettings({ loadGuard: { enabled: Boolean(checked) } })
+            }
+            aria-label={gt`Queue while this machine is busy`}
+          />
+        }
+      />
+      <SettingsRow
+        serverScoped
+        settingKeys={["loadGuard"]}
+        id={searchableSetting("load-guard-scope").id}
+        title={searchableSetting("load-guard-scope").title}
+        description={
+          mixed || loadGuard.scope === "all"
+            ? gt`Every thread waits, including a turn you start yourself.`
+            : gt`Turns you start yourself always start. Only work another thread started, such as a subagent or a delegated task, waits.`
+        }
+        control={
+          <Select
+            value={mixed ? null : loadGuard.scope}
+            onValueChange={(value) =>
+              updateSettings({ loadGuard: { scope: value as LoadGuardScope } })
+            }
+          >
+            <SelectTrigger size="sm" className="w-full sm:w-56" aria-label={gt`What waits`}>
+              <SelectValue>
+                {(value: LoadGuardScope | null) =>
+                  value === null
+                    ? gt({ context: "values differ across targets" })`Mixed`
+                    : m(LOAD_GUARD_SCOPE_LABELS[value])
+                }
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              <SelectItem hideIndicator value="all">
+                {m(LOAD_GUARD_SCOPE_LABELS.all)}
+              </SelectItem>
+              <SelectItem hideIndicator value="agentStarted">
+                {m(LOAD_GUARD_SCOPE_LABELS.agentStarted)}
+              </SelectItem>
+            </SelectPopup>
+          </Select>
+        }
+      />
+      <SettingsRow
+        serverScoped
+        settingKeys={["loadGuard"]}
+        id={searchableSetting("load-guard-pause-at").id}
+        title={searchableSetting("load-guard-pause-at").title}
+        description={gt`Struggling: only severe pressure holds work, while a machine that is merely busy lets it start one item at a time. Busy: a busy machine holds work too.`}
+        control={
+          <Select
+            value={mixed ? null : loadGuard.pauseAt}
+            onValueChange={(value) => {
+              if (value === "severe" || value === "elevated") {
+                updateSettings({ loadGuard: { pauseAt: value } });
               }
-            >
-              <SelectTrigger size="sm" className="w-full sm:w-56" aria-label={gt`What waits`}>
-                <SelectValue>
-                  {(value: LoadGuardScope | null) =>
-                    value === null
-                      ? gt({ context: "values differ across targets" })`Mixed`
-                      : m(LOAD_GUARD_SCOPE_LABELS[value])
-                  }
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                <SelectItem hideIndicator value="all">
-                  {m(LOAD_GUARD_SCOPE_LABELS.all)}
-                </SelectItem>
-                <SelectItem hideIndicator value="agentStarted">
-                  {m(LOAD_GUARD_SCOPE_LABELS.agentStarted)}
-                </SelectItem>
-              </SelectPopup>
-            </Select>
-            <Switch
-              checked={loadGuard.enabled}
-              disabled={mixed}
-              onCheckedChange={(checked) =>
-                updateSettings({ loadGuard: { enabled: Boolean(checked) } })
-              }
-              aria-label={gt`Queue while this machine is busy`}
-            />
-          </div>
+            }}
+          >
+            <SelectTrigger size="sm" className="w-full sm:w-56" aria-label={gt`When to wait`}>
+              <SelectValue>
+                {(value: LoadGuardPauseAt | null) =>
+                  value === null
+                    ? gt({ context: "values differ across targets" })`Mixed`
+                    : m(LOAD_GUARD_PAUSE_LABELS[value])
+                }
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              <SelectItem hideIndicator value="severe">
+                {m(LOAD_GUARD_PAUSE_LABELS.severe)}
+              </SelectItem>
+              <SelectItem hideIndicator value="elevated">
+                {m(LOAD_GUARD_PAUSE_LABELS.elevated)}
+              </SelectItem>
+            </SelectPopup>
+          </Select>
         }
       />
       <SettingsRow
@@ -124,7 +175,7 @@ export function LoadGuardSettingsRow() {
         settingKeys={["loadGuard"]}
         id={searchableSetting("load-guard-memory").id}
         title={searchableSetting("load-guard-memory").title}
-        description={gt`Free memory below this share of the machine's memory, and when macOS reports memory pressure. Turns you start yourself always start.`}
+        description={gt`Free memory below this share of the machine's memory, and when macOS reports memory pressure.`}
         control={
           <div className="flex items-center gap-2">
             <ThresholdInput

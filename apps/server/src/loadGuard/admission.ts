@@ -197,6 +197,9 @@ export function admits(context: AdmissionContext): boolean {
     return spaced;
   }
   if (level === "severe") return false;
-  // Only just over, or calm again: the waiting queue drains one at a time.
+  // Only just over the line: starts trickle one at a time, spaced out, unless the setting
+  // also holds work while the machine is merely elevated.
+  if (level === "elevated") return settings.pauseAt === "severe" && spaced;
+  // Calm again: the waiting queue drains one at a time.
   return context.anyoneWaiting ? spaced : true;
 }

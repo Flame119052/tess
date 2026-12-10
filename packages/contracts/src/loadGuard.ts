@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { NonNegativeInt, RunId, ThreadId } from "./baseSchemas.ts";
+import { ForwardCompatibleOptional, NonNegativeInt, RunId, ThreadId } from "./baseSchemas.ts";
 
 /** How hard the machine is pressed, as far as starting new agent work is concerned. */
 export const LoadGuardLevel = Schema.Literals(["calm", "elevated", "severe"]);
@@ -40,7 +40,7 @@ export const LoadGuardHeldRun = Schema.Struct({
   /** What was busiest when it began waiting. */
   reason: LoadGuardReason,
   /** The reading that crossed its threshold, such as 4 GiB free, when the criterion measures one. */
-  measure: Schema.optional(LoadGuardMeasure),
+  measure: ForwardCompatibleOptional(LoadGuardMeasure),
 });
 export type LoadGuardHeldRun = typeof LoadGuardHeldRun.Type;
 

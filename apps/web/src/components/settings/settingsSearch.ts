@@ -979,6 +979,20 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "load-guard-scope",
+    title: msg("Who the load guard waits for"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [msg("load guard all threads agent started subagents delegated user turn scope")],
+  },
+  {
+    id: "load-guard-pause-at",
+    title: msg("How busy the machine must be to wait"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [msg("load guard struggling busy elevated severe sensitivity pause threshold")],
+  },
+  {
     id: "load-guard-memory",
     title: msg("Memory threshold for queueing"),
     to: "/settings/maintenance",

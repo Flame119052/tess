@@ -62,6 +62,12 @@ it("shows the scope and one switch and threshold for every criterion", async () 
     .element(screen.getByRole("combobox", { name: "What waits" }))
     .toHaveTextContent("All threads");
   await expect
+    .element(screen.getByRole("combobox", { name: "When to wait" }))
+    .toHaveTextContent("When it is struggling");
+  await expect
+    .element(screen.getByRole("switch", { name: "Queue while this machine is busy" }))
+    .toBeChecked();
+  await expect
     .element(screen.getByRole("switch", { name: "Wait when memory is low" }))
     .toBeChecked();
   await expect
@@ -78,6 +84,9 @@ it("shows the scope and one switch and threshold for every criterion", async () 
 it("switches each criterion off on its own", async () => {
   setup();
   await using screen = await render(panel());
+  await userEvent.click(screen.getByRole("switch", { name: "Queue while this machine is busy" }));
+  expect(saves()).toEqual([{ enabled: false }]);
+  state.update.mockReset();
   await userEvent.click(screen.getByRole("switch", { name: "Wait when disk space is low" }));
   expect(saves()).toEqual([{ diskEnabled: false }]);
   state.update.mockReset();
@@ -109,4 +118,28 @@ it("changes what the guard covers from the scope menu", async () => {
   await screen.getByRole("combobox", { name: "What waits" }).click();
   await page.getByRole("option", { name: "Only work an agent started" }).click();
   expect(saves()).toEqual([{ scope: "agentStarted" }]);
+});
+
+it("changes how busy the machine must be from its menu", async () => {
+  setup();
+  await using screen = await render(panel());
+  await screen.getByRole("combobox", { name: "When to wait" }).click();
+  await page.getByRole("option", { name: "As soon as it is busy" }).click();
+  expect(saves()).toEqual([{ pauseAt: "elevated" }]);
+});
+
+it("promises only agent-started work waits once that scope is chosen", async () => {
+  setup();
+  await using screen = await render(panel());
+  await expect.element(screen.getByText(/Every thread waits/)).toBeVisible();
+  await expect
+    .element(screen.getByText(/Swap, event-loop stalls and disk I\/O always count/))
+    .toBeVisible();
+  state.settings = {
+    ...state.settings,
+    loadGuard: { ...state.settings.loadGuard, scope: "agentStarted" },
+  };
+  await screen.rerender(panel());
+  await expect.element(screen.getByText(/Turns you start yourself always start/)).toBeVisible();
+  expect(screen.container.textContent).not.toContain("Every thread waits");
 });
