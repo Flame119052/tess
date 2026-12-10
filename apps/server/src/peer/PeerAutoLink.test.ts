@@ -311,3 +311,44 @@ it.effect("an introduction that keeps refusing is left skipped after the attempt
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest), Effect.provide(NodeCrypto.layer)),
 );
+
+it.effect("an automatic link never turns Linked environments on", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const member = yield* makeMachine(descriptorOf("environment-member", "Member", autoCaps));
+      const next = yield* makeMachine(descriptorOf("environment-new", "Newbox", autoCaps));
+      const hub = yield* makeMachine(descriptorOf("environment-laptop", "Laptop", autoCaps));
+      const attempt = () =>
+        next.served.auth
+          .issuePairingCredential({ access: "full-access", purpose: "peer-link" })
+          .pipe(
+            Effect.flatMap((pairing) =>
+              member.links.link(
+                {
+                  url: next.served.url,
+                  pairingCode: pairing.credential,
+                  access: "full-access",
+                  expectedEnvironmentId: next.descriptor.environmentId,
+                },
+                {
+                  autoViaEnvironmentId: hub.descriptor.environmentId,
+                  autoViaLabel: "Laptop",
+                },
+              ),
+            ),
+            Effect.flip,
+          );
+      yield* member.settings.updateSettings({ linkedEnvironmentsEnabled: false });
+      expect(yield* attempt()).toMatchObject({ _tag: "PeerLinkError", reason: "disabled" });
+      expect((yield* member.settings.getSettings).linkedEnvironmentsEnabled).toBe(false);
+      expect(Option.isNone(yield* linked(member, next.descriptor.environmentId))).toBe(true);
+
+      yield* member.settings.updateSettings({
+        linkedEnvironmentsEnabled: true,
+        autoLinkEnvironmentsEnabled: false,
+      });
+      expect(yield* attempt()).toMatchObject({ _tag: "PeerLinkError", reason: "disabled" });
+      expect(Option.isNone(yield* linked(member, next.descriptor.environmentId))).toBe(true);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest), Effect.provide(NodeCrypto.layer)),
+);

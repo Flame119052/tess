@@ -665,13 +665,21 @@ const make = Effect.gen(function* () {
     keepLinked: boolean,
     autoVia: { readonly environmentId: EnvironmentId; readonly label: string } | undefined,
   ) {
-    yield* enableForOnboarding();
-    if (autoVia !== undefined && !(yield* autoLinkEnabled)) {
-      return yield* new PeerLinkError({
-        reason: "disabled",
-        message:
-          "Automatic linking is off on this machine. Turn it on in Settings → Labs to accept an introduction.",
-      });
+    // An automatic link never turns Linked environments on: both switches
+    // must already be on here, checked before anything is probed or signed in.
+    if (autoVia !== undefined) {
+      if (!(yield* enabled)) {
+        return yield* new PeerLinkError({ reason: "disabled", message: LINKED_ENVIRONMENTS_OFF });
+      }
+      if (!(yield* autoLinkEnabled)) {
+        return yield* new PeerLinkError({
+          reason: "disabled",
+          message:
+            "Automatic linking is off on this machine. Turn it on in Settings → Labs to accept an introduction.",
+        });
+      }
+    } else {
+      yield* enableForOnboarding();
     }
     const urls = [input.url, ...(input.alternateUrls ?? [])];
     // The user picked a machine: link through the addresses that answer as
