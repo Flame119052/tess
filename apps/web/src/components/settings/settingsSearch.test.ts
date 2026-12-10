@@ -3,6 +3,8 @@ import { mFallback, type Msg } from "gt-react";
 
 import {
   filterAvailableSettingsSearchItems,
+  getSettingsSearchTargetScope,
+  isSettingsSearchScopeAvailable,
   searchSettings,
   settingsNavGroups,
   SETTINGS_NAV_LABELS,
@@ -225,6 +227,7 @@ describe("searchSettings", () => {
     });
   });
 
+<<<<<<< HEAD
   it("sends commands without a default binding to the section", () => {
     expect(searchSettings("thread.stop")[0]).toMatchObject({
       id: "keybinding-thread.stop",
@@ -410,5 +413,41 @@ describe("movedSettingsPath", () => {
     expect(movedSettingsPath("/settings/projects", "project-defaults")).toBeNull();
     expect(movedSettingsPath("/settings/connections", "remote-environments")).toBeNull();
     expect(movedSettingsPath("/settings/appearance", "theme")).toBeNull();
+=======
+  it("opens Labs search results under All environments", () => {
+    const labsItems = filterAvailableSettingsSearchItems({
+      hasCloudPublicConfig: true,
+      hasEnvironment: true,
+      hasProviderSettingsEnvironment: true,
+      canManageLocalBackend: true,
+      isWslSettingsRowVisible: true,
+      hasThreadAutoSettlement: true,
+      hasPrimaryEnvironment: true,
+      managedTunnelActive: true,
+      hasPeerLinkHost: true,
+      hasFastWorktreeCheckoutEnvironment: true,
+      hasAgentFeedbackEnvironment: true,
+      hasTextGeneratorsEnvironment: true,
+      hasSecretProvidersEnvironment: true,
+      hasMcpGatewayEnvironment: true,
+    }).filter((item) => item.to === "/settings/labs");
+
+    const blockedInAllScope = labsItems
+      .filter(
+        (item) =>
+          !isSettingsSearchScopeAvailable(getSettingsSearchTargetScope(item.id)!.scope, "all"),
+      )
+      .map((item) => item.id);
+
+    expect(blockedInAllScope).toEqual(["worktree-fast-checkout"]);
+  });
+
+  it("opens commit and pull request writing targets from project and checkout scopes", () => {
+    for (const id of ["source-control-writing-style", "follow-change-request-templates"]) {
+      const scope = getSettingsSearchTargetScope(id)!.scope;
+      expect(isSettingsSearchScopeAvailable(scope, "project")).toBe(true);
+      expect(isSettingsSearchScopeAvailable(scope, "checkout")).toBe(true);
+    }
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
   });
 });

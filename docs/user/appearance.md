@@ -10,17 +10,23 @@ Use Appearance to set themes, math rendering, motion, and custom CSS for each de
 - **Mobile.** Use **Settings → Appearance** for mobile themes and the device's own text, code, and terminal preferences. Mobile keeps them independent of environment themes.
   - On Android 12+, **Material You** pulls colors from your wallpaper (configurable separately for light and dark), and **Material You Layout** controls Material You shapes and spacing independently of the theme.
 
+To replace the desktop interface with your own build or try live edits, see [Custom frontends on desktop](./custom-frontends.md).
+
 ## Composer context
 
 Before you send the first message in a Git project, the composer shows the branch and worktree controls. Enable **Settings → Appearance → Composer context** on desktop or web to keep them visible.
 
 ## Math
 
+<<<<<<< HEAD
 Enable **Settings → Appearance → Render math** per device to typeset LaTeX in messages and Markdown previews on web, desktop, or mobile.
+=======
+Turn on **Settings → Appearance → Render math** (per device) to render LaTeX in agent replies and Markdown previews on web, desktop, and mobile.
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
 
 - Supports `$…$`, `$$…$$`, `\(…\)`, `\[…\]`, and fenced `math` blocks outside of code.
 - Currency like `$5 and $10` stays plain text; use `\$` to escape other literal dollar signs.
-- Copying a formula or exporting a table preserves the raw TeX. The composer keeps TeX source editable.
+- Copying a formula or exporting a table preserves the raw TeX. The composer and sent prompts do not typeset math.
 
 ## Motion
 

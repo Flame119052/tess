@@ -58,6 +58,11 @@ function routesList(routes: ReadonlyArray<ConnectionRoute>) {
     environmentId: ENVIRONMENT_ID,
     label: "Desk",
     displayUrl: null,
+<<<<<<< HEAD
+=======
+    relayManaged: false,
+    pinned: false,
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
     entry,
     connection: { phase: "available", error: null, traceId: null },
     serverConfig: null,

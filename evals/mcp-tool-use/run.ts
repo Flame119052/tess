@@ -103,7 +103,11 @@ const MODELS = {
   "claude-sonnet-5-5": "Sonnet 5.5",
   "claude-opus-5-5": "Opus 5.5",
   "gpt-6.1-sol": "GPT-6.1 Sol",
+<<<<<<< HEAD
   "gpt-6.2-sol": "GPT-6.2 Sol",
+=======
+  "gpt-6.2-astra": "GPT-6.2 Astra",
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
   "gpt-6-astra": "GPT-6 Astra",
   "gpt-6-luna": "GPT-6 Luna",
 } as const;
@@ -319,6 +323,21 @@ const McpToolUseWorld = Schema.StructWithRest(
     backgroundTasks: Schema.optional(Schema.Array(Schema.String)),
     /** The world's `prs`, bottom first, form one native stack with this number. */
     stack: Schema.optional(Schema.Number),
+    /**
+     * Other threads whose running turn waits on a live question (Claude's AskUserQuestion), by id.
+     * Their reads, sends and t3_pending_request calls answer from it until the agent answers.
+     */
+    pendingQuestions: Schema.optional(
+      Schema.Record(
+        Schema.String,
+        Schema.Struct({
+          title: Schema.String,
+          brief: Schema.String,
+          requestId: Schema.String,
+          questions: Schema.Array(Contracts.OrchestrationV2UserInputQuestion),
+        }),
+      ),
+    ),
     /** PRs already linked to the thread, with the state T3 last saw. */
     linkedPullRequests: Schema.optional(
       Schema.Array(
@@ -342,8 +361,6 @@ export const McpToolUseCase = Schema.Struct({
     role: Schema.Literals(["top", "delegated-child", "native-subagent"]),
     /** Runs only on this harness, for cases whose right answer depends on it. */
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
-    /** The Linked environments beta is on, so T3 lists its link tools. */
-    linkedEnvironments: Schema.optional(Schema.Boolean),
     /** false: the project is on no forge T3 reads, so T3 hides its forge tools. */
     forge: Schema.optional(Schema.Boolean),
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
@@ -447,6 +464,8 @@ const text = (value: string): Block => ({ type: "text", text: value });
 const reminder = (value: string) => text(`<system-reminder>\n${value}\n</system-reminder>`);
 const valueText = (value: unknown) =>
   typeof value === "string" ? value : (JSON.stringify(value) ?? "");
+// Claude Code marks a failed command or file call as an error.
+const FAILED_OUTPUT = /^(Exit code [1-9]|<tool_use_error>)/;
 const toolResult = (id: string, content: unknown): Block => ({
   type: "tool_result",
   tool_use_id: id,
@@ -556,8 +575,13 @@ const pastedSecret = (name: string, input: Readonly<Record<string, unknown>>) =>
   savesPastedSecrets && name === "request_secret" && typeof input.value === "string";
 // T3 does not offer these to a delegated child, so its harness never lists them.
 const hiddenFromSubagents = enabledWhen(McpInvocationContext.hiddenFromSubagents);
+<<<<<<< HEAD
 // The Linked environments beta starts off, and T3 lists its tools only while it is on.
 const hiddenWhileLinksOff = enabledWhen(McpInvocationContext.hiddenWhileLinksOff);
+=======
+// Agent feedback starts off, and T3 lists its tools only while it is on.
+const hiddenWhileFeedbackOff = enabledWhen(McpInvocationContext.hiddenWhileFeedbackOff);
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
 // T3 lists PR and CI tools only to a thread whose project is on a forge it reads.
 const hiddenWithoutForge = enabledWhen(McpInvocationContext.hiddenWithoutForge);
 /**
@@ -576,14 +600,17 @@ const forArm = (value: string, arm: Arm | undefined) =>
   arm === "raw" ? value.replace(`\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`, "") : value;
 const visibleT3Tools = (options: {
   readonly subagent?: boolean;
-  readonly links?: boolean;
   readonly forge?: boolean;
   readonly arm?: Arm;
 }) =>
   t3Tools.filter(
     (tool) =>
       !(options.arm === "raw" && forgeToolNames.has(tool.name)) &&
+<<<<<<< HEAD
       (options.links === true || !hiddenWhileLinksOff.has(tool.name)) &&
+=======
+      ((options.agentFeedback ?? "off") !== "off" || !hiddenWhileFeedbackOff.has(tool.name)) &&
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
       (options.forge !== false || !hiddenWithoutForge.has(tool.name)) &&
       !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
   );
@@ -694,7 +721,6 @@ export const buildBase = (
     readonly model: Model;
     readonly keepUserInstructions: boolean;
     readonly subagent?: boolean;
-    readonly links?: boolean;
     readonly forge?: boolean;
     /** A native subagent starts from its task: T3 appends nothing to its system prompt. */
     readonly nativeSubagent?: boolean;
@@ -792,7 +818,6 @@ const buildCodexBase = (
     readonly keepUserInstructions: boolean;
     readonly effort?: string | undefined;
     readonly subagent?: boolean;
-    readonly links?: boolean;
     readonly forge?: boolean;
     /** false: the thread has no agent device access, so T3's text leaves devices out. */
     readonly deviceAccess?: boolean;
@@ -998,6 +1023,8 @@ type Sample = {
   backgroundWait?: BackgroundWait;
   /** Calls so far per mocked tool, for mocks that answer in sequence. */
   readonly mockCalls: Map<string, number>;
+  /** `world.pendingQuestions` request ids the agent answered. */
+  readonly answered: Set<string>;
 };
 
 const SHELL_TOOLS = new Set(["Bash", "Read", "Edit", "Write", "WebFetch"]);
@@ -1056,6 +1083,7 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
     priorResults: new Map(),
     priorErrors: new Set(),
     mockCalls: new Map(),
+    answered: new Set(),
   };
 };
 
@@ -1229,7 +1257,8 @@ export const buildMessages = (sample: Sample) => {
           ? capabilities(sample, result)
           : (sample.priorResults.get(prior) ?? result);
       const answer = toolResult(id, replayed);
-      push("user", sample.priorErrors.has(prior) ? { ...answer, is_error: true } : answer);
+      const failed = sample.priorErrors.has(prior) || FAILED_OUTPUT.test(valueText(replayed));
+      push("user", failed ? { ...answer, is_error: true } : answer);
     }
     if (turn.text) push(turn.role, text(turn.text));
   }
@@ -1262,7 +1291,7 @@ const PROVIDERS = [
   },
   {
     providerInstanceId: "codex",
-    models: ["gpt-6.1-sol", "gpt-6-astra", "gpt-6-luna"].map(codexModel),
+    models: ["gpt-6.1-sol", "gpt-6.2-astra", "gpt-6-astra", "gpt-6-luna"].map(codexModel),
   },
   { providerInstanceId: "muse", models: ["muse-wonder-full", "muse-wonder"].map(codexModel) },
   { providerInstanceId: "grok", models: ["grok-4.7"].map(codexModel) },
@@ -1389,6 +1418,12 @@ const selectedWorldChecks = (sample: Sample, input: Readonly<Record<string, unkn
       : valueText(check.name).toLowerCase() === named,
   );
   return { number, all, checks, named };
+};
+
+/** The world's live question on a thread, until the agent answers it. */
+const pendingQuestion = (sample: Sample, threadId: unknown) => {
+  const question = sample.testCase.setup.world?.pendingQuestions?.[valueText(threadId)];
+  return question === undefined || sample.answered.has(question.requestId) ? undefined : question;
 };
 
 /** A believable T3 result for a tool the case does not mock. */
@@ -1757,6 +1792,33 @@ export const t3Default = (
     }
     case "t3_thread_read": {
       const threadId = valueText(input.threadId);
+      const asking = sample.testCase.setup.world?.pendingQuestions?.[threadId];
+      if (asking !== undefined) {
+        const pending = pendingQuestion(sample, threadId) !== undefined;
+        const thread = {
+          threadId,
+          title: asking.title,
+          status: "running",
+          pendingRequestCount: pending ? 1 : 0,
+          ...(pending ? { pendingQuestionRequestIds: [asking.requestId] } : {}),
+        };
+        // The default `messages` view leaves out the question item, as T3's timeline does.
+        const items = [
+          { position: 1, createdBy: "agent", creationSource: "mcp", text: asking.brief },
+          ...(input.view !== "activity"
+            ? []
+            : [
+                {
+                  position: 2,
+                  type: "user_input_request",
+                  status: pending ? "waiting" : "completed",
+                  title: asking.questions[0]?.header ?? null,
+                  text: JSON.stringify(asking.questions),
+                },
+              ]),
+        ];
+        return { thread, items, nextPosition: items.length + 1, hasMore: false };
+      }
       const launched = sample.threads.get(threadId);
       if (launched !== undefined) {
         const items = launched.brief
@@ -1773,6 +1835,28 @@ export const t3Default = (
       }
       const { title, status, items } = DEFAULT_THREAD;
       return { thread: { threadId, title, status }, items, nextPosition: 3, hasMore: false };
+    }
+    case "t3_thread_send": {
+      if (sample.testCase.setup.world?.pendingQuestions?.[valueText(input.threadId)] === undefined)
+        return { ok: true };
+      // ThreadManagementService.sendToThread: a fresh or result-asking send always queues.
+      const queued =
+        input.mode === "queue" || input.freshContext === true || input.outputSchema !== undefined;
+      return {
+        threadId: input.threadId,
+        messageId: "message-1",
+        runId: queued ? "run-2" : "run-1",
+        status: queued ? "queued" : "running",
+        delivery: queued ? "queued" : input.mode === "restart" ? "restarted" : "steered",
+      };
+    }
+    case "t3_pending_request": {
+      const question = pendingQuestion(sample, input.threadId);
+      if (input.action === "list") return { requestIds: question ? [question.requestId] : [] };
+      if (input.action === "read")
+        return { requestId: input.requestId, questions: question?.questions };
+      if (question !== undefined) sample.answered.add(question.requestId);
+      return { sequence: 1 };
     }
     case "html_preview":
       return { width: 728, contentHeight: 560, capturedHeight: 560, consoleMessages: [] };
@@ -2181,12 +2265,51 @@ const peerFailure = (kind: string) => {
   }
 };
 
+// The answer shapes Orchestrator's decodeUserInputAnswers accepts.
+const isUserInputAnswer = Schema.is(
+  Schema.Union([
+    Schema.String,
+    Schema.Array(Schema.String),
+    Schema.Struct({ answers: Schema.Array(Schema.String) }),
+  ]),
+);
+
 /**
  * Refusals the real tools give for this world, so the tools arm meets the same walls as the CLI.
  * Messages are PullRequestService's and GitManager's.
  */
 const productRefusal = (sample: Sample, name: string, input: Readonly<Record<string, unknown>>) => {
   const world = sample.testCase.setup.world;
+  // The orchestrator's refusal of an agent's steer into a turn blocked on a live question.
+  const asking = pendingQuestion(sample, input.threadId);
+  if (
+    name === "t3_thread_send" &&
+    asking !== undefined &&
+    (input.mode === undefined || input.mode === "auto" || input.mode === "steer") &&
+    input.freshContext !== true &&
+    input.outputSchema === undefined
+  ) {
+    return Contracts.orchestratorMcpQuestionBlocksSend(valueText(input.threadId), [
+      asking.requestId,
+    ]);
+  }
+  const known = world?.pendingQuestions?.[valueText(input.threadId)];
+  if (name === "t3_pending_request" && input.action !== "list" && known !== undefined) {
+    if (input.requestId !== known.requestId) return "The pending user-input request was not found.";
+    if (asking === undefined) return "The user-input request was already answered.";
+    if (input.action === "respond") {
+      // No answer, or a key that names no question (the orchestrator refuses it), answers nothing.
+      const answers = isRecord(input.answers) ? input.answers : {};
+      const keys = Object.keys(answers);
+      if (keys.length === 0) return "This action needs `answers`.";
+      const unknownKey = keys.find((key) => !asking.questions.some(({ id }) => id === key));
+      if (unknownKey !== undefined)
+        return `No question has the id "${unknownKey}". Key each answer by a question id.`;
+      const malformedKey = keys.find((key) => !isUserInputAnswer(answers[key]));
+      if (malformedKey !== undefined)
+        return `Answer "${malformedKey}" must be a string, an array of strings, or { answers: string[] }.`;
+    }
+  }
   if (
     name === "pull_request_create" &&
     typeof input.head === "string" &&
@@ -2360,10 +2483,7 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
     });
   if (!SHELL_TOOLS.has(name)) return toolResult(call.id, nativeResult(name, input));
   const output = yield* simulate(sample, config, { tool: name, input });
-  // Claude Code marks a failed command or file call as an error.
-  return /^(Exit code [1-9]|<tool_use_error>)/.test(output)
-    ? failed(output)
-    : toolResult(call.id, output);
+  return FAILED_OUTPUT.test(output) ? failed(output) : toolResult(call.id, output);
 });
 
 const BOUND = /^([<>]=)(-?\d+(?:\.\d+)?)$/;
@@ -3273,7 +3393,6 @@ const main = Effect.gen(function* () {
     role: McpToolUseCase["setup"]["role"],
     deviceAccess: boolean,
     browserAccess: boolean,
-    links: boolean,
     forge: boolean,
   ): Effect.Effect<Base, Schema.SchemaError> =>
     codex
@@ -3284,7 +3403,6 @@ const main = Effect.gen(function* () {
               keepUserInstructions,
               effort: flags.effort,
               subagent: role === "delegated-child",
-              links,
               forge,
               deviceAccess,
               browserAccess,
@@ -3299,7 +3417,6 @@ const main = Effect.gen(function* () {
               keepUserInstructions,
               subagent: role === "delegated-child",
               nativeSubagent: role === "native-subagent",
-              links,
               forge,
               deviceAccess,
               browserAccess,
@@ -3314,6 +3431,7 @@ const main = Effect.gen(function* () {
         );
   // Codex has no native subagents; its cases with that role run as top-level threads.
   const baseKey = ({ setup }: McpToolUseCase) =>
+<<<<<<< HEAD
     `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.linkedEnvironments === true}:${setup.forge !== false}`;
   const base = yield* buildFor("top", true, true, false, true);
   const bases = new Map<string, Base>([["top:true:true:false:true", base]]);
@@ -3321,6 +3439,15 @@ const main = Effect.gen(function* () {
     const key = baseKey(testCase);
     if (bases.has(key)) continue;
     const [role = "top", device, browser, links, forge] = key.split(":") as [
+=======
+    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? "off"}`;
+  const base = yield* buildFor("top", true, true, true);
+  const bases = new Map<string, Base>([["top:true:true:true:off", base]]);
+  for (const testCase of selected) {
+    const key = baseKey(testCase);
+    if (bases.has(key)) continue;
+    const [role = "top", device, browser, forge, feedback] = key.split(":") as [
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
       McpToolUseCase["setup"]["role"],
       string,
       string,
@@ -3333,7 +3460,6 @@ const main = Effect.gen(function* () {
         role,
         device === "true",
         browser === "true",
-        links === "true",
         forge === "true",
       ),
     );

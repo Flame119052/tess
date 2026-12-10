@@ -88,6 +88,7 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
   const realVersionsDir = yield* fs
     .realPath(versionsDir)
     .pipe(Effect.orElseSucceed(() => versionsDir));
+<<<<<<< HEAD
   const launcherTarget = (file: string) =>
     windows
       ? fs.readFileString(file).pipe(Effect.map(generatedWindowsShimTarget), Effect.option)
@@ -104,6 +105,27 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
       isVersionExecutable(path, realVersionsDir, target) ||
       target === path.join(path.dirname(runtimeDir), "bin", launcherName));
   const current = yield* launcherTarget(link);
+=======
+  const current = windows
+    ? yield* fs.readFileString(link).pipe(Effect.map(generatedWindowsShimTarget), Effect.option)
+    : yield* fs.readLink(link).pipe(
+        Effect.flatMap((target) =>
+          fs.realPath(link).pipe(Effect.orElseSucceed(() => path.resolve(binDir, target))),
+        ),
+        // Not a link: the script this command and the install scripts write.
+        Effect.catch(() =>
+          readPosixLauncherTarget(link).pipe(
+            Effect.flatMap((target) =>
+              target === undefined
+                ? Effect.undefined
+                : fs.realPath(target).pipe(Effect.orElseSucceed(() => target)),
+            ),
+          ),
+        ),
+        Effect.option,
+        Effect.map(Option.filter((target) => target !== undefined)),
+      );
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
   // A dangling symlink is occupied too: writing the shim would follow it.
   const occupied =
     Option.getOrUndefined(current) !== undefined ||

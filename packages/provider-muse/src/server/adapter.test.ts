@@ -395,7 +395,8 @@ describe("MuseAdapterV2", () => {
         browserToolsAvailable: true,
       };
       for (const nativeId of [undefined, "saved-native-session"]) {
-        yield* sessions.set(config);
+        const browser = nativeId === undefined;
+        yield* sessions.set({ ...config, capabilities: new Set(browser ? ["preview"] : []) });
         const fake = yield* makeFakeMuse();
         fake.host.initializeResult.grantedCapabilities.push("sessionMcp");
         yield* makeHarness(fake, INSTANCE_ID, nativeId);
@@ -411,6 +412,16 @@ describe("MuseAdapterV2", () => {
           },
         });
         yield* sessions.clear(THREAD_ID);
+<<<<<<< HEAD
+=======
+        yield* harness.runtime.startTurn({
+          ...(yield* turnInput(harness.providerThread, 1, harness.policy)),
+          agentFeedback: "auto",
+        });
+        const turn = yield* fake.takeCall("turn/start");
+        assert.match(JSON.stringify(turn.params.input), /t3_feedback/);
+        assert.equal(JSON.stringify(turn.params.input).includes("## T3 Code browser"), browser);
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
       }
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
@@ -419,6 +430,7 @@ describe("MuseAdapterV2", () => {
     Effect.gen(function* () {
       for (const [runtimeMode, profile, approvalMode] of [
         ["approval-required", ":ask-me", "promptUnmatched"],
+        ["auto", ":auto-review", "promptUnmatched"],
         ["full-access", ":unrestricted", "allowAll"],
       ] as const) {
         const policy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({

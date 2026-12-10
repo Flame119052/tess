@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 import { looksLikeInterimNarration } from "@t3tools/shared/orchestrationV2Timeline";
 
@@ -145,3 +146,12 @@ export function selectRetainedTurnFoldAssistantIds(
   }
   return retained;
 }
+=======
+export {
+  findTerminalTurnFoldAssistantIndex,
+  selectRetainedTurnFoldAssistantIds,
+  selectTurnFoldSteerAnswerIds,
+  turnItemFoldReplyEntry,
+  type TurnFoldReplyEntry,
+} from "@t3tools/shared/turnFoldReplies";
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159

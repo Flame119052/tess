@@ -63,7 +63,17 @@ const makeLayerRoutes = (
     HttpApiBuilder.layer(AuthTestApi).pipe(
       Layer.provide(AuthHttp.layer),
       Layer.provide(
+<<<<<<< HEAD
         McpOAuthHttp.layer.pipe(Layer.provide(McpOAuth.layer), Layer.provide(settingsLayer)),
+=======
+        McpOAuthHttp.layer.pipe(
+          Layer.provide(McpOAuth.layer),
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(
+            Layer.mock(CloudLink.CloudLink)({ linkState: () => Effect.succeed(linkState) }),
+          ),
+        ),
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
       ),
       Layer.provide(AuthHttp.layerAuthenticatedAuth),
       Layer.provide(ServerHttp.layerApiBodyLimit),

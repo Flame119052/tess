@@ -13,9 +13,13 @@ import {
   type AuthEnvironmentScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+<<<<<<< HEAD
   EnvironmentId,
   isManagedSettingPath,
   managedPolicyDeniedMessage,
+=======
+  managedCapabilityDenial,
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
   MCP_PEER_LINK_SOFTWARE_ID,
   mcpClientScopes,
   parseMcpApprovalCode,
@@ -272,6 +276,7 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const digester = yield* Digest.Digest;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+<<<<<<< HEAD
   const linksEnabled = serverSettings.getSettings.pipe(
     Effect.map((settings) => settings.linkedEnvironmentsEnabled),
     Effect.orElseSucceed(() => false),
@@ -299,6 +304,9 @@ const make = Effect.gen(function* () {
       ),
     );
   });
+=======
+  const linksDisabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
   const signer = yield* PayloadSigner.fromSecret(
     yield* secretStore.getOrCreateRandom(SIGNING_SECRET_NAME, 32).pipe(Effect.orDie),
   );
@@ -390,6 +398,7 @@ const make = Effect.gen(function* () {
       }
       // RFC 7591 allows ignoring unsupported registration options; all clients use public PKCE.
       const peerLink = metadata.software_id === MCP_PEER_LINK_SOFTWARE_ID;
+<<<<<<< HEAD
       if (peerLink && !(yield* linksEnabled)) {
         const managed = serverSettings.managedPolicy;
         if (managed !== undefined && isManagedSettingPath(managed, "linkedEnvironmentsEnabled")) {
@@ -403,6 +412,13 @@ const make = Effect.gen(function* () {
         }
         // Registration is public, so it must not turn Linked environments on.
         // A redeemed pairing code does that in `approve` below.
+=======
+      if (peerLink && linksDisabled !== undefined) {
+        return yield* new AuthMcpRegistrationError({
+          error: "invalid_client_metadata",
+          error_description: linksDisabled,
+        });
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
       }
       const clientId = yield* signClientId(
         name,

@@ -143,6 +143,7 @@ it("decodes a pooled Node Buffer without reading adjacent bytes", () => {
   expect([...SpeechService.decodeSpeechPcm(pool.subarray(20, 24))]).toEqual([0.25]);
 });
 
+<<<<<<< HEAD
 it("rejects empty, misaligned, non-finite, and oversized PCM as invalid audio", () => {
   for (const input of [
     new Uint8Array(),
@@ -157,6 +158,16 @@ it("rejects empty, misaligned, non-finite, and oversized PCM as invalid audio", 
 });
 
 it.effect.each(["CPU", "Vulkan0"])(
+=======
+it("accepts a recording longer than five minutes", () => {
+  const sixMinutes = new Float32Array(16_000 * 6 * 60);
+  expect(SpeechService.decodeSpeechPcm(new Uint8Array(sixMinutes.buffer))).toHaveLength(
+    sixMinutes.length,
+  );
+});
+
+it.effect.each(["CPU"])(
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
   "prepares a batch model on %s before audio arrives and reuses it for transcription",
   (backend) =>
     Effect.gen(function* () {

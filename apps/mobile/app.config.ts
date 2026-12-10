@@ -370,14 +370,19 @@ const config: ExpoConfig = {
       {
         microphonePermission: "Allow Tess to use your microphone for voice input.",
         recordAudioAndroid: true,
-        enableBackgroundPlayback: false,
+        enableBackgroundPlayback: true,
         enableBackgroundRecording: false,
       },
     ],
     [
       "expo-camera",
       {
+<<<<<<< HEAD
         cameraPermission: "Allow Tess to access your camera so you can scan pairing QR codes.",
+=======
+        cameraPermission:
+          "Allow T3 Code to use your camera to scan pairing QR codes and take photos to attach.",
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
         microphonePermission: false,
         barcodeScannerEnabled: true,
         recordAudioAndroid: false,
@@ -435,6 +440,7 @@ const config: ExpoConfig = {
     // MainActivity mods run in reverse order; extend the tablet-orientation override.
     "./plugins/withAndroidWindowDisplayMetrics.cjs",
     "./plugins/withAndroidTabletOrientation.cjs",
+    "./plugins/withAndroidFreshLaunchIntent.cjs",
     ...(isIosPersonalTeamBuild ? ["./plugins/withoutIosPersonalTeamCapabilities.cjs"] : []),
   ],
   extra: {

@@ -6,9 +6,15 @@ Allow a terminal agent, ChatGPT, or another OAuth-capable MCP client to inspect 
 
 Search for MCP from the command palette (`Cmd/Ctrl+K`) or use **Settings → Sharing & access**, then choose the client and follow setup.
 
+<<<<<<< HEAD
 - To reach Tess from a hosted assistant, give it a public HTTPS route you operate.
 - To reach peer hosts from the same connection, enable **Settings → Labs → Linked environments** and [link them](./remote-access.md#link-another-environment).
 - Use **Copy MCP URL** in the host's menu under **Settings → Environments** to get `https://<environment-address>/mcp`. OAuth needs HTTPS or `localhost`. A plain HTTP LAN or Tailscale address cannot complete it.
+=======
+- Cloud assistants (like ChatGPT or Claude) require **T3 Connect** enabled on the environment.
+- To also reach other machines through the same connection, [link them](./remote-access.md#link-another-environment).
+- To copy the raw MCP endpoint (`https://<environment-address>/mcp`) of the machine you are on, use **MCP URL** in **Settings → Sharing & access**: it is the T3 Connect address when the tunnel is on, otherwise a `localhost` or `https://` address. For a saved remote environment, open its menu in **Settings → Environments → Copy MCP URL**. OAuth requires `https://` or `localhost` (plain `http://` LAN/Tailscale addresses cannot complete OAuth).
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
 
 ### CLI clients and ChatGPT
 
@@ -51,5 +57,11 @@ tess thread show "$id"
 tess thread list
 ```
 
+<<<<<<< HEAD
 - Choose a base with `--worktree <base-branch>`, use `--title` or `--generate-title`, and select `--provider <id> --model <slug>` or `--option id=value`. For example, `reasoningEffort=high` sets Codex effort and `effort=high` sets Claude effort. Use `-` to read the prompt from stdin.
 - With `--wait` the command prints the reply. Status `1` means failure or stop, and `2` means it needs user input. Add `--json` for structured output with the thread ID.
+=======
+- Pass `--worktree <base-branch>`, `--title` / `--generate-title`, `--provider <id> --model <slug>`, `--option id=value` (e.g. `reasoningEffort=high` for Codex, `effort=high` for Claude), or `-` to read the prompt from stdin.
+- `--wait` prints the reply and exits `1` on failure/stop or `2` when waiting for user input. Add `--json` for structured output including the thread ID.
+- `t3 thread list` shows a thread that asked a question as `needs input`. `t3 thread send` answers that question instead of queuing a new turn.
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159

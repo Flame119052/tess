@@ -1,6 +1,19 @@
 # Claude
 
+<<<<<<< HEAD
 Tess starts the host's Claude Code installation with its login, skills, and plugins. [Provider setup](./install.md#providers)
+=======
+T3 Code drives your Claude Code installation, login, skills, and plugins.
+
+## Set up Claude Code
+
+Click **Set up** next to Claude Code on the Welcome page, or open Claude Code in **Settings → Providers**. T3 Code installs Claude Code with Anthropic's installer if it is missing, then starts Claude Code's own sign-in.
+
+- Sign-in happens at claude.ai in your browser. T3 Code never asks for your Claude password.
+- **Another device**: claude.ai shows a code after you sign in. Paste it into T3 Code.
+- **Sign-in method**: Choose **Claude subscription** or **Anthropic Console**.
+- You can still run `claude auth login` yourself, or choose **Do it in a terminal instead**. See [provider setup](./install.md#providers).
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
 
 ## Multiple accounts and presets
 
@@ -25,6 +38,7 @@ Add another instance under **Settings → Providers** or **Add Claude account** 
   - **When you return** (default): Shows a **Compact** chip next to Send once Claude's prompt cache expires (~1 hour on subscriptions, 5 min on API/Bedrock/Vertex). Click it to switch to **Keep** if you want full history.
   - **Before the cache expires (beta)**: Automatically sends `/compact` shortly before the cache expires while history is still cached (falls back to **When you return** if missed).
   - **Never**: Disables idle compaction prompts.
+  - **Scheduled tasks**: A task that continues the same thread sends `/compact` right after its run when its next run comes after the cache expires. **Never** turns this off.
 
 ## Steering, usage limits, and tasks
 

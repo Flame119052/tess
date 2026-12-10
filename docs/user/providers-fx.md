@@ -17,9 +17,15 @@ Instances on the same machine use that host's shared fx login.
 
 ## Backends, models, skills, and MCP
 
+<<<<<<< HEAD
 - Pick the Vercel AI Gateway, Codex, Grok, or a compatible custom backend from the model picker's headings. This changes the thread and keeps the terminal's `fx provider` default. Signed-out backends show how to log in, for example `fx login grok`.
 - **Default** uses the model set in fx for that project folder. **Effort** starts at Medium.
 - To invoke an fx skill, type `$`. Tess groups names case-insensitively, so type the exact case if two differ only in capitalization. fx reads MCP from `~/.fx/mcp.json`.
+=======
+- **Backends**: fx supports Vercel AI Gateway, Google, Codex, Grok, and custom OpenAI-compatible endpoints. Each backend appears under its own heading in the model picker; switching backends applies per thread without changing your terminal's `fx provider` default. Signed-out backends show their login command (e.g. `fx login grok`).
+- **Default model & effort**: **Default** uses fx's configured default for that project folder. **Effort** defaults to Medium.
+- **Skills & MCP**: Type `$` to invoke skills discovered by fx (case-insensitive deduplication; type exact case if two skills differ only in casing). MCP servers load from `~/.fx/mcp.json`.
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
 
 ## Permission modes and steering
 

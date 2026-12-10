@@ -13,10 +13,18 @@ Tess uses the models, login, extensions, skills, and native history of your [Pi]
 
 ## Features and extensions
 
+<<<<<<< HEAD
 - Pi supplies models, thinking levels, and `serviceTiers`, which appear as speed choices.
 - Pi uses native sessions for resume, rollback, and forks on the same instance. Provider switches use a [portable handoff](./portable-handoffs.md).
 - `$` shows user and trusted project skills. Extension `select`, `confirm`, `input`, and `editor` prompts appear in the composer. Check the activity log for notifications and the composer area for status.
 - `delegate_task` starts a full Tess child thread. Pi's example `subagent` extension also shows progress and results read-only.
+=======
+- **Models, thinking & speed**: Discovers Pi models, thinking levels, and `serviceTiers` (exposed as a speed picker).
+- Anthropic's Claude Fable 5.2, Claude Mythos 5.2, and Claude Opus 5.5 get a Fast option without a custom Pi model definition. Fast on Anthropic's Messages API sends `speed`; other selected tiers send `service_tier`. Standard leaves the endpoint's default.
+- **Native sessions**: Resume, rollback, and same-instance forks use Pi's native session files; switching providers uses a [portable handoff](./portable-handoffs.md).
+- **Skills & extensions**: Pi user and trusted project skills appear in `$`. Extension `select`, `confirm`, `input`, and `editor` dialogs render in the composer, notifications appear in the activity log, and status text appears near the composer.
+- **Subagents**: T3 Code's `delegate_task` creates full child threads; Pi's example `subagent` extension also displays task progress/results (read-only).
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
 
 ## Permission modes
 

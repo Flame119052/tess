@@ -12,7 +12,11 @@ import {
   displayLimitWindows,
   hubRoutes,
   instanceHubs,
+<<<<<<< HEAD
   newestNativeUsageLimitReading,
+=======
+  sortUsageWindows,
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
   type LimitPoolWindow,
   type LimitPresentations,
 } from "@t3tools/shared/usageLimits";
@@ -41,16 +45,32 @@ export function resolveThreadDetailsLimits(
   const provider = activeProviders.find((entry) => entry.instanceId === providerInstanceId);
   if (!provider) return null;
   const report = collectProviderUsageLimits(provider.instanceId, providers, sources, now, model);
+<<<<<<< HEAD
   const newestAccountReading =
     presentations === undefined
       ? undefined
       : newestNativeUsageLimitReading(provider, presentations);
   // The usage page keeps the newest read of one login across environments; the thread card uses
   // that same read and falls back to this instance only when the login has no readable row.
+=======
+  // Only this instance's data: the report keeps one instance per login, and any other entry may be
+  // a different login or workspace, so fall back to the instance's own snapshot.
+  const fallbackOwn = provider.usageLimits;
+  const fallbackWindows = fallbackOwn
+    ? sortUsageWindows(provider.driver, fallbackOwn.windows)
+    : undefined;
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
   const own =
     newestAccountReading ??
     report?.accounts.find((entry) => entry.instanceId === provider.instanceId)?.limits ??
+<<<<<<< HEAD
     provider.usageLimits;
+=======
+    (fallbackOwn && fallbackWindows !== fallbackOwn.windows
+      ? { ...fallbackOwn, windows: fallbackWindows! }
+      : fallbackOwn);
+  if (!own) return null;
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
   const hubs = instanceHubs(provider, sources);
   if (own && (limitsNotice(own) === null || hubs.length === 0)) {
     return { kind: "instance", limits: own };

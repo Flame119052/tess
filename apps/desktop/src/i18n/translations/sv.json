@@ -1,6 +1,15 @@
 {
+<<<<<<< HEAD
   "38f3d166e28c05b9": "Tess failed to start",
   "4f4bb31730729787": "This Tess data directory is unavailable",
+=======
+  "eb8939d7f18bd058": "T3 Code kunde inte starta",
+  "eb7a98801da6a8d7": "Den här T3-hemkatalogen är inte tillgänglig",
+  "64e0499bb84f2dbc": "Ange rotadressen till en aktiv T3 Code-utvecklingsserver på den här enheten, i ditt lokala nätverk eller i ditt tailnet.",
+  "be9c862bf6362cf6": "Ange hela sökvägen till en byggmapp med index.html.",
+  "2fcf62b16083c240": "Det gick inte att spara valet av gränssnitt",
+  "e65bbe9fcd576a10": "OK",
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
   "0d4569fb5cff90e0": "Söker efter en nyare version…",
   "be924a534cb8ecc5": [
     "Version ",
@@ -38,12 +47,54 @@
   "4f12f349194f1c68": "WSL-backend är fortfarande inte tillgänglig",
   "8274b854d133baab": "Tess will use the Windows backend for this launch and retry WSL the next time the app starts.",
   "1d2cdba7f33a334f": "WSL-backend kunde inte starta",
+<<<<<<< HEAD
   "0b8dadf8bcc7d774": "Falling back to the Windows backend so Tess can open. Re-enable the WSL backend from Settings > Sharing & access once the WSL distro is fixed.",
   "a1f11fa90ecc089d": "Another Tess server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `tess update`. If the older launcher cannot update, run `tess service uninstall` and optionally reinstall with `tess service install` from a current CLI. Use the Tess installer if the CLI is missing, and pass `--base-dir` with the service's Tess data directory to each command. Then reopen Tess. You can also set a separate T3CODE_HOME and pair with the running server.",
   "6a0c30405bcc23cf": "The Tess background service is using this Tess data directory (PID {pid}, port {port}, version {version}). Stop it with `tess service uninstall`, passing `--base-dir` with this Tess data directory, and reopen Tess. You can also set a separate T3CODE_HOME and pair with the running server.",
   "c68c72d3a62f655a": "The Tess background service is using this Tess data directory (PID {pid}, port {port}). Stop it with `tess service uninstall`, passing `--base-dir` with this Tess data directory, and reopen Tess. You can also set a separate T3CODE_HOME and pair with the running server.",
   "755019407264cc2f": "Another Tess server (for example `tess serve`, or one started over SSH) is using this Tess data directory (PID {pid}, port {port}, version {version}). If a Tess app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Tess. You can also set a separate T3CODE_HOME and pair with the running server.",
   "7d05d0df5e7499ea": "Another Tess server (for example `tess serve`, or one started over SSH) is using this Tess data directory (PID {pid}, port {port}). If a Tess app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Tess. You can also set a separate T3CODE_HOME and pair with the running server.",
+=======
+  "c3833e8fb4e7d79b": "Faller tillbaka på Windows-backend så att T3 Code kan öppnas. Aktivera WSL-backend igen i Inställningar > Delning och åtkomst när WSL-distributionen är åtgärdad.",
+  "f2fcf18e12c0e62e": "En annan T3 Code-server, till exempel bakgrundstjänsten, använder den här datakatalogen, eller så är en äldre bakgrundstjänst konfigurerad för den. Stoppa den servern eller prova `t3 update`. Om den äldre startaren inte kan uppdatera kör du `t3 service uninstall` och installerar eventuellt om med `t3 service install` från ett aktuellt CLI. Använd `npx t3@latest` om `t3` saknas eller är inaktuellt, och skicka med `--base-dir` med tjänstens T3-hemkatalog till varje kommando. Öppna sedan T3 Code igen. Du kan också ange en separat T3CODE_HOME och parkoppla med servern som körs.",
+  "f8a451b31416092a": [
+    "T3 Codes bakgrundstjänst använder den här T3-hemkatalogen (PID ",
+    ["pid"],
+    ", port ",
+    ["port"],
+    ", version ",
+    ["version"],
+    "). Stoppa den med `t3 service uninstall`, med `--base-dir` satt till den här T3-hemkatalogen, och öppna T3 Code igen. Du kan också ange en separat T3CODE_HOME och parkoppla med servern som körs."
+  ],
+  "d330689bf4d09b3c": [
+    "T3 Codes bakgrundstjänst använder den här T3-hemkatalogen (PID ",
+    ["pid"],
+    ", port ",
+    ["port"],
+    "). Stoppa den med `t3 service uninstall`, med `--base-dir` satt till den här T3-hemkatalogen, och öppna T3 Code igen. Du kan också ange en separat T3CODE_HOME och parkoppla med servern som körs."
+  ],
+  "57a607f86f2e172e": [
+    "En annan T3 Code-server (till exempel `t3 serve` eller en som startats över SSH) använder den här T3-hemkatalogen (PID ",
+    ["pid"],
+    ", port ",
+    ["port"],
+    ", version ",
+    ["version"],
+    "). Om en T3 Code-app på en annan dator startade den över SSH startar den appen om den: ta bort eller koppla från SSH-miljön där, eller avsluta appen. Stoppa sedan servern och öppna T3 Code igen. Du kan också ange en separat T3CODE_HOME och parkoppla med servern som körs."
+  ],
+  "ced465c680b76749": [
+    "En annan T3 Code-server (till exempel `t3 serve` eller en som startats över SSH) använder den här T3-hemkatalogen (PID ",
+    ["pid"],
+    ", port ",
+    ["port"],
+    "). Om en T3 Code-app på en annan dator startade den över SSH startar den appen om den: ta bort eller koppla från SSH-miljön där, eller avsluta appen. Stoppa sedan servern och öppna T3 Code igen. Du kan också ange en separat T3CODE_HOME och parkoppla med servern som körs."
+  ],
+  "8d0e24a49eef1cd1": "Kontrollera utvecklingsservern och försök igen.",
+  "84da4a267b180590": "Bygg webbappen till den här mappen. Fönstret laddas om när index.html dyker upp.",
+  "248cca9d2ff58753": "Eget gränssnitt är inte tillgängligt",
+  "54aa046892677e0e": "Försök igen",
+  "986a47a9a75b3176": "Använd det medföljande gränssnittet",
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
   "90ccaf218f2b1927": "Konfigurera skärminspelning",
   "bec9cd92b8557fb9": "Konfigurera hjälpmedel",
   "b4083a48aa3b4572": "Konfigurera Full skivåtkomst",
@@ -76,8 +127,16 @@
   "b99b41c2bbd45a69": "Blockera",
   "50f30c68d9047924": [["origin"], " vill veta var du befinner dig"],
   "d2531b5fc19c58b3": [["origin"], " vill se text och bilder som kopierats till urklipp"],
+<<<<<<< HEAD
   "e65bbe9fcd576a10": "OK",
   "50bef036365e5728": "Allow Tess in System Settings › Privacy & Security, then restart Tess.",
+=======
+  "3e5d36d1fd7f2bf4": "Tillåt T3 Code i Systeminställningar › Integritet och säkerhet och starta sedan om T3 Code.",
+  "3dc72d36f773ee32": "Lämna",
+  "21da1557b49dac2b": "Stanna",
+  "91e43e48467582a4": "Vill du lämna den här sidan?",
+  "024cc23f99870bbd": "Ändringar du har gjort kanske inte sparas.",
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
   "2605288cfd106cc8": ["Förhandsvisning · ", ["title"]],
   "5fc83e63e028cfed": "Förhandsvisning i webbläsaren",
   "9a977b37cce7d9ea": "Namnlös lösenordsnyckel",
@@ -145,6 +204,10 @@
   "cc423ba542c74378": "Läs in igen",
   "f3ff0e3448460f67": "Tvinga omladdning",
   "27887a295c8c4ffa": "Växla utvecklarverktyg",
+  "dd0d11e600a7b1c0": "Använd anpassat gränssnitt…",
+  "2460235e5d97a094": "Det sparade gränssnittet är inte tillgängligt",
+  "65b878f79a7dbd5a": "Återställ standardgränssnittet",
+  "0ab7f3c4b5dc0f32": "Återställ det inbyggda gränssnittet",
   "3f9808d216329e7f": "Verklig storlek",
   "02adc8412a6aa3bf": "Zooma in",
   "5cba23e34a00dd4f": "Zooma ut",
@@ -154,6 +217,20 @@
   "e70c04e71faf3b55": "Zooma",
   "212f81a832f97856": "Lägg alla överst",
   "b6cdad5a66a21f36": "Hjälp",
+  "cfbdf75fdb0c8102": "Anpassat gränssnitt",
+  "a2177e063575e325": "T3 Code läser in gränssnittet vid start. Du kan byta tillbaka när som helst via Visa.",
+  "8186594f19285dea": "Utvecklingsserverns URL eller byggmapp",
+  "d0e24bc088b596e9": "Bläddra…",
+  "823f1de841139edb": "Använd bara kod du litar på.",
+  "bcc8af7701664bbc": "Gränssnittet och framtida ändringar kan komma åt dina anslutna miljöer och köra kommandon med dina behörigheter.",
+  "913be9aaf7c9ef7c": "Använd på egen risk. T3 Tools har begränsat ansvar.",
+  "5b9857a9cd0e7a6f": "Användarvillkor",
+  "da5fddb339325f89": "Guide till anpassade gränssnitt",
+  "cb27bf7770f47446": "Lita på och använd",
+  "0b5b18ce5695dd0c": "Gränssnittsserverns identitet har ändrats",
+  "15966797423d9820": "Litar du på den här gränssnittsservern?",
+  "b98a6454af6f04d4": "Med okrypterad HTTP kan andra se din kod och trafiken vid direktuppdateringar. Använd HTTPS eller Tailscale i delade nätverk.",
+  "4a406815f8830c75": "Jämför fingeravtrycket med det som visas i serverns terminal. Fortsätt bara om de stämmer överens och du litar på nätverket.",
   "45e4a6de6b15817b": "Inga förslag",
   "65f3b974446a77d7": "Kopiera länk",
   "699e785bd8e7ccee": "Kopiera e-postadress",

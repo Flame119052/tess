@@ -2,6 +2,7 @@ import type { ServerSelfUpdateOutcome } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Cause from "effect/Cause";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -12,9 +13,12 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import packageJson from "../../package.json" with { type: "json" };
+import { boundServiceLog, SERVICE_LOG_CHECK_INTERVAL_MS } from "../serviceLauncher.ts";
+import { bootServiceUnitPath } from "./bootService.ts";
 import {
   generatedWindowsShimTarget,
   isVersionExecutable,
+  launcherOwnsVersionsDir,
   pinnedRuntimePaths,
   preferTessRuntime,
   pinnedRuntimeVersionsDir,
@@ -25,6 +29,8 @@ import {
   decodeServiceLauncherContext,
   decodeServiceLauncherParentMessage,
   SERVICE_LAUNCHER_CONTEXT_ENV,
+  SERVICE_UNIT_ENV,
+  serviceUnitLogPathOf,
   type ServiceLauncherChildMessage,
   type ServiceLauncherParentMessage,
   type SupportedLauncherProtocol,
@@ -239,12 +245,25 @@ export const repointLaunchers = Effect.fn("cloud.service_launcher_client.repoint
     const realVersionsDir = yield* fs
       .realPath(versionsDir)
       .pipe(Effect.orElseSucceed(() => versionsDir));
+<<<<<<< HEAD
     const target = yield* preferTessRuntime(
       fs,
       path,
       pinnedRuntimePaths(path, input.baseDir, input.targetVersion, platform),
       platform,
     );
+=======
+    // The service does not see the installer's bin dir or PATH; the installer records its launcher.
+    const recorded = yield* fs
+      .readFileString(path.join(path.dirname(versionsDir), "launchers"))
+      .pipe(Effect.orElseSucceed(() => ""));
+    for (const launcher of recorded.split(/\r?\n/)) {
+      if (path.isAbsolute(launcher) && path.basename(launcher) === "t3") {
+        candidates.add(path.resolve(launcher));
+      }
+    }
+    const target = pinnedRuntimePaths(path, input.baseDir, input.targetVersion, platform);
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
     for (const launchedAs of candidates) {
       yield* Effect.scoped(
         Effect.gen(function* () {
@@ -262,9 +281,20 @@ export const repointLaunchers = Effect.fn("cloud.service_launcher_client.repoint
             ? path.resolve(path.dirname(launchedAs), linkTarget.value)
             : yield* readPosixLauncherTarget(launchedAs);
           if (current === undefined) return;
+<<<<<<< HEAD
           if (
             !isVersionExecutable(path, versionsDir, current) &&
             !isVersionExecutable(path, realVersionsDir, current)
+=======
+          // The installer may have reached the same T3 home through a symlink.
+          if (
+            !launcherOwnsVersionsDir(path, versionsDir, current) &&
+            !launcherOwnsVersionsDir(
+              path,
+              realVersionsDir,
+              yield* fs.realPath(current).pipe(Effect.orElseSucceed(() => current)),
+            )
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
           )
             return;
           yield* writePosixLauncher({
@@ -303,6 +333,35 @@ export const awaitServiceLauncherStop = Effect.fn("cloud.service_launcher_client
   },
 );
 
+/**
+ * A protocol-3 launcher predates the launcher's 10 MiB log cap, and a remote update never
+ * replaces it, so the server caps the log that launchd or systemd appends to. Caps it once,
+ * then every 10 minutes for the rest of the scope.
+ */
+export const capLegacyLauncherLog = Effect.fn(
+  "cloud.service_launcher_client.cap_legacy_launcher_log",
+)(function* () {
+  // Only a server the service manager started; tests and manual launches leave the unit alone.
+  const unitName = (yield* HostProcess.Environment)[SERVICE_UNIT_ENV]?.trim();
+  if (!unitName) return;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const defaultUnitPath = yield* bootServiceUnitPath();
+  if (defaultUnitPath === undefined) return;
+  const unitPath = path.join(path.dirname(defaultUnitPath), path.basename(unitName));
+  const contents = yield* fs.readFileString(unitPath).pipe(Effect.option);
+  // A Windows task passes its log to the launcher as a flag, so it has no path here.
+  const logPath = Option.isSome(contents) ? serviceUnitLogPathOf(contents.value) : undefined;
+  if (logPath === undefined) return;
+  const cap = Effect.promise(() => boundServiceLog(logPath));
+  yield* cap;
+  yield* cap.pipe(
+    Effect.delay(Duration.millis(SERVICE_LOG_CHECK_INTERVAL_MS)),
+    Effect.forever,
+    Effect.forkScoped,
+  );
+});
+
 export const make = Effect.fn("cloud.service_launcher_client.make")(function* (options?: {
   readonly currentVersion?: string;
 }) {
@@ -313,6 +372,7 @@ export const make = Effect.fn("cloud.service_launcher_client.make")(function* (o
   const environment = yield* HostProcess.Environment;
   const platform = yield* HostProcess.Platform;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  if (context?.protocol === 3) yield* Effect.forkScoped(capLegacyLauncherLog());
   // The launcher that commits a remote update is the old one; its reload after commit
   // keeps oomd's watch only if the policy is mirrored before it.
   const keepOomdWatch =

@@ -590,6 +590,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
               yield* setRunningMessage("Checking for the latest version");
             }
 
+<<<<<<< HEAD
             const manifest = yield* manifestService.current;
             // Check compatibility against what an unpinned command would install now.
             const candidateVersion =
@@ -608,6 +609,34 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
               candidateVersion,
             );
             const selfUpdateAction = fresh.selfUpdate;
+=======
+            const resolveCandidate = Effect.gen(function* () {
+              // Check compatibility against what an unpinned command would install now.
+              const candidateVersion =
+                targetVersion ??
+                (yield* invalidateLatestProviderVersion(fresh).pipe(
+                  Effect.andThen(resolveLatestProviderVersion(fresh)),
+                  Effect.provideService(HttpClient.HttpClient, httpClient),
+                  Effect.provideService(
+                    ProviderLatestVersions.ProviderLatestVersions,
+                    latestVersions,
+                  ),
+                ));
+              const manifest = yield* manifestService.current;
+              const advisory = ModelManifest.providerCompatibility(
+                manifest,
+                provider,
+                candidateVersion,
+              );
+              const unverifiedLatest =
+                targetVersion === undefined &&
+                fresh.requireVerifiedLatestVersion === true &&
+                candidateVersion === null;
+              return { candidateVersion, advisory, unverifiedLatest };
+            });
+
+            const { candidateVersion, advisory, unverifiedLatest } = yield* resolveCandidate;
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
             const command =
               selfUpdateAction !== undefined
                 ? null
@@ -625,6 +654,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                 ? !command ||
                   advisory?.recommendedVersion !== targetVersion ||
                   advisory.status !== "supported"
+<<<<<<< HEAD
                 : latestNotProvenSupported ||
                   advisory?.status === "broken" ||
                   advisory?.status === "unsupported";
@@ -633,6 +663,12 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
               rejected ||
               (!command && selfUpdateAction === undefined && managedUpdate === undefined)
             ) {
+=======
+                : unverifiedLatest ||
+                  advisory?.status === "broken" ||
+                  advisory?.status === "unsupported";
+            if (rejected || (!command && !managedUpdate)) {
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
               return yield* finish(
                 makeUpdateState({
                   status: "failed",
@@ -641,11 +677,17 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                   message:
                     targetVersion !== undefined
                       ? "This version is no longer recommended or this installer cannot install a specific version. Refresh provider settings."
+<<<<<<< HEAD
                       : latestNotProvenSupported
                         ? candidateVersion === null
                           ? "Could not check the latest provider version. Try the update again when the provider version lookup works."
                           : "The latest provider version is not confirmed compatible with this Tess release. Review provider settings."
                         : "The latest provider version is incompatible with this Tess release. Review provider settings.",
+=======
+                      : unverifiedLatest
+                        ? "Could not verify the latest provider version. Check the network connection and try again."
+                        : "The latest provider version is incompatible with this T3 Code release. Review provider settings.",
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
                 }),
               );
             }
@@ -686,12 +728,18 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
               }
             }
 
+<<<<<<< HEAD
             const result = yield* command || selfUpdateAction
+=======
+            let postDrainFailure: string | null = null;
+            const result = yield* command
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
               ? setRunningMessage("Waiting for running provider work to finish.").pipe(
                   Effect.andThen(instancesSharingInstallation(instanceId, provider, lockKey)),
                   Effect.flatMap((sharingInstances) =>
                     installationGate.update(
                       sharingInstances,
+<<<<<<< HEAD
                       setRunningMessage(`Running ${describe ?? "the provider update"}`).pipe(
                         Effect.andThen(
                           selfUpdateAction !== undefined
@@ -699,6 +747,49 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                             : runMaintenanceCommand(command!, setRunningMessage),
                         ),
                       ),
+=======
+                      Effect.gen(function* () {
+                        // The drain can take minutes; recheck ownership before running the command.
+                        const current =
+                          yield* providerRegistry.getProviderMaintenanceCapabilitiesForInstance(
+                            instanceId,
+                            provider,
+                            { fresh: true },
+                          );
+                        if (
+                          updateLockKey(current) !== lockKey ||
+                          installationTargetKey(provider, current) !==
+                            installationTargetKey(provider, fresh)
+                        ) {
+                          postDrainFailure =
+                            "Provider installation changed. Refresh and try again.";
+                          return MANAGED_UPDATE_SUCCEEDED;
+                        }
+                        if (
+                          targetVersion === undefined &&
+                          fresh.requireVerifiedLatestVersion === true
+                        ) {
+                          yield* setRunningMessage("Checking for the latest version");
+                          const rechecked = yield* resolveCandidate;
+                          if (rechecked.unverifiedLatest) {
+                            postDrainFailure =
+                              "Could not verify the latest provider version. Check the network connection and try again.";
+                            return MANAGED_UPDATE_SUCCEEDED;
+                          }
+                          if (
+                            rechecked.advisory?.status === "broken" ||
+                            rechecked.advisory?.status === "unsupported"
+                          ) {
+                            postDrainFailure =
+                              "The latest provider version is incompatible with this T3 Code release. Review provider settings.";
+                            return MANAGED_UPDATE_SUCCEEDED;
+                          }
+                        }
+                        yield* providerRegistry.prepareUpdate(sharingInstances);
+                        yield* setRunningMessage(`Running ${describeCommand(command)}`);
+                        return yield* runMaintenanceCommand(command, setRunningMessage);
+                      }),
+>>>>>>> d32cf83a4d97e70252a30e8b0961bb78d2ae2159
                     ),
                   ),
                 )
@@ -707,6 +798,16 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                   Effect.as(MANAGED_UPDATE_SUCCEEDED),
                 );
             const finishedAt = yield* nowIso;
+            if (postDrainFailure !== null) {
+              return yield* finish(
+                makeUpdateState({
+                  status: "failed",
+                  startedAt,
+                  finishedAt,
+                  message: postDrainFailure,
+                }),
+              );
+            }
             if (result.exitCode !== 0) {
               yield* Effect.logWarning("Provider update command failed", {
                 provider,
