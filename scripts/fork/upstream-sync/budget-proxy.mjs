@@ -1,51 +1,267 @@
-import http from 'node:http';
-import { writeFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import http from "node:http";
+import { realpathSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
-// https://developers.openai.com/api/docs/models/gpt-6.1-terra
-export function cost(usage) {
-  const input = usage.input_tokens;
-  const output = usage.output_tokens;
-  const cached = usage.input_tokens_details?.cached_tokens ?? 0;
-  const writes = usage.input_tokens_details?.cache_write_tokens ?? 0;
-  if (![input, output, cached, writes].every(Number.isSafeInteger) || input < 0 || output < 0 || cached < 0 || cached > input || writes < 0 || writes > input) return null;
-  const long = input > 272000;
-  return ((input - cached) * (long ? 2 : 1) + cached * (long ? 0.1 : 0.05) + writes * (long ? 5 : 2.5) + output * (long ? 7.5 : 5)) / 1e6;
+export const CAP_USD = 80;
+const GEMINI_RATES = {
+  "gemini-4-carbon": [4, 20],
+  "gemini-4-hydrogen": [1.5, 7.5],
+  "gemini-4-neon": [3, 15],
+};
+
+export function routeFor(env) {
+  const provider = env.SYNC_PROVIDER || "gemini";
+  const gemini = provider === "gemini";
+  const model = env.SYNC_MODEL || (gemini ? "gemini-4-carbon" : "");
+  const modelId = gemini ? /^[\w-]+$/ : /^[\w.-]+(?:\/[\w.-]+)*$/;
+  if (!modelId.test(model)) throw new Error("Set SYNC_MODEL to an API model ID.");
+
+  let url;
+  switch (provider) {
+    case "gemini":
+      url = new URL(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`,
+      );
+      break;
+    case "opencode":
+      url = new URL("https://opencode.ai/inference/openai/v1/chat/completions");
+      break;
+    case "openai-compatible":
+      url = new URL(
+        `${(env.SYNC_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, "")}/chat/completions`,
+      );
+      break;
+    default:
+      throw new Error("SYNC_PROVIDER must be gemini, opencode, or openai-compatible.");
+  }
+  if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    (url.search && !gemini) ||
+    url.hash
+  ) {
+    throw new Error("Inference requires an HTTPS API endpoint without embedded credentials.");
+  }
+
+  const rates = gemini && Object.hasOwn(GEMINI_RATES, model) ? GEMINI_RATES[model] : undefined;
+  const inputRate = rates?.[0] ?? Number(env.SYNC_INPUT_USD_PER_MILLION);
+  const outputRate = rates?.[1] ?? Number(env.SYNC_OUTPUT_USD_PER_MILLION);
+  const context = rates ? 1_048_576 : Number(env.SYNC_CONTEXT_TOKENS);
+  if (
+    ![inputRate, outputRate].every((rate) => Number.isFinite(rate) && rate > 0) ||
+    !Number.isSafeInteger(context) ||
+    context < 16_384 ||
+    context > 2_000_000
+  ) {
+    throw new Error(
+      "Set positive input/output token prices and the provider's model context limit.",
+    );
+  }
+
+  return {
+    gemini,
+    model,
+    url,
+    inputRate,
+    outputRate,
+    context,
+    outputLimit: Math.min(16_384, Math.floor(context / 2)),
+    reservedOutput: gemini ? context : Math.min(16_384, Math.floor(context / 2)),
+    path: gemini ? `/v1/models/${model}:streamGenerateContent?alt=sse` : "/v1/chat/completions",
+  };
 }
 
-async function main() {
-  const key = process.env.OPENAI_API_KEY;
-  if (!key || !process.env.BUDGET_STATE) throw new Error('Missing proxy configuration');
-  let spend = 0;
-  let tripped = false;
-  const save = () => writeFileSync(process.env.BUDGET_STATE, JSON.stringify({ spend, tripped }));
-  save();
-  http.createServer(async (req, res) => {
-    const fail = (status, message) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { message, type: 'budget_proxy_error' } })); };
-    if (req.method !== 'POST' || req.url !== '/v1/responses') return fail(403, 'Only the Responses API is allowed');
-    if (spend >= 80 || tripped) { tripped = true; save(); return fail(429, 'Budget exhausted: $80 reached'); }
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const body = Buffer.concat(chunks);
-    let payload;
-    try { payload = JSON.parse(body); } catch { return fail(400, 'Invalid JSON'); }
-    if (payload.model !== 'gpt-6.1-terra' || payload.background || (payload.service_tier && payload.service_tier !== 'default') || payload.prompt_cache_retention || (payload.tools ?? []).some(t => t.type !== 'function')) return fail(403, 'Unsupported model or billable option');
+export function upperBound(route) {
+  if (route.gemini) return (route.context * Math.max(route.inputRate, route.outputRate)) / 1e6;
+  return (route.context * route.inputRate + route.reservedOutput * route.outputRate) / 1e6;
+}
+
+function providerRequest(route, payload) {
+  if (route.gemini) {
+    const { contents, systemInstruction, tools, toolConfig, generationConfig } = payload;
+    if (
+      !Array.isArray(contents) ||
+      tools?.some((tool) => Object.keys(tool).some((type) => type !== "functionDeclarations"))
+    ) {
+      throw new Error("Unsupported Gemini request.");
+    }
+    return {
+      contents,
+      systemInstruction,
+      tools,
+      toolConfig,
+      generationConfig: {
+        maxOutputTokens: route.outputLimit,
+        thinkingConfig: generationConfig?.thinkingConfig,
+      },
+    };
+  }
+  const { model, messages, tools, tool_choice, reasoning_effort } = payload;
+  if (
+    model !== route.model ||
+    !Array.isArray(messages) ||
+    tools?.some((tool) => tool.type !== "function")
+  ) {
+    throw new Error("Unsupported Chat Completions request.");
+  }
+  const maxTokensField =
+    route.url.hostname === "api.openai.com" ? "max_completion_tokens" : "max_tokens";
+  return {
+    model,
+    messages,
+    tools,
+    tool_choice,
+    reasoning_effort,
+    stream: true,
+    stream_options: { include_usage: true },
+    [maxTokensField]: route.outputLimit,
+  };
+}
+
+export function measuredCost(route, events) {
+  let input;
+  let output;
+  for (const line of events.split("\n")) {
+    if (!line.startsWith("data:") || line.trim() === "data: [DONE]") continue;
+    const event = JSON.parse(line.slice(5));
+    if (event.error) return null;
+    if (route.gemini && event.usageMetadata) {
+      input = event.usageMetadata.promptTokenCount;
+      output = event.usageMetadata.totalTokenCount - input;
+    } else if (!route.gemini && event.usage) {
+      input = event.usage.prompt_tokens;
+      output = event.usage.completion_tokens;
+    }
+  }
+  if (
+    ![input, output].every((count) => Number.isSafeInteger(count) && count >= 0) ||
+    input > route.context ||
+    output > route.reservedOutput ||
+    (route.gemini && input + output > route.context)
+  ) {
+    return null;
+  }
+  return (input * route.inputRate + output * route.outputRate) / 1e6;
+}
+
+export function createProxy({ route, key, save, fetchUpstream = fetch, cap = CAP_USD }) {
+  const reservation = upperBound(route);
+  const state = { spend: 0, failure: null };
+  let inFlight = 0;
+  save(state);
+
+  return http.createServer(async (req, res) => {
+    const reject = (status, message) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message } }));
+    };
+    const stop = (message) => {
+      state.failure = message;
+      save(state);
+    };
+    if (req.method !== "POST" || req.url !== route.path)
+      return reject(404, "Unknown inference route.");
+    if (state.failure) return reject(400, state.failure);
+    if (state.spend + (inFlight + 1) * reservation > cap) {
+      stop(`Inference stopped at the $${cap} per-run cap before starting another request.`);
+      return reject(400, state.failure);
+    }
+
+    inFlight++;
     try {
-      const upstream = await fetch('https://api.openai.com/v1/responses', { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body });
-      res.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') ?? 'application/json' });
-      const data = [];
-      for await (const chunk of upstream.body ?? []) { const b = Buffer.from(chunk); res.write(b); data.push(b); }
-      const contents = Buffer.concat(data).toString('utf8');
-      let usage;
-      if (payload.stream) {
-        for (const line of contents.split(/\r?\n/)) if (line.startsWith('data: ')) { try { const event = JSON.parse(line.slice(6)); if (event.type === 'response.completed' || event.type === 'response.incomplete' || event.type === 'response.failed') usage = event.response?.usage; } catch {} }
-      } else { try { usage = JSON.parse(contents).usage; } catch {} }
-      const amount = cost(usage ?? {});
-      if (amount === null && upstream.ok) tripped = true;
-      else if (amount !== null) spend += amount;
-      if (spend >= 80) tripped = true;
-      save(); res.end();
-    } catch { tripped = true; save(); if (!res.headersSent) fail(502, 'Upstream request failed; usage unknown'); else res.destroy(); }
-  }).listen(8789, '127.0.0.1');
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > 8 * 1024 * 1024) throw new Error("Request too large");
+        chunks.push(chunk);
+      }
+      const payload = providerRequest(route, JSON.parse(Buffer.concat(chunks)));
+      const upstream = await fetchUpstream(route.url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(route.gemini ? { "x-goog-api-key": key } : { authorization: `Bearer ${key}` }),
+        },
+        body: JSON.stringify(payload),
+        redirect: "error",
+        signal: AbortSignal.timeout(300_000),
+      });
+      if (!upstream.ok || !upstream.headers.get("content-type")?.includes("text/event-stream")) {
+        state.spend += reservation;
+        stop(
+          `Inference provider returned HTTP ${upstream.status} without a usage stream. Check the selected model and API key.`,
+        );
+        await upstream.body?.cancel();
+        return reject(400, state.failure);
+      }
+
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const events = [];
+      for await (const chunk of upstream.body) {
+        events.push(Buffer.from(chunk));
+        res.write(chunk);
+      }
+      const amount = measuredCost(route, Buffer.concat(events).toString("utf8"));
+      state.spend += amount ?? reservation;
+      if (amount === null)
+        stop("The provider did not report usable token counts. Inference stopped.");
+      else save(state);
+      res.end();
+    } catch {
+      state.spend += reservation;
+      stop("Inference was interrupted or returned an unsupported response. Usage is unknown.");
+      if (res.headersSent) res.destroy();
+      else reject(400, state.failure);
+    } finally {
+      inFlight--;
+    }
+  });
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
+
+async function main(dir) {
+  const route = routeFor(process.env);
+  const key = process.env.SYNC_API_KEY;
+  if (!key) throw new Error("Add the SYNC_API_KEY Actions secret.");
+  if (upperBound(route) > CAP_USD)
+    throw new Error("The model cannot fit a request under the run cap.");
+  const server = createProxy({
+    route,
+    key,
+    save: (state) => writeFileSync(join(dir, "budget.json"), JSON.stringify(state)),
+  });
+  server.listen(0, "127.0.0.1", () => {
+    const config = {
+      autoupdate: false,
+      share: "disabled",
+      enabled_providers: ["sync"],
+      permission: { "*": "deny", read: "allow", glob: "allow", grep: "allow", edit: "allow" },
+      provider: {
+        sync: {
+          npm: route.gemini ? "@ai-sdk/google" : "@ai-sdk/openai-compatible",
+          name: "Upstream sync",
+          options: {
+            baseURL: `http://127.0.0.1:${server.address().port}/v1`,
+            apiKey: "local-proxy",
+          },
+          models: {
+            [route.model]: {
+              name: route.model,
+              tool_call: true,
+              limit: { context: route.context, output: route.outputLimit },
+            },
+          },
+        },
+      },
+    };
+    writeFileSync(join(dir, "model"), route.model);
+    writeFileSync(join(dir, "agent-config.tmp"), JSON.stringify(config));
+    renameSync(join(dir, "agent-config.tmp"), join(dir, "agent-config.json"));
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  await main(process.argv[2]);
+}

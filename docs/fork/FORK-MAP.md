@@ -1,0 +1,126 @@
+# What Tess keeps from the fork
+
+Use this policy when bringing upstream changes into Tess. Keep Tess features and fixes, and carry
+over upstream improvements that fit. In shared files, merge the relevant parts of both changes.
+If a change has both a portable part and a dependency on something below, adapt the portable part.
+Stop if the right resolution is unclear.
+
+- **T3 Connect** was removed, including the hosted control plane, Clerk sign-in, passkeys, guest
+  link creation, relay tunneling, and cloud draft archival. Keep LAN and Tailscale routes, SSH,
+  local pairing, peer links, MCP OAuth, and self-update. Keep decoding and cleanup for old saved
+  state and credentials. See [the Connect removal notes](README.md#t3-connect-is-deleted-not-switched-off).
+- **Distribution and CI** belong to Tess. Keep the fork's Nightly release, update feed, package
+  identities, brand assets, CLI name `tess`, and local `tess-ship` setup. The fork uses regular CI
+  and Windows tests. Upstream deployments, release trains, previews, store builds, marketing and
+  hosted docs, the separate Nitro mobile app, the shared task cache, and contribution bots
+  were removed. Tess still carries the existing mobile app and its shared client code.
+- **Upstream feedback and npm publishing** were removed. Keep the fork's support guidance,
+  launcher, service commands, and release-based updates.
+
+## Paths kept at the Tess base
+
+The workflow reads these Git pathspecs before checking for unresolved conflicts. A path absent in
+Tess stays absent even when Git would apply the upstream change cleanly. Mixed implementation
+files outside this list still get ordinary three-way merges.
+
+<!-- sync-paths:start -->
+
+```text
+:(glob).github/workflows/**
+:(exclude).github/workflows/ci.yml
+:(exclude).github/workflows/windows-tests.yml
+.github/VOUCHED.td
+.github/TRIAGE_EXEMPTIONS.td
+.github/triage
+.github/ISSUE_TEMPLATE
+.github/pull_request_template.md
+.agents/skills/contribution-triage
+.github/actions/record-build-tag
+.github/actions/eas-local-build
+:(glob).github/scripts/*release*
+:(glob).github/scripts/*relay*
+:(glob).github/scripts/*preview*
+:(glob).github/scripts/*vouch*
+:(glob).github/scripts/asc-*
+.github/scripts/mirror-play-apk.cjs
+.github/scripts/pr-limits.cjs
+.github/scripts/test-delta.cjs
+.github/scripts/thread-transfer-report.cjs
+.github/scripts/thread-transfer-report.test.cjs
+.github/scripts/vercel-deployment-output.test.cjs
+.github/scripts/workflow-credentials.test.cjs
+apps/docs
+apps/marketing
+apps/mobile-nitro
+apps/web/vercel.ts
+infra/relay
+infra/task-cache
+.task-cache.json
+:(glob)patches/*alchemy*
+:(glob)patches/*clerk*
+:(glob)patches/nitro-ui-*
+:(glob)apps/desktop/src/**/[Cc]lerk*
+:(glob)apps/desktop/src/**/DesktopClerk*
+apps/mobile/clerk-theme.json
+:(glob)apps/mobile/src/features/agent-awareness/remoteRegistration*
+apps/mobile/src/features/cloud
+apps/mobile/src/lib/HostRequestsSection.tsx
+apps/mobile/src/features/connection/CloudEnvironmentRows.tsx
+:(glob)apps/mobile/src/features/connection/ConnectDeviceApproval*
+:(glob)apps/mobile/src/features/connection/connectDeviceApproval*
+apps/mobile/src/state/relay.ts
+:(glob)apps/server/src/cli/connect.*
+apps/server/src/cli/triage.ts
+:(glob)apps/server/src/**/connectDevice*
+:(glob)apps/server/src/cloud/CloudLink*
+:(glob)apps/server/src/cloud/ConnectReachability*
+:(glob)apps/server/src/cloud/ManagedEndpointRuntime*
+:(glob)apps/server/src/cloud/RelayClientLedger*
+:(glob)apps/server/src/cloud/managedTunnelStartup*
+:(glob)apps/server/src/cloud/relay*
+apps/server/src/cloud/cliAuthHtml.ts
+apps/server/src/cloud/config.ts
+apps/server/src/cloud/http.test.ts
+apps/server/src/guest
+apps/server/src/relay
+apps/server/src/persistence/AuthConnectDevices.ts
+apps/server/src/feedback
+apps/server/src/mcp/toolkits/feedback
+:(glob)apps/server/src/cli/feedback*
+apps/web/src/cloud
+apps/web/src/components/clerk
+apps/web/src/components/cloud
+apps/web/src/components/ConnectDeviceApprovalCoordinator.tsx
+packages/client-runtime/src/relay
+:(glob)packages/client-runtime/src/**/relayDiscovery*
+:(glob)packages/client-runtime/src/**/connectMcpApproval*
+:(glob)packages/client-runtime/src/**/connectDeviceNotices*
+packages/client-runtime/src/feedbackRequest.ts
+packages/contracts/src/agentFeedback.ts
+packages/contracts/src/relay.ts
+packages/contracts/src/relayClient.ts
+:(glob)packages/shared/src/connectAuth*
+:(glob)packages/shared/src/relayAuth*
+:(glob)packages/shared/src/relayClient*
+:(glob)packages/shared/src/relayJwt*
+:(glob)packages/shared/src/relaySigning*
+:(glob)packages/shared/src/relayTracing*
+:(glob)packages/shared/src/relayUrl*
+scripts/npm-launcher
+:(glob)scripts/build-npm-launcher*
+:(glob)scripts/generate-release-notes*
+:(glob)scripts/notify-discord-release*
+:(glob)scripts/resolve-previous-release-tag*
+scripts/aur-release.test.ts
+scripts/metrics
+evals/workflow-authoring
+evals/test-signal
+evals/voice-cleanup
+evals/thread-titles
+evals/mcp-tool-use/cases/agent-feedback.ndjson
+docs/internals/06_t3-connect.md
+docs/fork
+scripts/fork
+```
+
+<!-- sync-paths:end -->
