@@ -187,22 +187,48 @@ export const makePeerAutoLink = (deps: {
       );
   });
 
-  const recordOutbox = (member: EnvironmentId, next: EnvironmentId, message: string) =>
-    DateTime.now.pipe(
-      Effect.flatMap(
-        (now) =>
-          sql`
-          INSERT INTO peer_auto_link_outbox (
-            member_environment_id, new_environment_id, attempts, last_error, updated_at
-          ) VALUES (${member}, ${next}, 1, ${message.slice(0, 200)}, ${DateTime.formatIso(now)})
-          ON CONFLICT (member_environment_id, new_environment_id) DO UPDATE SET
-            attempts = peer_auto_link_outbox.attempts + 1,
-            last_error = excluded.last_error,
-            updated_at = excluded.updated_at
-        `,
-      ),
-      Effect.ignoreCause({ log: true }),
-    );
+  /** Attempts before an owed introduction is left skipped instead of retried. */
+  const MAX_OUTBOX_ATTEMPTS = 8;
+  /** The delay before the next try doubles from a minute up to an hour. */
+  const backoffMinutes = (attempts: number) => Math.min(60, 2 ** Math.max(0, attempts - 1));
+
+  const recordOutbox = Effect.fn("PeerAutoLink.recordOutbox")(function* (
+    member: EnvironmentId,
+    next: EnvironmentId,
+    message: string,
+    fresh = false,
+  ) {
+    yield* Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const existing = yield* sql<{ attempts: number; status: string }>`
+        SELECT attempts, status FROM peer_auto_link_outbox
+        WHERE member_environment_id = ${member} AND new_environment_id = ${next}
+      `.pipe(Effect.catchCause(() => Effect.succeed([])));
+      const row = existing[0];
+      const attempts =
+        fresh || row === undefined || row.status === "skipped" ? 1 : row.attempts + 1;
+      const skipped = attempts >= MAX_OUTBOX_ATTEMPTS;
+      const status = skipped ? "skipped" : "pending";
+      const nextAttemptAt = skipped
+        ? null
+        : DateTime.formatIso(DateTime.add(now, { minutes: backoffMinutes(attempts) }));
+      yield* sql`
+        INSERT INTO peer_auto_link_outbox (
+          member_environment_id, new_environment_id, attempts, last_error, updated_at,
+          status, next_attempt_at
+        ) VALUES (
+          ${member}, ${next}, ${attempts}, ${message.slice(0, 200)},
+          ${DateTime.formatIso(now)}, ${status}, ${nextAttemptAt}
+        )
+        ON CONFLICT (member_environment_id, new_environment_id) DO UPDATE SET
+          attempts = excluded.attempts,
+          last_error = excluded.last_error,
+          updated_at = excluded.updated_at,
+          status = excluded.status,
+          next_attempt_at = excluded.next_attempt_at
+      `;
+    }).pipe(Effect.ignoreCause({ log: true }));
+  });
 
   const clearOutbox = (member: EnvironmentId, next: EnvironmentId) =>
     sql`
@@ -230,6 +256,8 @@ export const makePeerAutoLink = (deps: {
     readonly member: PeerLink;
     readonly next: PeerLink;
     readonly self: PeerLink;
+    /** A fresh introduction restarts the backoff; a retry continues it. */
+    readonly fresh: boolean;
   }) {
     const { member, next, self } = input;
     const memberAccepts = yield* askPreflight(member, next, self);
@@ -245,6 +273,7 @@ export const makePeerAutoLink = (deps: {
           member.environmentId,
           next.environmentId,
           refusedMessage(memberAccepts.value.reason, member.label),
+          input.fresh,
         );
       }
       return;
@@ -262,6 +291,7 @@ export const makePeerAutoLink = (deps: {
           member.environmentId,
           next.environmentId,
           refusedMessage(nextAccepts.value.reason, next.label),
+          input.fresh,
         );
       }
       return;
@@ -297,6 +327,7 @@ export const makePeerAutoLink = (deps: {
           member.environmentId,
           next.environmentId,
           refusedMessage(first.reason, member.label),
+          input.fresh,
         );
       }
       return;
@@ -318,6 +349,7 @@ export const makePeerAutoLink = (deps: {
         member.environmentId,
         next.environmentId,
         refusedMessage(second.reason, next.label),
+        input.fresh,
       );
       return;
     }
@@ -358,9 +390,9 @@ export const makePeerAutoLink = (deps: {
         ) {
           continue;
         }
-        yield* introducePair({ member, next, self: selfLink }).pipe(
+        yield* introducePair({ member, next, self: selfLink, fresh: true }).pipe(
           Effect.catch((error: PeerLinkError) =>
-            recordOutbox(member.environmentId, next.environmentId, error.message),
+            recordOutbox(member.environmentId, next.environmentId, error.message, true),
           ),
         );
       }
@@ -373,8 +405,11 @@ export const makePeerAutoLink = (deps: {
 
   const retryPending: PeerAutoLink["retryPending"] = Effect.gen(function* () {
     if (!(yield* links.enabled) || !(yield* links.autoLinkEnabled)) return;
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
     const rows = yield* sql<{ member_environment_id: string; new_environment_id: string }>`
       SELECT member_environment_id, new_environment_id FROM peer_auto_link_outbox
+      WHERE status = 'pending'
+        AND (next_attempt_at IS NULL OR next_attempt_at <= ${nowIso})
     `.pipe(Effect.catchCause(() => Effect.succeed([])));
     if (rows.length === 0) return;
     const self = yield* deps.environment.getDescriptor;
@@ -406,7 +441,7 @@ export const makePeerAutoLink = (deps: {
         );
         continue;
       }
-      yield* introducePair({ member, next, self: selfLink }).pipe(
+      yield* introducePair({ member, next, self: selfLink, fresh: false }).pipe(
         Effect.catch((error: PeerLinkError) =>
           recordOutbox(member.environmentId, next.environmentId, error.message),
         ),

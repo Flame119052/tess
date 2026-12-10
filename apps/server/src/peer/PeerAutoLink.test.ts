@@ -3,10 +3,12 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { type EnvironmentId, type ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 import { Toolkit } from "effect/ai";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
@@ -162,6 +164,7 @@ it.effect("a member with automatic linking off is offered the machine once it tu
       expect(Option.isNone(yield* linked(next, member.descriptor.environmentId))).toBe(true);
 
       yield* member.settings.updateSettings({ autoLinkEnvironmentsEnabled: true });
+      yield* TestClock.adjust("2 minutes");
       yield* hub.links.retryAutoLinkOffers;
       expect(Option.isSome(yield* linked(member, next.descriptor.environmentId))).toBe(true);
       expect(Option.isSome(yield* linked(next, member.descriptor.environmentId))).toBe(true);
@@ -237,6 +240,74 @@ it.effect("unlinking a machine also revokes the session it holds here", () =>
       expect((yield* inbound(hub)).length).toBeGreaterThan(0);
       yield* hub.links.unlink(member.descriptor.environmentId);
       expect((yield* inbound(hub)).length).toBe(0);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest), Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect("a refusing member causes no mints, and its retries back off", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { hub, member, next } = yield* makeHubWithMember;
+      yield* member.settings.updateSettings({ autoLinkEnvironmentsEnabled: false });
+      const mintedOnNext = (yield* next.served.auth.listPairingLinks()).length;
+      const mintedOnMember = (yield* member.served.auth.listPairingLinks()).length;
+      const outboxRow = () =>
+        hub.sql<{ attempts: number; status: string }>`
+          SELECT attempts, status FROM peer_auto_link_outbox
+          WHERE member_environment_id = ${member.descriptor.environmentId}
+            AND new_environment_id = ${next.descriptor.environmentId}
+        `;
+      yield* hub.links.introduceAutoLinks(next.descriptor.environmentId);
+      expect((yield* next.served.auth.listPairingLinks()).length).toBe(mintedOnNext);
+      expect((yield* member.served.auth.listPairingLinks()).length).toBe(mintedOnMember);
+      expect(yield* outboxRow()).toMatchObject([{ attempts: 1, status: "pending" }]);
+
+      // Not due yet: a retry right away changes nothing and mints nothing.
+      yield* hub.links.retryAutoLinkOffers;
+      expect(yield* outboxRow()).toMatchObject([{ attempts: 1, status: "pending" }]);
+      expect((yield* next.served.auth.listPairingLinks()).length).toBe(mintedOnNext);
+
+      // Due after the backoff: one more refused try, still no mint.
+      yield* TestClock.adjust("2 minutes");
+      yield* hub.links.retryAutoLinkOffers;
+      expect(yield* outboxRow()).toMatchObject([{ attempts: 2, status: "pending" }]);
+      expect((yield* next.served.auth.listPairingLinks()).length).toBe(mintedOnNext);
+      expect((yield* member.served.auth.listPairingLinks()).length).toBe(mintedOnMember);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest), Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect("an introduction that keeps refusing is left skipped after the attempt cap", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { hub, member, next } = yield* makeHubWithMember;
+      yield* member.settings.updateSettings({ autoLinkEnvironmentsEnabled: false });
+      const past = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { minutes: 5 }));
+      yield* hub.sql`
+        INSERT INTO peer_auto_link_outbox (
+          member_environment_id, new_environment_id, attempts, last_error, updated_at,
+          status, next_attempt_at
+        ) VALUES (
+          ${member.descriptor.environmentId}, ${next.descriptor.environmentId}, 7,
+          'seeded', ${past}, 'pending', ${past}
+        )
+      `;
+      const mintedOnNext = (yield* next.served.auth.listPairingLinks()).length;
+      yield* hub.links.retryAutoLinkOffers;
+      const row = () =>
+        hub.sql<{ attempts: number; status: string }>`
+          SELECT attempts, status FROM peer_auto_link_outbox
+          WHERE member_environment_id = ${member.descriptor.environmentId}
+            AND new_environment_id = ${next.descriptor.environmentId}
+        `;
+      expect(yield* row()).toMatchObject([{ attempts: 8, status: "skipped" }]);
+
+      // Skipped is terminal: even long after, no retry and no mint.
+      yield* TestClock.adjust("2 hours");
+      yield* hub.links.retryAutoLinkOffers;
+      expect(yield* row()).toMatchObject([{ attempts: 8, status: "skipped" }]);
+      expect((yield* next.served.auth.listPairingLinks()).length).toBe(mintedOnNext);
+      expect(Option.isNone(yield* linked(member, next.descriptor.environmentId))).toBe(true);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest), Effect.provide(NodeCrypto.layer)),
 );
