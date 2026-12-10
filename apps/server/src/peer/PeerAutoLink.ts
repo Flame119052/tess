@@ -414,7 +414,15 @@ export const makePeerAutoLink = (deps: {
     if (rows.length === 0) return;
     const self = yield* deps.environment.getDescriptor;
     const now = yield* DateTime.now;
-    const stored = yield* links.storedLinks.pipe(Effect.catchCause(() => Effect.succeed([])));
+    // A failed read proves nothing about the links: leave every owed row
+    // exactly as it is rather than clearing introductions still owed.
+    const stored = yield* links.storedLinks.pipe(Effect.option);
+    if (Option.isNone(stored)) {
+      yield* Effect.logWarning(
+        "Automatic linking retries were skipped because the links could not be read.",
+      );
+      return;
+    }
     const selfLink: PeerLink = {
       environmentId: self.environmentId,
       label: self.label,
@@ -425,7 +433,7 @@ export const makePeerAutoLink = (deps: {
       lastReachedAt: null,
       lastError: null,
     };
-    const byId = new Map(stored.map((link) => [link.environmentId, link]));
+    const byId = new Map(stored.value.map((link) => [link.environmentId, link]));
     for (const row of rows) {
       const member = byId.get(EnvironmentId.make(row.member_environment_id));
       const next = byId.get(EnvironmentId.make(row.new_environment_id));

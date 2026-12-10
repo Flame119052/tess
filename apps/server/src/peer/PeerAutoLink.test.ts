@@ -352,3 +352,30 @@ it.effect("an automatic link never turns Linked environments on", () =>
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest), Effect.provide(NodeCrypto.layer)),
 );
+
+it.effect("a failed links read leaves owed introductions untouched", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { hub, member, next } = yield* makeHubWithMember;
+      const past = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { minutes: 5 }));
+      yield* hub.sql`
+        INSERT INTO peer_auto_link_outbox (
+          member_environment_id, new_environment_id, attempts, last_error, updated_at,
+          status, next_attempt_at
+        ) VALUES (
+          ${member.descriptor.environmentId}, ${next.descriptor.environmentId}, 3,
+          'seeded', ${past}, 'pending', ${past}
+        )
+      `;
+      yield* hub.sql`DROP TABLE peer_environment_links`;
+      yield* hub.links.retryAutoLinkOffers;
+      expect(
+        yield* hub.sql<{ attempts: number; status: string }>`
+          SELECT attempts, status FROM peer_auto_link_outbox
+          WHERE member_environment_id = ${member.descriptor.environmentId}
+            AND new_environment_id = ${next.descriptor.environmentId}
+        `,
+      ).toMatchObject([{ attempts: 3, status: "pending" }]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest), Effect.provide(NodeCrypto.layer)),
+);
