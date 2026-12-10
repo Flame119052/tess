@@ -23,6 +23,7 @@ import {
   OrchestrationV2ThreadProjectionJson,
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemJson,
+  messageIsAgentWork,
   withMessageSenderNote,
 } from "./orchestrationV2.ts";
 
@@ -682,5 +683,39 @@ describe("withMessageSenderNote", () => {
     [{ createdBy: "user", creationSource: "web" }, "Hi", "Hi"],
   ] as const)("labels %j's message %j for the provider", (message, text, expected) => {
     expect(withMessageSenderNote(message, text)).toBe(expected);
+  });
+});
+
+describe("messageIsAgentWork", () => {
+  it("counts a user's line in an agent's thread as the user's work", () => {
+    expect(messageIsAgentWork({ createdBy: "user", creationSource: "web" })).toBe(false);
+  });
+
+  it("counts an agent line in the user's own thread as agent work", () => {
+    expect(messageIsAgentWork({ createdBy: "agent", creationSource: "web" })).toBe(true);
+  });
+
+  it.each([
+    [{ createdBy: "user", creationSource: "web", senderThreadId: ThreadId.make("t") }],
+    [
+      {
+        createdBy: "user",
+        creationSource: "web",
+        linkedSender: {
+          threadId: ThreadId.make("t"),
+          environmentId: EnvironmentId.make("e"),
+          title: "Researcher",
+        },
+      },
+    ],
+    [
+      {
+        createdBy: "user",
+        creationSource: "web",
+        scheduledTaskId: ScheduledTaskId.make("task"),
+      },
+    ],
+  ] as const)("counts %j as agent work whatever it claims", (message) => {
+    expect(messageIsAgentWork(message)).toBe(true);
   });
 });

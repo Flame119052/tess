@@ -6,6 +6,7 @@ import {
   CommandId,
   type ChatAttachment,
   type MessageId,
+  messageIsAgentWork,
   type ModelSelection,
   type OrchestrationV2Actor,
   type OrchestrationV2CreationSource,
@@ -1785,13 +1786,26 @@ const make = Effect.gen(function* () {
                     current.thread,
                     acceptedMessages.find((message) => message.id === acceptedRun.userMessageId),
                   );
+            const acceptedMessage =
+              acceptedRun === undefined
+                ? undefined
+                : acceptedMessages?.find((message) => message.id === acceptedRun.userMessageId);
             yield* schedulePreparation(
               {
                 ...preparation,
                 ...askedBy,
                 workspaceStrategy: preparationStrategy,
+                // The accepted run's message says who asked, not the thread's creator: a user
+                // typing into an agent's thread is still the user, and an agent's follow-up in
+                // the user's own thread is still agent work.
                 origin:
-                  (current?.thread.createdBy ?? input.createdBy) === "agent" ? "agent" : "user",
+                  acceptedMessage !== undefined
+                    ? messageIsAgentWork(acceptedMessage)
+                      ? "agent"
+                      : "user"
+                    : (current?.thread.createdBy ?? input.createdBy) === "agent"
+                      ? "agent"
+                      : "user",
                 ...(committedThread.linkOrigin === undefined
                   ? {}
                   : { linkOrigin: committedThread.linkOrigin }),
@@ -1908,7 +1922,12 @@ const make = Effect.gen(function* () {
         workspaceStrategy: reuse?.strategy ?? workspacePreparation,
         ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),
         ...askedByAgent(thread, message),
-        origin: thread.createdBy === "agent" ? "agent" : "user",
+        origin:
+          message !== undefined && messageIsAgentWork(message)
+            ? "agent"
+            : thread.createdBy === "agent"
+              ? "agent"
+              : "user",
         ...(reuse === null ? {} : { reusedWorktree: reuse.reusedWorktree }),
         ...(message === undefined
           ? {}
