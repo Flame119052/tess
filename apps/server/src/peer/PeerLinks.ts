@@ -14,6 +14,8 @@ import {
   type PeerLinkName,
   type PeerAutoLinkOfferInput,
   type PeerAutoLinkOfferResult,
+  type PeerAutoLinkPreflightInput,
+  type PeerAutoLinkPreflightResult,
   type PeerLinkSummary,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -42,6 +44,7 @@ import * as HttpApiClient from "effect/http-api/HttpApiClient";
 import { isLocalLoopbackHost, isTailnetHost } from "@t3tools/shared/hostClassification";
 
 import { makePeerAutoLink, type PeerAutoLink } from "./PeerAutoLink.ts";
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -125,6 +128,10 @@ export class PeerLinks extends Context.Service<
     readonly enabled: Effect.Effect<boolean>;
     /** Whether automatic introductions between linked machines are on here. */
     readonly autoLinkEnabled: Effect.Effect<boolean>;
+    /** Whether this environment was removed here, so no automatic introduction may relink it. */
+    readonly autoLinkRemoved: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<boolean, PeerLinkError>;
     readonly link: (
       input: PeerLinkCreateInput,
       options?: {
@@ -181,6 +188,15 @@ export class PeerLinks extends Context.Service<
     readonly introduceAutoLinks: (newEnvironmentId: EnvironmentId) => Effect.Effect<void>;
     /** Retries introductions a member could not take yet, such as one that was asleep. */
     readonly retryAutoLinkOffers: Effect.Effect<void>;
+    /** Whether an automatic introduction would be taken here, without creating anything. */
+    readonly receiveAutoLinkPreflight: (
+      caller: {
+        readonly peerLink: boolean;
+        readonly access: AuthMcpClientAccess;
+        readonly peerEnvironmentId?: EnvironmentId;
+      },
+      input: PeerAutoLinkPreflightInput,
+    ) => Effect.Effect<PeerAutoLinkPreflightResult, PeerLinkError>;
     /** Takes an automatic introduction from the machine carrying it over its link here. */
     readonly receiveAutoLinkOffer: (
       caller: {
@@ -310,6 +326,8 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   // Optional: compositions without the broker simply have no grants to revoke.
   const githubApp = yield* Effect.serviceOption(GitHubAppBroker.GitHubAppBroker);
+  // Optional for the same reason: unlink still forgets the link without it.
+  const environmentAuth = yield* Effect.serviceOption(EnvironmentAuth.EnvironmentAuth);
   const isOwnLoopback = yield* LoopbackHost;
   const enabled = serverSettings.getSettings.pipe(
     Effect.map((settings) => settings.linkedEnvironmentsEnabled),
@@ -324,6 +342,13 @@ const make = Effect.gen(function* () {
     introduce: () => Effect.void,
     retryPending: Effect.void,
     receive: () =>
+      Effect.fail(
+        new PeerLinkError({
+          reason: "storage",
+          message: "Automatic linking is not available here.",
+        }),
+      ),
+    receivePreflight: () =>
       Effect.fail(
         new PeerLinkError({
           reason: "storage",
@@ -417,6 +442,15 @@ const make = Effect.gen(function* () {
       NodeSqliteClient.readOnly,
       Effect.catch(failStorage),
       Effect.map((rows) => Option.fromNullishOr(rows[0])),
+    );
+
+  const isAutoLinkRemoved = (environmentId: EnvironmentId) =>
+    sql<{ environment_id: string }>`
+      SELECT environment_id FROM peer_link_tombstones
+      WHERE environment_id = ${environmentId}
+    `.pipe(
+      Effect.catch(failStorage),
+      Effect.map((rows) => rows.length > 0),
     );
 
   /** Signs in to the peer's `/mcp` with a pairing code: register, decide, exchange. */
@@ -691,11 +725,7 @@ const make = Effect.gen(function* () {
       });
     }
     if (autoVia !== undefined) {
-      const tombstoned = yield* sql<{ environment_id: string }>`
-        SELECT environment_id FROM peer_link_tombstones
-        WHERE environment_id = ${peer.environmentId}
-      `.pipe(Effect.catch(failStorage));
-      if (tombstoned.length > 0) {
+      if (yield* isAutoLinkRemoved(peer.environmentId)) {
         return yield* new PeerLinkError({
           reason: "pairing_rejected",
           message: `${peer.label} was removed on this machine, so it is not linked again automatically. Link it by hand if that was a mistake.`,
@@ -949,6 +979,41 @@ const make = Effect.gen(function* () {
           `.pipe(Effect.catch(failStorage));
         }
       }
+      // Removing a machine here also ends the link session it holds here, so
+      // unlinking is a full way out in both directions. Best effort, like
+      // ending ours there. Sessions minted before peer ids were stored on
+      // the row carry only the client label the link was made under.
+      if (
+        deleted.length > 0 &&
+        options?.recordRemoval !== false &&
+        Option.isSome(environmentAuth)
+      ) {
+        const auth = environmentAuth.value;
+        yield* auth
+          .revokePeerLinkSessions(environmentId)
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("The unlinked peer's sessions here were not revoked.", { cause }),
+            ),
+          );
+        for (const row of deleted) {
+          const label = `${LINK_CLIENT_NAME_PREFIX}${row.label}`;
+          yield* auth.listSessions().pipe(
+            Effect.flatMap((sessions) =>
+              Effect.forEach(
+                sessions.filter(
+                  (session) => session.subject === "mcp-client" && session.client.label === label,
+                ),
+                (session) => auth.revokeSession(session.sessionId).pipe(Effect.ignore),
+                { discard: true },
+              ),
+            ),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("The unlinked peer's sessions here were not revoked.", { cause }),
+            ),
+          );
+        }
+      }
       // Unlinking revokes the peer's GitHub token grant too, so linking again
       // needs fresh approval on this host. Best effort, like ending it there.
       if (deleted.length > 0 && Option.isSome(githubApp)) {
@@ -1061,6 +1126,7 @@ const make = Effect.gen(function* () {
   const service = PeerLinks.of({
     enabled,
     autoLinkEnabled,
+    autoLinkRemoved: isAutoLinkRemoved,
     link,
     linkUnlessLinked,
     list,
@@ -1084,6 +1150,16 @@ const make = Effect.gen(function* () {
         },
         offer: PeerAutoLinkOfferInput,
       ) => autoLinkRef.receive(caller, offer),
+    ),
+    receiveAutoLinkPreflight: Effect.fn("PeerLinks.receiveAutoLinkPreflight")(
+      (
+        caller: {
+          readonly peerLink: boolean;
+          readonly access: AuthMcpClientAccess;
+          readonly peerEnvironmentId?: EnvironmentId;
+        },
+        input: PeerAutoLinkPreflightInput,
+      ) => autoLinkRef.receivePreflight(caller, input),
     ),
   });
   Object.assign(autoLinkRef, makePeerAutoLink({ sql, httpClient, environment, links: service }));

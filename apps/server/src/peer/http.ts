@@ -113,6 +113,41 @@ export const layer = HttpApiBuilder.group(
               ),
             );
         }),
+      )
+      .handle(
+        "autoLinkPreflight",
+        Effect.fn("environment.peerLink.autoLinkPreflight")(function* (args) {
+          const caller = yield* peerCaller();
+          const links = yield* Effect.serviceOption(PeerLinks.PeerLinks);
+          if (Option.isNone(links)) return { accepts: false, reason: "disabled" } as const;
+          return yield* links.value
+            .receiveAutoLinkPreflight(
+              {
+                peerLink: caller.peerLink,
+                access: caller.access,
+                ...(caller.peerEnvironmentId === undefined
+                  ? {}
+                  : { peerEnvironmentId: caller.peerEnvironmentId }),
+              },
+              args.payload,
+            )
+            .pipe(
+              Effect.tapError((error: PeerLinkError) =>
+                error.reason === "pairing_rejected"
+                  ? Effect.void
+                  : Effect.logWarning("An automatic linking preflight could not be completed.", {
+                      reason: error.reason,
+                    }),
+              ),
+              Effect.mapError((error: PeerLinkError) =>
+                error.reason === "pairing_rejected"
+                  ? new EnvironmentHttpForbiddenError({ message: error.message })
+                  : new EnvironmentHttpInternalServerError({
+                      message: "The automatic introduction could not be checked.",
+                    }),
+              ),
+            );
+        }),
       );
   }),
 );

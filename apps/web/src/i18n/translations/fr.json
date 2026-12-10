@@ -16956,13 +16956,6 @@
     ["source"],
     "."
   ],
-  "390b19792f7b1601": [
-    "Oublier ",
-    ["label"],
-    " ? Les agents d’ici cessent d’y travailler, et leur session sur ",
-    ["label"],
-    " prend fin aussi s’il répond."
-  ],
   "0c2beb684fd0c722": [["label"], " n’a pas répondu"],
   "1ae071eea1b439ff": [
     "Revoke this machine’s session in ",
@@ -22718,5 +22711,12 @@
   "268aca356c4cef5b": "Liaison automatique",
   "31ec8e0e41e443d0": "Une nouvelle machine liée ici avec un accès complet est proposée à vos autres machines liées, et elles se lient dans les deux sens. Les machines supprimées le restent. Les liaisons automatiques l'indiquent dans Connexions.",
   "afd561149aa29e82": [" · Liée automatiquement via ", ["label"]],
-  "83c9cc87e236ad2a": "liaison automatique nouvelle machine maillage introduire machines liées deux sens"
+  "83c9cc87e236ad2a": "liaison automatique nouvelle machine maillage introduire machines liées deux sens",
+  "510916c4a20ea9b2": [
+    "Oublier ",
+    ["label"],
+    " ? Les agents d’ici cessent d’y travailler, leur session sur ",
+    ["label"],
+    " prend fin aussi s’il répond, et sa session ici est également révoquée."
+  ]
 }

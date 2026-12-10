@@ -37,7 +37,14 @@ const ClientPairingApi = HttpApi.make(EnvironmentHttpApi.identifier)
 export class PeerClientPairingRefused extends Schema.TaggedError<PeerClientPairingRefused>()(
   "PeerClientPairingRefused",
   {
-    reason: Schema.Literals(["disabled", "not_a_full_access_link", "no_scopes", "policy"]),
+    reason: Schema.Literals([
+      "disabled",
+      "auto_link_off",
+      "removed",
+      "not_a_full_access_link",
+      "no_scopes",
+      "policy",
+    ]),
     message: Schema.String,
   },
 ) {}
@@ -92,6 +99,11 @@ const makeIssuer = Effect.gen(function* () {
     Effect.map((settings) => settings.linkedEnvironmentsEnabled),
     Effect.orElseSucceed(() => false),
   );
+  const autoLinkEnabled = serverSettings.getSettings.pipe(
+    Effect.map((settings) => settings.autoLinkEnvironmentsEnabled),
+    Effect.orElseSucceed(() => false),
+  );
+  const peerLinks = yield* Effect.serviceOption(PeerLinks.PeerLinks);
 
   const issue: PeerClientPairingIssuer["Service"]["issue"] = Effect.fn(
     "PeerClientPairingIssuer.issue",
@@ -122,6 +134,35 @@ const makeIssuer = Effect.gen(function* () {
     const refusedByPolicy = (error: { readonly message: string }) =>
       Effect.fail(new PeerClientPairingRefused({ reason: "policy", message: error.message }));
     if (request.link !== undefined) {
+      // An automatic introduction's code is minted here, so this machine's own
+      // switch and removals decide it too: off refuses, and a machine removed
+      // here stays removed. A code a person asked for live is not theirs to refuse.
+      if (request.link.auto !== undefined) {
+        if (!(yield* autoLinkEnabled)) {
+          return yield* new PeerClientPairingRefused({
+            reason: "auto_link_off",
+            message:
+              "Automatic linking is off on this machine. Turn it on in Settings → Labs to accept an introduction.",
+          });
+        }
+        if (Option.isNone(peerLinks)) {
+          return yield* new PeerClientPairingRefused({
+            reason: "policy",
+            message: "Automatic linking is not available here.",
+          });
+        }
+        // Fail closed: a removal that cannot be read still stops the mint.
+        const removed = yield* peerLinks.value
+          .autoLinkRemoved(request.link.auto.forEnvironmentId)
+          .pipe(Effect.orElseSucceed(() => true));
+        if (removed) {
+          return yield* new PeerClientPairingRefused({
+            reason: "removed",
+            message:
+              "That machine was removed here, so it is not linked automatically. Link it by hand if that was a mistake.",
+          });
+        }
+      }
       // A link pairing code, as this machine's own Sharing & access would mint: the full-access
       // caller could mint it by running the CLI here, so no access level is more than it holds.
       const issued = yield* auth

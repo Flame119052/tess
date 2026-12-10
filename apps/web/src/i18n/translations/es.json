@@ -16892,13 +16892,6 @@
     ["source"],
     "."
   ],
-  "390b19792f7b1601": [
-    "¿Olvidar ",
-    ["label"],
-    "? Los agentes de aquí dejan de trabajar allí, y su sesión en ",
-    ["label"],
-    " también termina si responde."
-  ],
   "0c2beb684fd0c722": [["label"], " no respondió"],
   "1ae071eea1b439ff": [
     "Revoke this machine’s session in ",
@@ -22636,5 +22629,12 @@
   "268aca356c4cef5b": "Vinculación automática",
   "31ec8e0e41e443d0": "Una máquina nueva vinculada aquí con acceso completo se ofrece a tus demás máquinas vinculadas, y se vinculan en ambos sentidos. Las máquinas eliminadas permanecen eliminadas. Los vínculos automáticos lo indican en Conexiones.",
   "afd561149aa29e82": [" · Vinculado automáticamente vía ", ["label"]],
-  "83c9cc87e236ad2a": "vincular automático máquina nueva malla introducir entornos vinculados ambos sentidos"
+  "83c9cc87e236ad2a": "vincular automático máquina nueva malla introducir entornos vinculados ambos sentidos",
+  "510916c4a20ea9b2": [
+    "¿Olvidar ",
+    ["label"],
+    "? Los agentes de aquí dejan de trabajar allí, su sesión en ",
+    ["label"],
+    " también termina si responde, y su sesión aquí también se revoca."
+  ]
 }

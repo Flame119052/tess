@@ -16818,13 +16818,6 @@
   "d7417ba9f3a49bf5": "Från Delning och åtkomst där, eller t3 pair",
   "6cb06b0b48367329": ["Länka även ", ["target"], " tillbaka till ", ["source"]],
   "0af6c0790a164197": ["Agenter på ", ["target"], " kan då också arbeta på ", ["source"], "."],
-  "390b19792f7b1601": [
-    "Glöm ",
-    ["label"],
-    "? Agenter här slutar arbeta där, och deras session på ",
-    ["label"],
-    " avslutas också om den svarar."
-  ],
   "0c2beb684fd0c722": [["label"], " svarade inte"],
   "1ae071eea1b439ff": [
     "Revoke this machine’s session in ",
@@ -22508,5 +22501,12 @@
   "268aca356c4cef5b": "Automatisk länkning",
   "31ec8e0e41e443d0": "En ny maskin som länkats här med full åtkomst erbjuds till dina andra länkade maskiner, och de länkar åt båda hållen. Borttagna maskiner förblir borttagna. Automatiska länkar anges i Anslutningar.",
   "afd561149aa29e82": [" · Automatiskt länkad via ", ["label"]],
-  "83c9cc87e236ad2a": "auto länk ny maskin mesh introducera länkade miljöer båda riktningarna"
+  "83c9cc87e236ad2a": "auto länk ny maskin mesh introducera länkade miljöer båda riktningarna",
+  "510916c4a20ea9b2": [
+    "Glöm ",
+    ["label"],
+    "? Agenter här slutar arbeta där, deras session på ",
+    ["label"],
+    " avslutas också om den svarar, och dess session här återkallas också."
+  ]
 }

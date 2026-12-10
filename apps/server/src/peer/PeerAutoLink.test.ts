@@ -6,23 +6,50 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
 import { Toolkit } from "effect/ai";
 
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
+import {
+  descriptorOf,
+  layerEnvironmentAuth,
+  layerLinkingEnvironment,
+  linkTo,
+  servePeer,
+} from "./PeerLinks.testkit.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
 const NoTools = Toolkit.make();
 const autoCaps = { linkClientPairing: true, linkPairingForLink: true, peerAutoLink: true };
 
-/** A machine that both links out and answers offers, on its own database and socket. */
+/**
+ * A machine that both links out and answers offers, on its own database and
+ * socket. Its auth, settings and database are one set, as a real machine's
+ * are, shared by what it serves and by the links it holds.
+ */
 const makeMachine = (descriptor: ExecutionEnvironmentDescriptor) =>
   Effect.gen(function* () {
-    const context = yield* Layer.build(layerLinkingEnvironment(descriptor));
-    const links = Context.get(context, PeerLinks.PeerLinks);
+    const settingsLayer = ServerSettings.layerTest({ linkedEnvironmentsEnabled: true });
+    const authLayer = layerEnvironmentAuth(
+      "t3-peer-link-machine-",
+      Sqlite.layerMemory,
+      settingsLayer,
+    );
+    const linkingLayer = layerLinkingEnvironment(
+      descriptor,
+      undefined,
+      Sqlite.layerMemory,
+      settingsLayer,
+    ).pipe(Layer.provide(authLayer));
+    const context = yield* Layer.build(Layer.mergeAll(authLayer, linkingLayer));
+    const auth = Context.get(context, EnvironmentAuth.EnvironmentAuth);
+    const sql = Context.get(context, SqlClient.SqlClient);
     const settings = Context.get(context, ServerSettings.ServerSettingsService);
+    const links = Context.get(context, PeerLinks.PeerLinks);
     // Each machine answers on a socket of its own, as serveApart does for two peers.
     const server = yield* Layer.build(Layer.fresh(NodeHttpServer.layerTest));
     const served = yield* servePeer(
@@ -30,8 +57,9 @@ const makeMachine = (descriptor: ExecutionEnvironmentDescriptor) =>
       McpHttpServer.toolkitRegistration(NoTools, McpToolAccess.toLayer(NoTools, {})),
       Layer.empty,
       links,
+      context,
     ).pipe(Effect.provideContext(server));
-    return { descriptor, links, settings, served };
+    return { descriptor, links, settings, served, sql, auth };
   });
 
 /** A hub linked full-access to a member, with automatic linking held off until told. */
@@ -154,6 +182,61 @@ it.effect("a member linked below full access is not introduced to anyone", () =>
       yield* hub.links.introduceAutoLinks(next.descriptor.environmentId);
       expect(Option.isNone(yield* linked(member, next.descriptor.environmentId))).toBe(true);
       expect(Option.isNone(yield* linked(next, member.descriptor.environmentId))).toBe(true);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest), Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect("a target with automatic linking off mints nothing, and neither link is made", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { hub, member, next } = yield* makeHubWithMember;
+      const mintedBefore = (yield* next.served.auth.listPairingLinks()).length;
+      yield* next.settings.updateSettings({ autoLinkEnvironmentsEnabled: false });
+      yield* hub.links.introduceAutoLinks(next.descriptor.environmentId);
+      expect(Option.isNone(yield* linked(member, next.descriptor.environmentId))).toBe(true);
+      expect(Option.isNone(yield* linked(next, member.descriptor.environmentId))).toBe(true);
+      expect((yield* next.served.auth.listPairingLinks()).length).toBe(mintedBefore);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest), Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect("a member removed on the target stops the introduction there, minting nothing", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { hub, member, next } = yield* makeHubWithMember;
+      // The target links the member, then its owner removes the member there.
+      yield* linkTo(next.links, member.served, "full-access");
+      yield* next.links.unlink(member.descriptor.environmentId);
+      const mintedBefore = (yield* next.served.auth.listPairingLinks()).length;
+      yield* hub.links.introduceAutoLinks(next.descriptor.environmentId);
+      expect(Option.isNone(yield* linked(member, next.descriptor.environmentId))).toBe(true);
+      expect(Option.isNone(yield* linked(next, member.descriptor.environmentId))).toBe(true);
+      expect((yield* next.served.auth.listPairingLinks()).length).toBe(mintedBefore);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest), Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect("unlinking a machine also revokes the session it holds here", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const hub = yield* makeMachine(descriptorOf("environment-laptop", "Laptop", autoCaps));
+      const member = yield* makeMachine(descriptorOf("environment-member", "Member", autoCaps));
+      yield* linkTo(hub.links, member.served, "full-access");
+      yield* linkTo(member.links, hub.served, "full-access");
+      const inbound = (machine: Machine) =>
+        machine.served.auth
+          .listSessions()
+          .pipe(
+            Effect.map((sessions) =>
+              sessions.filter(
+                (session) =>
+                  session.subject === "mcp-client" && session.client.label === "Tess · Member",
+              ),
+            ),
+          );
+      expect((yield* inbound(hub)).length).toBeGreaterThan(0);
+      yield* hub.links.unlink(member.descriptor.environmentId);
+      expect((yield* inbound(hub)).length).toBe(0);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest), Effect.provide(NodeCrypto.layer)),
 );

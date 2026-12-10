@@ -16707,13 +16707,6 @@
   "d7417ba9f3a49bf5": "From Sharing & access there, or t3 pair",
   "6cb06b0b48367329": ["Also link ", ["target"], " back to ", ["source"]],
   "0af6c0790a164197": ["Agents on ", ["target"], " can then work on ", ["source"], " too."],
-  "390b19792f7b1601": [
-    "Forget ",
-    ["label"],
-    "? Agents here stop working there, and their session on ",
-    ["label"],
-    " ends too if it answers."
-  ],
   "0c2beb684fd0c722": [["label"], " did not answer"],
   "1ae071eea1b439ff": [
     "Revoke this machine’s session in ",
@@ -22365,5 +22358,14 @@
   "268aca356c4cef5b": "Automatic linking",
   "31ec8e0e41e443d0": "A new machine linked here at full access is offered to your other linked machines, and they link both ways. Removed machines stay removed. Automatic links say so in Connections.",
   "afd561149aa29e82": [" · Linked automatically via ", ["label"]],
-  "83c9cc87e236ad2a": "auto link new machine mesh introduce linked environments both ways"
+  "83c9cc87e236ad2a": "auto link new machine mesh introduce linked environments both ways",
+  "510916c4a20ea9b2": [
+    "Forget ",
+    ["label"],
+    "? Agents here stop working there, their session on ",
+    ["label"],
+    " ends too if it answers, and ",
+    ["label"],
+    "'s session here is revoked too."
+  ]
 }

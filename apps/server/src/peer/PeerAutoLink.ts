@@ -5,6 +5,8 @@ import {
   type ExecutionEnvironmentCapabilities,
   type PeerAutoLinkOfferInput,
   type PeerAutoLinkOfferResult,
+  type PeerAutoLinkPreflightInput,
+  type PeerAutoLinkPreflightResult,
   type PeerLink,
   type PeerLinkCreateInput,
   PeerLinkError,
@@ -43,12 +45,18 @@ export interface PeerAutoLink {
     caller: AutoLinkOfferCaller,
     offer: PeerAutoLinkOfferInput,
   ) => Effect.Effect<PeerAutoLinkOfferResult, PeerLinkError>;
+  /** Whether an introduction would be taken here, without creating anything. */
+  readonly receivePreflight: (
+    caller: AutoLinkOfferCaller,
+    input: PeerAutoLinkPreflightInput,
+  ) => Effect.Effect<PeerAutoLinkPreflightResult, PeerLinkError>;
 }
 
 /** The parts of this machine's peer links an introduction uses, stated here so this module needs none of theirs. */
 interface LinkAccess {
   readonly enabled: Effect.Effect<boolean>;
   readonly autoLinkEnabled: Effect.Effect<boolean>;
+  readonly autoLinkRemoved: (environmentId: EnvironmentId) => Effect.Effect<boolean, PeerLinkError>;
   readonly storedLinks: Effect.Effect<ReadonlyArray<PeerLink>, PeerLinkError>;
   readonly get: (
     environmentId: EnvironmentId,
@@ -101,6 +109,7 @@ export const makePeerAutoLink = (deps: {
     target: PeerLink,
     access: AuthMcpClientAccess,
     viaLabel: string,
+    forEnvironmentId: EnvironmentId,
   ) {
     const resolved = yield* links.resolve(target.environmentId);
     if (
@@ -113,12 +122,45 @@ export const makePeerAutoLink = (deps: {
     return yield* api.peerLink
       .clientPairing({
         headers: { authorization: `Bearer ${resolved.token}` },
-        payload: { scopes: [], clientLabel: viaLabel, link: { access } },
+        payload: {
+          scopes: [],
+          clientLabel: viaLabel,
+          link: { access, auto: { forEnvironmentId } },
+        },
       })
       .pipe(
         Effect.timeout(offerTimeout(resolved.url)),
         Effect.map((issued) => Option.some(issued.credential)),
         // No cause: a response this version cannot read may hold the credential.
+        Effect.mapError(() => unanswered(resolved.link.label)),
+      );
+  });
+
+  /** Asks `machine` whether it would take an introduction to `about`, before anything is minted. */
+  const askPreflight = Effect.fn("PeerAutoLink.askPreflight")(function* (
+    machine: PeerLink,
+    about: PeerLink,
+    self: PeerLink,
+  ) {
+    const resolved = yield* links.resolve(machine.environmentId);
+    if (resolved.capabilities.peerAutoLink !== true) {
+      return Option.none<PeerAutoLinkPreflightResult>();
+    }
+    const api = yield* clientFor(resolved.url);
+    return yield* api.peerLink
+      .autoLinkPreflight({
+        headers: { authorization: `Bearer ${resolved.token}` },
+        payload: {
+          viaEnvironmentId: self.environmentId,
+          viaLabel: self.label,
+          newEnvironmentId: about.environmentId,
+          newLabel: about.label,
+          access: about.access,
+        },
+      })
+      .pipe(
+        Effect.timeout(offerTimeout(resolved.url)),
+        Effect.asSome,
         Effect.mapError(() => unanswered(resolved.link.label)),
       );
   });
@@ -168,34 +210,81 @@ export const makePeerAutoLink = (deps: {
       WHERE member_environment_id = ${member} AND new_environment_id = ${next}
     `.pipe(Effect.ignoreCause({ log: true }));
 
-  /** One direction: `recipient` links to `target`, with a code fetched from `target`. */
-  const offerDirection = Effect.fn("PeerAutoLink.offerDirection")(function* (input: {
-    readonly recipient: PeerLink;
-    readonly target: PeerLink;
-    readonly self: PeerLink;
-  }) {
-    const code = yield* askLinkCode(input.target, input.target.access, input.self.label);
-    if (Option.isNone(code)) return { status: "unsupported" } satisfies PeerAutoLinkOfferResult;
-    return yield* deliverOffer(input.recipient, {
-      viaEnvironmentId: input.self.environmentId,
-      viaLabel: input.self.label,
-      newEnvironmentId: input.target.environmentId,
-      newLabel: input.target.label,
-      urls: input.target.urls,
-      access: input.target.access,
-      pairingCode: code.value,
-    });
-  });
+  const refusedMessage = (
+    reason: "auto_link_off" | "removed" | "disabled" | undefined,
+    label: string,
+  ) =>
+    reason === "auto_link_off"
+      ? `Automatic linking is off on ${label}.`
+      : reason === "removed"
+        ? `${label} was removed on the other machine.`
+        : `Linked environments is off on ${label}.`;
 
-  /** Links `member` and the new machine both ways, or records why not yet. */
+  /**
+   * Links `member` and the new machine both ways, or records why not yet.
+   * Both machines are asked first, and both codes are minted before either
+   * offer is delivered, so a refusal on either side creates neither link
+   * and mints nothing that is then delivered.
+   */
   const introducePair = Effect.fn("PeerAutoLink.introducePair")(function* (input: {
     readonly member: PeerLink;
     readonly next: PeerLink;
     readonly self: PeerLink;
   }) {
     const { member, next, self } = input;
-    const first = yield* offerDirection({ recipient: member, target: next, self });
-    // Removed on the member stays removed, both ways: it was offered first.
+    const memberAccepts = yield* askPreflight(member, next, self);
+    if (Option.isNone(memberAccepts)) {
+      yield* clearOutbox(member.environmentId, next.environmentId);
+      return;
+    }
+    if (!memberAccepts.value.accepts) {
+      if (memberAccepts.value.reason === "removed") {
+        yield* clearOutbox(member.environmentId, next.environmentId);
+      } else {
+        yield* recordOutbox(
+          member.environmentId,
+          next.environmentId,
+          refusedMessage(memberAccepts.value.reason, member.label),
+        );
+      }
+      return;
+    }
+    const nextAccepts = yield* askPreflight(next, member, self);
+    if (Option.isNone(nextAccepts)) {
+      yield* clearOutbox(member.environmentId, next.environmentId);
+      return;
+    }
+    if (!nextAccepts.value.accepts) {
+      if (nextAccepts.value.reason === "removed") {
+        yield* clearOutbox(member.environmentId, next.environmentId);
+      } else {
+        yield* recordOutbox(
+          member.environmentId,
+          next.environmentId,
+          refusedMessage(nextAccepts.value.reason, next.label),
+        );
+      }
+      return;
+    }
+    const codeForMember = yield* askLinkCode(next, next.access, self.label, member.environmentId);
+    if (Option.isNone(codeForMember)) {
+      yield* clearOutbox(member.environmentId, next.environmentId);
+      return;
+    }
+    const codeForNext = yield* askLinkCode(member, member.access, self.label, next.environmentId);
+    if (Option.isNone(codeForNext)) {
+      yield* clearOutbox(member.environmentId, next.environmentId);
+      return;
+    }
+    const first = yield* deliverOffer(member, {
+      viaEnvironmentId: self.environmentId,
+      viaLabel: self.label,
+      newEnvironmentId: next.environmentId,
+      newLabel: next.label,
+      urls: next.urls,
+      access: next.access,
+      pairingCode: codeForMember.value,
+    });
     if (first.status === "unsupported") {
       yield* clearOutbox(member.environmentId, next.environmentId);
       return;
@@ -207,14 +296,20 @@ export const makePeerAutoLink = (deps: {
         yield* recordOutbox(
           member.environmentId,
           next.environmentId,
-          first.reason === "auto_link_off"
-            ? `Automatic linking is off on ${member.label}.`
-            : `Linked environments is off on ${member.label}.`,
+          refusedMessage(first.reason, member.label),
         );
       }
       return;
     }
-    const second = yield* offerDirection({ recipient: next, target: member, self });
+    const second = yield* deliverOffer(next, {
+      viaEnvironmentId: self.environmentId,
+      viaLabel: self.label,
+      newEnvironmentId: member.environmentId,
+      newLabel: member.label,
+      urls: member.urls,
+      access: member.access,
+      pairingCode: codeForNext.value,
+    });
     if (
       second.status === "skipped" &&
       (second.reason === "auto_link_off" || second.reason === "disabled")
@@ -222,9 +317,7 @@ export const makePeerAutoLink = (deps: {
       yield* recordOutbox(
         member.environmentId,
         next.environmentId,
-        second.reason === "auto_link_off"
-          ? `Automatic linking is off on ${next.label}.`
-          : `Linked environments is off on ${next.label}.`,
+        refusedMessage(second.reason, next.label),
       );
       return;
     }
@@ -325,27 +418,56 @@ export const makePeerAutoLink = (deps: {
     ),
   );
 
+  /** Why this caller may not introduce `via`'s machine to this one, in the offer's own words. */
+  const callerRefusal = Effect.fn("PeerAutoLink.callerRefusal")(function* (
+    caller: AutoLinkOfferCaller,
+    viaEnvironmentId: EnvironmentId,
+    newEnvironmentId: EnvironmentId,
+  ) {
+    if (
+      !caller.peerLink ||
+      caller.access !== "full-access" ||
+      caller.peerEnvironmentId === undefined ||
+      caller.peerEnvironmentId !== viaEnvironmentId
+    ) {
+      return new PeerLinkError({
+        reason: "pairing_rejected",
+        message: "Only a full-access link from the offering machine may introduce another.",
+      });
+    }
+    const self = yield* deps.environment.getDescriptor;
+    if (
+      newEnvironmentId === viaEnvironmentId ||
+      newEnvironmentId === self.environmentId ||
+      viaEnvironmentId === self.environmentId
+    ) {
+      return new PeerLinkError({
+        reason: "pairing_rejected",
+        message: "That automatic introduction does not name another machine.",
+      });
+    }
+    return undefined;
+  });
+
+  const receivePreflight: PeerAutoLink["receivePreflight"] = Effect.fn(
+    "PeerAutoLink.receivePreflight",
+  )(function* (caller, input) {
+    const refusal = yield* callerRefusal(caller, input.viaEnvironmentId, input.newEnvironmentId);
+    if (refusal !== undefined) return yield* refusal;
+    if (!(yield* links.enabled)) return { accepts: false, reason: "disabled" };
+    if (!(yield* links.autoLinkEnabled)) return { accepts: false, reason: "auto_link_off" };
+    if (yield* links.autoLinkRemoved(input.newEnvironmentId)) {
+      return { accepts: false, reason: "removed" };
+    }
+    return { accepts: true };
+  });
+
   const receive: PeerAutoLink["receive"] = Effect.fn("PeerAutoLink.receive")(
     function* (caller, offer) {
-      if (
-        !caller.peerLink ||
-        caller.access !== "full-access" ||
-        caller.peerEnvironmentId === undefined ||
-        caller.peerEnvironmentId !== offer.viaEnvironmentId
-      ) {
-        return yield* new PeerLinkError({
-          reason: "pairing_rejected",
-          message: "Only a full-access link from the offering machine may introduce another.",
-        });
-      }
-      const self = yield* deps.environment.getDescriptor;
+      const refusal = yield* callerRefusal(caller, offer.viaEnvironmentId, offer.newEnvironmentId);
+      if (refusal !== undefined) return yield* refusal;
       const [url, ...alternateUrls] = offer.urls;
-      if (
-        url === undefined ||
-        offer.newEnvironmentId === offer.viaEnvironmentId ||
-        offer.newEnvironmentId === self.environmentId ||
-        offer.viaEnvironmentId === self.environmentId
-      ) {
+      if (url === undefined) {
         return yield* new PeerLinkError({
           reason: "pairing_rejected",
           message: "That automatic introduction does not name another machine.",
@@ -353,11 +475,9 @@ export const makePeerAutoLink = (deps: {
       }
       if (!(yield* links.enabled)) return { status: "skipped", reason: "disabled" };
       if (!(yield* links.autoLinkEnabled)) return { status: "skipped", reason: "auto_link_off" };
-      const tombstoned = yield* sql<{ environment_id: string }>`
-      SELECT environment_id FROM peer_link_tombstones
-      WHERE environment_id = ${offer.newEnvironmentId}
-    `.pipe(Effect.catchCause(() => Effect.succeed([])));
-      if (tombstoned.length > 0) return { status: "skipped", reason: "removed" };
+      if (yield* links.autoLinkRemoved(offer.newEnvironmentId)) {
+        return { status: "skipped", reason: "removed" };
+      }
       const existing = yield* links.get(offer.newEnvironmentId);
       if (
         Option.isSome(existing) &&
@@ -380,5 +500,5 @@ export const makePeerAutoLink = (deps: {
     },
   );
 
-  return { introduce, retryPending, receive };
+  return { introduce, retryPending, receive, receivePreflight };
 };

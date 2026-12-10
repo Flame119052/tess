@@ -104,6 +104,8 @@ import {
 import {
   PeerAutoLinkOfferInput,
   PeerAutoLinkOfferResult,
+  PeerAutoLinkPreflightInput,
+  PeerAutoLinkPreflightResult,
   PeerLinkClientPairingCredential,
   PeerLinkClientPairingRequest,
 } from "./peerLink.ts";
@@ -1181,6 +1183,18 @@ class EnvironmentPeerLinkHttpApi extends HttpApiGroup.make("peerLink")
       headers: OptionalBearerHeaders,
       payload: PeerAutoLinkOfferInput,
       success: PeerAutoLinkOfferResult,
+      error: [
+        EnvironmentHttpUnauthorizedError,
+        EnvironmentHttpForbiddenError,
+        EnvironmentHttpInternalServerError,
+      ],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("autoLinkPreflight", "/api/peer-link/auto-link-preflight", {
+      headers: OptionalBearerHeaders,
+      payload: PeerAutoLinkPreflightInput,
+      success: PeerAutoLinkPreflightResult,
       error: [
         EnvironmentHttpUnauthorizedError,
         EnvironmentHttpForbiddenError,

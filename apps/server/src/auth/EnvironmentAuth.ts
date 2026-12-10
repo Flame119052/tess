@@ -465,6 +465,10 @@ export class EnvironmentAuth extends Context.Service<
     readonly revokeSession: (
       sessionId: AuthSessionId,
     ) => Effect.Effect<boolean, ServerAuthInternalError>;
+    /** Revokes every peer-link session minted for this environment, as unlinking it here does. */
+    readonly revokePeerLinkSessions: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<number, ServerAuthInternalError>;
     readonly listClientSessions: (
       currentSessionId: AuthSessionId,
     ) => Effect.Effect<ReadonlyArray<AuthClientSession>, ServerAuthInternalError>;
@@ -1162,6 +1166,14 @@ export const make = Effect.gen(function* () {
       Effect.withSpan("EnvironmentAuth.revokeSession"),
     );
 
+  const revokePeerLinkSessions: EnvironmentAuth["Service"]["revokePeerLinkSessions"] = (
+    environmentId,
+  ) =>
+    sessions.revokePeerLinkSessions(environmentId).pipe(
+      Effect.mapError((cause) => new ServerAuthSessionRevocationError({ cause })),
+      Effect.withSpan("EnvironmentAuth.revokePeerLinkSessions"),
+    );
+
   const revokeOtherSessionsExcept = (sessionId: AuthSessionId) =>
     sessions.revokeAllExcept(sessionId).pipe(
       Effect.mapError((cause) => new ServerAuthOtherSessionsRevocationError({ cause })),
@@ -1528,6 +1540,7 @@ export const make = Effect.gen(function* () {
     issueSession,
     listSessions,
     revokeSession,
+    revokePeerLinkSessions,
     listClientSessions,
     revokeClient,
     revokeClientSession,
