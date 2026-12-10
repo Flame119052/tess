@@ -8,6 +8,7 @@
 #   tess-ship release --retry  ask GitHub again for the recorded version, if it never published
 #   tess-ship check            download, verify, re-sign and stage a newer release (launchd, every 5 minutes)
 #   tess-ship status           what the app runs, what is staged, what is on main but not shipped
+#   tess-ship unshipped        local branches with commits main does not have, over 24h old
 #   tess-ship install --from-app <version>  prepare the update Nightly's Update button selected
 #   tess-ship recover          record an interrupted update after Nightly starts
 #   tess-ship rollback         put the previous app back (T3 Code must be closed)
@@ -1361,6 +1362,43 @@ cmd_rollback() {
   fi
 }
 
+# Local branches whose newest commit main does not have is over 24h old, oldest first.
+# Prints "<ts>\t<branch>\t<subject>". --cherry-pick decides "does not have": a commit main
+# already carries under another SHA does not count.
+unshipped_branches() {
+  local cutoff=$(( $(date +%s) - 86400 ))
+  local branch best_ts best_subject line ahead
+  local -a rows=()
+  for branch in "${(@f)$(git_main for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null || true)}"; do
+    [[ -n "$branch" && "$branch" != main ]] || continue
+    # Cheap filter first: nothing ahead of main means nothing to report.
+    ahead=$(git_main rev-list --count "refs/heads/main..refs/heads/$branch" 2>/dev/null || print 0)
+    # Over 200 commits ahead is an upstream snapshot, not a fix, and slow to compare.
+    (( ahead > 0 && ahead <= 200 )) || continue
+    line=$(git_main log -1 --right-only --cherry-pick --no-merges --format=%ct$'\t'%s "refs/heads/main...refs/heads/$branch" 2>/dev/null || true)
+    best_ts=${line%%$'\t'*}; best_subject=${line#*$'\t'}
+    [[ "$best_ts" == <-> ]] || continue
+    (( best_ts > 0 && best_ts <= cutoff )) || continue
+    rows+=("$best_ts"$'\t'"$branch"$'\t'"$best_subject")
+  done
+  (( ${#rows[@]} )) || return 0
+  print -rl -- "${rows[@]}" | sort -t $'\t' -k1,1n
+}
+
+cmd_unshipped() {
+  local list; list=$(unshipped_branches || true)
+  mkdir -p "$STATE" && print -r -- "$list" >"$STATE/unshipped"
+  if [[ -z "$list" ]]; then
+    say "no local branch has sat unshipped for over a day."
+    return 0
+  fi
+  say "local branches with work main does not have, newest commit over 24h old:"
+  local ts branch subject
+  while IFS=$'\t' read -r ts branch subject; do
+    print -r -- "  $branch  $subject"
+  done <<< "$list"
+}
+
 cmd_status() {
   local installed_v installed_c
   installed_v=$(plist "$(installed_app)" CFBundleShortVersionString)
@@ -1397,6 +1435,17 @@ cmd_status() {
   if [[ -n "$installed_c" ]]; then
     local pending; pending=$(git_main log --format='  %h %s' "$installed_c..refs/heads/main" 2>/dev/null || true)
     [[ -n "$pending" ]] && { say "on main, not in the app yet:"; print -r -- "$pending"; }
+  fi
+  # Listing takes about a minute on this repo, so status shows the last `tess-ship unshipped`.
+  local stale=""; [[ -f "$STATE/unshipped" ]] && stale=$(<"$STATE/unshipped")
+  if [[ -n "$stale" ]]; then
+    say "unshipped branches: ${#${(@f)stale}} sitting over 24h as of $(date -r "$STATE/unshipped" '+%b %d %H:%M') (tess-ship unshipped to refresh):"
+    local s_ts s_branch s_subject shown=0
+    while IFS=$'\t' read -r s_ts s_branch s_subject; do
+      (( shown < 3 )) || break
+      print -r -- "  $s_branch  $s_subject"
+      shown=$((shown + 1))
+    done <<< "$stale"
   fi
   local run; run=$(gh run list -R "$GH_REPO" --workflow fork-release.yml -L 1 \
     --json status,conclusion,createdAt -q '.[0] | "\(.status) \(.conclusion // "-") \(.createdAt)"' 2>/dev/null || true)
@@ -1493,6 +1542,7 @@ main() {
     release) cmd_release "$@" ;;
     check) cmd_check ;;
     status) cmd_status ;;
+    unshipped) cmd_unshipped ;;
     install) cmd_install "$@" ;;
     recover) take_lock; recover_pending ;;
     rollback) cmd_rollback ;;
@@ -1507,7 +1557,7 @@ main() {
       release_lock
       cmd_wait_and_install "$@"
       ;;
-    *) die "unknown command '$cmd'. Commands: merge <branch>, sync, release [--retry], check, status, install, recover, rollback, hold, resume, setup, instabox [sandbox]" ;;
+    *) die "unknown command '$cmd'. Commands: merge <branch>, sync, release [--retry], check, status, unshipped, install, recover, rollback, hold, resume, setup, instabox [sandbox]" ;;
   esac
 }
 
