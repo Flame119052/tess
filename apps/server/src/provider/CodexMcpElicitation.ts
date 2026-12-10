@@ -149,22 +149,27 @@ export function describeMcpElicitation(
     }
   }
 
+  const offersSessionGrant =
+    persistenceOptions.has("acceptForSession") &&
+    toMcpElicitationResponse(payload, "acceptForSession").action === "accept";
+  const offersPersistentGrant =
+    persistenceOptions.has("acceptAlways") &&
+    toMcpElicitationResponse(payload, "acceptAlways").action === "accept";
+
   return {
     appName,
     options: [
-      { decision: "cancel", label: "Cancel" },
-      { decision: "decline", label: "Decline" },
-      ...(persistenceOptions.has("acceptForSession") &&
-      toMcpElicitationResponse(payload, "acceptForSession").action === "accept"
+      { decision: "cancel", label: "Deny and stop" },
+      { decision: "decline", label: "Deny" },
+      ...(offersSessionGrant
         ? [
             {
               decision: "acceptForSession" as const,
-              label: persistenceOptions.get("acceptForSession") || "Always allow this session",
+              label: persistenceOptions.get("acceptForSession") || "Allow for this session",
             },
           ]
         : []),
-      ...(persistenceOptions.has("acceptAlways") &&
-      toMcpElicitationResponse(payload, "acceptAlways").action === "accept"
+      ...(offersPersistentGrant
         ? [
             {
               decision: "acceptAlways" as const,
@@ -172,7 +177,10 @@ export function describeMcpElicitation(
             },
           ]
         : []),
-      { decision: "accept", label: "Approve" },
+      {
+        decision: "accept",
+        label: offersSessionGrant || offersPersistentGrant ? "Allow once" : "Allow",
+      },
     ],
   };
 }

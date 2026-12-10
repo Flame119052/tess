@@ -10,15 +10,15 @@ export interface ApprovalOptionTemplate {
   readonly label: string | Msg;
 }
 
-export const ALLOW = msg({ context: "button, let the agent do this one thing" })`Allow`;
-export const ALLOW_ONCE = msg({
+const ALLOW = msg({ context: "button, let the agent do this one thing" })`Allow`;
+const ALLOW_ONCE = msg({
   context: "button, let the agent do this one thing, and ask again later",
 })`Allow once`;
-export const ALLOW_FOR_SESSION = msg({
+const ALLOW_FOR_SESSION = msg({
   context: "button, let the agent do this until the session ends",
 })`Allow for this session`;
-export const DENY = msg({ context: "button, refuse what the agent asked to do" })`Deny`;
-export const DENY_AND_STOP = msg({
+const DENY = msg({ context: "button, refuse what the agent asked to do" })`Deny`;
+const DENY_AND_STOP = msg({
   context: "button, refuse and stop the agent's run",
 })`Deny and stop`;
 
@@ -31,19 +31,30 @@ export const DEFAULT_APPROVAL_OPTIONS = [
 ] as const satisfies ReadonlyArray<ApprovalOptionTemplate>;
 
 /**
- * Providers send these words as their labels. They read as plain choices here; any other
- * label (for example "Always allow Safari") is the provider's own wording and stays as it is.
+ * Providers send these words as their labels, and T3's own adapters send the plain
+ * ones. Both read as plain choices here; any other label (for example "Always allow
+ * Safari") is the provider's own wording and stays as it is.
  */
 export function plainApprovalLabel(
   option: ProviderApprovalOption,
   asksAgainLater: boolean,
   resolve: M = mFallback,
 ): string {
-  if (option.decision === "accept" && option.label === "Approve") {
+  if (
+    option.decision === "accept" &&
+    (option.label === "Approve" || option.label === "Allow" || option.label === "Allow once")
+  ) {
     return resolve(asksAgainLater ? ALLOW_ONCE : ALLOW);
   }
-  if (option.decision === "decline" && option.label === "Decline") return resolve(DENY);
-  if (option.decision === "cancel" && option.label === "Cancel") return resolve(DENY_AND_STOP);
+  if (option.decision === "decline" && (option.label === "Decline" || option.label === "Deny")) {
+    return resolve(DENY);
+  }
+  if (
+    option.decision === "cancel" &&
+    (option.label === "Cancel" || option.label === "Deny and stop")
+  ) {
+    return resolve(DENY_AND_STOP);
+  }
   if (
     option.decision === "acceptForSession" &&
     (option.label === "Always allow this session" || option.label === "Allow for this session")
@@ -51,6 +62,26 @@ export function plainApprovalLabel(
     return resolve(ALLOW_FOR_SESSION);
   }
   return option.label;
+}
+
+/** The provider's options in plain words, defaulting to the standard four when it sends none. */
+export function resolveApprovalOptions(
+  options: ReadonlyArray<ProviderApprovalOption> | undefined,
+  resolve: M = mFallback,
+): ReadonlyArray<ProviderApprovalOption> {
+  if (options === undefined) {
+    return DEFAULT_APPROVAL_OPTIONS.map((option) => ({
+      decision: option.decision,
+      label: resolve(option.label),
+    }));
+  }
+  const asksAgainLater = options.some(
+    (option) => option.decision === "acceptForSession" || option.decision === "acceptAlways",
+  );
+  return options.map((option) => ({
+    ...option,
+    label: plainApprovalLabel(option, asksAgainLater, resolve),
+  }));
 }
 
 const APPROVAL_KIND_LABELS = {

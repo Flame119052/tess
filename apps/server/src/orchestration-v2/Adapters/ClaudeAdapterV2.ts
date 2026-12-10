@@ -5157,8 +5157,8 @@ function parentToolUseIdFromSdkMessage(message: SDKMessage): string | null {
 }
 
 const CLAUDE_NO_STANDING_GRANT_OPTIONS = [
-  { decision: "decline", label: "Decline" },
-  { decision: "accept", label: "Approve" },
+  { decision: "decline", label: "Deny" },
+  { decision: "accept", label: "Allow" },
 ] satisfies ReadonlyArray<ProviderApprovalOption>;
 
 export function claudeApprovalPresentation(input: {
@@ -5277,12 +5277,18 @@ const awaitClaudeApprovalDecision = Effect.fn("awaitClaudeApprovalDecision")(fun
 
 // MCP servers such as Computer Use ask on every call and expect the client to
 // remember a session grant, as Codex does. The CLI drops a reply's `_meta.persist`.
-const CLAUDE_MCP_ELICITATION_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
-  { decision: "cancel", label: "Cancel" },
-  { decision: "decline", label: "Decline" },
-  { decision: "acceptForSession", label: "Always allow this session" },
-  { decision: "accept", label: "Approve" },
-];
+function claudeMcpElicitationOptions(
+  offersSessionGrant: boolean,
+): ReadonlyArray<ProviderApprovalOption> {
+  return [
+    { decision: "cancel", label: "Deny and stop" },
+    { decision: "decline", label: "Deny" },
+    ...(offersSessionGrant
+      ? [{ decision: "acceptForSession" as const, label: "Allow for this session" }]
+      : []),
+    { decision: "accept", label: offersSessionGrant ? "Allow once" : "Allow" },
+  ];
+}
 
 type ClaudeMcpElicitationContent = NonNullable<ElicitationResult["content"]>;
 
@@ -14317,12 +14323,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(ownRequest === undefined
               ? { appName: request.displayName ?? request.title ?? request.serverName }
               : { pushHooks: ownRequest.pushHooks }),
-            options:
-              ownRequest === undefined
-                ? CLAUDE_MCP_ELICITATION_OPTIONS
-                : CLAUDE_MCP_ELICITATION_OPTIONS.filter(
-                    (option) => option.decision !== "acceptForSession",
-                  ),
+            options: claudeMcpElicitationOptions(ownRequest === undefined),
           });
           const decision = yield* Deferred.make<ClaudeApprovalResponse>();
           yield* Ref.update(pendingRuntimeRequests, (current) => {

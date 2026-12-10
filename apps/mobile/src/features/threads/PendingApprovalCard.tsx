@@ -1,13 +1,8 @@
 import { Button } from "../../components/ui/Button";
-import type {
-  ProviderApprovalDecision,
-  ProviderApprovalOption,
-  RuntimeRequestId,
-} from "@t3tools/contracts";
+import type { ProviderApprovalDecision, RuntimeRequestId } from "@t3tools/contracts";
 import {
   approvalKindLabel,
-  DEFAULT_APPROVAL_OPTIONS,
-  plainApprovalLabel,
+  resolveApprovalOptions,
 } from "@t3tools/client-runtime/approval-wording";
 import {
   type ApprovalTextPart,
@@ -37,16 +32,7 @@ export interface PendingApprovalCardProps {
 export function PendingApprovalCard(props: PendingApprovalCardProps) {
   const gt = useGT();
   const m = useMessages();
-  const asksAgainLater =
-    props.approval.options?.some(
-      (option) => option.decision === "acceptForSession" || option.decision === "acceptAlways",
-    ) ?? true;
-  const options: ReadonlyArray<ProviderApprovalOption> = props.approval.options
-    ? props.approval.options.map((option) => ({
-        ...option,
-        label: plainApprovalLabel(option, asksAgainLater, m),
-      }))
-    : DEFAULT_APPROVAL_OPTIONS.map((option) => ({ ...option, label: m(option.label) }));
+  const options = resolveApprovalOptions(props.approval.options, m);
   const warning = options.find((option) => option.warning)?.warning;
   const canRespond = props.approval.responseCapability === "live";
   const disabled = !canRespond || props.respondingApprovalId === props.approval.requestId;

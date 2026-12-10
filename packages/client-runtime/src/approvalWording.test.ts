@@ -5,6 +5,7 @@ import {
   approvalKindLabel,
   DEFAULT_APPROVAL_OPTIONS,
   plainApprovalLabel,
+  resolveApprovalOptions,
 } from "./approvalWording.ts";
 
 function option(
@@ -32,12 +33,54 @@ describe("plainApprovalLabel", () => {
       "Always allow Safari",
     );
   });
+
+  it("normalizes the plain words T3's own adapters send", () => {
+    expect(plainApprovalLabel(option("accept", "Allow"), true, mFallback)).toBe("Allow once");
+    expect(plainApprovalLabel(option("accept", "Allow once"), false, mFallback)).toBe("Allow");
+    expect(plainApprovalLabel(option("decline", "Deny"), true, mFallback)).toBe("Deny");
+    expect(plainApprovalLabel(option("cancel", "Deny and stop"), true, mFallback)).toBe(
+      "Deny and stop",
+    );
+  });
 });
 
 describe("DEFAULT_APPROVAL_OPTIONS", () => {
   it("offers the plain choices least permissive first", () => {
     expect(DEFAULT_APPROVAL_OPTIONS.map((item) => mFallback(item.label))).toEqual([
       "Deny and stop",
+      "Deny",
+      "Allow for this session",
+      "Allow once",
+    ]);
+  });
+});
+
+describe("resolveApprovalOptions", () => {
+  it("uses the plain defaults when the provider sends none", () => {
+    expect(resolveApprovalOptions(undefined, mFallback)).toEqual([
+      { decision: "cancel", label: "Deny and stop" },
+      { decision: "decline", label: "Deny" },
+      { decision: "acceptForSession", label: "Allow for this session" },
+      { decision: "accept", label: "Allow once" },
+    ]);
+  });
+
+  it("says Allow once only when the agent will ask again later", () => {
+    const once = resolveApprovalOptions(
+      [option("decline", "Decline"), option("accept", "Approve")],
+      mFallback,
+    );
+    expect(once.map((item) => item.label)).toEqual(["Deny", "Allow"]);
+
+    const session = resolveApprovalOptions(
+      [
+        option("decline", "Decline"),
+        option("acceptForSession", "Always allow this session"),
+        option("accept", "Approve"),
+      ],
+      mFallback,
+    );
+    expect(session.map((item) => item.label)).toEqual([
       "Deny",
       "Allow for this session",
       "Allow once",

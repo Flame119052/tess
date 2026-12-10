@@ -127,14 +127,14 @@ export function antigravityApprovalOptions(
     const warning = antigravitySecurityWarning(always);
     options.push({
       decision: "acceptForSession",
-      label: "Allow for this thread",
+      label: "Allow for this session",
       ...(warning ? { warning } : {}),
     });
   }
   if (optionWithKind("reject_once")) {
     options.push({ decision: "decline", label: "Deny" });
   }
-  options.push({ decision: "cancel", label: "Cancel" });
+  options.push({ decision: "cancel", label: "Deny and stop" });
   return options;
 }
 

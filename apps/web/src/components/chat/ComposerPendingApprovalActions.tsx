@@ -3,10 +3,7 @@ import {
   type ProviderApprovalOption,
   type RuntimeRequestId,
 } from "@t3tools/contracts";
-import {
-  DEFAULT_APPROVAL_OPTIONS,
-  plainApprovalLabel,
-} from "@t3tools/client-runtime/approval-wording";
+import { resolveApprovalOptions } from "@t3tools/client-runtime/approval-wording";
 import { useGT, useMessages } from "gt-react";
 import { memo } from "react";
 import { EllipsisIcon, TriangleAlertIcon } from "lucide-react";
@@ -37,16 +34,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
 }: ComposerPendingApprovalActionsProps) {
   const gt = useGT();
   const m = useMessages();
-  const asksAgainLater =
-    providerOptions?.some(
-      (option) => option.decision === "acceptForSession" || option.decision === "acceptAlways",
-    ) ?? true;
-  const options: ReadonlyArray<ProviderApprovalOption> = providerOptions
-    ? providerOptions.map((option) => ({
-        ...option,
-        label: plainApprovalLabel(option, asksAgainLater, m),
-      }))
-    : DEFAULT_APPROVAL_OPTIONS.map((option) => ({ ...option, label: m(option.label) }));
+  const options = resolveApprovalOptions(providerOptions, m);
   const primaryOptions = options.filter(
     (option) => option.decision === "decline" || option.decision === "accept",
   );
