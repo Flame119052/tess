@@ -3,6 +3,14 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./approval-wording": {
+      "types": "./src/approvalWording.ts",
+      "default": "./src/approvalWording.ts"
+    },
+    "./tool-display-name": {
+      "types": "./src/toolDisplayName.ts",
+      "default": "./src/toolDisplayName.ts"
+    },
     "./navigation-entries": {
       "types": "./src/navigationEntries.ts",
       "default": "./src/navigationEntries.ts"
