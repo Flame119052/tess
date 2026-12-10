@@ -111,7 +111,7 @@ it.effect("introduces a newly linked machine to the other members, both ways", (
         expect(hubToNew.value.autoLinkedViaEnvironmentId).toBeUndefined();
       }
     }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest), Effect.provide(NodeCrypto.layer)),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
 );
 
 it.effect("a machine unlinked on a member stays removed when it is offered again", () =>
@@ -151,7 +151,7 @@ it.effect("a machine unlinked on a member stays removed when it is offered again
       yield* linkTo(member.links, next.served, "full-access");
       expect(Option.isSome(yield* linked(member, next.descriptor.environmentId))).toBe(true);
     }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest), Effect.provide(NodeCrypto.layer)),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
 );
 
 it.effect("a member with automatic linking off is offered the machine once it turns it on", () =>
@@ -169,7 +169,7 @@ it.effect("a member with automatic linking off is offered the machine once it tu
       expect(Option.isSome(yield* linked(member, next.descriptor.environmentId))).toBe(true);
       expect(Option.isSome(yield* linked(next, member.descriptor.environmentId))).toBe(true);
     }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest), Effect.provide(NodeCrypto.layer)),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
 );
 
 it.effect("a member linked below full access is not introduced to anyone", () =>
@@ -186,7 +186,7 @@ it.effect("a member linked below full access is not introduced to anyone", () =>
       expect(Option.isNone(yield* linked(member, next.descriptor.environmentId))).toBe(true);
       expect(Option.isNone(yield* linked(next, member.descriptor.environmentId))).toBe(true);
     }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest), Effect.provide(NodeCrypto.layer)),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
 );
 
 it.effect("a target with automatic linking off mints nothing, and neither link is made", () =>
@@ -200,7 +200,7 @@ it.effect("a target with automatic linking off mints nothing, and neither link i
       expect(Option.isNone(yield* linked(next, member.descriptor.environmentId))).toBe(true);
       expect((yield* next.served.auth.listPairingLinks()).length).toBe(mintedBefore);
     }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest), Effect.provide(NodeCrypto.layer)),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
 );
 
 it.effect("a member removed on the target stops the introduction there, minting nothing", () =>
@@ -216,7 +216,7 @@ it.effect("a member removed on the target stops the introduction there, minting 
       expect(Option.isNone(yield* linked(next, member.descriptor.environmentId))).toBe(true);
       expect((yield* next.served.auth.listPairingLinks()).length).toBe(mintedBefore);
     }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest), Effect.provide(NodeCrypto.layer)),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
 );
 
 it.effect("unlinking a machine also revokes the session it holds here", () =>
@@ -241,7 +241,7 @@ it.effect("unlinking a machine also revokes the session it holds here", () =>
       yield* hub.links.unlink(member.descriptor.environmentId);
       expect((yield* inbound(hub)).length).toBe(0);
     }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest), Effect.provide(NodeCrypto.layer)),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
 );
 
 it.effect("a refusing member causes no mints, and its retries back off", () =>
@@ -274,7 +274,7 @@ it.effect("a refusing member causes no mints, and its retries back off", () =>
       expect((yield* next.served.auth.listPairingLinks()).length).toBe(mintedOnNext);
       expect((yield* member.served.auth.listPairingLinks()).length).toBe(mintedOnMember);
     }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest), Effect.provide(NodeCrypto.layer)),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
 );
 
 it.effect("an introduction that keeps refusing is left skipped after the attempt cap", () =>
@@ -309,7 +309,7 @@ it.effect("an introduction that keeps refusing is left skipped after the attempt
       expect((yield* next.served.auth.listPairingLinks()).length).toBe(mintedOnNext);
       expect(Option.isNone(yield* linked(member, next.descriptor.environmentId))).toBe(true);
     }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest), Effect.provide(NodeCrypto.layer)),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
 );
 
 it.effect("an automatic link never turns Linked environments on", () =>
@@ -350,7 +350,7 @@ it.effect("an automatic link never turns Linked environments on", () =>
       expect(yield* attempt()).toMatchObject({ _tag: "PeerLinkError", reason: "disabled" });
       expect(Option.isNone(yield* linked(member, next.descriptor.environmentId))).toBe(true);
     }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest), Effect.provide(NodeCrypto.layer)),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
 );
 
 it.effect("a failed links read leaves owed introductions untouched", () =>
@@ -377,5 +377,5 @@ it.effect("a failed links read leaves owed introductions untouched", () =>
         `,
       ).toMatchObject([{ attempts: 3, status: "pending" }]);
     }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest), Effect.provide(NodeCrypto.layer)),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
 );
