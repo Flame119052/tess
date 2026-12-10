@@ -29,7 +29,7 @@ function loadGuardReasonLabel(reason: LoadGuardReason, resolve: MessageResolver 
     case "io":
       return resolve(msg("The disk is busy. It starts when the load drops."));
     case "eventLoop":
-      return resolve(msg("T3 Code is slow to respond. It starts when the load drops."));
+      return resolve(msg("Tess is slow to respond. It starts when the load drops."));
     case "disk":
       return resolve(msg("Disk space is running low. It starts when space frees up."));
   }

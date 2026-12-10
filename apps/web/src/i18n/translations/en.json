@@ -6894,19 +6894,19 @@
   "26bf77d2b13d0822": "An agent is asking to continue with:",
   "4579da7510708540": "Use the camera or Touch ID prompt on this machine, or cancel the sensitive action.",
   "0e79b7a6508a6286": "Then",
-  "363b9991fa23d36b": [
+  "05e6c27e153db33a": [
     "Skip the install if you already have ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "tess"
     },
     ". If",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "tess"
     },
     " is not found after installing, add the folder the installer names to your PATH."
   ],
@@ -8894,13 +8894,13 @@
   ],
   "c54cc9c75db9dc58": "Only approve a sign-in you just started.",
   "e9f4b93c4ec30453": "Sign-in code",
-  "544f92ca22b720e3": [
+  "b4ade0df96e11fda": [
     "Get one from Use Tess in another app (MCP), Settings → Sharing & access, or",
     " ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3 auth pairing create"
+      "c": "tess auth pairing create"
     },
     " on this machine."
   ],
@@ -9559,7 +9559,7 @@
   "6427453a7f3afea6": "This machine is swapping memory to disk. It starts when the load drops.",
   "fdac169160b6bbef": "The processor is busy. It starts when the load drops.",
   "2737a0ca3e5805bf": "The disk is busy. It starts when the load drops.",
-  "4346b13b879dddc4": "T3 Code is slow to respond. It starts when the load drops.",
+  "be258efc83b0ebfe": "Tess is slow to respond. It starts when the load drops.",
   "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up.",
   "977cfc4547402d7d": "Queued: this machine is busy",
   "2eeb2777b4b59949": "Start now anyway",
@@ -16704,7 +16704,7 @@
     ["target"],
     " at full access, so it gets the pairing code. No code to paste."
   ],
-  "d7417ba9f3a49bf5": "From Sharing & access there, or t3 pair",
+  "34e92c4d75084b46": "From Sharing & access there, or tess pair",
   "6cb06b0b48367329": ["Also link ", ["target"], " back to ", ["source"]],
   "0af6c0790a164197": ["Agents on ", ["target"], " can then work on ", ["source"], " too."],
   "0c2beb684fd0c722": [["label"], " did not answer"],
@@ -19465,10 +19465,10 @@
   "53b662fae4c6403b": "Left out",
   "72488841109fe435": "Context policy",
   "38f9c07ac73857a8": "Current policy",
-  "337821c2fa674ccc": {
+  "9d0789d9787107f3": {
     "t": "p",
     "i": 1,
-    "c": "Connect to your T3 Code server to see what Tess knows."
+    "c": "Connect to your Tess server to see what Tess knows."
   },
   "86f0bc0e88b26d33": {
     "t": "p",
@@ -19556,7 +19556,7 @@
   "819ce0b24280f78e": "Tombstones",
   "4259865b64c3fbef": "Tess Runtime",
   "0254eb907fd67f3a": "Runtime controls",
-  "c6ddd9a1c5a4edb5": "Connect to your T3 Code server to choose Tess's brain and connectors.",
+  "e48a3ce83f6bac30": "Connect to your Tess server to choose Tess's brain and connectors.",
   "0d58df25e4342786": "Tess could not save the brain.",
   "7208e667f6f39666": "Tess could not save the brain model.",
   "f1cc0313f1d2fe21": "Tess could not reset that role.",
