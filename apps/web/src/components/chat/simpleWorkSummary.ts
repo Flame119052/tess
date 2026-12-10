@@ -6,11 +6,24 @@ import { m, type MessageResolver } from "../../i18n/messages";
 export interface WorkStepLikeEntry {
   readonly itemType?: string | undefined;
   readonly tone?: string | undefined;
+  readonly questionAnswer?: unknown;
 }
 
-/** A step is work Tess did; thinking and reasoning entries are not steps. */
+const NON_STEP_ITEM_TYPES: ReadonlySet<string> = new Set([
+  "reasoning",
+  "notification",
+  "system_notice",
+  "todo_list",
+]);
+
+/** A step is work Tess did; thinking, notices, errors and answered questions are not. */
 export function isWorkStepEntry(entry: WorkStepLikeEntry): boolean {
-  return entry.itemType !== "reasoning" && entry.tone !== "thinking";
+  return (
+    !(entry.itemType !== undefined && NON_STEP_ITEM_TYPES.has(entry.itemType)) &&
+    entry.tone !== "thinking" &&
+    entry.tone !== "error" &&
+    entry.questionAnswer === undefined
+  );
 }
 
 export function countWorkSteps(entries: ReadonlyArray<WorkStepLikeEntry>): number {

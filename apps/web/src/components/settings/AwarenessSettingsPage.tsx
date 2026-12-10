@@ -14,6 +14,7 @@ import {
 } from "@t3tools/client-runtime/tess-runtime";
 import { AuthOrchestrationOperateScope, type TessActivityStatusResponse } from "@t3tools/contracts";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
 import { useEffect, useState } from "react";
 
@@ -45,9 +46,11 @@ const untilTomorrowMs = () => {
 const pauseTimeText = (pausedUntil: string) =>
   new Date(pausedUntil).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
+const isTessRuntimeClientError = Schema.is(TessRuntimeClientError);
+
 /** A failed awareness update in plain words; a bare server code says nothing a person can act on. */
 const plainErrorText = (gt: ReturnType<typeof useGT>, cause: unknown) => {
-  if (cause instanceof TessRuntimeClientError) {
+  if (isTessRuntimeClientError(cause)) {
     if (cause.code === "unreachable") {
       return gt`Couldn't reach your server. Check that it's running, then try again.`;
     }

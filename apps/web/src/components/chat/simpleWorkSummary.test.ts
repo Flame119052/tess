@@ -63,6 +63,19 @@ describe("countWorkSteps", () => {
     ).toBe(3);
     expect(countWorkSteps([])).toBe(0);
   });
+
+  it("does not count notices, errors or answered questions as steps", () => {
+    expect(
+      countWorkSteps([
+        { itemType: "command_execution", tone: "tool" },
+        { itemType: "notification", tone: "info" },
+        { itemType: "system_notice", tone: "info" },
+        { itemType: "todo_list", tone: "info" },
+        { tone: "error" },
+        { itemType: "user_input_request", tone: "info", questionAnswer: { answers: {} } },
+      ]),
+    ).toBe(1);
+  });
 });
 
 describe("workEntriesDurationMs", () => {
