@@ -716,8 +716,9 @@ run_install_self_case() {
   mkdir -p "$repo/scripts/fork" "$root/home"
   print -r -- 'new tool' >"$repo/scripts/fork/tess-ship"
   print -r -- 'forwarding shim' >"$repo/scripts/fork/t3-ship"
+  print -r -- 'instabox planter' >"$repo/scripts/fork/instabox-setup.sh"
   git -C "$repo" init -q -b main
-  git -C "$repo" add scripts/fork/tess-ship scripts/fork/t3-ship
+  git -C "$repo" add scripts/fork/tess-ship scripts/fork/t3-ship scripts/fork/instabox-setup.sh
   git -C "$repo" -c user.name=Tess -c user.email=tess@example.com commit -qm init
 
   if ! HOME="$root/home" /bin/zsh -c 'source "$1"; REPO_DIR="$2"; install_self' \
@@ -745,10 +746,12 @@ run_install_self_case() {
   print -r -- 'new tool' >"$repo/scripts/fork/tess-ship"
   git -C "$repo" -c user.name=Tess -c user.email=tess@example.com commit -qam back
   HOME="$root/home" /bin/zsh -c 'source "$1"; REPO_DIR="$2"; install_self' zsh "$SCRIPT" "$repo" >>"$root/output" 2>&1
-  [[ -x "$root/home/.local/bin/tess-ship" && -x "$root/home/.local/bin/t3-ship" ]] ||
-    { case_failed "$root" "$name" "both tools were not installed executable"; return 1; }
+  [[ -x "$root/home/.local/bin/tess-ship" && -x "$root/home/.local/bin/t3-ship" &&
+     -x "$root/home/.local/bin/instabox-setup.sh" ]] ||
+    { case_failed "$root" "$name" "all tools were not installed executable"; return 1; }
   [[ "$(cat "$root/home/.local/bin/tess-ship")" == "new tool" &&
-     "$(cat "$root/home/.local/bin/t3-ship")" == "forwarding shim" ]] ||
+     "$(cat "$root/home/.local/bin/t3-ship")" == "forwarding shim" &&
+     "$(cat "$root/home/.local/bin/instabox-setup.sh")" == "instabox planter" ]] ||
     { case_failed "$root" "$name" "the installed contents do not match main"; return 1; }
   print -r -- "ok - $name"
   return 0
@@ -1127,6 +1130,707 @@ run_userdata_resolution_case() {
   return 0
 }
 
+# --- InstaADE / instabox plant cases -------------------------------------------
+# A fake instabox CLI (registry JSON + per-sandbox roots; exec runs the command
+# locally with sandbox paths translated under the fake root and stub
+# sudo/uname/systemctl/curl binaries first in PATH) plus a fake release server
+# (a local HTTP server over a fixture release tree). These cases avoid macOS-only
+# tools so they run on the Mac and on Linux alike.
+
+INSTABOX_TEST_VERSION="0.1.15-nightly.20261210.905"
+INSTABOX_TEST_OLD="0.1.14-nightly.20261207.1732"
+
+file_sha256() { # $1=file
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
+make_fake_instabox() { # $1=root; creates $1/fake-bin/{instabox,sudo,uname,curl,systemctl,scp}
+  local root="$1"
+  mkdir -p "$root/fake-bin" "$root/sandboxes"
+  cat >"$root/fake-bin/instabox" <<'FAKEBOXEOF'
+#!/usr/bin/env python3
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+
+ROOT = os.environ["FAKE_INSTABOX_ROOT"]
+
+def load_registry():
+    with open(os.path.join(ROOT, "registry.json")) as f:
+        return json.load(f)
+
+def save_registry(reg):
+    with open(os.path.join(ROOT, "registry.json"), "w") as f:
+        json.dump(reg, f)
+
+def find(name):
+    for entry in load_registry():
+        if entry.get("name") == name or entry.get("id") == name:
+            return entry
+    return None
+
+def sandbox_root(name):
+    return os.path.join(ROOT, "sandboxes", name)
+
+def translate(command, root):
+    for src, dst in (
+        ("/opt/t3/", root + "/opt/t3/"),
+        ("/data/home/", root + "/data/home/"),
+        ("/data/workspace", root + "/data/workspace"),
+    ):
+        command = command.replace(src, dst)
+    return command
+
+def fake_inner_build(root):
+    version = os.environ.get("FAKE_INSTABOX_VERSION", "")
+    home = os.path.join(root, "data", "home")
+    release = os.path.join(home, "tess-src", "release-cli")
+    os.makedirs(release, exist_ok=True)
+    script = '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "t3 v%s"; exit 0; fi\n' % version
+    stage = "t3-%s-linux-x64" % version
+    archive = os.path.join(release, "t3-%s-linux-x64.tar.gz" % version)
+    with tarfile.open(archive, "w:gz") as tar:
+        info = tarfile.TarInfo(stage + "/t3")
+        data = script.encode()
+        info.size = len(data)
+        info.mode = 0o755
+        tar.addfile(info, io.BytesIO(data))
+    with open(os.path.join(home, "instabox-build.log"), "w") as f:
+        f.write("=== STEP: done ===\n")
+    with open(os.path.join(home, "instabox-build.pid"), "w") as f:
+        f.write(str(os.getpid()))
+
+def main(argv):
+    if not argv:
+        print("usage: instabox <ls|get|exec|...>", file=sys.stderr)
+        return 1
+    cmd = argv[0]
+    if cmd == "ls":
+        print(json.dumps(load_registry()))
+        return 0
+    if cmd == "get":
+        entry = find(argv[1]) if len(argv) > 1 else None
+        if entry is None:
+            print("no such sandbox", file=sys.stderr)
+            return 1
+        print(json.dumps(entry))
+        return 0
+    if cmd == "usage":
+        print("fake instabox usage")
+        return 0
+    if cmd == "resume":
+        reg = load_registry()
+        for entry in reg:
+            if entry.get("name") == argv[1] or entry.get("id") == argv[1]:
+                entry["state"] = "running"
+        save_registry(reg)
+        return 0
+    if cmd == "ssh-cert":
+        return 0
+    if cmd == "ssh-config":
+        print("Host fakebox\n  HostName 127.0.0.1\n  User fake")
+        return 0
+    if cmd == "exec":
+        name = argv[1]
+        entry = find(name)
+        if entry is None:
+            return 1
+        if entry.get("state") != "running":
+            print("sandbox not running", file=sys.stderr)
+            return 1
+        rest = argv[2:]
+        if rest and rest[0] == "--timeout":
+            rest = rest[2:]
+        if rest and rest[0] == "--":
+            rest = rest[1:]
+        command = " ".join(rest)
+        root = sandbox_root(name)
+        for d in ("opt/t3", "data/home", "data/workspace"):
+            os.makedirs(os.path.join(root, d), exist_ok=True)
+        if "instabox-inner-build.sh" in command:
+            fake_inner_build(root)
+            return 0
+        env = dict(os.environ)
+        env["PATH"] = os.path.join(ROOT, "fake-bin") + os.pathsep + env.get("PATH", "")
+        env["FAKE_SANDBOX_ROOT"] = root
+        proc = subprocess.run(["bash", "-c", translate(command, root)], env=env)
+        return proc.returncode
+    print("fake instabox: unhandled command " + cmd, file=sys.stderr)
+    return 1
+
+sys.exit(main(sys.argv[1:]))
+FAKEBOXEOF
+  chmod 755 "$root/fake-bin/instabox"
+
+  cat >"$root/fake-bin/sudo" <<'STUBEOF'
+#!/bin/sh
+exec "$@"
+STUBEOF
+
+  local real_uname real_curl
+  real_uname=$(command -v uname)
+  real_curl=$(command -v curl)
+  cat >"$root/fake-bin/uname" <<STUBEOF
+#!/bin/sh
+if [ "\$1" = "-m" ]; then echo x86_64; exit 0; fi
+exec $real_uname "\$@"
+STUBEOF
+
+  cat >"$root/fake-bin/curl" <<STUBEOF
+#!/bin/sh
+for a in "\$@"; do
+  case "\$a" in
+    *".well-known/t3/environment"*)
+      v=\$(sed -n 's/^version=//p' "\${FAKE_SANDBOX_ROOT:?}/service-state" | head -n 1)
+      printf '{"serverVersion":"%s"}\n' "\$v"
+      exit 0 ;;
+  esac
+done
+exec $real_curl "\$@"
+STUBEOF
+
+  cat >"$root/fake-bin/systemctl" <<'STUBEOF'
+#!/bin/sh
+state_file="${FAKE_SANDBOX_ROOT:?}/service-state"
+cmd="${1:-}"
+if [ ! -f "$state_file" ]; then exit 1; fi
+getv() { sed -n "s/^$1=//p" "$state_file" | head -n 1; }
+case "$cmd" in
+  cat) [ -n "$(getv exe)" ] ;;
+  show)
+    prop=""
+    for a in "$@"; do
+      case "$a" in ExecStart|FragmentPath) prop="$a" ;; esac
+    done
+    if [ "$prop" = ExecStart ]; then
+      exe=$(getv exe)
+      printf 'path=%s ; argv[]=%s serve --port 3774\n' "$exe" "$exe"
+    elif [ "$prop" = FragmentPath ]; then
+      printf '%s/etc/systemd/system/t3-instabox.service\n' "$FAKE_SANDBOX_ROOT"
+    else
+      exit 1
+    fi ;;
+  is-active) [ "$(getv active)" = 1 ] ;;
+  restart)
+    printf 'restart\n' >>"$FAKE_SANDBOX_ROOT/systemctl-calls"
+    sed -i.bak "s/^version=.*/version=$(getv target)/" "$state_file"
+    rm -f "$state_file.bak" ;;
+  daemon-reload) printf 'daemon-reload\n' >>"$FAKE_SANDBOX_ROOT/systemctl-calls" ;;
+  *) exit 1 ;;
+esac
+STUBEOF
+
+  cat >"$root/fake-bin/scp" <<'STUBEOF'
+#!/usr/bin/env python3
+import json
+import os
+import shutil
+import sys
+
+args = sys.argv[1:]
+dest = args[-1]
+target_dir = dest.split(":", 1)[1] if ":" in dest else dest
+root = os.environ.get("FAKE_SANDBOX_DIR")
+if not root:
+    with open(os.path.join(os.environ["FAKE_INSTABOX_ROOT"], "registry.json")) as f:
+        reg = json.load(f)
+    root = os.path.join(os.environ["FAKE_INSTABOX_ROOT"], "sandboxes", reg[0]["name"])
+target = root + target_dir
+os.makedirs(target, exist_ok=True)
+skip_next = False
+for src in args[:-1]:
+    if skip_next:
+        skip_next = False
+        continue
+    if src == "-F":
+        skip_next = True
+        continue
+    if src.startswith("-"):
+        continue
+    shutil.copy(src, os.path.join(target, os.path.basename(src)))
+STUBEOF
+  chmod 755 "$root/fake-bin/sudo" "$root/fake-bin/uname" "$root/fake-bin/curl" \
+    "$root/fake-bin/systemctl" "$root/fake-bin/scp"
+}
+
+make_fake_tess_cli() { # $1=path $2=version
+  mkdir -p "${1:h}"
+  cat >"$1" <<EOF
+#!/bin/sh
+echo "tess v$2"
+EOF
+  chmod 755 "$1"
+}
+
+make_fake_release() { # $1=serve-root $2=version $3=arch $4=ok|badsum|missing
+  local dir="$1/v$2"
+  if [[ "$4" == missing ]]; then
+    mkdir -p "$1"
+    return 0
+  fi
+  mkdir -p "$dir/tess-$2-linux-$3/client"
+  cat >"$dir/tess-$2-linux-$3/tess" <<EOF
+#!/bin/sh
+if [ "\$1" = "--version" ]; then echo "t3 v$2"; exit 0; fi
+echo "fake tess"
+EOF
+  chmod 755 "$dir/tess-$2-linux-$3/tess"
+  : >"$dir/tess-$2-linux-$3/client/index.html"
+  (cd "$dir" && tar -czf "tess-$2-linux-$3.tar.gz" "tess-$2-linux-$3")
+  rm -rf "$dir/tess-$2-linux-$3"
+  local hash
+  hash=$(file_sha256 "$dir/tess-$2-linux-$3.tar.gz")
+  [[ "$4" == badsum ]] && hash="0000000000000000000000000000000000000000000000000000000000000000"
+  print -r -- "$hash  tess-$2-linux-$3.tar.gz" >"$dir/SHA256SUMS"
+}
+
+make_fake_repo() { # $1=path; a one-file git repo on branch main, for the fallback build
+  local repo="$1"
+  mkdir -p "$repo"
+  print -r -- "fake tess source" >"$repo/README.md"
+  git -C "$repo" init -q -b main
+  git -C "$repo" add README.md
+  git -C "$repo" -c user.name=Tess -c user.email=tess@example.com commit -qm init >/dev/null
+}
+
+FAKE_RELEASE_PID=""
+FAKE_RELEASE_PORT=""
+start_fake_release_server() { # $1=serve-dir $2=root (port file written there); pid in FAKE_RELEASE_PID
+  cat >"$2/release-server.py" <<'SERVEREOF'
+import http.server
+import os
+import sys
+
+os.chdir(sys.argv[1])
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+with open(os.path.join(sys.argv[2], "release-port"), "w") as f:
+    f.write(str(server.server_address[1]))
+server.serve_forever()
+SERVEREOF
+  python3 "$2/release-server.py" "$1" "$2" >/dev/null 2>&1 &
+  FAKE_RELEASE_PID=$!
+  local tries=0
+  while (( tries < 200 )); do
+    [[ -s "$2/release-port" ]] && break
+    sleep 0.1
+    tries=$(( tries + 1 ))
+  done
+  [[ -f "$2/release-port" ]] || return 1
+  FAKE_RELEASE_PORT=$(<"$2/release-port")
+}
+
+stop_fake_release_server() {
+  [[ -n "$FAKE_RELEASE_PID" ]] || return 0
+  kill "$FAKE_RELEASE_PID" 2>/dev/null || true
+  wait "$FAKE_RELEASE_PID" 2>/dev/null || true
+  FAKE_RELEASE_PID=""
+}
+
+make_recorder_setup() { # $1=path; appends its sandbox arg to $INSTABOX_SETUP_CALLS, exits $INSTABOX_SETUP_EXIT
+  cat >"$1" <<'RECEOF'
+#!/bin/sh
+printf '%s\n' "$1" >>"$INSTABOX_SETUP_CALLS"
+exit "${INSTABOX_SETUP_EXIT:-0}"
+RECEOF
+  chmod 755 "$1"
+}
+
+# Runs the real scripts/fork/instabox-setup.sh against a fake instabox + fake
+# release server. $1=root $2=sandbox $3=output-file $4=release-base-url.
+# The genuine repo script path sits beside this test file.
+run_real_plant() {
+  local root="$1" sandbox="$2" output="$3" base_url="$4"
+  HOME="$root/home" \
+  INSTABOX_BIN="$root/fake-bin/instabox" \
+  FAKE_INSTABOX_ROOT="$root" \
+  FAKE_INSTABOX_VERSION="$INSTABOX_TEST_VERSION" \
+  FAKE_SANDBOX_DIR="$root/sandboxes/$sandbox" \
+  TESS_CLI="$root/tess-cli" \
+  TESS_REPO="${FAKE_PLANT_REPO:-$root/no-repo}" \
+  TESS_RELEASE_BASE_URL="$base_url" \
+  INSTABOX_SKIP_PROBE=1 \
+  INSTABOX_BIN_DIR="$root/sandboxes/$sandbox/usr/local/bin" \
+  INSTABOX_POLL_SLEEP=0 \
+  PATH="$root/fake-bin:$PATH" \
+    /bin/bash "${SELF_TEST:h}/instabox-setup.sh" "$sandbox" >"$output" 2>&1
+}
+
+run_instabox_download_case() {
+  local name="instabox-download-verifies-and-plants-release"
+  local root="$TEST_ROOT/$name"
+  mkdir -p "$root/home"
+  make_fake_instabox "$root"
+  print -r -- '[{"name":"box-a","state":"running"}]' >"$root/registry.json"
+  make_fake_tess_cli "$root/tess-cli" "$INSTABOX_TEST_VERSION"
+  make_fake_release "$root/releases" "$INSTABOX_TEST_VERSION" x64 ok
+  start_fake_release_server "$root/releases" "$root" ||
+    { case_failed "$root" "$name" "fake release server did not start"; return 1; }
+
+  local rc=0
+  run_real_plant "$root" box-a "$root/output" "http://127.0.0.1:$FAKE_RELEASE_PORT" || rc=$?
+  stop_fake_release_server
+
+  (( rc == 0 )) || { case_failed "$root" "$name" "plant exited $rc"; return 1; }
+  grep -Fq "verified tess-$INSTABOX_TEST_VERSION-linux-x64.tar.gz against SHA256SUMS" "$root/output" ||
+    { case_failed "$root" "$name" "download was not verified against SHA256SUMS"; return 1; }
+  [[ "$(cat "$root/output")" != *"falling back to building"* ]] ||
+    { case_failed "$root" "$name" "the source build ran even though the release asset existed"; return 1; }
+  local planted="$root/sandboxes/box-a/opt/t3/$INSTABOX_TEST_VERSION"
+  [[ -x "$planted/t3" && -x "$planted/tess" ]] ||
+    { case_failed "$root" "$name" "neither t3 nor tess was planted under /opt/t3/$INSTABOX_TEST_VERSION"; return 1; }
+  [[ "$("$planted/t3" --version)" == "t3 v$INSTABOX_TEST_VERSION" &&
+     "$("$planted/tess" --version)" == "t3 v$INSTABOX_TEST_VERSION" ]] ||
+    { case_failed "$root" "$name" "planted binaries do not report $INSTABOX_TEST_VERSION"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
+run_instabox_checksum_case() {
+  local name="instabox-checksum-mismatch-is-refused"
+  local root="$TEST_ROOT/$name"
+  mkdir -p "$root/home"
+  make_fake_instabox "$root"
+  print -r -- '[{"name":"box-a","state":"running"}]' >"$root/registry.json"
+  make_fake_tess_cli "$root/tess-cli" "$INSTABOX_TEST_VERSION"
+  make_fake_release "$root/releases" "$INSTABOX_TEST_VERSION" x64 badsum
+  start_fake_release_server "$root/releases" "$root" ||
+    { case_failed "$root" "$name" "fake release server did not start"; return 1; }
+
+  local rc=0
+  run_real_plant "$root" box-a "$root/output" "http://127.0.0.1:$FAKE_RELEASE_PORT" || rc=$?
+  stop_fake_release_server
+
+  (( rc != 0 )) || { case_failed "$root" "$name" "a checksum mismatch was planted anyway"; return 1; }
+  grep -Fq "checksum mismatch" "$root/output" ||
+    { case_failed "$root" "$name" "the refusal did not name the checksum mismatch"; return 1; }
+  [[ "$(cat "$root/output")" != *"falling back to building"* ]] ||
+    { case_failed "$root" "$name" "a failed verification fell back to a source build"; return 1; }
+  [[ ! -e "$root/sandboxes/box-a/opt/t3/$INSTABOX_TEST_VERSION/t3" ]] ||
+    { case_failed "$root" "$name" "a binary was installed after the checksum refusal"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
+run_instabox_already_planted_case() {
+  local name="instabox-already-planted-version-is-skipped"
+  local root="$TEST_ROOT/$name"
+  mkdir -p "$root/home" "$root/sandboxes/box-a/opt/t3/$INSTABOX_TEST_VERSION"
+  make_fake_instabox "$root"
+  print -r -- '[{"name":"box-a","state":"running"}]' >"$root/registry.json"
+  make_fake_tess_cli "$root/tess-cli" "$INSTABOX_TEST_VERSION"
+  cat >"$root/sandboxes/box-a/opt/t3/$INSTABOX_TEST_VERSION/t3" <<EOF
+#!/bin/sh
+# planted marker
+if [ "\$1" = "--version" ]; then echo "t3 v$INSTABOX_TEST_VERSION"; exit 0; fi
+EOF
+  chmod 755 "$root/sandboxes/box-a/opt/t3/$INSTABOX_TEST_VERSION/t3"
+
+  # The release base is intentionally unreachable: a skip must not download.
+  local rc=0
+  run_real_plant "$root" box-a "$root/output" "http://127.0.0.1:9" || rc=$?
+
+  (( rc == 0 )) || { case_failed "$root" "$name" "plant exited $rc (it must skip, not download)"; return 1; }
+  grep -Fq "already reports t3 v$INSTABOX_TEST_VERSION; nothing to download" "$root/output" ||
+    { case_failed "$root" "$name" "the already-planted skip was not reported"; return 1; }
+  grep -Fq "planted marker" "$root/sandboxes/box-a/opt/t3/$INSTABOX_TEST_VERSION/t3" ||
+    { case_failed "$root" "$name" "the planted binary was replaced"; return 1; }
+  [[ -x "$root/sandboxes/box-a/opt/t3/$INSTABOX_TEST_VERSION/tess" ]] ||
+    { case_failed "$root" "$name" "the tess name was not filled in next to t3"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
+run_instabox_fallback_case() {
+  local name="instabox-missing-asset-falls-back-to-source-build"
+  local root="$TEST_ROOT/$name"
+  mkdir -p "$root/home"
+  make_fake_instabox "$root"
+  print -r -- '[{"name":"box-a","state":"running"}]' >"$root/registry.json"
+  make_fake_tess_cli "$root/tess-cli" "$INSTABOX_TEST_VERSION"
+  make_fake_release "$root/releases" "$INSTABOX_TEST_VERSION" x64 missing
+  make_fake_repo "$root/fake-repo"
+  start_fake_release_server "$root/releases" "$root" ||
+    { case_failed "$root" "$name" "fake release server did not start"; return 1; }
+
+  local FAKE_PLANT_REPO="$root/fake-repo"
+  local rc=0
+  run_real_plant "$root" box-a "$root/output" "http://127.0.0.1:$FAKE_RELEASE_PORT" || rc=$?
+  stop_fake_release_server
+
+  (( rc == 0 )) || { case_failed "$root" "$name" "fallback plant exited $rc"; return 1; }
+  grep -Fq "no published release asset tess-$INSTABOX_TEST_VERSION-linux-x64.tar.gz could be downloaded" "$root/output" ||
+    { case_failed "$root" "$name" "the missing asset was not reported as a download miss"; return 1; }
+  grep -Fq "falling back to building Tess from source" "$root/output" ||
+    { case_failed "$root" "$name" "the source-build fallback was not announced"; return 1; }
+  local planted="$root/sandboxes/box-a/opt/t3/$INSTABOX_TEST_VERSION"
+  [[ "$("$planted/t3" --version 2>/dev/null)" == "t3 v$INSTABOX_TEST_VERSION" &&
+     "$("$planted/tess" --version 2>/dev/null)" == "t3 v$INSTABOX_TEST_VERSION" ]] ||
+    { case_failed "$root" "$name" "the fallback build did not plant $INSTABOX_TEST_VERSION under both names"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
+run_instabox_service_restart_case() {
+  local name="instabox-running-service-is-restarted-onto-new-version"
+  local root="$TEST_ROOT/$name"
+  mkdir -p "$root/home" "$root/sandboxes/box-a/opt/t3/$INSTABOX_TEST_OLD"
+  make_fake_instabox "$root"
+  print -r -- '[{"name":"box-a","state":"running"}]' >"$root/registry.json"
+  make_fake_tess_cli "$root/tess-cli" "$INSTABOX_TEST_VERSION"
+  make_fake_release "$root/releases" "$INSTABOX_TEST_VERSION" x64 ok
+  cat >"$root/sandboxes/box-a/opt/t3/$INSTABOX_TEST_OLD/t3" <<EOF
+#!/bin/sh
+if [ "\$1" = "--version" ]; then echo "t3 v$INSTABOX_TEST_OLD"; exit 0; fi
+EOF
+  chmod 755 "$root/sandboxes/box-a/opt/t3/$INSTABOX_TEST_OLD/t3"
+  ln -s "$root/sandboxes/box-a/opt/t3/$INSTABOX_TEST_OLD/t3" "$root/sandboxes/box-a/opt/t3/current-t3"
+  cat >"$root/sandboxes/box-a/service-state" <<EOF
+exe=$root/sandboxes/box-a/opt/t3/current-t3
+active=1
+version=$INSTABOX_TEST_OLD
+target=$INSTABOX_TEST_VERSION
+EOF
+  start_fake_release_server "$root/releases" "$root" ||
+    { case_failed "$root" "$name" "fake release server did not start"; return 1; }
+
+  local rc=0
+  run_real_plant "$root" box-a "$root/output" "http://127.0.0.1:$FAKE_RELEASE_PORT" || rc=$?
+  stop_fake_release_server
+
+  (( rc == 0 )) || { case_failed "$root" "$name" "plant exited $rc"; return 1; }
+  grep -Fq "t3-instabox is not on $INSTABOX_TEST_VERSION (running: $INSTABOX_TEST_OLD); restarting it" "$root/output" ||
+    { case_failed "$root" "$name" "the stale service was not detected"; return 1; }
+  grep -Fq "t3-instabox restarted onto $INSTABOX_TEST_VERSION" "$root/output" ||
+    { case_failed "$root" "$name" "the service did not restart onto the new version"; return 1; }
+  grep -Fxq "restart" "$root/sandboxes/box-a/systemctl-calls" ||
+    { case_failed "$root" "$name" "systemctl restart was never called"; return 1; }
+  local target_link
+  target_link=$(readlink "$root/sandboxes/box-a/opt/t3/current-t3")
+  [[ "$target_link" == */opt/t3/$INSTABOX_TEST_VERSION/t3 ]] ||
+    { case_failed "$root" "$name" "the service symlink now points at $target_link"; return 1; }
+  grep -Fxq "version=$INSTABOX_TEST_VERSION" "$root/sandboxes/box-a/service-state" ||
+    { case_failed "$root" "$name" "the running service is not on the new version afterwards"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
+run_instabox_wrapper_service_case() {
+  local name="instabox-wrapper-service-moves-path-t3-onto-new-version"
+  local root="$TEST_ROOT/$name"
+  local box="$root/sandboxes/box-a"
+  mkdir -p "$root/home" "$box/usr/local/bin" "$box/data/home/.local/share/t3-instabox"
+  make_fake_instabox "$root"
+  print -r -- '[{"name":"box-a","state":"running"}]' >"$root/registry.json"
+  make_fake_tess_cli "$root/tess-cli" "$INSTABOX_TEST_VERSION"
+  make_fake_release "$root/releases" "$INSTABOX_TEST_VERSION" x64 ok
+  print -r -- '#!/bin/sh
+exec t3 serve --port 3774' >"$box/data/home/.local/share/t3-instabox/start"
+  ln -s "$box/opt/t3/$INSTABOX_TEST_OLD/t3" "$box/usr/local/bin/t3"
+  ln -s "$box/opt/t3/$INSTABOX_TEST_OLD/tess" "$box/usr/local/bin/tess"
+  print -l -- "exe=$box/data/home/.local/share/t3-instabox/start" active=1 \
+    "version=$INSTABOX_TEST_OLD" "target=$INSTABOX_TEST_VERSION" >"$box/service-state"
+  start_fake_release_server "$root/releases" "$root" ||
+    { case_failed "$root" "$name" "fake release server did not start"; return 1; }
+
+  local rc=0
+  run_real_plant "$root" box-a "$root/output" "http://127.0.0.1:$FAKE_RELEASE_PORT" || rc=$?
+  stop_fake_release_server
+
+  (( rc == 0 )) || { case_failed "$root" "$name" "plant exited $rc"; return 1; }
+  [[ "$(readlink "$box/usr/local/bin/t3")" == "$box/opt/t3/$INSTABOX_TEST_VERSION/t3" &&
+     "$(readlink "$box/usr/local/bin/tess")" == "$box/opt/t3/$INSTABOX_TEST_VERSION/tess" ]] ||
+    { case_failed "$root" "$name" "the PATH t3/tess links were not moved to the new version"; return 1; }
+  grep -Fq "t3-instabox restarted onto $INSTABOX_TEST_VERSION" "$root/output" ||
+    { case_failed "$root" "$name" "the service did not restart onto the new version"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
+run_instabox_hook_case() {
+  local name="instabox-after-update-hook-plants-running-skips-stopped"
+  local root="$TEST_ROOT/$name"
+  mkdir -p "$root/home" "$root/sandboxes/box-a" "$root/sandboxes/box-c"
+  make_fake_instabox "$root"
+  print -r -- '[{"name":"box-a","state":"running"},{"name":"box-b","state":"stopped"},{"name":"box-c","state":"running"}]' \
+    >"$root/registry.json"
+  print -r -- "exe=$root/sandboxes/box-a/opt/t3/current-t3" "active=1" "version=$INSTABOX_TEST_OLD" "target=$INSTABOX_TEST_VERSION" \
+    >"$root/sandboxes/box-a/service-state"
+  make_recorder_setup "$root/recorder.sh"
+
+  local hook_env=(
+    HOME="$root/home"
+    TESS_SHIP_STATE="$root/state"
+    INSTABOX_BIN="$root/fake-bin/instabox"
+    TESS_SHIP_INSTABOX_SETUP="$root/recorder.sh"
+    TESS_SHIP_INSTABOX_SYNC=1
+    INSTABOX_SETUP_CALLS="$root/calls"
+    FAKE_INSTABOX_ROOT="$root"
+  )
+  if ! env "${hook_env[@]}" /bin/zsh -c 'source "$1"; schedule_instabox_plants_after_update "$2"' \
+      zsh "$SCRIPT" "$INSTABOX_TEST_VERSION" >"$root/output-hook" 2>&1; then
+    case_failed "$root" "$name" "the after-update hook failed"
+    return 1
+  fi
+  [[ "$(cat "$root/calls" 2>/dev/null)" == "box-a" ]] ||
+    { case_failed "$root" "$name" "hook planted $(cat "$root/calls" 2>/dev/null), expected only the running sandbox with the service"; return 1; }
+  grep -Fq "skipping sandbox box-b (stopped); not running" "$root/output-hook" ||
+    { case_failed "$root" "$name" "the stopped sandbox was not skipped by name"; return 1; }
+  grep -Fq "skipping sandbox box-c (no t3-instabox service)" "$root/output-hook" ||
+    { case_failed "$root" "$name" "the sandbox without the service was not skipped by name"; return 1; }
+  [[ "$(<"$root/state/instabox-planted-version")" == "$INSTABOX_TEST_VERSION" ]] ||
+    { case_failed "$root" "$name" "the scheduled version was not marked"; return 1; }
+  grep -Fq "scheduling instabox plants for $INSTABOX_TEST_VERSION" "$root/state/instabox.log" ||
+    { case_failed "$root" "$name" "the hook did not log to instabox.log"; return 1; }
+
+  # A second schedule for the same version is a no-op.
+  if ! env "${hook_env[@]}" /bin/zsh -c 'source "$1"; schedule_instabox_plants_after_update "$2"' \
+      zsh "$SCRIPT" "$INSTABOX_TEST_VERSION" >"$root/output-hook-again" 2>&1; then
+    case_failed "$root" "$name" "the duplicate schedule failed"
+    return 1
+  fi
+  [[ "$(cat "$root/calls")" == "box-a" ]] ||
+    { case_failed "$root" "$name" "a duplicate schedule planted again"; return 1; }
+  grep -Fq "already scheduled; skipping duplicate" "$root/state/instabox.log" ||
+    { case_failed "$root" "$name" "the duplicate was not logged as skipped"; return 1; }
+
+  # The next 'check' that sees the installed version change schedules too.
+  print -r -- "$INSTABOX_TEST_OLD" >"$root/state/instabox-planted-version"
+  rm -f "$root/calls"
+  if ! env "${hook_env[@]}" TEST_INSTALLED_VERSION="$INSTABOX_TEST_VERSION" /bin/zsh -c '
+    source "$1"
+    installed_app() { print "fake-bundle"; }
+    plist() { print -r -- "$TEST_INSTALLED_VERSION"; }
+    check_for_update() { return 0; }
+    main check
+  ' zsh "$SCRIPT" >"$root/output-check" 2>&1; then
+    case_failed "$root" "$name" "'tess-ship check' failed after the version-change hook"
+    return 1
+  fi
+  [[ "$(cat "$root/calls" 2>/dev/null)" == "box-a" ]] ||
+    { case_failed "$root" "$name" "'check' did not plant the running sandbox after seeing the version change"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
+run_instabox_hook_failure_case() {
+  local name="instabox-plant-failure-never-fails-the-update"
+  local root="$TEST_ROOT/$name"
+  mkdir -p "$root/home" "$root/sandboxes/box-a"
+  make_fake_instabox "$root"
+  print -r -- '[{"name":"box-a","state":"running"}]' >"$root/registry.json"
+  print -r -- "exe=$root/sandboxes/box-a/opt/t3/current-t3" "active=1" "version=$INSTABOX_TEST_OLD" "target=$INSTABOX_TEST_VERSION" \
+    >"$root/sandboxes/box-a/service-state"
+  make_recorder_setup "$root/failing-recorder.sh"
+
+  if ! HOME="$root/home" TESS_SHIP_STATE="$root/state" \
+      INSTABOX_BIN="$root/fake-bin/instabox" \
+      TESS_SHIP_INSTABOX_SETUP="$root/failing-recorder.sh" \
+      TESS_SHIP_INSTABOX_SYNC=1 INSTABOX_SETUP_EXIT=1 \
+      INSTABOX_SETUP_CALLS="$root/calls" FAKE_INSTABOX_ROOT="$root" \
+      /bin/zsh -c 'source "$1"; schedule_instabox_plants_after_update "$2"' \
+      zsh "$SCRIPT" "$INSTABOX_TEST_VERSION" >"$root/output-hook" 2>&1; then
+    case_failed "$root" "$name" "the hook returned failure when a plant failed"
+    return 1
+  fi
+  [[ "$(cat "$root/calls" 2>/dev/null)" == "box-a" ]] ||
+    { case_failed "$root" "$name" "the failing plant was not attempted"; return 1; }
+  grep -Fq "plant in box-a failed" "$root/state/instabox.log" ||
+    { case_failed "$root" "$name" "the plant failure was not logged with the sandbox name"; return 1; }
+
+  # finish_install (the path the waiter and 'recover' share) still records the
+  # install when every plant fails.
+  mkdir -p "$root/pending" "$root/staged"
+  print -r -- "version=$INSTABOX_TEST_VERSION" >"$root/staged/info"
+  if ! HOME="$root/home" TESS_SHIP_STATE="$root/state2" \
+      INSTABOX_BIN="$root/fake-bin/instabox" \
+      TESS_SHIP_INSTABOX_SETUP="$root/failing-recorder.sh" \
+      TESS_SHIP_INSTABOX_SYNC=1 INSTABOX_SETUP_EXIT=1 \
+      INSTABOX_SETUP_CALLS="$root/calls2" FAKE_INSTABOX_ROOT="$root" \
+      /bin/zsh -c '
+        source "$1"
+        PENDING="$2"; STAGED="$3"
+        mkdir -p "$STATE"
+        notify() { :; }
+        finish_install "$4" fixturecommit
+        print -r -- ok >"$5/finish-ok"
+      ' zsh "$SCRIPT" "$root/pending" "$root/staged" "$INSTABOX_TEST_VERSION" "$root" \
+      >"$root/output-finish" 2>&1; then
+    case_failed "$root" "$name" "finish_install failed because a plant failed"
+    return 1
+  fi
+  [[ -f "$root/finish-ok" ]] ||
+    { case_failed "$root" "$name" "finish_install did not run to completion"; return 1; }
+  grep -Fxq "version=$INSTABOX_TEST_VERSION" "$root/state2/installed" ||
+    { case_failed "$root" "$name" "the install was not recorded"; return 1; }
+  [[ "$(cat "$root/calls2" 2>/dev/null)" == "box-a" ]] ||
+    { case_failed "$root" "$name" "finish_install did not attempt the plant"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
+run_instabox_subcommand_case() {
+  local name="tess-ship-instabox-subcommand-plants-now"
+  local root="$TEST_ROOT/$name"
+  mkdir -p "$root/home" "$root/sandboxes/box-a"
+  make_fake_instabox "$root"
+  print -r -- '[{"name":"box-a","state":"running"},{"name":"box-b","state":"stopped"}]' >"$root/registry.json"
+  print -r -- "exe=$root/sandboxes/box-a/opt/t3/current-t3" "active=1" "version=$INSTABOX_TEST_OLD" "target=$INSTABOX_TEST_VERSION" \
+    >"$root/sandboxes/box-a/service-state"
+  make_recorder_setup "$root/recorder.sh"
+
+  # An explicitly named sandbox is planted now, even while stopped (the
+  # planter resumes it); a failing plant makes the command fail.
+  if ! HOME="$root/home" TESS_SHIP_STATE="$root/state" \
+      INSTABOX_BIN="$root/fake-bin/instabox" \
+      TESS_SHIP_INSTABOX_SETUP="$root/recorder.sh" \
+      INSTABOX_SETUP_CALLS="$root/calls" FAKE_INSTABOX_ROOT="$root" \
+      /bin/zsh "$SCRIPT" instabox box-b >"$root/output-one" 2>&1; then
+    case_failed "$root" "$name" "'tess-ship instabox box-b' failed"
+    return 1
+  fi
+  [[ "$(cat "$root/calls")" == "box-b" ]] ||
+    { case_failed "$root" "$name" "the named sandbox was not planted"; return 1; }
+  rm -f "$root/calls"
+  if HOME="$root/home" TESS_SHIP_STATE="$root/state" \
+      INSTABOX_BIN="$root/fake-bin/instabox" \
+      TESS_SHIP_INSTABOX_SETUP="$root/recorder.sh" INSTABOX_SETUP_EXIT=1 \
+      INSTABOX_SETUP_CALLS="$root/calls" FAKE_INSTABOX_ROOT="$root" \
+      /bin/zsh "$SCRIPT" instabox box-a >"$root/output-fail" 2>&1; then
+    case_failed "$root" "$name" "a failed explicit plant was reported as success"
+    return 1
+  fi
+
+  # With no sandbox named, every running sandbox with the service is planted
+  # in the foreground and the stopped one is skipped.
+  rm -f "$root/calls"
+  if ! HOME="$root/home" TESS_SHIP_STATE="$root/state" \
+      INSTABOX_BIN="$root/fake-bin/instabox" \
+      TESS_SHIP_INSTABOX_SETUP="$root/recorder.sh" \
+      INSTABOX_SETUP_CALLS="$root/calls" FAKE_INSTABOX_ROOT="$root" \
+      /bin/zsh "$SCRIPT" instabox >"$root/output-all" 2>&1; then
+    case_failed "$root" "$name" "'tess-ship instabox' (all) failed"
+    return 1
+  fi
+  [[ "$(cat "$root/calls" 2>/dev/null)" == "box-a" ]] ||
+    { case_failed "$root" "$name" "'tess-ship instabox' planted $(cat "$root/calls" 2>/dev/null), expected only the running sandbox"; return 1; }
+  grep -Fq "skipping sandbox box-b (stopped)" "$root/output-all" ||
+    { case_failed "$root" "$name" "the stopped sandbox was not skipped by name"; return 1; }
+  print -r -- "ok - $name"
+  return 0
+}
+
 failed=0
 run_case "ordinary-quit-leaves-the-update-staged" ordinary-quit validate_missing_staged_case || failed=1
 run_case "superseded-selection-cannot-install-another-build" superseded-selection validate_missing_staged_case || failed=1
@@ -1165,5 +1869,14 @@ run_userdata_resolution_case || failed=1
 run_dellssd_at_risk_case || failed=1
 run_local_stage_case || failed=1
 run_stage_root_case || failed=1
+run_instabox_download_case || failed=1
+run_instabox_checksum_case || failed=1
+run_instabox_already_planted_case || failed=1
+run_instabox_fallback_case || failed=1
+run_instabox_service_restart_case || failed=1
+run_instabox_wrapper_service_case || failed=1
+run_instabox_hook_case || failed=1
+run_instabox_hook_failure_case || failed=1
+run_instabox_subcommand_case || failed=1
 
 exit "$failed"
