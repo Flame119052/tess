@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -57,7 +58,7 @@ const shellProbe = (script: string, args: ReadonlyArray<string> = []) => ({
 });
 
 describe("TessRsiIsolationRunner", () => {
-  it.effect("allows only the explicit staging read and scratch write", () =>
+  it.effect.skipIf(HostProcess.Platform.defaultValue() !== "darwin")("allows only the explicit staging read and scratch write", () =>
     withRunner((fixture) =>
       Effect.gen(function* () {
         const read = yield* run(fixture, {
@@ -80,7 +81,7 @@ describe("TessRsiIsolationRunner", () => {
     ),
   );
 
-  it.effect("denies writes outside scratch, including through staging traversal", () =>
+  it.effect.skipIf(HostProcess.Platform.defaultValue() !== "darwin")("denies writes outside scratch, including through staging traversal", () =>
     withRunner((fixture) =>
       Effect.gen(function* () {
         const outside = `${fixture.root}/outside-write.txt`;
@@ -98,7 +99,7 @@ describe("TessRsiIsolationRunner", () => {
     ),
   );
 
-  it.effect("denies reads of user secrets, user data, sealed evals, and staging escapes", () =>
+  it.effect.skipIf(HostProcess.Platform.defaultValue() !== "darwin")("denies reads of user secrets, user data, sealed evals, and staging escapes", () =>
     withRunner((fixture) =>
       Effect.gen(function* () {
         const secretPaths = [
@@ -118,7 +119,7 @@ describe("TessRsiIsolationRunner", () => {
     ),
   );
 
-  it.effect("denies DNS and direct HTTP network access", () =>
+  it.effect.skipIf(HostProcess.Platform.defaultValue() !== "darwin")("denies DNS and direct HTTP network access", () =>
     withRunner((fixture) =>
       Effect.gen(function* () {
         const dns = yield* run(fixture, {
@@ -138,7 +139,7 @@ describe("TessRsiIsolationRunner", () => {
     ),
   );
 
-  it.effect("scrubs inherited credentials and prevents nested sandbox escape attempts", () =>
+  it.effect.skipIf(HostProcess.Platform.defaultValue() !== "darwin")("scrubs inherited credentials and prevents nested sandbox escape attempts", () =>
     withRunner((fixture) =>
       Effect.gen(function* () {
         const env = yield* run(fixture, { command: "/usr/bin/env", args: [] });

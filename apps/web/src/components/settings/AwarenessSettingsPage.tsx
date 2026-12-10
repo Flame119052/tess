@@ -169,13 +169,13 @@ function ActivitySettings({
       await work(prepared);
       setData(await getTessRuntimeActivity(prepared));
       setNow(Date.now());
-      return true;
     } catch (cause) {
       setError(plainErrorText(gt, cause));
-      return false;
-    } finally {
       setBusy(false);
+      return false;
     }
+    setBusy(false);
+    return true;
   };
 
   const disabled = prepared === null || !canOperate || busy || !status;

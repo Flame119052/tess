@@ -870,9 +870,8 @@ function YouSetup() {
       await updateClientSettings({ interfaceMode });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   };
   return (
     <div className="space-y-5">
@@ -992,9 +991,8 @@ function AwarenessChoices({
       await refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   };
   const status = data?.status;
   const paused = pausedUntil != null && Date.parse(pausedUntil) > now;
@@ -1083,9 +1081,8 @@ function DesktopPermissionsSetup() {
       await refreshDesktopSnapShotState(registry, (cause) => setError(String(cause)));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   };
   return (
     <section className="space-y-3" aria-label={gt`Desktop permissions`}>

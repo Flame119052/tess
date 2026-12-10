@@ -67,9 +67,8 @@ export function ComputerUseSettingsPage() {
       );
     } catch (error) {
       setNotice(error instanceof Error ? error.message : gt`Stop failed`);
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   };
 
   return (
@@ -301,9 +300,8 @@ function ComputerUsePermissions({
       await refreshDesktopSnapShotState(registry, (cause) => setError(String(cause)));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   };
 
   // Without the desktop app nothing can be read or granted here, so the rows still say what the
