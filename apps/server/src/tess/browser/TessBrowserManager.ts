@@ -411,7 +411,7 @@ export class TessBrowserManager {
     this.#clearRefs?.();
     const state: TabRefs = this.#tabRefs.get(id) ?? {
       refs: new Map<string, number>(),
-      snapshots: new Map<string, string[]>(),
+      snapshots: new Map<string, SnapshotEntry[]>(),
     };
     this.#tabRefs.set(id, state);
     this.#refs = state.refs;
@@ -573,7 +573,7 @@ export class TessBrowserManager {
     return r.result.value;
   }
   async read({ since }: { since?: string } = {}) {
-    const snapshot = await this.#readSnapshot({ since });
+    const snapshot = await this.#readSnapshot(since === undefined ? {} : { since });
     return {
       ...snapshot.doc,
       tree: snapshot.diff ? "" : snapshot.entries.map((entry) => entry.line).join("\n"),

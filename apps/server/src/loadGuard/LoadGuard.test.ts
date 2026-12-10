@@ -21,6 +21,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as LoadGuard from "./LoadGuard.ts";
 
 const SEVERE_MEMORY: HostPressure = { ...CALM_HOST_PRESSURE, memory: "severe" };
+const SEVERE_CPU: HostPressure = { ...CALM_HOST_PRESSURE, cpu: "severe" };
 const first = { threadId: ThreadId.make("thread:first"), runId: RunId.make("run:first") };
 const second = { threadId: ThreadId.make("thread:second"), runId: RunId.make("run:second") };
 
@@ -466,7 +467,7 @@ describe("LoadGuard", () => {
   it.effect("starts work while processor load is switched off", () =>
     withGuard({ loadGuard: { cpuEnabled: false } }, (pressure, guard, loadSample) =>
       Effect.gen(function* () {
-        yield* Ref.set(pressure, { ...CALM_HOST_PRESSURE, cpu: "severe" });
+        yield* Ref.set(pressure, SEVERE_CPU);
         yield* Ref.set(loadSample, { loadPerCpu: 9, cpuIdle: 0.02 });
         yield* TestClock.adjust("40 seconds");
         assert.deepStrictEqual((yield* guard.state).reasons, []);

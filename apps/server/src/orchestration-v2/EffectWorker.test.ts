@@ -201,7 +201,7 @@ function layerExecutorFor(input: {
         layerDependencies,
         Layer.mock(ThreadManagementService.ThreadManagementService)(input.threads ?? {}),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
-          getRun: () => Effect.succeed(undefined),
+          getRun: () => Effect.undefined,
           getMessagesById: () => Effect.succeed(new Map()),
         }),
         Layer.mock(ProjectionMaintenance.ProjectionMaintenanceV2)({}),
