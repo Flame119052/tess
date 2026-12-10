@@ -1,7 +1,12 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
-import { NonBlankString, NonNegativeInt, PositiveInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  NonBlankString,
+  NonNegativeInt,
+  PositiveInt,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 import {
   IdentityDeviceKeyStorage,
   IdentityVerificationAttestation,
@@ -73,6 +78,7 @@ export const TESS_RUNTIME_ACTIVITY_ENABLED_PATH = "/api/tess/runtime/activity/en
 export const TESS_RUNTIME_ACTIVITY_RESUME_PATH = "/api/tess/runtime/activity/resume";
 export const TESS_RUNTIME_ACTIVITY_EXCLUDE_PATH = "/api/tess/runtime/activity/exclude";
 export const TESS_RUNTIME_ACTIVITY_INCLUDE_PATH = "/api/tess/runtime/activity/include";
+export const TESS_RUNTIME_ACTIVITY_RETENTION_PATH = "/api/tess/runtime/activity/retention";
 export const TESS_RUNTIME_ACTIVITY_DELETE_PATH = "/api/tess/runtime/activity/delete";
 export const TESS_RUNTIME_ACTIVITY_DEEP_LOOK_PATH = "/api/tess/runtime/activity/deep-look";
 export const TESS_RUNTIME_ACTIVITY_ROLLUP_PATH = "/api/tess/runtime/activity/rollup";
@@ -2387,6 +2393,11 @@ export const TessActivityEnabledRequest = Schema.Struct({
   enabled: Schema.Boolean,
 });
 export type TessActivityEnabledRequest = typeof TessActivityEnabledRequest.Type;
+
+export const TessActivityRetentionRequest = Schema.Struct({
+  retentionDays: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 365 })),
+});
+export type TessActivityRetentionRequest = typeof TessActivityRetentionRequest.Type;
 
 export const TessActivityAppRuleRequest = Schema.Struct({
   app: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),

@@ -4,6 +4,7 @@ import {
   awarenessAppKey,
   awarenessAppLabel,
   awarenessAppSuggestions,
+  awarenessRetentionOptions,
   groupAwarenessApps,
   recentAwarenessApps,
 } from "./awarenessApps";
@@ -64,7 +65,23 @@ describe("awareness app suggestions", () => {
       ]),
     ).toEqual(["Google Chrome", "com.apple.Safari"]);
   });
+});
 
+describe("awareness retention lengths", () => {
+  it("offers plain lengths to pick from", () => {
+    expect(awarenessRetentionOptions(7)).toEqual([1, 3, 7, 14, 30, 90]);
+  });
+
+  it("keeps a saved length that is not one of the usual choices", () => {
+    expect(awarenessRetentionOptions(21)).toEqual([1, 3, 7, 14, 21, 30, 90]);
+  });
+
+  it("falls back to the usual choices while the saved length is unknown", () => {
+    expect(awarenessRetentionOptions(0)).toEqual([1, 3, 7, 14, 30, 90]);
+  });
+});
+
+describe("awareness app suggestions", () => {
   it("offers recent apps once and hides ones already excluded", () => {
     expect(
       awarenessAppSuggestions(

@@ -9,6 +9,8 @@ import {
   pauseTessRuntimeActivity,
   resumeTessRuntimeActivity,
   setTessRuntimeActivityEnabled,
+  setTessRuntimeActivityRetentionDays,
+  TessRuntimeClientError,
 } from "@t3tools/client-runtime/tess-runtime";
 import { AuthOrchestrationOperateScope, type TessActivityStatusResponse } from "@t3tools/contracts";
 import * as Option from "effect/Option";
@@ -23,10 +25,11 @@ import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { AwarenessAppList } from "./AwarenessAppList";
-import { recentAwarenessApps } from "./awarenessApps";
+import { awarenessRetentionOptions, recentAwarenessApps } from "./awarenessApps";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { TessMindSettingsBody } from "./TessMindSettingsPanel";
 import { TessPrivacySettingsSection } from "./TessPrivacySettingsSection";
+import { plainAuditDetail, plainErrorMessage } from "./tessFriendly";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 
 const HOUR_MS = 3_600_000;
@@ -41,6 +44,21 @@ const untilTomorrowMs = () => {
 
 const pauseTimeText = (pausedUntil: string) =>
   new Date(pausedUntil).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+/** A failed awareness update in plain words; a bare server code says nothing a person can act on. */
+const plainErrorText = (gt: ReturnType<typeof useGT>, cause: unknown) => {
+  if (cause instanceof TessRuntimeClientError) {
+    if (cause.code === "unreachable") {
+      return gt`Couldn't reach your server. Check that it's running, then try again.`;
+    }
+    if (cause.code === "invalid_response") {
+      return gt`Your server sent something Tess couldn't read.`;
+    }
+    const message = plainErrorMessage(cause.message);
+    if (message !== null) return plainAuditDetail(message);
+  }
+  return gt`Your server couldn't do that. Try again.`;
+};
 
 export function AwarenessSettingsPage() {
   const gt = useGT();
@@ -105,7 +123,7 @@ function ActivitySettings({
           }
         })
         .catch((cause: unknown) => {
-          if (active) setError(cause instanceof Error ? cause.message : String(cause));
+          if (active) setError(plainErrorText(gt, cause));
         });
     };
     load();
@@ -119,7 +137,7 @@ function ActivitySettings({
       active = false;
       window.removeEventListener("focus", load);
     };
-  }, [prepared]);
+  }, [prepared, gt]);
 
   const status = prepared ? data?.status : undefined;
   const pausedUntil = status?.settings.pausedUntil;
@@ -134,12 +152,10 @@ function ActivitySettings({
       setNow(Date.now());
       void getTessRuntimeActivity(prepared)
         .then(setData)
-        .catch((cause: unknown) =>
-          setError(cause instanceof Error ? cause.message : String(cause)),
-        );
+        .catch((cause: unknown) => setError(plainErrorText(gt, cause)));
     }, delay + 100);
     return () => window.clearTimeout(timer);
-  }, [pausedUntil, prepared]);
+  }, [pausedUntil, prepared, gt]);
 
   const act = async (work: (connection: PreparedConnection) => Promise<unknown>) => {
     if (!prepared || !canOperate || busy) return false;
@@ -152,7 +168,7 @@ function ActivitySettings({
       setNow(Date.now());
       return true;
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(plainErrorText(gt, cause));
       return false;
     } finally {
       setBusy(false);
@@ -162,7 +178,9 @@ function ActivitySettings({
   const disabled = prepared === null || !canOperate || busy || !status;
   const canPause = !disabled && status?.settings.enabled === true;
   const retentionDays = status?.settings.retentionDays ?? 0;
-  const retentionLabel = retentionDays === 1 ? gt`1 day` : gt`${{ days: retentionDays }} days`;
+  const retentionLabelFor = (days: number) => (days === 1 ? gt`1 day` : gt`${{ days }} days`);
+  const retentionLabel = retentionLabelFor(retentionDays);
+  const retentionOptions = awarenessRetentionOptions(retentionDays);
   const stateText = !status
     ? error
       ? gt`Awareness is unavailable right now.`
@@ -173,7 +191,11 @@ function ActivitySettings({
         ? gt`Paused until ${{ time: pauseTimeText(pausedUntil ?? "") }}.`
         : status.recording
           ? gt`On. Tess is noticing which app you use.`
-          : (status.permissionDetail ?? gt`On, but this computer isn't sharing activity yet.`);
+          : status.permission === "missing"
+            ? gt`On, but this computer hasn't let Tess see window titles yet. She can still notice which app you switch to.`
+            : status.permission === "unsupported"
+              ? gt`On, but this computer can't share which app you use yet.`
+              : gt`On, but this computer isn't sharing activity yet.`;
   const eraseState = erased
     ? gt`Erased. Nothing from this computer is in her activity history.`
     : status
@@ -277,20 +299,38 @@ function ActivitySettings({
       <SettingsSection
         id="awareness-retention"
         title={gt`How long Tess keeps what she saw`}
-        description={gt`Tess forgets what she saw after a while.`}
+        description={gt`Shortening this forgets older visits right away.`}
       >
         <SettingsRow
-          title={gt`Keep activity for`}
-          description={status ? undefined : gt`Checking how long activity is kept…`}
-          status={gt`Choosing a different length is coming soon.`}
+          title={gt`Keep what she saw for`}
+          description={
+            status
+              ? gt`Older visits are forgotten after this long.`
+              : gt`Checking how long what she saw is kept…`
+          }
           control={
             status ? (
-              <Select value={String(retentionDays)} disabled>
-                <SelectTrigger size="sm" aria-label={gt`Keep activity for`}>
+              <Select
+                value={String(retentionDays)}
+                disabled={disabled}
+                onValueChange={(value) => {
+                  if (value === null) return;
+                  const days = Number(value);
+                  if (!Number.isInteger(days) || days === retentionDays) return;
+                  void act((connection) =>
+                    setTessRuntimeActivityRetentionDays(connection, { retentionDays: days }),
+                  );
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Keep what she saw for`}>
                   <SelectValue>{retentionLabel}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
-                  <SelectItem value={String(retentionDays)}>{retentionLabel}</SelectItem>
+                  {retentionOptions.map((days) => (
+                    <SelectItem key={days} value={String(days)}>
+                      {retentionLabelFor(days)}
+                    </SelectItem>
+                  ))}
                 </SelectPopup>
               </Select>
             ) : null

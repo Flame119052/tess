@@ -72,6 +72,16 @@ export function recentAwarenessApps(
   return apps;
 }
 
+const AWARENESS_RETENTION_OPTIONS: readonly number[] = [1, 3, 7, 14, 30, 90];
+
+/** The lengths a person can pick, plus the one already saved if it is not one of them. */
+export function awarenessRetentionOptions(currentDays: number): readonly number[] {
+  if (!Number.isInteger(currentDays) || currentDays < 1) return AWARENESS_RETENTION_OPTIONS;
+  return AWARENESS_RETENTION_OPTIONS.includes(currentDays)
+    ? AWARENESS_RETENTION_OPTIONS
+    : [...AWARENESS_RETENTION_OPTIONS, currentDays].toSorted((a, b) => a - b);
+}
+
 /** Recent apps as friendly names, minus anything already excluded. */
 export function awarenessAppSuggestions(
   recent: readonly string[],

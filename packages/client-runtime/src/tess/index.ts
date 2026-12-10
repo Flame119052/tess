@@ -78,6 +78,7 @@ export {
   listTessRuntimeSessions,
   pauseTessRuntimeActivity,
   setTessRuntimeActivityEnabled,
+  setTessRuntimeActivityRetentionDays,
   pinTessRuntimeMemory,
   previewTessRuntimeContext,
   readTessRuntimeSession,
