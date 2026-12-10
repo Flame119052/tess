@@ -6,6 +6,7 @@
         "namespaceImportPackages": ["@effect/platform-node", "effect"],
         "effectFn": ["span", "inferred-span", "suggested-span"],
         "diagnosticSeverity": {
+          "schemaClassMissingBrand": "off",
           "abortControllerInEffect": "error",
           "runEffectInsideEffect": "error",
           "flatMapConditionalToFilterOrFail": "error",
