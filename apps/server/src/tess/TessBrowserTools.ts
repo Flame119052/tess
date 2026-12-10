@@ -1,8 +1,11 @@
 import type { TessBrowserCommandRequest, TessExcalidrawCommandRequest } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 
-import { TessBrowserService } from "./TessBrowserService.ts";
+import { TessBrowserError, TessBrowserService } from "./TessBrowserService.ts";
+
+const isTessBrowserError = Schema.is(TessBrowserError);
 import * as TessToolRegistry from "./TessToolRegistry.ts";
 
 type JsonSchema = {
@@ -52,6 +55,7 @@ const run = <A, E>(
         output: JSON.stringify({
           ok: false,
           say: error instanceof Error ? error.message : "I couldn't do that.",
+          ...(isTessBrowserError(error) && error.code ? { code: error.code } : {}),
         }),
         isError: true,
       }),
@@ -106,13 +110,41 @@ export const makeTessBrowserTools = (
   {
     name: "browser_read",
     description:
-      "Read the active page as a compact accessibility tree with stable refs for clicking and typing.",
-    parameters: schema({}),
+      "Read the active page as a compact accessibility tree with refs. Pass since with a previous snapshot ID to get only the changes since that snapshot in diff.changes (tree is empty in that case); each change is marked type insert or delete.",
+    parameters: schema({
+      since: { type: "string", description: "Previous snapshot ID for a diff." },
+    }),
     riskLevel: "read",
-    execute: () =>
-      run(service.executeBrowser({ action: "read" }), (data) => ({
+    execute: (args) => {
+      const since = optionalText(args, "since");
+      return run(
+        service.executeBrowser({ action: "read", ...(since ? { since } : {}) }),
+        (data) => ({
+          data,
+          say: "I read the page.",
+        }),
+      );
+    },
+  },
+  {
+    name: "browser_find",
+    description:
+      "Find page elements matching a text query and return their refs with context. Matching is case-insensitive against each element's accessible name and role separately, so 'Save', 'Save button', and 'button Save' all find a button named Save.",
+    parameters: schema(
+      {
+        query: {
+          type: "string",
+          description:
+            "Text to find on the active page, matched against accessible name and role (e.g. 'Save button').",
+        },
+      },
+      ["query"],
+    ),
+    riskLevel: "read",
+    execute: (args) =>
+      run(service.executeBrowser({ action: "find", query: text(args, "query") }), (data) => ({
         data,
-        say: "I read the page.",
+        say: "I searched the page.",
       })),
   },
   {
