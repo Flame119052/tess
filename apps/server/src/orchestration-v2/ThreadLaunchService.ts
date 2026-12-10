@@ -1797,15 +1797,18 @@ const make = Effect.gen(function* () {
                 workspaceStrategy: preparationStrategy,
                 // The accepted run's message says who asked, not the thread's creator: a user
                 // typing into an agent's thread is still the user, and an agent's follow-up in
-                // the user's own thread is still agent work.
+                // the user's own thread is still agent work. A missing message counts as the
+                // user's, so a hiccup never holds work started by hand.
                 origin:
-                  acceptedMessage !== undefined
-                    ? messageIsAgentWork(acceptedMessage)
+                  acceptedRun === undefined
+                    ? (current?.thread.createdBy ?? input.createdBy) === "agent"
                       ? "agent"
                       : "user"
-                    : (current?.thread.createdBy ?? input.createdBy) === "agent"
-                      ? "agent"
-                      : "user",
+                    : acceptedMessage === undefined
+                      ? "user"
+                      : messageIsAgentWork(acceptedMessage)
+                        ? "agent"
+                        : "user",
                 ...(committedThread.linkOrigin === undefined
                   ? {}
                   : { linkOrigin: committedThread.linkOrigin }),
@@ -1922,12 +1925,8 @@ const make = Effect.gen(function* () {
         workspaceStrategy: reuse?.strategy ?? workspacePreparation,
         ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),
         ...askedByAgent(thread, message),
-        origin:
-          message !== undefined && messageIsAgentWork(message)
-            ? "agent"
-            : thread.createdBy === "agent"
-              ? "agent"
-              : "user",
+        // The run's message names who asked; without it the turn counts as the user's.
+        origin: message !== undefined && messageIsAgentWork(message) ? "agent" : "user",
         ...(reuse === null ? {} : { reusedWorktree: reuse.reusedWorktree }),
         ...(message === undefined
           ? {}
