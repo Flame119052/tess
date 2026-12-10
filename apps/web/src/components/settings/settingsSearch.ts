@@ -972,18 +972,29 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Queue new work when this machine is busy"),
     to: "/settings/maintenance",
     scope: "environment-defaults",
-    searchTerms: [msg("load guard busy overloaded memory swap slow reconnecting pause queue wait")],
+    searchTerms: [
+      msg(
+        "load guard busy overloaded slow reconnecting pause queue wait scope all threads subagents delegated agent started",
+      ),
+    ],
+  },
+  {
+    id: "load-guard-memory",
+    title: msg("Memory threshold for queueing"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [msg("load guard memory free percent threshold queue wait")],
   },
   {
     id: "load-guard-cpu",
-    title: msg("Processor load thresholds for queueing"),
+    title: msg("Processor load threshold for queueing"),
     to: "/settings/maintenance",
     scope: "environment-defaults",
     searchTerms: [msg("load guard cpu load average per core threshold queue wait")],
   },
   {
     id: "load-guard-disk",
-    title: msg("Disk space thresholds for queueing"),
+    title: msg("Disk space threshold for queueing"),
     to: "/settings/maintenance",
     scope: "environment-defaults",
     searchTerms: [msg("load guard disk free space gib threshold queue wait")],
