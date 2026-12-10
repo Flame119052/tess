@@ -1547,6 +1547,7 @@ export type OrchestrationV2RuntimeRequest = typeof OrchestrationV2RuntimeRequest
 const SubagentNotificationSource = Schema.Struct({
   kind: Schema.Literal("subagent"),
   childThreadId: Schema.optional(ThreadId),
+  remoteChild: Schema.optional(OrchestrationV2RemoteTaskChild),
 });
 const CommandNotificationSource = Schema.Struct({ kind: Schema.Literal("command") });
 const OrchestrationV2NotificationOutcome = Schema.Literals([
@@ -1579,22 +1580,25 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
       kind: Schema.Literal("delegated_task"),
       taskIds: Schema.Array(NodeId),
       childThreadId: Schema.optional(ThreadId),
+      remoteChild: Schema.optional(OrchestrationV2RemoteTaskChild),
     }),
     Schema.Struct({
       kind: Schema.Literal("background_task"),
       work: Schema.Literal("subagent"),
       childThreadId: Schema.optional(ThreadId),
+      remoteChild: Schema.optional(OrchestrationV2RemoteTaskChild),
     }).pipe(
       Schema.decodeTo(Schema.toType(SubagentNotificationSource), {
-        decode: SchemaGetter.transform(({ childThreadId }) =>
-          childThreadId === undefined
-            ? { kind: "subagent" as const }
-            : { kind: "subagent" as const, childThreadId },
-        ),
-        encode: SchemaGetter.transform(({ childThreadId }) => ({
+        decode: SchemaGetter.transform(({ childThreadId, remoteChild }) => ({
+          kind: "subagent" as const,
+          ...(childThreadId === undefined ? {} : { childThreadId }),
+          ...(remoteChild === undefined ? {} : { remoteChild }),
+        })),
+        encode: SchemaGetter.transform(({ childThreadId, remoteChild }) => ({
           kind: "background_task" as const,
           work: "subagent" as const,
           ...(childThreadId === undefined ? {} : { childThreadId }),
+          ...(remoteChild === undefined ? {} : { remoteChild }),
         })),
       }),
     ),

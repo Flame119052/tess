@@ -101,7 +101,10 @@ import {
   type ToolGroupSummaryKind,
   workEntryViewedImagePath,
 } from "@t3tools/client-runtime/work-log/presentation";
-import { notificationChildThreadId } from "@t3tools/client-runtime/state/thread-execution";
+import {
+  notificationChildThreadId,
+  notificationRemoteChild,
+} from "@t3tools/client-runtime/state/thread-execution";
 import type { MarkdownImageRenderer } from "../../native/SelectableMarkdownText";
 import type { FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { FilePreviewGallery } from "../../components/ui/FilePreviewGallery";
@@ -1101,10 +1104,20 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       </View>
     );
   }
+  const notifiedRemoteChild =
+    row.projectedItem.item.type === "notification"
+      ? notificationRemoteChild(row.projectedItem.item.source)
+      : undefined;
   const notifiedSubagentThreadId =
     row.projectedItem.item.type === "notification"
-      ? notificationChildThreadId(row.projectedItem.item.source)
+      ? (notificationChildThreadId(row.projectedItem.item.source) ?? notifiedRemoteChild?.threadId)
       : undefined;
+  const notifiedSubagentEnvironmentId =
+    notifiedRemoteChild !== undefined &&
+    row.projectedItem.item.type === "notification" &&
+    notificationChildThreadId(row.projectedItem.item.source) === undefined
+      ? notifiedRemoteChild.environmentId
+      : props.environmentId;
   const notice = row.projectedItem.item;
   const mcpSignInTarget: McpSignInTarget | null =
     canSignInToMcp &&
@@ -1256,7 +1269,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
         onPress={() => {
           if (notifiedSubagentThreadId !== undefined) {
             openLinkedThread({
-              environmentId: String(props.environmentId),
+              environmentId: String(notifiedSubagentEnvironmentId),
               threadId: String(notifiedSubagentThreadId),
             });
             return;
