@@ -95,12 +95,12 @@ jobs:
         run: |
           sync_dir="$RUNNER_TEMP/upstream-sync"
           resolver_status=0
-          timeout --kill-after=15s 24m bash "$sync_dir/tools/resolve.sh" "$sync_dir" || resolver_status=$?
+          node "$sync_dir/tools/run-with-deadline.mjs" 1440 bash "$sync_dir/tools/resolve.sh" "$sync_dir" || resolver_status=$?
           if [[ -f "$sync_dir/budget.json" ]]; then
             spend="$(jq -r .spend "$sync_dir/budget.json")"
             printf 'Estimated inference cost or reservation: $%.4f of %s\n' "$spend" "\$80." >> "$GITHUB_STEP_SUMMARY"
           fi
-          if [[ "$resolver_status" == 124 || "$resolver_status" == 137 ]]; then
+          if [[ "$resolver_status" == 124 ]]; then
             echo "Conflict resolution exceeded the 24-minute timeout." > "$sync_dir/reason"
           fi
           exit "$resolver_status"

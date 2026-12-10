@@ -12,16 +12,28 @@ fail() {
   exit 1
 }
 
-removed_wiring='@clerk/|@t3tools/(contracts|client-runtime)/relay|T3CODE_RELAY_URL|T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN'
+removed_packages='@clerk[/+]|@t3tools/(contracts|client-runtime|shared)/relay|@t3tools/shared/(connectAuth|hostRequest)'
+removed_imports='(\.\.?/)+((cli/)?connect(Request)?|cloud/(config|environmentKeys|publicConfig|HostEnrollment)|relay(HostRequests|Auth|Client|Jwt|Signing|Tracing|Url)|hostRequest)(\.([cm]?[jt]s|tsx|jsx))?([^[:alnum:]_/.-]|$)'
+removed_wiring="$removed_packages|$removed_imports|T3CODE_RELAY_URL|T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN"
 policy_paths() {
   git diff --cached --no-ext-diff --name-only --no-renames --diff-filter=AM -G "$removed_wiring" -z "$base" \
-    -- apps packages .github pnpm-workspace.yaml > "$sync_dir/policy-review"
+    -- apps packages .github package.json pnpm-lock.yaml pnpm-workspace.yaml > "$sync_dir/policy-review"
   while IFS= read -r -d '' path; do
     if GIT_LITERAL_PATHSPECS=1 git diff --cached --no-color --no-ext-diff -U0 "$base" -- "$path" |
       grep -E "^\+.*($removed_wiring)" > /dev/null; then
       printf '%s\0' "$path"
     fi
   done < "$sync_dir/policy-review"
+}
+
+github_paths() {
+  git diff --cached --no-ext-diff --ignore-submodules=none --name-only --no-renames -z "$base" \
+    -- .github > "$sync_dir/github-review"
+  while IFS= read -r -d '' path; do
+    if ! GIT_LITERAL_PATHSPECS=1 git diff --cached --quiet --no-ext-diff --ignore-submodules=none "$upstream" -- "$path"; then
+      printf '%s\0' "$path"
+    fi
+  done < "$sync_dir/github-review"
 }
 
 if [[ "$operation" == start ]]; then
@@ -57,9 +69,11 @@ fi
 [[ "$(git rev-parse HEAD)" == "$base" && "$(git rev-parse MERGE_HEAD)" == "$upstream" ]] ||
   fail "The pending merge parents changed."
 [[ -z "$(git ls-files -u)" ]] || fail "Some merge conflicts are unresolved."
+github_paths > "$sync_dir/blocked"
+[[ ! -s "$sync_dir/blocked" ]] || fail "The candidate changes a .github path to a version found in neither merge parent."
 policy_paths > "$sync_dir/blocked"
 if [[ -s "$sync_dir/blocked" ]]; then
-  fail "The diff reintroduces a removed Clerk dependency or relay setting in a shared file."
+  fail "The diff reintroduces removed Connect, Clerk, or relay wiring."
 fi
 git commit -m "chore(sync): merge upstream T3 Code"
 [[ "$(git show -s --format=%P HEAD)" == "$base $upstream" ]] ||

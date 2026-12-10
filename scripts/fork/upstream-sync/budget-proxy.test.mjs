@@ -21,11 +21,25 @@ test("OpenAI defaults to GPT-6.2 Sol and switching to Gemini defaults to Neon", 
   const carbon = routeFor({
     SYNC_PROVIDER: "gemini",
     SYNC_MODEL: "gemini-4-carbon",
-    SYNC_INPUT_USD_PER_MILLION: "1",
   });
   assert.equal(carbon.model, "gemini-4-carbon");
   assert.equal(carbon.inputRate, 4);
   assert.equal(carbon.url.hostname, "generativelanguage.googleapis.com");
+});
+
+test("price overrides take precedence and unknown models require both prices", () => {
+  const sol = routeFor({ SYNC_INPUT_USD_PER_MILLION: "10", SYNC_OUTPUT_USD_PER_MILLION: "17" });
+  assert.equal(sol.inputRate, 10);
+  assert.equal(sol.outputRate, 17);
+  assert.equal(routeFor({ SYNC_PROVIDER: "gemini", SYNC_INPUT_USD_PER_MILLION: "4" }).inputRate, 4);
+  assert.throws(() =>
+    routeFor({
+      SYNC_MODEL: "new-model",
+      SYNC_CONTEXT_TOKENS: "100000",
+      SYNC_INPUT_USD_PER_MILLION: "10",
+    }),
+  );
+  assert.throws(() => routeFor({ SYNC_INPUT_USD_PER_MILLION: "0" }));
 });
 
 test("OpenCode Console and custom Chat Completions use the same API-key route contract", () => {

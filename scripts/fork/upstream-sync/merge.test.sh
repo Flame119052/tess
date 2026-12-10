@@ -12,17 +12,21 @@ fixture() {
   git init -q -b fork
   git config user.name Fixture
   git config user.email fixture@example.invalid
-  mkdir -p docs/fork infra/relay .github/workflows
+  mkdir -p docs/fork infra/relay .github/workflows .github/actions/setup-ci-deps
   cp "$tools/../../../docs/fork/FORK-MAP.md" docs/fork/
   printf 'shared ancestor\n' > shared.txt
   printf 'shared ancestor\n' > unresolved.txt
   printf 'upstream relay\n' > infra/relay/settings
   printf 'original CI\n' > .github/workflows/ci.yml
+  printf 'original Windows CI\n' > .github/workflows/windows-tests.yml
+  printf 'original CI setup\n' > .github/actions/setup-ci-deps/action.yml
   git add .
   git commit -qm ancestor
   git switch -qc upstream
   printf 'upstream improvement\n' > portable.txt
   printf 'updated CI\n' > .github/workflows/ci.yml
+  printf 'updated Windows CI\n' > .github/workflows/windows-tests.yml
+  printf 'updated CI setup\n' > .github/actions/setup-ci-deps/action.yml
   printf 'upstream deployment\n' > .github/workflows/mobile-cd.yml
   printf 'new relay feature\n' > infra/relay/new
   printf 'updated relay\n' > infra/relay/settings
@@ -50,14 +54,30 @@ finish_fixture() {
 }
 
 fixture clean
+removed_paths=(
+  apps/server/src/cli/connectRequest.ts
+  apps/server/src/cloud/HostEnrollment.ts
+  apps/server/src/cloud/environmentKeys.ts
+  apps/server/src/cloud/publicConfig.test.ts
+  packages/contracts/src/relayHostRequests.ts
+  packages/shared/src/hostRequest.ts
+  apps/server/scripts/acp-thread-spawn-helper.c
+)
+for path in "${removed_paths[@]}"; do
+  mkdir -p "$(dirname "$path")"
+  printf 'removed upstream component\n' > "$path"
+done
 finish_fixture
 bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
 test ! -s "$sync_dir/conflicts"
 test ! -e infra/relay/new
 test ! -e infra/relay/settings
 test ! -e .github/workflows/mobile-cd.yml
+for path in "${removed_paths[@]}"; do test ! -e "$path"; done
 test "$(cat .github/workflows/fork-release.yml)" = 'fork deployment'
 test "$(cat .github/workflows/ci.yml)" = 'updated CI'
+test "$(cat .github/workflows/windows-tests.yml)" = 'updated Windows CI'
+test "$(cat .github/actions/setup-ci-deps/action.yml)" = 'updated CI setup'
 test "$(cat portable.txt)" = 'upstream improvement'
 bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture
 test "$(git show -s --format=%P HEAD)" = "$base $upstream"
@@ -71,6 +91,7 @@ fixture conflict
 printf 'upstream edit\n' > shared.txt
 mkdir -p apps/web/src
 printf '%s\n' 'import "@clerk/example";' 'export const upstreamFix = true;' > apps/web/src/shared.ts
+printf '%s\n' 'import "@t3tools/shared/relayJwt";' > apps/web/src/relayOnly.ts
 finish_fixture
 printf 'fork edit\n' > shared.txt
 git commit -qam 'fork content change'
@@ -91,18 +112,22 @@ grep -Fxq apps/web/src/shared.ts .sync-policy.txt
 printf 'merged fork and upstream edits\n' > shared.txt
 printf 'export const upstreamFix = true;\n' > apps/web/src/shared.ts
 printf 'this outside edit must be discarded\n' > portable.txt
-printf '{"status":"complete","delete":[],"blocked":[]}\n' > .sync-result.json
+printf '{"status":"complete","delete":["apps/web/src/relayOnly.ts"],"blocked":[]}\n' > .sync-result.json
 printf '{"type":"step_finish"}\n'
 MOCK
 test "$(cat shared.txt)" = 'merged fork and upstream edits'
 test "$(cat apps/web/src/shared.ts)" = 'export const upstreamFix = true;'
+test ! -e apps/web/src/relayOnly.ts
 test "$(cat portable.txt)" = 'upstream improvement'
 bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture
 echo "PASS: conflict resolution copies back only the allowlisted file"
 
 fixture shared-restore
 mkdir -p apps/web/src
-printf '%s\n' 'import "@clerk/example";' > apps/web/src/shared.ts
+printf '%s\n' 'import "./connect.ts";' > apps/web/src/cli.ts
+printf '%s\n' 'import "../cloud/config";' > apps/web/src/config.ts
+printf '%s\n' '{"dependencies":{"@clerk/example":"1"}}' > package.json
+printf '%s\n' '@clerk+example: 1' > pnpm-lock.yaml
 finish_fixture
 bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
 if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then
@@ -110,7 +135,8 @@ if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; t
   exit 1
 fi
 test ! -e "$sync_dir/candidate.bundle"
-echo "PASS: known reintroduction in shared source blocks publication"
+test "$(tr '\000' '\n' < "$sync_dir/blocked")" = "$(printf '%s\n' apps/web/src/{cli,config}.ts package.json pnpm-lock.yaml)"
+echo "PASS: relative imports and root dependencies trigger the wiring guard"
 
 fixture partial
 printf 'upstream incompatible\n' > unresolved.txt
@@ -140,3 +166,19 @@ test "$blocked_path" = unresolved.txt
 test "$(git log --full-history --format=%H "$base..$upstream" -- "$blocked_path")" = "$incompatible"
 test "$(git rev-parse fork)" = "$base"
 echo "PASS: only the unresolved path's upstream commit is reported"
+
+fixture github
+finish_fixture
+bash "$tools/merge.sh" "$sync_dir" start "$base" "$upstream" sync/fixture
+printf 'generated CI\n' > .github/workflows/ci.yml
+git add .github/workflows/ci.yml
+git rm -fq .github/workflows/windows-tests.yml
+git update-index --chmod=+x .github/actions/setup-ci-deps/action.yml
+if bash "$tools/merge.sh" "$sync_dir" finish "$base" "$upstream" sync/fixture; then
+  echo "A GitHub file with no matching parent was accepted" >&2
+  exit 1
+fi
+test "$(tr '\000' '\n' < "$sync_dir/blocked")" = \
+  "$(printf '%s\n' .github/actions/setup-ci-deps/action.yml .github/workflows/{ci,windows-tests}.yml)"
+test ! -e "$sync_dir/candidate.bundle"
+echo "PASS: the GitHub guard rejects new content, deletions, and file modes"

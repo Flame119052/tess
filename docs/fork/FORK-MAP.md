@@ -22,6 +22,7 @@ Stop if the right resolution is unclear.
 The workflow reads these Git pathspecs before checking for unresolved conflicts. A path absent in
 Tess stays absent even when Git would apply the upstream change cleanly. Mixed implementation
 files outside this list still get ordinary three-way merges.
+Every path in `.github/` must match one of the two merge parents exactly.
 
 Keep the fork's security and installation guidance. Shared code and other guides still carry
 upstream fixes. Preserve Tess names and distribution URLs when resolving those files. The
@@ -80,22 +81,27 @@ apps/mobile/src/features/connection/environmentSections.test.ts
 :(glob)apps/mobile/src/features/connection/connectDeviceApproval*
 apps/mobile/src/state/relay.ts
 :(glob)apps/server/src/cli/connect.*
+:(glob)apps/server/src/cli/connectRequest.*
 apps/server/src/cli/triage.ts
 :(glob)apps/server/src/**/connectDevice*
 :(glob)apps/server/src/cloud/CloudLink*
 :(glob)apps/server/src/cloud/ConnectReachability*
+:(glob)apps/server/src/cloud/HostEnrollment*
 :(glob)apps/server/src/cloud/ManagedEndpointRuntime*
 :(glob)apps/server/src/cloud/RelayClientLedger*
 :(glob)apps/server/src/cloud/managedTunnelStartup*
 :(glob)apps/server/src/cloud/relay*
 apps/server/src/cloud/cliAuthHtml.ts
 apps/server/src/cloud/config.ts
+:(glob)apps/server/src/cloud/environmentKeys.*
 apps/server/src/cloud/http.test.ts
+:(glob)apps/server/src/cloud/publicConfig.*
 apps/server/src/guest
 apps/server/src/relay
 apps/server/src/persistence/AuthConnectDevices.ts
 apps/server/integration/wireTransferBenchmark.integration.test.ts
 :(glob)apps/server/integration/WireTransferBenchmarkReport.*
+apps/server/scripts/acp-thread-spawn-helper.c
 apps/server/src/feedback
 apps/server/src/mcp/toolkits/feedback
 :(glob)apps/server/src/cli/feedback*
@@ -113,7 +119,9 @@ packages/client-runtime/src/feedbackRequest.ts
 packages/contracts/src/agentFeedback.ts
 packages/contracts/src/relay.ts
 packages/contracts/src/relayClient.ts
+:(glob)packages/contracts/src/relayHostRequests.*
 :(glob)packages/shared/src/connectAuth*
+:(glob)packages/shared/src/hostRequest.*
 :(glob)packages/shared/src/relayAuth*
 :(glob)packages/shared/src/relayClient*
 :(glob)packages/shared/src/relayJwt*

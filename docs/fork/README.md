@@ -352,6 +352,7 @@ gh secret set SYNC_API_KEY --repo Flame119052/tess
 For an OpenAI-compatible endpoint, use `--body openai-compatible` on the provider command and
 `gh variable set SYNC_BASE_URL --repo Flame119052/tess --body "$api_base_url"`.
 GPT-6.2 Sol on the `openai` route and Gemini 4 Neon, Carbon, and Hydrogen have built-in pricing.
+Set either price variable to override its default. Other models require both prices and a context limit.
 
 ```sh
 gh workflow run upstream-sync.yml --repo Flame119052/tess --ref main -f dry_run=true

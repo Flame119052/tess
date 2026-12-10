@@ -52,8 +52,8 @@ export function routeFor(env) {
   const rates = gemini && Object.hasOwn(GEMINI_RATES, model) ? GEMINI_RATES[model] : undefined;
   const sol = provider === "openai" && model === "gpt-6.2-sol";
   // Reserve long-context Standard rates, including the 30-minute cache write surcharge.
-  const inputRate = sol ? 9 : (rates?.[0] ?? Number(env.SYNC_INPUT_USD_PER_MILLION));
-  const outputRate = sol ? 15 : (rates?.[1] ?? Number(env.SYNC_OUTPUT_USD_PER_MILLION));
+  const inputRate = Number(env.SYNC_INPUT_USD_PER_MILLION || (sol ? 9 : rates?.[0]));
+  const outputRate = Number(env.SYNC_OUTPUT_USD_PER_MILLION || (sol ? 15 : rates?.[1]));
   const context = sol ? 922_000 : rates ? 1_048_576 : Number(env.SYNC_CONTEXT_TOKENS);
   if (
     ![inputRate, outputRate].every((rate) => Number.isFinite(rate) && rate > 0) ||
