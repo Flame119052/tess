@@ -16,21 +16,42 @@ export function humanizeKey(value: string): string {
 }
 
 const TITLE_WORD = /^[a-z][a-z0-9]*$/;
+const BUILD_STAMP = /(?:[-@])(?:20\d{6}|20\d{2}-\d{2}-\d{2}(?:-v\d+)?)$/;
+const LOOKS_LIKE_CODE = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
 
-/**
- * A model id as a person would say it. A name the server sent wins; known families are formatted
- * by the shared helper; anything else keeps its own words with the dashes taken out.
- */
-export function friendlyModelName(
-  id: string,
-  known: ReadonlyArray<{ readonly id: string; readonly name: string }> = [],
-): string {
-  const named = known.find((model) => model.id === id)?.name.trim();
-  if (named && named !== id) return named;
-  const formatted = formatModelSlugName(id);
-  if (formatted !== id) return formatted.replace(/-([A-Z][a-z])/g, " $1");
-  if (!/^[a-z0-9][a-z0-9.\-_]*$/.test(id) || !/[-_]/.test(id)) return id;
-  const parts = id.split(/[-_]/).filter((part) => part.length > 0);
+/** "llama3.2" -> "Llama 3.2", so a family name reads the way it sounds. */
+function familyWords(value: string): string {
+  return value
+    .replace(/([a-z])(\d)/gi, "$1 $2")
+    .split(/[-_\s]+/)
+    .filter((part) => part.length > 0)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+/** "7b-instruct" -> "7B Instruct": a size keeps its short form, the rest reads as words. */
+function tagWords(value: string): string {
+  return value
+    .split(/[-_]+/)
+    .filter((part) => part.length > 0)
+    .map((part) =>
+      /^\d+[a-z]$/.test(part)
+        ? part.slice(0, -1) + part.slice(-1).toUpperCase()
+        : part.charAt(0).toUpperCase() + part.slice(1),
+    )
+    .join(" ");
+}
+
+/** `7b-instruct` or `swe-2-1` as words a person would say. */
+function idWords(value: string): string {
+  const colon = value.indexOf(":");
+  if (colon > 0 && !value.slice(0, colon).includes("/")) {
+    const tag = value.slice(colon + 1);
+    const family = familyWords(value.slice(0, colon));
+    return tag.length === 0 || tag === "latest" ? family : `${family} ${tagWords(tag)}`;
+  }
+  if (!/^[a-z0-9][a-z0-9.\-_]*$/i.test(value) || !/[-_]/.test(value)) return value;
+  const parts = value.split(/[-_]/).filter((part) => part.length > 0);
   const words: string[] = [];
   for (const part of parts) {
     const previous = words.at(-1);
@@ -41,6 +62,34 @@ export function friendlyModelName(
   return words
     .map((word) => (TITLE_WORD.test(word) ? word.charAt(0).toUpperCase() + word.slice(1) : word))
     .join(" ");
+}
+
+/**
+ * A model id as a person would say it. A name the server sent wins; known families are formatted
+ * by the shared helper; download namespaces and version tags belong to the artifact, not the
+ * name; anything else keeps its own words with the dashes taken out.
+ */
+export function friendlyModelName(
+  id: string,
+  known: ReadonlyArray<{ readonly id: string; readonly name: string }> = [],
+): string {
+  const named = known.find((model) => model.id === id)?.name.trim();
+  if (named && named !== id) return named;
+  // Download stamps (`-20250929`, `-2025-09-29`) belong to the artifact, not the model's name.
+  const base = id.replace(BUILD_STAMP, "") || id;
+  const formatted = formatModelSlugName(base);
+  if (formatted !== base) {
+    // `openai/gpt-6` and `claude-haiku-5-5`: the provider is picked separately, so drop its prefix.
+    return formatted.slice(formatted.lastIndexOf("/") + 1).replace(/-([A-Z][a-z])/g, " $1");
+  }
+  const slash = base.lastIndexOf("/");
+  if (slash > 0) {
+    // A download namespace (`mlx-community/Qwen3-4B`) is not part of the name a person says.
+    const tail = base.slice(slash + 1);
+    if (tail.length > 0 && !tail.includes(".") && !/\s/.test(tail)) return idWords(tail);
+    return base;
+  }
+  return idWords(base);
 }
 
 export function friendlyProviderName(instanceId: string, displayName?: string | null): string {
@@ -115,6 +164,32 @@ export function friendlyMachineName(
     default:
       return labels.fallback;
   }
+}
+
+const SNAKE_WORD = /\b[a-z0-9]+(?:_[a-z0-9]+)+\b/g;
+const REASON_PREFIX = /^[a-z0-9]+(?:_[a-z0-9]+)+:\s*/;
+const BOOLEAN_TAIL = /:\s*(?:true|false)\b/g;
+const URL_IN_PARENS = /\s*\((?:[a-z][a-z0-9+.-]*:\/\/)[^)]*\)/gi;
+const ACCESS_LEVEL = /\b(full-access|read-only)\b/g;
+
+/**
+ * A server-written line in plain words: no `snake_case`, no `: true`, no URLs or reason codes.
+ */
+export function plainAuditDetail(detail: string): string {
+  return detail
+    .replace(REASON_PREFIX, "")
+    .replace(URL_IN_PARENS, "")
+    .replace(SNAKE_WORD, (word) => humanizeKey(word).toLowerCase())
+    .replace(ACCESS_LEVEL, (word) => word.replace("-", " "))
+    .replace(BOOLEAN_TAIL, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+/** A server refusal worth showing a person; a bare code says nothing they can act on. */
+export function plainErrorMessage(message: string): string | null {
+  const trimmed = message.trim();
+  return trimmed.length === 0 || LOOKS_LIKE_CODE.test(trimmed) ? null : trimmed;
 }
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;

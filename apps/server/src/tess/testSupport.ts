@@ -143,6 +143,11 @@ const tessTestActivityAwarenessService: TessActivityAwarenessService.TessActivit
         settings: { ...emptyActivityStatus.settings, enabled },
         recording: enabled,
       }),
+    setRetentionDays: (retentionDays) =>
+      Effect.succeed({
+        ...emptyActivityStatus,
+        settings: { ...emptyActivityStatus.settings, retentionDays },
+      }),
     exclude: () => Effect.succeed(emptyActivityStatus),
     include: () => Effect.succeed(emptyActivityStatus),
     deleteRange: () => Effect.succeed({ deleted: 0 }),

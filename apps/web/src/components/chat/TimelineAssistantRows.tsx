@@ -24,6 +24,7 @@ import { readThreadTurnItems } from "../../state/entities";
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
+import { humanizeToolIdentifier } from "./toolDisplayName";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
@@ -302,9 +303,24 @@ function AssistantReplyButton({ message, itemId }: { message: ChatMessage; itemI
 }
 
 function AssistantStatusBadge({ status }: { status: string }) {
+  const gt = useGT();
+  const label =
+    status === "completed"
+      ? gt`Completed`
+      : status === "inProgress" || status === "running"
+        ? gt`In progress`
+        : status === "failed"
+          ? gt`Didn't work`
+          : status === "declined"
+            ? gt`Declined`
+            : status === "interrupted" || status === "cancelled" || status === "stopped"
+              ? gt`Stopped`
+              : status === "pending"
+                ? gt`Queued`
+                : humanizeToolIdentifier(status);
   return (
-    <span className="rounded-full border border-border/70 px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">
-      {status}
+    <span className="rounded-full border border-(--tess-chat-hairline-strong) px-2 py-0.5 text-xs text-muted-foreground">
+      {label}
     </span>
   );
 }

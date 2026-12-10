@@ -4,6 +4,7 @@ import {
   PUSH_HOOKS_APPROVAL_LABEL,
   PUSH_HOOKS_APPROVAL_QUESTION,
 } from "@t3tools/client-runtime/state/thread-requests";
+import { approvalKindLabel } from "@t3tools/client-runtime/approval-wording";
 import { msg, T, useMessages, type Msg } from "gt-react";
 import { ShieldIcon } from "lucide-react";
 import { memo, use } from "react";
@@ -17,31 +18,27 @@ import { ToolActivityIconView, type WorkEntryIconName } from "./TimelineToolActi
 import { TimelineRowCtx } from "./timelineRowContext";
 import { WorkLogRow } from "./WorkLog";
 
-export const APPROVAL_PRESENTATION = {
+const APPROVAL_PRESENTATION = {
   command: {
     icon: "terminal",
-    label: msg("Command approval"),
     detailLabel: msg({ context: "noun, shell command awaiting approval" })`Command`,
   },
   "file-change": {
     icon: "square-pen",
-    label: msg("File change approval"),
     detailLabel: msg("File change"),
   },
-  "file-read": { icon: "eye", label: msg("File read approval"), detailLabel: msg("File to read") },
+  "file-read": { icon: "eye", detailLabel: msg("File to read") },
   permission: {
     icon: "wrench",
-    label: msg("App permission approval"),
     detailLabel: msg("Permission request"),
   },
   "mcp-elicitation": {
     icon: "hammer",
-    label: msg("App access approval"),
     detailLabel: msg("App access request"),
   },
 } satisfies Record<
   PendingApproval["requestKind"],
-  { icon: WorkEntryIconName; label: string; detailLabel: string | Msg }
+  { icon: WorkEntryIconName; detailLabel: string | Msg }
 >;
 
 export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalRow({
@@ -54,12 +51,14 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
   const presentation = APPROVAL_PRESENTATION[approval.requestKind];
   // T3 Code's own question reads as the app asking: a plain sentence, then what it names.
   const { pushHooks } = approval;
-  const label = pushHooks ? PUSH_HOOKS_APPROVAL_LABEL : presentation.label;
+  const label = pushHooks
+    ? m(PUSH_HOOKS_APPROVAL_LABEL)
+    : approvalKindLabel(approval.requestKind, m);
   const canRespond = approval.responseCapability === "live";
   return (
     <WorkLogRow
       role="group"
-      aria-label={m(label)}
+      aria-label={label}
       data-v2-item-type="approval_request"
       wrapLabel
       icon={
@@ -76,10 +75,7 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
             {m(PUSH_HOOKS_APPROVAL_QUESTION)}
           </span>
         ) : (
-          <ApprovalText
-            text={approval.detail || m(presentation.label)}
-            label={m(presentation.detailLabel)}
-          />
+          <ApprovalText text={approval.detail || label} label={m(presentation.detailLabel)} />
         )
       }
     >

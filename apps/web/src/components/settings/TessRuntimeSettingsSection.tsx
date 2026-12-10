@@ -59,7 +59,7 @@ const roleLabel = (role: TessRuntimeRoleModelOverrideRole, gt: ReturnType<typeof
           : gt`Scoring answers`;
 
 const providerLabel = (provider: TessRuntimeBrainProvider) =>
-  friendlyProviderName(provider.instanceId, provider.displayName);
+  friendlyProviderName(provider.instanceId, provider.displayName ?? provider.driverLabel);
 
 const modelNameOf = (provider: TessRuntimeBrainProvider | undefined, model: string) =>
   model.length === 0 ? "" : friendlyModelName(model, provider?.models ?? []);

@@ -27,18 +27,23 @@ import { previewScreenControlGlow } from "../desktop/DesktopPresenceCoordinator"
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
+import {
+  addBlockedApp,
+  macPermissionSettingsPane,
+  macPermissionStatus,
+  nextDisabledModes,
+  offeredBlockedAppSuggestions,
+  removeBlockedApp,
+} from "./ComputerUseSettingsPage.logic";
 import { SettingsAppPicker } from "./SettingsAppPicker";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
-
-/** Apps most people want shut out first, offered as one tap each. */
-const SUGGESTED_BLOCKED_APPS = ["Passwords", "Keychain Access", "1Password", "Bitwarden"] as const;
 
 export function ComputerUseSettingsPage() {
   const gt = useGT();
   const environmentId = useAtomValue(primaryEnvironmentIdAtom);
   const canManage = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const apps = usePrimarySettings((settings) => settings.tessComputerUseBlockedApps) ?? [];
-  const offeredSuggestions = SUGGESTED_BLOCKED_APPS.filter((app) => !apps.includes(app));
+  const offeredSuggestions = offeredBlockedAppSuggestions(apps);
   const update = useUpdatePrimarySettings();
   const modeControls = useComputerUseModeControls(environmentId);
   const [busy, setBusy] = useState(false);
@@ -62,9 +67,8 @@ export function ComputerUseSettingsPage() {
       );
     } catch (error) {
       setNotice(error instanceof Error ? error.message : gt`Stop failed`);
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   };
 
   return (
@@ -75,7 +79,14 @@ export function ComputerUseSettingsPage() {
           {gt`The access Tess uses to work on this computer, and the apps that stay yours.`}
         </p>
       </div>
-      <ComputerUsePermissions modeControls={modeControls} />
+      <ComputerUsePermissions
+        modeControls={modeControls}
+        stopBusy={busy}
+        stopNotice={notice}
+        stopShortcut={stopShortcut}
+        canStop={environmentId !== null}
+        onStop={() => void stop()}
+      />
       <SettingsSection
         id="computer-use-apps"
         title={gt`Apps Tess never controls`}
@@ -91,11 +102,16 @@ export function ComputerUseSettingsPage() {
           apps={apps}
           disabled={!canManage}
           inputLabel={gt`App name`}
-          onAdd={(app) => void update({ tessComputerUseBlockedApps: [...apps, app] })}
+          onAdd={(app) => void update({ tessComputerUseBlockedApps: addBlockedApp(apps, app) })}
           onRemove={(app) =>
-            void update({ tessComputerUseBlockedApps: apps.filter((value) => value !== app) })
+            void update({ tessComputerUseBlockedApps: removeBlockedApp(apps, app) })
           }
         />
+        {apps.length > 0 ? (
+          <p className="px-3 pb-3 text-xs text-muted-foreground sm:px-4">
+            {gt`Tap an app to let Tess use it again.`}
+          </p>
+        ) : null}
         {offeredSuggestions.length > 0 ? (
           <div className="flex flex-wrap items-center gap-1.5 px-3 pb-3 sm:px-4">
             <span className="text-xs text-muted-foreground">{gt`Common ones`}</span>
@@ -106,46 +122,13 @@ export function ComputerUseSettingsPage() {
                 variant="ghost"
                 disabled={!canManage}
                 aria-label={gt`Never control ${{ app }}`}
-                onClick={() => void update({ tessComputerUseBlockedApps: [...apps, app] })}
+                onClick={() => void update({ tessComputerUseBlockedApps: addBlockedApp(apps, app) })}
               >
                 {app}
               </Button>
             ))}
           </div>
         ) : null}
-      </SettingsSection>
-      <SettingsSection
-        id="computer-use-background"
-        title={gt`Working in the background`}
-        description={gt`Tess can prepare work out of sight, and you can stop everything at once.`}
-      >
-        <SettingsRow
-          title={gt`Hidden workspace`}
-          description={gt`Tess can prepare pages and files out of sight instead of taking over your screen.`}
-          control={
-            <Switch
-              aria-label={gt`Hidden workspace`}
-              checked={!modeControls.disabledModes.includes("backgroundWorkspace")}
-              disabled={!modeControls.canManage}
-              onCheckedChange={(on) => modeControls.setMode("backgroundWorkspace", on)}
-            />
-          }
-        />
-        <SettingsRow
-          title={gt`Emergency stop`}
-          description={gt`While Tess is controlling your screen, press ${{ shortcut: stopShortcut }} to stop everything.`}
-          status={notice}
-          control={
-            <Button
-              variant="destructive-outline"
-              size="sm"
-              disabled={!environmentId || busy}
-              onClick={() => void stop()}
-            >
-              {gt`Stop everything`}
-            </Button>
-          }
-        />
       </SettingsSection>
     </SettingsPageContainer>
   );
@@ -157,9 +140,8 @@ function useComputerUseModeControls(environmentId: EnvironmentId | null) {
   const canManage = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
 
   const setMode = (mode: ComputerUseMode, on: boolean) => {
-    const withoutMode = disabledModes.filter((value) => value !== mode);
     void update({
-      tessComputerUseDisabledModes: on ? withoutMode : [...withoutMode, mode],
+      tessComputerUseDisabledModes: nextDisabledModes(disabledModes, mode, on),
     });
   };
 
@@ -196,40 +178,10 @@ function ComputerUseModeRow({
   );
 }
 
-function AdvancedComputerUseControls({
-  modeControls,
-}: {
-  readonly modeControls: ComputerUseModeControls;
-}) {
+function AdvancedComputerUseControls() {
   const gt = useGT();
   const client = useClientSettings();
   const [open, setOpen] = useState(false);
-  const modes: ReadonlyArray<{
-    mode: ComputerUseMode;
-    title: string;
-    detail: string;
-  }> = [
-    {
-      mode: "privateBrowser",
-      title: gt`Private browser`,
-      detail: gt`Tess uses her own browser without seeing your tabs or accounts.`,
-    },
-    {
-      mode: "pairedBrowser",
-      title: gt`Your browser`,
-      detail: gt`Tess uses only sites you allow in your signed-in browser.`,
-    },
-    {
-      mode: "delegatedAgent",
-      title: gt`Hand off to agents`,
-      detail: gt`Longer work runs as a coding agent with its own thread.`,
-    },
-    {
-      mode: "realScreen",
-      title: gt`Your screen`,
-      detail: gt`Tess can use the mouse and keyboard after asking each time.`,
-    },
-  ];
 
   return (
     <div className="px-3 py-3 sm:px-4">
@@ -248,20 +200,11 @@ function AdvancedComputerUseControls({
         />
         <span className="text-sm font-medium text-foreground">{gt`More choices`}</span>
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-          {gt`Browsers, agents, your screen, and the edge light`}
+          {gt`Edge light and floating orb`}
         </span>
       </button>
       {open ? (
         <div className="mt-3 divide-y divide-border/50 overflow-hidden rounded-lg border border-border/50">
-          {modes.map((item) => (
-            <ComputerUseModeRow
-              key={item.mode}
-              mode={item.mode}
-              title={item.title}
-              description={item.detail}
-              modeControls={modeControls}
-            />
-          ))}
           <SettingsRow
             className="rounded-none"
             title={gt`Glow around the screen`}
@@ -328,8 +271,18 @@ function AdvancedComputerUseControls({
 
 function ComputerUsePermissions({
   modeControls,
+  stopBusy,
+  stopNotice,
+  stopShortcut,
+  canStop,
+  onStop,
 }: {
   readonly modeControls: ComputerUseModeControls;
+  readonly stopBusy: boolean;
+  readonly stopNotice: string | null;
+  readonly stopShortcut: string;
+  readonly canStop: boolean;
+  readonly onStop: () => void;
 }) {
   const gt = useGT();
   const registry = useContext(RegistryContext);
@@ -347,9 +300,8 @@ function ComputerUsePermissions({
       await refreshDesktopSnapShotState(registry, (cause) => setError(String(cause)));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   };
 
   // Without the desktop app nothing can be read or granted here, so the rows still say what the
@@ -358,6 +310,37 @@ function ComputerUsePermissions({
   const permissions = state?.macPermissions;
   const asksOnlyOnMac = checkedHere && state !== null && permissions === undefined;
   const uncheckedReason = checkedHere ? gt`Checking…` : gt`Checked in Tess on this Mac`;
+  const controlModes: ReadonlyArray<{
+    mode: ComputerUseMode;
+    title: string;
+    detail: string;
+  }> = [
+    {
+      mode: "privateBrowser",
+      title: gt`Private browser`,
+      detail: gt`Tess uses her own browser without seeing your tabs or accounts.`,
+    },
+    {
+      mode: "pairedBrowser",
+      title: gt`Your browser`,
+      detail: gt`Tess uses only sites you allow in your signed-in browser.`,
+    },
+    {
+      mode: "backgroundWorkspace",
+      title: gt`Hidden workspace`,
+      detail: gt`Tess can prepare pages and files out of sight instead of taking over your screen.`,
+    },
+    {
+      mode: "delegatedAgent",
+      title: gt`Hand off to agents`,
+      detail: gt`Longer work runs as a coding agent with its own thread.`,
+    },
+    {
+      mode: "realScreen",
+      title: gt`Your screen`,
+      detail: gt`Tess can use the mouse and keyboard after asking each time.`,
+    },
+  ];
 
   return (
     <SettingsSection
@@ -377,6 +360,11 @@ function ComputerUsePermissions({
             title={gt`Screen recording`}
             description={gt`Lets Tess see the screen when you ask her to work there.`}
             granted={permissions?.screenRecording}
+            hint={
+              permissions?.screenRecording === false
+                ? gt`Turn Tess on in System Settings, in Privacy & Security under ${{ pane: macPermissionSettingsPane("screenRecording") }}.`
+                : undefined
+            }
             uncheckedReason={uncheckedReason}
             busy={busy}
             {...(checkedHere ? { onFix: () => void grant("allow-screen-recording") } : {})}
@@ -386,6 +374,11 @@ function ComputerUsePermissions({
             title={gt`Accessibility`}
             description={gt`Lets Tess use the mouse and keyboard in apps you allow.`}
             granted={permissions?.accessibility}
+            hint={
+              permissions?.accessibility === false
+                ? gt`Turn Tess on in System Settings, in Privacy & Security under ${{ pane: macPermissionSettingsPane("accessibility") }}.`
+                : undefined
+            }
             uncheckedReason={uncheckedReason}
             busy={busy}
             {...(checkedHere ? { onFix: () => void grant("allow-accessibility") } : {})}
@@ -398,7 +391,37 @@ function ComputerUsePermissions({
           description={error ?? refreshError?.message}
         />
       ) : null}
-      <AdvancedComputerUseControls modeControls={modeControls} />
+      <div className="px-3 pt-3 sm:px-4">
+        <h3 className="text-sm font-medium text-foreground">{gt`What Tess may control`}</h3>
+        <p className="text-xs leading-normal text-muted-foreground">
+          {gt`Turn one off and Tess will not use it on this computer. You can turn it back on any time.`}
+        </p>
+      </div>
+      {controlModes.map((item) => (
+        <ComputerUseModeRow
+          key={item.mode}
+          mode={item.mode}
+          title={item.title}
+          description={item.detail}
+          modeControls={modeControls}
+        />
+      ))}
+      <SettingsRow
+        title={gt`Emergency stop`}
+        description={gt`While Tess is controlling your screen, press ${{ shortcut: stopShortcut }} to stop everything.`}
+        status={stopNotice}
+        control={
+          <Button
+            variant="destructive-outline"
+            size="sm"
+            disabled={!canStop || stopBusy}
+            onClick={onStop}
+          >
+            {gt`Stop everything`}
+          </Button>
+        }
+      />
+      <AdvancedComputerUseControls />
     </SettingsSection>
   );
 }
@@ -408,6 +431,7 @@ function PermissionRow({
   title,
   description,
   granted,
+  hint,
   uncheckedReason,
   busy,
   onFix,
@@ -417,11 +441,13 @@ function PermissionRow({
   readonly description: string;
   /** Undefined until a client that can read macOS permissions has answered. */
   readonly granted: boolean | undefined;
+  readonly hint?: string | undefined;
   readonly uncheckedReason: string;
   readonly busy: boolean;
   readonly onFix?: (() => void) | undefined;
 }) {
   const gt = useGT();
+  const status = macPermissionStatus(granted);
   return (
     <div className="flex flex-wrap items-center gap-3 px-3 py-3 sm:flex-nowrap sm:px-4">
       <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
@@ -430,14 +456,17 @@ function PermissionRow({
       <div className="min-w-0 flex-1 basis-52">
         <h3 className="text-sm font-medium text-foreground">{title}</h3>
         <p className="text-xs leading-normal text-muted-foreground">{description}</p>
+        {hint ? (
+          <p className="mt-1 text-xs leading-normal text-muted-foreground">{hint}</p>
+        ) : null}
       </div>
       <div className="ms-auto flex items-center gap-2">
-        {granted === true ? (
+        {status === "allowed" ? (
           <span role="status" className="flex items-center gap-1 text-xs text-success">
             <CircleCheckIcon className="size-4" aria-hidden />
             {gt`Allowed`}
           </span>
-        ) : granted === false ? (
+        ) : status === "needs-permission" ? (
           <>
             <span role="status" className="text-xs text-warning">
               {gt`Needs permission`}

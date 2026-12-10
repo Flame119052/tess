@@ -591,8 +591,12 @@ describe("Tess entity two real servers", () => {
           TESS_ENTITY_HOST_APPROVE_PATH,
           { method: "POST", body: { hostId } },
         );
-        expect(response.host.machineSetup?.state).toBe("ready");
-        return response.host.machineSetup;
+        expect(["setting_up", "ready"]).toContain(response.host.machineSetup?.state);
+        return waitFor(`${server.label} approved host setup`, async () => {
+          const status = await entityStatus(server);
+          const setup = status.hosts.find((host) => host.hostId === hostId)?.machineSetup;
+          return setup?.state === "ready" ? setup : null;
+        });
       };
       await expect(
         api(standby, TESS_ENTITY_MOVE_PATH, {

@@ -38,6 +38,13 @@ import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { TessMindSettingsBody } from "./TessMindSettingsPanel";
+import { friendlyModelName, plainErrorMessage } from "./tessFriendly";
+
+/** Toast detail for a failed action; a bare code says nothing a person can use. */
+function plainFailureDetail(error: unknown): { description?: string } {
+  const message = plainErrorMessage(error instanceof Error ? error.message : String(error));
+  return message === null ? {} : { description: message };
+}
 
 function scopeTag(key: string): "machine" | "tess" {
   const entry = TESS_SETTING_SCOPE_ENTRIES.find(
@@ -270,7 +277,7 @@ function VoiceSwitches() {
       />
       <SwitchRow
         title={gt`Fast replies`}
-        description={gt`Answers quick voice questions herself.`}
+        description={gt`Tess answers you directly, speaking each sentence as it arrives. Needs "Speak replies" on; bigger jobs still go to a coding agent.`}
         scope="tess"
         settingKey="tessFastRuntimeEnabled"
         checked={fast}
@@ -311,7 +318,7 @@ function MindSwitches({ prepared }: { readonly prepared: PreparedConnection | nu
         toastManager.add({
           type: "error",
           title: gt`Tess could not do that.`,
-          description: error instanceof Error ? error.message : String(error),
+          ...plainFailureDetail(error),
         });
       })
       .finally(() => setBusy(false));
@@ -374,7 +381,7 @@ export function DreamingSwitches({ prepared }: { readonly prepared: PreparedConn
         toastManager.add({
           type: "error",
           title: gt`Tess could not do that.`,
-          description: error instanceof Error ? error.message : String(error),
+          ...plainFailureDetail(error),
         });
       })
       .finally(() => setBusy(false));
@@ -400,7 +407,7 @@ export function DreamingSwitches({ prepared }: { readonly prepared: PreparedConn
         toastManager.add({
           type: "error",
           title: gt`Tess could not do that.`,
-          description: error instanceof Error ? error.message : String(error),
+          ...plainFailureDetail(error),
         });
       })
       .finally(() => setBusy(false));
@@ -471,7 +478,7 @@ export function PrivacySwitches({ prepared }: { readonly prepared: PreparedConne
         toastManager.add({
           type: "error",
           title: gt`Tess could not do that.`,
-          description: error instanceof Error ? error.message : String(error),
+          ...plainFailureDetail(error),
         });
       })
       .finally(() => setBusy(false));
@@ -482,7 +489,7 @@ export function PrivacySwitches({ prepared }: { readonly prepared: PreparedConne
     <>
       <SubLabel>{gt`Privacy`}</SubLabel>
       <SwitchRow
-        title={gt`Delegated-work notifications`}
+        title={gt`Updates about background work`}
         description={gt`Tess tells you when background work finishes, fails, or gets blocked.`}
         scope="tess"
         settingKey="tessRuntime"

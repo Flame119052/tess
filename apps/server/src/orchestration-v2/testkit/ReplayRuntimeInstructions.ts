@@ -15,7 +15,9 @@ export function materializeReplayTranscriptRuntimeInstructions(
           ? "acpRegistry"
           : runtime.driver === "fx"
             ? "fx"
-            : undefined;
+            : runtime.driver === "muse"
+              ? "Muse Code"
+              : undefined;
   if (harness === undefined) return transcript;
   const instructions = buildRuntimeInstructions({ harness, model: runtime.model });
   // The notes name the model, so each prompt expects the ones for its session's current model.
@@ -269,6 +271,45 @@ export function materializeReplayTranscriptRuntimeInstructions(
         return entry;
       }
       if (
+        runtime.driver === "muse" &&
+        entry.type === "expect_outbound" &&
+        "method" in frame &&
+        frame.method === "turn/start" &&
+        "params" in frame &&
+        typeof frame.params === "object" &&
+        frame.params !== null &&
+        "input" in frame.params &&
+        Array.isArray(frame.params.input)
+      ) {
+        const input: ReadonlyArray<unknown> = frame.params.input;
+        const firstText = promptPartText(input[0]);
+        if (firstText?.startsWith("<runtime_info>") === true) {
+          const params = frame.params;
+          const effort =
+            "reasoningEffort" in params && typeof params.reasoningEffort === "string"
+              ? params.reasoningEffort
+              : undefined;
+          const expected = buildRuntimeInstructions({
+            harness,
+            model: runtime.model,
+            reasoningEffort: effort,
+          });
+          return {
+            ...entry,
+            frame: {
+              ...frame,
+              params: {
+                ...params,
+                input: [
+                  { ...(input[0] as Record<string, unknown>), text: expected },
+                  ...input.slice(1),
+                ],
+              },
+            },
+          };
+        }
+      }
+      if (
         "method" in frame &&
         frame.method === "session/prompt" &&
         "params" in frame &&
@@ -305,7 +346,19 @@ export function materializeReplayTranscriptRuntimeInstructions(
           notes: recordedNotes !== undefined || resend ? expected : undefined,
           compactionsAtSend: compactionCounts.get(promptSessionId) ?? 0,
         };
-        if (!resend) return entry;
+        if (!resend) {
+          if (recordedNotes === undefined) return entry;
+          return {
+            ...entry,
+            frame: {
+              ...frame,
+              params: {
+                ...frame.params,
+                prompt: [...prompt.slice(0, -1), { type: "text", text: expected }],
+              },
+            },
+          };
+        }
         return {
           ...entry,
           frame: {

@@ -47,6 +47,23 @@ function needsImport(session: AcpRegistrySession) {
   return session.importedThreadId === null || session.nativeHistoryPending === true;
 }
 
+const DESTINATION_NAMES: Readonly<Record<string, string>> = {
+  openai: "OpenAI",
+  anthropic: "Anthropic",
+  google: "Google",
+  gemini: "Gemini",
+  xai: "xAI",
+  mistral: "Mistral",
+  deepseek: "DeepSeek",
+};
+
+/** A destination or protocol id as a plain name; the stored value itself is unchanged. */
+function destinationLabel(id: string): string {
+  const known = DESTINATION_NAMES[id.toLowerCase()];
+  if (known !== undefined) return known;
+  return id.replace(/[-_]+/g, " ").replace(/^./, (char) => char.toUpperCase());
+}
+
 function reportFailure(title: string, result: AtomCommandResult<unknown, unknown>) {
   if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
   const error = squashAtomCommandFailure(result);
@@ -399,7 +416,7 @@ function InstanceSessionManagement(
     if (projectId === null || savingProviderId !== null || loadingProviders || provider.required)
       return;
     const confirmed = await ensureLocalApi().dialogs.confirm(
-      gt`Turn off "${{ provider: provider.providerId }}"?`,
+      gt`Turn off "${{ provider: destinationLabel(provider.providerId) }}"?`,
       { variant: "destructive" },
     );
     if (
@@ -445,7 +462,7 @@ function InstanceSessionManagement(
         description={gt`Bring conversations you had with this agent into Tess.`}
         status={
           canList && props.projects.length === 0
-            ? gt`Add a project before importing sessions.`
+            ? gt`Add a project before importing conversations.`
             : undefined
         }
         control={
@@ -495,7 +512,11 @@ function InstanceSessionManagement(
                   disabled={!canRead || loading || projectId === null}
                   onClick={() => void loadSessions()}
                 >
-                  {loading ? gt`Loading` : sessions.length === 0 ? gt`List sessions` : gt`Refresh`}
+                  {loading
+                    ? gt`Loading`
+                    : sessions.length === 0
+                      ? gt`List conversations`
+                      : gt`Refresh`}
                 </Button>
               </>
             ) : null}
@@ -513,11 +534,8 @@ function InstanceSessionManagement(
                   >
                     <div className="min-w-0">
                       <p className="truncate text-xs text-foreground">
-                        {session.title ?? session.sessionId}
+                        {session.title ?? gt`Untitled`}
                       </p>
-                      <code className="block truncate text-3xs text-muted-foreground">
-                        {session.sessionId}
-                      </code>
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
                       <Button
@@ -603,7 +621,7 @@ function InstanceSessionManagement(
               {loadingProviders
                 ? gt`Loading`
                 : providers.length === 0
-                  ? gt`List providers`
+                  ? gt`Show destinations`
                   : gt`Refresh`}
             </Button>
           </div>
@@ -654,7 +672,7 @@ function InstanceSessionManagement(
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <p className="truncate text-xs font-medium text-foreground">
-                          {provider.providerId}
+                          {destinationLabel(provider.providerId)}
                         </p>
                         <p className="text-3xs text-muted-foreground">
                           {provider.current === null
@@ -705,15 +723,15 @@ function InstanceSessionManagement(
                         }}
                       >
                         <SelectTrigger
-                          aria-label={gt`${{ provider: provider.providerId }} protocol`}
+                          aria-label={gt`${{ provider: destinationLabel(provider.providerId) }} protocol`}
                           size="sm"
                         >
-                          <SelectValue>{draft.apiType}</SelectValue>
+                          <SelectValue>{destinationLabel(draft.apiType)}</SelectValue>
                         </SelectTrigger>
                         <SelectPopup>
                           {provider.supported.map((protocol) => (
                             <SelectItem key={protocol} value={protocol}>
-                              {protocol}
+                              {destinationLabel(protocol)}
                             </SelectItem>
                           ))}
                         </SelectPopup>
@@ -721,7 +739,7 @@ function InstanceSessionManagement(
                       <Input
                         size="sm"
                         type="url"
-                        aria-label={gt`${{ provider: provider.providerId }} base URL`}
+                        aria-label={gt`${{ provider: destinationLabel(provider.providerId) }} web address`}
                         placeholder="https://api.example.com"
                         value={draft.baseUrl}
                         disabled={props.readOnly || savingProviderId !== null}
@@ -731,7 +749,7 @@ function InstanceSessionManagement(
                     <Input
                       size="sm"
                       type="password"
-                      aria-label={gt`${{ provider: provider.providerId }} write-only headers JSON`}
+                      aria-label={gt`${{ provider: destinationLabel(provider.providerId) }} extra headers`}
                       placeholder={gt`Write-only headers JSON, e.g. ${{ example: '{"Authorization":"Bearer …"}' }}`}
                       value={draft.headers}
                       disabled={props.readOnly || savingProviderId !== null}

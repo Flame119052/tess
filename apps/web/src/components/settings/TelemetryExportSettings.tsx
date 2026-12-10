@@ -20,21 +20,21 @@ const SIGNALS = [
     key: "otlpTracesUrl",
     sourceKey: "otlpTracesSource",
     variableKey: "otlpTracesVariable",
-    label: msg("Traces endpoint"),
+    label: msg("Traces address"),
     signal: "traces",
   },
   {
     key: "otlpMetricsUrl",
     sourceKey: "otlpMetricsSource",
     variableKey: "otlpMetricsVariable",
-    label: msg("Metrics endpoint"),
+    label: msg("Measurements address"),
     signal: "metrics",
   },
   {
     key: "otlpLogsUrl",
     sourceKey: "otlpLogsSource",
     variableKey: "otlpLogsVariable",
-    label: msg("Logs endpoint"),
+    label: msg("Logs address"),
     signal: "logs",
   },
 ] as const;
@@ -86,7 +86,7 @@ function endpointStatus(
       };
     case "Rejected":
       return {
-        label: resolve(msg`Rejected · HTTP ${{ status: result.status }}`),
+        label: resolve(msg`Did not accept it · error ${{ status: result.status }}`),
         dot: "bg-destructive",
       };
     case "Unreachable":
@@ -102,9 +102,9 @@ export function TelemetryExportSettings() {
   const { environment, scope } = useSettingsScope();
   if (scope.kind !== "environment" || !environment) {
     return (
-      <SettingsSection title={gt`OpenTelemetry export`} id="telemetry-export">
+      <SettingsSection title={gt`Activity export`} id="telemetry-export">
         <SettingsScopeNotice target="environment">
-          {gt`Choose one environment to configure its telemetry exports.`}
+          {gt`Choose one machine to set up sending its activity elsewhere.`}
         </SettingsScopeNotice>
       </SettingsSection>
     );
@@ -174,7 +174,7 @@ function TelemetryExportForm() {
   }, [canCheck]);
 
   return (
-    <SettingsSection title={gt`OpenTelemetry export`} id="telemetry-export">
+    <SettingsSection title={gt`Activity export`} id="telemetry-export">
       <form
         className="grid gap-4 px-4 py-4 sm:px-5"
         onSubmit={async (event) => {
@@ -201,8 +201,8 @@ function TelemetryExportForm() {
       >
         <p className="text-xs text-muted-foreground">
           <T>
-            Send traces, metrics, and logs to an OTLP HTTP receiver. Restart the server to apply.
-            Environment variables override these settings.
+            Send Tess's activity, measurements, and logs to another service. Restart Tess to
+            apply. A setting on the machine itself overrides these.
           </T>
         </p>
         {!canEdit && (
@@ -238,7 +238,7 @@ function TelemetryExportForm() {
                   size="sm"
                   type="url"
                   pattern="[Hh][Tt][Tt][Pp][Ss]?://.*"
-                  title={gt`Enter an HTTP or HTTPS endpoint, or leave empty to disable export.`}
+                  title={gt`Enter a web address starting with http:// or https://, or leave empty to turn this off.`}
                   placeholder={`http://localhost:4318/v1/${signal}`}
                   value={values[key]}
                   disabled={saving || !canEdit}

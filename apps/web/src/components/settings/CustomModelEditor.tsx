@@ -206,18 +206,18 @@ export function CustomModelEditor({
             value={idSelectValue(descriptor)}
             onValueChange={(value) => applyPresetId(descriptor, value)}
           >
-            <SelectTrigger size="compact" className="w-40" aria-label={gt`Option id`}>
+            <SelectTrigger size="compact" className="w-40" aria-label={gt`Option value`}>
               <SelectValue>
-                {idSelectValue(descriptor) === CUSTOM_ID_VALUE ? gt`Custom…` : descriptor.id}
+                {idSelectValue(descriptor) === CUSTOM_ID_VALUE
+                  ? gt`Custom…`
+                  : (presets.find((preset) => preset.id === descriptor.id)?.label ??
+                    gt`Custom…`)}
               </SelectValue>
             </SelectTrigger>
             <SelectPopup align="start" alignItemWithTrigger={false}>
               {presets.map((preset) => (
                 <SelectItem key={preset.id} value={preset.id}>
-                  <span className="flex items-baseline gap-2">
-                    <code className="font-mono text-xs">{preset.id}</code>
-                    <span className="text-muted-foreground">{preset.label}</span>
-                  </span>
+                  {preset.label}
                 </SelectItem>
               ))}
               <SelectItem value={CUSTOM_ID_VALUE}>
@@ -231,11 +231,11 @@ export function CustomModelEditor({
             size="compact"
             value={descriptor.id}
             onChange={(event) => updateDescriptor(descriptor.key, { id: event.target.value })}
-            placeholder="optionId"
+            placeholder={gt`e.g. speed`}
             font="mono"
             className="w-36"
             spellCheck={false}
-            aria-label={gt`Option id`}
+            aria-label={gt`Option value`}
           />
         ) : null}
         <Input
@@ -325,7 +325,7 @@ export function CustomModelEditor({
           autoFocus
           value={draft.name}
           onChange={(event) => updateDraft((current) => ({ ...current, name: event.target.value }))}
-          placeholder={draft.slug}
+          placeholder={gt`Display name`}
           className="sm:w-72"
           spellCheck={false}
         />

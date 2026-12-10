@@ -36,13 +36,26 @@ describe("Codex MCP elicitation approvals", () => {
     NodeAssert.deepStrictEqual(describeMcpElicitation(request), {
       appName: "Safari",
       options: [
-        { decision: "cancel", label: "Cancel" },
-        { decision: "decline", label: "Decline" },
+        { decision: "cancel", label: "Deny and stop" },
+        { decision: "decline", label: "Deny" },
         { decision: "acceptForSession", label: "Allow for this session" },
         { decision: "acceptAlways", label: "Always allow Safari" },
-        { decision: "accept", label: "Approve" },
+        { decision: "accept", label: "Allow once" },
       ],
     });
+  });
+
+  it("offers a plain allow when there is nothing to remember", () => {
+    const prompt = {
+      ...request,
+      _meta: { app_name: "Safari" },
+      requestedSchema: { type: "object", properties: {} },
+    } satisfies EffectCodexSchema.McpServerElicitationRequestParams;
+    NodeAssert.deepStrictEqual(describeMcpElicitation(prompt).options, [
+      { decision: "cancel", label: "Deny and stop" },
+      { decision: "decline", label: "Deny" },
+      { decision: "accept", label: "Allow" },
+    ]);
   });
 
   it("returns the accepted form option to Codex", () => {

@@ -317,6 +317,10 @@ function lastRunSummary(
   return entries.map((entry) => `${entry.label}: ${entry.counts}`).join(" · ");
 }
 
+function folderName(path: string): string {
+  return path.split(/[\\/]/).findLast(Boolean) ?? path;
+}
+
 function CleanupResults({
   report,
   environmentLabel,
@@ -355,7 +359,7 @@ function CleanupResults({
                       <span>
                         <T>Project</T>
                       </span>
-                      <code className="text-foreground/80">{entry.projectPath}</code>
+                      <code className="text-foreground/80">{folderName(entry.projectPath)}</code>
                     </>
                   )}
                   {entry.path && (
@@ -363,7 +367,7 @@ function CleanupResults({
                       <span>
                         <T>Folder</T>
                       </span>
-                      <code className="text-foreground/80">{entry.path}</code>
+                      <code className="text-foreground/80">{folderName(entry.path)}</code>
                     </>
                   )}
                   {entry.threadTitle && (
@@ -840,10 +844,10 @@ export function WorktreeCleanupSection() {
                   managedPaths={lockablePath("worktreeKeepWhen")}
                   description={
                     settings.worktreeKeepWhen === "any-local-files"
-                      ? gt`Includes ignored files, except node_modules.`
+                      ? gt`Includes files version control ignores, except the node_modules folder.`
                       : settings.worktreeKeepWhen === "tracked-changes"
-                        ? gt`Deletes untracked and ignored files, including .env.`
-                        : gt`Keeps edits and untracked files. Deletes ignored files, including .env.`
+                        ? gt`Deletes new files that version control does not track yet, and ignored files such as .env.`
+                        : gt`Keeps edits and new files. Deletes ignored files, including private files like .env.`
                   }
                   serverScoped={!isProjectScope}
                   control={

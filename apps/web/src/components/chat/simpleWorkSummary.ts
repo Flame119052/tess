@@ -1,36 +1,105 @@
+import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { msg, part, plural } from "gt-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
+
+export interface WorkStepLikeEntry {
+  readonly itemType?: string | undefined;
+  readonly tone?: string | undefined;
+  readonly questionAnswer?: unknown;
+}
+
+const NON_STEP_ITEM_TYPES: ReadonlySet<string> = new Set([
+  "reasoning",
+  "notification",
+  "system_notice",
+  "todo_list",
+]);
+
+/** A step is work Tess did; thinking, notices, errors and answered questions are not. */
+export function isWorkStepEntry(entry: WorkStepLikeEntry): boolean {
+  return (
+    !(entry.itemType !== undefined && NON_STEP_ITEM_TYPES.has(entry.itemType)) &&
+    entry.tone !== "thinking" &&
+    entry.tone !== "error" &&
+    entry.questionAnswer === undefined
+  );
+}
+
+export function countWorkSteps(entries: ReadonlyArray<WorkStepLikeEntry>): number {
+  return entries.filter(isWorkStepEntry).length;
+}
+
+/** Milliseconds between the first and last entry, when both timestamps parse and time moved forward. */
+export function workEntriesDurationMs(
+  entries: ReadonlyArray<{ readonly createdAt: string }>,
+): number | undefined {
+  const first = entries[0];
+  const last = entries.at(-1);
+  if (!first || !last) return undefined;
+  const startedAt = Date.parse(first.createdAt);
+  const endedAt = Date.parse(last.createdAt);
+  if (!Number.isFinite(startedAt) || !Number.isFinite(endedAt) || endedAt <= startedAt) {
+    return undefined;
+  }
+  return endedAt - startedAt;
+}
 
 export function buildSimpleWorkSummaryLine(
   input: {
     readonly stepCount: number;
     readonly editedFileCount?: number;
+    /** Still running: say so, and count the steps taken so far. */
+    readonly active?: boolean;
+    readonly durationMs?: number | null | undefined;
   },
   resolve: MessageResolver = m,
 ): string {
-  const steps = resolve(
-    msg`${plural(
-      { count: input.stepCount },
-      {
-        one: part`Took ${{ count: input.stepCount }} step`,
-        other: part`Took ${{ count: input.stepCount }} steps`,
-      },
-    )}`,
-  );
-  const files =
-    (input.editedFileCount ?? 0) === 0
+  const stepCount = Math.max(0, Math.floor(input.stepCount));
+  const editedFileCount = Math.max(0, Math.floor(input.editedFileCount ?? 0));
+  const durationMs =
+    input.durationMs !== null &&
+    input.durationMs !== undefined &&
+    Number.isFinite(input.durationMs) &&
+    input.durationMs > 0
+      ? input.durationMs
+      : null;
+
+  const head = input.active
+    ? resolve(msg`Working`)
+    : durationMs !== null
+      ? resolve(msg`Worked for ${{ duration: formatDuration(durationMs, resolve) }}`)
+      : resolve(msg`Worked`);
+  const steps =
+    stepCount === 0
       ? null
       : resolve(
           msg`${plural(
-            { count: input.editedFileCount ?? 0 },
+            { count: stepCount },
+            input.active
+              ? {
+                  one: part`${{ count: stepCount }} step so far`,
+                  other: part`${{ count: stepCount }} steps so far`,
+                }
+              : {
+                  one: part`${{ count: stepCount }} step`,
+                  other: part`${{ count: stepCount }} steps`,
+                },
+          )}`,
+        );
+  const files =
+    editedFileCount === 0
+      ? null
+      : resolve(
+          msg`${plural(
+            { count: editedFileCount },
             {
-              one: part`edited ${{ count: input.editedFileCount ?? 0 }} file`,
-              other: part`edited ${{ count: input.editedFileCount ?? 0 }} files`,
+              one: part`edited ${{ count: editedFileCount }} file`,
+              other: part`edited ${{ count: editedFileCount }} files`,
             },
           )}`,
         );
-  return [steps, files].filter((part) => part !== null).join(" · ");
+  return [head, steps, files].filter((part) => part !== null).join(" · ");
 }
 
 /** Keeps simple-mode activity readable: no absolute paths, only the file or folder name. */

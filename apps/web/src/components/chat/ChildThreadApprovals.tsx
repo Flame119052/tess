@@ -5,6 +5,7 @@ import {
   fullAccessOverrideExplanation,
   PUSH_HOOKS_APPROVAL_QUESTION,
 } from "@t3tools/client-runtime/state/thread-requests";
+import { approvalKindLabel } from "@t3tools/client-runtime/approval-wording";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -17,7 +18,6 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { ApprovalText } from "./ApprovalText";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 import { PushHooksApprovalDetails } from "./PushHooksApprovalDetails";
-import { APPROVAL_PRESENTATION } from "./TimelinePendingApprovalRow";
 
 function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
   const canRespond = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
@@ -43,9 +43,7 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
           <PushHooksApprovalDetails pushHooks={approval.pushHooks} />
         </>
       ) : (
-        <ApprovalText
-          text={approval.detail || messages(APPROVAL_PRESENTATION[approval.requestKind].label)}
-        />
+        <ApprovalText text={approval.detail || approvalKindLabel(approval.requestKind, messages)} />
       )}
       {approval.appName ? <p className="mt-2 text-muted-foreground">{approval.appName}</p> : null}
       {approval.responseCapability !== "live" ? (

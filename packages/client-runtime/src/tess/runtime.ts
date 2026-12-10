@@ -93,6 +93,7 @@ import {
   TESS_RUNTIME_ACTIVITY_RESUME_PATH,
   TESS_RUNTIME_ACTIVITY_EXCLUDE_PATH,
   TESS_RUNTIME_ACTIVITY_INCLUDE_PATH,
+  TESS_RUNTIME_ACTIVITY_RETENTION_PATH,
   TESS_RUNTIME_ACTIVITY_DELETE_PATH,
   TESS_RUNTIME_ACTIVITY_DEEP_LOOK_PATH,
   TESS_RUNTIME_ACTIVITY_ROLLUP_PATH,
@@ -201,6 +202,7 @@ import {
   type TessActivityListRequest,
   type TessActivityListResponse,
   type TessActivityPauseRequest,
+  type TessActivityRetentionRequest,
   type TessActivityRollupResponse,
   type TessActivityStatusResponse,
   type TessIntentDecisionRequest,
@@ -1437,6 +1439,19 @@ export const setTessRuntimeActivityEnabled = (
   postJson(
     prepared,
     TESS_RUNTIME_ACTIVITY_ENABLED_PATH,
+    request,
+    fetchFn,
+  ) as Promise<TessActivityStatusResponse>;
+
+/** Shortening retention forgets older entries on the server right away. */
+export const setTessRuntimeActivityRetentionDays = (
+  prepared: PreparedConnection,
+  request: TessActivityRetentionRequest,
+  fetchFn: Fetch = globalThis.fetch,
+): Promise<TessActivityStatusResponse> =>
+  postJson(
+    prepared,
+    TESS_RUNTIME_ACTIVITY_RETENTION_PATH,
     request,
     fetchFn,
   ) as Promise<TessActivityStatusResponse>;

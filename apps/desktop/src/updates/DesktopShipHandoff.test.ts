@@ -186,7 +186,7 @@ describe("DesktopShipHandoff", () => {
           assert.equal((yield* spawnedText(home)).trim(), "tess-ship install --from-app 1.2.4");
         }),
       {
-        tessToolScript: (home) => `#!/bin/zsh\nprint -r -- tess-ship "$@" >> ${home}/spawned\n`,
+        tessToolScript: (home) => `#!/bin/sh\nprintf '%s\n' "tess-ship $*" >> ${home}/spawned\n`,
       },
     ),
   );

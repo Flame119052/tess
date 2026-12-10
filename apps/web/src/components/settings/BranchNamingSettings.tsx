@@ -151,7 +151,7 @@ export function BranchNamingSettings() {
               placeholder={
                 instructionsMixed
                   ? gt`Mixed. Enter instructions to use everywhere selected.`
-                  : gt`Use julius/ followed by the issue ID and a short description.`
+                  : gt`Use team/ followed by the issue number and a short description.`
               }
               onBlur={(event) => {
                 const value = event.target.value.trim();

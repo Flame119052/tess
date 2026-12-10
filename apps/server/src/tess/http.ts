@@ -83,6 +83,7 @@ import {
   TESS_RUNTIME_ACTIVITY_RESUME_PATH,
   TESS_RUNTIME_ACTIVITY_EXCLUDE_PATH,
   TESS_RUNTIME_ACTIVITY_INCLUDE_PATH,
+  TESS_RUNTIME_ACTIVITY_RETENTION_PATH,
   TESS_RUNTIME_ACTIVITY_DELETE_PATH,
   TESS_RUNTIME_ACTIVITY_DEEP_LOOK_PATH,
   TESS_RUNTIME_ACTIVITY_ROLLUP_PATH,
@@ -179,6 +180,7 @@ import {
   TessActivityListRequest,
   TessActivityPauseRequest,
   TessActivityEnabledRequest,
+  TessActivityRetentionRequest,
   TessRuntimeStreamEvent,
   TessRuntimeTurnRequest,
   TessRsiApprovalDecisionRequest,
@@ -351,6 +353,7 @@ const decodeArchiveSessionAction = Schema.decodeUnknownEffect(TessSessionArchive
 const decodeActivityList = Schema.decodeUnknownEffect(TessActivityListRequest);
 const decodeActivityPause = Schema.decodeUnknownEffect(TessActivityPauseRequest);
 const decodeActivityEnabled = Schema.decodeUnknownEffect(TessActivityEnabledRequest);
+const decodeActivityRetention = Schema.decodeUnknownEffect(TessActivityRetentionRequest);
 const decodeActivityAppRule = Schema.decodeUnknownEffect(TessActivityAppRuleRequest);
 const decodeActivityDelete = Schema.decodeUnknownEffect(TessActivityDeleteRequest);
 const decodeActivityDeepLook = Schema.decodeUnknownEffect(TessActivityDeepLookRequest);
@@ -1764,6 +1767,21 @@ const activityEnabledRoute = HttpRouter.add(
     if (body === undefined) return invalidBody("invalid_request");
     const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
     return yield* activityResponse(awareness.setEnabled(body.enabled), (status) => ({ status }));
+  }),
+);
+
+const activityRetentionRoute = HttpRouter.add(
+  "POST",
+  TESS_RUNTIME_ACTIVITY_RETENTION_PATH,
+  Effect.gen(function* () {
+    const refused = yield* admitOperate;
+    if (refused) return refused;
+    const body = yield* readBody(decodeActivityRetention);
+    if (body === undefined) return invalidBody("invalid_request");
+    const awareness = yield* TessActivityAwarenessService.TessActivityAwarenessService;
+    return yield* activityResponse(awareness.setRetentionDays(body.retentionDays), (status) => ({
+      status,
+    }));
   }),
 );
 
@@ -4064,7 +4082,6 @@ const connectorRoutes = Layer.mergeAll(
   ),
 );
 
-
 const runtimeRoutes = Layer.mergeAll(
   statusRoute,
   turnRoute,
@@ -4135,6 +4152,7 @@ const runtimeRoutes = Layer.mergeAll(
   activityListRoute,
   activityPauseRoute,
   activityEnabledRoute,
+  activityRetentionRoute,
   activityResumeRoute,
   activityExcludeRoute,
   activityIncludeRoute,

@@ -319,23 +319,17 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "computer-use-setup",
     title: msg("Computer use setup and permissions"),
     to: "/settings/computer-use",
-    searchTerms: [msg("screen recording accessibility permission fix mac")],
+    searchTerms: [
+      msg(
+        "screen recording accessibility permission fix mac hidden workspace emergency stop shortcut private paired browser screen control agents orb glow what tess may control",
+      ),
+    ],
   },
   {
     id: "computer-use-apps",
     title: msg("Apps Tess never controls"),
     to: "/settings/computer-use",
     searchTerms: [msg("blocked excluded apps never control type click read")],
-  },
-  {
-    id: "computer-use-background",
-    title: msg("Working in the background"),
-    to: "/settings/computer-use",
-    searchTerms: [
-      msg(
-        "hidden workspace emergency stop shortcut private paired browser screen control agents orb glow",
-      ),
-    ],
   },
   {
     id: "activity-awareness",
@@ -842,24 +836,24 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "tess-wake-word",
-    title: msg("Tess Voice & Wake Word"),
+    title: msg("Talking with Tess"),
     to: "/settings/voice",
     searchTerms: [msg("tess wake word hud voice coordinator hands-free silero vad")],
   },
   {
     id: "tess-tts",
-    title: msg("Local Voice Output (TTS)"),
+    title: msg("Local voice output"),
     to: "/settings/voice",
     searchTerms: [msg("tts text to speech kokoro kitten voice output speaking rate")],
   },
   {
     id: "tess-voice-engine",
-    title: msg("Voice engine"),
+    title: msg("Voice engine on this computer"),
     to: "/settings/voice",
   },
   {
     id: "tess-voice-memory",
-    title: msg("Combined voice memory"),
+    title: msg("Tess’s voice memory"),
     to: "/settings/voice",
     searchTerms: [msg("voice memory ram rss budget unload stt tts vad")],
   },

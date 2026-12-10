@@ -97,6 +97,7 @@ import {
   restoreTessRuntimeProactiveSuggestion,
   saveTessRuntimeMemory,
   setTessRuntimeLiveActivityEnabled,
+  setTessRuntimeActivityRetentionDays,
   streamTessRuntimeActivityEvents,
   streamTessRuntimeLiveActivityEvents,
   streamTessRuntimeMemoryEvents,
@@ -1305,6 +1306,7 @@ describe("Tess runtime client", () => {
       .mockResolvedValueOnce(Response.json({ status }))
       .mockResolvedValueOnce(Response.json({ status }))
       .mockResolvedValueOnce(Response.json({ status }))
+      .mockResolvedValueOnce(Response.json({ status }))
       .mockResolvedValueOnce(Response.json({ deleted: 1 }))
       .mockResolvedValueOnce(Response.json({ capture, kept: false, memoryId: null }))
       .mockResolvedValueOnce(
@@ -1326,6 +1328,9 @@ describe("Tess runtime client", () => {
     ).resolves.toEqual({ status });
     await expect(
       includeTessRuntimeActivityApp(connection, { app: "Safari" }, fetchMock),
+    ).resolves.toEqual({ status });
+    await expect(
+      setTessRuntimeActivityRetentionDays(connection, { retentionDays: 14 }, fetchMock),
     ).resolves.toEqual({ status });
     await expect(deleteTessRuntimeActivity(connection, { all: true }, fetchMock)).resolves.toEqual({
       deleted: 1,
@@ -1354,6 +1359,7 @@ describe("Tess runtime client", () => {
       "https://tess.example.test/api/tess/runtime/activity/resume",
       "https://tess.example.test/api/tess/runtime/activity/exclude",
       "https://tess.example.test/api/tess/runtime/activity/include",
+      "https://tess.example.test/api/tess/runtime/activity/retention",
       "https://tess.example.test/api/tess/runtime/activity/delete",
       "https://tess.example.test/api/tess/runtime/activity/deep-look",
       "https://tess.example.test/api/tess/runtime/activity/rollup",

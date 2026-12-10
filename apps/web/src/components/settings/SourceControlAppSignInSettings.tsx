@@ -204,7 +204,7 @@ export function SourceControlAppSignInSettings({
       </Button>
     );
   } else {
-    subtitle = gt`A far higher GitHub API rate limit than a personal token or gh login.`;
+    subtitle = gt`A far higher GitHub API rate limit than a personal token or ${{ cli: definition.credentials?.cliLabel ?? "GitHub CLI" }} sign-in.`;
     action = (
       <Button
         size="xs"

@@ -42,11 +42,32 @@ const WRITING_STYLE_LABELS: Record<string, string> = {
   custom: msg("Custom instructions"),
 };
 
+const BRANCH_NAMING_LABELS: Record<string, string> = {
+  static: msg("Static prefix"),
+  semantic: msg("Semantic prefix"),
+  custom: msg("Custom instructions"),
+};
+
 const BACKGROUND_ACTIVITY_PROFILE_LABELS: Record<string, string | Msg> = {
   balanced: msg("Balanced"),
   performance: msg("Performance"),
   "battery-saver": msg("Battery saver"),
   custom: msg({ context: "background activity power profile" })`Advanced`,
+};
+
+const RESPONSE_STREAMING_MODE_LABELS: Record<"turn" | "paragraph", string | Msg> = {
+  turn: msg("Wait for the full response"),
+  paragraph: msg("Show finished paragraphs"),
+};
+
+const RUNTIME_MODE_LABELS: Record<
+  "approval-required" | "auto-accept-edits" | "auto" | "full-access",
+  string | Msg
+> = {
+  "approval-required": msg({ context: "permission mode, agent asks before acting" })`Supervised`,
+  "auto-accept-edits": msg("Auto-accept edits"),
+  auto: msg({ context: "permission mode, provider approves routine actions" })`Auto`,
+  "full-access": msg("Full access"),
 };
 
 function formatValue(
@@ -99,9 +120,21 @@ function formatValue(
         PULL_REQUEST_MERGE_METHOD_LABELS[value as keyof typeof PULL_REQUEST_MERGE_METHOD_LABELS],
       );
     }
+    if (key === "responseStreamingMode" && value in RESPONSE_STREAMING_MODE_LABELS) {
+      return resolve(
+        RESPONSE_STREAMING_MODE_LABELS[value as keyof typeof RESPONSE_STREAMING_MODE_LABELS],
+      );
+    }
+    if (key === "defaultRuntimeMode" && value in RUNTIME_MODE_LABELS) {
+      return resolve(RUNTIME_MODE_LABELS[value as keyof typeof RUNTIME_MODE_LABELS]);
+    }
     if (key === "idleCompaction" || key === "compactIdleThreads") {
       const mode = IdleCompactionMode.literals.find((candidate) => candidate === value);
       if (mode) return idleCompactionModeLabel(mode, resolve);
+    }
+    if (key === "branchNamingMode") {
+      const label = BRANCH_NAMING_LABELS[value];
+      return label ? resolve(label) : resolve(msg("Custom instructions"));
     }
     return value === "" ? resolve(msg("Empty")) : value;
   }
@@ -119,21 +152,25 @@ function formatValue(
   if (typeof value === "object") {
     if (key === "backgroundActivity" && "profile" in value && typeof value.profile === "string") {
       const label = BACKGROUND_ACTIVITY_PROFILE_LABELS[value.profile];
-      return label ? resolve(label) : value.profile;
+      return label
+        ? resolve(label)
+        : resolve(msg({ context: "background activity power profile" })`Advanced`);
     }
     if ("model" in value && typeof value.model === "string") return value.model;
     if ("mode" in value && typeof value.mode === "string") {
       if (key === "worktreeCleanup") {
         return value.mode === "off"
           ? resolve(msg({ context: "setting value" })`Off`)
-          : resolve(msg({ context: "setting value" })`Custom`);
+          : value.mode === "inherit"
+            ? resolve(msg("Machine default"))
+            : resolve(msg("Set here"));
       }
       return key === "sourceControlWritingStyle"
         ? (() => {
             const label = WRITING_STYLE_LABELS[value.mode];
-            return label ? resolve(label) : value.mode;
+            return label ? resolve(label) : resolve(msg("Custom instructions"));
           })()
-        : value.mode;
+        : resolve(msg({ context: "setting value" })`Custom`);
     }
   }
   return resolve(msg({ context: "setting value" })`Custom`);

@@ -97,7 +97,7 @@ export function ModelBenchmarks({
       {data ? (
         <span>
           {seconds === undefined ? (
-            <T>Speed: update server for this benchmark</T>
+            <T>Speed: not measured yet</T>
           ) : seconds === null ? (
             <T>Speed: not benchmarked</T>
           ) : (

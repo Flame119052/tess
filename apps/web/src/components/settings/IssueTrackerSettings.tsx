@@ -385,13 +385,16 @@ function ProjectBindings({
                   size="sm"
                 >
                   <SelectValue>
-                    {value.length === 0
-                      ? gt`Not linked`
-                      : value
-                          .map(
-                            (key) => tracker.scopes.find((scope) => scope.key === key)?.name ?? key,
-                          )
-                          .join(", ")}
+                    {(() => {
+                      const names = value
+                        .map((key) => tracker.scopes.find((scope) => scope.key === key)?.name)
+                        .filter((name): name is string => name !== undefined);
+                      return names.length > 0
+                        ? names.join(", ")
+                        : value.length === 0
+                          ? gt`Not linked`
+                          : gt`Linked`;
+                    })()}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
@@ -405,7 +408,7 @@ function ProjectBindings({
                     >
                       <span className="flex items-center gap-2">
                         <CheckboxMark checked={value.includes(scope.key)} />
-                        {scope.name} ({scope.key})
+                        {scope.name}
                       </span>
                     </SelectItem>
                   ))}
