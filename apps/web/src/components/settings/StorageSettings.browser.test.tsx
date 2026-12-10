@@ -80,7 +80,7 @@ vi.mock(import("./settingsLayout"), async (original) => ({
       {description}
       {status && (
         <div
-          data-testid={`${title === "Delete old browser artifacts" ? "artifact" : "logs"}-retention-status`}
+          data-testid={`${title === "Delete old browser captures" ? "artifact" : "logs"}-retention-status`}
         >
           {status}
         </div>
@@ -131,7 +131,7 @@ const panel = () => (
   </RegistryProvider>
 );
 
-const rule = "Delete old browser artifacts";
+const rule = "Delete old browser captures";
 const ruleSwitch = (screen: Screen) => screen.getByRole("switch", { name: rule });
 const daysInput = (screen: Screen) => screen.getByLabelText(`${rule} in days`);
 const saves = () => state.update.mock.calls.map(([patch]) => patch.storageCleanup);
