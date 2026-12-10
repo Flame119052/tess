@@ -461,13 +461,17 @@ describe("LoadGuard", () => {
     ),
   );
 
-  it.effect("holds every thread by default, including one the user started", () =>
+  it.effect("holds only agent-started work by default, so a user's own turn starts", () =>
     withGuard({}, (pressure, guard) =>
       Effect.gen(function* () {
         yield* Ref.set(pressure, SEVERE_MEMORY);
         yield* resample;
         assert.strictEqual(
           yield* guard.request({ ...first, origin: Effect.succeed("user" as const) }),
+          "admit",
+        );
+        assert.strictEqual(
+          yield* guard.request({ ...second, origin: Effect.succeed("agent" as const) }),
           "hold",
         );
       }),

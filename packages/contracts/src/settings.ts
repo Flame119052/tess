@@ -1533,7 +1533,8 @@ const LoadGuardSettingsInput = Schema.Struct({
 
 const DEFAULT_LOAD_GUARD_SETTINGS_VALUE: LoadGuardSettingsValue = {
   enabled: true,
-  scope: "all",
+  // Your own turns always start; only work another thread started waits.
+  scope: "agentStarted",
   pauseAt: "severe",
   startSpacingSeconds: 45,
   maxWaitMinutes: 20,

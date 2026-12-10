@@ -91,7 +91,7 @@ describe("load guard settings", () => {
     });
     expect(settings.loadGuard).toEqual({
       enabled: true,
-      scope: "all",
+      scope: "agentStarted",
       pauseAt: "elevated",
       startSpacingSeconds: 30,
       maxWaitMinutes: 10,
@@ -120,10 +120,10 @@ describe("load guard settings", () => {
     expect(settings.loadGuard.diskFreeGiB).toBe(40);
   });
 
-  it("defaults to holding every thread while any criterion is over its threshold", () => {
+  it("defaults to holding only agent-started work, so your own turns always start", () => {
     expect(DEFAULT_SERVER_SETTINGS.loadGuard).toEqual({
       enabled: true,
-      scope: "all",
+      scope: "agentStarted",
       pauseAt: "severe",
       startSpacingSeconds: 45,
       maxWaitMinutes: 20,

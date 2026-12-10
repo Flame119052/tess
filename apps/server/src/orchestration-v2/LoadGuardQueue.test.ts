@@ -153,7 +153,7 @@ describe("LoadGuardQueue", () => {
           assert.deepStrictEqual(started, [first.request.runId]);
           assert.strictEqual(Option.getOrThrow(yield* queue.get(first.id)).status, "succeeded");
           assert.deepStrictEqual((yield* guard.state).held, []);
-        }).pipe(Effect.provide(makeHarness(pressure, started)));
+        }).pipe(Effect.provide(makeHarness(pressure, started, { loadGuard: { scope: "all" } })));
       });
     },
   );
@@ -184,7 +184,7 @@ describe("LoadGuardQueue", () => {
         yield* TestClock.adjust("50 seconds");
         yield* worker.runOnce();
         assert.deepStrictEqual(started, [first.request.runId, second.request.runId]);
-      }).pipe(Effect.provide(makeHarness(pressure, started)));
+      }).pipe(Effect.provide(makeHarness(pressure, started, { loadGuard: { scope: "all" } })));
     });
   });
 
