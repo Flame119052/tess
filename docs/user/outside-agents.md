@@ -51,5 +51,11 @@ tess thread show "$id"
 tess thread list
 ```
 
+<<<<<<< HEAD
 - Choose a base with `--worktree <base-branch>`, use `--title` or `--generate-title`, and select `--provider <id> --model <slug>` or `--option id=value`. For example, `reasoningEffort=high` sets Codex effort and `effort=high` sets Claude effort. Use `-` to read the prompt from stdin.
 - With `--wait` the command prints the reply. Status `1` means failure or stop, and `2` means it needs user input. Add `--json` for structured output with the thread ID.
+=======
+- Pass `--worktree <base-branch>`, `--title` / `--generate-title`, `--provider <id> --model <slug>`, `--option id=value` (e.g. `reasoningEffort=high` for Codex, `effort=high` for Claude), or `-` to read the prompt from stdin.
+- `--wait` prints the reply and exits `1` on failure/stop or `2` when waiting for user input. Add `--json` for structured output including the thread ID.
+- `t3 thread list` shows a thread that asked a question as `needs input`. `t3 thread send` answers that question instead of queuing a new turn.
+>>>>>>> 001eb03d611d067bc8bd923d210f9f93ec5bb8e5

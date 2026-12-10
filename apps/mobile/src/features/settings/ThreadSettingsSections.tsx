@@ -35,6 +35,10 @@ import {
 export function SettingsLabsRouteScreen() {
   const gt = useGT();
   const insets = useSafeAreaInsets();
+  const savePreferences = useAtomCommand(saveMobilePreferences);
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const boringSidebarEnabled =
+    AsyncResult.isSuccess(preferences) && preferences.value.boringSidebarEnabled === true;
 
   return (
     <SettingsScreen title={gt`Labs`}>
@@ -45,6 +49,28 @@ export function SettingsLabsRouteScreen() {
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
+        <View className="gap-3">
+          <SettingsSection title={gt`Sidebar`}>
+            <SettingsSwitchRow
+              icon="folder"
+              label={gt`Boring sidebar (group by project)`}
+              value={boringSidebarEnabled}
+              onValueChange={(value) => {
+                void savePreferences({ boringSidebarEnabled: value });
+              }}
+            />
+          </SettingsSection>
+          <Text className="px-2 text-sm text-foreground-muted">
+            {gt`Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.`}
+          </Text>
+        </View>
+        <MachineBetaSection
+          title={gt`Thread groups`}
+          icon="square.grid.2x2"
+          capability="threadGroups"
+          setting="threadGroupsEnabled"
+          description={gt`Keep a machine's related threads together in the thread list, with threads from other projects and machines. Its agents can read and change groups. Turn it on for each machine. Create and edit groups on web or desktop.`}
+        />
         <MachineBetaSection
           title={gt`Linked environments`}
           icon="link"
@@ -262,8 +288,95 @@ export function NewThreadSettingsSection() {
 
 type MachineBetaSetting =
   | "linkedEnvironmentsEnabled"
+<<<<<<< HEAD
   | "autoLinkEnvironmentsEnabled"
   | "fastWorktreeCheckout";
+=======
+  | "fastWorktreeCheckout"
+  | "threadGroupsEnabled";
+
+const AGENT_FEEDBACK_CHOICES: ReadonlyArray<{
+  readonly mode: AgentFeedbackMode;
+  readonly label: string;
+  readonly description: string;
+}> = [
+  { mode: "off", label: msg("Off"), description: msg("Agents send no feedback to the T3 team.") },
+  {
+    mode: "on-request",
+    label: msg("When I ask"),
+    description: msg("When you ask, you see a short report and send it if you approve."),
+  },
+  {
+    mode: "auto",
+    label: msg("Automatic"),
+    description: msg("Agents also report T3 Code problems they hit on their own."),
+  },
+];
+
+/** One choice list per connected machine that offers it, since each machine's own setting decides. */
+function AgentFeedbackSection() {
+  const gt = useGT();
+  const m = useMessages();
+  const { environments } = useEnvironments();
+  const supported = environments.filter(
+    (environment) =>
+      environment.connection.phase === "connected" &&
+      environment.serverConfig?.environment.capabilities.agentFeedback === true,
+  );
+  const writable = useEnvironmentsWithScope(supported, AuthSettingsWriteScope);
+  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    label: "agentFeedback beta update",
+    reportFailure: true,
+  });
+  if (supported.length === 0) return null;
+  return (
+    <View className="gap-3">
+      {supported.map((environment) => {
+        const policy = environment.serverConfig?.managedPolicy;
+        const managed = isManagedSettingPath(policy, "agentFeedback");
+        const mode = environment.serverConfig?.settings.agentFeedback.mode;
+        return (
+          <SettingsSection
+            key={environment.environmentId}
+            title={
+              supported.length === 1
+                ? gt`Beta: Agent feedback`
+                : gt`Beta: Agent feedback · ${{ label: environment.label }}`
+            }
+            {...(managed
+              ? { footer: gt`Managed by ${{ organization: policy?.organization }}.` }
+              : {})}
+          >
+            {AGENT_FEEDBACK_CHOICES.map((choice, index) => (
+              <SettingsChoiceRow
+                key={choice.mode}
+                label={m(choice.label)}
+                description={m(choice.description)}
+                selected={mode === choice.mode}
+                separated={index > 0}
+                disabled={managed || !writable.has(environment.environmentId)}
+                onPress={() =>
+                  void updateSettings({
+                    environmentId: environment.environmentId,
+                    input: { patch: { agentFeedback: { mode: choice.mode } } },
+                  })
+                }
+              />
+            ))}
+          </SettingsSection>
+        );
+      })}
+      <Text className="px-2 text-sm text-foreground-muted">
+        <T>
+          Reports go to the T3 team. A report you ask for is shown to you first in a card, with an
+          outline of recent turns. Turn on Include the conversation there to add the messages of the
+          turns the report is about.
+        </T>
+      </Text>
+    </View>
+  );
+}
+>>>>>>> 001eb03d611d067bc8bd923d210f9f93ec5bb8e5
 
 /** One switch per connected machine that offers the beta, since each machine's own setting decides. */
 function MachineBetaSection({
@@ -275,7 +388,11 @@ function MachineBetaSection({
 }: {
   readonly title: string;
   readonly icon: ComponentProps<typeof SettingsSwitchRow>["icon"];
+<<<<<<< HEAD
   readonly capability: "peerLinks" | "peerAutoLink" | "fastWorktreeCheckout";
+=======
+  readonly capability: "peerLinks" | "fastWorktreeCheckout" | "threadGroups";
+>>>>>>> 001eb03d611d067bc8bd923d210f9f93ec5bb8e5
   readonly setting: MachineBetaSetting;
   readonly description: string;
 }) {
@@ -314,12 +431,16 @@ function MachineBetaSection({
                 void updateSettings({
                   environmentId: environment.environmentId,
                   input: {
+<<<<<<< HEAD
                     patch:
                       setting === "linkedEnvironmentsEnabled"
                         ? { linkedEnvironmentsEnabled: value }
                         : setting === "autoLinkEnvironmentsEnabled"
                           ? { autoLinkEnvironmentsEnabled: value }
                           : { fastWorktreeCheckout: value },
+=======
+                    patch: { [setting]: value },
+>>>>>>> 001eb03d611d067bc8bd923d210f9f93ec5bb8e5
                   },
                 })
               }

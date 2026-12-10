@@ -20,8 +20,13 @@ The editor styles your Markdown while you type. Move the cursor into styled text
 
 A message can carry up to **100 files**.
 
+<<<<<<< HEAD
 - **Images.** Each image can be up to 10 MiB, with an 80 MiB total per message. Tess converts HEIC and HEIF photos to JPEG and resizes large photos.
 - **Other files, including video.** Each file can be up to 50 MiB, subject to the environment's limits. The agent receives video as a file path. [Antigravity](./providers-antigravity.md#skills-and-attachments) can send a supported video directly to Gemini.
+=======
+- **Images**: Up to 10 MiB each, 80 MiB total per message. HEIC/HEIF photos are converted to JPEG, and oversized photos are resized automatically.
+- **Other files (including videos)**: Up to 50 MiB each (subject to environment limits). On web and desktop, an environment on this computer or one you reach directly over Tailscale takes files up to 2 GiB each. Video attachments pass a file path; only [Antigravity](./providers-antigravity.md#skills-and-attachments) sends supported videos natively to Gemini models.
+>>>>>>> 001eb03d611d067bc8bd923d210f9f93ec5bb8e5
 
 Attachments begin uploading to the thread's host when you add them. Wait for the uploads to complete before sending. The provider and model may have their own limits.
 
@@ -74,7 +79,7 @@ The mobile client keeps a local copy of draft attachments for preview and offlin
 
 ## Quote an assistant response
 
-- **Web and desktop**: Select text in an assistant message or an expanded proposed plan and click **Cite in composer**. Click the pencil on the chip to add or edit a comment; click the chip to jump back to the source.
+- **Web and desktop**: Select text in an assistant message or an expanded proposed plan and click **Cite** in the toolbar next to the selection. Click the pencil on the chip to add or edit a comment; click the chip to jump back to the source.
 - **Mobile**: Long-press an assistant response or proposed plan, select text, and tap **Cite**. Tap a quote chip to edit its comment, remove it, or jump to the source.
 
 Quotes and comments use part of the prompt limit. They survive copy and paste and the [prompt stash](#prompt-stash).
@@ -87,9 +92,15 @@ On web and desktop, press `ArrowUp` in an empty composer to recall earlier promp
 
 On web and desktop, switch on **Settings → Labs → Suggest next prompt** to see a suggestion in the empty composer after Claude or Codex finishes a turn.
 
+<<<<<<< HEAD
 - Accept with `Tab` or dismiss with `Escape`.
 - A suggestion costs one cached request on your plan. Claude skips the first turn and skips suggestions when usage is near the limit.
 - Use Codex CLI 0.165 or later. Check **Settings → Providers** for updates. Restart open Claude threads to apply the setting.
+=======
+- Press `Tab` or `Right Arrow` to accept or `Escape` to dismiss.
+- Each suggestion uses one cached request against your plan's usage. Claude skips suggestions on the first turn and near usage limits.
+- Codex requires CLI version 0.165+ (update in **Settings → Providers**). Open Claude threads pick up the setting after restarting.
+>>>>>>> 001eb03d611d067bc8bd923d210f9f93ec5bb8e5
 
 ## Edit an earlier prompt
 
@@ -106,6 +117,48 @@ On web or desktop, use `Cmd+S` or `Ctrl+S` to put away your draft with its files
 
 - The browser keeps up to 100 prompts and leaves them there until you remove them.
 - Restore an uploaded file in the environment that received it. Uploads expire after 24 hours. Use **Attach again** or remove an expired file to send the draft.
+
+## Read replies aloud
+
+Choose a speech provider in **Settings → Voice → Read aloud**, then use **Read aloud**
+beside a completed assistant reply. Select it again to stop playback. Leaving the
+thread stops it; on mobile, screens opened over the thread, such as a file preview, keep it
+reading. Code blocks are skipped by default.
+
+The paragraph and the word being read are highlighted, and the thread scrolls along until
+you scroll away. ElevenLabs reports when each word is spoken. For Grok TTS, OpenRouter and local
+models, the highlighted word is an estimate unless you download **Word timing** (about 200 MB) in
+**Settings → Voice → Read aloud**. With it, your environment lines the reply's words up with the
+audio, and reading picked up at a word starts right on it rather than at its sentence. Words not
+written in the Latin alphabet are still estimated.
+
+While a reply is read, a small player above the composer pauses, stops, and changes the speed,
+and brings you back to the word being read after you scroll away. Click or tap any word in the
+reply to continue reading from it. You can also select text in a reply and choose **Read from
+here**.
+
+System voices run on your device. Grok TTS, OpenRouter, and ElevenLabs send the reply text
+through your selected environment and use API billing. They share the API keys saved for dictation. Choose a model and
+voice, then use the preview to try it. For OpenRouter, you can choose **Sign in with OpenRouter**
+instead of pasting a key: OpenRouter creates a key for your environment after you approve it. If
+your environment isn't reachable over HTTPS or on this computer, OpenRouter shows a code to paste
+back into T3 Code instead.
+
+**Local model** reads replies on your selected environment, so the text never leaves it.
+Download a model once from the same settings page, where you can search models and filter them by
+language. The list starts filtered to your language, so clear the filter to see every model.
+Kokoro (about 220 MB) is the default, with natural English voices plus Spanish, French, Hindi,
+Italian, and Portuguese. Qwen3-TTS 1.7B (about 2.8 GB) sounds the most natural and reads numbers
+and units best in ten languages, but needs a GPU and about 7 GB of memory; Qwen3-TTS 0.6B (about
+2 GB) is close behind and lighter. Tiny models such as Kale TTS, Piper, Kitten TTS Mini, and
+Pocket TTS stay fast without a GPU, while the largest need a GPU and several gigabytes of memory.
+Models with recorded voices imitate speakers from LibriTTS-R audiobook recordings. A few models
+are licensed for non-commercial use only, and their descriptions say so. Like dictation models,
+they reuse a copy already in the Hugging Face cache, and on web or desktop you can paste the path
+of a copy elsewhere and choose **Use existing**. Local models use the GPU through Metal on Apple silicon Macs and Vulkan on Windows
+and Linux, and run on macOS, Windows, and Linux with glibc 2.28 or newer.
+
+On mobile, **Background playback** allows speech to continue while the app is in the background.
 
 ## Voice input
 

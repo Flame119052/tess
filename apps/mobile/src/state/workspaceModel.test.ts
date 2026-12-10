@@ -21,6 +21,11 @@ function environment(
     environmentId: ENVIRONMENT_ID,
     label: "Julius's MacBook Pro",
     displayUrl: "https://environment.example.test",
+<<<<<<< HEAD
+=======
+    relayManaged: false,
+    pinned: false,
+>>>>>>> 001eb03d611d067bc8bd923d210f9f93ec5bb8e5
     entry: {
       target: new BearerConnectionTarget({
         environmentId: ENVIRONMENT_ID,

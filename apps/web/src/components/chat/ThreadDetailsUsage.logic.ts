@@ -13,6 +13,7 @@ import {
   hubRoutes,
   instanceHubs,
   newestNativeUsageLimitReading,
+  sortUsageWindows,
   type LimitPoolWindow,
   type LimitPresentations,
 } from "@t3tools/shared/usageLimits";
@@ -47,10 +48,16 @@ export function resolveThreadDetailsLimits(
       : newestNativeUsageLimitReading(provider, presentations);
   // The usage page keeps the newest read of one login across environments; the thread card uses
   // that same read and falls back to this instance only when the login has no readable row.
+  const fallbackOwn = provider.usageLimits;
+  const fallbackWindows = fallbackOwn
+    ? sortUsageWindows(provider.driver, fallbackOwn.windows)
+    : undefined;
   const own =
     newestAccountReading ??
     report?.accounts.find((entry) => entry.instanceId === provider.instanceId)?.limits ??
-    provider.usageLimits;
+    (fallbackOwn && fallbackWindows !== fallbackOwn.windows
+      ? { ...fallbackOwn, windows: fallbackWindows! }
+      : fallbackOwn);
   const hubs = instanceHubs(provider, sources);
   if (own && (limitsNotice(own) === null || hubs.length === 0)) {
     return { kind: "instance", limits: own };

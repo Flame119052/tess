@@ -1,6 +1,6 @@
 import { createContext, use, type ReactNode } from "react";
 
-const PortalContainerContext = createContext<HTMLElement | undefined>(undefined);
+export const PortalContainerContext = createContext<HTMLElement | undefined>(undefined);
 
 /** Popups opened inside a pop-out window must portal into that window's document, not the app's. */
 export function PortalContainerProvider(props: {
