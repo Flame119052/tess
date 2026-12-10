@@ -107,19 +107,20 @@ Every agent that ships follows these. `tess-ship` enforces the ones it can; the 
 
 ## `tess-ship`
 
-| Command                     | What it does                                                                          |
-| --------------------------- | ------------------------------------------------------------------------------------- |
-| `tess-ship merge <branch>`  | Land a finished branch on `main` as one merge commit, push it, start the GitHub build |
-| `tess-ship sync`            | Merge Theo's latest (`origin/main`) into `main`. A conflict becomes its own ticket.   |
-| `tess-ship release`         | Push `main` as it is and start the build                                              |
-| `tess-ship release --retry` | Ask GitHub again for the last version, if it never published                          |
-| `tess-ship check`           | Download, verify and stage a newer release (launchd runs this every 5 minutes)        |
-| `tess-ship status`          | What the app runs, what is staged, what is on `main` but not in the app yet           |
-| `tess-ship recover`         | Finish recording an interrupted install after Nightly starts healthy                  |
-| `tess-ship rollback`        | Restore the previous app with Nightly closed                                          |
-| `tess-ship hold`            | Stop checking for and installing updates                                              |
-| `tess-ship resume`          | Allow them again, and forget a version that kept failing its launch check             |
-| `tess-ship setup`           | Install this tool, its signing certificate and its 5-minute launchd check (once)      |
+| Command                     | What it does                                                                                                                         |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `tess-ship merge <branch>`  | Land a finished branch on `main` as one merge commit, push it, start the GitHub build                                                |
+| `tess-ship sync`            | Merge Theo's latest (`origin/main`) into `main`. A conflict becomes its own ticket.                                                  |
+| `tess-ship release`         | Push `main` as it is and start the build                                                                                             |
+| `tess-ship release --retry` | Ask GitHub again for the last version, if it never published                                                                         |
+| `tess-ship check`           | Download, verify and stage a newer release (launchd runs this every 5 minutes)                                                       |
+| `tess-ship status`          | What the app runs, what is staged, what is on `main` but not in the app yet                                                          |
+| `tess-ship recover`         | Finish recording an interrupted install after Nightly starts healthy                                                                 |
+| `tess-ship rollback`        | Restore the previous app with Nightly closed                                                                                         |
+| `tess-ship hold`            | Stop checking for and installing updates                                                                                             |
+| `tess-ship resume`          | Allow them again, and forget a version that kept failing its launch check                                                            |
+| `tess-ship setup`           | Install this tool, its signing certificate and its 5-minute launchd check (once)                                                     |
+| `tess-ship instabox [box]`  | Plant the installed Tess in instabox sandbox(es) now; also runs in the background after each update (see [instabox.md](instabox.md)) |
 
 The installer copies and verifies the entire app on the internal disk before swapping it into
 `/Applications` in one operation. If a shutdown interrupts the copy, the previous app is still

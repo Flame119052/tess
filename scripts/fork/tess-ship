@@ -14,6 +14,7 @@
 #   tess-ship hold             stop checking for and installing updates
 #   tess-ship resume           allow them again, and forget a version that kept failing its launch check
 #   tess-ship setup            install this tool, its signing certificate and its 5-minute launchd check
+#   tess-ship instabox [box]   plant the installed Tess in instabox sandbox(es) now (all running ones, or one named)
 #
 # When the user presses Update, Nightly quits and a waiter installs the selected build and reopens it.
 # If the install fails, the app stays closed and a notification says so.
@@ -61,6 +62,9 @@ else
   USERDATA="$HOME/.t3/userdata"
 fi
 LOG="$STATE/tess-ship.log"
+# Background instabox plants after an update log here; they must never touch the update itself.
+INSTABOX_LOG="$STATE/instabox.log"
+INSTABOX_MARKER="$STATE/instabox-planted-version"
 PENDING="$STAGE_ROOT/pending"
 PREPARED="$STAGE_ROOT/prepared"
 PREVIOUS="$STAGE_ROOT/previous"
@@ -285,15 +289,18 @@ fetch_origin() { # $1=branch, which lands in refs/remotes/origin/$1
 }
 
 # Installs the tess-ship on main as this machine's copy, plus the compatibility shim the
-# previous launchd agent and older app builds still call.
+# previous launchd agent and older app builds still call, and the instabox planter the
+# post-update hook runs from beside this tool.
 install_self() {
-  local new="$BIN.new" legacy_new="$LEGACY_BIN.new" changed=0
+  local new="$BIN.new" legacy_new="$LEGACY_BIN.new" instabox_new="${BIN:h}/instabox-setup.sh.new" changed=0
   /bin/mkdir -p "${BIN:h}"
   git_main show refs/heads/main:scripts/fork/tess-ship >"$new" ||
-    { rm -f "$new" "$legacy_new"; die "cannot read scripts/fork/tess-ship from main."; }
+    { rm -f "$new" "$legacy_new" "$instabox_new"; die "cannot read scripts/fork/tess-ship from main."; }
   git_main show refs/heads/main:scripts/fork/t3-ship >"$legacy_new" ||
-    { rm -f "$new" "$legacy_new"; die "cannot read scripts/fork/t3-ship from main."; }
-  /bin/chmod 755 "$new" "$legacy_new"
+    { rm -f "$new" "$legacy_new" "$instabox_new"; die "cannot read scripts/fork/t3-ship from main."; }
+  git_main show refs/heads/main:scripts/fork/instabox-setup.sh >"$instabox_new" ||
+    { rm -f "$new" "$legacy_new" "$instabox_new"; die "cannot read scripts/fork/instabox-setup.sh from main."; }
+  /bin/chmod 755 "$new" "$legacy_new" "$instabox_new"
   if [[ -f "$BIN" ]] && /usr/bin/cmp -s "$new" "$BIN"; then
     rm -f "$new"
   else
@@ -306,7 +313,14 @@ install_self() {
     /bin/mv -f "$legacy_new" "$LEGACY_BIN"
     changed=1
   fi
-  (( changed )) && say "installed $BIN and $LEGACY_BIN."
+  local instabox_dest="${BIN:h}/instabox-setup.sh"
+  if [[ -f "$instabox_dest" ]] && /usr/bin/cmp -s "$instabox_new" "$instabox_dest"; then
+    rm -f "$instabox_new"
+  else
+    /bin/mv -f "$instabox_new" "$instabox_dest"
+    changed=1
+  fi
+  (( changed )) && say "installed $BIN, $LEGACY_BIN and $instabox_dest."
   INSTALLED_CHANGED=$changed
   return 0
 }
@@ -615,6 +629,10 @@ cmd_check() {
   waiter_alive && return 0
   # The 5-minute launchd check just waits out a wedge; the next run retries.
   dellssd_at_risk && { say "DellSSD is at risk; skipping this check."; return 0; }
+  # Safety net: an install recorded before the hook existed (or by another
+  # path) still gets its sandboxes planted on the next check that sees the
+  # installed version change. The marker in the scheduler dedupes this.
+  maybe_schedule_instabox_plants || true
   check_for_update
 }
 
@@ -962,6 +980,200 @@ finish_install() {
   print -r -- "$(date '+%F %T') $version $commit" >>"$STATE/history"
   say "installed $version"
   notify "Updated to $version."
+  # Plant the new version into running instabox sandboxes, in the background.
+  # This is the one post-install hook both the waiter and 'recover' share;
+  # it returns before any plant output exists, and never fails the update.
+  schedule_instabox_plants_after_update "$version" || true
+}
+
+# --- InstaADE / instabox plants -------------------------------------------------
+# After every Mac update, running instabox sandboxes should run the new Tess.
+# The planter (scripts/fork/instabox-setup.sh) downloads this fork's published
+# release for the exact version into /opt/t3/<version>/ in the sandbox, so
+# InstaADE never downloads upstream T3 Code for a Tess version (upstream has
+# no such release and answers 404). Plants run detached, log to
+# $STATE/instabox.log, skip stopped sandboxes and sandboxes without the
+# t3-instabox service, and must never block or fail a Mac update.
+
+instabox_log_line() { # $1=message; best effort, never fails
+  mkdir -p "$STATE" 2>/dev/null || return 0
+  print -r -- "$(date '+%F %T') $1" >>"$INSTABOX_LOG" 2>/dev/null || true
+  return 0
+}
+
+instabox_bin_path() {
+  local candidate="${INSTABOX_BIN:-$HOME/.local/bin/instabox}"
+  [[ -x "$candidate" ]] && { print -r -- "$candidate"; return 0; }
+  return 1
+}
+
+instabox_setup_script() {
+  if [[ -n "${TESS_SHIP_INSTABOX_SETUP:-}" && -f "$TESS_SHIP_INSTABOX_SETUP" ]]; then
+    print -r -- "$TESS_SHIP_INSTABOX_SETUP"
+    return 0
+  fi
+  # Installed beside this tool by install_self; in a checkout this is also the
+  # repo copy, since tess-ship and instabox-setup.sh share scripts/fork.
+  local beside="${SELF:h}/instabox-setup.sh"
+  [[ -f "$beside" ]] && { print -r -- "$beside"; return 0; }
+  local repo_candidate="$REPO_DIR/scripts/fork/instabox-setup.sh"
+  [[ -f "$repo_candidate" ]] && { print -r -- "$repo_candidate"; return 0; }
+  return 1
+}
+
+# Prints "name<TAB>state" per sandbox from a bin's `ls --json` on stdin.
+INSTABOX_LS_PARSE='
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    data = []
+for entry in data if isinstance(data, list) else []:
+    name = entry.get("name") or entry.get("id") or ""
+    if name:
+        print(name + "\t" + (entry.get("state") or ""))
+'
+
+instabox_sandbox_list() { # $1=bin
+  "$1" ls --json 2>/dev/null | /usr/bin/python3 -c "$INSTABOX_LS_PARSE"
+}
+
+instabox_sandbox_has_t3_service() { # $1=bin $2=sandbox
+  "$1" exec "$2" --timeout 30 -- "systemctl cat t3-instabox.service >/dev/null 2>&1" >/dev/null 2>&1
+}
+
+plant_instabox_sandbox() { # $1=setup script $2=sandbox $3=version (may be empty)
+  local setup="$1" sandbox="$2" version="$3"
+  say "planting Tess ${version:-current} in sandbox $sandbox"
+  if [[ -n "$version" ]]; then
+    TESS_VERSION="$version" "$setup" "$sandbox"
+  else
+    "$setup" "$sandbox"
+  fi
+}
+
+# Plants every running sandbox that has the t3-instabox service. Stopped
+# sandboxes are skipped (the aftermath of an update must not resurrect a box
+# Krish stopped). Returns nonzero when any plant failed, for the manual
+# subcommand; the background hook ignores the result.
+plant_all_running_instaboxes() { # $1=version or empty
+  local version="${1:-}"
+  local bin setup
+  if ! bin=$(instabox_bin_path); then
+    say "instabox CLI not found (looked for ${INSTABOX_BIN:-$HOME/.local/bin/instabox}); skipping instabox plants. Set INSTABOX_BIN if it lives elsewhere."
+    instabox_log_line "skipped: instabox CLI not found"
+    return 1
+  fi
+  if ! setup=$(instabox_setup_script); then
+    say "instabox-setup.sh not found beside tess-ship or in $REPO_DIR/scripts/fork; skipping instabox plants. Run 'tess-ship setup', or set TESS_SHIP_INSTABOX_SETUP."
+    instabox_log_line "skipped: instabox-setup.sh not found"
+    return 1
+  fi
+  local list
+  if ! list=$(instabox_sandbox_list "$bin"); then
+    say "could not list instabox sandboxes; skipping instabox plants."
+    instabox_log_line "skipped: instabox ls failed"
+    return 1
+  fi
+  [[ -n "$list" ]] || { say "no instabox sandboxes; nothing to plant."; return 0; }
+  local failures=0 attempted=0 skipped=0 name state
+  while IFS=$'\t' read -r name state; do
+    [[ -n "$name" ]] || continue
+    if [[ "$state" != running ]]; then
+      say "skipping sandbox $name ($state); not running"
+      skipped=$(( skipped + 1 ))
+      continue
+    fi
+    if ! instabox_sandbox_has_t3_service "$bin" "$name"; then
+      say "skipping sandbox $name (no t3-instabox service)"
+      skipped=$(( skipped + 1 ))
+      continue
+    fi
+    attempted=$(( attempted + 1 ))
+    if ! plant_instabox_sandbox "$setup" "$name" "$version"; then
+      failures=$(( failures + 1 ))
+      say "planting in $name failed (continuing with the rest)"
+      instabox_log_line "plant in $name failed for ${version:-current version}"
+    fi
+  done <<<"$list"
+  say "instabox plants done: $attempted attempted, $skipped skipped, $failures failed"
+  (( failures == 0 ))
+}
+
+# Schedules background plants for a just-installed version, once per version.
+# Always returns 0: a missing CLI, a missing planter, a failed plant, or a
+# scheduling error is logged to instabox.log and never reaches the update.
+# TESS_SHIP_INSTABOX_SYNC=1 runs the plants inline instead (tests).
+schedule_instabox_plants_after_update() { # $1=just-installed version
+  local version="${1:-}"
+  [[ -n "$version" ]] || return 0
+  [[ "${TESS_SHIP_NO_INSTABOX_HOOK:-0}" == 1 ]] && return 0
+  mkdir -p "$STATE" 2>/dev/null || return 0
+  local seen=""
+  if [[ -f "$INSTABOX_MARKER" ]]; then
+    seen="$(/usr/bin/head -n 1 "$INSTABOX_MARKER" 2>/dev/null | /usr/bin/tr -d ' \t\r\n' || true)"
+  fi
+  if [[ "$seen" == "$version" ]]; then
+    instabox_log_line "instabox plants for $version already scheduled; skipping duplicate"
+    return 0
+  fi
+  print -r -- "$version" >"$INSTABOX_MARKER.tmp" 2>/dev/null &&
+    /bin/mv -f "$INSTABOX_MARKER.tmp" "$INSTABOX_MARKER" 2>/dev/null || true
+  instabox_log_line "scheduling instabox plants for $version"
+  if ! instabox_bin_path >/dev/null 2>&1; then
+    instabox_log_line "no instabox CLI found; instabox plants for $version skipped (install InstaADE, or set INSTABOX_BIN, then run 'tess-ship instabox')"
+    return 0
+  fi
+  if ! instabox_setup_script >/dev/null 2>&1; then
+    instabox_log_line "instabox-setup.sh not found; instabox plants for $version skipped (run 'tess-ship setup', or set TESS_SHIP_INSTABOX_SETUP)"
+    return 0
+  fi
+  if [[ "${TESS_SHIP_INSTABOX_SYNC:-0}" == 1 ]]; then
+    plant_all_running_instaboxes "$version" ||
+      instabox_log_line "instabox plants for $version finished with failures (details in this log)"
+    return 0
+  fi
+  # Detached like the install waiter: outlives this process, appends to the log.
+  /usr/bin/python3 -c '
+import subprocess
+import sys
+process = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=open(sys.argv[1], "ab"),
+                           stderr=subprocess.STDOUT, start_new_session=True)
+print(process.pid)
+' "$INSTABOX_LOG" /bin/zsh "$SELF" _plant-instaboxes "$version" >/dev/null 2>&1 ||
+    instabox_log_line "could not start background instabox plants for $version; run 'tess-ship instabox' to plant by hand"
+  return 0
+}
+
+maybe_schedule_instabox_plants() {
+  local bundle=""
+  bundle=$(installed_app 2>/dev/null || true)
+  [[ -n "$bundle" ]] || return 0
+  local installed
+  installed=$(plist "$bundle" CFBundleShortVersionString)
+  [[ -n "$installed" ]] || return 0
+  schedule_instabox_plants_after_update "$installed"
+  return 0
+}
+
+cmd_instabox() {
+  require_storage_safe
+  (( $# <= 1 )) || die "usage: tess-ship instabox [sandbox]"
+  local setup
+  setup=$(instabox_setup_script) ||
+    die "instabox-setup.sh not found beside tess-ship or in $REPO_DIR/scripts/fork. Run 'tess-ship setup', or set TESS_SHIP_INSTABOX_SETUP."
+  local sandbox="${1:-}"
+  if [[ -n "$sandbox" ]]; then
+    say "planting the installed Tess in sandbox $sandbox"
+    if "$setup" "$sandbox"; then
+      return 0
+    fi
+    return 1
+  fi
+  local version="" bundle=""
+  bundle=$(installed_app 2>/dev/null || true)
+  [[ -n "$bundle" ]] && version=$(plist "$bundle" CFBundleShortVersionString)
+  plant_all_running_instaboxes "$version"
 }
 
 recover_pending() {
@@ -1159,6 +1371,10 @@ cmd_status() {
     say "pending installation: $(kv "$PENDING/info" version) (tess-ship recover after a healthy start, or tess-ship rollback while closed)"
   fi
   if [[ -f "$STATE/hold" ]]; then say "hold:   updates are on hold (tess-ship resume)"; fi
+  if [[ -f "$INSTABOX_MARKER" ]]; then
+    local planted_for; planted_for="$(/usr/bin/head -n 1 "$INSTABOX_MARKER" 2>/dev/null | /usr/bin/tr -d ' \t\r\n' || true)"
+    [[ -n "$planted_for" ]] && say "instabox: plants scheduled for $planted_for (tess-ship instabox to plant now; log $INSTABOX_LOG)"
+  fi
   local refused; refused=$(refused_version)
   [[ -n "$refused" ]] &&
     say "refused: $refused failed its launch check $(kv "$FAILED_ATTEMPTS" attempts) times (tess-ship resume to try again)"
@@ -1283,13 +1499,15 @@ main() {
     hold) cmd_hold ;;
     resume) cmd_resume ;;
     setup) cmd_setup ;;
+    instabox) cmd_instabox "$@" ;;
+    _plant-instaboxes) plant_all_running_instaboxes "${1:-}" ;;
     _wait-and-install)
       take_lock wait
       [[ $# == 3 && "$(cat "$STATE/waiter.pid" 2>/dev/null || true)" == "$$" ]] || return 1
       release_lock
       cmd_wait_and_install "$@"
       ;;
-    *) die "unknown command '$cmd'. Commands: merge <branch>, sync, release [--retry], check, status, install, recover, rollback, hold, resume, setup" ;;
+    *) die "unknown command '$cmd'. Commands: merge <branch>, sync, release [--retry], check, status, install, recover, rollback, hold, resume, setup, instabox [sandbox]" ;;
   esac
 }
 
