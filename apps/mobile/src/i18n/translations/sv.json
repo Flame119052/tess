@@ -5638,6 +5638,11 @@
   "8d4299c18369f2e4": "Det här kontot har inga prenumerationsgränser.",
   "b44af9ec1c794684": "Kunde inte läsa gränser.",
   "7f885e0e9626b3d2": "Inga gränser rapporterades.",
+  "12cfe90504e54c45": "Logga in hos den här agenten för att se användningsgränserna.",
+  "f67e3456378d8df2": "Agent is unavailable on this environment.",
+  "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
+  "a09e365251e9cc30": "Det gick inte att verifiera den här agentens inloggning.",
+  "e67a0002ce22b987": "No subscription usage source is available.",
   "0c6e1cc420310b66": [
     ["source"],
     ": inga Codex-, Claude- eller Grok-konton. Hoppade över ",
@@ -9625,6 +9630,8 @@
   "2c1b72057929c0eb": ["Ta bort ", ["item"]],
   "1c1929d5704758d3": "Länkade miljöer",
   "c7bf5f50c9f01bd4": "Låt agenter på en dator arbeta på dina andra datorer, och deras på den. Aktivera det på varje dator. När det är av startar inget nytt via en länk; pågående uppgifter slutförs.",
+  "268aca356c4cef5b": "Automatisk länkning",
+  "1a14e2df495f27c0": "När en maskin länkas med full åtkomst erbjuds den till de andra länkade maskinerna och de länkar åt båda hållen. En maskin som tagits bort på en maskin förblir borttagen där.",
   "eaa192350a5a77de": "Snabb utcheckning av worktree",
   "93965d22f7d7540c": "On a Mac, clone new worktrees from a checkout cached in the Tess home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.",
   "053874d81eaeaa89": "Användningsgränser",
@@ -10233,12 +10240,26 @@
   "048b8a737af895ac": "Inget i den här tråden ännu.",
   "d148218513d9950a": "Anslut till ett nätverk som den finns på, till exempel dess Tailscale-nätverk, och försök igen. Du kan fortsätta läsa här.",
   "54bf8984820f05c0": "Minnet håller på att ta slut. Det startar när belastningen sjunker.",
+  "5519d23f35cafe68": ["Memory: ", ["reading"], " free. It starts when the load drops."],
   "6427453a7f3afea6": "Den här datorn flyttar minne till disken. Det startar när belastningen sjunker.",
+  "461c2b345aa2bb21": [
+    "Swapping memory to disk at ",
+    ["reading"],
+    " a minute. It starts when the load drops."
+  ],
   "fdac169160b6bbef": "Processorn är upptagen. Det startar när belastningen sjunker.",
+  "7a2cbd049f4d8366": [
+    "Processor load: ",
+    ["reading"],
+    " per core. It starts when the load drops."
+  ],
   "2737a0ca3e5805bf": "Disken är upptagen. Det startar när belastningen sjunker.",
   "4346b13b879dddc4": "T3 Code svarar långsamt. Det startar när belastningen sjunker.",
+  "58b0fc94f12291c9": "Diskutrymmet börjar ta slut. Det startar när det finns mer utrymme.",
+  "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
   "977cfc4547402d7d": "I kö: den här datorn är upptagen",
   "2eeb2777b4b59949": "Starta ändå nu",
+  "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
   "182f9f0359f6e72d": [["denial"], " Byt trådens läge för att fortsätta."],
   "15fbf832826c8bb5": ["Byt till ", ["mode"]],
   "191fbce0f977ee6b": "App",
@@ -12303,13 +12324,5 @@
   "729aee320c60dae6": "Dölj alla",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Verktygsanrop i chatten",
-  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid.",
-  "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
-  "e67a0002ce22b987": "No subscription usage source is available.",
-  "f67e3456378d8df2": "Agent is unavailable on this environment.",
-  "12cfe90504e54c45": "Logga in hos den här agenten för att se användningsgränserna.",
-  "a09e365251e9cc30": "Det gick inte att verifiera den här agentens inloggning.",
-  "58b0fc94f12291c9": "Diskutrymmet börjar ta slut. Det startar när det finns mer utrymme.",
-  "268aca356c4cef5b": "Automatisk länkning",
-  "1a14e2df495f27c0": "När en maskin länkas med full åtkomst erbjuds den till de andra länkade maskinerna och de länkar åt båda hållen. En maskin som tagits bort på en maskin förblir borttagen där."
+  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid."
 }

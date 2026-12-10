@@ -5266,6 +5266,11 @@
   "8d4299c18369f2e4": "이 계정에는 구독 한도가 없습니다.",
   "b44af9ec1c794684": "한도를 읽을 수 없습니다.",
   "7f885e0e9626b3d2": "보고된 한도가 없습니다.",
+  "12cfe90504e54c45": "이 에이전트에 로그인하면 사용량 한도를 확인할 수 있습니다.",
+  "f67e3456378d8df2": "Agent is unavailable on this environment.",
+  "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
+  "a09e365251e9cc30": "이 에이전트의 로그인 상태를 확인할 수 없습니다.",
+  "e67a0002ce22b987": "No subscription usage source is available.",
   "0c6e1cc420310b66": [
     ["source"],
     ": Codex, Claude, Grok 계정이 없습니다. 건너뜀: ",
@@ -9053,6 +9058,8 @@
   "2c1b72057929c0eb": [["item"], " 제거"],
   "1c1929d5704758d3": "연결된 환경",
   "c7bf5f50c9f01bd4": "한 머신의 에이전트가 다른 머신에서, 다른 머신의 에이전트가 이 머신에서 작업하도록 허용합니다. 머신마다 켜세요. 꺼져 있으면 링크를 통해 새 작업이 시작되지 않으며, 실행 중인 작업은 끝까지 진행됩니다.",
+  "268aca356c4cef5b": "자동 연결",
+  "1a14e2df495f27c0": "컴퓨터가 전체 액세스로 연결되면 다른 연결된 컴퓨터에 소개되어 양방향으로 연결됩니다. 한 컴퓨터에서 제거된 컴퓨터는 그 컴퓨터에서 제거된 상태를 유지합니다.",
   "eaa192350a5a77de": "빠른 워크트리 체크아웃",
   "93965d22f7d7540c": "On a Mac, clone new worktrees from a checkout cached in the Tess home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.",
   "053874d81eaeaa89": "사용량 한도",
@@ -9650,12 +9657,26 @@
   "048b8a737af895ac": "이 스레드에는 아직 아무것도 없습니다.",
   "d148218513d9950a": "Tailscale 네트워크처럼 해당 머신이 연결된 네트워크에 참여한 후 다시 시도하세요. 여기에서 계속 읽을 수 있습니다.",
   "54bf8984820f05c0": "메모리가 부족합니다. 부하가 내려가면 시작됩니다.",
+  "5519d23f35cafe68": ["Memory: ", ["reading"], " free. It starts when the load drops."],
   "6427453a7f3afea6": "이 컴퓨터가 메모리를 디스크로 스왑하고 있습니다. 부하가 내려가면 시작됩니다.",
+  "461c2b345aa2bb21": [
+    "Swapping memory to disk at ",
+    ["reading"],
+    " a minute. It starts when the load drops."
+  ],
   "fdac169160b6bbef": "프로세서가 바쁩니다. 부하가 내려가면 시작됩니다.",
+  "7a2cbd049f4d8366": [
+    "Processor load: ",
+    ["reading"],
+    " per core. It starts when the load drops."
+  ],
   "2737a0ca3e5805bf": "디스크가 바쁩니다. 부하가 내려가면 시작됩니다.",
   "4346b13b879dddc4": "T3 Code의 응답이 느립니다. 부하가 내려가면 시작됩니다.",
+  "58b0fc94f12291c9": "디스크 공간이 부족합니다. 공간이 확보되면 시작됩니다.",
+  "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
   "977cfc4547402d7d": "대기 중: 이 컴퓨터가 바쁩니다",
   "2eeb2777b4b59949": "그래도 지금 시작",
+  "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
   "182f9f0359f6e72d": [["denial"], " 계속하려면 이 스레드의 모드를 전환하세요."],
   "15fbf832826c8bb5": [["mode"], "(으)로 전환"],
   "191fbce0f977ee6b": "앱",
@@ -11667,13 +11688,5 @@
   "729aee320c60dae6": "모두 숨기기",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "채팅의 도구 호출",
-  "8d545d54c0a9e950": "에이전트가 실행하는 명령, 편집, 검색을 숨깁니다. 성공한 항목 숨기기는 실패를 남겨 둡니다. Zen은 최종 답변만 표시합니다. 승인, 질문, 오류는 항상 표시됩니다.",
-  "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
-  "e67a0002ce22b987": "No subscription usage source is available.",
-  "f67e3456378d8df2": "Agent is unavailable on this environment.",
-  "12cfe90504e54c45": "이 에이전트에 로그인하면 사용량 한도를 확인할 수 있습니다.",
-  "a09e365251e9cc30": "이 에이전트의 로그인 상태를 확인할 수 없습니다.",
-  "58b0fc94f12291c9": "디스크 공간이 부족합니다. 공간이 확보되면 시작됩니다.",
-  "268aca356c4cef5b": "자동 연결",
-  "1a14e2df495f27c0": "컴퓨터가 전체 액세스로 연결되면 다른 연결된 컴퓨터에 소개되어 양방향으로 연결됩니다. 한 컴퓨터에서 제거된 컴퓨터는 그 컴퓨터에서 제거된 상태를 유지합니다."
+  "8d545d54c0a9e950": "에이전트가 실행하는 명령, 편집, 검색을 숨깁니다. 성공한 항목 숨기기는 실패를 남겨 둡니다. Zen은 최종 답변만 표시합니다. 승인, 질문, 오류는 항상 표시됩니다."
 }

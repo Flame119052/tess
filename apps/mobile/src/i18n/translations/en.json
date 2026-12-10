@@ -5575,6 +5575,11 @@
   "8d4299c18369f2e4": "This account has no subscription limits.",
   "b44af9ec1c794684": "Could not read limits.",
   "7f885e0e9626b3d2": "No limits reported.",
+  "12cfe90504e54c45": "Sign in to this agent to see usage limits.",
+  "f67e3456378d8df2": "Agent is unavailable on this environment.",
+  "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
+  "a09e365251e9cc30": "Could not verify this agent's sign-in.",
+  "e67a0002ce22b987": "No subscription usage source is available.",
   "0c6e1cc420310b66": [
     ["source"],
     ": No Codex, Claude, or Grok accounts. Skipped ",
@@ -9551,6 +9556,8 @@
   "2c1b72057929c0eb": ["Remove ", ["item"]],
   "1c1929d5704758d3": "Linked environments",
   "c7bf5f50c9f01bd4": "Let agents on a machine work on your other machines, and theirs on it. Turn it on for each machine. While off, nothing new starts over a link; running tasks finish.",
+  "268aca356c4cef5b": "Automatic linking",
+  "1a14e2df495f27c0": "When a machine is linked at full access, it is offered to the other linked machines and they link both ways. A machine removed on a machine stays removed there.",
   "eaa192350a5a77de": "Fast worktree checkout",
   "93965d22f7d7540c": "On a Mac, clone new worktrees from a checkout cached in the Tess home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.",
   "053874d81eaeaa89": "Usage limits",
@@ -10156,12 +10163,26 @@
   "048b8a737af895ac": "Nothing in this thread yet.",
   "d148218513d9950a": "Join a network it is on, such as its Tailscale network, and try again. You can keep reading here.",
   "54bf8984820f05c0": "Memory is running low. It starts when the load drops.",
+  "5519d23f35cafe68": ["Memory: ", ["reading"], " free. It starts when the load drops."],
   "6427453a7f3afea6": "This machine is swapping memory to disk. It starts when the load drops.",
+  "461c2b345aa2bb21": [
+    "Swapping memory to disk at ",
+    ["reading"],
+    " a minute. It starts when the load drops."
+  ],
   "fdac169160b6bbef": "The processor is busy. It starts when the load drops.",
+  "7a2cbd049f4d8366": [
+    "Processor load: ",
+    ["reading"],
+    " per core. It starts when the load drops."
+  ],
   "2737a0ca3e5805bf": "The disk is busy. It starts when the load drops.",
   "4346b13b879dddc4": "T3 Code is slow to respond. It starts when the load drops.",
+  "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up.",
+  "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
   "977cfc4547402d7d": "Queued: this machine is busy",
   "2eeb2777b4b59949": "Start now anyway",
+  "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
   "182f9f0359f6e72d": [["denial"], " Switch this thread's mode to continue."],
   "15fbf832826c8bb5": ["Switch to ", ["mode"]],
   "191fbce0f977ee6b": "App",
@@ -12248,13 +12269,5 @@
   "729aee320c60dae6": "Hide all",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Tool calls in chat",
-  "8d545d54c0a9e950": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.",
-  "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
-  "e67a0002ce22b987": "No subscription usage source is available.",
-  "f67e3456378d8df2": "Agent is unavailable on this environment.",
-  "12cfe90504e54c45": "Sign in to this agent to see usage limits.",
-  "a09e365251e9cc30": "Could not verify this agent's sign-in.",
-  "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up.",
-  "268aca356c4cef5b": "Automatic linking",
-  "1a14e2df495f27c0": "When a machine is linked at full access, it is offered to the other linked machines and they link both ways. A machine removed on a machine stays removed there."
+  "8d545d54c0a9e950": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show."
 }
