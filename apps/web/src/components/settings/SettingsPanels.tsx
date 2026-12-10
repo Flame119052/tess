@@ -2582,6 +2582,25 @@ export function AboutSettingsPanel() {
 
       <SettingsSection id="legal" title={gt`Legal`}>
         <SettingsRow
+          {...setting("data-and-privacy")}
+          description={gt`What this build sends, keeps on this machine, and never sends.`}
+          control={
+            <Button
+              render={
+                <a
+                  href="https://github.com/Flame119052/tess/blob/main/docs/fork/data-and-privacy.md"
+                  target="_blank"
+                  rel="noreferrer noopener"
+                />
+              }
+              size="sm"
+              variant="outline"
+            >
+              <T>Read the note</T>
+            </Button>
+          }
+        />
+        <SettingsRow
           {...setting("open-source-licenses")}
           description={gt`Notices for dependencies, assets, and optional tools used by Tess.`}
           control={

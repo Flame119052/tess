@@ -1140,6 +1140,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("Third-party notices")],
   },
   {
+    id: "data-and-privacy",
+    title: msg("Data and privacy"),
+    to: "/settings/about",
+    searchTerms: [msg("what this build sends"), msg("privacy note"), msg("telemetry")],
+  },
+  {
     id: "keybindings",
     title: msg("Keybindings"),
     to: "/settings/keybindings",
