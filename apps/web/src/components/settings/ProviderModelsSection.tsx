@@ -593,14 +593,7 @@ const ProviderModelRow = memo(function ProviderModelRow({
           render={
             <span tabIndex={0} className="flex min-w-0 items-baseline gap-2 overflow-hidden" />
           }
-          label={
-            <>
-              <div>{model.name}</div>
-              {model.name !== model.slug ? (
-                <code className="font-mono text-2xs text-muted-foreground">{model.slug}</code>
-              ) : null}
-            </>
-          }
+          label={<div>{model.name}</div>}
           align="start"
         >
           <span className={cn(nameClassName, "max-w-full shrink-0 truncate")}>{model.name}</span>

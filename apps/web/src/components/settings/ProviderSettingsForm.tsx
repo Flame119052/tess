@@ -234,13 +234,13 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
   [
     "Reaches every repository your Atlassian account can. Give it read and write access to repositories and pull requests, plus read:user:bitbucket and read:workspace:bitbucket.",
     msg(
-      "Reaches every repository your Atlassian account can. Give it read and write access to repositories and pull requests, plus read:user:bitbucket and read:workspace:bitbucket.",
+      "Reaches every repository your Atlassian account can. Give it read and write access to repositories and pull requests.",
     ),
   ],
   [
     "A git.cafe token, used before CAFE_TOKEN and the cafe login, so GitCafe works without the CLI signed in.",
     msg(
-      "A git.cafe token, used before CAFE_TOKEN and the cafe login, so GitCafe works without the CLI signed in.",
+      "A git.cafe token, used before a token set on this device or the cafe sign-in, so GitCafe works without the cafe program signed in.",
     ),
   ],
   ["e.g. --chrome", msg("e.g. --chrome")],

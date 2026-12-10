@@ -91,12 +91,12 @@ export function AddUsageLimitSourceDialog({
       <DialogPopup className="max-w-md">
         <DialogHeader>
           <DialogTitle>
-            {http ? <T>Add an HTTP quota source</T> : <T>Add a CLIProxyAPI hub</T>}
+            {http ? <T>Add a web quota source</T> : <T>Add a CLIProxyAPI hub</T>}
           </DialogTitle>
           <DialogDescription>
             {http ? (
               <T>
-                Read quotas from an endpoint on <Var>{environmentLabel}</Var>.
+                Read quotas from a web address on <Var>{environmentLabel}</Var>.
               </T>
             ) : (
               <T>
@@ -117,7 +117,7 @@ export function AddUsageLimitSourceDialog({
           >
             <div className="grid gap-1.5">
               <Label htmlFor="usage-source-url">
-                {http ? <T>Endpoint URL</T> : <T>Hub URL</T>}
+                {http ? <T>Web address</T> : <T>Hub web address</T>}
               </Label>
               <Input
                 id="usage-source-url"
@@ -129,11 +129,11 @@ export function AddUsageLimitSourceDialog({
             </div>
             <div className="grid gap-1.5">
               <Label htmlFor="usage-source-key">
-                {http ? <T>Bearer token (optional)</T> : <T>Management key</T>}
+                {http ? <T>Access token (optional)</T> : <T>Management key</T>}
               </Label>
               <SecretSourceInput
                 id="usage-source-key"
-                aria-label={http ? gt`Bearer token (optional)` : gt`Management key`}
+                aria-label={http ? gt`Access token (optional)` : gt`Management key`}
                 value={keyDraft}
                 sources={secretSources}
                 environmentId={environmentId}
@@ -148,7 +148,7 @@ export function AddUsageLimitSourceDialog({
               </Label>
               <Input
                 id="usage-source-label"
-                placeholder={gt`Defaults to the hub's host name`}
+                placeholder={gt`Defaults to its web address`}
                 value={label}
                 onChange={(event) => setLabel(event.target.value)}
               />

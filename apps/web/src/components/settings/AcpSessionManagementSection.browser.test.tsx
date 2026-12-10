@@ -177,7 +177,7 @@ it("keeps Delete off and Import retryable after a failed history copy", async ()
     ),
   );
   await using screen = await renderSection();
-  await screen.click("List sessions");
+  await screen.click("List conversations");
   await screen.click("Import");
   await expect.element(screen.getByRole("button", { name: "Delete", exact: true })).toBeDisabled();
   await expect.element(screen.getByRole("button", { name: "Import", exact: true })).toBeEnabled();
@@ -190,7 +190,7 @@ it.each([true, false])(
     await using screen = await renderSection({ canList, projects: [] });
     await screen.setProjects([project]);
     const action = screen.getByRole("button", {
-      name: canList ? "List sessions" : "List providers",
+      name: canList ? "List conversations" : "Show destinations",
     });
     await expect.element(action).toBeEnabled();
     if (!canList) {
@@ -205,7 +205,7 @@ it.each([true, false])(
       });
     } else {
       await expect
-        .element(screen.getByRole("textbox", { name: "google base URL" }))
+        .element(screen.getByRole("textbox", { name: "Google web address" }))
         .toHaveValue("https://api.example.test/v1");
       expect(commands.listProviders).toHaveBeenCalledWith({
         environmentId,
@@ -238,14 +238,14 @@ it.each([true])(
         }),
       )
       .toHaveFocus();
-    if (canList) await screen.getByRole("button", { name: "List sessions" }).click();
-    await screen.getByRole("button", { name: "List providers" }).click();
+    if (canList) await screen.getByRole("button", { name: "List conversations" }).click();
+    await screen.getByRole("button", { name: "Show destinations" }).click();
     await userEvent.fill(
-      screen.getByRole("textbox", { name: "google base URL" }),
+      screen.getByRole("textbox", { name: "Google web address" }),
       "https://draft.test",
     );
     await userEvent.fill(
-      screen.getByLabelText("google write-only headers JSON"),
+      screen.getByLabelText("Google extra headers"),
       '{"Secret":"draft"}',
     );
 
@@ -258,7 +258,7 @@ it.each([true])(
       )
       .toHaveTextContent("Second");
     await expect
-      .element(screen.getByRole("textbox", { name: "google base URL" }))
+      .element(screen.getByRole("textbox", { name: "Google web address" }))
       .toHaveValue("https://draft.test");
     await screen.getByRole("button", { name: "Save", exact: true }).click();
     expect(commands.setProvider).toHaveBeenLastCalledWith({
@@ -277,16 +277,16 @@ it.each([true])(
     await expect.element(screen.getByText(session.title)).not.toBeInTheDocument();
     await expect.element(screen.getByRole("button", { name: "Load more" })).not.toBeInTheDocument();
     await expect
-      .element(screen.getByRole("textbox", { name: "google base URL" }))
+      .element(screen.getByRole("textbox", { name: "Google web address" }))
       .not.toBeInTheDocument();
-    await screen.getByRole("button", { name: "List providers" }).click();
+    await screen.getByRole("button", { name: "Show destinations" }).click();
     expect(commands.listProviders).toHaveBeenLastCalledWith({
       environmentId,
       input: { instanceId, projectId },
     });
-    await expect.element(screen.getByLabelText("google write-only headers JSON")).toHaveValue("");
+    await expect.element(screen.getByLabelText("Google extra headers")).toHaveValue("");
     await expect
-      .element(screen.getByRole("textbox", { name: "google base URL" }))
+      .element(screen.getByRole("textbox", { name: "Google web address" }))
       .toHaveValue("https://api.example.test/v1");
 
     await screen.setProjects([second, project]);
@@ -298,13 +298,13 @@ it.each([true])(
       )
       .toHaveTextContent("Antigravity");
     await expect
-      .element(screen.getByRole("textbox", { name: "google base URL" }))
+      .element(screen.getByRole("textbox", { name: "Google web address" }))
       .toHaveValue("https://api.example.test/v1");
 
     await screen.setProjects([]);
-    await expect.element(screen.getByRole("button", { name: "List providers" })).toBeDisabled();
+    await expect.element(screen.getByRole("button", { name: "Show destinations" })).toBeDisabled();
     await expect
-      .element(screen.getByRole("textbox", { name: "google base URL" }))
+      .element(screen.getByRole("textbox", { name: "Google web address" }))
       .not.toBeInTheDocument();
   },
 );

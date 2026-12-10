@@ -536,7 +536,7 @@ export function AddProviderInstanceDialog({
                         <div className="flex items-center gap-3 text-xs text-muted-foreground">
                           <div aria-hidden className="flex-1 border-t border-border/70" />
                           <span>
-                            <T>Or browse the agent registry</T>
+                            <T>Or browse more agents</T>
                           </span>
                           <div aria-hidden className="flex-1 border-t border-border/70" />
                         </div>
@@ -551,7 +551,7 @@ export function AddProviderInstanceDialog({
                               <p className="mt-0.5 text-xs text-muted-foreground">
                                 {isLocalAcp
                                   ? gt`Run a program installed on ${{ environment: environmentLabel }}.`
-                                  : gt`Enter the agent's registry name. You can also give your own program or sign-in method.`}
+                                  : gt`Enter the agent's name as it appears in the list. You can also give your own program or sign-in method.`}
                               </p>
                             </div>
                             <Button
@@ -562,7 +562,7 @@ export function AddProviderInstanceDialog({
                               size="xs"
                               variant="ghost"
                             >
-                              <T>Browse registry</T>
+                              <T>Browse agents</T>
                             </Button>
                           </div>
                           <SettingsGroup variant="plain">
@@ -613,9 +613,7 @@ export function AddProviderInstanceDialog({
                     <p className="truncate text-sm font-medium text-foreground">
                       {selectedAcp.name}
                     </p>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      v{selectedAcp.version} · {selectedAcp.distribution}
-                    </p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">v{selectedAcp.version}</p>
                   </div>
                   <div className="flex shrink-0 gap-2 text-2xs">
                     {selectedAcp.website ? (
@@ -695,7 +693,7 @@ export function AddProviderInstanceDialog({
                   <SettingsRow
                     title={
                       <label htmlFor="add-provider-instance-id">
-                        <T>Internal ID</T>
+                        <T>Short name</T>
                       </label>
                     }
                     description={
@@ -724,7 +722,7 @@ export function AddProviderInstanceDialog({
                         }
                         size="sm"
                         className="w-full @min-[32rem]/settings-row:w-56"
-                        placeholder={`${driver}_work`}
+                        placeholder={gt`e.g. work`}
                         value={instanceId}
                         onChange={(event) => {
                           setIdentityDraft({ instanceIdOverride: event.target.value });

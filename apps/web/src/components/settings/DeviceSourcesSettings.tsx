@@ -202,7 +202,8 @@ export function DeviceSourcesSettings(props: {
   ) => {
     if (projectScope) return false;
     const name = (environmentId: EnvironmentId) =>
-      members.find((member) => member.environmentId === environmentId)?.label ?? environmentId;
+      members.find((member) => member.environmentId === environmentId)?.label ??
+      gt`Unknown device`;
     const unwritable = patches.filter(
       (patch) => !readEnvironmentScope(patch.environmentId, AuthSettingsWriteScope),
     );

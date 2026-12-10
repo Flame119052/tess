@@ -475,7 +475,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
             settingKeys={["removeAgentCreditsOnMerge"]}
             mixed={mixedAgentCredits}
             {...searchableSetting("remove-agent-credits-on-merge")}
-            description={gt`Leave agent credit lines out of merge messages, while keeping credit for people.`}
+            description={gt`Leave out lines crediting the agent in merge messages, while keeping credit for people.`}
             resetAction={
               settings.removeAgentCreditsOnMerge ? (
                 <SettingResetButton

@@ -164,7 +164,7 @@ describe("AddProviderInstanceDialog environment routing", () => {
     await click("Show more");
     await click("Use Kilo Code");
 
-    expect(document.body.textContent).toContain("v4.2.0 · binary");
+    expect(document.body.textContent).toContain("v4.2.0");
     await click("Continue to sign-in");
     expect(settingsHooks.mutate).toHaveBeenCalledWith({
       operation: "create",
@@ -196,7 +196,7 @@ describe("AddProviderInstanceDialog environment routing", () => {
     await click("Show more");
     await click("Use local command");
     await click("Next");
-    expect(document.body.textContent).toContain("Executable is required.");
+    expect(document.body.textContent).toContain("Choose a program to run.");
     expect(settingsHooks.mutate).not.toHaveBeenCalled();
 
     await type("#add-provider-acpRegistry-manual-commandPath", "dsh");
