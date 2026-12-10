@@ -6,285 +6,420 @@ export type TessSettingScope = typeof TessSettingScope.Type;
 export const TessSettingSurface = Schema.Literals(["server", "client"]);
 export type TessSettingSurface = typeof TessSettingSurface.Type;
 
+export const TessSettingMachineOverride = Schema.Literals(["supported", "legacy", "not_supported"]);
+export type TessSettingMachineOverride = typeof TessSettingMachineOverride.Type;
+
 export interface TessSettingScopeEntry {
   readonly surface: TessSettingSurface;
   readonly key: string;
   readonly scope: TessSettingScope;
+  readonly machineOverride: TessSettingMachineOverride;
   readonly reason: string;
 }
 
-/**
- * The ownership boundary for Tess-shaped settings. `follows_tess` means the value is part of her
- * portable personality or behavior; `per_environment` means the value describes the machine,
- * account, hardware, or local connection she happens to be using.
- */
-export const TESS_SETTING_SCOPE_ENTRIES = [
-  {
-    surface: "server",
-    key: "tessRuntime",
-    scope: "follows_tess",
-    reason:
-      "Her brain, provider choice, behavior limits, and proactive privacy policy belong to Tess.",
-  },
-  {
-    surface: "server",
-    key: "tessConnectors",
-    scope: "follows_tess",
-    reason:
-      "The configured connector set moves with Tess; its credentials move separately through encrypted handoff.",
-  },
-  {
-    surface: "server",
-    key: "tessVoiceProfiles",
-    scope: "per_environment",
-    reason: "Speaker verification depends on the local embedding model and recordings.",
-  },
-  {
-    surface: "server",
-    key: "tessEnvironmentOverrides",
-    scope: "per_environment",
-    reason:
-      "Machine-specific replacements for Tess behavior belong to the machine they tune and stay behind when she moves.",
-  },
-  {
-    surface: "server",
-    key: "tessOwnerSettingsMigrationRevision",
-    scope: "follows_tess",
-    reason:
-      "The marker that legacy browser-stored Tess preferences have converged must move with the settings it protects.",
-  },
-  {
-    surface: "server",
-    key: "tessUserName",
-    scope: "follows_tess",
-    reason: "How she addresses her owner is part of Tess, not of one machine.",
-  },
-  {
-    surface: "server",
-    key: "tessSettingsReplayReceipts",
-    scope: "follows_tess",
-    reason:
-      "The highest settings write applied per origin is part of her portable settings and must survive a machine move.",
-  },
-  {
-    surface: "server",
-    key: "tessVoiceHudEnabled",
-    scope: "follows_tess",
-    reason:
-      "Whether her coordinator is visible is an owner preference for Tess, not a machine capability.",
-  },
-  {
-    surface: "server",
-    key: "tessWakeWordEnabled",
-    scope: "follows_tess",
-    reason: "Whether she listens for her wake word is an owner preference for Tess.",
-  },
-  {
-    surface: "server",
-    key: "tessWakeWordSensitivity",
-    scope: "follows_tess",
-    reason: "Wake sensitivity tunes how Tess listens for her name.",
-  },
-  {
-    surface: "server",
-    key: "tessAutoSpeakResponses",
-    scope: "follows_tess",
-    reason: "Whether she speaks replies is an owner preference for Tess.",
-  },
-  {
-    surface: "server",
-    key: "tessFastRuntimeEnabled",
-    scope: "follows_tess",
-    reason: "Whether she uses her own fast runtime is part of Tess.",
-  },
-  {
-    surface: "server",
-    key: "tessVoiceProfile",
-    scope: "follows_tess",
-    reason: "Her calibrated voice profile belongs to Tess.",
-  },
-  {
-    surface: "server",
-    key: "tessModelSelection",
-    scope: "follows_tess",
-    reason: "Her default mind belongs to Tess.",
-  },
-  {
-    surface: "server",
-    key: "tessModelPlacement",
-    scope: "per_environment",
-    reason:
-      "Where heavy model roles execute describes machine capacity and owner-approved placement, so it stays with the machine.",
-  },
-  {
-    surface: "server",
-    key: "tessComputerUseDisabledModes",
-    scope: "per_environment",
-    reason:
-      "Which screens and browsers Tess may drive depends on the machine they belong to, so it stays with that machine.",
-  },
-  {
-    surface: "server",
-    key: "tessComputerUseBlockedApps",
-    scope: "per_environment",
-    reason:
-      "Which local apps Tess may never drive depends on the machine those apps run on, so it stays with that machine.",
-  },
-  {
-    surface: "server",
-    key: "tessWakeModel",
-    scope: "follows_tess",
-    reason:
-      "Wake-model behavior is part of how Tess listens, while the installed model files stay local.",
-  },
-  {
-    surface: "server",
-    key: "ttsModelId",
-    scope: "follows_tess",
-    reason: "Her chosen voice engine is part of Tess; the downloaded engine bytes stay local.",
-  },
-  {
-    surface: "server",
-    key: "ttsOutputTier",
-    scope: "follows_tess",
-    reason:
-      "Her chosen speech quality lane is part of Tess; each machine only reports which lanes it can run.",
-  },
-  {
-    surface: "server",
-    key: "ttsVoiceId",
-    scope: "follows_tess",
-    reason: "Her voice is part of Tess.",
-  },
-  {
-    surface: "server",
-    key: "ttsRate",
-    scope: "follows_tess",
-    reason: "Her speaking rate is part of Tess and has one server-side source.",
-  },
-  {
-    surface: "server",
-    key: "ttsDirectionEnabled",
-    scope: "follows_tess",
-    reason: "Whether Tess applies speaking directions is part of her voice behavior.",
-  },
-  {
-    surface: "server",
-    key: "ttsModelUnloadTimeout",
-    scope: "follows_tess",
-    reason:
-      "Her voice-memory policy moves with her; host capacity only decides whether the model is present.",
-  },
-  {
-    surface: "client",
-    key: "tessUserName",
-    scope: "follows_tess",
-    reason:
-      "Legacy device copies of her owner's preferred name must converge on the server-side Tess value.",
-  },
-  {
-    surface: "client",
-    key: "tessVoiceHudEnabled",
-    scope: "follows_tess",
-    reason:
-      "Whether her coordinator is visible is an owner preference for Tess, not a machine capability.",
-  },
-  {
-    surface: "client",
-    key: "tessWakeWordEnabled",
-    scope: "follows_tess",
-    reason: "Whether she listens for her wake word is an owner preference for Tess.",
-  },
-  {
-    surface: "client",
-    key: "tessWakeWordSensitivity",
-    scope: "follows_tess",
-    reason: "Wake sensitivity tunes how Tess listens for her name.",
-  },
-  {
-    surface: "client",
-    key: "tessAutoSpeakResponses",
-    scope: "follows_tess",
-    reason: "Whether she speaks replies is an owner preference for Tess.",
-  },
-  {
-    surface: "client",
-    key: "tessFastRuntimeEnabled",
-    scope: "follows_tess",
-    reason: "Whether she uses her own fast runtime is part of Tess.",
-  },
-  {
-    surface: "client",
-    key: "tessVoiceProfile",
-    scope: "follows_tess",
-    reason: "Her calibrated voice profile belongs to Tess.",
-  },
-  {
-    surface: "client",
-    key: "tessModelSelection",
-    scope: "follows_tess",
-    reason: "Her default mind belongs to Tess.",
-  },
-  {
-    surface: "client",
-    key: "ttsRate",
-    scope: "follows_tess",
-    reason:
-      "Legacy client copies of her speaking rate must converge on the server-side Tess value.",
-  },
-  {
-    surface: "client",
-    key: "tessScreenControlGlowEnabled",
-    scope: "per_environment",
-    reason: "The screen edge light is a visual preference for the device Tess is controlling.",
-  },
-  {
-    surface: "client",
-    key: "tessBackgroundOrbEnabled",
-    scope: "per_environment",
-    reason: "The floating orb is a desktop presence preference for the device showing it.",
-  },
-  {
-    surface: "client",
-    key: "tessBackgroundOrbSize",
-    scope: "per_environment",
-    reason: "Orb size depends on the display and visibility needs of the device showing it.",
-  },
-  {
-    surface: "client",
-    key: "voiceMicrophone",
-    scope: "per_environment",
-    reason: "A microphone is a physical device attached to one client machine.",
-  },
-  {
-    surface: "client",
-    key: "voiceMicrophones",
-    scope: "per_environment",
-    reason: "Microphone ordering is hardware attached to one client machine.",
-  },
-] as const satisfies ReadonlyArray<TessSettingScopeEntry>;
+const scoped = (
+  surface: TessSettingSurface,
+  scope: TessSettingScope,
+  machineOverride: TessSettingMachineOverride,
+  reason: string,
+  keys: ReadonlyArray<string>,
+): ReadonlyArray<TessSettingScopeEntry> =>
+  keys.map((key) => ({ surface, key, scope, machineOverride, reason }));
 
-/** Server settings whose live owner is Tess's active host. */
-const TESS_FOLLOWS_SERVER_SETTING_KEYS = [
-  "tessRuntime",
-  "tessConnectors",
-  "tessOwnerSettingsMigrationRevision",
-  "tessUserName",
-  "tessVoiceHudEnabled",
-  "tessWakeWordEnabled",
-  "tessWakeWordSensitivity",
-  "tessAutoSpeakResponses",
-  "tessFastRuntimeEnabled",
-  "tessVoiceProfile",
-  "tessModelSelection",
-  "tessWakeModel",
-  "ttsModelId",
-  "ttsOutputTier",
-  "ttsVoiceId",
-  "ttsRate",
-  "ttsModelUnloadTimeout",
-  "ttsDirectionEnabled",
-] as const;
+const serverFollows = (
+  machineOverride: TessSettingMachineOverride,
+  reason: string,
+  keys: ReadonlyArray<string>,
+): ReadonlyArray<TessSettingScopeEntry> =>
+  scoped("server", "follows_tess", machineOverride, reason, keys);
+
+const serverLocal = (reason: string, keys: ReadonlyArray<string>) =>
+  scoped("server", "per_environment", "not_supported", reason, keys);
+
+const clientLocal = (reason: string, keys: ReadonlyArray<string>) =>
+  scoped("client", "per_environment", "not_supported", reason, keys);
+
+const clientFollows = (reason: string, keys: ReadonlyArray<string>) =>
+  scoped("client", "follows_tess", "not_supported", reason, keys);
+
+/**
+ * The ownership boundary for every persisted setting. `follows_tess` means the value is part of
+ * her portable personality or behavior; `per_environment` means the value describes the machine,
+ * account, hardware, project, or local connection she happens to be using. Client entries marked
+ * `follows_tess` are legacy browser copies whose live owner is the server-side Tess value.
+ */
+export const TESS_SETTING_SCOPE_ENTRIES: ReadonlyArray<TessSettingScopeEntry> = [
+  ...serverFollows(
+    "supported",
+    "Her brain, provider choice, behavior limits, and proactive privacy policy belong to Tess; one machine may tune them only as an explicit override.",
+    ["tessRuntime"],
+  ),
+  ...serverFollows(
+    "not_supported",
+    "The configured connector set moves with Tess; credentials move separately through encrypted handoff and cannot be machine-overridden.",
+    ["tessConnectors"],
+  ),
+  ...serverFollows(
+    "not_supported",
+    "Settings replication and convergence markers must move with the settings they protect.",
+    ["tessOwnerSettingsMigrationRevision", "tessSettingsReplayReceipts"],
+  ),
+  ...serverFollows(
+    "not_supported",
+    "How she addresses her owner is part of Tess, not of one machine.",
+    ["tessUserName"],
+  ),
+  ...serverFollows(
+    "supported",
+    "Whether her coordinator is visible, how she listens, and whether she speaks are owner preferences for Tess that a machine may tune explicitly.",
+    [
+      "tessVoiceHudEnabled",
+      "tessWakeWordEnabled",
+      "tessWakeWordSensitivity",
+      "tessAutoSpeakResponses",
+      "tessFastRuntimeEnabled",
+    ],
+  ),
+  ...serverFollows(
+    "supported",
+    "Her calibrated voice, default mind, wake behavior, voice engine, voice, rate, direction, and voice-memory policy are part of Tess; installed bytes and capacity stay local through machine overrides.",
+    [
+      "tessVoiceProfile",
+      "tessModelSelection",
+      "tessWakeModel",
+      "ttsModelId",
+      "ttsOutputTier",
+      "ttsVoiceId",
+      "ttsRate",
+      "ttsDirectionEnabled",
+      "ttsModelUnloadTimeout",
+    ],
+  ),
+
+  ...serverLocal(
+    "Which screens, browsers, and apps Tess may drive depends on the machine they belong to.",
+    ["tessComputerUseDisabledModes", "tessComputerUseBlockedApps"],
+  ),
+  ...serverLocal(
+    "Model favorites are ordinary T3 preferences rather than Tess behavior; with no account-wide settings sync they stay on this environment.",
+    ["favorites", "providerModelPreferences"],
+  ),
+  ...serverLocal(
+    "Worktree layout, checkout, cleanup, branch naming, and repository lifecycle rules describe the machine that stores and runs the code.",
+    [
+      "worktreeCleanup",
+      "storageCleanup",
+      "worktreesDirectory",
+      "fastWorktreeCheckout",
+      "previousWorktreesDirectories",
+      "newWorktreesStartFromOrigin",
+      "worktreeSubmodules",
+      "addProjectBaseDirectory",
+      "ghqCloneLayout",
+      "branchNamingMode",
+      "branchNamePrefix",
+      "branchNameInstructions",
+      "removeAgentCreditsOnMerge",
+    ],
+  ),
+  ...serverLocal(
+    "Server lifecycle, update, streaming, sleep, compaction, and background-work policy belongs to the machine running the server.",
+    [
+      "responseStreamingMode",
+      "enableProviderUpdateChecks",
+      "autoUpdateProviders",
+      "loadGuard",
+      "continueThreadsAfterServerUpdate",
+      "keepAwakeWhileAgentsWork",
+      "sidebarAutoSettleAfterDays",
+      "compactIdleThreads",
+      "idleCompaction",
+      "snoozeLimitedThreads",
+      "autoResumeLimitedThreads",
+      "snoozePresets",
+      "hiddenThreadTags",
+      "hideTaggedThreads",
+      "sidebarAutoSettleKeepPullRequests",
+      "sidebarAutoSettleOnMerge",
+      "backgroundActivity",
+      "automaticGitFetchInterval",
+      "providerHealthRefreshInterval",
+      "backgroundActivityProfile",
+    ],
+  ),
+  ...serverLocal(
+    "Hardware, biometric fallback, device hosts, network reachability, and agent device or browser access are bound to this machine.",
+    [
+      "enableAgentBrowserAccess",
+      "identityFaceSimilarityThreshold",
+      "identityTouchIdFallbackEnabled",
+      "enablePreviewTunnel",
+      "projectAgentBrowserAccessOverrides",
+      "enableAgentDeviceAccess",
+      "enableDeviceSupport",
+      "deviceOnboardingCompleted",
+      "deviceHosts",
+      "easDeviceHosts",
+      "simlockDeviceHosts",
+      "simlockDeviceHostsEnabled",
+    ],
+  ),
+  ...serverLocal(
+    "Speech recognition models, personal speech models, speaker embeddings, hardware acceleration, local unload policy, project vocabulary, cleanup model, and speech cloud credentials run or are stored on this environment.",
+    [
+      "cloudSpeechCredentials",
+      "speechModelId",
+      "speechPersonalModel",
+      "tessVoiceProfiles",
+      "speechAcceleration",
+      "speechModelUnloadTimeout",
+      "speechProjectCustomWords",
+      "speechPostProcessingModelSelection",
+    ],
+  ),
+  ...serverLocal(
+    "Machine-local replacements for Tess behavior belong to the machine they tune and stay behind when she moves.",
+    ["tessEnvironmentOverrides"],
+  ),
+  ...serverLocal(
+    "Heavy model placement already describes machine capacity, so it is per environment; old override-map entries are accepted only for compatibility.",
+    ["tessModelPlacement"],
+  ).map((entry) => ({ ...entry, machineOverride: "legacy" as const })),
+  ...serverLocal(
+    "Project scripts, model defaults, runtime permission defaults, pull and project overrides, and project-folded compatibility state belong to the environment that owns those projects.",
+    [
+      "defaultAutoPull",
+      "defaultProjectScripts",
+      "projectScriptOverrides",
+      "projectAutoPullOverrides",
+      "defaultModelSelection",
+      "fallbackModelSelection",
+      "defaultRuntimeMode",
+      "projectSettingsOverrides",
+      "projectSettingsFolded",
+    ],
+  ),
+  ...serverLocal(
+    "Local schema and provider migration markers belong to the settings file they migrated.",
+    ["providerDisplayNamesMigrated", "providerUsageAccessMigrated"],
+  ),
+  ...serverLocal(
+    "Product experiment gates, sharing access, linked machines, workflows, prompt suggestions, and MCP gateway access are host capabilities and access policy.",
+    [
+      "githubStarPromptDismissed",
+      "guestSharingEnabled",
+      "linkedEnvironmentsEnabled",
+      "autoLinkEnvironmentsEnabled",
+      "workflowsEnabled",
+      "workflowSkippedRunsKept",
+      "promptSuggestionsEnabled",
+      "mcpGatewayEnabled",
+    ],
+  ),
+  ...serverLocal(
+    "Server-provided theme and environment identity defaults belong to the environment that presents them.",
+    [
+      "defaultTheme",
+      "defaultThemeSetAt",
+      "defaultAppearance",
+      "defaultAppearanceSetAt",
+      "environmentIcon",
+      "defaultThreadEnvMode",
+    ],
+  ),
+  ...serverLocal(
+    "Text generation, thread titles, source-control writing, review guides, merge behavior, and disabled agent tools are ordinary environment or project policy, not Tess's portable personality.",
+    [
+      "textGenerationModelSelection",
+      "threadTitleInstructions",
+      "sourceControlWritingStyle",
+      "sourceControlWriterModelSelection",
+      "reviewGuidesEnabled",
+      "reviewGuideModelSelection",
+      "reviewGuideInstructions",
+      "pullRequestMergeMethod",
+      "disabledSkills",
+    ],
+  ),
+  ...serverLocal(
+    "Provider instances, accounts, commands, secret providers, source-control accounts, MCP servers, and text generators are credentials or executable configuration bound to this environment.",
+    [
+      "providerInstances",
+      "removedProviderInstanceIds",
+      "sourceControlHosts",
+      "offeredSourceControlProviders",
+      "textGenerators",
+      "secretProviders",
+      "mcpServers",
+    ],
+  ),
+  ...serverLocal(
+    "Observability endpoints, usage accounting, usage prices, aliases, filters, and limit sources are local operational or account configuration.",
+    [
+      "observability",
+      "usageLimitSources",
+      "usageHistoryRetentionDays",
+      "usagePriceOverrides",
+      "usageModelAliases",
+      "usageModelFilter",
+    ],
+  ),
+
+  ...clientFollows(
+    "Legacy browser copies of Tess owner preferences converge onto her active host once; their semantic owner is Tess.",
+    [
+      "tessVoiceHudEnabled",
+      "tessWakeWordEnabled",
+      "tessWakeWordSensitivity",
+      "tessAutoSpeakResponses",
+      "tessFastRuntimeEnabled",
+      "tessVoiceProfile",
+      "tessModelSelection",
+      "ttsRate",
+      "tessUserName",
+    ],
+  ),
+  ...clientLocal(
+    "The screen edge light and the floating orb are presence preferences for the device showing them.",
+    ["tessScreenControlGlowEnabled", "tessBackgroundOrbEnabled", "tessBackgroundOrbSize"],
+  ),
+  ...clientLocal(
+    "Notifications, confirmations, appearance, typography, language, time, and rendering preferences belong to this app or device.",
+    [
+      "notificationMode",
+      "inAppNotificationsEnabled",
+      "diffColorScheme",
+      "chatWidth",
+      "htmlPreviewWidth",
+      "effortDisplay",
+      "appearanceContrast",
+      "panelAnimationDurationMs",
+      "confirmQuit",
+      "confirmThreadArchive",
+      "confirmTerminalClose",
+      "confirmThreadDelete",
+      "confirmThreadUnpin",
+      "diffFilesCollapsed",
+      "diffIgnoreWhitespace",
+      "diffLayout",
+      "environmentIdentificationMode",
+      "glassOpacity",
+      "fontSizeInterface",
+      "fontSizePrompt",
+      "fontSizeCode",
+      "fontSizeTerminal",
+      "fontFamilyCode",
+      "fontFamilyComposer",
+      "fontFamilySans",
+      "fontFamilyTerminal",
+      "fontSmoothing",
+      "onboardingCompletedAt",
+      "githubStarPromptDismissed",
+      "language",
+      "timestampFormat",
+      "wordWrap",
+      "mathRenderingEnabled",
+    ],
+  ),
+  ...clientLocal(
+    "Connection routing and load-balancing choices are made by this client installation, not by Tess.",
+    ["loadBalancingEnabled", "loadBalancingWeights"],
+  ),
+  ...clientLocal(
+    "Browser profiles, viewport, zoom, recording, link, search, and floating-preview preferences belong to this app or device.",
+    [
+      "browserDefaultViewport",
+      "browserDefaultZoomFactor",
+      "browserDefaultAppearance",
+      "browserRecordingFrameRate",
+      "browserRecordingShowKeyPresses",
+      "browserRecordingShowMousePresses",
+      "browserLinkTarget",
+      "browserSearchEngine",
+      "browserCustomSearchUrl",
+      "browserAutoShowFloatingPreview",
+      "browserProfiles",
+      "browserDefaultProfileId",
+    ],
+  ),
+  ...clientLocal(
+    "Composer, diff, pull-request, sidebar, thread-details, keyboard-interaction, and accessibility presentation preferences belong to this app or device.",
+    [
+      "persistComposerContextStrip",
+      "pullRequestMergeMethodOverrides",
+      "pullRequestLinksOpenInApp",
+      "composerRichTextEnabled",
+      "sendShortcut",
+      "followUpBehavior",
+      "sideThreadOpenTarget",
+      "proactivePanelsEnabled",
+      "showSkillsInSlashMenu",
+      "boringSidebarEnabled",
+      "boringSidebarMultilineRows",
+      "toolCallVisibility",
+      "screenReaderAnnouncements",
+      "screenReaderWindowTitle",
+      "threadDetailsUsageEnabled",
+      "threadDetailsItems",
+      "threadDetailsOrder",
+      "sidebarRowLayout",
+      "sidebarWorkingShelfEnabled",
+      "sidebarProjectGroupingMode",
+      "sidebarProjectGroupingOverrides",
+      "sidebarProjectSortOrder",
+      "sidebarThreadSortOrder",
+    ],
+  ),
+  ...clientLocal(
+    "Model favorites in client storage are legacy local copies of ordinary T3 preferences, not Tess behavior.",
+    ["favorites", "providerModelPreferences"],
+  ),
+  ...clientLocal(
+    "Microphones, dictation shortcuts, transcription language, local dictionary, cleanup prompts, and correction cues belong to the device capturing the audio.",
+    [
+      "voiceMicrophone",
+      "voiceMicrophones",
+      "voiceShortcutMode",
+      "speechLanguage",
+      "speechTranslateToEnglish",
+      "speechCustomWords",
+      "speechSilenceFiltering",
+      "speechStreaming",
+      "speechRemoveFillerWords",
+      "speechPostProcessingPrompt",
+      "speechCorrectionWord",
+    ],
+  ),
+  ...clientLocal(
+    "Screenshot capture behavior is desktop hardware and OS integration local to this device.",
+    [
+      "snapShotEnabled",
+      "snapShotIncludeAccessibility",
+      "snapShotShortcut",
+      "snapShotPlaySound",
+      "snapShotSound",
+      "snapShotFlash",
+      "snapShotAnimations",
+    ],
+  ),
+];
+
+export const tessSettingScopeEntry = (
+  surface: TessSettingSurface,
+  key: string,
+): TessSettingScopeEntry | undefined =>
+  TESS_SETTING_SCOPE_ENTRIES.find((entry) => entry.surface === surface && entry.key === key);
+
+const TESS_FOLLOWS_SERVER_SETTING_KEYS = TESS_SETTING_SCOPE_ENTRIES.filter(
+  (entry) => entry.surface === "server" && entry.scope === "follows_tess",
+).map((entry) => entry.key);
 
 export const isTessFollowsServerSettingKey = (key: string): boolean =>
-  (TESS_FOLLOWS_SERVER_SETTING_KEYS as readonly string[]).includes(key);
+  TESS_FOLLOWS_SERVER_SETTING_KEYS.includes(key);
+
+export const TESS_MACHINE_OVERRIDE_RESOLUTION_SERVER_SETTING_KEYS =
+  TESS_SETTING_SCOPE_ENTRIES.filter(
+    (entry) =>
+      entry.surface === "server" &&
+      (entry.machineOverride === "supported" || entry.machineOverride === "legacy"),
+  ).map((entry) => entry.key);

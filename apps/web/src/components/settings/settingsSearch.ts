@@ -665,6 +665,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("beta link another machine vps peer agents work there delegate")],
   },
   {
+    id: "auto-link-environments",
+    title: msg("Automatic linking"),
+    to: "/settings/labs",
+    scope: "environment",
+    searchTerms: [msg("auto link new machine mesh introduce linked environments both ways")],
+  },
+  {
     id: "workflows-beta",
     title: msg("Workflows"),
     to: "/settings/labs",
@@ -1032,6 +1039,52 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("caffeinate sleep prevent stay awake power laptop lid inhibit")],
   },
   {
+    id: "load-guard",
+    title: msg("Queue new work when this machine is busy"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg(
+        "load guard busy overloaded slow reconnecting pause queue wait scope all threads subagents delegated agent started",
+      ),
+    ],
+  },
+  {
+    id: "load-guard-scope",
+    title: msg("Who the load guard waits for"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [msg("load guard all threads agent started subagents delegated user turn scope")],
+  },
+  {
+    id: "load-guard-pause-at",
+    title: msg("How busy the machine must be to wait"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [msg("load guard struggling busy elevated severe sensitivity pause threshold")],
+  },
+  {
+    id: "load-guard-memory",
+    title: msg("Memory threshold for queueing"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [msg("load guard memory free percent threshold queue wait")],
+  },
+  {
+    id: "load-guard-cpu",
+    title: msg("Processor load threshold for queueing"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [msg("load guard cpu load average per core threshold queue wait")],
+  },
+  {
+    id: "load-guard-disk",
+    title: msg("Disk space threshold for queueing"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [msg("load guard disk free space gib threshold queue wait")],
+  },
+  {
     id: "background-activity",
     title: msg("Background activity"),
     to: "/settings/maintenance",
@@ -1181,6 +1234,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Open source licenses"),
     to: "/settings/about",
     searchTerms: [msg("Third-party notices")],
+  },
+  {
+    id: "data-and-privacy",
+    title: msg("Data and privacy"),
+    to: "/settings/about",
+    searchTerms: [msg("what this build sends"), msg("privacy note"), msg("telemetry")],
   },
   {
     id: "keybindings",

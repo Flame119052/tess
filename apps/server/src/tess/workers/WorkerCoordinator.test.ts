@@ -116,7 +116,7 @@ describe("WorkerCoordinator", () => {
     fake.requestApproval(worker.threadId, "command");
     await coordinator.refresh();
     expect(worker.phase).toBe("waiting_for_approval");
-    expect(spoken.at(-1)?.text).toBe("The T3 Code fix needs your OK to run a command.");
+    expect(spoken.at(-1)?.text).toBe("The Tess fix needs your OK to run a command.");
     expect(spoken.at(-1)?.urgent).toBe(true);
 
     fake.resume(worker.threadId);

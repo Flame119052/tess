@@ -34,6 +34,19 @@ export class HostResources extends Context.Service<
     readonly pressure: Stream.Stream<HostPressure>;
     /** The latest pressure, sampling once when nobody listens. */
     readonly readPressure: Effect.Effect<HostPressure>;
+    /** Free bytes on the data volume; absent on partial implementations. */
+    readonly readDiskFreeBytes?: Effect.Effect<number | null>;
+    /** Share of memory still available, 0 to 1; absent on partial implementations. */
+    readonly readMemoryFreeShare?: Effect.Effect<number | null>;
+    /**
+     * One-minute load average per CPU and the share of CPU time idle since the previous
+     * reading; absent on partial implementations. Load can far exceed busy CPUs (it counts
+     * disk waits), so callers grade it only while the CPUs are nearly all busy.
+     */
+    readonly readLoadSample?: Effect.Effect<{
+      readonly loadPerCpu: number | null;
+      readonly cpuIdle: number | null;
+    }>;
   }
 >()("t3/resourceTelemetry/HostResources") {}
 
@@ -175,7 +188,7 @@ export const CALM: PressureLevels = { memory: "none", cpu: "none", io: "none", d
 const RANK = { none: 0, elevated: 1, severe: 2 } as const;
 // A level is left only well below where it was entered, so it does not flicker.
 const EXIT_RATIO = 0.4;
-const SATURATED_CPU_IDLE = 0.1;
+export const SATURATED_CPU_IDLE = 0.1;
 const SHORT_MEMORY_SHARE = 0.1;
 const GiB = 1024 ** 3;
 
@@ -333,6 +346,7 @@ const make = Effect.fn("makeHostResources")(function* () {
   const lastSampledAt = yield* Ref.make<number | null>(null);
   const unreadSamples = yield* Ref.make({ memory: 0, cpu: 0, io: 0, disk: 0 });
   const lastHostCpu = yield* Ref.make<CpuReading | null>(null);
+  const lastLoadCpu = yield* Ref.make<CpuReading | null>(null);
   const lastAgentCpu = yield* Ref.make<{
     readonly at: number;
     readonly usage: ReadonlyMap<string, number>;
@@ -694,7 +708,38 @@ const make = Effect.fn("makeHostResources")(function* () {
   const readPressure = Stream.runHead(pressure).pipe(
     Effect.map((latest) => (latest._tag === "Some" ? latest.value : CALM_HOST_PRESSURE)),
   );
-  return HostResources.of({ read: Cache.get(cache, "host"), pressure, readPressure });
+  const readLoadSample = Effect.gen(function* () {
+    const reading: CpuReading = {
+      ...readCpu(),
+      quota: null,
+      usage: null,
+      ancestors: new Map<string, CpuLimit>(),
+      at: yield* Clock.currentTimeMillis,
+    };
+    const cpuIdle = cpuIdleBetween(yield* Ref.get(lastLoadCpu), reading);
+    yield* Ref.set(lastLoadCpu, reading);
+    return {
+      // Windows reports a zero load average, which reads as calm.
+      loadPerCpu: (NodeOS.loadavg()[0] ?? 0) / Math.max(1, NodeOS.availableParallelism()),
+      cpuIdle,
+    };
+  });
+  return HostResources.of({
+    read: Cache.get(cache, "host"),
+    pressure,
+    readPressure,
+    readLoadSample,
+    readDiskFreeBytes: readDiskSpace(config.baseDir).pipe(
+      Effect.map((volume) => volume?.free ?? null),
+    ),
+    readMemoryFreeShare: Cache.get(cache, "host").pipe(
+      Effect.map((snapshot) =>
+        snapshot.totalMemoryBytes === 0
+          ? null
+          : snapshot.availableMemoryBytes / snapshot.totalMemoryBytes,
+      ),
+    ),
+  });
 });
 
 export const layer = Layer.effect(HostResources, make());

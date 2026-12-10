@@ -1477,6 +1477,117 @@ export const StorageCleanupSettings = Schema.Struct({
 });
 export type StorageCleanupSettings = typeof StorageCleanupSettings.Type;
 
+/** Which threads the load guard may hold: every thread, or only work another thread started. */
+export const LoadGuardScope = Schema.Literals(["all", "agentStarted"]);
+export type LoadGuardScope = typeof LoadGuardScope.Type;
+
+/** How much pressure makes the guard hold work: only severe, or elevated too. */
+export const LoadGuardPauseAt = Schema.Literals(["elevated", "severe"]);
+export type LoadGuardPauseAt = typeof LoadGuardPauseAt.Type;
+
+const LoadGuardSpacingSeconds = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 600 }));
+const LoadGuardMaxWaitMinutes = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 240 }));
+const LoadGuardThresholdNumber = Schema.Number.check(
+  Schema.isBetween({ minimum: 0.25, maximum: 64 }),
+);
+const LoadGuardThresholdGiB = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 }));
+const LoadGuardFreePercent = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 }));
+
+const LoadGuardSettingsValue = Schema.Struct({
+  enabled: Schema.Boolean,
+  /** `agentStarted` holds only work a user did not start himself, such as a subagent or a delegated task. */
+  scope: LoadGuardScope,
+  /** `severe` holds only severe pressure; `elevated` also spaces out starts while it is elevated. */
+  pauseAt: LoadGuardPauseAt,
+  /** Gap between runs released from the queue, and between starts while pressure is elevated. */
+  startSpacingSeconds: LoadGuardSpacingSeconds,
+  /** A run waits this long at most; 0 waits as long as the machine stays busy. */
+  maxWaitMinutes: LoadGuardMaxWaitMinutes,
+  /** Waits while less than `memoryFreePercent` of memory is free, and while the system reports pressure. */
+  memoryEnabled: Schema.Boolean,
+  memoryFreePercent: LoadGuardFreePercent,
+  /** Waits while sustained processor load per core reaches `cpuLoadPerCore`. */
+  cpuEnabled: Schema.Boolean,
+  cpuLoadPerCore: LoadGuardThresholdNumber,
+  /** Waits while free space on the data volume is below `diskFreeGiB`. */
+  diskEnabled: Schema.Boolean,
+  diskFreeGiB: LoadGuardThresholdGiB,
+});
+
+type LoadGuardSettingsValue = typeof LoadGuardSettingsValue.Type;
+
+/** Every key settings could hold, including the retired two-step thresholds older builds wrote. */
+const LoadGuardSettingsInput = Schema.Struct({
+  enabled: Schema.optionalKey(Schema.Boolean),
+  scope: Schema.optionalKey(LoadGuardScope),
+  pauseAt: Schema.optionalKey(LoadGuardPauseAt),
+  startSpacingSeconds: Schema.optionalKey(LoadGuardSpacingSeconds),
+  maxWaitMinutes: Schema.optionalKey(LoadGuardMaxWaitMinutes),
+  memoryEnabled: Schema.optionalKey(Schema.Boolean),
+  memoryFreePercent: Schema.optionalKey(LoadGuardFreePercent),
+  cpuEnabled: Schema.optionalKey(Schema.Boolean),
+  cpuLoadPerCore: Schema.optionalKey(LoadGuardThresholdNumber),
+  cpuLoadSevereRatio: Schema.optionalKey(LoadGuardThresholdNumber),
+  diskEnabled: Schema.optionalKey(Schema.Boolean),
+  diskFreeGiB: Schema.optionalKey(LoadGuardThresholdGiB),
+  diskFreeSevereGiB: Schema.optionalKey(LoadGuardThresholdGiB),
+});
+
+const DEFAULT_LOAD_GUARD_SETTINGS_VALUE: LoadGuardSettingsValue = {
+  enabled: true,
+  scope: "all",
+  pauseAt: "severe",
+  startSpacingSeconds: 45,
+  maxWaitMinutes: 20,
+  memoryEnabled: true,
+  memoryFreePercent: 10,
+  cpuEnabled: true,
+  cpuLoadPerCore: 4,
+  diskEnabled: true,
+  diskFreeGiB: 8,
+};
+
+/**
+ * When this machine is too busy, new runs wait in a queue instead of starting. Running turns are
+ * never touched. Each criterion has its own switch and threshold, and work waits when any criterion
+ * that is on is over its threshold. Swap growth, the server's own event-loop stalls and disk busy
+ * always count.
+ */
+export const LoadGuardSettings = LoadGuardSettingsInput.pipe(
+  Schema.decodeTo(
+    LoadGuardSettingsValue,
+    SchemaTransformation.transform({
+      // A file from before the switches kept its severe thresholds elsewhere; carry them over
+      // so a tuned machine does not start holding at the defaults.
+      decode: (raw): LoadGuardSettingsValue => ({
+        enabled: raw.enabled ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.enabled,
+        scope: raw.scope ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.scope,
+        pauseAt: raw.pauseAt ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.pauseAt,
+        startSpacingSeconds:
+          raw.startSpacingSeconds ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.startSpacingSeconds,
+        maxWaitMinutes: raw.maxWaitMinutes ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.maxWaitMinutes,
+        memoryEnabled: raw.memoryEnabled ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.memoryEnabled,
+        memoryFreePercent:
+          raw.memoryFreePercent ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.memoryFreePercent,
+        cpuEnabled: raw.cpuEnabled ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.cpuEnabled,
+        cpuLoadPerCore:
+          raw.cpuLoadPerCore ??
+          raw.cpuLoadSevereRatio ??
+          DEFAULT_LOAD_GUARD_SETTINGS_VALUE.cpuLoadPerCore,
+        diskEnabled: raw.diskEnabled ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.diskEnabled,
+        diskFreeGiB:
+          raw.diskFreeGiB ?? raw.diskFreeSevereGiB ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.diskFreeGiB,
+      }),
+      encode: (value) => value,
+    }),
+  ),
+);
+export type LoadGuardSettings = typeof LoadGuardSettings.Type;
+
+export const DEFAULT_LOAD_GUARD_SETTINGS: LoadGuardSettings = Schema.decodeSync(LoadGuardSettings)(
+  {},
+);
+
 export const DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT = 500;
 export const MAX_WORKFLOW_SKIPPED_RUNS_KEPT = 10_000;
 const WorkflowSkippedRunsKept = Schema.Int.check(
@@ -1515,9 +1626,115 @@ export const TessEnvironmentOverrides = Schema.Struct({
   ttsOutputTier: Schema.optionalKey(TtsOutputTierId),
   ttsVoiceId: Schema.optionalKey(TtsVoiceId),
   ttsRate: Schema.optionalKey(TtsRate),
+  ttsDirectionEnabled: Schema.optionalKey(Schema.Boolean),
   ttsModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
 });
 export type TessEnvironmentOverrides = typeof TessEnvironmentOverrides.Type;
+
+export const TessEnvironmentOverrideKey = Schema.Literals([
+  "tessRuntime",
+  "tessVoiceHudEnabled",
+  "tessWakeWordEnabled",
+  "tessWakeWordSensitivity",
+  "tessAutoSpeakResponses",
+  "tessFastRuntimeEnabled",
+  "tessVoiceProfile",
+  "tessModelSelection",
+  "tessWakeModel",
+  "ttsModelId",
+  "ttsOutputTier",
+  "ttsVoiceId",
+  "ttsRate",
+  "ttsDirectionEnabled",
+  "ttsModelUnloadTimeout",
+]);
+export type TessEnvironmentOverrideKey = typeof TessEnvironmentOverrideKey.Type;
+
+export const TessEnvironmentOverrideResetKey = Schema.Literals([
+  ...TessEnvironmentOverrideKey.literals,
+  "tessModelPlacement",
+]);
+export type TessEnvironmentOverrideResetKey = typeof TessEnvironmentOverrideResetKey.Type;
+
+export const TessEnvironmentOverrideMutation = Schema.Union([
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("tessRuntime"),
+    value: TessRuntimeConfig,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("tessVoiceHudEnabled"),
+    value: Schema.Boolean,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("tessWakeWordEnabled"),
+    value: Schema.Boolean,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("tessWakeWordSensitivity"),
+    value: WakeWordSensitivity,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("tessAutoSpeakResponses"),
+    value: Schema.Boolean,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("tessFastRuntimeEnabled"),
+    value: Schema.Boolean,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("tessVoiceProfile"),
+    value: Schema.NullOr(TessVoiceProfile),
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("tessModelSelection"),
+    value: Schema.NullOr(ModelSelection),
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("tessWakeModel"),
+    value: TessWakeModelSettings,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("ttsModelId"),
+    value: TtsModelId,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("ttsOutputTier"),
+    value: TtsOutputTierId,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("ttsVoiceId"),
+    value: TtsVoiceId,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("ttsRate"),
+    value: TtsRate,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("ttsDirectionEnabled"),
+    value: Schema.Boolean,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("set"),
+    key: Schema.Literal("ttsModelUnloadTimeout"),
+    value: SpeechModelUnloadTimeout,
+  }),
+  Schema.Struct({ operation: Schema.Literal("reset"), key: TessEnvironmentOverrideResetKey }),
+]);
+export type TessEnvironmentOverrideMutation = typeof TessEnvironmentOverrideMutation.Type;
 
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
@@ -1528,6 +1745,10 @@ export const ServerSettings = Schema.Struct({
   worktreeCleanup: WorktreeCleanup.pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   storageCleanup: StorageCleanupSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(Schema.decodeSync(StorageCleanupSettings)({}))),
+  ),
+
+  loadGuard: LoadGuardSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(Schema.decodeSync(LoadGuardSettings)({}))),
   ),
 
   worktreesDirectory: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
@@ -1615,7 +1836,7 @@ export const ServerSettings = Schema.Struct({
   tessModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
-  /** Machine-local execution placement for heavy Tess model roles; overrides tune one host. */
+  /** Machine-local execution placement for heavy Tess model roles on this host. */
   tessModelPlacement: TessModelPlacementSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_MODEL_PLACEMENT_SETTINGS)),
   ),
@@ -1717,6 +1938,11 @@ export const ServerSettings = Schema.Struct({
    * and tasks on another machine; tasks already running there finish.
    */
   linkedEnvironmentsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Machines linked at full access are offered to the other linked machines automatically.
+   * Off refuses offers and makes none. A removed machine stays removed either way. */
+  autoLinkEnvironmentsEnabled: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(true)),
+  ),
   /** Beta: durable workflows from the workflows folder of the T3 home. Off runs none of them. */
   workflowsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Skipped top-level runs kept per workflow; older ones are deleted. */
@@ -1868,9 +2094,19 @@ export const providerInstanceConfigEnabledFlag = (config: unknown): boolean | un
 
 // Must match each driver's enabled decoding default.
 const DEFAULT_DISABLED_PROVIDER_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set(
-  ["cursor", "grok", "fx", "kiro", "muse", "pi", "opencode", "antigravity", "devin", "mistral"].map(
-    (driver) => ProviderDriverKind.make(driver),
-  ),
+  [
+    "cursor",
+    "grok",
+    "fx",
+    "kiro",
+    "muse",
+    "pi",
+    "opencode",
+    "opendesign",
+    "antigravity",
+    "devin",
+    "mistral",
+  ].map((driver) => ProviderDriverKind.make(driver)),
 );
 
 const DEFAULT_ENABLED_DEFAULT_INSTANCES: ReadonlySet<ProviderInstanceId> = new Set(
@@ -2102,6 +2338,31 @@ export const ServerSettingsPatch = Schema.Struct({
       logsAfterDays: Schema.optionalKey(StorageRetentionDays),
     }),
   ),
+  loadGuard: Schema.optionalKey(
+    Schema.Struct({
+      enabled: Schema.optionalKey(Schema.Boolean),
+      scope: Schema.optionalKey(LoadGuardScope),
+      pauseAt: Schema.optionalKey(LoadGuardPauseAt),
+      startSpacingSeconds: Schema.optionalKey(
+        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 600 })),
+      ),
+      maxWaitMinutes: Schema.optionalKey(
+        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 240 })),
+      ),
+      memoryEnabled: Schema.optionalKey(Schema.Boolean),
+      memoryFreePercent: Schema.optionalKey(
+        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
+      ),
+      cpuEnabled: Schema.optionalKey(Schema.Boolean),
+      cpuLoadPerCore: Schema.optionalKey(
+        Schema.Number.check(Schema.isBetween({ minimum: 0.25, maximum: 64 })),
+      ),
+      diskEnabled: Schema.optionalKey(Schema.Boolean),
+      diskFreeGiB: Schema.optionalKey(
+        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 })),
+      ),
+    }),
+  ),
   worktreesDirectory: Schema.optionalKey(TrimmedString),
   fastWorktreeCheckout: Schema.optionalKey(Schema.Boolean),
   responseStreamingMode: Schema.optionalKey(ResponseStreamingMode),
@@ -2144,6 +2405,8 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
   tessUserName: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(120))),
   tessEnvironmentOverrides: Schema.optionalKey(TessEnvironmentOverrides),
+  /** Sets or clears one machine-local Tess override without replacing the machine's other overrides. */
+  tessEnvironmentOverride: Schema.optionalKey(TessEnvironmentOverrideMutation),
   tessVoiceHudEnabled: Schema.optionalKey(Schema.Boolean),
   tessWakeWordEnabled: Schema.optionalKey(Schema.Boolean),
   tessWakeWordSensitivity: Schema.optionalKey(WakeWordSensitivity),
@@ -2205,6 +2468,7 @@ export const ServerSettingsPatch = Schema.Struct({
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),
   linkedEnvironmentsEnabled: Schema.optionalKey(Schema.Boolean),
+  autoLinkEnvironmentsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),

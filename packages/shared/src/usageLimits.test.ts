@@ -515,7 +515,7 @@ describe("pools", () => {
     expect(collectLimitAccounts(input)).toHaveLength(1);
   });
 
-  it("merges identical Antigravity windows read through different machine credentials", () => {
+  it("keeps identical Antigravity windows from different credentials independent", () => {
     const antigravity = ProviderDriverKind.make("antigravity");
     const windows = [
       {
@@ -575,14 +575,14 @@ describe("pools", () => {
     ]);
 
     const accounts = collectLimitAccounts(input);
-    expect(accounts).toHaveLength(1);
-    expect(accounts[0]?.environments).toEqual([
-      { environmentId: "env-a", label: "Laptop" },
-      { environmentId: "env-b", label: "omarchy" },
+    expect(accounts).toHaveLength(2);
+    expect(accounts.map((account) => account.environments)).toEqual([
+      [{ environmentId: "env-a", label: "Laptop" }],
+      [{ environmentId: "env-b", label: "omarchy" }],
     ]);
     const [pool] = collectLimitPools(accounts, now);
     expect(pool?.windows).toHaveLength(4);
-    expect(pool?.windows.every((window) => window.members.length === 1)).toBe(true);
+    expect(pool?.windows.every((window) => window.members.length === 2)).toBe(true);
   });
 
   it("labels same-named accounts by machine when their windows cannot prove one login", () => {
@@ -1738,7 +1738,7 @@ describe("external usage settings", () => {
     expect(collectLimitNotices(presentations)).toEqual(["Host · codex: Could not read limits."]);
   });
 
-  it("shows the reason an account's limits are unsupported, but not a bare unsupported", () => {
+  it("shows when an enabled account has no subscription limits", () => {
     const unsupported = (message?: string) =>
       provider({
         usageLimits: {
@@ -1759,7 +1759,131 @@ describe("external usage settings", () => {
     expect(notices(unsupported("Sign in with Google to see Antigravity limits."))).toEqual([
       "codex: Sign in with Google to see Antigravity limits.",
     ]);
-    expect(notices(unsupported())).toEqual([]);
+    expect(notices(unsupported())).toEqual(["codex: This account has no subscription limits."]);
+  });
+
+  it("shows a Muse instance awaiting its first report and another instance with no source", () => {
+    const muse = {
+      ...provider({
+        driver: ProviderDriverKind.make("muse"),
+        instanceId: ProviderInstanceId.make("muse"),
+        displayName: "Muse Code",
+      }),
+      usageLimitsReportedDuringTurn: true as const,
+    };
+    const acp = provider({
+      driver: ProviderDriverKind.make("acpRegistry"),
+      instanceId: ProviderInstanceId.make("local-acp"),
+      displayName: "Local agent",
+    });
+    const entry = { target: { label: "Laptop" } };
+    const presentations = new Map([
+      [EnvironmentId.make("a"), { entry, serverConfig: { providers: [muse, acp] } }],
+      [
+        EnvironmentId.make("b"),
+        { entry, serverConfig: { providers: [{ ...muse, enabled: false }] } },
+      ],
+    ]);
+    expect(collectLimitNotices(presentations)).toEqual([
+      "Laptop · Muse Code: Limits appear after this agent reports usage during a turn.",
+      "Laptop · Local agent: No subscription usage source is available.",
+    ]);
+  });
+
+  it.each([
+    {
+      name: "signed-out Codex",
+      snapshot: provider({
+        displayName: "Codex",
+        status: "error",
+        auth: { status: "unauthenticated" },
+        message: "Codex CLI is not authenticated. Run `codex login` and try again.",
+      }),
+      notice: "Codex: Codex CLI is not authenticated. Run `codex login` and try again.",
+    },
+    {
+      name: "signed-out Claude",
+      snapshot: provider({
+        driver: ProviderDriverKind.make("claudeAgent"),
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        displayName: "Claude Code",
+        status: "error",
+        auth: { status: "unauthenticated" },
+        message: "Claude Code is not authenticated. Run `claude auth login` and try again.",
+      }),
+      notice:
+        "Claude Code: Claude Code is not authenticated. Run `claude auth login` and try again.",
+    },
+    {
+      name: "signed-out Grok Build without a provider message",
+      snapshot: provider({
+        driver: ProviderDriverKind.make("cursor"),
+        instanceId: ProviderInstanceId.make("cursor"),
+        displayName: "Grok Build",
+        status: "error",
+        auth: { status: "unauthenticated" },
+      }),
+      notice: "Grok Build: Sign in to this agent to see usage limits.",
+    },
+    {
+      name: "failed Muse CLI check",
+      snapshot: provider({
+        driver: ProviderDriverKind.make("muse"),
+        instanceId: ProviderInstanceId.make("muse"),
+        displayName: "Muse Code",
+        status: "error",
+        auth: { status: "unknown" },
+        message: "Muse Code CLI version check timed out.",
+        usageLimitsReportedDuringTurn: true,
+      }),
+      notice: "Muse Code: Muse Code CLI version check timed out.",
+    },
+    {
+      name: "ready Muse CLI with unverified sign-in",
+      snapshot: provider({
+        driver: ProviderDriverKind.make("muse"),
+        instanceId: ProviderInstanceId.make("muse"),
+        displayName: "Muse Code",
+        status: "ready",
+        auth: { status: "unknown" },
+        usageLimitsReportedDuringTurn: true,
+      }),
+      notice: "Muse Code: Could not verify this agent's sign-in.",
+    },
+  ])("explains missing limits for $name", ({ snapshot, notice }) => {
+    const presentation = {
+      entry: { target: { label: "Laptop" } },
+      serverConfig: { providers: [snapshot] },
+    };
+    expect(collectLimitNotices(new Map([[EnvironmentId.make("a"), presentation]]))).toEqual([
+      notice,
+    ]);
+  });
+
+  it("shows a configured instance whose driver is unavailable", () => {
+    const grok = ProviderDriverKind.make("grok");
+    const presentation = {
+      entry: { target: { label: "Laptop" } },
+      serverConfig: {
+        providers: [
+          provider({
+            instanceId: ProviderInstanceId.make("retired"),
+            driver: grok,
+            enabled: false,
+            installed: false,
+            availability: "unavailable",
+          }),
+        ],
+        settings: {
+          providerInstances: {
+            retired: { driver: grok, displayName: "Legacy Grok", enabled: true },
+          },
+        },
+      },
+    };
+    expect(collectLimitNotices(new Map([[EnvironmentId.make("a"), presentation]]))).toEqual([
+      "Legacy Grok: Agent is unavailable on this environment.",
+    ]);
   });
 
   it("shows informational notes without hiding the windows they accompany", () => {

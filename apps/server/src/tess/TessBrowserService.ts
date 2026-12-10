@@ -23,13 +23,14 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
-import { TessBrowserManager } from "./browser/TessBrowserManager.ts";
+import { TessBrowserManager, TessBrowserStaleRefError } from "./browser/TessBrowserManager.ts";
 import { ExcalidrawSkill } from "./excalidraw/ExcalidrawSkill.ts";
 import { renderSvg } from "./excalidraw/renderSvg.ts";
 
 export class TessBrowserError extends Schema.TaggedError<TessBrowserError>()("TessBrowserError", {
   operation: Schema.String,
   detail: Schema.String,
+  code: Schema.optional(Schema.Literal("STALE_REF")),
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message(): string {
@@ -40,8 +41,17 @@ export class TessBrowserError extends Schema.TaggedError<TessBrowserError>()("Te
 const errorMessage = (error: unknown) =>
   error instanceof Error && error.message.length > 0 ? error.message : "The browser action failed.";
 
+const isTessBrowserError = Schema.is(TessBrowserError);
+
 const asError = (operation: string, cause: unknown) =>
-  new TessBrowserError({ operation, detail: errorMessage(cause), cause });
+  isTessBrowserError(cause)
+    ? cause
+    : new TessBrowserError({
+        operation,
+        detail: errorMessage(cause),
+        cause,
+        ...(cause instanceof TessBrowserStaleRefError ? { code: "STALE_REF" as const } : {}),
+      });
 
 const now = () => new Date().toISOString();
 
@@ -207,7 +217,12 @@ const makeWithManager = Effect.fn("TessBrowserService.makeWithManager")(function
       case "read":
         return runBrowser("read", "read", async () => {
           await browser.start();
-          return browser.read();
+          return browser.read(command.since === undefined ? {} : { since: command.since });
+        });
+      case "find":
+        return runBrowser("find", "find", async () => {
+          await browser.start();
+          return browser.find(command.query);
         });
       case "click":
         return runBrowser(

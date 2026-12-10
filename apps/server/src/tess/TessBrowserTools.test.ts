@@ -58,6 +58,7 @@ describe("TessBrowserTools", () => {
       expect(Object.fromEntries(tools.map((tool) => [tool.name, tool.riskLevel]))).toMatchObject({
         browser_open: "reversible",
         browser_read: "read",
+        browser_find: "read",
         browser_click: "destructive",
         browser_type: "destructive",
         browser_scroll: "reversible",
@@ -70,6 +71,26 @@ describe("TessBrowserTools", () => {
         excalidraw_update: "destructive",
         excalidraw_export: "read",
       });
+    }),
+  );
+
+  it.effect("says snapshot changes come back in diff.changes, not the tree", () =>
+    Effect.sync(() => {
+      const tool = makeTessBrowserTools(serviceWith()).find(
+        (candidate) => candidate.name === "browser_read",
+      );
+      expect(tool?.description).toContain("diff.changes");
+    }),
+  );
+
+  it.effect("says find matches the accessible name and role separately", () =>
+    Effect.sync(() => {
+      const tool = makeTessBrowserTools(serviceWith()).find(
+        (candidate) => candidate.name === "browser_find",
+      );
+      expect(tool?.description).toContain("accessible name");
+      expect(tool?.description).toContain("role");
+      expect(tool?.description).toContain("Save button");
     }),
   );
 
@@ -117,6 +138,26 @@ describe("TessBrowserTools", () => {
       );
       expect(output.ok).toBe(false);
       expect(output.say).toContain("browser");
+    }),
+  );
+
+  it.effect("returns the browser's stale-ref code to the agent", () =>
+    Effect.gen(function* () {
+      const output = yield* execute(
+        "browser_click",
+        serviceWith({
+          executeBrowser: () =>
+            Effect.fail(
+              new TessBrowserError({
+                operation: "click",
+                detail: "The ref is stale.",
+                code: "STALE_REF",
+              }),
+            ),
+        }),
+        { ref: "b1" },
+      );
+      expect(output).toMatchObject({ ok: false, code: "STALE_REF" });
     }),
   );
 });

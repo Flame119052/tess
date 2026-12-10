@@ -4008,6 +4008,49 @@ it.effect("standby settings RPCs read and write Tess settings on her active host
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );
 
+it.effect("one machine-override mutation stays local on a standby", () =>
+  Effect.gen(function* () {
+    const forwardedPatches: Array<Record<string, unknown>> = [];
+    const activeHost: TessActiveHostProxy["Service"] = {
+      events: Stream.empty,
+      postIfInactive: (operation, payload) => {
+        if (operation === "settingsUpdate") {
+          forwardedPatches.push(
+            (typeof payload === "object" && payload !== null ? payload : {}) as Record<
+              string,
+              unknown
+            >,
+          );
+        }
+        return Effect.succeed({ status: 500, body: { error: "must_not_forward" } });
+      },
+      publishLocalState: () => Effect.die("publish is owned by the active-host endpoint"),
+    };
+    const localSettingsContext = yield* Layer.build(
+      ServerSettings.layerTest({
+        tessEnvironmentOverrides: { tessWakeWordEnabled: false },
+      }),
+    );
+    const localSettings = Context.get(localSettingsContext, ServerSettings.ServerSettingsService);
+    const client = yield* makeSettingsRpcClient(activeHost, localSettings);
+
+    const updated = yield* client[WS_METHODS.serverUpdateSettings]({
+      patch: { tessEnvironmentOverride: { operation: "set", key: "ttsRate", value: 0.85 } },
+    });
+    assert.deepEqual(updated.tessEnvironmentOverrides, {
+      tessWakeWordEnabled: false,
+      ttsRate: 0.85,
+    });
+    assert.equal(forwardedPatches.length, 0);
+
+    const reset = yield* client[WS_METHODS.serverUpdateSettings]({
+      patch: { tessEnvironmentOverride: { operation: "reset", key: "ttsRate" } },
+    });
+    assert.deepEqual(reset.tessEnvironmentOverrides, { tessWakeWordEnabled: false });
+    assert.equal(forwardedPatches.length, 0);
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
 it.effect(
   "a shared settings save with no writer keeps the edit separate from the last replicated values",
   () =>

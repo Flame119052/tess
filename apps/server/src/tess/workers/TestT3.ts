@@ -190,7 +190,7 @@ export class FakeT3 implements T3WorkerBackend {
         threadId,
         projectId,
         title,
-        link: `https://app.t3.codes/threads/${threadId}`,
+        link: `tess://threads/${threadId}`,
         status: "idle",
         latestRunId: null,
         activeRunId: null,

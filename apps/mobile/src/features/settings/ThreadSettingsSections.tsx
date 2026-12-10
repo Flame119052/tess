@@ -53,6 +53,13 @@ export function SettingsLabsRouteScreen() {
           description={gt`Let agents on a machine work on your other machines, and theirs on it. Turn it on for each machine. While off, nothing new starts over a link; running tasks finish.`}
         />
         <MachineBetaSection
+          title={gt`Automatic linking`}
+          icon="link"
+          capability="peerAutoLink"
+          setting="autoLinkEnvironmentsEnabled"
+          description={gt`When a machine is linked at full access, it is offered to the other linked machines and they link both ways. A machine removed on a machine stays removed there.`}
+        />
+        <MachineBetaSection
           title={gt`Fast worktree checkout`}
           icon="bolt.circle"
           capability="fastWorktreeCheckout"
@@ -253,7 +260,10 @@ export function NewThreadSettingsSection() {
   );
 }
 
-type MachineBetaSetting = "linkedEnvironmentsEnabled" | "fastWorktreeCheckout";
+type MachineBetaSetting =
+  | "linkedEnvironmentsEnabled"
+  | "autoLinkEnvironmentsEnabled"
+  | "fastWorktreeCheckout";
 
 /** One switch per connected machine that offers the beta, since each machine's own setting decides. */
 function MachineBetaSection({
@@ -265,7 +275,7 @@ function MachineBetaSection({
 }: {
   readonly title: string;
   readonly icon: ComponentProps<typeof SettingsSwitchRow>["icon"];
-  readonly capability: "peerLinks" | "fastWorktreeCheckout";
+  readonly capability: "peerLinks" | "peerAutoLink" | "fastWorktreeCheckout";
   readonly setting: MachineBetaSetting;
   readonly description: string;
 }) {
@@ -307,7 +317,9 @@ function MachineBetaSection({
                     patch:
                       setting === "linkedEnvironmentsEnabled"
                         ? { linkedEnvironmentsEnabled: value }
-                        : { fastWorktreeCheckout: value },
+                        : setting === "autoLinkEnvironmentsEnabled"
+                          ? { autoLinkEnvironmentsEnabled: value }
+                          : { fastWorktreeCheckout: value },
                   },
                 })
               }

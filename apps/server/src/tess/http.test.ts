@@ -113,6 +113,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TessEntityAuthService from "./entity/TessEntityAuthService.ts";
 import * as TessEntityService from "./entity/TessEntityService.ts";
 import * as TessEntityTransport from "./entity/TessEntityTransport.ts";
+import * as GitHubAppBroker from "../github/GitHubAppBroker.ts";
 import * as TessMachineSetupServiceModule from "./TessMachineSetupService.ts";
 import * as TessBrainService from "./TessBrainService.ts";
 import * as TessConnectorService from "./TessConnectorService.ts";
@@ -668,6 +669,15 @@ const withServer = <A, E>(
           Layer.mock(DirectEndpoints.DirectEndpoints)({}),
           Layer.mock(PeerLinks.PeerLinks)({}),
           Layer.mock(TessMachineSetupServiceModule.TessMachineSetupService)({}),
+          Layer.mock(GitHubAppBroker.GitHubAppBroker)({
+            allow: () => Effect.void,
+            revoke: () => Effect.void,
+            reset: () => Effect.void,
+            installUrl: () => Effect.succeedNone,
+            begin: () => Effect.die("unused"),
+            complete: () => Effect.die("unused"),
+            issue: () => Effect.die("unused"),
+          }),
         ),
       ),
       Layer.provideMerge(layerEntityTransportTest),

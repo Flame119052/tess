@@ -31,6 +31,7 @@ import {
   type PreparedConnection,
   type SupervisorConnectionState,
 } from "./model.ts";
+import { LOOPBACK_PING_TIMEOUT, PING_TIMEOUT } from "../rpc/pingTimeouts.ts";
 import * as RpcSession from "../rpc/session.ts";
 import type { ConnectionPersistenceError } from "../platform/persistence.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
@@ -60,6 +61,12 @@ const CONNECTION_ESTABLISHMENT_TIMEOUT = "15 seconds";
 const establishmentTimeout = Duration.fromInputUnsafe(CONNECTION_ESTABLISHMENT_TIMEOUT);
 const synchronizationTimeout = Duration.fromInputUnsafe("75 seconds");
 const CONNECTION_PROBE_TIMEOUT = "15 seconds";
+// The server's event loop stalls for tens of seconds when its machine is overloaded (see
+// rpc/protocol.ts), and the answer to a request waits behind the stall. A request that stays
+// unanswered replaces a socket only after as long as the socket's own silence limit.
+const UNANSWERED_REQUEST_PROBE_TIMEOUT = PING_TIMEOUT;
+// A dead loopback server closes its socket, so a probe that stays unanswered there means busy.
+const LOOPBACK_BUSY_PROBE_TIMEOUT = LOOPBACK_PING_TIMEOUT;
 const QUICK_CONNECTION_PROBE_TIMEOUT = "3 seconds";
 // After a long suspension pooled connections are often dead too, so the host
 // check can hang with the socket. A replacement is cheaper than the wait.
@@ -943,14 +950,16 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     next: ConnectedLeaseSignal,
     routeKind: ConnectionRouteKind | undefined,
   ): Duration.Input | undefined => {
+    const loopback = routeKind === "loopback";
     switch (next._tag) {
       case "RetryRequested":
         return QUICK_CONNECTION_PROBE_TIMEOUT;
       case "NetworkChanged":
-        return next.network === "offline" ? QUICK_CONNECTION_PROBE_TIMEOUT : undefined;
+        if (next.network !== "offline") return undefined;
+        return loopback ? LOOPBACK_BUSY_PROBE_TIMEOUT : QUICK_CONNECTION_PROBE_TIMEOUT;
       case "Wakeup":
         if (next.reason === "application-active") {
-          return CONNECTION_PROBE_TIMEOUT;
+          return loopback ? LOOPBACK_BUSY_PROBE_TIMEOUT : CONNECTION_PROBE_TIMEOUT;
         }
         // After a long suspension the data on screen is stale, so a slow
         // answer reconnects as quickly as a missing one, even on a remote
@@ -961,6 +970,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         if (next.reason !== "application-active-probe" && next.reason !== "network-changed") {
           return undefined;
         }
+        if (loopback) return LOOPBACK_BUSY_PROBE_TIMEOUT;
         // Only loopback and LAN answer within 3 seconds reliably. A tailnet
         // over DERP or a VPN can spike past it on a live socket;
         // a dead one is still caught early by the silent socket check.
@@ -968,7 +978,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           ? QUICK_CONNECTION_PROBE_TIMEOUT
           : CONNECTION_PROBE_TIMEOUT;
       case "RequestUnanswered":
-        return CONNECTION_PROBE_TIMEOUT;
+        return loopback ? LOOPBACK_BUSY_PROBE_TIMEOUT : UNANSWERED_REQUEST_PROBE_TIMEOUT;
       case "ConnectRequested":
       case "DisconnectRequested":
       case "BetterRouteAvailable":

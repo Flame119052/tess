@@ -144,6 +144,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
   SidebarThreadHostPressureIcon,
   SidebarThreadHostPressureLine,
+  SidebarThreadQueuedIcon,
 } from "./SidebarThreadHostPressure";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import {
@@ -1418,7 +1419,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   ) : null;
 
   const hostPressureIcon = (
-    <SidebarThreadHostPressureIcon environmentId={thread.environmentId} threadId={thread.id} />
+    <>
+      <SidebarThreadHostPressureIcon environmentId={thread.environmentId} threadId={thread.id} />
+      <SidebarThreadQueuedIcon environmentId={thread.environmentId} threadId={thread.id} />
+    </>
   );
 
   const environmentIcon = props.environmentMachine === null ? null : (

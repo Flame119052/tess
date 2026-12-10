@@ -2184,6 +2184,7 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
       };
       const executionCount = yield* Ref.make(0);
       const layerOutbox = Layer.mock(EffectOutbox.EffectOutboxV2)({
+        onCancellations: () => () => {},
         claimNext: () => Effect.succeedSome(claimedEffect),
         get: () =>
           Effect.succeedSome({

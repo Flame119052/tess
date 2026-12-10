@@ -44,6 +44,7 @@ export function LabsSettingsPanel() {
         description={gt`Let Tess use more than one computer.`}
       >
         <LinkedEnvironmentsRow />
+        <AutoLinkEnvironmentsRow />
         <FastWorktreeCheckoutRow />
         <SimlockHostsRow />
       </SettingsSection>
@@ -140,6 +141,36 @@ function LinkedEnvironmentsRow() {
             updateSettings({ linkedEnvironmentsEnabled: Boolean(checked) })
           }
           aria-label={gt`Linked environments`}
+        />
+      }
+    />
+  );
+}
+
+function AutoLinkEnvironmentsRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("auto-link-environments")}
+      settingKeys={["autoLinkEnvironmentsEnabled"]}
+      description={
+        <T>
+          A new machine linked here at full access is offered to your other linked machines, and
+          they link both ways. Removed machines stay removed. Automatic links say so in Connections.
+        </T>
+      }
+      control={
+        <ScopedSwitch
+          settingKeys={["autoLinkEnvironmentsEnabled"]}
+          checked={settings.autoLinkEnvironmentsEnabled}
+          onCheckedChange={(checked) =>
+            updateSettings({ autoLinkEnvironmentsEnabled: Boolean(checked) })
+          }
+          aria-label={gt`Automatic linking`}
         />
       }
     />

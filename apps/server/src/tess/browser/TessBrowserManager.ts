@@ -13,6 +13,104 @@ export type BrowserOptions = {
   executable?: string;
 };
 type Target = { targetId: string; type: string; url: string; title: string };
+type TabRefs = {
+  refs: Map<string, number>;
+  snapshots: Map<string, SnapshotEntry[]>;
+  loaderId?: string;
+};
+
+export type SnapshotEntry = {
+  line: string;
+  depth: number;
+  role: string;
+  name: string;
+  value: string;
+};
+
+export type SnapshotChange =
+  | { type: "insert"; index: number; before: string; after: string }
+  | { type: "delete"; index: number; before: string };
+
+export function diffSnapshotLines(
+  before: readonly string[],
+  after: readonly string[],
+): SnapshotChange[] {
+  // Suffix LCS lengths: lengths[i][j] is the LCS of before[i:] and after[j:].
+  const lengths: number[][] = Array.from({ length: before.length + 1 }, () =>
+    Array.from({ length: after.length + 1 }, () => 0),
+  );
+  for (let i = before.length - 1; i >= 0; i--) {
+    for (let j = after.length - 1; j >= 0; j--) {
+      lengths[i]![j] =
+        before[i] === after[j]
+          ? lengths[i + 1]![j + 1]! + 1
+          : Math.max(lengths[i + 1]![j]!, lengths[i]![j + 1]!);
+    }
+  }
+  const changes: SnapshotChange[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < before.length && j < after.length) {
+    if (before[i] === after[j]) {
+      i++;
+      j++;
+    } else if (lengths[i + 1]![j]! >= lengths[i]![j + 1]!) {
+      changes.push({ type: "delete", index: i, before: before[i]! });
+      i++;
+    } else {
+      changes.push({ type: "insert", index: j, before: "", after: after[j]! });
+      j++;
+    }
+  }
+  for (; i < before.length; i++) changes.push({ type: "delete", index: i, before: before[i]! });
+  for (; j < after.length; j++)
+    changes.push({ type: "insert", index: j, before: "", after: after[j]! });
+  return changes;
+}
+
+const normalizeSearchText = (value: string) =>
+  value.toLocaleLowerCase().replace(/\s+/g, " ").trim();
+
+export function snapshotEntryMatches(entry: SnapshotEntry, query: string): boolean {
+  const normalized = normalizeSearchText(query);
+  if (!normalized) return false;
+  const role = normalizeSearchText(entry.role);
+  const name = normalizeSearchText(entry.name);
+  const value = normalizeSearchText(entry.value);
+  const candidates = [
+    name,
+    role,
+    value,
+    `${role} ${name}`,
+    `${name} ${role}`,
+    value ? `${role} ${name} = ${value}` : "",
+    value ? `${name} = ${value}` : "",
+  ];
+  if (candidates.some((candidate) => candidate.includes(normalized))) return true;
+  // "Save button" and "button Save" both match a button named Save: every word
+  // of the query is either part of the name/value or the role itself.
+  return normalized
+    .split(" ")
+    .every((word) => name.includes(word) || value.includes(word) || role.includes(word));
+}
+
+export function findSnapshotEntries(
+  entries: readonly SnapshotEntry[],
+  query: string,
+): SnapshotEntry[] {
+  const ancestors: { index: number; depth: number }[] = [];
+  const selected = new Set<number>();
+  for (const [index, entry] of entries.entries()) {
+    while (ancestors.length && ancestors[ancestors.length - 1]!.depth >= entry.depth)
+      ancestors.pop();
+    if (snapshotEntryMatches(entry, query)) {
+      for (const ancestor of ancestors) selected.add(ancestor.index);
+      selected.add(index);
+    }
+    ancestors.push({ index, depth: entry.depth });
+  }
+  return entries.filter((_entry, index) => selected.has(index));
+}
 type AxNode = {
   nodeId: string;
   childIds?: string[];
@@ -34,13 +132,62 @@ const message = (s: unknown) =>
     .trim()
     .slice(0, 320);
 
+/** Local Playwright caches, newest first. DellSSD is retired as a dependency, so it is never a candidate. */
+async function localPlaywrightCandidates(): Promise<string[]> {
+  const roots = [
+    NodePath.join(NodeOS.homedir(), "Library", "Caches", "ms-playwright"),
+    NodePath.join(NodeOS.homedir(), ".cache", "ms-playwright"),
+  ];
+  const candidates: string[] = [];
+  for (const root of roots) {
+    let entries: string[] = [];
+    try {
+      entries = await NodeFSP.readdir(root);
+    } catch {
+      continue;
+    }
+    for (const entry of entries.sort().reverse()) {
+      if (entry.startsWith("chromium_headless_shell-")) {
+        candidates.push(
+          NodePath.join(root, entry, "chrome-headless-shell-mac-arm64", "chrome-headless-shell"),
+          NodePath.join(root, entry, "chrome-mac", "headless_shell"),
+          NodePath.join(root, entry, "chrome-linux", "headless_shell"),
+        );
+      } else if (entry.startsWith("chromium-")) {
+        candidates.push(
+          NodePath.join(root, entry, "chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium"),
+          NodePath.join(root, entry, "chrome-linux", "chrome"),
+        );
+      }
+    }
+  }
+  return candidates;
+}
+
+// @effect-diagnostics-next-line extendsNativeError:off - promise-based CDP boundary; the service converts this throw into TessBrowserError at its edge.
+export class TessBrowserStaleRefError extends Error {
+  readonly code = "STALE_REF";
+  constructor(ref: string, cause?: unknown) {
+    super(
+      `Error: ${ref} is stale or not found on the current page. Re-read the page to get fresh references.`,
+      { cause },
+    );
+    this.name = "TessBrowserStaleRefError";
+  }
+}
+
+const detachedNode = (error: unknown) =>
+  error instanceof Error &&
+  /node is detached from document|no node with given id|could not find node with given id/i.test(
+    error.message,
+  );
+
 async function executable(override?: string) {
   const paths = override
     ? [override]
     : [
         process.env.TESS_CHROMIUM,
-        "/Volumes/DellSSD/ms-playwright/chromium_headless_shell-1148/chrome-mac/headless_shell",
-        "/Volumes/DellSSD/ms-playwright/chromium-1148/chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+        ...(await localPlaywrightCandidates()),
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         "/Applications/Chromium.app/Contents/MacOS/Chromium",
         "/usr/bin/chromium",
@@ -76,9 +223,11 @@ export class TessBrowserManager {
   #session: string | undefined;
   #clearRefs: (() => void) | undefined;
   #refs = new Map<string, number>();
+  #tabRefs = new Map<string, TabRefs>();
   #contexts = new Map<string, string>();
   #launch: Promise<void> | undefined;
   #refSeq = 0;
+  #snapshotSeq = 0;
   constructor(options: BrowserOptions) {
     this.options = options;
   }
@@ -150,6 +299,14 @@ export class TessBrowserManager {
     try {
       const url = await this.#endpoint(child, bin);
       this.#client = await CdpClient.connect(url, 45000);
+      // A tab closed outside Tess-browser (in Chromium's own UI, say) never
+      // passes through closeTab, so drop its refs and snapshots here instead
+      // of leaking them for the life of the browser. Chromium only reports
+      // targetDestroyed to clients that enabled target discovery.
+      this.#client.on("Target.targetDestroyed", undefined, (params) => {
+        if (typeof params.targetId === "string") this.#dropDestroyedTab(params.targetId);
+      });
+      await this.#client.send("Target.setDiscoverTargets", { discover: true });
       const [tab] = await this.listTabs();
       if (tab) await this.switchTab(tab.id);
       else await this.newTab();
@@ -217,8 +374,20 @@ export class TessBrowserManager {
     await this.#exited;
     this.#clearRefs?.();
     this.#refs.clear();
+    this.#tabRefs.clear();
     this.#contexts.clear();
     this.#target = this.#session = this.#child = undefined;
+  }
+  #dropDestroyedTab(targetId: string) {
+    this.#tabRefs.delete(targetId);
+    this.#contexts.delete(targetId);
+    if (targetId === this.#target) {
+      this.#refs.clear();
+      this.#clearRefs?.();
+      this.#clearRefs = undefined;
+      this.#target = undefined;
+      this.#session = undefined;
+    }
   }
   async listTabs() {
     const { targetInfos } = await this.#cdp().send<{ targetInfos: Target[] }>("Target.getTargets");
@@ -240,11 +409,27 @@ export class TessBrowserManager {
     });
     const old = this.#session;
     this.#clearRefs?.();
-    this.#refs.clear();
+    const state: TabRefs = this.#tabRefs.get(id) ?? {
+      refs: new Map<string, number>(),
+      snapshots: new Map<string, SnapshotEntry[]>(),
+    };
+    this.#tabRefs.set(id, state);
+    this.#refs = state.refs;
     this.#target = id;
     this.#session = sessionId;
     this.#clearRefs = c.on("Page.frameNavigated", sessionId, (p) => {
-      if (!(p.frame as { parentId?: string }).parentId) this.#refs.clear();
+      const frame = p.frame as { parentId?: string; loaderId?: string };
+      if (!frame.parentId) {
+        if (state.loaderId !== undefined && state.loaderId !== frame.loaderId) {
+          state.refs.clear();
+          state.snapshots.clear();
+        }
+        if (frame.loaderId === undefined) {
+          delete state.loaderId;
+        } else {
+          state.loaderId = frame.loaderId;
+        }
+      }
     });
     await Promise.all([
       c.send("Page.enable", {}, sessionId),
@@ -252,6 +437,16 @@ export class TessBrowserManager {
       c.send("Target.activateTarget", { targetId: id }),
       ...(old ? [c.send("Target.detachFromTarget", { sessionId: old }).catch(() => {})] : []),
     ]);
+    const { frameTree } = await c.send<{ frameTree: { frame: { loaderId: string } } }>(
+      "Page.getFrameTree",
+      {},
+      sessionId,
+    );
+    if (state.loaderId !== undefined && state.loaderId !== frameTree.frame.loaderId) {
+      state.refs.clear();
+      state.snapshots.clear();
+    }
+    state.loaderId = frameTree.frame.loaderId;
   }
   async newTab(url = "about:blank", { privateContext = false } = {}) {
     allowedUrl(url);
@@ -296,6 +491,7 @@ export class TessBrowserManager {
       });
       this.#contexts.delete(id);
     } else await this.#cdp().send("Target.closeTarget", { targetId: id });
+    this.#tabRefs.delete(id);
     // Chromium drops the target from Target.getTargets a beat after it
     // acknowledges the close, so wait for the tab to actually go away.
     const deadline = performance.now() + 5000;
@@ -320,13 +516,16 @@ export class TessBrowserManager {
     });
     let timer: NodeJS.Timeout | undefined;
     try {
-      this.#refs.clear();
       const nav = await this.#page<{
         loaderId?: string;
         frameId: string;
         errorText?: string;
       }>("Page.navigate", { url: allowedUrl(url) });
       if (nav.errorText) throw new Error(`Navigation failed: ${nav.errorText}`);
+      // Clear only once the navigation has succeeded, so a failed load keeps
+      // the refs and snapshot baseline of the page that is still showing.
+      this.#refs.clear();
+      if (this.#target) this.#tabRefs.get(this.#target)?.snapshots.clear();
       expected = `${nav.frameId}:${nav.loaderId}`;
       if (nav.loaderId && !seen.has(expected))
         await Promise.race([
@@ -373,16 +572,45 @@ export class TessBrowserManager {
       throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
     return r.result.value;
   }
-  async read() {
+  async read({ since }: { since?: string } = {}) {
+    const snapshot = await this.#readSnapshot(since === undefined ? {} : { since });
+    return {
+      ...snapshot.doc,
+      tree: snapshot.diff ? "" : snapshot.entries.map((entry) => entry.line).join("\n"),
+      truncated: snapshot.truncated,
+      snapshotId: snapshot.snapshotId,
+      ...(snapshot.diff ? { diff: snapshot.diff } : {}),
+    };
+  }
+  async #readSnapshot({ since }: { since?: string } = {}) {
+    const state = this.#target ? this.#tabRefs.get(this.#target) : undefined;
+    if (!state) throw new Error("No active tab");
+    const previous = since === undefined ? undefined : state.snapshots.get(since);
+    if (since !== undefined && previous === undefined)
+      throw new Error("Snapshot is stale or not found on the current tab");
     const [doc, { nodes }] = await Promise.all([
       this.evaluate<{ title: string; url: string }>("({title:document.title,url:location.href})"),
       this.#page<{ nodes: AxNode[] }>("Accessibility.getFullAXTree"),
     ]);
-    this.#refs.clear();
+    const liveNodes = new Set(
+      nodes
+        .filter(
+          (node) =>
+            !node.ignored &&
+            !node.properties?.some(
+              (property) => property.name === "disabled" && property.value.value === true,
+            ),
+        )
+        .map((node) => node.backendDOMNodeId),
+    );
+    for (const [ref, node] of this.#refs) {
+      if (!liveNodes.has(node)) this.#refs.delete(ref);
+    }
+    const refsByNode = new Map([...this.#refs].map(([ref, node]) => [node, ref]));
     const byId = new Map(nodes.map((n) => [n.nodeId, n]));
-    const lines: string[] = [];
+    const entries: SnapshotEntry[] = [];
     const walk = (node: AxNode, depth: number, parentName = "") => {
-      if (lines.length >= 350) return;
+      if (entries.length >= 350) return;
       const role = node.role?.value ?? "",
         name = message(node.name?.value);
       const value = message(node.value?.value);
@@ -399,11 +627,20 @@ export class TessBrowserManager {
         ["RootWebArea", "InlineTextBox", "none"].includes(role) ||
         (!action && (!name || (role === "StaticText" && name === parentName)));
       if (!omit) {
-        const ref = action && !disabled && node.backendDOMNodeId ? `b${++this.#refSeq}` : "";
+        const ref =
+          action && !disabled && node.backendDOMNodeId
+            ? (refsByNode.get(node.backendDOMNodeId) ?? `b${++this.#refSeq}`)
+            : "";
         if (ref) this.#refs.set(ref, node.backendDOMNodeId!);
-        lines.push(
-          `${"  ".repeat(Math.min(depth, 6))}${ref ? `[${ref}] ` : ""}${role} ${name}${value ? ` = ${value}` : ""}${disabled ? " (disabled)" : ""}`.trimEnd(),
-        );
+        entries.push({
+          // The printed indent stays capped for display, but the entry keeps
+          // the tree depth so find can still walk ancestors past six levels.
+          line: `${"  ".repeat(Math.min(depth, 6))}${ref ? `[${ref}] ` : ""}${role} ${name}${value ? ` = ${value}` : ""}${disabled ? " (disabled)" : ""}`.trimEnd(),
+          depth,
+          role,
+          name,
+          value,
+        });
       }
       for (const id of node.childIds ?? []) {
         const child = byId.get(id);
@@ -411,14 +648,52 @@ export class TessBrowserManager {
       }
     };
     if (nodes[0]) walk(nodes[0], 0);
-    return { ...doc, tree: lines.join("\n"), truncated: lines.length >= 350 };
+    const snapshotId = `s${++this.#snapshotSeq}`;
+    state.snapshots.set(snapshotId, entries);
+    if (state.snapshots.size > 10) state.snapshots.delete(state.snapshots.keys().next().value!);
+    const lines = entries.map((entry) => entry.line);
+    return {
+      doc,
+      entries,
+      truncated: lines.length >= 350,
+      snapshotId,
+      diff: previous
+        ? {
+            from: since!,
+            changes: diffSnapshotLines(
+              previous.map((entry) => entry.line),
+              lines,
+            ),
+          }
+        : undefined,
+    };
+  }
+  async find(query: string) {
+    if (!query.trim()) throw new Error("Search query is required");
+    const snapshot = await this.#readSnapshot();
+    return {
+      ...snapshot.doc,
+      tree: findSnapshotEntries(snapshot.entries, query)
+        .map((entry) => entry.line)
+        .join("\n"),
+      truncated: snapshot.truncated,
+      snapshotId: snapshot.snapshotId,
+    };
   }
   #backend(ref: string) {
     const id = this.#refs.get(ref);
-    if (!id) throw new Error(`Stale or unknown ref ${ref}; read the current tab again`);
+    if (!id) throw new TessBrowserStaleRefError(ref);
     return id;
   }
   async click(ref: string) {
+    try {
+      return await this.#click(ref);
+    } catch (error) {
+      if (detachedNode(error)) throw new TessBrowserStaleRefError(ref, error);
+      throw error;
+    }
+  }
+  async #click(ref: string) {
     const backendNodeId = this.#backend(ref);
     await this.#page("DOM.scrollIntoViewIfNeeded", { backendNodeId });
     const { object } = await this.#page<{ object: { objectId: string } }>("DOM.resolveNode", {
@@ -458,6 +733,14 @@ export class TessBrowserManager {
     }
   }
   async type(ref: string, text: string, { submit = false } = {}) {
+    try {
+      return await this.#type(ref, text, { submit });
+    } catch (error) {
+      if (detachedNode(error)) throw new TessBrowserStaleRefError(ref, error);
+      throw error;
+    }
+  }
+  async #type(ref: string, text: string, { submit = false } = {}) {
     const backendNodeId = this.#backend(ref);
     await this.#page("DOM.focus", { backendNodeId });
     const editable = await this.evaluate<boolean>(

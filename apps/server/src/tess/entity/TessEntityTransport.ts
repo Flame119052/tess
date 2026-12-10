@@ -73,6 +73,11 @@ export class TessEntityTransportError extends Schema.TaggedError<
   hostId: Schema.String,
   operation: Schema.String,
   detail: Schema.String,
+  /**
+   * The peer sent an HTTP response. A refusal still proves the URL answered;
+   * the entity service counts it reachable only for a bounded repair window.
+   */
+  answered: Schema.optionalKey(Schema.Boolean),
 }) {
   override get message(): string {
     return `Tess entity ${this.operation} to ${this.hostId} failed: ${this.detail}`;
@@ -141,8 +146,13 @@ export class TessEntityTransport extends Context.Service<
   TessEntityTransportShape
 >()("t3/tess/entity/TessEntityTransport") {}
 
-const unavailable = (host: TessEntityHost, operation: string, detail: string) =>
-  new TessEntityTransportError({ hostId: host.hostId, operation, detail });
+const unavailable = (host: TessEntityHost, operation: string, detail: string, answered = false) =>
+  new TessEntityTransportError({
+    hostId: host.hostId,
+    operation,
+    detail,
+    ...(answered ? { answered: true } : {}),
+  });
 
 export const layerHttp = Layer.effect(
   TessEntityTransport,
@@ -201,7 +211,7 @@ export const layerHttp = Layer.effect(
             )
             .pipe(Effect.mapError((error) => unavailable(target, operation, error.message)));
           const text = yield* response.text.pipe(
-            Effect.mapError((error) => unavailable(target, operation, error.message)),
+            Effect.mapError((error) => unavailable(target, operation, error.message, true)),
           );
           if (response.status === 401 || response.status === 403) {
             const refusal = yield* decodePeerRefusal(text).pipe(Effect.option);
@@ -212,18 +222,19 @@ export const layerHttp = Layer.effect(
                   (value): value is string => typeof value === "string" && value.trim().length > 0,
                 )
                 ?.trim() ?? "The peer rejected the linked-environment credential.";
-            return yield* unavailable(target, operation, detail.slice(0, 240));
+            return yield* unavailable(target, operation, detail.slice(0, 240), true);
           }
           if (response.status < 200 || response.status >= 300) {
             return yield* unavailable(
               target,
               operation,
               `HTTP ${response.status}: ${text.slice(0, 240)}`,
+              true,
             );
           }
           return yield* Schema.decodeEffect(Schema.fromJsonString(decode))(text).pipe(
             Effect.mapError(() =>
-              unavailable(target, operation, "The peer answered in an unexpected shape."),
+              unavailable(target, operation, "The peer answered in an unexpected shape.", true),
             ),
           );
         }).pipe(Effect.withSpan(`TessEntityTransport.${operation}`)),

@@ -75,6 +75,66 @@ describe("storage cleanup settings", () => {
   });
 });
 
+describe("load guard settings", () => {
+  it("loads a settings file written before the criteria had switches", () => {
+    const settings = decodeServerSettings({
+      loadGuard: {
+        enabled: true,
+        pauseAt: "elevated",
+        startSpacingSeconds: 30,
+        maxWaitMinutes: 10,
+        cpuLoadElevatedRatio: 1.5,
+        cpuLoadSevereRatio: 3,
+        diskFreeElevatedGiB: 30,
+        diskFreeSevereGiB: 12,
+      },
+    });
+    expect(settings.loadGuard).toEqual({
+      enabled: true,
+      scope: "all",
+      pauseAt: "elevated",
+      startSpacingSeconds: 30,
+      maxWaitMinutes: 10,
+      memoryEnabled: true,
+      memoryFreePercent: 10,
+      cpuEnabled: true,
+      // The severe ratios a tuned machine saved keep their meaning in the new fields.
+      cpuLoadPerCore: 3,
+      diskEnabled: true,
+      diskFreeGiB: 12,
+    });
+  });
+
+  it("prefers a new threshold over the retired severe one it replaced", () => {
+    const settings = decodeServerSettings({
+      loadGuard: {
+        cpuLoadSevereRatio: 9,
+        cpuLoadPerCore: 2,
+        diskFreeGiB: 40,
+        diskFreeSevereGiB: 4,
+      },
+    });
+    expect(settings.loadGuard.cpuLoadPerCore).toBe(2);
+    expect(settings.loadGuard.diskFreeGiB).toBe(40);
+  });
+
+  it("defaults to holding every thread while any criterion is over its threshold", () => {
+    expect(DEFAULT_SERVER_SETTINGS.loadGuard).toEqual({
+      enabled: true,
+      scope: "all",
+      pauseAt: "severe",
+      startSpacingSeconds: 45,
+      maxWaitMinutes: 20,
+      memoryEnabled: true,
+      memoryFreePercent: 10,
+      cpuEnabled: true,
+      cpuLoadPerCore: 4,
+      diskEnabled: true,
+      diskFreeGiB: 8,
+    });
+  });
+});
+
 describe("ServerSettings secret providers", () => {
   it("stores a provider environment secret reference in a layout older builds still decode", () => {
     const providerInstances = (secret: unknown) => ({

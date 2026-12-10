@@ -28,9 +28,11 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as GitHubAppBroker from "../github/GitHubAppBroker.ts";
 import {
   descriptorOf,
   layerLinkingEnvironment,
+  linkTo,
   servePeer,
   type ServedPeer,
 } from "./PeerLinks.testkit.ts";
@@ -85,14 +87,16 @@ const serveB = (descriptor: ExecutionEnvironmentDescriptor) =>
 const makeA = (
   descriptor: ExecutionEnvironmentDescriptor,
   secrets?: typeof ServerSecretStore.layer,
+  httpClientLayer?: Layer.Layer<HttpClient.HttpClient>,
 ) =>
-  layerLinkingEnvironment(descriptor, secrets).pipe(
+  layerLinkingEnvironment(descriptor, secrets, undefined, undefined, httpClientLayer).pipe(
     Layer.build,
     Effect.map((context) => ({
       links: Context.get(context, PeerLinks.PeerLinks),
       peer: Context.get(context, PeerMcpClient.PeerMcpClient),
       sql: Context.get(context, SqlClient.SqlClient),
       settings: Context.get(context, ServerSettings.ServerSettingsService),
+      broker: Context.get(context, GitHubAppBroker.GitHubAppBroker),
     })),
   );
 
@@ -181,41 +185,49 @@ it.effect("links with a pairing code, and the peer holds its agents to the limit
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect(
-  "each machine's Linked environments beta gates links, and a link waits while it is off",
-  () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const b = yield* serveB(box);
-        const a = yield* makeA(laptop);
-        const pairing = yield* b.auth.issuePairingCredential();
-        const link = a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
+it.effect("unlinking a peer revokes its GitHub token grant", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      yield* linkTo(a.links, b);
+      yield* a.broker.allow(box.environmentId);
 
-        yield* a.settings.updateSettings({ linkedEnvironmentsEnabled: false });
-        expect(yield* link.pipe(Effect.flip)).toMatchObject({
-          reason: "disabled",
-          message: PeerLinks.LINKED_ENVIRONMENTS_OFF,
-        });
-        expect(yield* Ref.get(b.bearers)).toEqual([]);
+      expect(yield* a.links.unlink(box.environmentId)).toEqual({
+        removed: true,
+        endedThere: true,
+      });
+      const issued = yield* a.broker.issue(box.environmentId).pipe(Effect.flip);
+      expect(issued.reason).toBe("revoked");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
 
-        yield* a.settings.updateSettings({ linkedEnvironmentsEnabled: true });
-        yield* b.settings.updateSettings({ linkedEnvironmentsEnabled: false });
-        const refusedThere = yield* link.pipe(Effect.flip);
-        expect(refusedThere.reason).toBe("pairing_rejected");
-        expect(refusedThere.message).toContain("Linked environments is off on that machine");
-        expect(yield* linkedSessions(b)).toEqual([]);
+it.effect("onboarding turns Linked environments on, and a link waits while it is off", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const pairing = yield* b.auth.issuePairingCredential();
+      yield* a.settings.updateSettings({ linkedEnvironmentsEnabled: false });
+      yield* b.settings.updateSettings({ linkedEnvironmentsEnabled: false });
+      // Onboarding turns the lab on at both ends instead of refusing the new machine.
+      yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
+      expect(yield* a.settings.getSettings).toMatchObject({ linkedEnvironmentsEnabled: true });
+      expect(yield* b.settings.getSettings).toMatchObject({ linkedEnvironmentsEnabled: true });
+      expect((yield* linkedSessions(b)).map((session) => session.client.label)).toEqual([
+        "Tess · Laptop",
+      ]);
 
-        yield* b.settings.updateSettings({ linkedEnvironmentsEnabled: true });
-        yield* link;
-        yield* b.settings.updateSettings({ linkedEnvironmentsEnabled: false });
-        // Not final, so a task already running there picks up again once it is back on.
-        const waiting = yield* probe(a).pipe(Effect.flip);
-        expect(waiting.code).toBe("orchestration_error");
-        expect(waiting.message).toContain("has Linked environments turned off");
-        yield* b.settings.updateSettings({ linkedEnvironmentsEnabled: true });
-        expect(yield* probe(a)).toEqual({ caller: "Tess · Laptop", modes: "auto/default" });
-      }),
-    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+      yield* b.settings.updateSettings({ linkedEnvironmentsEnabled: false });
+      // Not final, so a task already running there picks up again once it is back on.
+      const waiting = yield* probe(a).pipe(Effect.flip);
+      expect(waiting.code).toBe("orchestration_error");
+      expect(waiting.message).toContain("has Linked environments turned off");
+      yield* b.settings.updateSettings({ linkedEnvironmentsEnabled: true });
+      expect(yield* probe(a)).toEqual({ caller: "Tess · Laptop", modes: "auto/default" });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 /** A bare HTTP server on a socket of its own, answering with `handle`. */
@@ -322,6 +334,55 @@ it.effect("lists a peer asleep at every address as unreachable within one probe 
       yield* TestClock.adjust(Duration.seconds(3));
       const listed = yield* Fiber.join(listing);
       expect(listed.map((link) => link.status)).toEqual(["unreachable"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("lists a tailnet peer that answers after 4 seconds as reachable", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const port = new URL(b.url).port;
+      const tailnet = `http://paperclip-vps.tail56a61a.ts.net:${port}`;
+      const httpClientLayer = FetchHttpClient.layer.pipe(
+        Layer.provide(
+          Layer.succeed(FetchHttpClient.Fetch, (input, init) => {
+            const raw =
+              typeof input === "string"
+                ? input
+                : input instanceof URL
+                  ? input.toString()
+                  : input.url;
+            const url = new URL(raw);
+            if (url.hostname.endsWith(".ts.net")) {
+              url.hostname = "127.0.0.1";
+              // @effect-diagnostics-next-line globalFetch:off -- The fixture rewrites a tailnet name onto the loopback peer.
+              return fetch(url, init);
+            }
+            // @effect-diagnostics-next-line globalFetch:off -- The fixture rewrites a tailnet name onto the loopback peer.
+            return fetch(input, init);
+          }),
+        ),
+      );
+      const a = yield* makeA(laptop, undefined, httpClientLayer);
+      const pairing = yield* b.auth.issuePairingCredential();
+      yield* a.links.link({
+        url: b.url,
+        pairingCode: pairing.credential,
+        access: "auto",
+      });
+      // The stored address is the tailnet name. Fetch still delivers it to the fixture.
+      yield* a.sql`
+        UPDATE peer_environment_links
+        SET urls_json = ${JSON.stringify([tailnet])}
+        WHERE environment_id = ${box.environmentId}
+      `;
+      yield* Ref.set(b.descriptorDelay, Duration.seconds(4));
+      const listing = yield* a.links.list.pipe(Effect.forkScoped);
+      yield* Queue.take(b.descriptorHeld);
+      yield* TestClock.adjust(Duration.seconds(4));
+      const listed = yield* Fiber.join(listing);
+      expect(listed.map((link) => link.status)).toEqual(["reachable"]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

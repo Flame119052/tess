@@ -4,17 +4,22 @@ import {
   type TessEntityHost,
   type TessEntityHostKind,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import * as HttpClient from "effect/http/HttpClient";
 
 import * as ServerConfig from "../../config.ts";
 import * as DirectEndpoints from "../../environment/DirectEndpoints.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as IdentityVerification from "../../identity/IdentityVerificationService.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as TessMachineSetupService from "../TessMachineSetupService.ts";
+import { exchangeLinkedDeviceKey } from "./peerDeviceExchange.ts";
 import * as TessRuntimeService from "../TessRuntimeService.ts";
 import {
   make as makeTessEntityService,
@@ -70,6 +75,27 @@ const localCapabilities = (input: {
   };
 };
 
+const repairPeerSignature = Effect.fn("TessEntityRuntime.repairPeerSignature")(function* (input: {
+  readonly environmentId: EnvironmentId;
+  readonly repairedAt: Ref.Ref<Map<string, number>>;
+  readonly links: PeerLinks.PeerLinks["Service"];
+  readonly http: HttpClient.HttpClient;
+  readonly identity: IdentityVerification.IdentityVerificationService["Service"];
+  readonly environment: ServerEnvironment.ServerEnvironment["Service"];
+}) {
+  const now = yield* Clock.currentTimeMillis;
+  const previous = (yield* Ref.get(input.repairedAt)).get(input.environmentId) ?? 0;
+  if (now - previous < 5 * 60_000) return;
+  yield* Ref.update(input.repairedAt, (seen) => new Map(seen).set(input.environmentId, now));
+  yield* exchangeLinkedDeviceKey({
+    environmentId: input.environmentId,
+    links: input.links,
+    http: input.http,
+    identity: input.identity,
+    environment: input.environment,
+  }).pipe(Effect.ignore);
+});
+
 const peerHost = (input: {
   readonly environmentId: EnvironmentId;
   readonly label: string;
@@ -96,6 +122,9 @@ export const layerProduction = Layer.effect(
     const environment = yield* ServerEnvironment.ServerEnvironment;
     const directEndpoints = yield* DirectEndpoints.DirectEndpoints;
     const peerLinks = yield* PeerLinks.PeerLinks;
+    const http = yield* HttpClient.HttpClient;
+    const identity = yield* IdentityVerification.IdentityVerificationService;
+    const repairedAt = yield* Ref.make(new Map<string, number>());
     const descriptor = yield* environment.getDescriptor;
     const endpoints = yield* directEndpoints.resolve().pipe(Effect.orElseSucceed(() => []));
     const machine = descriptor.platform.machine;
@@ -122,6 +151,19 @@ export const layerProduction = Layer.effect(
       ...config,
       sampleResources: makeLocalResourceSampler(),
       hasActiveReply: runtime.hasActiveTurn,
+      onPeerSignatureRefused: (host) => {
+        const environmentId = host.environmentId;
+        return environmentId === null
+          ? Effect.void
+          : repairPeerSignature({
+              environmentId,
+              repairedAt,
+              links: peerLinks,
+              http,
+              identity,
+              environment,
+            });
+      },
     });
     const machineSetup = yield* TessMachineSetupService.TessMachineSetupService;
     // Approval snapshots the setup at request time, but the job runs detached and only its
@@ -164,6 +206,13 @@ export const layerProduction = Layer.effect(
           reachable: link.status === "reachable",
         }),
       );
+      yield* exchangeLinkedDeviceKey({
+        environmentId: link.environmentId,
+        links: peerLinks,
+        http,
+        identity,
+        environment,
+      }).pipe(Effect.ignore);
     }
     yield* service.start;
     if (descriptor.platform.os === "linux") {

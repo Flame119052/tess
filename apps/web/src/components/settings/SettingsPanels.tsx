@@ -131,6 +131,7 @@ import { useSearchableSetting } from "./settingsSearch";
 import { nativeLanguageName, SYSTEM_LANGUAGE } from "@t3tools/client-runtime/locales";
 import { SUPPORTED_LOCALES } from "../../i18n/locales";
 import { BackgroundActivitySettingsRow } from "./BackgroundActivitySettings";
+import { LoadGuardSettingsRow } from "./LoadGuardSettings";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { PullRequestLinksOpenInAppSetting } from "./IntegrationsSettings";
 import { StorageCleanupSections } from "./StorageSettings";
@@ -635,6 +636,9 @@ export function useSettingsRestore(onRestored?: () => void) {
       ? [gt`Continue threads after restarts`]
       : []),
     ...(isBackgroundActivityDirty ? [gt`Background activity`] : []),
+    ...(Equal.equals(settings.loadGuard, DEFAULT_UNIFIED_SETTINGS.loadGuard)
+      ? []
+      : [gt`Queue new work when this machine is busy`]),
     ...(settings.keepAwakeWhileAgentsWork !== DEFAULT_UNIFIED_SETTINGS.keepAwakeWhileAgentsWork
       ? [gt`Keep awake while agents work`]
       : []),
@@ -768,6 +772,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       autoUpdateProviders: DEFAULT_UNIFIED_SETTINGS.autoUpdateProviders,
       continueThreadsAfterServerUpdate: DEFAULT_UNIFIED_SETTINGS.continueThreadsAfterServerUpdate,
       backgroundActivity: DEFAULT_UNIFIED_SETTINGS.backgroundActivity,
+      loadGuard: DEFAULT_UNIFIED_SETTINGS.loadGuard,
       keepAwakeWhileAgentsWork: DEFAULT_UNIFIED_SETTINGS.keepAwakeWhileAgentsWork,
       backgroundActivityProfile: DEFAULT_UNIFIED_SETTINGS.backgroundActivityProfile,
       automaticGitFetchInterval: DEFAULT_UNIFIED_SETTINGS.automaticGitFetchInterval,
@@ -2497,6 +2502,7 @@ export function MaintenanceSettingsPanel() {
         description={gt`Control what Tess does when you are not looking.`}
       >
         <BackgroundActivitySettingsRow />
+        <LoadGuardSettingsRow />
         <SettingsRow
           serverScoped
           settingKeys={["keepAwakeWhileAgentsWork"]}
@@ -2627,6 +2633,25 @@ export function AboutSettingsPanel() {
       </SettingsSection>
 
       {dev ? <SettingsSection id="legal" title={gt`Legal`} description={gt`Licenses and credits.`}>
+        <SettingsRow
+          {...setting("data-and-privacy")}
+          description={gt`What this build sends, keeps on this machine, and never sends.`}
+          control={
+            <Button
+              render={
+                <a
+                  href="https://github.com/Flame119052/tess/blob/main/docs/fork/data-and-privacy.md"
+                  target="_blank"
+                  rel="noreferrer noopener"
+                />
+              }
+              size="sm"
+              variant="outline"
+            >
+              <T>Read the note</T>
+            </Button>
+          }
+        />
         <SettingsRow
           {...setting("open-source-licenses")}
           description={gt`Credits and licenses for the software and assets Tess is built with.`}

@@ -631,8 +631,12 @@ const agentPaths = (rules: ReadonlyArray<Rule>) =>
       (entry.action === "edit" || entry.action === "external_directory"),
   );
 
-const ref = (nativeId: string, strength: "strong" | "weak" = "strong") => ({
-  driver: OPENCODE_PROVIDER,
+const openCodeRef = (
+  driver: typeof OPENCODE_PROVIDER,
+  nativeId: string,
+  strength: "strong" | "weak" = "strong",
+) => ({
+  driver,
   nativeId,
   strength,
 });
@@ -642,7 +646,7 @@ const sessionIdOf = (providerThread: OrchestrationV2ProviderThread) => {
   return nativeId === undefined || nativeId === null
     ? Effect.fail(
         new ProviderAdapter.ProviderAdapterProtocolError({
-          driver: OPENCODE_PROVIDER,
+          driver: providerThread.driver,
           detail: `Provider thread ${providerThread.id} has no OpenCode session`,
         }),
       )
@@ -865,7 +869,10 @@ const turnTokenUsage = (turn: ActiveTurn, status: OrchestrationV2ProviderTurn["s
       };
 };
 
-export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: ProviderInstanceId) {
+export const make = Effect.fn("OpenCode2Adapter.make")(function* (
+  instanceId: ProviderInstanceId,
+  driver = OPENCODE_PROVIDER,
+) {
   const server = yield* OpenCode2Server.OpenCode2Server;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const host = yield* ProviderHost.ProviderHost;
@@ -874,7 +881,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
   const paths = yield* Path.Path;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const crypto = yield* Digest.Digest;
-  const driver = OPENCODE_PROVIDER;
+  const ref = (nativeId: string, strength?: "strong" | "weak") =>
+    openCodeRef(driver, nativeId, strength);
   let nativeGoalSupport: boolean | undefined;
   const mcpServerNameFor = (threadId: string) =>
     t3McpServerName(threadId).pipe(Effect.provideService(Digest.Digest, crypto));
@@ -4313,7 +4321,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const stopped = state?.active?.interrupted === true ? state.active : undefined;
       const starts = state?.starts;
       const stillWorking = new ProviderAdapter.ProviderAdapterProtocolError({
-        driver: OPENCODE_PROVIDER,
+        driver,
         detail: `Cannot ${verb} OpenCode session ${sessionId} while it is still working`,
       });
       const busyHere =
@@ -4440,7 +4448,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         if (prompt !== undefined && (yield* isPrompt(sessionId, prompt))) return prompt;
         if (operation === "fork" || prompt === undefined) {
           return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-            driver: OPENCODE_PROVIDER,
+            driver,
             detail: "Tess could not locate the exact turn boundary in this OpenCode conversation.",
           });
         }
@@ -5174,7 +5182,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           const model = listedModelRef(threadInput.modelSelection, threadInput.runtimePolicy.cwd);
           if (model === undefined) {
             return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-              driver: OPENCODE_PROVIDER,
+              driver,
               detail: malformedModel(threadInput.modelSelection.model),
             });
           }
@@ -5309,13 +5317,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               const state = threads.get(sessionId);
               if (state === undefined) {
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                  driver: OPENCODE_PROVIDER,
+                  driver,
                   detail: `OpenCode session ${sessionId} is not registered`,
                 });
               }
               if (state.active !== undefined) {
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                  driver: OPENCODE_PROVIDER,
+                  driver,
                   detail: `OpenCode session ${sessionId} already has an active turn`,
                   reason: "previous_turn_active",
                 });
@@ -5459,7 +5467,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             turn.interrupted
           ) {
             return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-              driver: OPENCODE_PROVIDER,
+              driver,
               detail: `OpenCode turn ${steerInput.providerTurnId} is not active`,
             });
           }
@@ -5506,7 +5514,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               }),
             );
             return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-              driver: OPENCODE_PROVIDER,
+              driver,
               detail: `OpenCode turn ${steerInput.providerTurnId} is not active`,
             });
           }
@@ -5573,7 +5581,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             if (state.active !== turn) return;
             // The turn stays open: its tools may still run, and the user decides whether to Force stop.
             return yield* new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
-              driver: OPENCODE_PROVIDER,
+              driver,
               providerThreadId: interruptInput.providerThread.id,
               providerTurnId: interruptInput.providerTurnId,
               timeoutMs: INTERRUPT_TIMEOUT,
@@ -5601,7 +5609,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           if (!reply.value.interrupted && state.active === turn) {
             turn.interrupted = false;
             return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-              driver: OPENCODE_PROVIDER,
+              driver,
               detail: `OpenCode session ${sessionId} had nothing running to stop`,
             });
           }
@@ -5848,7 +5856,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               : forkInput.sourceProviderTurns?.find((turn) => turn.id === forkInput.providerTurnId);
           if (forkInput.providerTurnId !== undefined && selected === undefined) {
             return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-              driver: OPENCODE_PROVIDER,
+              driver,
               detail: `OpenCode fork boundary turn ${forkInput.providerTurnId} was not found`,
             });
           }

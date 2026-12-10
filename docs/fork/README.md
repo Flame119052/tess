@@ -25,9 +25,16 @@ merge, open a PR or ship. Ask first only for:
 1. **Your own checkout, made from local `main`.** Never edit `~/Developer/t3code`: other agents commit there. `tess-ship` itself reads and writes only that repo's `main` ref, never its files.
    - If T3 already put you in a worktree, check it is on `main`: `git merge-base --is-ancestor main HEAD`, or rebase it
      onto `main`.
-   - Otherwise make one:
-     `git -C ~/Developer/t3code worktree add /Volumes/DellSSD/t3code/<slug> -b fix/<slug> main`
-   - The internal disk is nearly full. Worktrees live on `/Volumes/DellSSD`; the build happens on GitHub.
+   - Otherwise make one on a disk that is not DellSSD:
+     `git -C ~/Developer/t3code worktree add ~/.tess/worktrees/manual/<slug> -b fix/<slug> main`
+     Tess-created worktrees already default to the local worktrees directory
+     (`worktreesDirectory` is unset). Never point `worktreesDirectory` or a manual worktree
+     at `/Volumes/DellSSD`: the sparsebundle is being retired (see
+     [dellssd-migration.md](dellssd-migration.md)).
+   - Check free space first (`df -h ~`). The internal disk is tight and omarchy (the Dell
+     itself, over `ssh omarchy`) had only about 9.5 GiB free when this was written, so a big
+     worktree belongs on the worker that runs it, via the parent's dispatch, not on DellSSD.
+     The build happens on GitHub.
 2. **Install.** Run `vp i`. If `.t3/setup-running` names a live process, wait for it instead.
 3. **Reproduce it first.** Get a failing test, a log line or a screenshot of the bug. If you can't reproduce it, say so
    and say what you found.
@@ -100,19 +107,20 @@ Every agent that ships follows these. `tess-ship` enforces the ones it can; the 
 
 ## `tess-ship`
 
-| Command                     | What it does                                                                          |
-| --------------------------- | ------------------------------------------------------------------------------------- |
-| `tess-ship merge <branch>`  | Land a finished branch on `main` as one merge commit, push it, start the GitHub build |
-| `tess-ship sync`            | Merge Theo's latest (`origin/main`) into `main`. A conflict becomes its own ticket.   |
-| `tess-ship release`         | Push `main` as it is and start the build                                              |
-| `tess-ship release --retry` | Ask GitHub again for the last version, if it never published                          |
-| `tess-ship check`           | Download, verify and stage a newer release (launchd runs this every 5 minutes)        |
-| `tess-ship status`          | What the app runs, what is staged, what is on `main` but not in the app yet           |
-| `tess-ship recover`         | Finish recording an interrupted install after Nightly starts healthy                  |
-| `tess-ship rollback`        | Restore the previous app with Nightly closed                                          |
-| `tess-ship hold`            | Stop checking for and installing updates                                              |
-| `tess-ship resume`          | Allow them again, and forget a version that kept failing its launch check             |
-| `tess-ship setup`           | Install this tool, its signing certificate and its 5-minute launchd check (once)      |
+| Command                     | What it does                                                                                                                         |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `tess-ship merge <branch>`  | Land a finished branch on `main` as one merge commit, push it, start the GitHub build                                                |
+| `tess-ship sync`            | Merge Theo's latest (`origin/main`) into `main`. A conflict becomes its own ticket.                                                  |
+| `tess-ship release`         | Push `main` as it is and start the build                                                                                             |
+| `tess-ship release --retry` | Ask GitHub again for the last version, if it never published                                                                         |
+| `tess-ship check`           | Download, verify and stage a newer release (launchd runs this every 5 minutes)                                                       |
+| `tess-ship status`          | What the app runs, what is staged, what is on `main` but not in the app yet                                                          |
+| `tess-ship recover`         | Finish recording an interrupted install after Nightly starts healthy                                                                 |
+| `tess-ship rollback`        | Restore the previous app with Nightly closed                                                                                         |
+| `tess-ship hold`            | Stop checking for and installing updates                                                                                             |
+| `tess-ship resume`          | Allow them again, and forget a version that kept failing its launch check                                                            |
+| `tess-ship setup`           | Install this tool, its signing certificate and its 5-minute launchd check (once)                                                     |
+| `tess-ship instabox [box]`  | Plant the installed Tess in instabox sandbox(es) now; also runs in the background after each update (see [instabox.md](instabox.md)) |
 
 The installer copies and verifies the entire app on the internal disk before swapping it into
 `/Applications` in one operation. If a shutdown interrupts the copy, the previous app is still
@@ -287,3 +295,28 @@ There is no standing Dev app and no copy of his threads.
 - When Krish should see a change before it ships (a visual change, say), start the dev app from your
   worktree with a fresh `--home-dir`, tell him it is open, and stop it after he looks.
 - Then ship with `tess-ship merge`. If something is in Nightly, it shipped; if not, it hasn't.
+
+## Local staging, independent of DellSSD
+
+`tess-ship` keeps its staged, pending and previous bundles under its state dir (`~/.tess-ship`) by
+default. `TESS_SHIP_STAGE_ROOT` opts into a dedicated local APFS folder for those bundles instead;
+the live app's stage location does not change until that is set deliberately. One stage root is
+read by all three consumers: `tess-ship` resolves env, then the `~/.tess-ship/stage-root` pointer
+file, then the state dir; the launchd plist carries the env var when a custom root is set, and the
+desktop handoff reads the same pointer file. A stage root on `/Volumes/DellSSD` (or `~/.dellssd`)
+is refused before anything is downloaded or written, so staging and rollback stay usable while
+DellSSD is wedged. Capacity is checked before downloading and scaled to the artifact (about 3x
+the zip plus 1 GiB margin), so a roughly 1 GB update needs about 4 GiB free rather than any fixed
+floor. Rollback from a local stage was proven under a simulated DellSSD wedge in
+`scripts/fork/tess-ship.test.zsh`; a Dev-app pass during a real wedge still needs Krish.
+
+## Agent-assisted upstream sync
+
+In the fork's GitHub Actions tab, run **Agent Upstream Sync** on `main`. The repository needs the
+`OPENAI_API_KEY` Actions secret and permission for GitHub Actions to create pull requests.
+The runner uses OpenCode with GPT 6.1 Terra at xhigh reasoning effort. A local proxy counts reported usage and stops new
+requests once it reaches $80. In-flight requests may take the total above $80; unknown usage stops the agent.
+The summary and PR show the reported spend. If the agent stops early, the workflow commits a WIP merge and opens a draft for manual repair.
+The runner merges upstream, resolves conflicts, runs checks, and opens a sync branch PR into the fork's
+`main`; review the feature report and PR before merging. Each run gets a new branch. The existing daily
+sync uses the same concurrency group, so the two workflows do not run at the same time.

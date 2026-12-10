@@ -12,7 +12,9 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Duration from "effect/Duration";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -37,11 +39,19 @@ import * as PeerLinks from "./PeerLinks.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as GitHubAppBroker from "../github/GitHubAppBroker.ts";
 
 class PeerTestApi extends HttpApi.make("environment")
   .add(EnvironmentHttpApi.groups.metadata)
   .add(EnvironmentHttpApi.groups.mcpOAuth)
   .add(EnvironmentHttpApi.groups.peerLink) {}
+
+/** The built context of `layerEnvironmentAuth`, for a peer sharing one machine's auth and database. */
+export type PeerTestAuthContext = Context.Context<
+  ReturnType<typeof layerEnvironmentAuth> extends Layer.Layer<infer ROut, infer _E, infer _RIn>
+    ? ROut
+    : never
+>;
 
 export const descriptorOf = (
   environmentId: string,
@@ -60,17 +70,43 @@ export const descriptorOf = (
   },
 });
 
+/** A served peer with no outgoing links of its own: offers answer skipped, like a machine without the service. */
+const noLinks: PeerLinks.PeerLinks["Service"] = {
+  enabled: Effect.succeed(false),
+  autoLinkEnabled: Effect.succeed(false),
+  autoLinkRemoved: () => Effect.succeed(false),
+  link: () => Effect.die("this peer links nowhere"),
+  linkUnlessLinked: () => Effect.die("this peer links nowhere"),
+  list: Effect.die("this peer links nowhere"),
+  names: Effect.die("this peer links nowhere"),
+  get: () => Effect.succeedNone,
+  unlink: () => Effect.succeed({ removed: false, endedThere: false }),
+  resolve: () => Effect.die("this peer links nowhere"),
+  recordOutcome: () => Effect.void,
+  recordExpiry: () => Effect.void,
+  storedLinks: Effect.succeed([]),
+  introduceAutoLinks: () => Effect.void,
+  retryAutoLinkOffers: Effect.void,
+  receiveAutoLinkOffer: () => Effect.succeed({ status: "skipped", reason: "disabled" }),
+  receiveAutoLinkPreflight: () => Effect.succeed({ accepts: false, reason: "disabled" }),
+};
+
 /** An environment's own sessions and pairing links, on a database and secret store of its own. */
-export const layerEnvironmentAuth = (prefix: string) =>
+export const layerEnvironmentAuth = (
+  prefix: string,
+  database: typeof Sqlite.layerMemory = Sqlite.layerMemory,
+  settings: ReturnType<typeof ServerSettings.layerTest> = ServerSettings.layerTest({
+    linkedEnvironmentsEnabled: true,
+  }),
+) =>
   EnvironmentAuth.layer.pipe(
     Layer.provide(ManagedPolicy.layerTest()),
-    Layer.provideMerge(ServerSettings.layerTest({ linkedEnvironmentsEnabled: true })),
-    Layer.provide(Sqlite.layerMemory),
+    Layer.provideMerge(settings),
+    Layer.provide(database),
     Layer.provideMerge(ServerSecretStore.layer),
     Layer.provideMerge(ServerEnvironment.layerIdentity),
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix })),
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-    Layer.fresh,
   );
 
 /**
@@ -84,25 +120,43 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
   tools: Layer.Layer<never, E, R>,
   /** More of its HTTP routes, whose handlers get the same auth and settings. */
   routes: Layer.Layer<never, E2, R2> = Layer.empty,
+  /**
+   * The peer's own outgoing links, when it also receives automatic-link
+   * offers: the offer route then creates links through them.
+   */
+  links: PeerLinks.PeerLinks["Service"] | undefined = undefined,
+  /**
+   * The peer's already-built auth context, when its outgoing links are to
+   * share its sessions and database as a real machine's do.
+   */
+  authContextOverride?: PeerTestAuthContext | undefined,
 ) =>
   Effect.gen(function* () {
     const descriptor = yield* Ref.make(initial);
     const bearers = yield* Ref.make<ReadonlyArray<string>>([]);
     const probes = yield* Ref.make(0);
     const asleep = yield* Ref.make(false);
+    const descriptorDelay = yield* Ref.make<Duration.Duration | null>(null);
+    const descriptorHeld = yield* Queue.unbounded<void>();
     const unanswered = yield* Queue.unbounded<void>();
     const wake = yield* Deferred.make<void>();
     const layerEnvironment = Layer.succeed(ServerEnvironment.ServerEnvironment, {
       getEnvironmentId: Ref.get(descriptor).pipe(Effect.map((current) => current.environmentId)),
       getDescriptor: Ref.get(descriptor),
     });
-    const authContext = yield* Layer.build(layerEnvironmentAuth("t3-peer-link-peer-"));
+    const authContext =
+      authContextOverride ?? (yield* Layer.build(layerEnvironmentAuth("t3-peer-link-peer-")));
     const layerRecordBearers = HttpRouter.middleware(
       (httpEffect) =>
         Effect.gen(function* () {
           const request = yield* HttpServerRequest.HttpServerRequest;
           if (request.url.startsWith("/.well-known/t3/environment")) {
             yield* Ref.update(probes, (count) => count + 1);
+            const delay = yield* Ref.get(descriptorDelay);
+            if (delay !== null) {
+              yield* Queue.offer(descriptorHeld, undefined);
+              yield* Effect.sleep(delay);
+            }
             if (yield* Ref.get(asleep)) {
               yield* Queue.offer(unanswered, undefined);
               yield* Deferred.await(wake);
@@ -120,7 +174,12 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
     const layerRoutes = Layer.mergeAll(
       HttpApiBuilder.layer(PeerTestApi).pipe(
         Layer.provide(McpOAuthHttp.layer.pipe(Layer.provide(McpOAuth.layer))),
-        Layer.provide(PeerHttp.layer.pipe(Layer.provide(PeerClientPairing.layerIssuer))),
+        Layer.provide(
+          PeerHttp.layer.pipe(
+            Layer.provide(PeerClientPairing.layerIssuer),
+            Layer.provide(Layer.succeed(PeerLinks.PeerLinks, links ?? noLinks)),
+          ),
+        ),
         Layer.provide(ServerHttp.layerServerEnvironmentHttpApi),
         Layer.provide(AuthHttp.layerAuthenticatedAuth),
       ),
@@ -162,6 +221,10 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
       probes,
       /** While set, its descriptor never answers, as a machine that is asleep. */
       asleep,
+      /** Holds the descriptor for this long before answering, on the test clock. */
+      descriptorDelay,
+      /** One entry each time a descriptor request starts its delay. */
+      descriptorHeld,
       /** One entry per descriptor request it left unanswered while asleep. */
       unanswered,
       /** The sessions linking created there, which its Connections lists. */
@@ -189,13 +252,14 @@ export const layerLinkingEnvironment = <E = never>(
     E | Layer.Error<typeof Sqlite.layerMemory>
   > = Sqlite.layerMemory,
   settings = ServerSettings.layerTest({ linkedEnvironmentsEnabled: true }),
+  httpClientLayer: Layer.Layer<HttpClient.HttpClient> = FetchHttpClient.layer,
 ) =>
   PeerMcpClient.layer.pipe(
     Layer.provideMerge(PeerLinks.layer),
     Layer.provideMerge(settings),
     Layer.provideMerge(database),
     Layer.provideMerge(secrets),
-    Layer.provide(FetchHttpClient.layer),
+    Layer.provide(httpClientLayer),
     // Peers here are served on 127.0.0.1, so only `localhost` stands for this machine.
     Layer.provide(Layer.succeed(PeerLinks.LoopbackHost, (host) => host === "localhost")),
     // Services that act for this environment, such as delegation, name it too.
@@ -207,6 +271,14 @@ export const layerLinkingEnvironment = <E = never>(
     ),
     Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-peer-link-here-" })),
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.provideMerge(
+      GitHubAppBroker.layer.pipe(
+        Layer.provide(secrets),
+        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-peer-link-here-" })),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Layer.provide(httpClientLayer),
+      ),
+    ),
     Layer.fresh,
   );
 

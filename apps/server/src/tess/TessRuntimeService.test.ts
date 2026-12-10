@@ -1938,7 +1938,7 @@ describe("TessRuntimeService", () => {
             expect(opened?.model).toBe("claude-sonnet-4");
             // Only the voice-first constitution and Tess's own manifest reach the CLI.
             expect(opened?.systemPrompt).toContain(
-              "You are Tess, Krishay's fast, voice-first personal assistant inside T3 Code.",
+              "You are Tess, Krishay's fast, voice-first personal assistant in the Tess app.",
             );
             expect(opened?.systemPrompt).toContain(
               "The owner's name is Krish; use it naturally, not constantly.",

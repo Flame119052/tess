@@ -1,10 +1,15 @@
 // @effect-diagnostics nodeBuiltinImport:off - synchronous kernel hashing cannot yield Effect values.
 import * as NodeCrypto from "node:crypto";
 
-import { redact } from "../memory/redact.ts";
+import { containsSecretLike, redact } from "../memory/redact.ts";
 import type { MemorySubject } from "../memory/MemoryStore.ts";
 import type { TessDatabase } from "../storage/TessDatabase.ts";
-import { PREFERENCE_FACETS, preferenceRelevance, type StatedPreference } from "./Preferences.ts";
+import {
+  PREFERENCE_FACETS,
+  preferenceRelevance,
+  scopesByWords,
+  type StatedPreference,
+} from "./Preferences.ts";
 import { ensureMindSchema, isSubject } from "./schema.ts";
 
 export const TRAIT_FACETS = [
@@ -102,6 +107,8 @@ export class OwnerModel {
       throw new Error("Invalid trait facet.");
     if (!isSubject(input.subject)) throw new Error("Invalid trait subject.");
     if (input.evidence.length === 0) throw new Error("A trait needs evidence.");
+    if (containsSecretLike(input.key) || containsSecretLike(input.statement))
+      throw new Error("A trait may not contain a secret.");
     const key = normKey(input.key);
     const statement = redact(input.statement.trim()).slice(0, 240);
     if (!key || !statement) throw new Error("A trait needs a key and statement.");
@@ -170,31 +177,51 @@ export class OwnerModel {
   }): ObserveResult {
     const { preference } = input;
     const key = normKey(preference.key);
-    let retired: Trait | null = null;
+    const others: Trait[] = [];
+    let confirmedConflict: Trait | null = null;
     for (const facet of PREFERENCE_FACETS) {
       if (facet === preference.facet) continue;
       const other = this.#live(input.subject, facet, key);
       if (!other) continue;
-      this.#db.sql
-        .prepare("UPDATE mind_traits SET status='superseded', revision=revision+1 WHERE id=?")
-        .run(other.id);
-      retired = other;
+      if (other.status === "confirmed") confirmedConflict = other;
+      else others.push(other);
     }
-    const result = this.observe({
-      facet: preference.facet,
-      key,
-      statement: preference.statement,
-      subject: input.subject,
-      evidence: input.evidence,
-      confidence: input.confidence,
-    });
-    if (retired && result.change === "created")
-      this.#db.sql
-        .prepare("UPDATE mind_traits SET supersedes=? WHERE id=?")
-        .run(retired.id, result.trait.id);
-    return retired && result.change === "created"
-      ? { trait: this.get(result.trait.id)!, change: "superseded", previous: retired }
-      : result;
+    if (confirmedConflict) return { trait: confirmedConflict, change: "ignored", previous: null };
+    this.#db.sql.exec("SAVEPOINT owner_observe_preference");
+    try {
+      const result = this.observe({
+        facet: preference.facet,
+        // The raw key, so observe's secret guard sees it before normKey can rewrite ":" or "=".
+        key: preference.key,
+        statement: preference.statement,
+        subject: input.subject,
+        evidence: input.evidence,
+        confidence: input.confidence,
+      });
+      if (result.change === "ignored") {
+        this.#db.sql.exec("RELEASE owner_observe_preference");
+        return result;
+      }
+      let retired: Trait | null = null;
+      for (const other of others) {
+        this.#db.sql
+          .prepare("UPDATE mind_traits SET status='superseded', revision=revision+1 WHERE id=?")
+          .run(other.id);
+        retired = other;
+      }
+      if (retired && result.change === "created")
+        this.#db.sql
+          .prepare("UPDATE mind_traits SET supersedes=? WHERE id=?")
+          .run(retired.id, result.trait.id);
+      this.#db.sql.exec("RELEASE owner_observe_preference");
+      return retired && result.change === "created"
+        ? { trait: this.get(result.trait.id)!, change: "superseded", previous: retired }
+        : result;
+    } catch (error) {
+      this.#db.sql.exec("ROLLBACK TO owner_observe_preference");
+      this.#db.sql.exec("RELEASE owner_observe_preference");
+      throw error;
+    }
   }
 
   /** Where a preference applies, and its embedding; set after the embedder runs. */
@@ -241,7 +268,8 @@ export class OwnerModel {
       .all(input.subject, JSON.stringify(PREFERENCE_FACETS))
       .map((r) => {
         const trait = traitRow(r);
-        const scopes = r.scope ? (JSON.parse(String(r.scope)) as string[]) : [];
+        const storedScopes = r.scope ? (JSON.parse(String(r.scope)) as string[]) : [];
+        const scopes = [...new Set([...storedScopes, ...scopesByWords(trait.statement)])];
         const c =
           input.queryEmbedding && r.embedding instanceof Uint8Array
             ? cosine(input.queryEmbedding, r.embedding)

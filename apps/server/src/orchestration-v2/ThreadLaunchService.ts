@@ -7,6 +7,7 @@ import {
   type ChatAttachment,
   type InterfaceMode,
   type MessageId,
+  messageIsAgentWork,
   type ModelSelection,
   type OrchestrationV2Actor,
   type OrchestrationV2CreationSource,
@@ -69,6 +70,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Orchestrator from "./Orchestrator.ts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
+import * as LoadGuard from "../loadGuard/LoadGuard.ts";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
@@ -145,6 +147,8 @@ type PreparationInput = Pick<
   readonly reusedWorktree?: { readonly baseRef: string };
   /** Set when an agent asked for this run, with the thread it asked from if it has one. */
   readonly askedByAgent?: { readonly threadId: ThreadId | undefined };
+  /** Who started this work; only an agent's launch may wait for the machine to calm down. */
+  readonly origin?: LoadGuard.LoadGuardRunOrigin;
 };
 
 export interface ThreadLaunchPreparationInput {
@@ -329,6 +333,7 @@ const make = Effect.gen(function* () {
   const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const loadGuard = yield* LoadGuard.LoadGuard;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const ids = yield* IdAllocator.IdAllocatorV2;
@@ -1459,6 +1464,15 @@ const make = Effect.gen(function* () {
       ) {
         return yield* prepare;
       }
+      // A busy machine should not also check out and set up a worktree it will not use yet.
+      const admitted = loadGuard
+        .awaitAdmission({
+          threadId,
+          runId,
+          preparation: true,
+          origin: Effect.succeed(input.origin ?? "agent"),
+        })
+        .pipe(Effect.andThen(prepare));
       const afterSequence = yield* threads.getThreadEventSequence(threadId);
       const projection = yield* threads.getThreadRecords(threadId, ["runs"], { runIds: [runId] });
       if (projection.runs.find((run) => run.id === runId)?.status !== "preparing") return;
@@ -1475,7 +1489,7 @@ const make = Effect.gen(function* () {
           Stream.runHead,
           Effect.flatMap((event) => (Option.isSome(event) ? Effect.interrupt : Effect.never)),
         );
-      yield* Effect.raceFirst(prepare, interruption);
+      yield* Effect.raceFirst(admitted, interruption);
     });
     yield* preparation.pipe(
       Effect.onError((cause) =>
@@ -1778,11 +1792,29 @@ const make = Effect.gen(function* () {
                     current.thread,
                     acceptedMessages.find((message) => message.id === acceptedRun.userMessageId),
                   );
+            const acceptedMessage =
+              acceptedRun === undefined
+                ? undefined
+                : acceptedMessages?.find((message) => message.id === acceptedRun.userMessageId);
             yield* schedulePreparation(
               {
                 ...preparation,
                 ...askedBy,
                 workspaceStrategy: preparationStrategy,
+                // The accepted run's message says who asked, not the thread's creator: a user
+                // typing into an agent's thread is still the user, and an agent's follow-up in
+                // the user's own thread is still agent work. A missing message counts as the
+                // user's, so a hiccup never holds work started by hand.
+                origin:
+                  acceptedRun === undefined
+                    ? (current?.thread.createdBy ?? input.createdBy) === "agent"
+                      ? "agent"
+                      : "user"
+                    : acceptedMessage === undefined
+                      ? "user"
+                      : messageIsAgentWork(acceptedMessage)
+                        ? "agent"
+                        : "user",
                 ...(committedThread.linkOrigin === undefined
                   ? {}
                   : { linkOrigin: committedThread.linkOrigin }),
@@ -1899,6 +1931,8 @@ const make = Effect.gen(function* () {
         workspaceStrategy: reuse?.strategy ?? workspacePreparation,
         ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),
         ...askedByAgent(thread, message),
+        // The run's message names who asked; without it the turn counts as the user's.
+        origin: message !== undefined && messageIsAgentWork(message) ? "agent" : "user",
         ...(reuse === null ? {} : { reusedWorktree: reuse.reusedWorktree }),
         ...(message === undefined
           ? {}

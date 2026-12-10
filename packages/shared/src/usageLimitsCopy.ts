@@ -1,8 +1,14 @@
 import type {
   ProviderConsumeResetCreditInput,
+  ServerProvider,
   ServerProviderResetCredits,
   ServerProviderUsageLimits,
   ServerProviderUsageWindow,
+} from "@t3tools/contracts";
+import {
+  isProviderAvailable,
+  PROVIDER_DISPLAY_NAMES,
+  resolveProviderInstanceEnabled,
 } from "@t3tools/contracts";
 import { mFallback, msg, plural, part, type Msg } from "gt-i18n";
 import type { M } from "gt-i18n";
@@ -13,7 +19,6 @@ import {
   type LimitPool,
   type LimitPresentations,
   providerPoolAccounts,
-  providersWithLimits,
   type ResetCreditChoice,
   resetCountdown,
   unshownFailedHubAccounts,
@@ -79,6 +84,22 @@ export function limitsNotice(
   return limits.windows.length === 0 ? resolve(msg("No limits reported.")) : null;
 }
 
+function missingLimitsNotice(provider: ServerProvider, resolve: M): string {
+  const available = provider.installed && isProviderAvailable(provider);
+  if (available && provider.auth.status === "unauthenticated") {
+    return provider.message ?? resolve(msg("Sign in to this agent to see usage limits."));
+  }
+  if (!available || provider.status !== "ready") {
+    return provider.message ?? resolve(msg("Agent is unavailable on this environment."));
+  }
+  if (provider.usageLimitsReportedDuringTurn) {
+    return provider.auth.status === "authenticated"
+      ? resolve(msg("Limits appear after this agent reports usage during a turn."))
+      : resolve(msg("Could not verify this agent's sign-in."));
+  }
+  return resolve(msg("No subscription usage source is available."));
+}
+
 /** @public */
 export function collectLimitNotices(
   presentations: LimitPresentations,
@@ -91,12 +112,32 @@ export function collectLimitNotices(
   const failedAccounts = unshownFailedHubAccounts(presentations);
   for (const presentation of presentations.values()) {
     const environmentLabel = presentation.entry.target.label;
-    for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
-      const limits = provider.usageLimits;
-      if (!limits) continue;
-      const name = provider.displayName?.trim() || String(provider.driver);
+    const providers = presentation.serverConfig?.providers ?? [];
+    const configured = presentation.serverConfig?.settings?.providerInstances ?? {};
+    const snapshotIds = new Set(
+      providers
+        .filter((provider) => provider.enabled || isProviderAvailable(provider))
+        .map((provider) => String(provider.instanceId)),
+    );
+    const enabled = providers.filter((provider) => provider.enabled);
+    const names = new Map<string, number>();
+    for (const provider of enabled) {
+      const name = provider.displayName ?? provider.instanceId;
+      names.set(name, (names.get(name) ?? 0) + 1);
+    }
+    for (const provider of enabled) {
+      const baseName = provider.displayName ?? provider.instanceId;
+      const name =
+        (names.get(baseName) ?? 0) > 1 ? `${baseName} · ${provider.instanceId}` : baseName;
+      const subject = label(environmentLabel, name);
+      const limits =
+        provider.installed && isProviderAvailable(provider) ? provider.usageLimits : undefined;
+      if (!limits) {
+        notices.add(`${subject}: ${missingLimitsNotice(provider, resolve)}`);
+        continue;
+      }
       for (const note of limits.notes ?? []) {
-        notices.add(`${label(environmentLabel, name)}: ${note}`);
+        notices.add(`${subject}: ${note}`);
       }
       const pool = providerPoolAccounts(limits);
       if (pool.length > 0) {
@@ -107,15 +148,23 @@ export function collectLimitNotices(
         }
         continue;
       }
-      // A bare unsupported means the account has no limits; an external usage link shows its message.
       if (
         limits.unavailable?.reason === "unsupported" &&
-        (!limits.unavailable.message || limits.externalUsage)
-      ) {
+        limits.externalUsage &&
+        provider.auth.status === "authenticated"
+      )
+        continue;
+      const notice = limitsNotice(limits, resolve);
+      if (notice) notices.add(`${subject}: ${notice}`);
+    }
+    for (const [id, instance] of Object.entries(configured)) {
+      if (snapshotIds.has(id) || !(instance.enabled ?? resolveProviderInstanceEnabled(instance))) {
         continue;
       }
-      const notice = limitsNotice(limits, resolve);
-      if (notice) notices.add(`${label(environmentLabel, name)}: ${notice}`);
+      const name = instance.displayName ?? PROVIDER_DISPLAY_NAMES[instance.driver] ?? id;
+      notices.add(
+        `${label(environmentLabel, name)}: ${resolve(msg("Agent is unavailable on this environment."))}`,
+      );
     }
     for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
       if (source.error) {

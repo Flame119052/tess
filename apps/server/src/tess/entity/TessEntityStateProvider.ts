@@ -26,6 +26,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
+import { followHostProviders } from "../../provider/providerFollow.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import {
   mapSettingsSecretValues,
@@ -484,6 +485,7 @@ export const layerRuntimeStateProvider = Layer.effect(
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.mapError((cause) => providerError("capture", cause)),
       );
+      const followedProviders = followHostProviders(settings.providerInstances);
       const portableConnectors = mapSettingsSecretValues(settings, (value, name) =>
         name.startsWith("tess-connector-") && typeof value === "string" && value.length > 0
           ? SECRET_REDACTED
@@ -530,6 +532,9 @@ export const layerRuntimeStateProvider = Layer.effect(
           ttsRate: settings.ttsRate,
           ttsDirectionEnabled: settings.ttsDirectionEnabled,
           ttsModelUnloadTimeout: settings.ttsModelUnloadTimeout,
+          providerInstances: followedProviders.instances,
+          providerSignInOnThisMachine: followedProviders.signInOnThisMachine,
+          providerSignInLabel: followedProviders.signInLabel,
         },
         conversations: portableRuntime.conversations,
         sessionStatuses,
@@ -722,6 +727,9 @@ export const layerRuntimeStateProvider = Layer.effect(
                   ? {}
                   : { ttsDirectionEnabled: state.settings.ttsDirectionEnabled }),
                 ttsModelUnloadTimeout: state.settings.ttsModelUnloadTimeout,
+                ...(state.settings.providerInstances === undefined
+                  ? {}
+                  : { providerInstances: state.settings.providerInstances }),
               },
               { restoreReplayReceipts: state.settings.replayReceipts ?? {} },
             )

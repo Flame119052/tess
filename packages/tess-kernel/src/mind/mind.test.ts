@@ -14,16 +14,20 @@ import {
   preferenceCandidates,
   sanitizeContextPolicy,
   type ContextCandidate,
+  contentWords,
+  snippet,
 } from "./ContextPolicy.ts";
 import { parseDreamV2 } from "./DreamV2.ts";
 import { createMindStores } from "./MindStores.ts";
 import { MindEventLog } from "./EventLog.ts";
 import { HybridRetriever } from "./HybridRetriever.ts";
+import { assistantMemoryChunks, splitAssistantMemory } from "./AssistantMemory.ts";
+import { expandQueryLexicon } from "./AdaptiveRetrieval.ts";
 import { KnowledgeGraph } from "./KnowledgeGraph.ts";
 import { MoodBaseline } from "./MoodBaseline.ts";
 import { OwnerModel } from "./OwnerModel.ts";
 import { Persona } from "./Persona.ts";
-import { extractPreferences, scopesFor } from "./Preferences.ts";
+import { extractPreferences, scopesFor, semanticPreferenceCandidates } from "./Preferences.ts";
 import { annotateRelativeDates, queryTimeWindow } from "./TimeExpressions.ts";
 import { MindReviewJournal } from "./ReviewJournal.ts";
 import { SkillLibrary } from "./SkillLibrary.ts";
@@ -1163,5 +1167,377 @@ describe("Time expressions", () => {
       settings: { minRelevance: 0 },
     });
     expect(result.memories[0]!.id).toBe(target);
+  });
+});
+
+describe("recall gap regression primitives", () => {
+  it("keeps ordinal numbers retrievable through content words and snippets", () => {
+    expect([...contentWords("What was the 57th parameter?")]).toContain("57");
+    expect([...contentWords("What changed in 2025?")]).toContain("2025");
+    expect([...contentWords("What was the 5th parameter?")]).toContain("5");
+    expect([...contentWords("5. Sound effects")]).toContain("5");
+    const text =
+      'Tess (continued, replying to "Give me 100 prompt parameters"): 56. Parameter 56 controls ordinary detail detail detail detail 57. Sound effects (ambient, diegetic) shape the scene detail detail detail detail 58. Parameter 58 controls ordinary detail';
+    expect(snippet(text, "What was the 57th parameter?", 150)).toContain("Sound effects");
+  });
+
+  it("splits the inline assistant prefix at a word boundary without dropping the remainder", () => {
+    const reply = `${"alpha ".repeat(48)}${"omega".repeat(24)} tail`;
+    const split = splitAssistantMemory(reply);
+    expect(split.inline.length).toBeLessThanOrEqual(300);
+    expect(split.inline.endsWith("alpha")).toBe(true);
+    expect(split.continuation.startsWith("omegaomega")).toBe(true);
+    expect(`${split.inline} ${split.continuation}`.replace(/\s+/g, " ")).toBe(
+      reply.replace(/\s+/g, " ").trim(),
+    );
+  });
+
+  it("cuts numbered assistant chunks without separating an item number from its content", () => {
+    const reply = Array.from({ length: 100 }, (_, i) =>
+      `${i + 1}. ${i === 56 ? "Sound effects ambient diegetic" : `Parameter ${i + 1} ordinary`} `.padEnd(
+        132,
+        "detail ",
+      ),
+    ).join("  ");
+    const hit = assistantMemoryChunks(reply).find((chunk) => chunk.includes("Sound effects"));
+    expect(hit).toContain("57. Sound effects");
+    expect(assistantMemoryChunks(reply).every((chunk) => chunk.length <= 780)).toBe(true);
+  });
+
+  it("expands ordinals and uppercase state abbreviations without expanding ordinary words", () => {
+    expect(expandQueryLexicon("What was the 27th parameter?")).toBe("27");
+    expect(expandQueryLexicon("Was he in CT?")).toContain("connecticut");
+    expect(expandQueryLexicon("Did I mention CT?")).toBe("");
+    expect(expandQueryLexicon("What is the thread ID?")).toBe("");
+    expect(expandQueryLexicon("I am flying to LA tomorrow")).toBe("");
+    expect(expandQueryLexicon("I visited Arkansas last summer")).toBe("");
+    expect(expandQueryLexicon("Is she a North Carolinian?")).toContain("north carolina");
+  });
+
+  it("prefilters transient, secret, and non-first-person semantic candidates before embedding", () => {
+    expect(
+      semanticPreferenceCandidates(
+        "I ran the tests and two failed. I hate how flaky this CI check is today. My password is secret123 and I hate rotating credentials. My friend hates loud venues. I find virtual reality simulations disorienting.",
+      ),
+    ).toEqual([
+      "I ran the tests and two failed.",
+      "I find virtual reality simulations disorienting.",
+    ]);
+    expect(
+      semanticPreferenceCandidates(
+        "I don't like that idea. I loved that suggestion. I really enjoyed that movie.",
+      ),
+    ).toEqual([]);
+    // Assistant-directed requests are rejected lexically, not by the embedding margin.
+    expect(semanticPreferenceCandidates("I want you to make this answer shorter.")).toEqual([]);
+    expect(extractPreferences("I want you to make this answer shorter.")).toEqual([]);
+    // A request to be told something is still a stated preference, not a request about output.
+    expect(
+      extractPreferences("I want you to know I hate loud venues.").map((p) => p.key),
+    ).toContain("loud venues");
+    // A negation with an adverb after the auxiliary still counts as a stance prefix.
+    expect(
+      semanticPreferenceCandidates(
+        "I don't really like that idea. I did not really enjoy your suggestion. I strongly prefer step-by-step instructions.",
+      ),
+    ).toEqual(["I strongly prefer step-by-step instructions."]);
+  });
+
+  it("keeps secret-like text and secret-shaped keys out of extracted preferences", () => {
+    expect(extractPreferences("I prefer a key that is physical.").map((p) => p.key)).toEqual([
+      "key physical",
+    ]);
+    expect(extractPreferences("I hate rotating passwords because my password is hunter2.")).toEqual(
+      [],
+    );
+  });
+
+  it("does not retire a conflicting inferred preference when a confirmed trait ignores new evidence", () => {
+    const owner = new OwnerModel(fresh());
+    const conflict = owner.observe({
+      facet: "annoyance",
+      key: "quiet hotels",
+      statement: "I hate quiet hotels.",
+      subject: "owner",
+      evidence: ["e1"],
+      confidence: 0.6,
+    });
+    owner.observe({
+      facet: "preference",
+      key: "quiet hotels",
+      statement: "I like quiet hotels.",
+      subject: "owner",
+      evidence: ["e2"],
+      confidence: 1,
+      explicit: true,
+    });
+    const result = owner.observePreference({
+      preference: {
+        kind: "preference",
+        facet: "preference",
+        key: "quiet hotels",
+        statement: "I really love quiet hotels.",
+      },
+      subject: "owner",
+      evidence: ["e3"],
+      confidence: 0.6,
+    });
+    expect(result.change).toBe("ignored");
+    expect(owner.get(conflict.trait.id)?.status).toBe("inferred");
+  });
+
+  it("forgets assistant continuation chunks minted from the same message", () => {
+    const db = fresh();
+    const memory = new MemoryStore(db);
+    const retriever = new HybridRetriever(db);
+    const episode = memory.remember({
+      text: "Typed: Give me 100 prompt parameters → Tess: Sure, here are 100 prompt parameters.",
+      kind: "episodic",
+      scope: "s",
+      provenance: "test",
+      subject: "owner",
+    });
+    const chunk = memory.remember({
+      text: 'Tess (continued, replying to "Give me 100 prompt parameters"): 57. Sound effects',
+      kind: "episodic",
+      scope: "s",
+      provenance: "test",
+      subject: "owner",
+    });
+    retriever.setMeta(episode, {
+      eventAt: clock,
+      sessionId: "s1",
+      messageId: "m1",
+      source: "typed",
+    });
+    retriever.setMeta(chunk, {
+      eventAt: clock + 1,
+      sessionId: "s1",
+      messageId: "m1",
+      source: "typed:assistant",
+    });
+    const preview = memory.forget(null, { id: episode }, { phase: "preview" });
+    expect(preview.phase).toBe("preview");
+    if (preview.phase !== "preview") return;
+    expect(preview.count).toBe(2);
+    expect(
+      memory.forget(null, { id: episode }, { phase: "confirm", token: preview.token }),
+    ).toEqual({
+      phase: "confirm",
+      deleted: 2,
+    });
+    expect(memory.locate(episode)).toBeNull();
+    expect(memory.locate(chunk)).toBeNull();
+    expect(db.sql.prepare("SELECT COUNT(*) AS n FROM mind_memory_meta").get()?.n).toBe(2);
+    const mind = createMindStores(db, new PersonalMemoryStore(db));
+    mind.erase({ memoryIds: [episode] });
+    expect(db.sql.prepare("SELECT COUNT(*) AS n FROM mind_memory_meta").get()?.n).toBe(0);
+  });
+
+  it("reports the deleted ids so a caller can prune derived rows without a global sweep", () => {
+    const db = fresh();
+    const memory = new MemoryStore(db);
+    const first = memory.remember({
+      text: "Typed: first",
+      kind: "episodic",
+      scope: "s",
+      provenance: "test",
+      subject: "owner",
+    });
+    const second = memory.remember({
+      text: "Typed: second",
+      kind: "episodic",
+      scope: "s",
+      provenance: "test",
+      subject: "owner",
+    });
+    // The confirm token covers the principal, so both phases use the same one.
+    const preview = memory.forget("s", { id: first }, { phase: "preview" }, "test");
+    if (preview.phase !== "preview") throw new Error("Expected preview");
+    let reported: readonly string[] = [];
+    memory.forget("s", { id: first }, { phase: "confirm", token: preview.token }, "test", (ids) => {
+      reported = ids;
+    });
+    expect(reported).toEqual([first]);
+    expect(memory.locate(second)).not.toBeNull();
+    let previewOnly: readonly string[] = [];
+    memory.forget("s", { id: second }, { phase: "preview" }, "test", (ids) => {
+      previewOnly = ids;
+    });
+    expect(previewOnly).toEqual([]);
+  });
+
+  it("keeps a live same-message memory in another scope out of a global orphan sweep", () => {
+    const db = fresh();
+    const memory = new MemoryStore(db);
+    const retriever = new HybridRetriever(db);
+    const forgotten = memory.remember({
+      text: "Typed: forgotten",
+      kind: "episodic",
+      scope: "s",
+      provenance: "test",
+      subject: "owner",
+    });
+    const survivor = memory.remember({
+      text: "Typed: survivor",
+      kind: "episodic",
+      scope: "other",
+      provenance: "test",
+      subject: "owner",
+    });
+    retriever.setMeta(forgotten, { eventAt: clock, sessionId: "s1", messageId: "m1" });
+    retriever.setMeta(survivor, { eventAt: clock + 1, sessionId: "s1", messageId: "m1" });
+    const mind = createMindStores(db, new PersonalMemoryStore(db));
+    mind.owner.observe({
+      facet: "preference",
+      key: "survivor detail",
+      statement: "I like survivor detail.",
+      subject: "owner",
+      evidence: [survivor],
+      confidence: 0.7,
+    });
+    const preview = memory.forget("s", { id: forgotten }, { phase: "preview" });
+    if (preview.phase !== "preview") throw new Error("Expected preview");
+    memory.forget("s", { id: forgotten }, { phase: "confirm", token: preview.token });
+    // The forgotten row left its meta behind; a bare erase must not reach the live sibling.
+    mind.erase({});
+    expect(memory.locate(survivor)?.text).toContain("survivor");
+    // The production shape: a scoped forget reports its ids and the erase stays inside that scope.
+    const second = memory.remember({
+      text: "Typed: forgotten again",
+      kind: "episodic",
+      scope: "s",
+      provenance: "test",
+      subject: "owner",
+    });
+    retriever.setMeta(second, { eventAt: clock + 2, sessionId: "s1", messageId: "m2" });
+    retriever.setMeta(survivor, { eventAt: clock + 1, sessionId: "s1", messageId: "m2" });
+    let reported: readonly string[] = [];
+    const next = memory.forget("s", { id: second }, { phase: "preview" }, "test");
+    if (next.phase !== "preview") throw new Error("Expected preview");
+    memory.forget("s", { id: second }, { phase: "confirm", token: next.token }, "test", (ids) => {
+      reported = ids;
+    });
+    mind.erase({ memoryIds: reported, scopes: ["s"] });
+    expect(
+      db.sql.prepare("SELECT COUNT(*) AS n FROM mind_memory_meta WHERE memory_id=?").get(survivor)
+        ?.n,
+    ).toBe(1);
+    expect(
+      db.sql.prepare("SELECT COUNT(*) AS n FROM mind_memory_meta WHERE memory_id=?").get(survivor)
+        ?.n,
+    ).toBe(1);
+    expect(mind.owner.list("owner")).toHaveLength(1);
+  });
+
+  it("does not cross memory scopes when expanding same-message forgets", () => {
+    const db = fresh();
+    const memory = new MemoryStore(db);
+    const retriever = new HybridRetriever(db);
+    const episode = memory.remember({
+      text: "Typed: scoped episode",
+      kind: "episodic",
+      scope: "s",
+      provenance: "test",
+      subject: "owner",
+    });
+    const otherScopeChunk = memory.remember({
+      text: "Tess (continued): other scope detail",
+      kind: "episodic",
+      scope: "other",
+      provenance: "test",
+      subject: "owner",
+    });
+    retriever.setMeta(episode, { eventAt: clock, sessionId: "s1", messageId: "m1" });
+    retriever.setMeta(otherScopeChunk, {
+      eventAt: clock + 1,
+      sessionId: "s1",
+      messageId: "m1",
+    });
+    const preview = memory.forget("s", { id: episode }, { phase: "preview" });
+    expect(preview.phase).toBe("preview");
+    if (preview.phase !== "preview") return;
+    expect(preview.count).toBe(1);
+    memory.forget("s", { id: episode }, { phase: "confirm", token: preview.token });
+    expect(memory.locate(otherScopeChunk)?.text).toContain("other scope detail");
+  });
+
+  it("keeps assistant continuation rows out of the dream conversation window", () => {
+    const db = fresh();
+    const memory = new MemoryStore(db);
+    const retriever = new HybridRetriever(db);
+    const ownerTurn = memory.remember({
+      text: "Typed: I prefer quiet hotels.",
+      kind: "episodic",
+      scope: "s",
+      provenance: "test",
+      subject: "owner",
+    });
+    const assistantChunk = memory.remember({
+      text: 'Tess (continued, replying to "hotel question"): quiet hotels detail',
+      kind: "episodic",
+      scope: "s",
+      provenance: "test",
+      subject: "owner",
+    });
+    retriever.setMeta(ownerTurn, { eventAt: clock, sessionId: "s1", source: "typed" });
+    retriever.setMeta(assistantChunk, {
+      eventAt: clock + 1,
+      sessionId: "s1",
+      source: "typed:assistant",
+    });
+    expect(retriever.conversationMemoryIds("owner", 10)).toEqual([ownerTurn]);
+  });
+
+  it("includes same-message continuation chunks in mind erasure even when their event time is later", () => {
+    const db = fresh();
+    const memory = new MemoryStore(db);
+    const personal = new PersonalMemoryStore(db);
+    const mind = createMindStores(db, personal);
+    const episode = memory.remember({
+      text: "Typed: erase this exchange",
+      kind: "episodic",
+      scope: "s",
+      provenance: "test",
+      subject: "owner",
+    });
+    const chunk = memory.remember({
+      text: 'Tess (continued, replying to "erase this exchange"): detail',
+      kind: "episodic",
+      scope: "s",
+      provenance: "test",
+      subject: "owner",
+    });
+    mind.retriever.setMeta(episode, { eventAt: clock, sessionId: "s1", messageId: "m1" });
+    mind.retriever.setMeta(chunk, { eventAt: clock + 1, sessionId: "s1", messageId: "m1" });
+    const erased = mind.erase({ from: clock, to: clock });
+    expect(erased.memoryIds).toEqual(expect.arrayContaining([episode, chunk]));
+  });
+
+  it("does not let an inferred conflicting preference retire a confirmed one", () => {
+    const db = fresh();
+    const owner = new OwnerModel(db);
+    const confirmed = owner.observe({
+      facet: "preference",
+      key: "quiet hotels",
+      statement: "I like quiet hotels.",
+      subject: "owner",
+      evidence: ["e1"],
+      confidence: 1,
+      explicit: true,
+    });
+    const conflicting = owner.observePreference({
+      preference: {
+        kind: "dislike",
+        facet: "annoyance",
+        key: "quiet hotels",
+        statement: "I hate quiet hotels.",
+      },
+      subject: "owner",
+      evidence: ["e2"],
+      confidence: 0.6,
+    });
+    expect(conflicting.change).toBe("ignored");
+    expect(owner.get(confirmed.trait.id)?.status).toBe("confirmed");
   });
 });

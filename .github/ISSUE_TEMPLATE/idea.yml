@@ -1,0 +1,16 @@
+name: Feature or idea
+description: Something Tess should do
+labels: ["kind:idea", "status:inbox"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you're trying to do and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you'd like
+      description: Your idea for solving it. Rough is fine.

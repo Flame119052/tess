@@ -4,7 +4,7 @@ import {
   createEnvironmentPresentationAtoms,
   createEnvironmentSummaryAtoms,
 } from "@t3tools/client-runtime/state/presentation";
-import type { EnvironmentId, HostPressure, ServerConfig } from "@t3tools/contracts";
+import type { EnvironmentId, HostPressure, LoadGuardState, ServerConfig } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import { shallow } from "zustand/shallow";
@@ -17,8 +17,10 @@ const presentationConfigAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => {
     const config = get(serverEnvironment.configValueAtom(environmentId));
     if (config === null) return null;
-    const { hostPressure: _hostPressure, ...presentation } = config;
-    const previous = Option.getOrNull(get.self<Omit<ServerConfig, "hostPressure"> | null>());
+    const { hostPressure: _hostPressure, loadGuard: _loadGuard, ...presentation } = config;
+    const previous = Option.getOrNull(
+      get.self<Omit<ServerConfig, "hostPressure" | "loadGuard"> | null>(),
+    );
     return previous !== null && shallow(previous, presentation) ? previous : presentation;
   }).pipe(Atom.withLabel(`web-environment-presentation-config:${environmentId}`)),
 );
@@ -38,6 +40,15 @@ export const environmentHostPressureAtom = Atom.make((get) => {
   const previous = Option.getOrNull(get.self<ReadonlyMap<EnvironmentId, HostPressure>>());
   return previous !== null && shallow(previous, next) ? previous : next;
 }).pipe(Atom.withLabel("web-environment-host-pressure"));
+
+export const environmentLoadGuardAtom = Atom.make((get) => {
+  const next = new Map<EnvironmentId, LoadGuardState>();
+  for (const [environmentId, config] of get(environmentServerConfigsAtom)) {
+    if (config.loadGuard !== undefined) next.set(environmentId, config.loadGuard);
+  }
+  const previous = Option.getOrNull(get.self<ReadonlyMap<EnvironmentId, LoadGuardState>>());
+  return previous !== null && shallow(previous, next) ? previous : next;
+}).pipe(Atom.withLabel("web-environment-load-guard"));
 
 export const environmentSummaries = createEnvironmentSummaryAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,

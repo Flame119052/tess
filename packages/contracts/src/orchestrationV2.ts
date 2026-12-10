@@ -22,6 +22,7 @@ import {
   MessageId,
   EnvironmentId,
   NodeId,
+  ForwardCompatibleArray,
   ForwardCompatibleUnion,
   ForwardCompatibleUnionArray,
   hasUnknownUnionTag,
@@ -717,6 +718,25 @@ export function isCompactionCommandMessage(message: CompactionMessageFields): bo
 }
 
 const LEADING_COMMAND = /^\s*(?:\/|\p{Sc}[a-zA-Z0-9:_-]*[a-zA-Z])/u;
+
+/**
+ * Whether an agent sent this message rather than the user: another thread, a linked environment's
+ * agent or a scheduled task. The thread it lands in says nothing about who typed the turn.
+ */
+export function messageIsAgentWork(message: {
+  readonly createdBy: OrchestrationV2Actor;
+  readonly creationSource?: OrchestrationV2CreationSource | undefined;
+  readonly senderThreadId?: ThreadId | undefined;
+  readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
+  readonly scheduledTaskId?: ScheduledTaskId | undefined;
+}): boolean {
+  return (
+    message.createdBy === "agent" ||
+    message.senderThreadId !== undefined ||
+    message.linkedSender !== undefined ||
+    message.scheduledTaskId !== undefined
+  );
+}
 
 /**
  * Who sent a message, in a line the model reads before its text, or the text unchanged when a
@@ -2458,7 +2478,8 @@ export const OrchestrationV2ThreadProjection = Schema.Struct({
   runs: Schema.Array(OrchestrationV2Run),
   attempts: Schema.Array(OrchestrationV2RunAttempt),
   nodes: Schema.Array(OrchestrationV2ExecutionNode),
-  subagents: Schema.Array(OrchestrationV2Subagent),
+  // One record with a field value this build does not know drops out instead of failing the thread.
+  subagents: ForwardCompatibleArray(OrchestrationV2Subagent),
   providerSessions: Schema.Array(OrchestrationV2ProviderSession),
   providerThreads: Schema.Array(OrchestrationV2ProviderThread),
   providerTurns: Schema.Array(OrchestrationV2ProviderTurn),
@@ -3175,7 +3196,7 @@ export const OrchestrationV2ThreadProjectionJson = OrchestrationV2ThreadProjecti
     runs: Schema.Array(OrchestrationV2RunJson),
     attempts: Schema.Array(OrchestrationV2RunAttemptJson),
     nodes: Schema.Array(OrchestrationV2ExecutionNodeJson),
-    subagents: Schema.Array(OrchestrationV2SubagentJson),
+    subagents: ForwardCompatibleArray(OrchestrationV2SubagentJson),
     providerSessions: Schema.Array(OrchestrationV2ProviderSessionJson),
     providerThreads: Schema.Array(OrchestrationV2ProviderThreadJson),
     providerTurns: Schema.Array(OrchestrationV2ProviderTurnJson),

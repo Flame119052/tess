@@ -61,7 +61,14 @@ export const TessBrowserCommandRequest = Schema.Union([
     newTab: Schema.optionalKey(Schema.Boolean),
     privateContext: Schema.optionalKey(Schema.Boolean),
   }),
-  Schema.Struct({ action: Schema.Literal("read") }),
+  Schema.Struct({
+    action: Schema.Literal("read"),
+    since: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(80))),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("find"),
+    query: TrimmedNonEmptyString.check(Schema.isMaxLength(320)),
+  }),
   Schema.Struct({
     action: Schema.Literal("click"),
     ref: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),

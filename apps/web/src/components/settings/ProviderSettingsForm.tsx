@@ -112,6 +112,15 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
   ["Compact idle threads", msg("Compact idle threads")],
   ["Sign-in method", msg("Sign-in method")],
   ["API key", msg("API key")],
+  ["Model ID", msg("Model ID")],
+  [
+    "Create a key in OpenDesign Cloud. Tess stores it separately on this host.",
+    msg("Create a key in OpenDesign Cloud. Tess stores it separately on this host."),
+  ],
+  [
+    "Paste a model ID from OpenDesign Cloud if Tess cannot load the catalog.",
+    msg("Paste a model ID from OpenDesign Cloud if Tess cannot load the catalog."),
+  ],
   ["GCP project", msg("Google Cloud project")],
   ["GCP location", msg("Google Cloud region")],
   ["ACP source", msg("Agent source")],

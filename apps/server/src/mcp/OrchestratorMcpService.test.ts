@@ -88,6 +88,34 @@ const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
 );
 
 describe("OrchestratorMcpService", () => {
+  it("reports machine pressure only for the run actually held by the guard", () => {
+    const thread = ThreadId.make("thread:held");
+    const heldRun = RunId.make("run:held");
+    const otherRun = RunId.make("run:other");
+    const state = {
+      enabled: true,
+      level: "severe" as const,
+      reasons: ["memory" as const],
+      held: [{ threadId: thread, runId: heldRun, since: 0, reason: "memory" as const }],
+    };
+    assert.deepEqual(
+      OrchestratorMcpService.machineBusyForRun(state, thread, otherRun, "queued"),
+      {},
+    );
+    assert.deepEqual(
+      OrchestratorMcpService.machineBusyForRun(state, thread, heldRun, "running"),
+      {},
+    );
+    assert.equal(
+      OrchestratorMcpService.machineBusyForRun(state, thread, heldRun, "queued").machineBusy
+        ?.reason,
+      "memory",
+    );
+    assert.deepEqual(
+      OrchestratorMcpService.machineBusyForRun({ ...state, held: [] }, thread, heldRun, "queued"),
+      {},
+    );
+  });
   it.effect("retries terminal acknowledgement with a fresh command id", () =>
     Effect.gen(function* () {
       const parentThreadId = ThreadId.make("thread:mcp-ack-parent");

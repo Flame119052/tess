@@ -13,4 +13,4 @@ Use the [development runbook](./operations/00_development.md) to build from sour
 - [Architecture](./internals/01_architecture.md) and [glossary](./internals/00_glossary.md)
 - [Providers](./internals/03_providers.md), [environment authentication](./internals/04_environment-auth.md), and [remote environments](./internals/05_remote.md)
 - [Testing](./internals/15_testing.md) and [repository scripts](./internals/17_scripts.md)
-- [Contribution policy](../CONTRIBUTING.md) and [upstream trademark policy](../TRADEMARK.md)
+- [Roadmap](../ROADMAP.md), [contribution guide](../CONTRIBUTING.md) and [upstream trademark policy](../TRADEMARK.md)

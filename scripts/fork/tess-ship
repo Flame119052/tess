@@ -8,12 +8,14 @@
 #   tess-ship release --retry  ask GitHub again for the recorded version, if it never published
 #   tess-ship check            download, verify, re-sign and stage a newer release (launchd, every 5 minutes)
 #   tess-ship status           what the app runs, what is staged, what is on main but not shipped
+#   tess-ship unshipped        local branches with commits main does not have, over 24h old
 #   tess-ship install --from-app <version>  prepare the update Nightly's Update button selected
 #   tess-ship recover          record an interrupted update after Nightly starts
 #   tess-ship rollback         put the previous app back (T3 Code must be closed)
 #   tess-ship hold             stop checking for and installing updates
 #   tess-ship resume           allow them again, and forget a version that kept failing its launch check
 #   tess-ship setup            install this tool, its signing certificate and its 5-minute launchd check
+#   tess-ship instabox [box]   plant the installed Tess in instabox sandbox(es) now (all running ones, or one named)
 #
 # When the user presses Update, Nightly quits and a waiter installs the selected build and reopens it.
 # If the install fails, the app stays closed and a notification says so.
@@ -31,7 +33,18 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 REPO_DIR=/Users/krishay/Developer/t3code
 GH_REPO=Flame119052/tess
 STATE="${TESS_SHIP_STATE:-${T3_SHIP_STATE:-$HOME/.tess-ship}}"
-STAGED="$STATE/staged"
+# Reserved local APFS stage for staged, pending and previous bundles. Resolution: env, then the
+# $STATE/stage-root pointer file, then $STATE. A DellSSD root is refused below.
+STAGE_ROOT_FILE="$STATE/stage-root"
+if [[ -n "${TESS_SHIP_STAGE_ROOT:-}" ]]; then
+  STAGE_ROOT="$TESS_SHIP_STAGE_ROOT"
+elif [[ -f "$STAGE_ROOT_FILE" ]]; then
+  STAGE_ROOT="$(/usr/bin/head -n 1 "$STAGE_ROOT_FILE" 2>/dev/null | /usr/bin/tr -d ' \t\r\n')"
+  [[ -n "$STAGE_ROOT" ]] || STAGE_ROOT="$STATE"
+else
+  STAGE_ROOT="$STATE"
+fi
+STAGED="$STAGE_ROOT/staged"
 BIN="$HOME/.local/bin/tess-ship"
 LEGACY_BIN="$HOME/.local/bin/t3-ship"
 LAUNCHD_LABEL=com.krish.tess-ship
@@ -50,8 +63,12 @@ else
   USERDATA="$HOME/.t3/userdata"
 fi
 LOG="$STATE/tess-ship.log"
-PENDING="$STATE/pending"
-PREPARED="$STATE/prepared"
+# Background instabox plants after an update log here; they must never touch the update itself.
+INSTABOX_LOG="$STATE/instabox.log"
+INSTABOX_MARKER="$STATE/instabox-planted-version"
+PENDING="$STAGE_ROOT/pending"
+PREPARED="$STAGE_ROOT/prepared"
+PREVIOUS="$STAGE_ROOT/previous"
 FAILED_ATTEMPTS="$STATE/failed-attempts"
 # A failed launch check can be bad luck (a slow first start), so one retry is allowed; after that
 # the version is refused until 'tess-ship resume' or a newer release.
@@ -113,13 +130,22 @@ bundle_name_for_id() {
 
 app_pids() {
   local legacy="${APP:h}/$LEGACY_APP_NAME"
-  /bin/ps -Ao pid=,command= | /usr/bin/awk \
+  # Electron re-runs the app executable for its server, snapshot and agent-bridge children, some
+  # parented outside the app; the running Nightly is the one launched with no arguments.
+  /bin/ps -Ao pid=,ppid=,command= | /usr/bin/awk \
     -v current="$APP_EXEC" -v legacy="$legacy/Contents/MacOS/${LEGACY_APP_NAME:r}" \
     -v adopted="$APP/Contents/MacOS/${LEGACY_APP_NAME:r}" -v pending="$legacy/Contents/MacOS/${APP_NAME:r}" '
     function matches(exec) {
       return index($0, exec) == 1 && (length($0) == length(exec) || substr($0, length(exec) + 1, 1) == " ")
     }
-    { pid = $1; sub(/^ *[0-9]+ /, ""); if (matches(current) || matches(legacy) || matches(adopted) || matches(pending)) print pid }'
+    function bare(exec) { return $0 == exec }
+    { pid = $1; ppid = $2; sub(/^ *[0-9]+ +[0-9]+ /, "")
+      if (matches(current) || matches(legacy) || matches(adopted) || matches(pending)) {
+        parent[pid] = ppid; order[++n] = pid
+        if (bare(current) || bare(legacy) || bare(adopted) || bare(pending)) main[++m] = pid } }
+    END {
+      if (m > 0) { for (i = 1; i <= m; i++) print main[i]; exit }
+      for (i = 1; i <= n; i++) if (!(parent[order[i]] in parent)) print order[i] }'
 }
 app_running() { [[ -n "$(app_pids)" ]]; }
 open_app() { /usr/bin/open "$(installed_app)"; }
@@ -190,6 +216,72 @@ trap on_exit EXIT
 
 git_main() { git -C "$REPO_DIR" "$@"; }
 
+# A wedged DellSSD (the watcher's da-wedged marker, or the simulated-loss fixture) holds every
+# remote-backed path: plumbing on the checkout or a download can block in the kernel on stuck I/O.
+# This only refuses to start work; it never touches the running app, so the session carries on.
+dellssd_at_risk() {
+  [[ "${TESS_SHIP_DELLSSD_AT_RISK:-0}" == 1 || -e "$HOME/.dellssd/da-wedged" ]]
+}
+
+require_storage_safe() {
+  if dellssd_at_risk; then
+    die "DellSSD is at risk (blocked I/O). Nothing was started and the running Tess session is untouched. Clear the wedge, then run this again; 'tess-ship status' still shows the ground state."
+  fi
+}
+
+require_local_stage_root() {
+  case "$STAGE_ROOT" in
+    /Volumes/DellSSD|/Volumes/DellSSD/*|"$HOME"/.dellssd|"$HOME"/.dellssd/*)
+      die "stage root $STAGE_ROOT is on DellSSD; staging and rollback must stay on local disk. Point TESS_SHIP_STAGE_ROOT at a local APFS folder, or unset it." ;;
+  esac
+  mkdir -p "$STAGE_ROOT"
+  # Record the pointer so readers without our env (launchd, the desktop handoff) agree.
+  if [[ "$STAGE_ROOT" != "$STATE" ]]; then
+    mkdir -p "$STATE"
+    local old_root=""
+    [[ -f "$STAGE_ROOT_FILE" ]] &&
+      old_root="$(/usr/bin/head -n 1 "$STAGE_ROOT_FILE" 2>/dev/null | /usr/bin/tr -d ' \t\r\n')"
+    # A root change must not strand the rollback bundle in the old root.
+    if [[ -n "$old_root" && "$old_root" != "$STAGE_ROOT" && -d "$old_root/previous" ]]; then
+      if [[ ! -e "$PREVIOUS" ]]; then
+        /bin/mv "$old_root/previous" "$PREVIOUS" &&
+          say "carried the previous rollback bundle from $old_root/previous to $PREVIOUS."
+      else
+        say "a previous rollback bundle also sits at $old_root/previous; $PREVIOUS is the one rollback will use."
+      fi
+    fi
+    print -r -- "$STAGE_ROOT" >"$STAGE_ROOT_FILE.new" && /bin/mv -f "$STAGE_ROOT_FILE.new" "$STAGE_ROOT_FILE"
+  fi
+}
+
+stage_free_kb() { /bin/df -k "$STAGE_ROOT" 2>/dev/null | /usr/bin/awk 'NR == 2 { print $4 }'; }
+
+# Capacity scaled to the artifact: download + unpacked app + 1 GiB margin (3x the zip, min 1 GiB).
+# A roughly 1 GB update therefore needs about 4 GiB free, not a fixed 20 GiB floor. Once the zip
+# is downloaded it already occupies its bytes, so the second check asks only for what's left.
+stage_required_kb() { # $1=artifact bytes, $2=1 when the artifact is already downloaded
+  local kb=$(( ${1:-0} / 1024 ))
+  print $(( kb * 3 + 1048576 - ${2:-0} * kb ))
+}
+
+require_stage_capacity() { # $1=artifact bytes (0 when unknown), $2=already-downloaded flag
+  require_local_stage_root
+  local required_kb; required_kb=$(stage_required_kb "${1:-0}" "${2:-0}")
+  local free_kb; free_kb=$(stage_free_kb)
+  if [[ -z "$free_kb" ]]; then
+    say "could not read free space on the stage disk at $STAGE_ROOT; refusing to stage."
+    return 1
+  fi
+  if (( free_kb < required_kb )); then
+    say "only $(( free_kb / 1048576 )) GiB free at $STAGE_ROOT; this update needs about $(( required_kb / 1048576 )) GiB more (artifact, unpacking and margin). Nothing was staged."
+    notify "Tess update staging is paused: not enough free disk for the update."
+    return 1
+  fi
+  (( free_kb < required_kb + 5242880 )) &&
+    say "warning: only $(( free_kb / 1048576 )) GiB free at $STAGE_ROOT; staging this update needs about $(( required_kb / 1048576 )) GiB."
+  return 0
+}
+
 # Every ship git operation is plumbing on refs/heads/main; the working tree and index are never read or written.
 fetch_origin() { # $1=branch, which lands in refs/remotes/origin/$1
   # Braced so "${1}:refs" is not read as a zsh :r modifier.
@@ -198,15 +290,18 @@ fetch_origin() { # $1=branch, which lands in refs/remotes/origin/$1
 }
 
 # Installs the tess-ship on main as this machine's copy, plus the compatibility shim the
-# previous launchd agent and older app builds still call.
+# previous launchd agent and older app builds still call, and the instabox planter the
+# post-update hook runs from beside this tool.
 install_self() {
-  local new="$BIN.new" legacy_new="$LEGACY_BIN.new" changed=0
+  local new="$BIN.new" legacy_new="$LEGACY_BIN.new" instabox_new="${BIN:h}/instabox-setup.sh.new" changed=0
   /bin/mkdir -p "${BIN:h}"
   git_main show refs/heads/main:scripts/fork/tess-ship >"$new" ||
-    { rm -f "$new" "$legacy_new"; die "cannot read scripts/fork/tess-ship from main."; }
+    { rm -f "$new" "$legacy_new" "$instabox_new"; die "cannot read scripts/fork/tess-ship from main."; }
   git_main show refs/heads/main:scripts/fork/t3-ship >"$legacy_new" ||
-    { rm -f "$new" "$legacy_new"; die "cannot read scripts/fork/t3-ship from main."; }
-  /bin/chmod 755 "$new" "$legacy_new"
+    { rm -f "$new" "$legacy_new" "$instabox_new"; die "cannot read scripts/fork/t3-ship from main."; }
+  git_main show refs/heads/main:scripts/fork/instabox-setup.sh >"$instabox_new" ||
+    { rm -f "$new" "$legacy_new" "$instabox_new"; die "cannot read scripts/fork/instabox-setup.sh from main."; }
+  /bin/chmod 755 "$new" "$legacy_new" "$instabox_new"
   if [[ -f "$BIN" ]] && /usr/bin/cmp -s "$new" "$BIN"; then
     rm -f "$new"
   else
@@ -219,7 +314,14 @@ install_self() {
     /bin/mv -f "$legacy_new" "$LEGACY_BIN"
     changed=1
   fi
-  (( changed )) && say "installed $BIN and $LEGACY_BIN."
+  local instabox_dest="${BIN:h}/instabox-setup.sh"
+  if [[ -f "$instabox_dest" ]] && /usr/bin/cmp -s "$instabox_new" "$instabox_dest"; then
+    rm -f "$instabox_new"
+  else
+    /bin/mv -f "$instabox_new" "$instabox_dest"
+    changed=1
+  fi
+  (( changed )) && say "installed $BIN, $LEGACY_BIN and $instabox_dest."
   INSTALLED_CHANGED=$changed
   return 0
 }
@@ -243,6 +345,7 @@ sync_main() {
 }
 
 cmd_merge() {
+  require_storage_safe
   local branch="${1:-}"
   [[ -n "$branch" ]] || die "usage: tess-ship merge <branch>"
   take_lock; recover_pending
@@ -275,6 +378,7 @@ cmd_merge() {
 }
 
 cmd_sync() {
+  require_storage_safe
   take_lock; recover_pending
   fetch_origin main
   if git_main merge-base --is-ancestor refs/remotes/origin/main refs/heads/main; then
@@ -301,6 +405,7 @@ dispatch_release() {
 }
 
 cmd_release() {
+  require_storage_safe
   local retry="${1:-}"
   take_lock
   if [[ "$retry" == --retry ]]; then
@@ -406,6 +511,20 @@ release_commit() { # $1=version
   api_tag "$1" | /usr/bin/python3 -c 'import json, sys; print(json.load(sys.stdin)["object"]["sha"])'
 }
 
+release_asset_bytes() { # $1=version; zip asset size from the releases feed, 0 when unknown
+  api_releases | /usr/bin/python3 -c '
+import json, sys
+version = sys.argv[1]
+for release in json.load(sys.stdin):
+    if release.get("tag_name") != "v" + version:
+        continue
+    for asset in release.get("assets") or []:
+        if str(asset.get("name", "")).endswith("-arm64.zip"):
+            print(asset.get("size", 0)); raise SystemExit
+print(0)
+' "$1" 2>/dev/null || print 0
+}
+
 # Records a launch-check failure for $1. The count resets when the version changes.
 record_failed_attempt() {
   local count=1
@@ -467,12 +586,10 @@ check_for_update() {
   fi
   local staged_version; staged_version=$(kv "$STAGED/info" version)
   if [[ -n "$staged_version" ]] && ! newer "$candidate" "$staged_version"; then return 0; fi
-  local free
-  free=$(/bin/df -k "$STATE" | /usr/bin/awk 'NR == 2 { print $4 }')
-  [[ -n "$free" && "$free" -ge 2097152 ]] ||
-    { say "only $(( ${free:-0} / 1024 )) MB free on the internal disk; 2 GB is needed to stage $candidate."; return 0; }
+  require_local_stage_root
+  require_stage_capacity "$(release_asset_bytes "$candidate")" || return 0
 
-  local dir; dir=$(mktemp -d "$STATE/download.XXXXXXXX")
+  local dir; dir=$(mktemp -d "$STAGE_ROOT/download.XXXXXXXX")
   RELEASE_DIR="$dir"
   local asset="" commit=""
   # Every failure removes the download: a refused update leaves nothing behind.
@@ -511,6 +628,12 @@ cmd_check() {
   recover_pending
   [[ -f "$STATE/hold" ]] && { say "updates are on hold; nothing was staged."; return 0; }
   waiter_alive && return 0
+  # The 5-minute launchd check just waits out a wedge; the next run retries.
+  dellssd_at_risk && { say "DellSSD is at risk; skipping this check."; return 0; }
+  # Safety net: an install recorded before the hook existed (or by another
+  # path) still gets its sandboxes planted on the next check that sees the
+  # installed version change. The marker in the scheduler dedupes this.
+  maybe_schedule_instabox_plants || true
   check_for_update
 }
 
@@ -587,6 +710,7 @@ publish_directory() {
 
 # Verify the download and prepare the installable copy before publishing the ready manifest.
 stage_zip() {
+  require_stage_capacity "$(stat -f %z "$1" 2>/dev/null || print 0)" 1 || return 1
   local zip="$1" version="$2" commit="$3"
   rm -rf "$STAGED.new"
   mkdir -p "$STAGED.new"
@@ -719,6 +843,7 @@ print(process.pid)
 }
 
 cmd_install() {
+  require_local_stage_root
   [[ $# == 2 && "$1" == --from-app ]] || die "press Update in Nightly to install."
   local version="$2" commit app_pid installed_bundle staged_bundle
   take_lock
@@ -845,17 +970,211 @@ finish_install() {
   rm -f "$FAILED_ATTEMPTS"
   record_install "$version" "$commit"
   # The rollback bundle lives in pending from the swap until this rename.
-  if [[ -d "$STATE/previous" ]]; then
-    displaced=$(mktemp -d "$STATE/previous.XXXXXXXX")
-    mv "$STATE/previous" "$displaced/bundle"
+  if [[ -d "$PREVIOUS" ]]; then
+    displaced=$(mktemp -d "$STAGE_ROOT/previous.XXXXXXXX")
+    mv "$PREVIOUS" "$displaced/bundle"
   fi
-  mv "$PENDING" "$STATE/previous"
+  mv "$PENDING" "$PREVIOUS"
   if [[ -n "$displaced" ]]; then rm -rf "$displaced"; fi
-  rm -rf "$STATE/previous/db-before"
+  rm -rf "$PREVIOUS/db-before"
   if [[ "$(kv "$STAGED/info" version)" == "$version" ]]; then rm -rf "$STAGED"; fi
   print -r -- "$(date '+%F %T') $version $commit" >>"$STATE/history"
   say "installed $version"
   notify "Updated to $version."
+  # Plant the new version into running instabox sandboxes, in the background.
+  # This is the one post-install hook both the waiter and 'recover' share;
+  # it returns before any plant output exists, and never fails the update.
+  schedule_instabox_plants_after_update "$version" || true
+}
+
+# --- InstaADE / instabox plants -------------------------------------------------
+# After every Mac update, running instabox sandboxes should run the new Tess.
+# The planter (scripts/fork/instabox-setup.sh) downloads this fork's published
+# release for the exact version into /opt/t3/<version>/ in the sandbox, so
+# InstaADE never downloads upstream T3 Code for a Tess version (upstream has
+# no such release and answers 404). Plants run detached, log to
+# $STATE/instabox.log, skip stopped sandboxes and sandboxes without the
+# t3-instabox service, and must never block or fail a Mac update.
+
+instabox_log_line() { # $1=message; best effort, never fails
+  mkdir -p "$STATE" 2>/dev/null || return 0
+  print -r -- "$(date '+%F %T') $1" >>"$INSTABOX_LOG" 2>/dev/null || true
+  return 0
+}
+
+instabox_bin_path() {
+  local candidate="${INSTABOX_BIN:-$HOME/.local/bin/instabox}"
+  [[ -x "$candidate" ]] && { print -r -- "$candidate"; return 0; }
+  return 1
+}
+
+instabox_setup_script() {
+  if [[ -n "${TESS_SHIP_INSTABOX_SETUP:-}" && -f "$TESS_SHIP_INSTABOX_SETUP" ]]; then
+    print -r -- "$TESS_SHIP_INSTABOX_SETUP"
+    return 0
+  fi
+  # Installed beside this tool by install_self; in a checkout this is also the
+  # repo copy, since tess-ship and instabox-setup.sh share scripts/fork.
+  local beside="${SELF:h}/instabox-setup.sh"
+  [[ -f "$beside" ]] && { print -r -- "$beside"; return 0; }
+  local repo_candidate="$REPO_DIR/scripts/fork/instabox-setup.sh"
+  [[ -f "$repo_candidate" ]] && { print -r -- "$repo_candidate"; return 0; }
+  return 1
+}
+
+# Prints "name<TAB>state" per sandbox from a bin's `ls --json` on stdin.
+INSTABOX_LS_PARSE='
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    data = []
+for entry in data if isinstance(data, list) else []:
+    name = entry.get("name") or entry.get("id") or ""
+    if name:
+        print(name + "\t" + (entry.get("state") or ""))
+'
+
+instabox_sandbox_list() { # $1=bin
+  "$1" ls --json 2>/dev/null | /usr/bin/python3 -c "$INSTABOX_LS_PARSE"
+}
+
+instabox_sandbox_has_t3_service() { # $1=bin $2=sandbox
+  "$1" exec "$2" --timeout 30 -- "systemctl cat t3-instabox.service >/dev/null 2>&1" >/dev/null 2>&1
+}
+
+plant_instabox_sandbox() { # $1=setup script $2=sandbox $3=version (may be empty)
+  local setup="$1" sandbox="$2" version="$3"
+  say "planting Tess ${version:-current} in sandbox $sandbox"
+  if [[ -n "$version" ]]; then
+    TESS_VERSION="$version" "$setup" "$sandbox"
+  else
+    "$setup" "$sandbox"
+  fi
+}
+
+# Plants every running sandbox that has the t3-instabox service. Stopped
+# sandboxes are skipped (the aftermath of an update must not resurrect a box
+# Krish stopped). Returns nonzero when any plant failed, for the manual
+# subcommand; the background hook ignores the result.
+plant_all_running_instaboxes() { # $1=version or empty
+  local version="${1:-}"
+  local bin setup
+  if ! bin=$(instabox_bin_path); then
+    say "instabox CLI not found (looked for ${INSTABOX_BIN:-$HOME/.local/bin/instabox}); skipping instabox plants. Set INSTABOX_BIN if it lives elsewhere."
+    instabox_log_line "skipped: instabox CLI not found"
+    return 1
+  fi
+  if ! setup=$(instabox_setup_script); then
+    say "instabox-setup.sh not found beside tess-ship or in $REPO_DIR/scripts/fork; skipping instabox plants. Run 'tess-ship setup', or set TESS_SHIP_INSTABOX_SETUP."
+    instabox_log_line "skipped: instabox-setup.sh not found"
+    return 1
+  fi
+  local list
+  if ! list=$(instabox_sandbox_list "$bin"); then
+    say "could not list instabox sandboxes; skipping instabox plants."
+    instabox_log_line "skipped: instabox ls failed"
+    return 1
+  fi
+  [[ -n "$list" ]] || { say "no instabox sandboxes; nothing to plant."; return 0; }
+  local failures=0 attempted=0 skipped=0 name state
+  while IFS=$'\t' read -r name state; do
+    [[ -n "$name" ]] || continue
+    if [[ "$state" != running ]]; then
+      say "skipping sandbox $name ($state); not running"
+      skipped=$(( skipped + 1 ))
+      continue
+    fi
+    if ! instabox_sandbox_has_t3_service "$bin" "$name"; then
+      say "skipping sandbox $name (no t3-instabox service)"
+      skipped=$(( skipped + 1 ))
+      continue
+    fi
+    attempted=$(( attempted + 1 ))
+    if ! plant_instabox_sandbox "$setup" "$name" "$version"; then
+      failures=$(( failures + 1 ))
+      say "planting in $name failed (continuing with the rest)"
+      instabox_log_line "plant in $name failed for ${version:-current version}"
+    fi
+  done <<<"$list"
+  say "instabox plants done: $attempted attempted, $skipped skipped, $failures failed"
+  (( failures == 0 ))
+}
+
+# Schedules background plants for a just-installed version, once per version.
+# Always returns 0: a missing CLI, a missing planter, a failed plant, or a
+# scheduling error is logged to instabox.log and never reaches the update.
+# TESS_SHIP_INSTABOX_SYNC=1 runs the plants inline instead (tests).
+schedule_instabox_plants_after_update() { # $1=just-installed version
+  local version="${1:-}"
+  [[ -n "$version" ]] || return 0
+  [[ "${TESS_SHIP_NO_INSTABOX_HOOK:-0}" == 1 ]] && return 0
+  mkdir -p "$STATE" 2>/dev/null || return 0
+  local seen=""
+  if [[ -f "$INSTABOX_MARKER" ]]; then
+    seen="$(/usr/bin/head -n 1 "$INSTABOX_MARKER" 2>/dev/null | /usr/bin/tr -d ' \t\r\n' || true)"
+  fi
+  if [[ "$seen" == "$version" ]]; then
+    instabox_log_line "instabox plants for $version already scheduled; skipping duplicate"
+    return 0
+  fi
+  print -r -- "$version" >"$INSTABOX_MARKER.tmp" 2>/dev/null &&
+    /bin/mv -f "$INSTABOX_MARKER.tmp" "$INSTABOX_MARKER" 2>/dev/null || true
+  instabox_log_line "scheduling instabox plants for $version"
+  if ! instabox_bin_path >/dev/null 2>&1; then
+    instabox_log_line "no instabox CLI found; instabox plants for $version skipped (install InstaADE, or set INSTABOX_BIN, then run 'tess-ship instabox')"
+    return 0
+  fi
+  if ! instabox_setup_script >/dev/null 2>&1; then
+    instabox_log_line "instabox-setup.sh not found; instabox plants for $version skipped (run 'tess-ship setup', or set TESS_SHIP_INSTABOX_SETUP)"
+    return 0
+  fi
+  if [[ "${TESS_SHIP_INSTABOX_SYNC:-0}" == 1 ]]; then
+    plant_all_running_instaboxes "$version" ||
+      instabox_log_line "instabox plants for $version finished with failures (details in this log)"
+    return 0
+  fi
+  # Detached like the install waiter: outlives this process, appends to the log.
+  /usr/bin/python3 -c '
+import subprocess
+import sys
+process = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=open(sys.argv[1], "ab"),
+                           stderr=subprocess.STDOUT, start_new_session=True)
+print(process.pid)
+' "$INSTABOX_LOG" /bin/zsh "$SELF" _plant-instaboxes "$version" >/dev/null 2>&1 ||
+    instabox_log_line "could not start background instabox plants for $version; run 'tess-ship instabox' to plant by hand"
+  return 0
+}
+
+maybe_schedule_instabox_plants() {
+  local bundle=""
+  bundle=$(installed_app 2>/dev/null || true)
+  [[ -n "$bundle" ]] || return 0
+  local installed
+  installed=$(plist "$bundle" CFBundleShortVersionString)
+  [[ -n "$installed" ]] || return 0
+  schedule_instabox_plants_after_update "$installed"
+  return 0
+}
+
+cmd_instabox() {
+  require_storage_safe
+  (( $# <= 1 )) || die "usage: tess-ship instabox [sandbox]"
+  local setup
+  setup=$(instabox_setup_script) ||
+    die "instabox-setup.sh not found beside tess-ship or in $REPO_DIR/scripts/fork. Run 'tess-ship setup', or set TESS_SHIP_INSTABOX_SETUP."
+  local sandbox="${1:-}"
+  if [[ -n "$sandbox" ]]; then
+    say "planting the installed Tess in sandbox $sandbox"
+    if "$setup" "$sandbox"; then
+      return 0
+    fi
+    return 1
+  fi
+  local version="" bundle=""
+  bundle=$(installed_app 2>/dev/null || true)
+  [[ -n "$bundle" ]] && version=$(plist "$bundle" CFBundleShortVersionString)
+  plant_all_running_instaboxes "$version"
 }
 
 recover_pending() {
@@ -1000,7 +1319,7 @@ inode=$inode" >"$PENDING/info.new"
 }
 
 archive_failed_install() {
-  local recovery; recovery=$(mktemp -d "$STATE/failed.XXXXXXXX")
+  local recovery; recovery=$(mktemp -d "$STAGE_ROOT/failed.XXXXXXXX")
   mv "$PENDING" "$recovery/bundle"
   say "kept the failed app and pre-update database backup at $recovery/bundle"
   if [[ "$(kv "$STAGED/info" version)" == "$(kv "$recovery/bundle/info" version)" ]]; then
@@ -1028,6 +1347,7 @@ restore_previous() {
 }
 
 cmd_rollback() {
+  require_local_stage_root
   app_running && die "quit Tess or T3 Code (Nightly) (Cmd+Q) first, then run 'tess-ship rollback' from Terminal."
   take_lock
   local inode; inode=$(kv "$PENDING/info" inode)
@@ -1038,8 +1358,45 @@ cmd_rollback() {
     restore_previous "$PENDING" reopen
   else
     recover_pending
-    restore_previous "$STATE/previous" reopen
+    restore_previous "$PREVIOUS" reopen
   fi
+}
+
+# Local branches whose newest commit main does not have is over 24h old, oldest first.
+# Prints "<ts>\t<branch>\t<subject>". --cherry-pick decides "does not have": a commit main
+# already carries under another SHA does not count.
+unshipped_branches() {
+  local cutoff=$(( $(date +%s) - 86400 ))
+  local branch best_ts best_subject line ahead
+  local -a rows=()
+  for branch in "${(@f)$(git_main for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null || true)}"; do
+    [[ -n "$branch" && "$branch" != main ]] || continue
+    # Cheap filter first: nothing ahead of main means nothing to report.
+    ahead=$(git_main rev-list --count "refs/heads/main..refs/heads/$branch" 2>/dev/null || print 0)
+    # Over 200 commits ahead is an upstream snapshot, not a fix, and slow to compare.
+    (( ahead > 0 && ahead <= 200 )) || continue
+    line=$(git_main log -1 --right-only --cherry-pick --no-merges --format=%ct$'\t'%s "refs/heads/main...refs/heads/$branch" 2>/dev/null || true)
+    best_ts=${line%%$'\t'*}; best_subject=${line#*$'\t'}
+    [[ "$best_ts" == <-> ]] || continue
+    (( best_ts > 0 && best_ts <= cutoff )) || continue
+    rows+=("$best_ts"$'\t'"$branch"$'\t'"$best_subject")
+  done
+  (( ${#rows[@]} )) || return 0
+  print -rl -- "${rows[@]}" | sort -t $'\t' -k1,1n
+}
+
+cmd_unshipped() {
+  local list; list=$(unshipped_branches || true)
+  mkdir -p "$STATE" && print -r -- "$list" >"$STATE/unshipped"
+  if [[ -z "$list" ]]; then
+    say "no local branch has sat unshipped for over a day."
+    return 0
+  fi
+  say "local branches with work main does not have, newest commit over 24h old:"
+  local ts branch subject
+  while IFS=$'\t' read -r ts branch subject; do
+    print -r -- "  $branch  $subject"
+  done <<< "$list"
 }
 
 cmd_status() {
@@ -1052,6 +1409,10 @@ cmd_status() {
     say "pending installation: $(kv "$PENDING/info" version) (tess-ship recover after a healthy start, or tess-ship rollback while closed)"
   fi
   if [[ -f "$STATE/hold" ]]; then say "hold:   updates are on hold (tess-ship resume)"; fi
+  if [[ -f "$INSTABOX_MARKER" ]]; then
+    local planted_for; planted_for="$(/usr/bin/head -n 1 "$INSTABOX_MARKER" 2>/dev/null | /usr/bin/tr -d ' \t\r\n' || true)"
+    [[ -n "$planted_for" ]] && say "instabox: plants scheduled for $planted_for (tess-ship instabox to plant now; log $INSTABOX_LOG)"
+  fi
   local refused; refused=$(refused_version)
   [[ -n "$refused" ]] &&
     say "refused: $refused failed its launch check $(kv "$FAILED_ATTEMPTS" attempts) times (tess-ship resume to try again)"
@@ -1074,6 +1435,17 @@ cmd_status() {
   if [[ -n "$installed_c" ]]; then
     local pending; pending=$(git_main log --format='  %h %s' "$installed_c..refs/heads/main" 2>/dev/null || true)
     [[ -n "$pending" ]] && { say "on main, not in the app yet:"; print -r -- "$pending"; }
+  fi
+  # Listing takes about a minute on this repo, so status shows the last `tess-ship unshipped`.
+  local stale=""; [[ -f "$STATE/unshipped" ]] && stale=$(<"$STATE/unshipped")
+  if [[ -n "$stale" ]]; then
+    say "unshipped branches: ${#${(@f)stale}} sitting over 24h as of $(date -r "$STATE/unshipped" '+%b %d %H:%M') (tess-ship unshipped to refresh):"
+    local s_ts s_branch s_subject shown=0
+    while IFS=$'\t' read -r s_ts s_branch s_subject; do
+      (( shown < 3 )) || break
+      print -r -- "  $s_branch  $s_subject"
+      shown=$((shown + 1))
+    done <<< "$stale"
   fi
   local run; run=$(gh run list -R "$GH_REPO" --workflow fork-release.yml -L 1 \
     --json status,conclusion,createdAt -q '.[0] | "\(.status) \(.conclusion // "-") \(.createdAt)"' 2>/dev/null || true)
@@ -1108,6 +1480,15 @@ rm -f "$2"
 }
 
 render_plist() { # $1=path to write
+  local stage_env=""
+  if [[ "$STAGE_ROOT" != "$STATE" ]]; then
+    stage_env="  <key>EnvironmentVariables</key>
+  <dict>
+    <key>TESS_SHIP_STAGE_ROOT</key>
+    <string>$STAGE_ROOT</string>
+  </dict>
+"
+  fi
   cat >"$1" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -1131,7 +1512,7 @@ render_plist() { # $1=path to write
   <string>Background</string>
   <key>LowPriorityIO</key>
   <true/>
-  <key>StandardOutPath</key>
+${stage_env}  <key>StandardOutPath</key>
   <string>$STATE/tess-ship-check.log</string>
   <key>StandardErrorPath</key>
   <string>$STATE/tess-ship-check.log</string>
@@ -1141,6 +1522,7 @@ PLIST
 }
 
 cmd_setup() {
+  require_local_stage_root
   mkdir -p "$STATE" "${PLIST:h}"
   install_self
   ensure_signing_identity
@@ -1160,19 +1542,22 @@ main() {
     release) cmd_release "$@" ;;
     check) cmd_check ;;
     status) cmd_status ;;
+    unshipped) cmd_unshipped ;;
     install) cmd_install "$@" ;;
     recover) take_lock; recover_pending ;;
     rollback) cmd_rollback ;;
     hold) cmd_hold ;;
     resume) cmd_resume ;;
     setup) cmd_setup ;;
+    instabox) cmd_instabox "$@" ;;
+    _plant-instaboxes) plant_all_running_instaboxes "${1:-}" ;;
     _wait-and-install)
       take_lock wait
       [[ $# == 3 && "$(cat "$STATE/waiter.pid" 2>/dev/null || true)" == "$$" ]] || return 1
       release_lock
       cmd_wait_and_install "$@"
       ;;
-    *) die "unknown command '$cmd'. Commands: merge <branch>, sync, release [--retry], check, status, install, recover, rollback, hold, resume, setup" ;;
+    *) die "unknown command '$cmd'. Commands: merge <branch>, sync, release [--retry], check, status, unshipped, install, recover, rollback, hold, resume, setup, instabox [sandbox]" ;;
   esac
 }
 

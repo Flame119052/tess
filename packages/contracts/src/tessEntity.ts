@@ -4,6 +4,7 @@ import { EnvironmentId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { IdentityDeviceIdentity, IdentityDeviceOperation } from "./identity.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { PeerLink, PeerLinkCreateInput } from "./peerLink.ts";
+import { ProviderInstanceConfigMap } from "./providerInstance.ts";
 import { SpeechModelUnloadTimeout } from "./speech.ts";
 import {
   EnvironmentTtsSynthesizeRequest,
@@ -712,6 +713,15 @@ export const TessEntityPortableSettings = Schema.Struct({
   ttsRate: TtsRate,
   ttsDirectionEnabled: Schema.optionalKey(Schema.Boolean),
   ttsModelUnloadTimeout: SpeechModelUnloadTimeout,
+  /**
+   * Provider instances that may follow the host. Refresh tokens, cookies and
+   * keychain entries are already removed. Absent on older snapshots.
+   */
+  providerInstances: Schema.optionalKey(ProviderInstanceConfigMap),
+  /** Instance ids whose credentials stay on the host, so this machine signs in itself. */
+  providerSignInOnThisMachine: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The sentence shown beside those instances. */
+  providerSignInLabel: Schema.optionalKey(Schema.String),
 });
 export type TessEntityPortableSettings = typeof TessEntityPortableSettings.Type;
 

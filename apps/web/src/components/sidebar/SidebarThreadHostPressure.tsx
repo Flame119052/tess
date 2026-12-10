@@ -4,11 +4,16 @@ import {
   type ThreadId,
   hostPressureCulprit,
   hostPressureRanking,
+  loadGuardHeldRun,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { TriangleAlertIcon } from "lucide-react";
+import { HourglassIcon, TriangleAlertIcon } from "lucide-react";
 
-import { environmentHostPressureAtom, environmentPresentations } from "../../state/presentation";
+import {
+  environmentHostPressureAtom,
+  environmentLoadGuardAtom,
+  environmentPresentations,
+} from "../../state/presentation";
 import { hostPressureAgentUsage } from "./SidebarHostPressureWarning";
 
 /** Selects primitives and the server's own agent object, so only culprit rows re-render. */
@@ -60,5 +65,26 @@ export function SidebarThreadHostPressureLine(props: {
       <TriangleAlertIcon aria-hidden className="mt-0.5 size-3 shrink-0 stroke-current" />
       <div className="min-w-0 flex-1 wrap-break-word">{note}</div>
     </div>
+  );
+}
+
+/** Marks a thread whose run waits because the machine is too busy to start it. */
+export function SidebarThreadQueuedIcon(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}) {
+  const gt = useGT();
+  const queued = useAtomValue(
+    environmentLoadGuardAtom,
+    (states) => loadGuardHeldRun(states.get(props.environmentId), props.threadId) !== undefined,
+  );
+  if (!queued) return null;
+  return (
+    <HourglassIcon
+      role="img"
+      aria-label={gt`Queued: this machine is busy`}
+      data-testid={`sidebar-load-guard-${props.threadId}`}
+      className="size-3 shrink-0 text-warning-foreground"
+    />
   );
 }

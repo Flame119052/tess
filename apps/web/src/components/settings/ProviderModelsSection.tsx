@@ -2,6 +2,7 @@ import { ArrowDownIcon, ArrowUpIcon, PencilIcon, PlusIcon, StarIcon, XIcon } fro
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { memo, useEffect, useRef, useState } from "react";
 import {
+  OPENDESIGN_DRIVER_KIND,
   ProviderDriverKind,
   type ProviderInstanceId,
   type ServerProviderModel,
@@ -206,9 +207,11 @@ export function ProviderModelsSection({
   const builtInModels = models.filter((model) => !model.isCustom);
   const allBuiltInModelsHidden =
     builtInModels.length > 0 && builtInModels.every((model) => hiddenModels.includes(model.slug));
+  const canAddCustomModel =
+    canManageCustomModels && driverKind !== "antigravity" && driverKind !== OPENDESIGN_DRIVER_KIND;
 
   const handleAdd = async () => {
-    if (!canManageCustomModels || driverKind === "antigravity" || isSaving) return;
+    if (!canAddCustomModel || isSaving) return;
     const normalized = normalizeCustomModelSlug(input);
     if (!normalized) {
       setError(gt`Enter a model name.`);
@@ -476,7 +479,7 @@ export function ProviderModelsSection({
         })}
       </div>
 
-      {driverKind === "antigravity" || !canManageCustomModels ? null : isAdding ? (
+      {!canAddCustomModel ? null : isAdding ? (
         <div className="mt-3 flex flex-col gap-2 sm:flex-row">
           <Input
             id={`provider-instance-${instanceId}-custom-model`}

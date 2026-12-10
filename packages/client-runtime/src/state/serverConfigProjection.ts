@@ -1,4 +1,5 @@
 import {
+  isIdleLoadGuardState,
   worstHostPressureLevel,
   applyServerProviderDeltas,
   expandCompactServerConfig,
@@ -23,7 +24,8 @@ export function withoutEnvironmentThemes(config: ServerConfig): ServerConfig {
   if (
     config.environmentThemes === undefined &&
     config.usageLimitSources === undefined &&
-    config.hostPressure === undefined
+    config.hostPressure === undefined &&
+    config.loadGuard === undefined
   ) {
     return config;
   }
@@ -31,6 +33,7 @@ export function withoutEnvironmentThemes(config: ServerConfig): ServerConfig {
     environmentThemes: _themes,
     usageLimitSources: _sources,
     hostPressure: _pressure,
+    loadGuard: _loadGuard,
     ...rest
   } = config;
   return rest;
@@ -155,6 +158,11 @@ export function applyServerConfigProjection(
         heldPressure !== undefined && event.config.environment.capabilities.hostPressure === true
           ? heldPressure
           : undefined;
+      const heldLoadGuard = Option.isSome(current) ? current.value.config.loadGuard : undefined;
+      const carriedLoadGuard =
+        heldLoadGuard !== undefined && event.config.environment.capabilities.loadGuard === true
+          ? heldLoadGuard
+          : undefined;
       const config: ServerConfig = {
         ...event.config,
         providers: withHeldProviderCatalogs(
@@ -164,6 +172,7 @@ export function applyServerConfigProjection(
         ...(carriedThemes === undefined ? {} : { environmentThemes: carriedThemes }),
         ...(carriedSources === undefined ? {} : { usageLimitSources: carriedSources }),
         ...(carriedPressure === undefined ? {} : { hostPressure: carriedPressure }),
+        ...(carriedLoadGuard === undefined ? {} : { loadGuard: carriedLoadGuard }),
       };
       return Option.some({
         // Every reconnect re-sends the whole config, usually unchanged apart from timestamps.
@@ -235,6 +244,19 @@ export function applyServerConfigProjection(
                 ...config,
                 hostPressure: reuseUnchanged(projection.config.hostPressure, event.payload),
               },
+          latestEvent: event,
+          source: "live",
+        });
+      });
+    case "loadGuardUpdated":
+      return Option.flatMap(current, (projection) => {
+        const idle = isIdleLoadGuardState(event.payload);
+        if (idle && projection.config.loadGuard === undefined) return current;
+        const { loadGuard: _previous, ...config } = projection.config;
+        return Option.some({
+          config: idle
+            ? config
+            : { ...config, loadGuard: reuseUnchanged(projection.config.loadGuard, event.payload) },
           latestEvent: event,
           source: "live",
         });

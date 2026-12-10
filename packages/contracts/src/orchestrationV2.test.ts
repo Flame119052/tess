@@ -20,8 +20,10 @@ import {
   OrchestrationV2RpcSchemas,
   OrchestrationV2ShellStreamItem,
   OrchestrationV2ThreadHistoryPage,
+  OrchestrationV2ThreadProjectionJson,
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemJson,
+  messageIsAgentWork,
   withMessageSenderNote,
 } from "./orchestrationV2.ts";
 
@@ -601,6 +603,44 @@ describe("repositoryRewindCheckpoint", () => {
   });
 });
 
+describe("thread projection subagents", () => {
+  const at = DateTime.formatIso(now);
+  const subagent = (id: string, completionWake: string) => ({
+    id,
+    threadId: "thread-1",
+    runId: null,
+    parentNodeId: "node-1",
+    origin: "app_owned",
+    createdBy: "agent",
+    driver: "codex",
+    providerInstanceId: "codex",
+    providerThreadId: null,
+    childThreadId: null,
+    nativeTaskRef: null,
+    prompt: "task",
+    title: null,
+    model: null,
+    completionWake,
+    status: "cancelled",
+    result: null,
+    startedAt: null,
+    completedAt: null,
+    updatedAt: at,
+  });
+
+  it("drops a subagent record with an unknown field value instead of failing the thread", () => {
+    const decodeSubagents = Schema.decodeUnknownSync(
+      OrchestrationV2ThreadProjectionJson.fields.subagents,
+    );
+    const decoded = decodeSubagents([
+      subagent("node-good", "always"),
+      subagent("node-future", "sometimes"),
+      subagent("node-also-good", "never"),
+    ]);
+    expect(decoded.map((record) => record.id)).toEqual(["node-good", "node-also-good"]);
+  });
+});
+
 describe("withMessageSenderNote", () => {
   const thread = {
     createdBy: "agent",
@@ -643,5 +683,39 @@ describe("withMessageSenderNote", () => {
     [{ createdBy: "user", creationSource: "web" }, "Hi", "Hi"],
   ] as const)("labels %j's message %j for the provider", (message, text, expected) => {
     expect(withMessageSenderNote(message, text)).toBe(expected);
+  });
+});
+
+describe("messageIsAgentWork", () => {
+  it("counts a user's line in an agent's thread as the user's work", () => {
+    expect(messageIsAgentWork({ createdBy: "user", creationSource: "web" })).toBe(false);
+  });
+
+  it("counts an agent line in the user's own thread as agent work", () => {
+    expect(messageIsAgentWork({ createdBy: "agent", creationSource: "web" })).toBe(true);
+  });
+
+  it.each([
+    [{ createdBy: "user", creationSource: "web", senderThreadId: ThreadId.make("t") }],
+    [
+      {
+        createdBy: "user",
+        creationSource: "web",
+        linkedSender: {
+          threadId: ThreadId.make("t"),
+          environmentId: EnvironmentId.make("e"),
+          title: "Researcher",
+        },
+      },
+    ],
+    [
+      {
+        createdBy: "user",
+        creationSource: "web",
+        scheduledTaskId: ScheduledTaskId.make("task"),
+      },
+    ],
+  ] as const)("counts %j as agent work whatever it claims", (message) => {
+    expect(messageIsAgentWork(message)).toBe(true);
   });
 });

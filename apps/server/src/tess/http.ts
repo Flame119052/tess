@@ -284,6 +284,7 @@ import * as TessPrivacyService from "./TessPrivacyService.ts";
 import * as TessEntityAuthServiceModule from "./entity/TessEntityAuthService.ts";
 import * as TessEntityServiceModule from "./entity/TessEntityService.ts";
 import * as TessEntityTransportModule from "./entity/TessEntityTransport.ts";
+import * as GitHubAppBroker from "../github/GitHubAppBroker.ts";
 import * as TessMachineSetupServiceModule from "./TessMachineSetupService.ts";
 import * as TessModelClient from "./TessModelClient.ts";
 import * as TtsService from "../speech/TtsService.ts";
@@ -2321,6 +2322,7 @@ const entityHostApprovalRoute = (
       if (body === undefined) return invalidBody("invalid_request");
       const machineSetup = yield* TessMachineSetupServiceModule.TessMachineSetupService;
       const transport = yield* TessEntityTransportModule.TessEntityTransport;
+      const githubApp = yield* GitHubAppBroker.GitHubAppBroker;
       const status = yield* entity.getStatus;
       const target = status.hosts.find((host) => host.hostId === body.hostId);
       if (target === undefined) {
@@ -2342,7 +2344,22 @@ const entityHostApprovalRoute = (
       return yield* setupEffect.pipe(
         Effect.flatMap((setup) => {
           const host = { ...target, machineSetup: setup };
-          return entity.registerHost(host).pipe(Effect.as({ host }));
+          const environmentId = host.environmentId;
+          return entity.registerHost(host).pipe(
+            Effect.tap(() =>
+              environmentId === null
+                ? Effect.void
+                : (approved
+                    ? githubApp.allow(environmentId)
+                    : githubApp.revoke(environmentId)
+                  ).pipe(
+                    Effect.catch(() =>
+                      Effect.logWarning("The GitHub App grant for this machine was not updated."),
+                    ),
+                  ),
+            ),
+            Effect.as({ host }),
+          );
         }),
         Effect.map((response) => HttpServerResponse.jsonUnsafe(response, { headers: NO_STORE })),
         Effect.catch((error) => {
@@ -2811,7 +2828,9 @@ const entityTailscalePairRoute = (
         const resolved = yield* links.resolve(probe.descriptor.environmentId).pipe(Effect.option);
         if (Option.isNone(resolved)) {
           if (createdForwardLink) {
-            yield* links.unlink(probe.descriptor.environmentId).pipe(Effect.ignore);
+            yield* links
+              .unlink(probe.descriptor.environmentId, { recordRemoval: false })
+              .pipe(Effect.ignore);
           }
           return HttpServerResponse.jsonUnsafe(
             {
@@ -2824,7 +2843,9 @@ const entityTailscalePairRoute = (
         }
         const client = yield* HttpClient.HttpClient;
         const rollbackForwardLink = createdForwardLink
-          ? links.unlink(probe.descriptor.environmentId).pipe(Effect.ignore)
+          ? links
+              .unlink(probe.descriptor.environmentId, { recordRemoval: false })
+              .pipe(Effect.ignore)
           : Effect.void;
         const reverseUrls = yield* localReversePairingUrls.pipe(Effect.orElseSucceed(() => []));
         const auth = yield* EnvironmentAuth.EnvironmentAuth;
@@ -3712,9 +3733,15 @@ const entityPeerEnrollDeviceRoute = (
         return refusal(403, "peer_environment_mismatch");
       }
       const status = yield* entity.getStatus;
+      // A peer may refresh its own key after it is already linked. It may not
+      // enroll a key for this machine, or for some other host.
       if (
+        body.environmentId === status.localHostId ||
         status.hosts.some(
-          (host) => host.environmentId === body.environmentId || host.hostId === body.environmentId,
+          (host) =>
+            (host.environmentId === body.environmentId || host.hostId === body.environmentId) &&
+            host.environmentId !== session.peerEnvironmentId &&
+            host.hostId !== session.peerEnvironmentId,
         )
       ) {
         return refusal(403, "local_pairing_required");

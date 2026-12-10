@@ -41,6 +41,7 @@ const { values } = NodeUtil.parseArgs({
     feedback: { type: "string", default: "0,0" },
     rerank: { type: "string", default: "0" },
     reader: { type: "string", default: "v1" },
+    categories: { type: "string", default: "" },
     arms: { type: "string", default: "fts,hybrid,oracle" },
     k: { type: "string", default: "10" },
     concurrency: { type: "string", default: "4" },
@@ -154,12 +155,23 @@ const questions = samples
       .filter((q) => q.category in CATEGORY && q.answer !== undefined)
       .map((q) => ({ ...q, sample: s.sample_id })),
   );
-const subset = Object.keys(CATEGORY).flatMap((c) =>
-  questions
-    .filter((q) => q.category === Number(c))
-    .toSorted((a, b) => hash(a.sample + a.question).localeCompare(hash(b.sample + b.question)))
-    .slice(0, Number(values["per-category"])),
+const categoryNumber = (name: string) => {
+  if (/^\d+$/.test(name)) return Number(name);
+  const found = Object.entries(CATEGORY).find(([, label]) => label === name);
+  if (!found) throw new Error(`Unknown LoCoMo category: ${name}`);
+  return Number(found[0]);
+};
+const wantedCategories = new Set(
+  (values.categories ? values.categories.split(",") : Object.keys(CATEGORY)).map(categoryNumber),
 );
+const subset = Object.keys(CATEGORY)
+  .filter((c) => wantedCategories.has(Number(c)))
+  .flatMap((c) =>
+    questions
+      .filter((q) => q.category === Number(c))
+      .toSorted((a, b) => hash(a.sample + a.question).localeCompare(hash(b.sample + b.question)))
+      .slice(0, Number(values["per-category"])),
+  );
 console.error(`LoCoMo subset: ${subset.length} questions`);
 
 const embedder = await TessEmbedder.load("/Volumes/DellSSD/tess-models/bge-small-en-v1.5");
@@ -219,7 +231,7 @@ try {
           today: conv.today,
           memories: tops[arm]!,
           usage,
-          reader: values.reader === "v2" ? "v2" : "v1",
+          reader: values.reader === "v3" ? "v3" : values.reader === "v2" ? "v2" : "v1",
         });
         grading.push(
           judgeAnswer(

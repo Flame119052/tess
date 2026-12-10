@@ -25,6 +25,23 @@ A [peer link](../../apps/server/src/peer/PeerLinks.ts) lets one environment's ag
 by signing in to the target's `/mcp` as an ordinary OAuth client (`t3code-peer-link`). The receiving
 side lists and revokes it in Sharing & access like any other session, and owns its expiry/renewal.
 
+- **Registration alone turns nothing on.** Public peer-link registration never enables Linked
+  environments; only redeeming the pairing code for the link does, so the owner's off switch sticks.
+- **A newly linked machine is introduced to the mesh.** Linking a machine at full access offers
+  it, both ways, to every other machine linked at full access, without a pairing code per pair;
+  each receiving machine creates its link itself after its own checks (see
+  [environment auth](./04_environment-auth.md#non-standard-principals)). Both machines are
+  preflighted and both codes minted before either offer is delivered, so a refusal on either
+  side—its automatic-linking switch off, or its owner removed the other machine there—creates
+  neither link and delivers no code. Automatic links are marked with the introducing machine
+  in Connections. Unlinking a machine here also revokes the peer-link sessions it holds here,
+  and an undelivered introduction backs off, then stays visibly skipped.
+- **A host-held GitHub App brokers repository reads.** A machine the host approved may refresh
+  short-lived installation tokens for the one repository through the host's broker
+  (`/api/github-app/installation-token`, full-access peer links only—the one `mcp-client` route
+  outside `/mcp`); the app key never leaves the host. Unlinking a peer revokes its grant, so
+  relinking needs fresh approval, and an owner reset deletes the app record, its secrets, and all
+  grants.
 - **Mode ceilings always narrow.** Forwarded calls carry the calling agent's modes in
   `T3-Mode-Limit`, which the receiving `/mcp` can only intersect downward with the link's approved
   access.

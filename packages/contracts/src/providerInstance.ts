@@ -35,6 +35,7 @@ const DRIVER_KIND_LABELS: Readonly<Record<string, string>> = {
   kiro: RUNS_ON_THIS_COMPUTER,
   mistral: RUNS_ON_THIS_COMPUTER,
   muse: RUNS_ON_THIS_COMPUTER,
+  opendesign: RUNS_IN_THE_CLOUD,
   opencode: RUNS_ON_THIS_COMPUTER,
   pi: RUNS_ON_THIS_COMPUTER,
   cli_subprocess: RUNS_ON_THIS_COMPUTER,
@@ -70,6 +71,8 @@ export function runtimeDriverKindLabel(kind: string): string {
   if (words.some((word) => LOCAL_RUNTIME_WORDS.has(word))) return RUNS_ON_THIS_COMPUTER;
   return CONNECTED_APP;
 }
+
+export const OPENDESIGN_DRIVER_KIND = ProviderDriverKind.make("opendesign");
 
 export function nativeDriverForAcpRegistryAgent(agentId: unknown): "devin" | "mistral" | undefined {
   if (agentId === "devin") return "devin";

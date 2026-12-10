@@ -224,16 +224,22 @@ const STOP = new Set(
 /** Crude suffix folding so "lives"/"live" and "moved"/"move" meet; not a real stemmer. */
 const stem = (w: string) => {
   let s = w;
+  const ordinal = /^(\d+)(?:st|nd|rd|th)$/.exec(s);
+  if (ordinal) return ordinal[1]!;
   if (s.length > 4 && s.endsWith("ing")) s = s.slice(0, -3);
   else if (s.length > 3 && s.endsWith("ed")) s = s.slice(0, -2);
   else if (s.length > 3 && s.endsWith("s") && !s.endsWith("ss")) s = s.slice(0, -1);
   return s.length > 3 && s.endsWith("e") ? s.slice(0, -1) : s;
 };
-/** Distinct, stemmed lowercase words of 3+ letters that carry meaning (no stopwords). */
+/** Distinct, stemmed lowercase meaning tokens; ordinals and numbers count. */
 export function contentWords(text: string): Set<string> {
   return new Set(
     words(text)
-      .filter((w) => w.length >= 3 && !STOP.has(w))
+      .filter((w) => {
+        if (/^\d+(?:st|nd|rd|th)$/.test(w)) return true;
+        if (/^\d+$/.test(w)) return true;
+        return w.length >= 3 && !STOP.has(w);
+      })
       .map(stem),
   );
 }
@@ -378,19 +384,43 @@ export function snippet(text: string, query: string, maxBytes: number): string {
   const flat = text.replace(/\s+/g, " ").trim();
   if (Buffer.byteLength(flat) <= maxBytes) return flat;
   const q = contentWords(query);
-  const sentences = flat.split(/(?<=[.!?;])\s+/).filter(Boolean);
-  const score = (s: string) => [...contentWords(s)].filter((w) => q.has(w)).length;
-  const best = sentences.reduce((a, b) => (score(b) > score(a) ? b : a), sentences[0] ?? flat);
-  const words = best.split(" ");
-  const first = Math.max(
-    0,
-    words.findIndex((w) => [...contentWords(w)].some((x) => q.has(x))),
-  );
-  const start = Math.max(0, first - 4);
-  let out = words.slice(start).join(" ");
-  while (Buffer.byteLength(out) > maxBytes - 3 && out.includes(" "))
+  const words = flat.split(" ").filter(Boolean);
+  const width = Math.max(12, Math.min(40, Math.floor(maxBytes / 5)));
+  const weight = (w: string) => (/^\d+$/.test(w) ? 3 : 1);
+  const wordContent = words.map((word) => contentWords(word));
+  let start = 0;
+  let best = -1;
+  for (let at = 0; at < words.length; at++) {
+    const seen = new Set<string>();
+    let score = 0;
+    for (const contents of wordContent.slice(at, at + width))
+      for (const content of contents)
+        if (q.has(content) && !seen.has(content)) {
+          seen.add(content);
+          score += weight(content);
+        }
+    if (score > best) {
+      best = score;
+      start = at;
+    }
+  }
+  let anchor = -1;
+  let anchorWeight = -1;
+  for (let at = start; at < Math.min(words.length, start + width); at++)
+    for (const content of wordContent[at]!)
+      if (q.has(content) && weight(content) > anchorWeight) {
+        anchor = at;
+        anchorWeight = weight(content);
+      }
+  if (anchor >= 0) start = Math.max(0, anchor - 3);
+  let out = words.slice(start, start + width).join(" ");
+  const reserve = start > 0 ? 6 : 3;
+  while (Buffer.byteLength(out) > maxBytes - reserve && out.includes(" "))
     out = out.slice(0, out.lastIndexOf(" "));
-  if (Buffer.byteLength(out) > maxBytes - 3) out = out.slice(0, Math.max(0, maxBytes - 3));
+  if (Buffer.byteLength(out) > maxBytes - reserve) {
+    const bytes = Buffer.from(out).subarray(0, Math.max(0, maxBytes - reserve));
+    out = bytes.toString().replace(/\uFFFD+$/u, "");
+  }
   return `${start > 0 ? "…" : ""}${out}…`;
 }
 

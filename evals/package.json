@@ -10,6 +10,7 @@
     "pr-content": "node --env-file-if-exists=../.env pr-content/run.ts",
     "tess-memory": "node tess-memory/run.ts",
     "tess-runtime-instructions": "node tess-runtime-instructions/run.ts",
+    "tess-screen-control": "node tess-screen-control/run.ts",
     "tess-mind:embedder-parity": "node tess-mind/embedder-parity.ts",
     "tess-mind:longmemeval": "node tess-mind/longmemeval.ts",
     "tess-mind:context": "node tess-mind/context-before-after.ts",
@@ -24,7 +25,8 @@
     "tess-mind:locomo": "node tess-mind/locomo.ts",
     "tess-mind:judge-agreement": "node tess-mind/judge-agreement.ts",
     "tess-mind:mind-policy-cycle": "node tess-mind/mind-policy-cycle.ts",
-    "tess-mind:adaptive-retrieval": "node tess-mind/adaptive-retrieval.ts"
+    "tess-mind:adaptive-retrieval": "node tess-mind/adaptive-retrieval.ts",
+    "tess-mind:recall-gaps": "node tess-mind/recall-gaps.ts"
   },
   "dependencies": {
     "@effect/platform-node": "catalog:",

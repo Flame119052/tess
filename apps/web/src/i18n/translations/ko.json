@@ -5266,6 +5266,11 @@
   "8d4299c18369f2e4": "이 계정에는 구독 한도가 없습니다.",
   "b44af9ec1c794684": "한도를 읽을 수 없습니다.",
   "7f885e0e9626b3d2": "보고된 한도가 없습니다.",
+  "12cfe90504e54c45": "이 에이전트에 로그인하면 사용량 한도를 확인할 수 있습니다.",
+  "f67e3456378d8df2": "Agent is unavailable on this environment.",
+  "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
+  "a09e365251e9cc30": "이 에이전트의 로그인 상태를 확인할 수 없습니다.",
+  "e67a0002ce22b987": "No subscription usage source is available.",
   "0c6e1cc420310b66": [
     ["source"],
     ": Codex, Claude, Grok 계정이 없습니다. 건너뜀: ",
@@ -6569,21 +6574,21 @@
   "26bf77d2b13d0822": "An agent is asking to continue with:",
   "4579da7510708540": "Use the camera or Touch ID prompt on this machine, or cancel the sensitive action.",
   "0e79b7a6508a6286": "그다음",
-  "363b9991fa23d36b": [
-    "이미 ",
+  "05e6c27e153db33a": [
+    "Skip the install if you already have ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "tess"
     },
-    "이(가) 있다면 설치를 건너뛰세요. 설치 후",
+    ". If",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "tess"
     },
-    "을(를) 찾을 수 없으면 설치 프로그램이 알려 주는 폴더를 PATH에 추가하세요."
+    " is not found after installing, add the folder the installer names to your PATH."
   ],
   "ba27e7c4e7a7e907": "단축키 파일을 열 수 없습니다",
   "36c667ef3056f8c7": "파일을 여는 중 알 수 없는 오류가 발생했습니다.",
@@ -8455,15 +8460,15 @@
   ],
   "c54cc9c75db9dc58": "방금 시작한 로그인만 승인하세요.",
   "e9f4b93c4ec30453": "로그인 코드",
-  "544f92ca22b720e3": [
-    "다른 앱에서 Tess 사용(MCP), 설정 → 공유 및 액세스, 또는 이 머신의",
+  "b4ade0df96e11fda": [
+    "Get one from Use Tess in another app (MCP), Settings → Sharing & access, or",
     " ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3 auth pairing create"
+      "c": "tess auth pairing create"
     },
-    "에서 받으세요."
+    " on this machine."
   ],
   "49e3cf16b3ac3e5f": "액세스",
   "9699d255b374e215": "허용할 작업",
@@ -9113,6 +9118,27 @@
     "…"
   ],
   "c3e8cd9bf44e2f43": "이전에 읽은 내용을 표시하고 있습니다.",
+  "54bf8984820f05c0": "Memory is running low. It starts when the load drops.",
+  "5519d23f35cafe68": ["Memory: ", ["reading"], " free. It starts when the load drops."],
+  "6427453a7f3afea6": "This machine is swapping memory to disk. It starts when the load drops.",
+  "461c2b345aa2bb21": [
+    "Swapping memory to disk at ",
+    ["reading"],
+    " a minute. It starts when the load drops."
+  ],
+  "fdac169160b6bbef": "The processor is busy. It starts when the load drops.",
+  "7a2cbd049f4d8366": [
+    "Processor load: ",
+    ["reading"],
+    " per core. It starts when the load drops."
+  ],
+  "2737a0ca3e5805bf": "The disk is busy. It starts when the load drops.",
+  "be258efc83b0ebfe": "Tess is slow to respond. It starts when the load drops.",
+  "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up.",
+  "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
+  "977cfc4547402d7d": "Queued: this machine is busy",
+  "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
+  "2eeb2777b4b59949": "Start now anyway",
   "40feda290b02e463": ["언어: ", ["language"]],
   "851e344cd1d660bb": "줄 바꿈 끄기",
   "7680872380257a67": "줄 바꿈",
@@ -11884,34 +11910,35 @@
     "을(를) 실행하세요."
   ],
   "9d9b9624c7bd95df": "기타 폴더",
-  "cf0f6af764c149e2": [
+  "e77cb19a8d3ac2d6": [
+    "Added to ",
     {
       "i": 1,
       "v": "v"
     },
-    "에 추가했습니다.",
+    ". Open a new terminal to use",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "tess"
     },
-    "을(를) 사용하려면 새 터미널을 여세요."
+    "."
   ],
-  "aa11fcec9c893353": [
-    "어느 터미널에서나 ",
+  "86aba9809882b952": [
+    "Use ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "tess"
     },
-    "을(를) 사용합니다.",
+    " from any terminal. Adds one line to",
     " ",
     {
       "i": 2,
       "v": "v"
     },
-    "에 한 줄을 추가합니다."
+    "."
   ],
   "f5d986fad54b4670": "PATH에 추가",
   "7f5a37821edc1814": "허용됨",
@@ -14096,9 +14123,10 @@
   "5cfe84c84ebab779": [["environment"], "에 연결"],
   "92d06a062c5b5236": "환경 추가",
   "57523972fdd8efe5": "Tailscale 이름 같은 다른 주소로 이 머신을 다시 페어링하세요. 두 번째 머신을 추가하는 대신 기존 경로에 합쳐집니다.",
-  "063bcb497a48e505": [
+  "c4b041dd08648d87": [
+    "Create a pairing code on ",
     ["environment"],
-    "의 설정 → 공유 및 액세스에서 또는 `t3 auth pairing create`로 페어링 코드를 만든 다음 여기에 입력하세요."
+    ", in its Settings → Sharing & access or with `tess auth pairing create`, and enter it here."
   ],
   "b8202934a70c3f04": "이 클라이언트에 다른 환경을 페어링합니다.",
   "6376c778fad07067": "백엔드 호스트와 페어링 코드를 입력하세요.",
@@ -15844,6 +15872,7 @@
   "d15c3375b72fa1de": "폴더 스레드를 두 줄로 표시합니다. 제목 아래에 모양 설정에서 사이드바 스레드 카드에 배치한 항목이 표시됩니다.",
   "6601877529f4e924": "두 줄 폴더 행",
   "1c1929d5704758d3": "연결된 환경",
+  "268aca356c4cef5b": "자동 연결",
   "2b79b5731f000114": "Run multi-step workflows from files in the workflows folder of this server's Tess home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again.",
   "b43641ed4dc3539a": "워크플로",
   "1740c3938dd7faa9": "각 워크플로가 기록에 보관하는 건너뛴 실행 수입니다. 오래된 건너뛴 실행은 삭제되며, 무언가를 수행한 실행은 항상 보관됩니다.",
@@ -15867,6 +15896,7 @@
     },
     "에서 연결하세요. 꺼져 있으면 링크를 통해 새 작업이 시작되지 않으며, 실행 중인 작업은 끝까지 진행됩니다."
   ],
+  "31ec8e0e41e443d0": "여기서 전체 액세스로 연결된 새 컴퓨터는 다른 연결된 컴퓨터에 소개되어 양방향으로 연결됩니다. 제거된 컴퓨터는 제거된 상태를 유지합니다. 자동 연결은 '연결'에 표시됩니다.",
   "d37e456cbbb4a3a8": [
     "기기 패널이",
     " ",
@@ -15966,6 +15996,7 @@
   "6ae265d3fb660da8": "연결된 환경을 불러올 수 없습니다",
   "0b6c86f601844b68": "연결된 환경 없음",
   "1182325437a0fd2b": "VPS처럼 Tess를 실행하는 다른 머신을 연결하면 이곳의 에이전트가 그곳에서 스레드를 시작하고 조작할 수 있습니다.",
+  "afd561149aa29e82": [" · ", ["label"], "을(를) 통해 자동 연결됨"],
   "193ef0f7d070bed2": [["via"], "에서 ", ["target"], "의 페어링 코드를 가져오지 못했습니다"],
   "bd3cdefd7c725f7f": "대신 해당 주소와 그곳에서 받은 페어링 코드를 입력하세요.",
   "0e731b3862330fb5": "환경을 연결할 수 없습니다",
@@ -15979,7 +16010,7 @@
     ["target"],
     "에 전체 액세스로 연결되어 있어 페어링 코드를 가져옵니다. 붙여 넣을 코드가 없습니다."
   ],
-  "d7417ba9f3a49bf5": "그곳의 공유 및 액세스 또는 t3 pair에서",
+  "34e92c4d75084b46": "From Sharing & access there, or tess pair",
   "6cb06b0b48367329": [["target"], "에서 ", ["source"], "(으)로도 반대 방향 연결"],
   "0af6c0790a164197": [
     "그러면 ",
@@ -15988,11 +16019,13 @@
     ["source"],
     "에서 작업할 수 있습니다."
   ],
-  "390b19792f7b1601": [
+  "510916c4a20ea9b2": [
     ["label"],
     "을(를) 잊을까요? 여기의 에이전트는 그곳에서 더 이상 작업하지 않으며, ",
     ["label"],
-    "이(가) 응답하면 그곳의 세션도 종료됩니다."
+    "이(가) 응답하면 그곳의 세션도 종료되고, ",
+    ["label"],
+    "의 이곳 세션도 취소됩니다."
   ],
   "0c2beb684fd0c722": [["label"], "이(가) 응답하지 않았습니다"],
   "1ae071eea1b439ff": [
@@ -16015,6 +16048,29 @@
   "7cbf6648fc51999c": "부하 자동 분산",
   "0437f14dc850d81d": [["environment"], " 부하 기본 설정"],
   "a49a651079f9664d": "공유 프로젝트의 새 스레드는 각 머신의 기본 설정을 반영해 CPU와 메모리 여유가 가장 많은 머신에서 시작됩니다.",
+  "a5c510be6394cee8": "All threads",
+  "15321a8c1731a4b4": "Only work an agent started",
+  "c0a89b2c5f508fc0": "When it is struggling",
+  "e006ec16b44c30b6": "As soon as it is busy",
+  "6ad40238f898dc1a": "When this machine runs short of memory, disk space, or processing power, new work waits in a queue instead of making it unresponsive. Running turns keep going, and queued work starts by itself, oldest first, once the load drops. Each queued item has a Start now anyway button. Swap, event-loop stalls and disk I/O always count unless this is off.",
+  "df6fe675fe428caf": "Reset queueing when busy to default",
+  "383893dcdb09b7ec": "Queue while this machine is busy",
+  "5796fede940514cb": "Every thread waits, including a turn you start yourself.",
+  "190c681fa94b0fd7": "Turns you start yourself always start. Only work another thread started, such as a subagent or a delegated task, waits.",
+  "5ec7c0683eb75864": "What waits",
+  "3d74b7c6a3e00de1": "Struggling: only severe pressure holds work, while a machine that is merely busy lets it start one item at a time. Busy: a busy machine holds work too.",
+  "42965795bcc03e5b": "When to wait",
+  "2873c01cd5d593d5": "Free memory below this share of the machine's memory, and when macOS reports memory pressure.",
+  "4a8b949f76842048": "Memory free threshold in percent",
+  "51c3e659dc206b80": "Wait when memory is low",
+  "e5747ecd99095ec8": "Sustained processor load per core at which new work waits. Load counts disk waits too, so it is counted only while the CPUs are nearly all busy.",
+  "d180b8fe1538b87c": "Processor load per core threshold",
+  "1efb6fbc50301637": "per core",
+  "812dee02df4200b3": "Wait when the processor is busy",
+  "1dee1ee9490debc1": "Free disk space on this machine's data volume, in GiB, below which new work waits.",
+  "abb842a83a7ab3c5": "Disk free threshold in GiB",
+  "6d3356dd4a159acf": "GiB free",
+  "e37249d1a8040019": "Wait when disk space is low",
   "eee9cceb562f819c": "이 설정을 변경할 수 없습니다.",
   "2c72b6c96170cafe": "이 컴퓨터에서 에이전트를 실행합니다. 끄면 원격 환경에서만 Tess를 사용합니다.",
   "6dae9abc78e31699": "꺼져 있습니다. 에이전트는 원격 환경에서만 실행됩니다.",
@@ -16531,6 +16587,9 @@
   "1133859d617c8eea": "CLAUDE_CONFIG_DIR 경로",
   "edc61db5a86061b3": "자동 압축 기준",
   "7fd508716da071e1": "유휴 스레드 압축",
+  "54d2358efdae8e57": "모델 ID",
+  "9be73a9db98483ce": "OpenDesign Cloud에서 키를 만드세요. Tess가 이 호스트에 키를 별도로 저장합니다.",
+  "9f6e89d05220881c": "Tess가 카탈로그를 불러오지 못하면 OpenDesign Cloud의 모델 ID를 붙여넣으세요.",
   "5c23fb5b38762b09": "GCP 프로젝트",
   "fddda8ab066bb6b8": "GCP 위치",
   "ec1c7c1a84bb3b28": "ACP 소스",
@@ -17297,6 +17356,7 @@
   "c86736b89c1ab3ee": "공급자 자동 업데이트",
   "57f49234792f5ab8": "다시 시작 후 스레드 계속",
   "786cf46a0c226dc5": "백그라운드 활동",
+  "b59de11b89669d70": "Queue new work when this machine is busy",
   "ed2b58aa84b4ca1c": "에이전트 작업 중 절전 방지",
   "cdc4bd4153a3c440": "새 스레드 모드",
   "7977c8bfe083b169": "새 워크트리를 원격에서 시작",
@@ -17443,6 +17503,7 @@
   ],
   "f21837892a7c1322": "에이전트를 확인하고, 프로젝트를 가져오고, 휴대폰을 설정하세요.",
   "4caaafb5bd6e5556": "법적 고지",
+  "b5815f2164c1516e": "What this build sends, keeps on this machine, and never sends.",
   "acd5b7de79b56202": "Tess에서 사용하는 종속성, 에셋, 선택적 도구에 대한 고지입니다.",
   "e39a57514be028e9": "검토",
   "7c0512387c3a42ea": "Stable",
@@ -17470,6 +17531,7 @@
   "126a28a1ad4b2d57": "텍스트 생성 모델을 선택하려면 환경을 연결하세요.",
   "5fe5a45199fa9c07": "사용 가능한 텍스트 생성 제공자가 없습니다.",
   "99ceba64591c9257": "진단 보기",
+  "0b76f7a0ef53a5e0": "Read the note",
   "6d59e1e516e53d17": "라이선스 보기",
   "717fd012104018c8": "보관됨",
   "d797fbfe831c7e34": "모든 환경 열기",
@@ -18477,8 +18539,12 @@
   "fe254fc932eed471": "Passkey verified on Tess's active machine.",
   "83e113b0e16e6d2d": "Open Connections on the other computer, copy its pairing code, and enter it here.",
   "32859c2a2cadc814": "Tess is not answering on that computer. Install and start Tess there, then pair again.",
+  "a69ca779f96f25ab": ["Tess가 상태를 동기화하지 못했습니다. 다시 시도합니다. ", ["detail"]],
   "87afebe6643c263d": "Automatic behavior",
   "13d20e2df51e33a1": "No dedicated failover box",
+  "2e20f48aff40b8de": "투표권이 있는 머신이 두 대라면 상시 가동 머신은 혼자서 계속 쓸 수 있습니다. 다른 머신이 쓰려면 상시 가동 머신의 표가 필요합니다.",
+  "083fe854f2d4d493": "상시 가동 머신이 혼자 쓸 수 있으려면 두 머신 모두 상시 가동 머신을 확인해야 합니다.",
+  "3635c42eebe69486": "머신이 쓰려면 투표권이 있는 머신의 과반수로부터 표를 받아야 합니다. 상시 가동 머신이 복사본을 먼저 받습니다.",
   "df77f42e14e64da4": ["Last synced ", ["time"]],
   "c1ea97de9fefd04a": "Not synced yet",
   "f90ec78659bf0c6a": "Tailscale",
@@ -18674,10 +18740,10 @@
   "53b662fae4c6403b": "Left out",
   "72488841109fe435": "Context policy",
   "38f9c07ac73857a8": "Current policy",
-  "337821c2fa674ccc": {
+  "9d0789d9787107f3": {
     "t": "p",
     "i": 1,
-    "c": "Connect to your T3 Code server to see what Tess knows."
+    "c": "Connect to your Tess server to see what Tess knows."
   },
   "86f0bc0e88b26d33": {
     "t": "p",
@@ -18765,7 +18831,7 @@
   "819ce0b24280f78e": "Tombstones",
   "4259865b64c3fbef": "Tess Runtime",
   "0254eb907fd67f3a": "Runtime controls",
-  "c6ddd9a1c5a4edb5": "Connect to your T3 Code server to choose Tess's brain and connectors.",
+  "e48a3ce83f6bac30": "Connect to your Tess server to choose Tess's brain and connectors.",
   "0d58df25e4342786": "Tess could not save the brain.",
   "7208e667f6f39666": "Tess could not save the brain model.",
   "f1cc0313f1d2fe21": "Tess could not reset that role.",
@@ -18910,6 +18976,7 @@
   "cc539cf885ee7218": "Automatically read responses from your pinned Tess coordinator thread.",
   "8e46878a8161b44f": "Heavy Model Execution",
   "8caf0a0fafeb825d": "Tess’s mind",
+  "ac07584e401ef82e": "구독 CLI 채팅은 Tess의 활성 머신에서 실행됩니다. 채팅을 다른 머신에서 실행하려면 API 모델을 구성하세요.",
   "6607cb6f9840fbb6": "Where chat inference runs while this machine is Tess’s active host: here, automatically on a less-loaded approved machine, or on one named machine.",
   "01febcb9b37056a6": "Tess mind execution",
   "ad6cf6752f950049": "Voice synthesis",
@@ -19823,6 +19890,7 @@
   "c5fe746ec731243f": "접근성 a11y 화면 낭독기 nvda jaws voiceover orca 내레이터 음성 알림 소리 내어 읽기 메시지 활동 단계",
   "6a6e92b79568d715": "접근성 a11y 화면 낭독기 nvda jaws voiceover orca 내레이터 창 제목 탭 제목 alt tab 작업 표시줄 스레드 상태 순서 작업 중 승인",
   "5100b41c18d510a4": "베타 다른 머신 연결 vps 피어 에이전트 원격 작업 위임",
+  "83c9cc87e236ad2a": "자동 연결 새 컴퓨터 메쉬 소개 연결된 환경 양방향",
   "250a9fc4b7e8bbda": "베타 워크플로 workflow 지속 실행 자동화 단계 일정 webhook 폴더",
   "ad9c3407cab83d7a": "워크플로 기록 보관 삭제 오래된 건너뛴 실행 webhook workflow history retention skipped runs",
   "7e4e0b984dd8e00d": "베타 탭 자동 완성 다음 메시지 예측 Claude Codex 고스트 텍스트",
@@ -19874,6 +19942,17 @@
   "09751583c7863e14": "자동 업데이트 공급자 cli 백그라운드 codex claude cursor grok fx kiro opencode antigravity",
   "e53f6cbec5550e10": "재개 실행 중 활성 중단된 작업 다시 시작 재부팅 머신 충돌 데스크톱 업데이트 자동",
   "613eaeb9848690c9": "caffeinate 절전 방지 깨어 있기 전원 노트북 덮개 inhibit",
+  "9704c52b7b65b2ef": "load guard busy overloaded slow reconnecting pause queue wait scope all threads subagents delegated agent started",
+  "e4a556e3a348c74d": "Who the load guard waits for",
+  "641e81c1580eab39": "load guard all threads agent started subagents delegated user turn scope",
+  "031e51e64e7d8caa": "How busy the machine must be to wait",
+  "1e750dd27719c6bf": "load guard struggling busy elevated severe sensitivity pause threshold",
+  "4d3a8fd485b9b961": "Memory threshold for queueing",
+  "06b913877cb1509c": "load guard memory free percent threshold queue wait",
+  "ea4bed5a4c75da9d": "Processor load threshold for queueing",
+  "e782eebe65c6b644": "load guard cpu load average per core threshold queue wait",
+  "d9691328d43afe16": "Disk space threshold for queueing",
+  "8ec366f326aa497d": "load guard disk free space gib threshold queue wait",
   "97da9f198299a802": "균형 성능 배터리 절약 고급 git 가져오기 제공자 상태 새로 고침 호스트 전원 모니터 유휴 정책",
   "2daed4667c7dad3b": "기본 작업 영역 모드 초안 로컬 워크트리",
   "bc2c491bd598d957": "하위 모듈",
@@ -19899,6 +19978,10 @@
   "52cc0414cbdbfbcf": "온보딩 설정 첫 실행 시작하기 에이전트 프로젝트 가져오기",
   "4a235d1b7925d25e": "OTel OTLP 원격 분석 내보내기 엔드포인트 로그 추적 메트릭 Grafana",
   "ed563ada609c0b4a": "로그 추적 프로세스 리소스 기록 실패 스팬 cpu 메모리",
+  "013ab3168fd052cc": "Data and privacy",
+  "1f77516cd74270df": "what this build sends",
+  "b306494eb721f76c": "privacy note",
+  "7e6ec6841fe9860b": "telemetry",
   "5201b8c26ff58c79": "키보드 단축키 핫키 명령 바인딩 json",
   "fd99201d73f2bd1d": "창 캡처 스크린샷",
   "e3a45cb8f4591ace": "앱 텍스트 포함",
@@ -20796,7 +20879,6 @@
   "74860643820a198d": "일부 환경의 가격을 사용할 수 없습니다.",
   "15ff0de995d2f414": "사용자 지정 가격이나 매핑이 없습니다. 설정하려면 행을 추가하세요.",
   "abad34cbe8236a3d": "새 모델 ID",
-  "54d2358efdae8e57": "모델 ID",
   "edbb6302eec8dfd6": [["model"], "을(를) 모델에 매핑"],
   "c36548f319d7bfff": "새 모델",
   "734122215c56149a": [["model"], "의 ", ["field"], " 가격"],
@@ -21480,10 +21562,5 @@
   "8a7fde7c3ead39fc": "검토 가이드 준비됨",
   "6d7f7e9d1c304fbf": "검토 가이드 실패",
   "3c0251c48f1b09b1": "가이드 열기",
-  "f105ebba00bd4f07": "검토 가이드를 시작할 수 없습니다",
-  "a69ca779f96f25ab": ["Tess가 상태를 동기화하지 못했습니다. 다시 시도합니다. ", ["detail"]],
-  "2e20f48aff40b8de": "투표권이 있는 머신이 두 대라면 상시 가동 머신은 혼자서 계속 쓸 수 있습니다. 다른 머신이 쓰려면 상시 가동 머신의 표가 필요합니다.",
-  "083fe854f2d4d493": "상시 가동 머신이 혼자 쓸 수 있으려면 두 머신 모두 상시 가동 머신을 확인해야 합니다.",
-  "3635c42eebe69486": "머신이 쓰려면 투표권이 있는 머신의 과반수로부터 표를 받아야 합니다. 상시 가동 머신이 복사본을 먼저 받습니다.",
-  "ac07584e401ef82e": "구독 CLI 채팅은 Tess의 활성 머신에서 실행됩니다. 채팅을 다른 머신에서 실행하려면 API 모델을 구성하세요."
+  "f105ebba00bd4f07": "검토 가이드를 시작할 수 없습니다"
 }

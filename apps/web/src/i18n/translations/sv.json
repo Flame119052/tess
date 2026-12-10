@@ -5638,6 +5638,11 @@
   "8d4299c18369f2e4": "Det här kontot har inga prenumerationsgränser.",
   "b44af9ec1c794684": "Kunde inte läsa gränser.",
   "7f885e0e9626b3d2": "Inga gränser rapporterades.",
+  "12cfe90504e54c45": "Logga in hos den här agenten för att se användningsgränserna.",
+  "f67e3456378d8df2": "Agent is unavailable on this environment.",
+  "441f9d61a434f31a": "Limits appear after this agent reports usage during a turn.",
+  "a09e365251e9cc30": "Det gick inte att verifiera den här agentens inloggning.",
+  "e67a0002ce22b987": "No subscription usage source is available.",
   "0c6e1cc420310b66": [
     ["source"],
     ": inga Codex-, Claude- eller Grok-konton. Hoppade över ",
@@ -6952,21 +6957,21 @@
   "26bf77d2b13d0822": "An agent is asking to continue with:",
   "4579da7510708540": "Use the camera or Touch ID prompt on this machine, or cancel the sensitive action.",
   "0e79b7a6508a6286": "Sedan",
-  "363b9991fa23d36b": [
-    "Hoppa över installationen om du redan har ",
+  "05e6c27e153db33a": [
+    "Skip the install if you already have ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "tess"
     },
-    ". Om",
+    ". If",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "tess"
     },
-    " inte hittas efter installationen, lägg till mappen som installationsprogrammet anger i din PATH."
+    " is not found after installing, add the folder the installer names to your PATH."
   ],
   "ba27e7c4e7a7e907": "Det gick inte att öppna filen med kortkommandon",
   "36c667ef3056f8c7": "Okänt fel när filen öppnades.",
@@ -8978,15 +8983,15 @@
   ],
   "c54cc9c75db9dc58": "Godkänn bara en inloggning som du själv precis har startat.",
   "e9f4b93c4ec30453": "Inloggningskod",
-  "544f92ca22b720e3": [
-    "Hämta en från Använd Tess i en annan app (MCP), Inställningar → Delning och åtkomst eller",
+  "b4ade0df96e11fda": [
+    "Get one from Use Tess in another app (MCP), Settings → Sharing & access, or",
     " ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3 auth pairing create"
+      "c": "tess auth pairing create"
     },
-    " på den här datorn."
+    " on this machine."
   ],
   "49e3cf16b3ac3e5f": "Åtkomst",
   "9699d255b374e215": "Vad den får göra",
@@ -9655,6 +9660,27 @@
     "…"
   ],
   "c3e8cd9bf44e2f43": "Visar det som lästes tidigare.",
+  "54bf8984820f05c0": "Memory is running low. It starts when the load drops.",
+  "5519d23f35cafe68": ["Memory: ", ["reading"], " free. It starts when the load drops."],
+  "6427453a7f3afea6": "This machine is swapping memory to disk. It starts when the load drops.",
+  "461c2b345aa2bb21": [
+    "Swapping memory to disk at ",
+    ["reading"],
+    " a minute. It starts when the load drops."
+  ],
+  "fdac169160b6bbef": "The processor is busy. It starts when the load drops.",
+  "7a2cbd049f4d8366": [
+    "Processor load: ",
+    ["reading"],
+    " per core. It starts when the load drops."
+  ],
+  "2737a0ca3e5805bf": "The disk is busy. It starts when the load drops.",
+  "be258efc83b0ebfe": "Tess is slow to respond. It starts when the load drops.",
+  "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up.",
+  "73c37ee5171d2989": ["Disk: ", ["reading"], " free. It starts when space frees up."],
+  "977cfc4547402d7d": "Queued: this machine is busy",
+  "07738a0c196148f6": ["Start now anyway. ", ["cause"]],
+  "2eeb2777b4b59949": "Start now anyway",
   "40feda290b02e463": ["Språk: ", ["language"]],
   "851e344cd1d660bb": "Inaktivera radbrytning",
   "7680872380257a67": "Bryt rader",
@@ -12516,29 +12542,29 @@
     "i den här terminalen."
   ],
   "9d9b9624c7bd95df": "Andra mappar",
-  "cf0f6af764c149e2": [
-    "Tillagd i ",
+  "e77cb19a8d3ac2d6": [
+    "Added to ",
     {
       "i": 1,
       "v": "v"
     },
-    ". Öppna en ny terminal för att använda",
+    ". Open a new terminal to use",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "tess"
     },
     "."
   ],
-  "aa11fcec9c893353": [
-    "Använd ",
+  "86aba9809882b952": [
+    "Use ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "tess"
     },
-    " från valfri terminal. Lägger till en rad i",
+    " from any terminal. Adds one line to",
     " ",
     {
       "i": 2,
@@ -14870,10 +14896,10 @@
   "5cfe84c84ebab779": ["Anslut till ", ["environment"]],
   "92d06a062c5b5236": "Lägg till miljö",
   "57523972fdd8efe5": "Parkoppla den här datorn igen via en annan adress, till exempel dess Tailscale-namn. Den ansluter till de befintliga rutterna i stället för att lägga till en andra dator.",
-  "063bcb497a48e505": [
-    "Skapa en parkopplingskod på ",
+  "c4b041dd08648d87": [
+    "Create a pairing code on ",
     ["environment"],
-    ", i dess Inställningar → Delning och åtkomst eller med `t3 auth pairing create`, och ange den här."
+    ", in its Settings → Sharing & access or with `tess auth pairing create`, and enter it here."
   ],
   "b8202934a70c3f04": "Parkoppla en annan miljö med den här klienten.",
   "6376c778fad07067": "Ange en backend-värd och en parkopplingskod.",
@@ -16661,6 +16687,7 @@
   "d15c3375b72fa1de": "Visa trådar i mappar på två rader: rubriken och därunder de objekt du placerar på sidofältets trådkort under Utseende.",
   "6601877529f4e924": "Mapprader på två rader",
   "1c1929d5704758d3": "Länkade miljöer",
+  "268aca356c4cef5b": "Automatisk länkning",
   "2b79b5731f000114": "Run multi-step workflows from files in the workflows folder of this server's Tess home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again.",
   "b43641ed4dc3539a": "Arbetsflöden",
   "1740c3938dd7faa9": "Hur många överhoppade körningar varje arbetsflöde behåller i sin historik. Äldre överhoppade körningar tas bort; körningar som gjorde något behålls alltid.",
@@ -16684,6 +16711,7 @@
     },
     ". När det är av startar inget nytt via en länk; pågående uppgifter slutförs."
   ],
+  "31ec8e0e41e443d0": "En ny maskin som länkats här med full åtkomst erbjuds till dina andra länkade maskiner, och de länkar åt båda hållen. Borttagna maskiner förblir borttagna. Automatiska länkar anges i Anslutningar.",
   "d37e456cbbb4a3a8": [
     "Låt enhetspanelen hyra simulatorer och emulatorer från din egen",
     " ",
@@ -16789,6 +16817,7 @@
   "6ae265d3fb660da8": "Kunde inte läsa in länkade miljöer",
   "0b6c86f601844b68": "Inga länkade miljöer",
   "1182325437a0fd2b": "Länka en annan dator som kör Tess, till exempel en VPS, så att agenter här kan starta och styra trådar där.",
+  "afd561149aa29e82": [" · Automatiskt länkad via ", ["label"]],
   "193ef0f7d070bed2": [["via"], " kunde inte hämta en parkopplingskod från ", ["target"]],
   "bd3cdefd7c725f7f": "Ange dess adress och en parkopplingskod därifrån i stället.",
   "0e731b3862330fb5": "Kunde inte länka miljön",
@@ -16802,15 +16831,15 @@
     ["target"],
     " med full åtkomst och hämtar därför parkopplingskoden. Ingen kod att klistra in."
   ],
-  "d7417ba9f3a49bf5": "Från Delning och åtkomst där, eller t3 pair",
+  "34e92c4d75084b46": "From Sharing & access there, or tess pair",
   "6cb06b0b48367329": ["Länka även ", ["target"], " tillbaka till ", ["source"]],
   "0af6c0790a164197": ["Agenter på ", ["target"], " kan då också arbeta på ", ["source"], "."],
-  "390b19792f7b1601": [
+  "510916c4a20ea9b2": [
     "Glöm ",
     ["label"],
-    "? Agenter här slutar arbeta där, och deras session på ",
+    "? Agenter här slutar arbeta där, deras session på ",
     ["label"],
-    " avslutas också om den svarar."
+    " avslutas också om den svarar, och dess session här återkallas också."
   ],
   "0c2beb684fd0c722": [["label"], " svarade inte"],
   "1ae071eea1b439ff": [
@@ -16833,6 +16862,29 @@
   "7cbf6648fc51999c": "Balansera belastningen automatiskt",
   "0437f14dc850d81d": ["Belastningsinställning för ", ["environment"]],
   "a49a651079f9664d": "Nya trådar i delade projekt startar på den dator som har mest ledig CPU och minne, viktat efter varje dators inställning.",
+  "a5c510be6394cee8": "All threads",
+  "15321a8c1731a4b4": "Only work an agent started",
+  "c0a89b2c5f508fc0": "When it is struggling",
+  "e006ec16b44c30b6": "As soon as it is busy",
+  "6ad40238f898dc1a": "When this machine runs short of memory, disk space, or processing power, new work waits in a queue instead of making it unresponsive. Running turns keep going, and queued work starts by itself, oldest first, once the load drops. Each queued item has a Start now anyway button. Swap, event-loop stalls and disk I/O always count unless this is off.",
+  "df6fe675fe428caf": "Reset queueing when busy to default",
+  "383893dcdb09b7ec": "Queue while this machine is busy",
+  "5796fede940514cb": "Every thread waits, including a turn you start yourself.",
+  "190c681fa94b0fd7": "Turns you start yourself always start. Only work another thread started, such as a subagent or a delegated task, waits.",
+  "5ec7c0683eb75864": "What waits",
+  "3d74b7c6a3e00de1": "Struggling: only severe pressure holds work, while a machine that is merely busy lets it start one item at a time. Busy: a busy machine holds work too.",
+  "42965795bcc03e5b": "When to wait",
+  "2873c01cd5d593d5": "Free memory below this share of the machine's memory, and when macOS reports memory pressure.",
+  "4a8b949f76842048": "Memory free threshold in percent",
+  "51c3e659dc206b80": "Wait when memory is low",
+  "e5747ecd99095ec8": "Sustained processor load per core at which new work waits. Load counts disk waits too, so it is counted only while the CPUs are nearly all busy.",
+  "d180b8fe1538b87c": "Processor load per core threshold",
+  "1efb6fbc50301637": "per core",
+  "812dee02df4200b3": "Wait when the processor is busy",
+  "1dee1ee9490debc1": "Free disk space on this machine's data volume, in GiB, below which new work waits.",
+  "abb842a83a7ab3c5": "Disk free threshold in GiB",
+  "6d3356dd4a159acf": "GiB free",
+  "e37249d1a8040019": "Wait when disk space is low",
   "eee9cceb562f819c": "Det gick inte att ändra inställningen.",
   "2c72b6c96170cafe": "Kör agenter på den här datorn. Stäng av för att bara använda Tess med fjärrmiljöer.",
   "6dae9abc78e31699": "Avstängd. Agenter körs bara i fjärrmiljöer.",
@@ -17360,6 +17412,9 @@
   "1133859d617c8eea": "Sökväg för CLAUDE_CONFIG_DIR",
   "edc61db5a86061b3": "Komprimera automatiskt efter",
   "7fd508716da071e1": "Komprimera inaktiva trådar",
+  "54d2358efdae8e57": "Modell-id",
+  "9be73a9db98483ce": "Skapa en nyckel i OpenDesign Cloud. Tess lagrar den separat på den här datorn.",
+  "9f6e89d05220881c": "Klistra in ett modell-ID från OpenDesign Cloud om Tess inte kan läsa in katalogen.",
   "5c23fb5b38762b09": "GCP-projekt",
   "fddda8ab066bb6b8": "GCP-plats",
   "ec1c7c1a84bb3b28": "ACP-källa",
@@ -18156,6 +18211,7 @@
   "c86736b89c1ab3ee": "Uppdatera providers automatiskt",
   "57f49234792f5ab8": "Fortsätt trådar efter omstarter",
   "786cf46a0c226dc5": "Bakgrundsaktivitet",
+  "b59de11b89669d70": "Queue new work when this machine is busy",
   "ed2b58aa84b4ca1c": "Håll vaken medan agenter arbetar",
   "cdc4bd4153a3c440": "Läge för nya trådar",
   "7977c8bfe083b169": "Nya worktrees startar från fjärrgrenen",
@@ -18302,6 +18358,7 @@
   ],
   "f21837892a7c1322": "Se dina agenter, importera projekt och konfigurera din telefon.",
   "4caaafb5bd6e5556": "Juridiskt",
+  "b5815f2164c1516e": "What this build sends, keeps on this machine, and never sends.",
   "acd5b7de79b56202": "Meddelanden för beroenden, resurser och valfria verktyg som Tess använder.",
   "e39a57514be028e9": "Granska",
   "7c0512387c3a42ea": "Stable",
@@ -18329,6 +18386,7 @@
   "126a28a1ad4b2d57": "Anslut en miljö för att välja dess modell för textgenerering.",
   "5fe5a45199fa9c07": "Inga leverantörer för textgenerering tillgängliga.",
   "99ceba64591c9257": "Visa diagnostik",
+  "0b76f7a0ef53a5e0": "Read the note",
   "6d59e1e516e53d17": "Visa licenser",
   "717fd012104018c8": "Arkiverat",
   "d797fbfe831c7e34": "Öppna alla miljöer",
@@ -19364,8 +19422,15 @@
   "fe254fc932eed471": "Passkey verified on Tess's active machine.",
   "83e113b0e16e6d2d": "Open Connections on the other computer, copy its pairing code, and enter it here.",
   "32859c2a2cadc814": "Tess is not answering on that computer. Install and start Tess there, then pair again.",
+  "a69ca779f96f25ab": [
+    "Tess kunde inte synkronisera sitt tillstånd. Hon försöker igen. ",
+    ["detail"]
+  ],
   "87afebe6643c263d": "Automatic behavior",
   "13d20e2df51e33a1": "No dedicated failover box",
+  "2e20f48aff40b8de": "Med två röstande datorer kan den dator som alltid är på fortsätta skriva på egen hand. Den andra datorn behöver dess röst för att skriva.",
+  "083fe854f2d4d493": "Båda datorerna måste bekräfta den dator som alltid är på innan den kan skriva på egen hand.",
+  "3635c42eebe69486": "En dator behöver röster från en majoritet av de röstande datorerna för att skriva. Den dator som alltid är på får sin kopia först.",
   "df77f42e14e64da4": ["Last synced ", ["time"]],
   "c1ea97de9fefd04a": "Not synced yet",
   "f90ec78659bf0c6a": "Tailscale",
@@ -19561,10 +19626,10 @@
   "53b662fae4c6403b": "Left out",
   "72488841109fe435": "Context policy",
   "38f9c07ac73857a8": "Current policy",
-  "337821c2fa674ccc": {
+  "9d0789d9787107f3": {
     "t": "p",
     "i": 1,
-    "c": "Connect to your T3 Code server to see what Tess knows."
+    "c": "Connect to your Tess server to see what Tess knows."
   },
   "86f0bc0e88b26d33": {
     "t": "p",
@@ -19652,7 +19717,7 @@
   "819ce0b24280f78e": "Tombstones",
   "4259865b64c3fbef": "Tess Runtime",
   "0254eb907fd67f3a": "Runtime controls",
-  "c6ddd9a1c5a4edb5": "Connect to your T3 Code server to choose Tess's brain and connectors.",
+  "e48a3ce83f6bac30": "Connect to your Tess server to choose Tess's brain and connectors.",
   "0d58df25e4342786": "Tess could not save the brain.",
   "7208e667f6f39666": "Tess could not save the brain model.",
   "f1cc0313f1d2fe21": "Tess could not reset that role.",
@@ -19801,6 +19866,7 @@
   "cc539cf885ee7218": "Automatically read responses from your pinned Tess coordinator thread.",
   "8e46878a8161b44f": "Heavy Model Execution",
   "8caf0a0fafeb825d": "Tess’s mind",
+  "ac07584e401ef82e": "Chatt via prenumerationens CLI körs på Tess aktiva dator. Konfigurera en API-modell för att köra chatten på en annan dator.",
   "6607cb6f9840fbb6": "Where chat inference runs while this machine is Tess’s active host: here, automatically on a less-loaded approved machine, or on one named machine.",
   "01febcb9b37056a6": "Tess mind execution",
   "ad6cf6752f950049": "Voice synthesis",
@@ -20724,6 +20790,7 @@
   "c5fe746ec731243f": "tillgänglighet a11y skärmläsare nvda jaws voiceover orca skärmläsaren tal meddela läs upp meddelanden aktivitet steg",
   "6a6e92b79568d715": "tillgänglighet a11y skärmläsare nvda jaws voiceover orca skärmläsaren fönstertitel fliktitel alt tab aktivitetsfält trådstatus ordning arbetar godkännande",
   "5100b41c18d510a4": "beta länka en annan dator vps peer agenter arbetar där delegera",
+  "83c9cc87e236ad2a": "auto länk ny maskin mesh introducera länkade miljöer båda riktningarna",
   "250a9fc4b7e8bbda": "beta arbetsflöde workflow beständiga körningar automatisering steg schema webhook mapp",
   "ad9c3407cab83d7a": "arbetsflöde historik lagring ta bort gamla överhoppade körningar webhook workflow history retention skipped runs",
   "7e4e0b984dd8e00d": "beta tabb autokomplettering förutsäg nästa meddelande claude codex spöktext",
@@ -20775,6 +20842,17 @@
   "09751583c7863e14": "automatiskt uppdatera provider cli bakgrund codex claude cursor grok fx kiro opencode antigravity",
   "e53f6cbec5550e10": "återuppta pågående aktiv avbrutet arbete omstart starta om dator krasch skrivbord uppdatering automatiskt",
   "613eaeb9848690c9": "caffeinate viloläge förhindra håll vaken ström laptop lock förhindra",
+  "9704c52b7b65b2ef": "load guard busy overloaded slow reconnecting pause queue wait scope all threads subagents delegated agent started",
+  "e4a556e3a348c74d": "Who the load guard waits for",
+  "641e81c1580eab39": "load guard all threads agent started subagents delegated user turn scope",
+  "031e51e64e7d8caa": "How busy the machine must be to wait",
+  "1e750dd27719c6bf": "load guard struggling busy elevated severe sensitivity pause threshold",
+  "4d3a8fd485b9b961": "Memory threshold for queueing",
+  "06b913877cb1509c": "load guard memory free percent threshold queue wait",
+  "ea4bed5a4c75da9d": "Processor load threshold for queueing",
+  "e782eebe65c6b644": "load guard cpu load average per core threshold queue wait",
+  "d9691328d43afe16": "Disk space threshold for queueing",
+  "8ec366f326aa497d": "load guard disk free space gib threshold queue wait",
   "97da9f198299a802": "balanserad prestanda batterisparläge avancerat git fetch leverantör hälsa uppdatera värd ström övervakning inaktiv policy",
   "2daed4667c7dad3b": "standard arbetsyta läge utkast lokal worktree",
   "bc2c491bd598d957": "Submoduler",
@@ -20800,6 +20878,10 @@
   "52cc0414cbdbfbcf": "introduktion konfiguration första start kom igång agenter importera projekt",
   "4a235d1b7925d25e": "OTel OTLP telemetri export slutpunkter loggar spår mätvärden Grafana",
   "ed563ada609c0b4a": "loggar spår processer resurshistorik fel spans cpu minne",
+  "013ab3168fd052cc": "Data and privacy",
+  "1f77516cd74270df": "what this build sends",
+  "b306494eb721f76c": "privacy note",
+  "7e6ec6841fe9860b": "telemetry",
   "5201b8c26ff58c79": "kortkommandon snabbtangenter kommandon tangentbindningar json",
   "fd99201d73f2bd1d": "fönster fånga skärmbild",
   "e3a45cb8f4591ace": "Ta med apptext",
@@ -21749,7 +21831,6 @@
   "74860643820a198d": "Vissa miljöpriser är inte tillgängliga.",
   "15ff0de995d2f414": "Inga anpassade priser eller mappningar. Lägg till en rad för att ange en.",
   "abad34cbe8236a3d": "Nytt modell-id",
-  "54d2358efdae8e57": "Modell-id",
   "edbb6302eec8dfd6": ["Mappa ", ["model"], " till modell"],
   "c36548f319d7bfff": "ny modell",
   "734122215c56149a": ["Pris för ", ["field"], " för ", ["model"]],
@@ -22464,13 +22545,5 @@
   "8a7fde7c3ead39fc": "Granskningsguiden är klar",
   "6d7f7e9d1c304fbf": "Granskningsguiden misslyckades",
   "3c0251c48f1b09b1": "Öppna guiden",
-  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide",
-  "a69ca779f96f25ab": [
-    "Tess kunde inte synkronisera sitt tillstånd. Hon försöker igen. ",
-    ["detail"]
-  ],
-  "2e20f48aff40b8de": "Med två röstande datorer kan den dator som alltid är på fortsätta skriva på egen hand. Den andra datorn behöver dess röst för att skriva.",
-  "083fe854f2d4d493": "Båda datorerna måste bekräfta den dator som alltid är på innan den kan skriva på egen hand.",
-  "3635c42eebe69486": "En dator behöver röster från en majoritet av de röstande datorerna för att skriva. Den dator som alltid är på får sin kopia först.",
-  "ac07584e401ef82e": "Chatt via prenumerationens CLI körs på Tess aktiva dator. Konfigurera en API-modell för att köra chatten på en annan dator."
+  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide"
 }

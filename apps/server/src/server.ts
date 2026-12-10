@@ -20,6 +20,7 @@ import { EnvironmentHttpApi, type RepositoryIdentity } from "@t3tools/contracts"
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as Layer from "effect/Layer";
@@ -114,6 +115,8 @@ import * as TessMindIdleScheduler from "./tess/mind/TessMindIdleScheduler.ts";
 import * as TessMindPrivacyEraser from "./tess/mind/TessMindPrivacyEraser.ts";
 import * as TessMindHttp from "./tess/mind/http.ts";
 import * as TessHomeService from "./tess/home/TessHomeService.ts";
+import * as GitHubAppBroker from "./github/GitHubAppBroker.ts";
+import * as GitHubAppHttp from "./github/http.ts";
 import * as TessHomeHttp from "./tess/home/http.ts";
 import * as TessMindService from "./tess/mind/TessMindService.ts";
 import * as TessNotificationService from "./tess/TessNotificationService.ts";
@@ -263,6 +266,7 @@ import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as DesktopAppUpdate from "./desktopUpdate/DesktopAppUpdate.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
+import * as LoadGuard from "./loadGuard/LoadGuard.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
@@ -387,8 +391,16 @@ const layerUsage = UsageService.layer.pipe(
   Layer.provide(layerServerSettings),
 );
 
+const layerHostResources = HostResources.layer.pipe(Layer.provide(layerNativeTelemetry));
+
+// One instance: the turn starter, the worktree preparer and the config stream must see the same queue.
+const layerLoadGuard = LoadGuard.layer.pipe(
+  Layer.provide(layerHostResources),
+  Layer.provide(layerServerSettings),
+);
+
 const layerResourceDiagnostics = Layer.mergeAll(
-  HostResources.layer.pipe(Layer.provide(layerNativeTelemetry)),
+  layerHostResources,
   layerResourceTelemetry,
   ProcessDiagnostics.layer.pipe(Layer.provide(layerResourceTelemetry)),
   ProcessResourceMonitor.layer.pipe(Layer.provide(layerResourceTelemetry)),
@@ -639,6 +651,7 @@ const layerTaskFolders = TaskFolders.layer.pipe(
 );
 
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
+  Layer.provide(layerLoadGuard),
   Layer.provide(
     WorkflowForge.layer.pipe(
       Layer.provide(layerIssueService),
@@ -864,6 +877,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   // The same layer the event sink uses; memoized, subscriptions and batch ranking share it.
   Layer.provideMerge(ThreadViewers.layer),
   Layer.provideMerge(layerResourceDiagnostics),
+  Layer.provideMerge(layerLoadGuard),
   Layer.provideMerge(TraceDiagnostics.layer),
   Layer.provideMerge(ExternalLauncher.layer),
   Layer.provideMerge(RemoteOpenTargets.layer),
@@ -1176,6 +1190,7 @@ const layerMakeRoutes = Layer.mergeAll(
     modelDownloadRoutesLayer,
     // tess: Tess's fast agent runtime routes
     TessHttp.layer,
+    GitHubAppHttp.layer,
     TessMindHttp.layer,
     TessHomeHttp.layer,
     TessWorkersHttp.layer,
@@ -1209,6 +1224,18 @@ const layerMakeRoutes = Layer.mergeAll(
   // Runs moves that waited for a turn to end, and settles any a restart cut short.
   Layer.effectDiscard(
     ThreadHandoff.ThreadHandoff.pipe(Effect.flatMap((handoff) => handoff.start_())),
+  ),
+  // Offers a newly linked machine to the rest of the mesh again when a member was asleep.
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const links = yield* PeerLinks.PeerLinks;
+      yield* links.retryAutoLinkOffers.pipe(Effect.ignore);
+      yield* Effect.sleep(Duration.minutes(1)).pipe(
+        Effect.andThen(links.retryAutoLinkOffers.pipe(Effect.ignore)),
+        Effect.forever,
+        Effect.forkScoped,
+      );
+    }),
   ),
 )
   .pipe(
@@ -1526,6 +1553,7 @@ const layerMakeServer = Layer.unwrap(
           Layer.provide(ServerEnvironment.layer.pipe(Layer.provide(ServerSecretStore.layer))),
         ),
       ),
+      Layer.provide(GitHubAppBroker.layer.pipe(Layer.provide(ServerSecretStore.layer))),
       Layer.provide(layerLauncher),
       Layer.provide(layerActivation),
       Layer.provideMerge(layerHttpServer),

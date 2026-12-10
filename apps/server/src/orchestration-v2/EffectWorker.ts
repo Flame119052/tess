@@ -1,4 +1,4 @@
-import { CommandId, type RunId } from "@t3tools/contracts";
+import { CommandId, messageIsAgentWork, type RunId, type ThreadId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -32,6 +32,7 @@ import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as LoadGuard from "../loadGuard/LoadGuard.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
 
 const isProviderTurnControlError = Schema.is(ProviderTurnControlService.ProviderTurnControlError);
@@ -46,6 +47,17 @@ export class OrchestrationEffectExecutionError extends Schema.TaggedError<Orches
 ) {}
 
 const isOrchestrationEffectExecutionError = Schema.is(OrchestrationEffectExecutionError);
+
+/** The effect is not ready to run, as when the machine is too busy to start a turn. It is put back unharmed. */
+export class OrchestrationEffectDeferred extends Schema.TaggedError<OrchestrationEffectDeferred>()(
+  "OrchestrationEffectDeferred",
+  { effectId: Schema.String, delayMs: Schema.Number },
+) {}
+
+const isOrchestrationEffectDeferred = Schema.is(OrchestrationEffectDeferred);
+
+// A held start asks the load guard again this often; the guard itself samples every 10 seconds.
+const LOAD_GUARD_RECHECK_MS = 5_000;
 
 /**
  * Do not apply this to `provider-turn.restart`: that compound effect also runs
@@ -84,7 +96,7 @@ export interface OrchestrationEffectExecutorV2Shape {
   readonly execute: (
     effect: EffectOutbox.OrchestrationEffectV2,
     options?: { readonly willRetry: boolean },
-  ) => Effect.Effect<void, OrchestrationEffectExecutionError>;
+  ) => Effect.Effect<void, OrchestrationEffectExecutionError | OrchestrationEffectDeferred>;
 }
 
 export class OrchestrationEffectExecutorV2 extends Context.Service<
@@ -122,6 +134,31 @@ export const layerExecutor: Layer.Layer<
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const projectionMaintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
     const settings = yield* ServerSettings.ServerSettingsService;
+    const loadGuard = yield* LoadGuard.LoadGuard;
+    // A continuation, or the result a waiting parent is owed, starts work already under way.
+    // The run's own message, not the thread's creator, says who started this turn. Without it,
+    // the turn counts as the user's, so a hiccup never holds work started by hand.
+    const turnStart = Effect.fn("EffectWorker.turnStart")(
+      function* (threadId: ThreadId, runId: RunId) {
+        const run = yield* projectionStore.getRun(threadId, runId);
+        if (run === undefined) return { exempt: true, origin: "user" as const };
+        const message = (yield* projectionStore.getMessagesById(threadId, [run.userMessageId])).get(
+          run.userMessageId,
+        );
+        return {
+          exempt:
+            run.restartContinuationOfRunId !== undefined ||
+            run.usageLimitContinuationOfRunId !== undefined ||
+            run.manualContinuationOfRunId !== undefined ||
+            message?.delegatedCompletion !== undefined,
+          origin:
+            message !== undefined && messageIsAgentWork(message)
+              ? ("agent" as const)
+              : ("user" as const),
+        };
+      },
+      Effect.orElseSucceed(() => ({ exempt: false, origin: "user" as const })),
+    );
     const startRun = (
       effect: EffectOutbox.OrchestrationEffectV2,
       runId: RunId,
@@ -273,8 +310,9 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
-          case "provider-turn.start":
-            return startRun(effect, effect.request.runId, willRetry).pipe(
+          case "provider-turn.start": {
+            const { runId } = effect.request;
+            const start = startRun(effect, runId, willRetry).pipe(
               Effect.mapError(
                 (cause) =>
                   new OrchestrationEffectExecutionError({
@@ -284,6 +322,38 @@ export const layerExecutor: Layer.Layer<
                   }),
               ),
             );
+            return turnStart(effect.threadId, runId).pipe(
+              Effect.flatMap(({ exempt, origin }) =>
+                loadGuard
+                  .request({
+                    threadId: effect.threadId,
+                    runId,
+                    effectId: effect.id,
+                    exempt: Effect.succeed(exempt),
+                    origin: Effect.succeed(origin),
+                  })
+                  .pipe(
+                    Effect.onInterrupt(() => loadGuard.releaseEffects([effect.id])),
+                    Effect.flatMap(
+                      (
+                        verdict,
+                      ): Effect.Effect<
+                        void,
+                        OrchestrationEffectExecutionError | OrchestrationEffectDeferred
+                      > =>
+                        verdict === "admit"
+                          ? start
+                          : Effect.fail(
+                              new OrchestrationEffectDeferred({
+                                effectId: effect.id,
+                                delayMs: LOAD_GUARD_RECHECK_MS,
+                              }),
+                            ),
+                    ),
+                  ),
+              ),
+            );
+          }
           case "provider-turn.interrupt": {
             const request = effect.request;
             return providerTurnControl
@@ -774,7 +844,9 @@ const DELEGATED_TASKS_STOP_TIMEOUT = Duration.seconds(30);
 
 const boundExecution =
   (effect: EffectOutbox.OrchestrationEffectV2) =>
-  (execution: Effect.Effect<void, OrchestrationEffectExecutionError>) =>
+  (
+    execution: Effect.Effect<void, OrchestrationEffectExecutionError | OrchestrationEffectDeferred>,
+  ) =>
     effect.request.type === "delegated-tasks.stop"
       ? execution.pipe(
           Effect.timeoutOrElse({
@@ -848,6 +920,13 @@ export const layerWithOptions = (
     Effect.gen(function* () {
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const executor = yield* OrchestrationEffectExecutorV2;
+      const loadGuard = yield* LoadGuard.LoadGuard;
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          outbox.onCancellations((effectIds) => loadGuard.releaseEffects(effectIds)),
+        ),
+        (unsubscribe) => Effect.sync(unsubscribe),
+      );
       const workerId = options.workerId ?? `orchestration-v2:${process.pid}`;
       const maxAttempts = Math.max(1, options.maxAttempts ?? 5);
       const wasCancelled = (effectId: string) =>
@@ -993,6 +1072,28 @@ export const layerWithOptions = (
           );
           if (Exit.isSuccess(exit) && exit.value === "cancelled") {
             return true;
+          }
+          if (Exit.isFailure(exit)) {
+            const deferred = Cause.findErrorOption(exit.cause).pipe(
+              Option.filter(isOrchestrationEffectDeferred),
+            );
+            if (Option.isSome(deferred)) {
+              const requeued = yield* outbox
+                .defer({
+                  effectId: effect.id,
+                  workerId,
+                  delayMs: deferred.value.delayMs,
+                })
+                .pipe(Effect.onError((cause) => requeueClaim(effect, cause)));
+              if (!requeued && !(yield* wasCancelled(effect.id))) {
+                return yield* new OrchestrationEffectWorkerError({
+                  operation: "defer",
+                  effectId: effect.id,
+                  cause: "The worker no longer owns the effect lease.",
+                });
+              }
+              return true;
+            }
           }
           if (Exit.isSuccess(exit)) {
             return yield* Effect.gen(function* () {

@@ -26,6 +26,7 @@ import {
   ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
 } from "./scheduledTask.ts";
+import { LoadGuardReason } from "./loadGuard.ts";
 import { ProviderInteractionMode, ProviderRequestKind, RuntimeMode } from "./providerPolicy.ts";
 import { PullRequestState } from "./pullRequest.ts";
 import {
@@ -212,6 +213,17 @@ export const ORCHESTRATOR_MCP_RUNNING_TASK_NEXT =
 // A string, not a literal: linked environments on other versions send their own wording.
 const OrchestratorMcpRunningTaskNext = Schema.String;
 
+/** Present while the machine is too busy to start a run. Not a failure: the run starts by itself. */
+export const OrchestratorMcpMachineBusy = Schema.Struct({
+  reason: LoadGuardReason,
+  note: Schema.String,
+}).annotate({
+  description:
+    "Queued: machine busy. The run waits, oldest first, and starts on its own when the load drops. Do not resend, cancel or poll. The user can start it now.",
+});
+
+export const MACHINE_BUSY_NOTE = "Queued: machine busy. It starts by itself when the load drops.";
+
 // Optional: linked environments on older versions omit it.
 const OrchestratorMcpExecutedModel = Schema.NullOr(Schema.String).annotate({
   description:
@@ -259,6 +271,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
     description: "True only on the timed-out wait call. The child keeps running.",
   }),
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
+  machineBusy: Schema.optional(OrchestratorMcpMachineBusy),
 });
 export type OrchestratorMcpDelegateTaskResult = typeof OrchestratorMcpDelegateTaskResult.Type;
 
@@ -591,6 +604,7 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   status: OrchestrationV2RunStatus,
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
   detail: Schema.optional(Schema.String),
+  machineBusy: Schema.optional(OrchestratorMcpMachineBusy),
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
 
