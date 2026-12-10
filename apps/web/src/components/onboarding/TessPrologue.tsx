@@ -22,7 +22,7 @@ import * as Option from "effect/Option";
 import { MonitorIcon, MousePointerIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   useClientSettings,
@@ -51,68 +51,31 @@ import { useEnvironmentScope, usePreparedConnection } from "../../state/session"
 import { PermissionChecklist } from "../permissions/PermissionChecklist";
 import { SettingsAppPicker } from "../settings/SettingsAppPicker";
 import { voiceChoice } from "./onboardingChoices";
+import {
+  resumedSetupStepIndex,
+  visibleSetupSteps,
+  type SetupStep,
+  type SetupStepId,
+} from "./setupSteps";
 import { TESS_SCORE_TIMELINE, scoreFrame, scheduleTessScore, markTessPrologueSeen } from "./tessScore";
 import { VoiceDownloadSetup } from "./TessVoiceDownloadSetup";
 
 const PROLOGUE_STEP_KEY = "tess:prologue-step";
 
-type SetupStepId =
-  | "you"
-  | "privacy"
-  | "voice-download"
-  | "voice"
-  | "providers"
-  | "tailscale"
-  | "computers"
-  | "permissions"
-  | "finish";
-
-const SETUP_STEPS: ReadonlyArray<{ id: SetupStepId }> = [
-  { id: "you" },
-  { id: "voice-download" },
-  { id: "voice" },
-  { id: "providers" },
-  { id: "tailscale" },
-  { id: "computers" },
-  { id: "permissions" },
-  { id: "privacy" },
-  { id: "finish" },
-];
-
-const LEGACY_NUMERIC_SETUP_STEPS: ReadonlyArray<SetupStepId> = [
-  "you",
-  "voice",
-  "providers",
-  "tailscale",
-  "computers",
-  "permissions",
-  "privacy",
-  "finish",
-];
-
-function setupStepIndex(id: string): number {
-  return SETUP_STEPS.findIndex((step) => step.id === id);
-}
-
-function readTessPrologueStep(): number {
+function readTessPrologueStep(tier: string | undefined): number {
   try {
-    const value = window.localStorage.getItem(PROLOGUE_STEP_KEY);
-    if (value === null) return 0;
-    const stepIndex = setupStepIndex(value);
-    if (stepIndex >= 0) return stepIndex;
-    const legacyIndex = Number(value);
-    const legacyId = Number.isInteger(legacyIndex)
-      ? LEGACY_NUMERIC_SETUP_STEPS[legacyIndex]
-      : undefined;
-    return legacyId === undefined ? 0 : Math.max(0, setupStepIndex(legacyId));
+    return resumedSetupStepIndex(window.localStorage.getItem(PROLOGUE_STEP_KEY), tier);
   } catch {
     return 0;
   }
 }
 
-function writeTessPrologueStep(step: number | null): void {
+function writeTessPrologueStep(
+  step: number | null,
+  steps: ReadonlyArray<SetupStep>,
+): void {
   try {
-    const id = step === null ? undefined : SETUP_STEPS[step]?.id;
+    const id = step === null ? undefined : steps[step]?.id;
     if (id === undefined) window.localStorage.removeItem(PROLOGUE_STEP_KEY);
     else window.localStorage.setItem(PROLOGUE_STEP_KEY, id);
   } catch {
@@ -757,6 +720,7 @@ function TypewriterLine({ text }: { readonly text: string }) {
 
 function StepShell({
   step,
+  steps,
   index,
   onBack,
   onSkip,
@@ -765,7 +729,8 @@ function StepShell({
   nextDisabled = false,
   children,
 }: {
-  readonly step: (typeof SETUP_STEPS)[number];
+  readonly step: SetupStep;
+  readonly steps: ReadonlyArray<SetupStep>;
   readonly index: number;
   readonly onBack: () => void;
   readonly onSkip: () => void;
@@ -799,7 +764,7 @@ function StepShell({
     }
   };
   const title = titleFor(step.id);
-  const previous = SETUP_STEPS.slice(Math.max(0, index - 2), index).map((item) => titleFor(item.id));
+  const previous = steps.slice(Math.max(0, index - 2), index).map((item) => titleFor(item.id));
   const scene =
     step.id === "privacy"
       ? 3
@@ -851,7 +816,7 @@ function StepShell({
           <TypewriterLine key={step.id} text={title} />
         </h1>
         <div className="mt-3 flex flex-wrap justify-center gap-1.5" aria-label={gt`Setup progress`}>
-          {SETUP_STEPS.map((item, dotIndex) => (
+          {steps.map((item, dotIndex) => (
             <span
               key={item.id}
               className={cn(
@@ -1781,12 +1746,14 @@ export function TessPrologue({ onDone }: { readonly onDone: () => void }) {
   const startedRef = useRef(false);
   const tailscale = useTailscaleState();
   const gt = useGT();
+  const outputTier = usePrimarySettings((settings) => settings.ttsOutputTier);
+  const steps = useMemo(() => visibleSetupSteps(outputTier), [outputTier]);
 
   const finish = () => {
     if (doneRef.current) return;
     doneRef.current = true;
     markTessPrologueSeen();
-    writeTessPrologueStep(null);
+    writeTessPrologueStep(null, steps);
     void completeOnboarding().catch(() => undefined);
     audioRef.current?.stop();
     setClosing(true);
@@ -1807,12 +1774,12 @@ export function TessPrologue({ onDone }: { readonly onDone: () => void }) {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- remembers an unfinished setup step for the set-up-later path
   useEffect(() => {
-    if (stepIndex !== null) writeTessPrologueStep(stepIndex);
-  }, [stepIndex]);
+    if (stepIndex !== null) writeTessPrologueStep(stepIndex, steps);
+  }, [stepIndex, steps]);
 
   const enterSetup = () => {
     audioRef.current?.stop();
-    setStepIndex(readTessPrologueStep());
+    setStepIndex(readTessPrologueStep(outputTier));
   };
   const begin = () => {
     if (startedRef.current) return;
@@ -1828,10 +1795,10 @@ export function TessPrologue({ onDone }: { readonly onDone: () => void }) {
   };
   const clock = () => audioRef.current?.time() ?? null;
 
-  const step = stepIndex === null ? null : (SETUP_STEPS[stepIndex] ?? null);
+  const step = stepIndex === null ? null : (steps[stepIndex] ?? null);
   const nextStep = () => {
     if (stepIndex === null) return;
-    if (stepIndex >= SETUP_STEPS.length - 1) {
+    if (stepIndex >= steps.length - 1) {
       setAwakening(true);
     } else setStepIndex(stepIndex + 1);
   };
@@ -1866,6 +1833,7 @@ export function TessPrologue({ onDone }: { readonly onDone: () => void }) {
       ) : (
         <StepShell
           step={step}
+          steps={steps}
           index={stepIndex ?? 0}
           onBack={() => setStepIndex(Math.max(0, (stepIndex ?? 0) - 1))}
           onSkip={finish}
