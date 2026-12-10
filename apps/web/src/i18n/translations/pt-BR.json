@@ -12602,29 +12602,29 @@
     "neste terminal."
   ],
   "9d9b9624c7bd95df": "Outras pastas",
-  "cf0f6af764c149e2": [
-    "Adicionado a ",
+  "e77cb19a8d3ac2d6": [
+    "Added to ",
     {
       "i": 1,
       "v": "v"
     },
-    ". Abra um novo terminal para usar",
+    ". Open a new terminal to use",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "tess"
     },
     "."
   ],
-  "aa11fcec9c893353": [
+  "86aba9809882b952": [
     "Use ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "tess"
     },
-    " em qualquer terminal. Adiciona uma linha a",
+    " from any terminal. Adds one line to",
     " ",
     {
       "i": 2,
@@ -14968,10 +14968,10 @@
   "5cfe84c84ebab779": ["Conectar a ", ["environment"]],
   "92d06a062c5b5236": "Adicionar ambiente",
   "57523972fdd8efe5": "Pareie esta máquina novamente por outro endereço, como o nome dela no Tailscale. Ele se junta às rotas existentes em vez de adicionar uma segunda máquina.",
-  "063bcb497a48e505": [
-    "Crie um código de pareamento em ",
+  "c4b041dd08648d87": [
+    "Create a pairing code on ",
     ["environment"],
-    ", em Configurações → Compartilhamento e acesso ou com `t3 auth pairing create`, e insira-o aqui."
+    ", in its Settings → Sharing & access or with `tess auth pairing create`, and enter it here."
   ],
   "b8202934a70c3f04": "Parear outro ambiente com este cliente.",
   "6376c778fad07067": "Informe o host do backend e um código de pareamento.",

@@ -12621,29 +12621,29 @@
     "dans ce terminal."
   ],
   "9d9b9624c7bd95df": "Autres dossiers",
-  "cf0f6af764c149e2": [
-    "Ajouté à ",
+  "e77cb19a8d3ac2d6": [
+    "Added to ",
     {
       "i": 1,
       "v": "v"
     },
-    ". Ouvrez un nouveau terminal pour utiliser",
+    ". Open a new terminal to use",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "tess"
     },
     "."
   ],
-  "aa11fcec9c893353": [
-    "Utilisez ",
+  "86aba9809882b952": [
+    "Use ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "tess"
     },
-    " depuis n’importe quel terminal. Ajoute une ligne à",
+    " from any terminal. Adds one line to",
     " ",
     {
       "i": 2,
@@ -14986,10 +14986,10 @@
   "5cfe84c84ebab779": ["Se connecter à ", ["environment"]],
   "92d06a062c5b5236": "Ajouter un environnement",
   "57523972fdd8efe5": "Appairez à nouveau cette machine via une autre adresse, comme son nom Tailscale. Elle rejoint les routes existantes au lieu d’ajouter une deuxième machine.",
-  "063bcb497a48e505": [
-    "Créez un code d’appairage sur ",
+  "c4b041dd08648d87": [
+    "Create a pairing code on ",
     ["environment"],
-    ", dans ses Paramètres → Partage et accès ou avec `t3 auth pairing create`, puis saisissez-le ici."
+    ", in its Settings → Sharing & access or with `tess auth pairing create`, and enter it here."
   ],
   "b8202934a70c3f04": "Appairez un autre environnement à ce client.",
   "6376c778fad07067": "Saisissez un hôte de backend et un code d’appairage.",

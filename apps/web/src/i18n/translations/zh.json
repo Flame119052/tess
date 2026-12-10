@@ -11660,35 +11660,35 @@
     "。"
   ],
   "9d9b9624c7bd95df": "其他文件夹",
-  "cf0f6af764c149e2": [
-    "已添加到 ",
+  "e77cb19a8d3ac2d6": [
+    "Added to ",
     {
       "i": 1,
       "v": "v"
     },
-    "。打开新终端即可使用",
+    ". Open a new terminal to use",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "tess"
     },
-    "。"
+    "."
   ],
-  "aa11fcec9c893353": [
-    "在任意终端中使用 ",
+  "86aba9809882b952": [
+    "Use ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "tess"
     },
-    "。会向",
+    " from any terminal. Adds one line to",
     " ",
     {
       "i": 2,
       "v": "v"
     },
-    " 添加一行。"
+    "."
   ],
   "f5d986fad54b4670": "添加到 PATH",
   "7f5a37821edc1814": "已允许",
@@ -13864,10 +13864,10 @@
   "5cfe84c84ebab779": ["连接到 ", ["environment"]],
   "92d06a062c5b5236": "添加环境",
   "57523972fdd8efe5": "使用其他地址（例如 Tailscale 名称）再次配对此机器。该地址将加入现有线路，不会重复添加机器。",
-  "063bcb497a48e505": [
-    "在 ",
+  "c4b041dd08648d87": [
+    "Create a pairing code on ",
     ["environment"],
-    " 的设置 → 共享与访问中或使用 `t3 auth pairing create` 创建配对码，然后在此输入。"
+    ", in its Settings → Sharing & access or with `tess auth pairing create`, and enter it here."
   ],
   "b8202934a70c3f04": "将其他环境与此客户端配对。",
   "6376c778fad07067": "输入后端主机和配对码。",

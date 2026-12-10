@@ -12029,33 +12029,35 @@
     "を実行してください。"
   ],
   "9d9b9624c7bd95df": "その他のフォルダー",
-  "cf0f6af764c149e2": [
+  "e77cb19a8d3ac2d6": [
+    "Added to ",
     {
       "i": 1,
       "v": "v"
     },
-    " に追加しました。",
+    ". Open a new terminal to use",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "tess"
     },
-    " を使うには新しいターミナルを開いてください。"
+    "."
   ],
-  "aa11fcec9c893353": [
+  "86aba9809882b952": [
+    "Use ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "tess"
     },
-    " をどのターミナルからでも使えるようにします。",
+    " from any terminal. Adds one line to",
     " ",
     {
       "i": 2,
       "v": "v"
     },
-    " に 1 行追加します。"
+    "."
   ],
   "f5d986fad54b4670": "PATH に追加",
   "7f5a37821edc1814": "許可済み",
@@ -14152,9 +14154,10 @@
   "5cfe84c84ebab779": [["environment"], " に接続"],
   "92d06a062c5b5236": "環境を追加",
   "57523972fdd8efe5": "このマシンを別のアドレス (Tailscale の名前など) でもう一度ペアリングします。2 台目のマシンとして追加されるのではなく、既存のルートに加わります。",
-  "063bcb497a48e505": [
+  "c4b041dd08648d87": [
+    "Create a pairing code on ",
     ["environment"],
-    " の設定 → 共有とアクセス、または `t3 auth pairing create` でペアリングコードを作成し、ここに入力してください。"
+    ", in its Settings → Sharing & access or with `tess auth pairing create`, and enter it here."
   ],
   "b8202934a70c3f04": "このクライアントに別の環境をペアリングします。",
   "6376c778fad07067": "バックエンドのホストとペアリングコードを入力してください。",

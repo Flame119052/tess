@@ -12392,7 +12392,7 @@
     "in this terminal."
   ],
   "9d9b9624c7bd95df": "Other folders",
-  "cf0f6af764c149e2": [
+  "e77cb19a8d3ac2d6": [
     "Added to ",
     {
       "i": 1,
@@ -12403,16 +12403,16 @@
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "tess"
     },
     "."
   ],
-  "aa11fcec9c893353": [
+  "86aba9809882b952": [
     "Use ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "tess"
     },
     " from any terminal. Adds one line to",
     " ",
@@ -14777,10 +14777,10 @@
   "5cfe84c84ebab779": ["Connect to ", ["environment"]],
   "92d06a062c5b5236": "Add Environment",
   "57523972fdd8efe5": "Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine.",
-  "063bcb497a48e505": [
+  "c4b041dd08648d87": [
     "Create a pairing code on ",
     ["environment"],
-    ", in its Settings → Sharing & access or with `t3 auth pairing create`, and enter it here."
+    ", in its Settings → Sharing & access or with `tess auth pairing create`, and enter it here."
   ],
   "b8202934a70c3f04": "Pair another environment to this client.",
   "6376c778fad07067": "Enter a backend host and pairing code.",
