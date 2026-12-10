@@ -49,22 +49,19 @@ const BACKGROUND_ACTIVITY_PROFILE_LABELS: Record<string, string | Msg> = {
   custom: msg({ context: "background activity power profile" })`Advanced`,
 };
 
-const RESPONSE_STREAMING_MODE_LABELS: Record<string, string> = {
+const RESPONSE_STREAMING_MODE_LABELS: Record<"turn" | "paragraph", string | Msg> = {
   turn: msg("Wait for the full response"),
   paragraph: msg("Show finished paragraphs"),
 };
 
-const RUNTIME_MODE_LABELS: Record<string, string> = {
+const RUNTIME_MODE_LABELS: Record<
+  "approval-required" | "auto-accept-edits" | "auto" | "full-access",
+  string | Msg
+> = {
   "approval-required": msg({ context: "permission mode, agent asks before acting" })`Supervised`,
   "auto-accept-edits": msg("Auto-accept edits"),
   auto: msg({ context: "permission mode, provider approves routine actions" })`Auto`,
   "full-access": msg("Full access"),
-};
-
-const WORKTREE_KEEP_WHEN_LABELS: Record<string, string> = {
-  "any-local-files": msg("Any new or changed file"),
-  "uncommitted-changes": msg("Any unsaved edit"),
-  "tracked-changes": msg("Edits to existing files"),
 };
 
 function formatValue(
@@ -118,13 +115,12 @@ function formatValue(
       );
     }
     if (key === "responseStreamingMode" && value in RESPONSE_STREAMING_MODE_LABELS) {
-      return resolve(RESPONSE_STREAMING_MODE_LABELS[value]);
+      return resolve(
+        RESPONSE_STREAMING_MODE_LABELS[value as keyof typeof RESPONSE_STREAMING_MODE_LABELS],
+      );
     }
     if (key === "defaultRuntimeMode" && value in RUNTIME_MODE_LABELS) {
-      return resolve(RUNTIME_MODE_LABELS[value]);
-    }
-    if (key === "worktreeKeepWhen" && value in WORKTREE_KEEP_WHEN_LABELS) {
-      return resolve(WORKTREE_KEEP_WHEN_LABELS[value]);
+      return resolve(RUNTIME_MODE_LABELS[value as keyof typeof RUNTIME_MODE_LABELS]);
     }
     if (key === "idleCompaction" || key === "compactIdleThreads") {
       const mode = IdleCompactionMode.literals.find((candidate) => candidate === value);

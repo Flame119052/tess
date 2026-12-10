@@ -57,7 +57,7 @@ describe("settingInheritanceLayers", () => {
     }
   });
 
-  it("labels streaming, permission, and keep-when values in plain words", () => {
+  it("labels streaming and permission values in plain words", () => {
     const layersFor = (
       patch: Partial<typeof DEFAULT_SERVER_SETTINGS>,
       key: Parameters<typeof settingInheritanceLayers>[2],
@@ -91,9 +91,5 @@ describe("settingInheritanceLayers", () => {
     );
     expect(valueOf(permissions, "environment")).toBe("Supervised");
     expect(valueOf(permissions, "built-in")).toBe("Full access");
-
-    // Worktree keep-when (Storage page).
-    const keepWhen = layersFor({ worktreeKeepWhen: "any-local-files" }, "worktreeKeepWhen");
-    expect(valueOf(keepWhen, "environment")).toBe("Any new or changed file");
   });
 });
