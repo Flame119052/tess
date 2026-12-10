@@ -7,12 +7,14 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../../config.ts";
 import * as DirectEndpoints from "../../environment/DirectEndpoints.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
+import * as TessMachineSetupService from "../TessMachineSetupService.ts";
 import * as TessRuntimeService from "../TessRuntimeService.ts";
 import {
   make as makeTessEntityService,
@@ -121,6 +123,34 @@ export const layerProduction = Layer.effect(
       sampleResources: makeLocalResourceSampler(),
       hasActiveReply: runtime.hasActiveTurn,
     });
+    const machineSetup = yield* TessMachineSetupService.TessMachineSetupService;
+    // Approval snapshots the setup at request time, but the job runs detached and only its
+    // completion makes this host ready. Mirror each finished job into the entity record so
+    // readiness replicates to peers instead of staying at the "setting_up" snapshot.
+    const syncMachineSetup = Effect.gen(function* () {
+      const setup = yield* machineSetup.status.pipe(Effect.option);
+      if (Option.isNone(setup)) return;
+      const status = yield* service.getStatus;
+      const self = status.hosts.find((host) => host.hostId === status.localHostId);
+      if (self === undefined) return;
+      yield* service.registerHost({ ...self, machineSetup: setup.value });
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning(
+          `Tess machine setup synchronization failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        ),
+      ),
+    );
+    yield* syncMachineSetup;
+    yield* Effect.forkScoped(
+      Stream.runForEach(machineSetup.events, (event) =>
+        event.type === "job-completed" || event.type === "job-failed"
+          ? syncMachineSetup
+          : Effect.void,
+      ),
+    );
     const links = yield* peerLinks.list.pipe(Effect.orElseSucceed(() => []));
     for (const link of links) {
       if (link.environmentId === descriptor.environmentId) continue;

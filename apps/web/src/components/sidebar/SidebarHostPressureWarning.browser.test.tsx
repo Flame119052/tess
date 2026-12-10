@@ -77,7 +77,7 @@ describe("SidebarHostPressureWarning", () => {
     setup({ cups: { memory: "severe" }, nucbox: {} });
     await using screen = await render(<SidebarHostPressureWarning />);
     expect(screen.container.querySelectorAll("[data-host-pressure]")).toHaveLength(1);
-    expect(screen.container.textContent).toBe("cups is low on memory");
+    expect(screen.container.textContent).toBe("Memory almost full");
   });
 
   it("stays hidden until the problem clears, then shows its return", async () => {
@@ -100,6 +100,6 @@ describe("SidebarHostPressureWarning", () => {
     setup({ cups: { cpu: "severe", severeSince: { cpu: 90_000 } } });
     // The mocked configs are not reactive, so remount to read the new episode.
     await screen.rerender(<SidebarHostPressureWarning key="returned" />);
-    expect(screen.container.textContent).toBe("cups is overloaded");
+    expect(screen.container.textContent).toBe("Machine overloaded");
   });
 });

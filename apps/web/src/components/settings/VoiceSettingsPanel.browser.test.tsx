@@ -37,15 +37,15 @@ it("explains why subscription chat cannot use a remote model while speech still 
   await expect
     .element(
       screen.getByText(
-        "Subscription CLI chat runs on Tess’s active machine. To offload chat, configure an API model.",
+        "Tess uses a signed-in coding account on her active machine, so there is no machine choice here.",
       ),
     )
     .toBeVisible();
   await expect
-    .element(screen.getByRole("combobox", { name: "Tess mind execution" }))
+    .element(screen.getByRole("combobox", { name: "Where Tess’s mind runs" }))
     .not.toBeInTheDocument();
   await expect
-    .element(screen.getByRole("combobox", { name: "Voice synthesis execution" }))
+    .element(screen.getByRole("combobox", { name: "Where Tess’s voice is created" }))
     .toBeVisible();
 });
 

@@ -357,7 +357,7 @@ describe("project settings permissions", () => {
     expect(nameInput(screen).disabled).toBe(true);
     expect(removeAll(screen).disabled).toBe(true);
     expect(screen.container.textContent).toContain(
-      "Shared settings require permission to change every checkout in this group.",
+      "You need permission on every checkout in this group to change these.",
     );
     expect(state.update).not.toHaveBeenCalled();
   });

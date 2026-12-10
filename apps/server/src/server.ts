@@ -1119,6 +1119,7 @@ const layerTessEntity = TessEntityRuntime.layerProduction.pipe(
   Layer.provide(TessEntityStateProvider.layerRuntimeStateProvider),
   Layer.provideMerge(TessEntityTransport.layerHttp),
   Layer.provide(layerTessRuntime),
+  Layer.provide(layerTessMachineSetup),
   Layer.provide(PeerLinks.layer),
   Layer.provide(layerRuntimeDependencies),
 );
