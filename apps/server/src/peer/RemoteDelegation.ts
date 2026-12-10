@@ -1265,8 +1265,11 @@ const make = Effect.gen(function* () {
     scope: ThreadScope,
     remote: OrchestrationV2RemoteTaskChild,
     text: string,
+    startedAt: DateTime.DateTime | null,
   ) {
-    if (remote.computeId === undefined || Option.isNone(computeSvc)) return text;
+    if (remote.computeId === undefined || Option.isNone(computeSvc)) {
+      return { text, expired: false };
+    }
     const resultId = remote.computeId;
     const landedNow = () =>
       computeSvc.value.landed(resultId).pipe(Effect.orElseSucceed(() => null));
@@ -1280,20 +1283,47 @@ const make = Effect.gen(function* () {
         ? record.value
         : null;
     const first = valid(yield* landedNow());
-    if (first !== null) return note(first.branch);
+    if (first !== null) {
+      yield* computeSvc.value.deleteLanded(resultId).pipe(Effect.ignore);
+      return { text: note(first.branch), expired: false };
+    }
     const nudged = yield* forwarding
       .call(scope, ProjectToolkit.tools.t3_compute_outbox_retry, remote.environmentId, {
         resultId,
       })
       .pipe(Effect.option);
     const second = valid(yield* landedNow());
-    if (second !== null) return note(second.branch);
+    if (second !== null) {
+      yield* computeSvc.value.deleteLanded(resultId).pipe(Effect.ignore);
+      return { text: note(second.branch), expired: false };
+    }
     if (Option.isSome(nudged)) {
-      if (nudged.value.delivered && nudged.value.branch === remote.resultBranch)
-        return note(nudged.value.branch);
-      if (nudged.value.error?.startsWith("No pending result")) {
-        return `${text}\n\nThe result in ${remote.label} was discarded before it could land here.`;
+      if (nudged.value.delivered && nudged.value.branch === remote.resultBranch) {
+        yield* computeSvc.value.deleteLanded(resultId).pipe(Effect.ignore);
+        return { text: note(nudged.value.branch), expired: false };
       }
+      if (nudged.value.error?.startsWith("Discarded result")) {
+        return {
+          text: `${text}\n\nThe result in ${remote.label} was discarded before it could land here.`,
+          expired: false,
+        };
+      }
+      if (nudged.value.error?.startsWith("Expired result")) {
+        return {
+          text: `${text}\n\nThe result in ${remote.label} expired in its outbox before it could land here.`,
+          expired: false,
+        };
+      }
+    }
+    const ageMs =
+      startedAt === null
+        ? 0
+        : DateTime.toEpochMillis(yield* DateTime.now) - DateTime.toEpochMillis(startedAt);
+    if (ageMs > 24 * 60 * 60 * 1000) {
+      return {
+        text: `${text}\n\nThe result from ${remote.label} did not land within a day; it remains pending in that machine's outbox (t3_compute_outbox_list there) until it lands or is discarded.`,
+        expired: true,
+      };
     }
     return yield* new OrchestratorMcpFailure({
       code: "orchestration_error",
@@ -1383,16 +1413,17 @@ const make = Effect.gen(function* () {
     // thread there with none has nothing left to wait for.
     if (waited.runId === null) {
       const reply = yield* lastReply(scope, remote, null);
-      const landedText = yield* computeLandNote(
+      const landedNote = yield* computeLandNote(
         scope,
         remote,
         reply.text ?? "The thread in the linked environment has no run to follow.",
+        task.startedAt,
       );
       yield* complete(
         parentThreadId,
         taskId,
-        reply.text === undefined ? "failed" : "completed",
-        landedText,
+        landedNote.expired ? "failed" : reply.text === undefined ? "failed" : "completed",
+        landedNote.text,
         "ran-out",
       );
       return yield* settled(parentThreadId, taskId);
@@ -1443,12 +1474,17 @@ const make = Effect.gen(function* () {
       resultRun.status === "failed",
       resultRun.status === "completed",
     );
-    const landedText = yield* computeLandNote(scope, remote, result.text ?? noReply);
+    const landedNote = yield* computeLandNote(
+      scope,
+      remote,
+      result.text ?? noReply,
+      task.startedAt,
+    );
     yield* complete(
       parentThreadId,
       taskId,
-      terminalStatus(resultRun.status),
-      landedText,
+      landedNote.expired ? "failed" : terminalStatus(resultRun.status),
+      landedNote.text,
       "ran-out",
       undefined,
       result.executedModel,

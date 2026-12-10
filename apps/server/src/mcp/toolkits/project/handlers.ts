@@ -942,7 +942,15 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           }),
         ),
       );
-      return { entries: yield* compute.listOutbox() };
+      const entries = yield* compute.listOutbox();
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      // A linked peer sees only results delegated to it, never other hosts'.
+      return {
+        entries:
+          scope.client?.linked === true
+            ? entries.filter((entry) => entry.hostEnvironmentId === scope.client?.peerEnvironmentId)
+            : entries,
+      };
     }),
   ),
   t3_compute_outbox_discard: McpToolAccess.writes((input) =>

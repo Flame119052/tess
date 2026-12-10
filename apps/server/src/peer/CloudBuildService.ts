@@ -183,6 +183,7 @@ const make = Effect.gen(function* () {
       return current;
     }).pipe(Effect.timeout(options.timeoutMs), Effect.option);
     if (Option.isNone(polled)) {
+      yield* fs.remove(workDir, { recursive: true, force: true }).pipe(Effect.ignore);
       return {
         conclusion: "timed_out" as const,
         url: "",
@@ -197,50 +198,55 @@ const make = Effect.gen(function* () {
         : current.conclusion === null
           ? ("unknown" as const)
           : ("failure" as const);
-    yield* fs
-      .makeDirectory(workDir, { recursive: true })
-      .pipe(Effect.orElseSucceed(() => undefined));
-    const downloaded = yield* gh(
-      ["run", "download", String(runId), "--name", "cloud-result", "--dir", workDir],
-      cwd,
-    ).pipe(Effect.option);
-    if (Option.isNone(downloaded)) {
+    const outcome = yield* Effect.gen(function* () {
+      yield* fs
+        .makeDirectory(workDir, { recursive: true })
+        .pipe(Effect.orElseSucceed(() => undefined));
+      const downloaded = yield* gh(
+        ["run", "download", String(runId), "--name", "cloud-result", "--dir", workDir],
+        cwd,
+      ).pipe(Effect.option);
+      if (Option.isNone(downloaded)) {
+        return {
+          conclusion,
+          url: current.url,
+          summary: `Cloud run ${conclusion} (${current.url}); its result artifact could not be verified here.`,
+          verified: false,
+        };
+      }
+      const resultText = yield* fs
+        .readFileString(path.join(workDir, "result.json"))
+        .pipe(Effect.orElseSucceed(() => null));
+      const logs = yield* fs
+        .readFile(path.join(workDir, "logs.txt"))
+        .pipe(Effect.orElseSucceed(() => null));
+      if (resultText === null || logs === null) {
+        return {
+          conclusion,
+          url: current.url,
+          summary: `Cloud run ${conclusion} (${current.url}); its result artifact was incomplete.`,
+          verified: false,
+        };
+      }
+      const result = yield* decodeResultJson(resultText).pipe(Effect.orElseSucceed(() => null));
+      const digestHex = yield* digestSvc.digest(Digest.sha256, logs).pipe(
+        Effect.map((digest) => Hex.encode(digest)),
+        Effect.orElseSucceed(() => ""),
+      );
+      const verified = result !== null && digestHex !== "" && result.payloadSha256 === digestHex;
+      const tail = new TextDecoder().decode(logs).trim().split("\n").slice(-20).join("\n");
       return {
         conclusion,
         url: current.url,
-        summary: `Cloud run ${conclusion} (${current.url}); its result artifact could not be verified here.`,
-        verified: false,
+        summary: verified
+          ? `Cloud ${result!.profile} at ${result!.commit.slice(0, 12)}: ${conclusion} (GitHub's run conclusion; artifact digest checked as a download check only).\n${tail}`
+          : `Cloud run ${conclusion} (${current.url}); artifact digest did not verify, so its log tail is not shown.`,
+        verified,
       };
-    }
-    const resultText = yield* fs
-      .readFileString(path.join(workDir, "result.json"))
-      .pipe(Effect.orElseSucceed(() => null));
-    const logs = yield* fs
-      .readFile(path.join(workDir, "logs.txt"))
-      .pipe(Effect.orElseSucceed(() => null));
-    if (resultText === null || logs === null) {
-      return {
-        conclusion,
-        url: current.url,
-        summary: `Cloud run ${conclusion} (${current.url}); its result artifact was incomplete.`,
-        verified: false,
-      };
-    }
-    const result = yield* decodeResultJson(resultText).pipe(Effect.orElseSucceed(() => null));
-    const digestHex = yield* digestSvc.digest(Digest.sha256, logs).pipe(
-      Effect.map((digest) => Hex.encode(digest)),
-      Effect.orElseSucceed(() => ""),
+    }).pipe(
+      Effect.ensuring(fs.remove(workDir, { recursive: true, force: true }).pipe(Effect.ignore)),
     );
-    const verified = result !== null && digestHex !== "" && result.payloadSha256 === digestHex;
-    const tail = new TextDecoder().decode(logs).trim().split("\n").slice(-20).join("\n");
-    return {
-      conclusion,
-      url: current.url,
-      summary: verified
-        ? `Cloud ${result!.profile} at ${result!.commit.slice(0, 12)}: ${conclusion} (GitHub's run conclusion; artifact digest checked as a download check only).\n${tail}`
-        : `Cloud run ${conclusion} (${current.url}); artifact digest did not verify, so its log tail is not shown.`,
-      verified,
-    };
+    return outcome;
   });
 
   return CloudBuildService.of({ dispatch, awaitResult });

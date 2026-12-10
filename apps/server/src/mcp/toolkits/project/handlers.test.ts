@@ -1401,13 +1401,24 @@ it.effect("pending compute results are listed and discardable, with their worktr
         branch: "compute/d1",
         baseCommit: packedBase.tip,
         baseBranch: "main",
-        hostEnvironmentId: "environment-host",
+        hostEnvironmentId: "environment-box",
         hostThreadId: "thread:host-parent",
         resultBranch: "remote/host/d1",
         createdAt: "2026-01-01T00:00:00.000Z",
       };
       yield* compute.registerFork(record);
       yield* compute.prepareResult(record, "completed", "worker summary");
+      // Another host's pending result on this machine: a linked peer must
+      // not see it in its list.
+      const otherRecord: ComputeService.ComputeForkRecord = {
+        ...record,
+        computeId: "d2",
+        branch: "compute/d2",
+        hostEnvironmentId: "environment-other",
+        resultBranch: "remote/other/d2",
+      };
+      yield* compute.registerFork(otherRecord);
+      yield* compute.prepareResult(otherRecord, "completed", "other summary");
 
       const toolkit = yield* ProjectToolkit.pipe(
         Effect.provide(

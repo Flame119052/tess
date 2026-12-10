@@ -15,6 +15,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpServer from "effect/http/HttpServer";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -58,6 +59,7 @@ const sh = (cwd: string, args: ReadonlyArray<string>) =>
 
 const boxThreadId = ThreadId.make("thread:box-worker");
 const watcherThreadId = ThreadId.make("thread:box-watcher");
+const recoveryThreadId = ThreadId.make("thread:box-recovery");
 
 const setup = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -116,6 +118,7 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
       const uploadPathRef = yield* Ref.make(path.join(root, "uploaded.bundle"));
       const landedSignal = yield* Deferred.make<void>();
       const watcherLanded = yield* Deferred.make<void>();
+      const recoveryLanded = yield* Deferred.make<void>();
 
       const layerForwarding = Layer.mock(PeerForwarding.PeerForwarding)({
         call: (scope, tool, environmentId, params) =>
@@ -146,6 +149,8 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
                 });
                 if (String(args.resultId) === "c2") {
                   yield* Deferred.succeed(watcherLanded, undefined);
+                } else if (String(args.resultId) === "c3") {
+                  yield* Deferred.succeed(recoveryLanded, undefined);
                 } else {
                   yield* Deferred.succeed(landedSignal, undefined);
                 }
@@ -186,6 +191,7 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
           Effect.succeed({
             thread: { id: threadId, providerInstanceId: ProviderInstanceId.make("codex") },
             messages: [{ text: "worker summary", streaming: false }],
+            runs: threadId === recoveryThreadId ? [{ status: "completed" }] : [],
           }) as never,
         streamDomainEvents: Stream.fromIterable([
           { type: "run.updated", threadId: watcherThreadId, payload: { status: "completed" } },
@@ -317,6 +323,102 @@ it.effect("an unreachable host keeps the result pending; ack cleans up", () =>
         yield* sh(host, ["log", "-1", "--format=%s", "refs/heads/remote/host/c2"]),
         "Tess handoff c2",
       );
+
+      // Landed records are deleted once the follower has read them.
+      assert.isTrue(Option.isSome(yield* compute.landed("c1")));
+      yield* compute.deleteLanded("c1");
+      assert.isTrue(Option.isNone(yield* compute.landed("c1")));
+
+      // Startup recovery: a fork whose run finished before this start, and
+      // was never packed, is prepared and delivered by the sweep.
+      const worktree3 = path.join(root, "box-compute-3");
+      yield* git.applyCommit({
+        repoRoot: box,
+        worktreePath: worktree3,
+        branch: "compute/c3",
+        bundlePath: packedBase.bundlePath,
+        tip: packedBase.tip,
+      });
+      yield* fileSystem.writeFileString(path.join(worktree3, "app.ts"), "export const v = 5;\n");
+      yield* sh(worktree3, ["commit", "--quiet", "-am", "recovered v5"]);
+      yield* compute.registerFork({
+        ...record,
+        computeId: "c3",
+        threadId: recoveryThreadId,
+        worktreePath: worktree3,
+        branch: "compute/c3",
+        resultBranch: "remote/host/c3",
+      });
+      yield* compute.start_();
+      const recovered = yield* Deferred.await(recoveryLanded).pipe(
+        Effect.timeout("30 seconds"),
+        Effect.option,
+      );
+      assert.isTrue(Option.isSome(recovered));
+      yield* compute.deliver("c3");
+      assert.equal(
+        yield* sh(host, ["log", "-1", "--format=%s", "refs/heads/remote/host/c3"]),
+        "Tess handoff c3",
+      );
+      assert.isFalse(yield* fileSystem.exists(worktree3));
+
+      // Age bound: an entry older than the cap expires on the next prepare,
+      // leaving a tombstone the host is told about instead of waiting forever.
+      const worktree4 = path.join(root, "box-compute-4");
+      yield* git.applyCommit({
+        repoRoot: box,
+        worktreePath: worktree4,
+        branch: "compute/c4",
+        bundlePath: packedBase.bundlePath,
+        tip: packedBase.tip,
+      });
+      yield* fileSystem.writeFileString(path.join(worktree4, "app.ts"), "export const v = 6;\n");
+      yield* sh(worktree4, ["commit", "--quiet", "-am", "stale v6"]);
+      const record4: ComputeService.ComputeForkRecord = {
+        ...record,
+        computeId: "c4",
+        threadId: recoveryThreadId,
+        worktreePath: worktree4,
+        branch: "compute/c4",
+        resultBranch: "remote/host/c4",
+      };
+      yield* compute.registerFork(record4);
+      yield* compute.prepareResult(record4, "completed", "stale summary");
+      yield* TestClock.adjust("31 days");
+      const worktree5 = path.join(root, "box-compute-5");
+      yield* git.applyCommit({
+        repoRoot: box,
+        worktreePath: worktree5,
+        branch: "compute/c5",
+        bundlePath: packedBase.bundlePath,
+        tip: packedBase.tip,
+      });
+      yield* fileSystem.writeFileString(path.join(worktree5, "app.ts"), "export const v = 7;\n");
+      yield* sh(worktree5, ["commit", "--quiet", "-am", "fresh v7"]);
+      const record5: ComputeService.ComputeForkRecord = {
+        ...record,
+        computeId: "c5",
+        threadId: recoveryThreadId,
+        worktreePath: worktree5,
+        branch: "compute/c5",
+        resultBranch: "remote/host/c5",
+      };
+      yield* compute.registerFork(record5);
+      yield* compute.prepareResult(record5, "completed", "fresh summary");
+      const expiredResult = yield* compute.deliver("c4");
+      assert.isTrue(
+        expiredResult.error?.startsWith("Expired result") ?? false,
+        expiredResult.error ?? "delivered",
+      );
+      assert.equal(
+        (yield* compute.listOutbox()).some((entry) => entry.resultId === "c4"),
+        false,
+      );
+
+      // Discard leaves a tombstone: deliver reports discarded, not missing.
+      assert.isTrue(yield* compute.discard("c5"));
+      assert.isTrue((yield* compute.deliver("c5")).error?.startsWith("Discarded result") ?? false);
+      assert.equal((yield* compute.listOutbox()).length, 0);
     }),
   ).pipe(
     Effect.scoped,

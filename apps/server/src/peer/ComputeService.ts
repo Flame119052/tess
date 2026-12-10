@@ -84,6 +84,21 @@ const decodeDelegationJson = Schema.decodeUnknownEffect(
 );
 const encodeDelegationJson = Schema.encodeEffect(Schema.fromJsonString(DelegatedComputeRecord));
 
+/** A result the peer was told will never land, so its follower stops waiting. */
+const Tombstone = Schema.Struct({
+  resultId: Schema.String,
+  kind: Schema.Literals(["discarded", "expired"]),
+  at: Schema.String,
+});
+type Tombstone = typeof Tombstone.Type;
+const decodeTombstoneJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Tombstone));
+const encodeTombstoneJson = Schema.encodeEffect(Schema.fromJsonString(Tombstone));
+
+const MAX_OUTBOX_ENTRIES = 200;
+const MAX_OUTBOX_BYTES = 512 * 1024 * 1024;
+const MAX_OUTBOX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const TOMBSTONE_RETENTION_MS = MAX_OUTBOX_AGE_MS;
+
 /** Files name themselves after the id; anything odd in one is flattened away. */
 const fileStem = (id: string) => id.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 128);
 
@@ -103,6 +118,8 @@ export class ComputeService extends Context.Service<
     readonly removeFork: (computeId: string) => Effect.Effect<void>;
     /** The host-side record of a landed result, when this machine landed it. */
     readonly landed: (resultId: string) => Effect.Effect<Option.Option<ComputeLandedResult>>;
+    /** Forgets a landed record once the delegating task's follower has read it. */
+    readonly deleteLanded: (resultId: string) => Effect.Effect<void>;
     readonly recordLanded: (landed: ComputeLandedResult) => Effect.Effect<void>;
     /**
      * Lands one result bundle in this environment's checkout: the branch
@@ -118,7 +135,7 @@ export class ComputeService extends Context.Service<
       readonly snapshot: string;
       readonly status: ComputeLandedResult["status"];
       readonly summary: string;
-      readonly senderEnvironmentId?: string | undefined;
+      readonly senderEnvironmentId?: EnvironmentId | undefined;
     }) => Effect.Effect<
       { readonly branch: string; readonly alreadyLanded: boolean },
       HandoffGit.HandoffGitError
@@ -256,6 +273,12 @@ const make = Effect.gen(function* () {
     return yield* decodeDelegationJson(text).pipe(Effect.option);
   });
 
+  const deleteLanded: ComputeService["Service"]["deleteLanded"] = Effect.fn(
+    "ComputeService.deleteLanded",
+  )(function* (resultId) {
+    yield* fileSystem.remove(landedPath(resultId), { force: true }).pipe(Effect.ignore);
+  });
+
   const handoffGit = yield* Effect.serviceOption(HandoffGit.HandoffGit);
 
   const landOnHost: ComputeService["Service"]["landOnHost"] = Effect.fn(
@@ -300,6 +323,34 @@ const make = Effect.gen(function* () {
 
   const outboxDir = path.join(config.stateDir, "compute", "outbox");
   const outboxEntryPath = (resultId: string) => path.join(outboxDir, `${fileStem(resultId)}.json`);
+  const tombstonesDir = path.join(config.stateDir, "compute", "tombstones");
+  const tombstonePath = (resultId: string) =>
+    path.join(tombstonesDir, `${fileStem(resultId)}.json`);
+
+  const readTombstone = Effect.fn("ComputeService.readTombstone")(function* (resultId: string) {
+    const text = yield* readJson(tombstonePath(resultId));
+    if (text === null) return Option.none<Tombstone>();
+    return yield* decodeTombstoneJson(text).pipe(Effect.option);
+  });
+
+  const writeTombstone = Effect.fn("ComputeService.writeTombstone")(function* (
+    resultId: string,
+    kind: Tombstone["kind"],
+  ) {
+    yield* fileSystem
+      .makeDirectory(tombstonesDir, { recursive: true })
+      .pipe(Effect.orElseSucceed(() => undefined));
+    yield* fileSystem
+      .writeFileString(
+        tombstonePath(resultId),
+        `${yield* encodeTombstoneJson({
+          resultId,
+          kind,
+          at: DateTime.formatIso(yield* DateTime.now),
+        }).pipe(Effect.orElseSucceed(() => "{}"))}\n`,
+      )
+      .pipe(Effect.ignore);
+  });
 
   const storedEntrySchema = Schema.Struct({
     ...ComputeOutboxEntrySchema.fields,
@@ -352,6 +403,44 @@ const make = Effect.gen(function* () {
       .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt));
   });
 
+  /** Entries past the age cap expire with a tombstone, never silently. */
+  const pruneExpired = Effect.fn("ComputeService.pruneExpired")(function* () {
+    const now = yield* DateTime.now;
+    const nowMs = DateTime.toEpochMillis(now);
+    for (const entry of yield* listStored()) {
+      const createdMs = DateTime.toEpochMillis(
+        Option.getOrElse(DateTime.make(entry.createdAt), () => now),
+      );
+      if (nowMs - createdMs > MAX_OUTBOX_AGE_MS) {
+        yield* cleanupEntryForPrune(entry);
+      }
+    }
+    const names = yield* fileSystem
+      .readDirectory(tombstonesDir)
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    for (const name of names.filter((candidate) => candidate.endsWith(".json"))) {
+      const text = yield* readJson(path.join(tombstonesDir, name));
+      if (text === null) continue;
+      const tombstone = yield* decodeTombstoneJson(text).pipe(Effect.option);
+      if (Option.isNone(tombstone)) continue;
+      const atMs = DateTime.toEpochMillis(
+        Option.getOrElse(DateTime.make(tombstone.value.at), () => now),
+      );
+      if (nowMs - atMs > TOMBSTONE_RETENTION_MS) {
+        yield* fileSystem
+          .remove(path.join(tombstonesDir, name), { force: true })
+          .pipe(Effect.ignore);
+      }
+    }
+  });
+
+  const cleanupEntryForPrune = Effect.fn("ComputeService.cleanupEntryForPrune")(function* (
+    entry: StoredEntry,
+  ) {
+    yield* cleanupEntry(entry);
+    yield* writeTombstone(entry.resultId, "expired");
+  });
+
   const prepareResult: ComputeService["Service"]["prepareResult"] = Effect.fn(
     "ComputeService.prepareResult",
   )(function* (record, status, summary) {
@@ -361,6 +450,28 @@ const make = Effect.gen(function* () {
       return yield* new HandoffGit.HandoffGitStepError({
         step: "pack",
         detail: "Packing a compute result is not available on this machine.",
+      });
+    }
+    yield* pruneExpired();
+    const pending = yield* listStored();
+    if (pending.length >= MAX_OUTBOX_ENTRIES) {
+      return yield* new HandoffGit.HandoffGitStepError({
+        step: "pack",
+        detail: `This machine's compute outbox already holds ${pending.length} pending results; discard or deliver some before more work is packed.`,
+      });
+    }
+    let pendingBytes = 0;
+    for (const entry of pending) {
+      pendingBytes += yield* fileSystem.stat(entry.bundlePath).pipe(
+        Effect.map((info) => Number(info.size)),
+        Effect.orElseSucceed(() => 0),
+      );
+    }
+    if (pendingBytes >= MAX_OUTBOX_BYTES) {
+      return yield* new HandoffGit.HandoffGitStepError({
+        step: "pack",
+        detail:
+          "This machine's compute outbox is over its size cap; discard or deliver pending results before more work is packed.",
       });
     }
     yield* fileSystem
@@ -431,6 +542,7 @@ const make = Effect.gen(function* () {
       const stored = yield* readStored(resultId);
       if (Option.isNone(stored)) return false;
       yield* cleanupEntry(stored.value);
+      yield* writeTombstone(resultId, "discarded");
       return true;
     },
   );
@@ -442,11 +554,17 @@ const make = Effect.gen(function* () {
     function* (resultId) {
       const storedOpt = yield* readStored(resultId);
       if (Option.isNone(storedOpt)) {
+        const tombstone = yield* readTombstone(resultId);
         return {
           resultId,
           delivered: false,
           branch: null,
-          error: `No pending result ${resultId} in this machine's outbox.`,
+          error:
+            Option.isSome(tombstone) && tombstone.value.kind === "discarded"
+              ? `Discarded result ${resultId} in this machine's outbox.`
+              : Option.isSome(tombstone)
+                ? `Expired result ${resultId} in this machine's outbox.`
+                : `No pending result ${resultId} in this machine's outbox.`,
         };
       }
       const stored = storedOpt.value;
@@ -605,9 +723,43 @@ const make = Effect.gen(function* () {
     );
   });
 
+  /** A finished run that was never packed (crash, restart) is recovered here. */
+  const sweepRecovered = Effect.fn("ComputeService.sweepRecovered")(function* () {
+    if (Option.isNone(threadsSvc)) return;
+    const names = yield* fileSystem
+      .readDirectory(forksDir)
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    const records = yield* Effect.forEach(
+      names.filter((name) => name.endsWith(".json")),
+      (name) => readFork(path.join(forksDir, name)),
+      { concurrency: 4 },
+    );
+    for (const record of records.filter(Option.isSome)) {
+      const resultId = record.value.computeId;
+      const existing = yield* readStored(resultId);
+      if (Option.isSome(existing)) {
+        yield* deliver(resultId);
+        continue;
+      }
+      const threadId = ThreadIdValue.make(record.value.threadId);
+      const reads = yield* threadsSvc.value
+        .getThreadRecords(threadId, ["runs"])
+        .pipe(Effect.orElseSucceed(() => null));
+      const latest = reads?.runs.at(-1);
+      if (
+        latest !== undefined &&
+        ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(latest.status)
+      ) {
+        yield* prepareAndDeliver(threadId, latest.status);
+      }
+    }
+  });
+
   const start_: ComputeService["Service"]["start_"] = () =>
     forkParked(
       Effect.gen(function* () {
+        yield* pruneExpired().pipe(Effect.ignoreCause({ log: true }));
+        yield* sweepRecovered().pipe(Effect.ignoreCause({ log: true }));
         yield* deliverDue().pipe(Effect.ignoreCause({ log: true }));
         yield* Stream.merge(
           Option.isSome(threadsSvc)
@@ -640,6 +792,7 @@ const make = Effect.gen(function* () {
     forkById,
     removeFork,
     landed,
+    deleteLanded,
     recordLanded,
     landOnHost,
     prepareResult,

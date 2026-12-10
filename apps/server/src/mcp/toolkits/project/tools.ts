@@ -271,7 +271,7 @@ const ComputeOutboxListTool = Tool.make("t3_compute_outbox_list", {
 const ComputeOutboxDiscardTool = Tool.make("t3_compute_outbox_discard", {
   ...shared,
   description:
-    "Discard one pending compute result from this machine's outbox, removing its worktree with it. The delegating host is told the result was discarded instead of landing. Only discard what should never land.",
+    "Discard one pending compute result from this machine's outbox, removing its worktree with it and leaving a tombstone, so the delegating host is told it was discarded instead of waiting for a result that will never land. Only discard what should never land.",
   parameters: ComputeOutboxDiscardInput,
   success: ComputeOutboxDiscardResult,
 }).annotate(Tool.Destructive, true);

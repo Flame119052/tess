@@ -113,13 +113,19 @@ const setup = Effect.gen(function* () {
     Layer.mergeAll(base, CloudBuildService.layer.pipe(Layer.provide(base))),
   );
   const service = Context.get(ctx, CloudBuildService.CloudBuildService);
-  return { service, calls, verifyOk, viewConclusion };
+  return {
+    service,
+    calls,
+    verifyOk,
+    viewConclusion,
+    stateDir: Context.get(ctx, ServerConfig.ServerConfig).stateDir,
+  };
 });
 
 it.effect("dispatches the pinned workflow and verifies the result artifact", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const { service, calls, verifyOk, viewConclusion } = yield* setup;
+      const { service, calls, verifyOk, viewConclusion, stateDir } = yield* setup;
       const dispatched = yield* service.dispatch({
         repoDir: "/repo",
         commit,
@@ -142,6 +148,9 @@ it.effect("dispatches the pinned workflow and verifies the result artifact", () 
       assert.equal(result.conclusion, "success");
       assert.isTrue(result.verified);
       assert.include(result.summary, "typecheck passed");
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      assert.isFalse(yield* fileSystem.exists(path.join(stateDir, "compute", "cloud", "42")));
       assert.include(result.summary, "download check only");
 
       // GitHub's conclusion is the pass/fail bit even when the artifact's
