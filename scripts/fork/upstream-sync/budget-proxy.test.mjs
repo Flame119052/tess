@@ -12,12 +12,20 @@ const chatEnv = {
 };
 const sse = (event) => `data: ${JSON.stringify(event)}\n\n`;
 
-test("Gemini defaults to Carbon and a Neon override must be explicit", () => {
-  const carbon = routeFor({ SYNC_INPUT_USD_PER_MILLION: "1" });
+test("OpenAI defaults to GPT-6.2 Sol and switching to Gemini defaults to Neon", () => {
+  const sol = routeFor({});
+  assert.equal(sol.model, "gpt-6.2-sol");
+  assert.equal(sol.url.href, "https://api.openai.com/v1/chat/completions");
+  assert.equal(upperBound(sol), (922_000 * 9 + 16_384 * 15) / 1e6);
+  assert.equal(routeFor({ SYNC_PROVIDER: "gemini" }).model, "gemini-4-neon");
+  const carbon = routeFor({
+    SYNC_PROVIDER: "gemini",
+    SYNC_MODEL: "gemini-4-carbon",
+    SYNC_INPUT_USD_PER_MILLION: "1",
+  });
   assert.equal(carbon.model, "gemini-4-carbon");
   assert.equal(carbon.inputRate, 4);
   assert.equal(carbon.url.hostname, "generativelanguage.googleapis.com");
-  assert.equal(routeFor({ SYNC_MODEL: "gemini-4-neon" }).model, "gemini-4-neon");
 });
 
 test("OpenCode Console and custom Chat Completions use the same API-key route contract", () => {
@@ -32,7 +40,7 @@ test("OpenCode Console and custom Chat Completions use the same API-key route co
 });
 
 test("Google total tokens include thinking and cached input is charged at the full rate", () => {
-  const route = routeFor({});
+  const route = routeFor({ SYNC_PROVIDER: "gemini", SYNC_MODEL: "gemini-4-carbon" });
   assert.equal(
     measuredCost(
       route,
@@ -75,7 +83,7 @@ async function harness(t, options) {
 }
 
 test("reserves the next request before forwarding and removes unpriced options", async (t) => {
-  const route = routeFor(chatEnv);
+  const route = routeFor({});
   const cap = upperBound(route) + 0.1;
   let calls = 0;
   let state;
@@ -88,7 +96,7 @@ test("reserves the next request before forwarding and removes unpriced options",
     fetchUpstream: async (_, options) => {
       calls++;
       const body = JSON.parse(options.body);
-      assert.equal(body.service_tier, undefined);
+      assert.equal(body.service_tier, "default");
       assert.equal(body.max_tokens, undefined);
       assert.equal(body.max_completion_tokens, 16_384);
       assert.equal(options.headers.authorization, "Bearer fixture");
@@ -100,11 +108,11 @@ test("reserves the next request before forwarding and removes unpriced options",
   assert.equal((await request()).status, 200);
   assert.match(await (await request()).text(), /per-run cap/);
   assert.equal(calls, 1);
-  assert.equal(state.spend, 0.3);
+  assert.equal(state.spend, 0.51);
 });
 
 test("an unknown Gemini charge spends the reservation and stops further requests", async (t) => {
-  const route = routeFor({});
+  const route = routeFor({ SYNC_PROVIDER: "gemini" });
   let calls = 0;
   let state;
   const request = await harness(t, {
@@ -128,7 +136,7 @@ test("an unknown Gemini charge spends the reservation and stops further requests
 });
 
 test("in-flight requests also count against the budget before forwarding", async (t) => {
-  const route = routeFor({});
+  const route = routeFor({ SYNC_PROVIDER: "gemini" });
   const started = Promise.withResolvers();
   const complete = Promise.withResolvers();
   let calls = 0;

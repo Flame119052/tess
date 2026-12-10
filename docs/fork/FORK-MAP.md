@@ -23,9 +23,18 @@ The workflow reads these Git pathspecs before checking for unresolved conflicts.
 Tess stays absent even when Git would apply the upstream change cleanly. Mixed implementation
 files outside this list still get ordinary three-way merges.
 
+Keep the fork's security and installation guidance. Shared code and other guides still carry
+upstream fixes. Preserve Tess names and distribution URLs when resolving those files. The
+Connect purge also removed the mobile environment-section and client relay registry tests,
+plus the hosted MCP connection dialog. The old wire-transfer report and its runner were
+removed after the benchmark workflow was retired.
+
 <!-- sync-paths:start -->
 
 ```text
+SECURITY.md
+.github/SECURITY.md
+docs/user/install.md
 :(glob).github/workflows/**
 :(exclude).github/workflows/ci.yml
 :(exclude).github/workflows/windows-tests.yml
@@ -66,6 +75,7 @@ apps/mobile/clerk-theme.json
 apps/mobile/src/features/cloud
 apps/mobile/src/lib/HostRequestsSection.tsx
 apps/mobile/src/features/connection/CloudEnvironmentRows.tsx
+apps/mobile/src/features/connection/environmentSections.test.ts
 :(glob)apps/mobile/src/features/connection/ConnectDeviceApproval*
 :(glob)apps/mobile/src/features/connection/connectDeviceApproval*
 apps/mobile/src/state/relay.ts
@@ -84,6 +94,8 @@ apps/server/src/cloud/http.test.ts
 apps/server/src/guest
 apps/server/src/relay
 apps/server/src/persistence/AuthConnectDevices.ts
+apps/server/integration/wireTransferBenchmark.integration.test.ts
+:(glob)apps/server/integration/WireTransferBenchmarkReport.*
 apps/server/src/feedback
 apps/server/src/mcp/toolkits/feedback
 :(glob)apps/server/src/cli/feedback*
@@ -91,7 +103,9 @@ apps/web/src/cloud
 apps/web/src/components/clerk
 apps/web/src/components/cloud
 apps/web/src/components/ConnectDeviceApprovalCoordinator.tsx
+apps/web/src/components/mcp/UseInAnotherAppDialog.tsx
 packages/client-runtime/src/relay
+packages/client-runtime/src/connection/registry.test.ts
 :(glob)packages/client-runtime/src/**/relayDiscovery*
 :(glob)packages/client-runtime/src/**/connectMcpApproval*
 :(glob)packages/client-runtime/src/**/connectDeviceNotices*

@@ -28,6 +28,7 @@ jobs:
       branch: ${{ steps.merge.outputs.branch }}
       candidate: ${{ steps.candidate.outputs.sha }}
       reason: ${{ steps.reason.outputs.message }}
+      blocked_commits: ${{ steps.reason.outputs.blocked_commits }}
     steps:
       - name: Checkout the fork base
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -53,12 +54,12 @@ jobs:
           branch="sync/upstream-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
           bash "$sync_dir/tools/merge.sh" "$sync_dir" start "$GITHUB_SHA" "$upstream" "$branch"
-          if [[ -s "$sync_dir/conflicts" ]]; then
+          if [[ -s "$sync_dir/conflicts" || -s "$sync_dir/policy-paths" ]]; then
             echo "needs_agent=true" >> "$GITHUB_OUTPUT"
             {
-              echo "### Files needing conflict resolution"
+              echo "### Files in this run's resolution pass"
               echo '~~~text'
-              while IFS= read -r -d '' path; do printf '%q\n' "$path"; done < "$sync_dir/conflicts"
+              while IFS= read -r -d '' path; do printf '%q\n' "$path"; done < <(cat "$sync_dir/conflicts" "$sync_dir/policy-paths")
               echo '~~~'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -88,7 +89,9 @@ jobs:
           SYNC_CONTEXT_TOKENS: ${{ vars.SYNC_CONTEXT_TOKENS }}
           SYNC_INPUT_USD_PER_MILLION: ${{ vars.SYNC_INPUT_USD_PER_MILLION }}
           SYNC_OUTPUT_USD_PER_MILLION: ${{ vars.SYNC_OUTPUT_USD_PER_MILLION }}
-          SYNC_API_KEY: ${{ secrets.SYNC_API_KEY }}
+          SYNC_API_KEY: >-
+            ${{ ((vars.SYNC_PROVIDER == '' || vars.SYNC_PROVIDER == 'openai') && secrets.OPENAI_API_KEY) ||
+                ((vars.SYNC_PROVIDER != '' && vars.SYNC_PROVIDER != 'openai') && secrets.SYNC_API_KEY) || '' }}
         run: |
           sync_dir="$RUNNER_TEMP/upstream-sync"
           resolver_status=0
@@ -132,6 +135,7 @@ jobs:
           MERGE_OUTCOME: ${{ steps.merge.outcome }}
           INSTALL_OUTCOME: ${{ steps.install_agent.outcome }}
           RESOLVE_OUTCOME: ${{ steps.resolve.outcome }}
+          UPSTREAM: ${{ steps.merge.outputs.upstream }}
         run: |
           reason_file="$RUNNER_TEMP/upstream-sync/reason"
           if [[ -s "$reason_file" ]]; then
@@ -146,6 +150,22 @@ jobs:
             message="Preparing or transferring the candidate merge failed."
           fi
           echo "message=$message" >> "$GITHUB_OUTPUT"
+          blocked="$RUNNER_TEMP/upstream-sync/blocked"
+          if [[ -s "$blocked" && -n "$UPSTREAM" ]]; then
+            mapfile -d '' -t paths < "$blocked"
+            GIT_LITERAL_PATHSPECS=1 git log --full-history --max-count=100 --format=%H --no-show-signature \
+              "$GITHUB_SHA..$UPSTREAM" -- "${paths[@]}" > "$RUNNER_TEMP/upstream-sync/blocked-commits"
+            {
+              printf 'blocked_commits='
+              paste -sd ' ' "$RUNNER_TEMP/upstream-sync/blocked-commits"
+            } >> "$GITHUB_OUTPUT"
+            {
+              echo "### Paths still blocked"
+              echo '~~~text'
+              printf '%q\n' "${paths[@]}"
+              echo '~~~'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   verify:
     needs: prepare
@@ -205,6 +225,7 @@ jobs:
       PREPARE_REASON: ${{ needs.prepare.outputs.reason }}
       PREPARE_RESULT: ${{ needs.prepare.result }}
       VERIFY_RESULT: ${{ needs.verify.result }}
+      BLOCKED_COMMITS: ${{ needs.prepare.outputs.blocked_commits }}
       DRY_RUN: ${{ inputs.dry_run }}
     steps:
       - name: Checkout fork history for publication or reporting
@@ -274,15 +295,13 @@ jobs:
             echo "Tess base: $GITHUB_SHA"
             echo "Upstream head: ${UPSTREAM:-unavailable}"
             echo "[Workflow run](https://github.com/Flame119052/tess/actions/runs/$GITHUB_RUN_ID)"
-            if [[ -n "$UPSTREAM" ]] && git fetch --no-tags https://github.com/pingdotgg/t3code.git "$UPSTREAM" >&2; then
-              count="$(git rev-list --count "$GITHUB_SHA..$UPSTREAM")"
+            if [[ -n "$BLOCKED_COMMITS" ]]; then
+              read -r -a commits <<< "$BLOCKED_COMMITS"
               echo
-              echo "### Skipped upstream commits ($count, up to 1,000 shown)"
+              echo "### Upstream commits touching unresolved paths (up to 100)"
               echo '~~~text'
-              git rev-list --max-count=1000 "$GITHUB_SHA..$UPSTREAM"
+              printf '%s\n' "${commits[@]}"
               echo '~~~'
-              merge_base="$(git merge-base "$GITHUB_SHA" "$UPSTREAM")"
-              echo "[Full upstream comparison](https://github.com/pingdotgg/t3code/compare/$merge_base...$UPSTREAM)"
             fi
           } > "$body"
           gh issue create --repo Flame119052/tess --title "Upstream sync blocked (${UPSTREAM:-run $GITHUB_RUN_ID})" --body-file "$body"

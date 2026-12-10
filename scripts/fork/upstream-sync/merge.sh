@@ -12,6 +12,18 @@ fail() {
   exit 1
 }
 
+removed_wiring='@clerk/|@t3tools/(contracts|client-runtime)/relay|T3CODE_RELAY_URL|T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN'
+policy_paths() {
+  git diff --cached --no-ext-diff --name-only --no-renames --diff-filter=AM -G "$removed_wiring" -z "$base" \
+    -- apps packages .github pnpm-workspace.yaml > "$sync_dir/policy-review"
+  while IFS= read -r -d '' path; do
+    if GIT_LITERAL_PATHSPECS=1 git diff --cached --no-color --no-ext-diff -U0 "$base" -- "$path" |
+      grep -E "^\+.*($removed_wiring)" > /dev/null; then
+      printf '%s\0' "$path"
+    fi
+  done < "$sync_dir/policy-review"
+}
+
 if [[ "$operation" == start ]]; then
   git switch -c "$branch" "$base"
   if ! git -c merge.conflictStyle=diff3 merge --no-commit --no-ff "$upstream"; then
@@ -37,6 +49,7 @@ if [[ "$operation" == start ]]; then
   done < "$sync_dir/kept"
 
   git diff --name-only --diff-filter=U -z > "$sync_dir/conflicts"
+  policy_paths > "$sync_dir/policy-paths"
   exit 0
 fi
 
@@ -44,8 +57,8 @@ fi
 [[ "$(git rev-parse HEAD)" == "$base" && "$(git rev-parse MERGE_HEAD)" == "$upstream" ]] ||
   fail "The pending merge parents changed."
 [[ -z "$(git ls-files -u)" ]] || fail "Some merge conflicts are unresolved."
-git diff --cached --no-color --no-ext-diff -U0 "$base" -- apps packages .github pnpm-workspace.yaml > "$sync_dir/runtime.patch"
-if grep -Eq '^\+.*(@clerk/|@t3tools/(contracts|client-runtime)/relay|T3CODE_RELAY_URL|T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN)' "$sync_dir/runtime.patch"; then
+policy_paths > "$sync_dir/blocked"
+if [[ -s "$sync_dir/blocked" ]]; then
   fail "The diff reintroduces a removed Clerk dependency or relay setting in a shared file."
 fi
 git commit -m "chore(sync): merge upstream T3 Code"

@@ -11,14 +11,18 @@ const GEMINI_RATES = {
 };
 
 export function routeFor(env) {
-  const provider = env.SYNC_PROVIDER || "gemini";
+  const provider = env.SYNC_PROVIDER || "openai";
   const gemini = provider === "gemini";
-  const model = env.SYNC_MODEL || (gemini ? "gemini-4-carbon" : "");
+  const model =
+    env.SYNC_MODEL || ({ openai: "gpt-6.2-sol", gemini: "gemini-4-neon" }[provider] ?? "");
   const modelId = gemini ? /^[\w-]+$/ : /^[\w.-]+(?:\/[\w.-]+)*$/;
   if (!modelId.test(model)) throw new Error("Set SYNC_MODEL to an API model ID.");
 
   let url;
   switch (provider) {
+    case "openai":
+      url = new URL("https://api.openai.com/v1/chat/completions");
+      break;
     case "gemini":
       url = new URL(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`,
@@ -33,7 +37,7 @@ export function routeFor(env) {
       );
       break;
     default:
-      throw new Error("SYNC_PROVIDER must be gemini, opencode, or openai-compatible.");
+      throw new Error("SYNC_PROVIDER must be openai, gemini, opencode, or openai-compatible.");
   }
   if (
     url.protocol !== "https:" ||
@@ -46,9 +50,11 @@ export function routeFor(env) {
   }
 
   const rates = gemini && Object.hasOwn(GEMINI_RATES, model) ? GEMINI_RATES[model] : undefined;
-  const inputRate = rates?.[0] ?? Number(env.SYNC_INPUT_USD_PER_MILLION);
-  const outputRate = rates?.[1] ?? Number(env.SYNC_OUTPUT_USD_PER_MILLION);
-  const context = rates ? 1_048_576 : Number(env.SYNC_CONTEXT_TOKENS);
+  const sol = provider === "openai" && model === "gpt-6.2-sol";
+  // Reserve long-context Standard rates, including the 30-minute cache write surcharge.
+  const inputRate = sol ? 9 : (rates?.[0] ?? Number(env.SYNC_INPUT_USD_PER_MILLION));
+  const outputRate = sol ? 15 : (rates?.[1] ?? Number(env.SYNC_OUTPUT_USD_PER_MILLION));
+  const context = sol ? 922_000 : rates ? 1_048_576 : Number(env.SYNC_CONTEXT_TOKENS);
   if (
     ![inputRate, outputRate].every((rate) => Number.isFinite(rate) && rate > 0) ||
     !Number.isSafeInteger(context) ||
@@ -113,7 +119,9 @@ function providerRequest(route, payload) {
     messages,
     tools,
     tool_choice,
-    reasoning_effort,
+    reasoning_effort:
+      route.model === "gpt-6.2-sol" && reasoning_effort === "none" ? "medium" : reasoning_effort,
+    ...(route.url.hostname === "api.openai.com" ? { service_tier: "default" } : {}),
     stream: true,
     stream_options: { include_usage: true },
     [maxTokensField]: route.outputLimit,

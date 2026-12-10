@@ -312,22 +312,26 @@ floor. Rollback from a local stage was proven under a simulated DellSSD wedge in
 
 ## Daily upstream sync
 
-GitHub Actions merges upstream at 04:00 UTC every day. It keeps the paths in the
-[fork map](FORK-MAP.md), calls OpenCode only for remaining conflicts, and runs
+GitHub Actions merges upstream at 04:00 UTC every day. Each run applies the
+[fork map](FORK-MAP.md), resolves remaining conflicts and fork-policy changes with OpenCode, and runs
 `vp run check:changed` before fast-forwarding the fork's `main`. It reserves each request's
 worst-case cost under an $80 inference budget using the configured prices and model limits.
-Conflict resolution has 24 minutes. Blocked runs open an issue with the skipped commits in
+Conflict resolution has 24 minutes. Blocked runs open an issue with the reason and, when available,
+the upstream commits that touched the unresolved paths in
 [Flame119052/tess](https://github.com/Flame119052/tess/issues).
 
-The default is Gemini 4 Carbon. To set or rotate the key, paste a Gemini API key from a Google
-Cloud project with active billing when `gh` prompts. These commands also restore the default
-provider and model after a switch.
+The default is OpenAI GPT-6.2 Sol using the existing `OPENAI_API_KEY` Actions secret. To switch
+to Gemini, use the commands below and paste a Gemini API key from a Google Cloud project with
+active billing when `gh` prompts. Gemini defaults to Neon when `SYNC_MODEL` is unset.
 
 ```sh
 gh variable set SYNC_PROVIDER --repo Flame119052/tess --body gemini
-gh variable set SYNC_MODEL --repo Flame119052/tess --body gemini-4-carbon
+gh variable set SYNC_MODEL --repo Flame119052/tess --body gemini-4-neon
 gh secret set SYNC_API_KEY --repo Flame119052/tess
 ```
+
+To restore the OpenAI default, set `SYNC_PROVIDER` to `openai` and `SYNC_MODEL` to
+`gpt-6.2-sol` with the same variable commands.
 
 Change `SYNC_MODEL` to select another model. For OpenCode Console, set `SYNC_PROVIDER` to
 `opencode` and choose a paid Chat Completions model ID. For another compatible Chat Completions
@@ -347,8 +351,7 @@ gh secret set SYNC_API_KEY --repo Flame119052/tess
 
 For an OpenAI-compatible endpoint, use `--body openai-compatible` on the provider command and
 `gh variable set SYNC_BASE_URL --repo Flame119052/tess --body "$api_base_url"`.
-Gemini 4 Carbon, Hydrogen and Neon have built-in pricing. Choose Neon explicitly with
-`gh variable set SYNC_MODEL --repo Flame119052/tess --body gemini-4-neon`.
+GPT-6.2 Sol on the `openai` route and Gemini 4 Neon, Carbon, and Hydrogen have built-in pricing.
 
 ```sh
 gh workflow run upstream-sync.yml --repo Flame119052/tess --ref main -f dry_run=true
