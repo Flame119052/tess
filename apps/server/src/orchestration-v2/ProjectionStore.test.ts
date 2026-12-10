@@ -32,6 +32,7 @@ import {
   isLiveSubagentShell,
   isListedThreadLineage,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
@@ -6266,6 +6267,392 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           .map(({ item }) => item.ordinal),
         [],
       );
+    }),
+  );
+
+  it.effect("loads earlier history without re-reading the full index on an active thread", () =>
+    Effect.gen(function* () {
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const nowIso = DateTime.formatIso(now);
+      const threadId = ThreadId.make("thread:history-page-cost");
+      const runId = RunId.make("run:history-page-cost");
+      const itemCount = 500;
+      const bigOutput = "x".repeat(100_000);
+      yield* projectionStore.apply({
+        id: EventId.make("event:history-page-cost:thread"),
+        type: "thread.created",
+        threadId,
+        occurredAt: now,
+        payload: {
+          createdBy: "user",
+          creationSource: "web",
+          id: threadId,
+          projectId: ProjectId.make("project:history-page-cost"),
+          title: "History page cost",
+          providerInstanceId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          activeProviderThreadId: null,
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          lastVisitedAt: null,
+          deletedAt: null,
+        },
+      });
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_runs (
+          run_id, thread_id, ordinal, provider, provider_thread_id, status,
+          requested_at, completed_at, payload_json
+        ) VALUES (
+          ${runId}, ${threadId}, 1, 'codex', NULL, 'completed', ${nowIso}, ${nowIso},
+          ${encodeUnknownJsonString({
+            id: runId,
+            threadId,
+            ordinal: 1,
+            providerInstanceId,
+            modelSelection,
+            providerThreadId: null,
+            userMessageId: "message:history-page-cost",
+            rootNodeId: "node:history-page-cost",
+            activeAttemptId: null,
+            status: "completed",
+            requestedAt: nowIso,
+            startedAt: nowIso,
+            completedAt: nowIso,
+            checkpointId: null,
+            contextHandoffId: null,
+          })}
+        )
+      `;
+      for (let ordinal = 0; ordinal < itemCount; ordinal += 1) {
+        const id = `turn-item:history-page-cost:${ordinal}`;
+        const message = ordinal % 5 === 0;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_turn_items (
+            turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
+            parent_item_id, ordinal, type, status, updated_at, payload_json, inline_work_output
+          ) VALUES (
+            ${id}, ${threadId}, ${runId}, NULL, NULL, NULL, NULL, ${ordinal},
+            ${message ? "user_message" : "command_execution"}, 'completed', ${nowIso},
+            ${encodeUnknownJsonString({
+              id,
+              threadId,
+              runId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal,
+              status: "completed",
+              title: `item ${ordinal}`,
+              startedAt: nowIso,
+              completedAt: nowIso,
+              updatedAt: nowIso,
+              ...(message
+                ? {
+                    type: "user_message",
+                    createdBy: "user",
+                    creationSource: "web",
+                    messageId: `message:history-page-cost:${ordinal}`,
+                    inputIntent: "turn_start",
+                    text: `Turn ${ordinal}`,
+                    attachments: [],
+                  }
+                : { type: "command_execution", input: "echo", output: bigOutput, exitCode: 0 }),
+            })}, ${message ? 0 : 1}
+          )
+        `;
+      }
+      for (let child = 0; child < 3; child += 1) {
+        const childId = ThreadId.make(`thread:history-page-cost:child:${child}`);
+        yield* projectionStore.apply({
+          id: EventId.make(`event:history-page-cost:child:${child}`),
+          type: "thread.created",
+          threadId: childId,
+          occurredAt: now,
+          payload: {
+            createdBy: "user",
+            creationSource: "web",
+            id: childId,
+            projectId: ProjectId.make("project:history-page-cost"),
+            title: "Child",
+            providerInstanceId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: null,
+            lineage: {
+              parentThreadId: threadId,
+              relationshipToParent: "subagent",
+              rootThreadId: threadId,
+            },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+        });
+      }
+
+      const spans: Array<string> = [];
+      const tracer = Tracer.make({
+        span(options) {
+          spans.push(options.name);
+          return new Tracer.NativeSpan(options);
+        },
+      });
+      const countSpan = (name: string) => spans.filter((span) => span === name).length;
+      const timings: Array<string> = [];
+      const page = Effect.fnUntraced(function* (
+        label: string,
+        read: Effect.Effect<
+          OrchestrationV2ThreadHistoryPage,
+          ProjectionStore.ProjectionStoreV2Error
+        >,
+      ) {
+        spans.length = 0;
+        const startedAt = yield* Clock.currentTimeMillis;
+        const result: OrchestrationV2ThreadHistoryPage = yield* read.pipe(
+          Effect.withTracer(tracer),
+        );
+        const ms = (yield* Clock.currentTimeMillis) - startedAt;
+        timings.push(
+          `${label}: ${ms}ms fullIndex=${countSpan("ProjectionStore.readTimelineIndex")} window=${countSpan("ProjectionStore.readTimelineWindow")}`,
+        );
+        return result;
+      });
+
+      let cursor: string | null = encodeThreadHistoryCursor({
+        snapshotSequence: 0,
+        sourceThreadId: threadId,
+        sourceItemId: TurnItemId.make(`turn-item:history-page-cost:${itemCount - 1}`),
+        position: itemCount - 1,
+        ordinal: itemCount - 1,
+      });
+      const seen: Array<string> = [];
+      let pageNo = 0;
+      while (cursor !== null) {
+        const result: OrchestrationV2ThreadHistoryPage = yield* page(
+          `parent page ${pageNo}`,
+          projectionStore.getThreadHistoryPage(threadId, cursor, undefined, false, "deferred"),
+        );
+        seen.push(...result.items.map((row) => String(row.sourceItemId)));
+        if (!result.hasMoreHistory) break;
+        cursor = result.nextCursor;
+        // The thread stays active between pages: a new item lands at its tail.
+        yield* projectionStore.apply({
+          id: EventId.make(`event:history-page-cost:tail:${pageNo}`),
+          type: "turn-item.updated",
+          threadId,
+          runId,
+          driver,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make(`turn-item:history-page-cost:tail:${pageNo}`),
+            threadId,
+            runId,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: itemCount + pageNo,
+            status: "completed",
+            title: "tail",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "command_execution",
+            input: "echo",
+          },
+        });
+        pageNo += 1;
+        assert.isBelow(pageNo, 10);
+      }
+      assert.isAtLeast(pageNo + 1, 2, timings.join("; "));
+      assert.strictEqual(new Set(seen).size, seen.length);
+      assert.isAtLeast(seen.length, itemCount - 1, timings.join("; "));
+      for (const timing of timings)
+        assert.include(timing, "fullIndex=0", `history page re-read the full index: ${timing}`);
+
+      // A position-only cursor (no source item) also serves from a window.
+      const snapshot = yield* projectionStore.getThreadSnapshot(threadId);
+      const positionPage = yield* page(
+        "parent position page",
+        projectionStore.getThreadHistoryPage(
+          threadId,
+          encodeThreadHistoryCursor({
+            snapshotSequence: snapshot.snapshotSequence,
+            sourceThreadId: threadId,
+            sourceItemId: "absent",
+            position: itemCount,
+          }),
+          undefined,
+          false,
+          "deferred",
+        ),
+      );
+      assert.isTrue(positionPage.items.length > 0);
+      assert.include(timings.at(-1)!, "fullIndex=0", timings.join("; "));
+
+      // A fork inherits the parent above, so its first page reads the lineage index once;
+      // a later event on the fork itself patches that cache instead of re-reading it.
+      const forkId = ThreadId.make("thread:history-page-cost:fork");
+      yield* projectionStore.apply({
+        id: EventId.make("event:history-page-cost:fork"),
+        type: "thread.created",
+        threadId: forkId,
+        occurredAt: now,
+        payload: {
+          createdBy: "user",
+          creationSource: "web",
+          id: forkId,
+          projectId: ProjectId.make("project:history-page-cost"),
+          title: "Fork",
+          providerInstanceId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          activeProviderThreadId: null,
+          lineage: {
+            parentThreadId: threadId,
+            relationshipToParent: "fork",
+            rootThreadId: threadId,
+          },
+          forkedFrom: { type: "run", threadId, runId },
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          lastVisitedAt: null,
+          deletedAt: null,
+        },
+      });
+      const forkRunId = RunId.make("run:history-page-cost:fork");
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_runs (
+          run_id, thread_id, ordinal, provider, provider_thread_id, status,
+          requested_at, completed_at, payload_json
+        ) VALUES (
+          ${forkRunId}, ${forkId}, 1, 'codex', NULL, 'completed', ${nowIso}, ${nowIso},
+          ${encodeUnknownJsonString({
+            id: forkRunId,
+            threadId: forkId,
+            ordinal: 1,
+            providerInstanceId,
+            modelSelection,
+            providerThreadId: null,
+            userMessageId: "message:history-page-cost:fork",
+            rootNodeId: "node:history-page-cost:fork",
+            activeAttemptId: null,
+            status: "completed",
+            requestedAt: nowIso,
+            startedAt: nowIso,
+            completedAt: nowIso,
+            checkpointId: null,
+            contextHandoffId: null,
+          })}
+        )
+      `;
+      for (let ordinal = 0; ordinal < 5; ordinal += 1) {
+        const id = `turn-item:history-page-cost:fork:${ordinal}`;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_turn_items (
+            turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
+            parent_item_id, ordinal, type, status, updated_at, payload_json
+          ) VALUES (
+            ${id}, ${forkId}, ${forkRunId}, NULL, NULL, NULL, NULL, ${ordinal},
+            'command_execution', 'completed', ${nowIso},
+            ${encodeUnknownJsonString({
+              id,
+              threadId: forkId,
+              runId: forkRunId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal,
+              status: "completed",
+              title: `fork item ${ordinal}`,
+              startedAt: nowIso,
+              completedAt: nowIso,
+              updatedAt: nowIso,
+              type: "command_execution",
+              input: "echo",
+            })}
+          )
+        `;
+      }
+      const forkCursor = encodeThreadHistoryCursor({
+        snapshotSequence: 0,
+        sourceThreadId: forkId,
+        sourceItemId: TurnItemId.make("turn-item:history-page-cost:fork:4"),
+        position: 4,
+        ordinal: 4,
+      });
+      const forkFirst = yield* page(
+        "fork page 1",
+        projectionStore.getThreadHistoryPage(forkId, forkCursor, undefined, false, "deferred"),
+      );
+      assert.isAtLeast(forkFirst.items.length, 200, timings.join("; "));
+      assert.isTrue(forkFirst.hasMoreHistory);
+      yield* projectionStore.apply({
+        id: EventId.make("event:history-page-cost:fork:tail"),
+        type: "turn-item.updated",
+        threadId: forkId,
+        runId: forkRunId,
+        driver,
+        occurredAt: now,
+        payload: {
+          id: TurnItemId.make("turn-item:history-page-cost:fork:5"),
+          threadId: forkId,
+          runId: forkRunId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 5,
+          status: "completed",
+          title: "fork tail",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "command_execution",
+          input: "echo",
+        },
+      });
+      const forkSecond = yield* page(
+        "fork page 2",
+        projectionStore.getThreadHistoryPage(forkId, forkCursor, undefined, false, "deferred"),
+      );
+      assert.deepEqual(
+        forkSecond.items.map((row) => String(row.sourceItemId)),
+        forkFirst.items.map((row) => String(row.sourceItemId)),
+      );
+      assert.include(timings.at(-1)!, "fullIndex=0", timings.join("; "));
+      for (const timing of timings) yield* Effect.log(`[history-page-cost] ${timing}`);
     }),
   );
 
