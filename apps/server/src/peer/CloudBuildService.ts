@@ -9,6 +9,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 
 export const CLOUD_WORKFLOW = "machine-cloud-build.yml";
@@ -30,7 +31,7 @@ export class CloudBuildError extends Schema.TaggedError<CloudBuildError>()("Clou
 
 const RunList = Schema.Struct({
   databaseId: Schema.Number,
-  headSha: Schema.String,
+  displayTitle: Schema.String,
   url: Schema.String,
   status: Schema.String,
 });
@@ -73,6 +74,7 @@ export class CloudBuildService extends Context.Service<
         readonly conclusion: "success" | "failure" | "timed_out" | "unknown";
         readonly url: string;
         readonly summary: string;
+        /** Download-integrity check only: the artifact matches its own payload hash. Never the pass/fail bit. */
         readonly verified: boolean;
       },
       CloudBuildError
@@ -86,6 +88,7 @@ const make = Effect.gen(function* () {
   const pathSvc = yield* Path.Path;
   const digestSvc = yield* Digest.Digest;
   const config = yield* ServerConfig.ServerConfig;
+  const random = yield* SecureRandom.SecureRandom;
 
   const fail = (message: string) => new CloudBuildError({ message });
 
@@ -108,6 +111,7 @@ const make = Effect.gen(function* () {
   const dispatch: CloudBuildService["Service"]["dispatch"] = Effect.fn(
     "CloudBuildService.dispatch",
   )(function* (input) {
+    const requestId = yield* random.uuidV4();
     yield* gh(
       [
         "workflow",
@@ -121,30 +125,38 @@ const make = Effect.gen(function* () {
         `profile=${input.profile}`,
         "-f",
         `workflow_sha256=${input.workflowSha256}`,
+        "-f",
+        `request_id=${requestId}`,
       ],
       input.repoDir,
     );
-    const listed = yield* gh(
-      [
-        "run",
-        "list",
-        "--workflow",
-        CLOUD_WORKFLOW,
-        "--limit",
-        "5",
-        "--json",
-        "databaseId,headSha,url,status",
-      ],
-      input.repoDir,
-    );
-    const runs = yield* decodeRunsJson(listed).pipe(
-      Effect.mapError(() => fail("could not read the run list from gh")),
-    );
-    const run = runs.find((candidate) => candidate.headSha === input.commit);
-    if (run === undefined) {
-      return yield* fail(`no cloud run for commit ${input.commit.slice(0, 12)} appeared`);
+    // The run is found by the unique request id in its display title,
+    // never by head sha (several runs can share a commit).
+    let found: { readonly databaseId: number; readonly url: string } | undefined;
+    for (let attempt = 0; attempt < 20 && found === undefined; attempt++) {
+      const listed = yield* gh(
+        [
+          "run",
+          "list",
+          "--workflow",
+          CLOUD_WORKFLOW,
+          "--limit",
+          "10",
+          "--json",
+          "databaseId,displayTitle,url,status",
+        ],
+        input.repoDir,
+      );
+      const runs = yield* decodeRunsJson(listed).pipe(
+        Effect.mapError(() => fail("could not read the run list from gh")),
+      );
+      found = runs.find((candidate) => candidate.displayTitle.includes(requestId));
+      if (found === undefined) yield* Effect.sleep("3 seconds");
     }
-    return { runId: run.databaseId, url: run.url };
+    if (found === undefined) {
+      return yield* fail(`no cloud run for request ${requestId} appeared`);
+    }
+    return { runId: found.databaseId, url: found.url };
   });
 
   const awaitResult: CloudBuildService["Service"]["awaitResult"] = Effect.fn(
@@ -225,7 +237,7 @@ const make = Effect.gen(function* () {
       conclusion,
       url: current.url,
       summary: verified
-        ? `Cloud ${result!.profile} at ${result!.commit.slice(0, 12)}: ${result!.conclusion} (artifact digest verified).\n${tail}`
+        ? `Cloud ${result!.profile} at ${result!.commit.slice(0, 12)}: ${conclusion} (GitHub's run conclusion; artifact digest checked as a download check only).\n${tail}`
         : `Cloud run ${conclusion} (${current.url}); artifact digest did not verify, so its log tail is not shown.`,
       verified,
     };
