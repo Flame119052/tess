@@ -3273,6 +3273,7 @@
     ]
   ],
   "f5655e9e3559a718": "Trabajando",
+  "5fd3e9d8430ef53c": "Queued",
   "8f87dd57633cf866": "Necesita aprobación",
   "775c4a4f12684201": "Necesita tu respuesta",
   "0a85b907cb9dc873": "Terminado",
@@ -21201,6 +21202,7 @@
   ],
   "5b43574dce682f85": "Se produjo un error",
   "f923e3ed6cf7fd31": "Posponer hilo",
+  "9132026329ae25da": "Queued",
   "9440a93941cd8f94": "Preparando",
   "9d97a7f9e1151ede": "Objetivo",
   "a64bf8a49e0b84ca": "Trabajando",

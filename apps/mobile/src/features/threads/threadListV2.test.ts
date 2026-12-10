@@ -172,6 +172,25 @@ describe("resolveThreadListV2Status", () => {
     );
   });
 
+  it("presents a load-guard held run as queued, not working", () => {
+    const thread = makeThread({
+      id: ThreadId.make("queued"),
+      title: "Queued",
+      runtime: {
+        status: "running",
+        activeRunId: RunId.make("run-queued"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: NOW,
+      },
+      connectionPhase: "connected",
+    });
+    expect(resolveThreadListV2Status({ ...thread, loadGuardQueued: true })).toBe("queued");
+    expect(resolveThreadListV2RowStatus({ ...thread, loadGuardQueued: true })).toBe("queued");
+    expect(resolveThreadListV2Status({ ...thread, loadGuardQueued: false })).toBe("working");
+  });
+
   it("settles a failure the user opened to ready in the row, keeping the raw status", () => {
     const failed = presentThreadShell(
       environmentId,

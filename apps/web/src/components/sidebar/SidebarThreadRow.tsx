@@ -31,6 +31,7 @@ import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environ
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import {
   AuthOrchestrationOperateScope,
+  loadGuardHeldRun,
   type ContextMenuSource,
   type EnvironmentId,
   type EnvironmentMachineKind,
@@ -144,8 +145,9 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
   SidebarThreadHostPressureIcon,
   SidebarThreadHostPressureLine,
-  SidebarThreadQueuedIcon,
 } from "./SidebarThreadHostPressure";
+import { QueuedStatusIcon } from "../QueuedStatusIcon";
+import { environmentLoadGuardAtom } from "../../state/presentation";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import {
   resolveSidebarRowLines,
@@ -649,6 +651,7 @@ const dropVerbBadge: Record<SidebarDropVerb, ReactNode> = {
 
 const TOP_STATUS_ICONS = {
   connection: UnplugIcon,
+  queued: QueuedStatusIcon,
   working: CircleDashedIcon,
   waiting: CircleDotDashedIcon,
   input: MessageCircleQuestionIcon,
@@ -898,7 +901,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     : null;
 
   const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
-  const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
+  const loadGuardQueued = useAtomValue(
+    environmentLoadGuardAtom,
+    (states) => loadGuardHeldRun(states.get(thread.environmentId), thread.id) !== undefined,
+  );
+  const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt, loadGuardQueued });
   const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
   const wokeAtDate = props.wokeAt === null ? null : parseTimestampDate(props.wokeAt);
   const isWoke =
@@ -913,66 +920,72 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     isSelected,
   });
   const runStatus =
-    status === "preparing" || status === "working"
+    status === "queued"
       ? {
-          label:
-            status === "preparing"
-              ? gt`Setting up`
-              : thread.goal?.status === "active"
-                ? gt({ context: "thread status: working on a goal" })`Goal`
-                : gt({ context: "thread status" })`Working`,
-          icon: "working" as const,
-          className: "text-info-foreground",
+          label: gt({ context: "thread status, waiting in the load guard queue" })`Queued`,
+          icon: "queued" as const,
+          className: "text-warning-foreground",
         }
-      : status === "waiting"
+      : status === "preparing" || status === "working"
         ? {
-            label: gt({ context: "thread status" })`Waiting`,
-            icon: "waiting" as const,
-            className: "text-muted-foreground",
+            label:
+              status === "preparing"
+                ? gt`Setting up`
+                : thread.goal?.status === "active"
+                  ? gt({ context: "thread status: working on a goal" })`Goal`
+                  : gt({ context: "thread status" })`Working`,
+            icon: "working" as const,
+            className: "text-info-foreground",
           }
-        : status === "approval"
+        : status === "waiting"
           ? {
-              label: gt({ context: "thread status: needs approval" })`Approval`,
-              icon: "approval" as const,
-              className: "text-warning-foreground",
+              label: gt({ context: "thread status" })`Waiting`,
+              icon: "waiting" as const,
+              className: "text-muted-foreground",
             }
-          : status === "input"
+          : status === "approval"
             ? {
-                label: gt({ context: "thread status: needs user input" })`Input`,
-                icon: "input" as const,
-                className: "text-indigo-600 dark:text-indigo-300",
+                label: gt({ context: "thread status: needs approval" })`Approval`,
+                icon: "approval" as const,
+                className: "text-warning-foreground",
               }
-            : status === "request"
+            : status === "input"
               ? {
-                  label: gt({ context: "thread status: guest request" })`Request`,
-                  icon: "request" as const,
-                  className: "text-guest-foreground",
+                  label: gt({ context: "thread status: needs user input" })`Input`,
+                  icon: "input" as const,
+                  className: "text-indigo-600 dark:text-indigo-300",
                 }
-              : status === "limited"
+              : status === "request"
                 ? {
-                    label: gt({ context: "thread status: usage limited" })`Limited`,
-                    icon: "failed" as const,
-                    className: "text-warning-foreground",
+                    label: gt({ context: "thread status: guest request" })`Request`,
+                    icon: "request" as const,
+                    className: "text-guest-foreground",
                   }
-                : status === "failed"
+                : status === "limited"
                   ? {
-                      label: gt({ context: "thread status" })`Failed`,
+                      label: gt({ context: "thread status: usage limited" })`Limited`,
                       icon: "failed" as const,
-                      className: "text-error-foreground",
+                      className: "text-warning-foreground",
                     }
-                  : isWoke
+                  : status === "failed"
                     ? {
-                        label: gt({ context: "thread status: woke from snooze" })`Woke`,
-                        icon: "woke" as const,
-                        className: "text-warning-foreground",
+                        label: gt({ context: "thread status" })`Failed`,
+                        icon: "failed" as const,
+                        className: "text-error-foreground",
                       }
-                    : isUnread
+                    : isWoke
                       ? {
-                          label: gt({ context: "thread status" })`Done`,
-                          icon: "done" as const,
-                          className: "text-success-foreground",
+                          label: gt({ context: "thread status: woke from snooze" })`Woke`,
+                          icon: "woke" as const,
+                          className: "text-warning-foreground",
                         }
-                      : null;
+                      : isUnread
+                        ? {
+                            label: gt({ context: "thread status" })`Done`,
+                            icon: "done" as const,
+                            className: "text-success-foreground",
+                          }
+                        : null;
   const topStatus =
     status === "connecting" || status === "reconnecting" || status === "offline"
       ? {
@@ -1169,7 +1182,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
             : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
     shouldRecede &&
-      (status === "preparing" || status === "working") &&
+      (status === "preparing" || status === "queued" || status === "working") &&
       "opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none",
     isFileDragOver && "ring-1 ring-inset ring-primary/70",
     isFileDragOver && !props.isActive && !isSelected && "bg-sidebar-row-hover",
@@ -1416,10 +1429,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   ) : null;
 
   const hostPressureIcon = (
-    <>
-      <SidebarThreadHostPressureIcon environmentId={thread.environmentId} threadId={thread.id} />
-      <SidebarThreadQueuedIcon environmentId={thread.environmentId} threadId={thread.id} />
-    </>
+    <SidebarThreadHostPressureIcon environmentId={thread.environmentId} threadId={thread.id} />
   );
 
   const environmentIcon = (

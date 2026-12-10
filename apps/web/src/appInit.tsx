@@ -3,7 +3,7 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import { loadGuardHeldRun, type ScopedThreadRef } from "@t3tools/contracts";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import { createBrowserHistory, createHashHistory } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
@@ -16,6 +16,7 @@ import { startBrowserProfileReporting } from "./browser/BrowserProfileReporter";
 import { startPreviewTitleRecording } from "./browserHistoryStore";
 import { retainThreadOverlaysForThread } from "./components/chat/threadOverlayRetention";
 import { resolveWindowTitleThreadStatus } from "./components/Sidebar.logic";
+import { environmentLoadGuardAtom } from "./state/presentation";
 import { startBackgroundThreadAnnouncements } from "./components/BackgroundThreadAnnouncer";
 import { startSshPasswordPromptQueue } from "./components/desktop/SshPasswordPromptDialog";
 import { startHostFreezeToasts } from "./components/HostFreezeToastCoordinator";
@@ -60,6 +61,7 @@ import { appAtomRegistry } from "./rpc/atomRegistry";
 import { environmentProjects } from "./state/projects";
 import { primaryServerConfigAtom } from "./state/server";
 import { environmentShell } from "./state/shell";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { installChatRouteCommands } from "./shortcuts/chatRouteCommands";
 import { startWorkspaceFocus } from "./lib/workspaceFocus";
 import { m } from "./i18n/messages";
@@ -143,9 +145,18 @@ function readOpenThreadRef(router: AppRouter): ScopedThreadRef | null {
 }
 
 function windowTitleThreadStatus(
-  thread: Parameters<typeof resolveWindowTitleThreadStatus>[0] | null,
+  thread:
+    | (Parameters<typeof resolveWindowTitleThreadStatus>[0] &
+        Pick<EnvironmentThreadShell, "environmentId" | "id">)
+    | null,
 ): string | null {
-  return thread === null ? null : resolveWindowTitleThreadStatus(thread, m);
+  if (thread === null) return null;
+  const loadGuardQueued =
+    loadGuardHeldRun(
+      appAtomRegistry.get(environmentLoadGuardAtom).get(thread.environmentId),
+      thread.id,
+    ) !== undefined;
+  return resolveWindowTitleThreadStatus({ ...thread, loadGuardQueued }, m);
 }
 
 /**
@@ -220,6 +231,7 @@ function startDocumentTitle(router: AppRouter): void {
   };
   watchOpenThread();
   appAtomRegistry.subscribe(primaryServerConfigAtom, write, { immediate: true });
+  appAtomRegistry.subscribe(environmentLoadGuardAtom, write);
   appAtomRegistry.subscribe(environmentProjects.projectsAtom, write);
   subscribeClientSettings(write);
   onCurrentMessagesChange(write);

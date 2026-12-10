@@ -3286,6 +3286,7 @@
     ]
   ],
   "f5655e9e3559a718": "En cours",
+  "5fd3e9d8430ef53c": "Queued",
   "8f87dd57633cf866": "Approbation requise",
   "775c4a4f12684201": "Attend votre réponse",
   "0a85b907cb9dc873": "Terminé",
@@ -21292,6 +21293,7 @@
   ],
   "5b43574dce682f85": "Une erreur s’est produite",
   "f923e3ed6cf7fd31": "Reporter le fil",
+  "9132026329ae25da": "Queued",
   "9440a93941cd8f94": "Configuration",
   "9d97a7f9e1151ede": "Objectif",
   "a64bf8a49e0b84ca": "En cours",

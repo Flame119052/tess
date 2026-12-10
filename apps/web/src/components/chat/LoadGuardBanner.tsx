@@ -8,13 +8,13 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { msg } from "gt-react";
-import { HourglassIcon } from "lucide-react";
 
 import { formatBytes } from "../../lib/formatBytes";
 import { m, type MessageResolver } from "../../i18n/messages";
 import { environmentLoadGuardAtom } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { QueuedStatusIcon } from "../QueuedStatusIcon";
 import { Button } from "../ui/button";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 
@@ -83,7 +83,7 @@ export function useLoadGuardBannerItem(
     id: `load-guard:${held.runId}`,
     variant: "warning",
     group: "environment",
-    icon: <HourglassIcon aria-hidden="true" />,
+    icon: <QueuedStatusIcon aria-hidden="true" />,
     title: resolve(msg("Queued: this machine is busy")),
     description: cause,
     actions: allowed ? (

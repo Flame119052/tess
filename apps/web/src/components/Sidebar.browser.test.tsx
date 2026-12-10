@@ -23,11 +23,12 @@ import {
   ProviderInstanceId,
   RunId,
   ThreadId,
+  type LoadGuardState,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { useState } from "react";
@@ -56,6 +57,8 @@ import { useThreadSelectionStore } from "../threadSelectionStore";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
+import { AppAtomRegistryProvider, appAtomRegistry } from "../rpc/atomRegistry";
+import { environmentLoadGuardAtom } from "../state/presentation";
 import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
 import { SidebarProvider } from "./ui/sidebar";
 
@@ -83,6 +86,14 @@ vi.mock(import("../state/server"), async (original) => {
     { key: "mod+shift+[", command: "thread.previous" },
   ]);
   return { ...(await original()), primaryServerKeybindingsAtom: Atom.make(keybindings) };
+});
+vi.mock("../state/presentation", async (original) => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    ...(await original()),
+    // Writable so a test can seed the load guard state the rows read.
+    environmentLoadGuardAtom: Atom.make(new Map()),
+  };
 });
 vi.mock("../commandPaletteBus", () => ({
   openCommandPalette: vi.fn(),
@@ -1046,5 +1057,109 @@ describe("sidebar thread card layout", () => {
     expect(badge).not.toBeNull();
     expect(badge?.textContent).toBe("4");
     expect(withoutBadgeRow.querySelector('[role="img"][aria-label*="subagent"]')).toBeNull();
+  });
+});
+
+describe("sidebar load guard queue", () => {
+  it("shows Queued with the hourglass while held, then Working once admitted", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    const proj = project("held");
+    const environmentId = proj.environmentId;
+    const thread = makeThreadFixture({
+      environmentId,
+      id: ThreadId.make("thread-queued"),
+      projectId: proj.id,
+      title: "Held thread",
+      branch: null,
+      runtime: {
+        status: "running" as const,
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    });
+    const heldState: LoadGuardState = {
+      enabled: true,
+      level: "severe",
+      reasons: ["disk"],
+      held: [
+        {
+          threadId: thread.id,
+          runId: RunId.make("run-queued"),
+          since: Date.parse("2026-01-01T00:00:00.000Z"),
+          reason: "disk",
+          measure: { value: 4, unit: "gibibytesFree" },
+        },
+      ],
+    };
+    const loadGuardAtom = environmentLoadGuardAtom as Atom.Writable<
+      ReadonlyMap<EnvironmentId, LoadGuardState>
+    >;
+    stack.defer(() => {
+      appAtomRegistry.set(loadGuardAtom, new Map());
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useThreadRouteTarget).mockReset();
+      vi.mocked(useHandleNewThread).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
+    });
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([thread]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId, projectId: proj.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          environmentId,
+          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>
+      </AppAtomRegistryProvider>,
+    );
+    const row = () =>
+      screen.container.querySelector<HTMLElement>('[data-thread-item$="thread-queued"]')!;
+    const workingToggle = screen.getByRole("button", { name: /^Working\s*1$/ });
+    if (workingToggle.element().getAttribute("aria-expanded") !== "true") {
+      await userEvent.click(workingToggle);
+    }
+    await expect.element(screen.getByText("Held thread")).toBeVisible();
+    await act(() => appAtomRegistry.set(loadGuardAtom, new Map([[environmentId, heldState]])));
+    await expect.element(screen.getByText("Queued", { exact: true })).toBeVisible();
+    expect(row().textContent).toContain("Queued");
+    expect(row().textContent).not.toContain("Working");
+    expect(row().querySelector(".lucide-hourglass")).not.toBeNull();
+    expect(row().querySelector(".lucide-circle-dashed")).toBeNull();
+
+    await act(() =>
+      appAtomRegistry.set(
+        loadGuardAtom,
+        new Map([[environmentId, { enabled: true, level: "calm", reasons: [], held: [] }]]),
+      ),
+    );
+    await expect.element(screen.getByText("Working", { exact: true }).first()).toBeVisible();
+    expect(row().textContent).not.toContain("Queued");
+    expect(row().querySelector(".lucide-hourglass")).toBeNull();
+    expect(row().querySelector(".lucide-circle-dashed")).not.toBeNull();
   });
 });

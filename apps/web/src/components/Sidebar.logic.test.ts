@@ -142,6 +142,12 @@ describe("resolveThreadStatusPill", () => {
     },
   );
 
+  it("presents a load-guard held run as Queued, not Working", () => {
+    const thread = { ...baseThread, connectionPhase: "connected" as const, loadGuardQueued: true };
+    expect(resolveThreadListStatus(thread)).toBe("queued");
+    expect(resolveThreadStatusPill({ thread })).toMatchObject({ label: "Queued", pulse: false });
+  });
+
   it("keeps cached requests and terminal outcomes when the connection is lost", () => {
     const thread = { ...baseThread, connectionPhase: "reconnecting" as const };
     expect(

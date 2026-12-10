@@ -634,6 +634,7 @@ type ThreadStatusInput = Pick<
   lastVisitedAt?: string | null | undefined;
   pendingBackgroundTasks?: SidebarThreadSummary["pendingBackgroundTasks"] | undefined;
   blockedOnThreadWait?: boolean | undefined;
+  loadGuardQueued?: boolean | undefined;
 };
 
 // Read at event time: subscribing Sidebar to terminal or modifier state re-renders every row.
@@ -888,6 +889,8 @@ export function resolveWindowTitleThreadStatus(
     case "preparing":
     case "working":
       return resolve(THREAD_STATUS_TEXT.working);
+    case "queued":
+      return resolve(THREAD_STATUS_TEXT.queued);
     case "waiting":
       // Waiting on a child thread is still this turn, so it must not read as finished.
       return thread.runtime?.status === "running" ? resolve(THREAD_STATUS_TEXT.working) : null;
@@ -918,7 +921,8 @@ export function resolveSidebarFolderDot(
     (thread) => resolveThreadListRowStatus(thread) === "ready" && hasUnseenCompletion(thread),
   );
   if (hasUnread) return "unread";
-  if (statuses.has("working") || statuses.has("preparing")) return "working";
+  if (statuses.has("working") || statuses.has("preparing") || statuses.has("queued"))
+    return "working";
   return null;
 }
 
@@ -1088,6 +1092,16 @@ export function resolveThreadStatusPill(input: {
             : msg("Offline"),
       colorClass: "text-sidebar-muted-foreground",
       dotClass: "bg-sidebar-muted-foreground",
+      pulse: false,
+    };
+  }
+
+  // A held run has not started, so it is queued rather than working.
+  if (thread.loadGuardQueued === true) {
+    return {
+      label: msg("Queued"),
+      colorClass: "text-amber-600 dark:text-amber-300/90",
+      dotClass: "bg-amber-500 dark:bg-amber-300/90",
       pulse: false,
     };
   }

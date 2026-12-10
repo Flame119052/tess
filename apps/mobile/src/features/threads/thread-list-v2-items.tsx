@@ -25,7 +25,12 @@ import {
   formatWorkingDurationLabel,
   resolveThreadWorkingStartedAt,
 } from "@t3tools/client-runtime/state/models";
-import { type EnvironmentId, type EnvironmentMachineKind } from "@t3tools/contracts";
+import {
+  loadGuardHeldRun,
+  type EnvironmentId,
+  type EnvironmentMachineKind,
+} from "@t3tools/contracts";
+import { environmentServerConfigsAtom } from "../../state/server";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
@@ -162,6 +167,12 @@ const STATUS_LABEL_BY_STATUS: Partial<Record<ThreadListV2Status, StatusLabel>> =
     icon: "circle.dashed",
     className: "text-adaptive-sky-600-400",
     iconTintClassName: "accent-adaptive-sky-600-400",
+  },
+  queued: {
+    label: msg({ context: "thread status, waiting in the load guard queue" })`Queued`,
+    icon: "hourglass",
+    className: "text-warning-foreground",
+    iconTintClassName: "accent-warning-foreground",
   },
   working: {
     label: msg({ context: "thread status" })`Working`,
@@ -998,8 +1009,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const selected = props.selected === true;
   const rowAppearance = getThreadListV2RowAppearance(theme, sidebarPane, selected);
 
-  const rawStatus = resolveThreadListV2Status(thread);
-  const status = resolveThreadListV2RowStatus(thread);
+  const loadGuardQueued = useAtomValue(
+    environmentServerConfigsAtom,
+    (configs) =>
+      loadGuardHeldRun(configs.get(thread.environmentId)?.loadGuard, thread.id) !== undefined,
+  );
+  const rawStatus = resolveThreadListV2Status({ ...thread, loadGuardQueued });
+  const status = resolveThreadListV2RowStatus({ ...thread, loadGuardQueued });
   const isUnread = status === "ready" && threadHasUnseenCompletion(thread);
   const showsWoke = status === "ready" && props.wokeAt !== null;
   const statusEntry = threadRowStatusLabel(status, {

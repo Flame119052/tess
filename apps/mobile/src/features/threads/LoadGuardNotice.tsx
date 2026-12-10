@@ -78,7 +78,7 @@ export function LoadGuardNotice(props: {
   const cause = reasonLabel(held.reason, held.measure);
   return (
     <View className="gap-2 px-4 pb-3">
-      <Notice message={queued} icon="clock" />
+      <Notice message={queued} icon="hourglass" />
       <AppText textRole="footnote" className="text-foreground-muted">
         {cause}
       </AppText>

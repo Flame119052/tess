@@ -51,6 +51,10 @@ import {
   useSharedPullRequestSummary,
   useSharedThreadPullRequestBadge,
 } from "../state/pullRequests";
+import { useAtomValue } from "@effect/atom-react";
+import { loadGuardHeldRun } from "@t3tools/contracts";
+
+import { environmentLoadGuardAtom } from "../state/presentation";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { vcsEnvironment } from "../state/vcs";
 import { useUiStateStore } from "../uiStateStore";
@@ -1144,10 +1148,15 @@ export function ThreadRowLeadingStatus({ thread }: { thread: SidebarThreadSummar
     linkedPullRequest?.sourceControlProvider ?? resolveDisplayedThreadPrProvider(displayedPrInput),
     m,
   );
+  const loadGuardQueued = useAtomValue(
+    environmentLoadGuardAtom,
+    (states) => loadGuardHeldRun(states.get(thread.environmentId), thread.id) !== undefined,
+  );
   const threadStatus = resolveThreadStatusPill({
     thread: {
       ...thread,
       lastVisitedAt,
+      loadGuardQueued,
     },
   });
 
