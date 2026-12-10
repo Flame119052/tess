@@ -55,6 +55,7 @@ import {
   type TimelineEntry,
   type WorkLogEntry,
 } from "../../session-logic";
+import { countWorkSteps, isWorkStepEntry, workEntriesDurationMs } from "./simpleWorkSummary";
 import { type ChatMessage, type ProposedPlan, type TurnDiffSummary } from "../../types";
 import {
   idleCompactionOf,
@@ -611,6 +612,8 @@ type MessagesTimelineRowContent =
       runId?: RunId | null;
       groupId: string;
       hiddenCount: number;
+      stepCount?: number;
+      durationMs?: number;
       expanded: boolean;
       summary: string;
       summaryKind: ToolGroupSummaryKind;
@@ -636,6 +639,7 @@ type MessagesTimelineRowContent =
       label: string;
       stepCount?: number;
       editedFileCount?: number;
+      durationMs?: number;
       expanded: boolean;
     }
   | {
@@ -813,6 +817,7 @@ interface TurnFold {
   label: string;
   stepCount: number;
   editedFileCount: number;
+  durationMs: number | null;
 }
 
 interface SupersededAttemptFold {
@@ -1313,6 +1318,7 @@ function deriveTurnFolds(input: {
     let stepCount = 0;
     for (const entry of entries) {
       if (entry.kind !== "work") continue;
+      if (!isWorkStepEntry(entry.entry)) continue;
       stepCount += 1;
       for (const filePath of entry.entry.changedFiles ?? []) editedFiles.add(filePath);
     }
@@ -1432,6 +1438,7 @@ function deriveTurnFolds(input: {
       label,
       stepCount: firstStats.stepCount,
       editedFileCount: firstStats.editedFileCount,
+      durationMs: elapsedMs,
     });
     for (const [index, { startIndex, steer }] of group.steerSegments.entries()) {
       const entries = group.entries.slice(startIndex, group.steerSegments[index + 1]?.startIndex);
@@ -1453,6 +1460,7 @@ function deriveTurnFolds(input: {
         entryIds: new Set(entries.map((entry) => entry.id)),
         stepCount: segmentStats.stepCount,
         editedFileCount: segmentStats.editedFileCount,
+        durationMs: segmentMs,
         label:
           segmentMs !== null
             ? resolve(msg`Continued for ${{ duration: formatDuration(segmentMs, resolve) }}`)
@@ -2139,6 +2147,7 @@ export function deriveMessagesTimelineRows(
         label: turnFold.label,
         stepCount: turnFold.stepCount,
         editedFileCount: turnFold.editedFileCount,
+        ...(turnFold.durationMs !== null ? { durationMs: turnFold.durationMs } : {}),
         expanded,
       });
     }
@@ -2356,6 +2365,7 @@ export function deriveMessagesTimelineRows(
           const latestToolEntry = visibleGroupedEntries.findLast(workLogEntryIsToolLike);
           const singleEntry =
             visibleGroupedEntries.length === 1 ? (visibleGroupedEntries[0] ?? null) : null;
+          const toggleDurationMs = workEntriesDurationMs(visibleGroupedEntries);
           nextRows.push({
             kind: "work-toggle",
             id: `work-toggle:${timelineEntry.id}`,
@@ -2364,6 +2374,8 @@ export function deriveMessagesTimelineRows(
             runId: timelineEntry.entry.runId ?? null,
             groupId,
             hiddenCount: visibleGroupedEntries.length,
+            stepCount: countWorkSteps(visibleGroupedEntries),
+            ...(toggleDurationMs !== undefined ? { durationMs: toggleDurationMs } : {}),
             expanded,
             summary:
               singleEntry !== null && !workLogEntryIsToolLike(singleEntry)
@@ -3022,6 +3034,10 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return (
         a.createdAt === bf.createdAt &&
         a.label === bf.label &&
+        (a.kind === "turn-fold" ? a.stepCount : undefined) ===
+          (bf.kind === "turn-fold" ? bf.stepCount : undefined) &&
+        (a.kind === "turn-fold" ? a.durationMs : undefined) ===
+          (bf.kind === "turn-fold" ? bf.durationMs : undefined) &&
         a.expanded === bf.expanded &&
         anchors.length === nextAnchors.length &&
         anchors.every((id, index) => id === nextAnchors[index])
@@ -3110,6 +3126,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.runId === bw.runId &&
         a.groupId === bw.groupId &&
         a.hiddenCount === bw.hiddenCount &&
+        a.stepCount === bw.stepCount &&
+        a.durationMs === bw.durationMs &&
         a.expanded === bw.expanded &&
         a.summary === bw.summary &&
         a.summaryKind === bw.summaryKind &&

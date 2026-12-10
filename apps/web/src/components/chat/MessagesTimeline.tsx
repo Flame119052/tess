@@ -1692,7 +1692,7 @@ function SimpleWorkGroupSummary({ row }: { readonly row: Extract<TimelineRow, { 
   }
   return (
     <section aria-label={gt`Activity`}>
-      <ul className="mt-1 flex flex-col gap-1 border-l border-border/50 pl-4 text-sm text-muted-foreground">
+      <ul className="mt-1 flex flex-col gap-1 border-l border-(--tess-chat-hairline-strong) pl-4 text-sm leading-relaxed text-muted-foreground">
         {groupSimpleWorkStepLabels(
           row.groupedEntries.map((entry) =>
             simpleWorkStepLabel(liveWorkEntryLabel(entry, ctx.workspaceRoot, false, messages), messages),
@@ -1878,7 +1878,12 @@ function ContextCompactionTimelineRow({
         row.failed ? "text-destructive" : "text-muted-foreground",
       )}
     >
-      <span className={cn("h-px flex-1", row.failed ? "bg-destructive/30" : "bg-border/70")} />
+      <span
+        className={cn(
+          "h-px flex-1",
+          row.failed ? "bg-destructive/30" : "bg-(--tess-chat-hairline-strong)",
+        )}
+      />
       <span
         ref={row.active ? observeVisibleAnimation : undefined}
         className="relative min-w-0 overflow-hidden"
@@ -1886,7 +1891,12 @@ function ContextCompactionTimelineRow({
         {content}
         {row.active ? <ActivityShimmerOverlay>{content}</ActivityShimmerOverlay> : null}
       </span>
-      <span className={cn("h-px flex-1", row.failed ? "bg-destructive/30" : "bg-border/70")} />
+      <span
+        className={cn(
+          "h-px flex-1",
+          row.failed ? "bg-destructive/30" : "bg-(--tess-chat-hairline-strong)",
+        )}
+      />
     </div>
   );
 }
@@ -1961,6 +1971,7 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
           {
             stepCount: row.stepCount ?? 0,
             editedFileCount: row.editedFileCount ?? 0,
+            durationMs: row.durationMs,
           },
           messages,
         )
@@ -2013,7 +2024,7 @@ function AttemptFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "at
         data-superseded-attempt-id={row.attemptId}
         onClick={toggle}
         aria-busy={loading}
-        className="flex w-full cursor-pointer select-none items-center gap-2 rounded-md border border-border/60 bg-muted/20 px-2.5 py-2 text-left transition-colors hover:bg-muted/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+        className="flex w-full cursor-pointer select-none items-center gap-2 rounded-2xl border border-(--tess-chat-hairline-strong) bg-(--tess-chat-bubble-plate) px-2.5 py-2 text-left transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
       >
         {row.expanded ? (
           <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />

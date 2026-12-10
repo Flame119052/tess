@@ -66,6 +66,11 @@ import {
   workEntryIconName,
 } from "./TimelineWorkEntryRow.logic";
 import { formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
+import {
+  buildSimpleWorkSummaryLine,
+  countWorkSteps,
+  workEntriesDurationMs,
+} from "./simpleWorkSummary";
 import { useMcpServerIcon } from "./McpServerIconsContext";
 
 export const WorkGroupSection = memo(function WorkGroupSection({
@@ -365,7 +370,7 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
     <T>Working...</T>
   );
   return (
-    <div className="border-b border-border/60 pb-2 pt-1">
+    <div className="border-b border-(--tess-chat-hairline) pb-2 pt-1">
       <div className="flex h-6 min-w-0 items-baseline gap-2 px-1 text-sm leading-relaxed text-muted-foreground tabular-nums">
         <span
           ref={shimmer ? observeVisibleAnimation : undefined}
@@ -477,7 +482,7 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
   return (
     <button
       type="button"
-      className="group/live-work flex min-h-6 w-full max-w-full cursor-pointer items-center rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+      className="group/live-work flex min-h-6 w-full max-w-full cursor-pointer items-center rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
       aria-expanded={row.expanded === true}
       onClick={() => ctx.onToggleWorkGroup(groupId, row.id)}
     >
@@ -631,12 +636,14 @@ export function LiveWorkEntryTimelineRow({
   if (pendingApproval) return <TimelinePendingApprovalRow approval={pendingApproval} />;
 
   if (interfaceMode === "simple") {
-    const stepCount = row.groupedEntries.length;
-    const label = row.active
-      ? gt`Working`
-      : stepCount === 1
-        ? gt`Took 1 step`
-        : gt`Took ${{ count: stepCount }} steps`;
+    const label = buildSimpleWorkSummaryLine(
+      {
+        stepCount: countWorkSteps(row.groupedEntries),
+        active: row.active,
+        durationMs: row.active ? undefined : workEntriesDurationMs(row.groupedEntries),
+      },
+      m,
+    );
     return (
       <WorkLogButton
         aria-label={label}
@@ -665,7 +672,7 @@ export function LiveWorkEntryTimelineRow({
     <button
       type="button"
       className={cn(
-        "group/live-work flex w-full max-w-full cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+        "group/live-work flex w-full max-w-full cursor-pointer rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
         thoughtLine ? "flex-col items-start" : "min-h-6 items-center",
       )}
       aria-label={
@@ -743,14 +750,19 @@ export function WorkGroupToggleTimelineRow({
   row: Extract<TimelineRow, { kind: "work-toggle" }>;
 }) {
   const ctx = use(TimelineRowCtx);
-  const gt = useGT();
+  const m = useMessages();
   const interfaceMode = useClientSettings((settings) => settings.interfaceMode);
   const serverIcon = useMcpServerIcon(row.toolSourceKey);
   const onToggle = () => ctx.onToggleWorkGroup(row.groupId, row.id);
   if (interfaceMode === "simple") {
     if (row.expanded) return null;
-    const label =
-      row.hiddenCount === 1 ? gt`Took 1 step` : gt`Took ${{ count: row.hiddenCount }} steps`;
+    const label = buildSimpleWorkSummaryLine(
+      {
+        stepCount: row.stepCount ?? row.hiddenCount,
+        durationMs: row.durationMs,
+      },
+      m,
+    );
     return (
       <WorkLogButton
         aria-label={label}

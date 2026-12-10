@@ -133,9 +133,9 @@ export function V2LifecycleRow(props: {
       return (
         <div
           data-v2-item-type={item.type}
-          className="flex min-w-0 items-center gap-3 rounded-lg border border-border/60 p-3"
+          className="flex min-w-0 items-center gap-3 rounded-2xl border border-(--tess-chat-hairline-strong) bg-(--tess-chat-bubble-plate) p-3"
         >
-          <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted/60">
+          <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-accent/60">
             <MessageSquareIcon className="size-4 text-secondary-label" aria-hidden />
           </span>
           <span className="min-w-0 flex-1 truncate text-sm font-medium">
@@ -212,7 +212,7 @@ const STATUS_VISUALS: Record<
   waiting: { dotClass: "bg-info", label: msg({ context: "subagent status" })`Waiting` },
   idle: {
     dotClass: "bg-muted-foreground/50",
-    label: msg({ context: "subagent status" })`Idle · resumable`,
+    label: msg({ context: "subagent status" })`Paused`,
   },
   completed: { dotClass: "bg-success", label: msg({ context: "subagent status" })`Completed` },
   failed: { dotClass: "bg-destructive", label: msg({ context: "subagent status" })`Failed` },
@@ -552,7 +552,7 @@ function SubagentTimelineLink(props: {
     </>
   );
   const className =
-    "group/subagent flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left";
+    "group/subagent flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 text-left";
   return (
     <Tooltip>
       <TooltipTrigger
@@ -571,7 +571,7 @@ function SubagentTimelineLink(props: {
               {...trigger(open, { panel })}
               className={cn(
                 className,
-                "cursor-pointer transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+                "cursor-pointer transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
               )}
             >
               {content}
