@@ -77,6 +77,7 @@ const setup = Effect.gen(function* () {
             JSON.stringify({ status: "completed", conclusion, url: "https://example/42" }),
           );
         }
+        if (args[0] === "run" && args[1] === "cancel") return yield* stdout("");
         if (args[0] === "run" && args[1] === "download") {
           const dirIndex = args.indexOf("--dir");
           const dir = args[dirIndex + 1]!;
@@ -140,6 +141,9 @@ it.effect("dispatches the pinned workflow and verifies the result artifact", () 
       assert.include(workflowCall.join(" "), "profile=check");
       assert.include(workflowCall.join(" "), `workflow_sha256=${"c".repeat(64)}`);
       assert.match(workflowCall.join(" "), /request_id=[0-9a-f-]{36}/);
+
+      yield* service.cancel(42, "/repo");
+      assert.equal((yield* Ref.get(calls)).at(-1)?.join(" "), "run cancel 42");
 
       const result = yield* service.awaitResult(42, {
         timeoutMs: 60_000,

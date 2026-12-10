@@ -62,6 +62,7 @@ import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
 import * as HandoffGit from "./handoff/HandoffGit.ts";
 import { AttachmentToolkit } from "../mcp/toolkits/attachment/tools.ts";
 import * as FileSystem from "effect/FileSystem";
+import * as Fiber from "effect/Fiber";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -212,6 +213,7 @@ const make = Effect.gen(function* () {
   );
   // Followers live as long as this service, so shutting down stops them.
   const followers = yield* Scope.Scope;
+  const cloudWaiters = new Map<NodeId, Effect.Effect<void>>();
 
   // One follower runs per open task and holds what it read across a wait of
   // up to FOLLOW_WAIT_MS, so it reads its own task, never the parent's whole
@@ -509,6 +511,7 @@ const make = Effect.gen(function* () {
           threadId: parent.thread.id,
           label: CloudBuildService.CLOUD_ENVIRONMENT_LABEL,
           title: input.title ?? parent.thread.title,
+          computeId: `cloud:${dispatched.runId}`,
         },
         completionWake: input.mode === "wait" ? "settled_only" : "always",
       })
@@ -559,7 +562,19 @@ const make = Effect.gen(function* () {
         text,
         "ran-out",
       );
-    }).pipe(Effect.forkIn(followers));
+    }).pipe(
+      Effect.forkIn(followers),
+      Effect.tap((fiber) =>
+        Effect.sync(() => {
+          cloudWaiters.set(taskId, Fiber.interrupt(fiber).pipe(Effect.asVoid));
+        }),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          cloudWaiters.delete(taskId);
+        }),
+      ),
+    );
     return { taskId };
   });
 
@@ -1539,6 +1554,64 @@ const make = Effect.gen(function* () {
       );
     });
 
+  const cancelCloud = Effect.fn("RemoteDelegation.cancelCloud")(function* (
+    scope: ThreadScope,
+    task: OrchestrationV2Subagent,
+    reason: string | undefined,
+  ) {
+    const remote = task.remoteChild!;
+    if (task.result !== null) {
+      return {
+        taskId: task.id,
+        status:
+          task.status === "completed" || task.status === "failed" || task.status === "interrupted"
+            ? task.status
+            : "cancelled",
+      } satisfies OrchestratorMcpTaskCancelResult;
+    }
+    const interrupt = cloudWaiters.get(task.id);
+    cloudWaiters.delete(task.id);
+    if (interrupt !== undefined) yield* interrupt.pipe(Effect.ignore);
+    let note = "";
+    const runIdText = remote.computeId?.startsWith("cloud:")
+      ? remote.computeId.slice("cloud:".length)
+      : undefined;
+    const runId = runIdText === undefined ? null : Number(runIdText);
+    if (runId !== null && Number.isFinite(runId) && Option.isSome(cloudSvc)) {
+      const parentThread = yield* threads
+        .getThreadRecords(task.threadId, [])
+        .pipe(Effect.orElseSucceed(() => null));
+      const project =
+        parentThread === null
+          ? undefined
+          : Option.getOrUndefined(
+              yield* projects
+                .getById(parentThread.thread.projectId)
+                .pipe(Effect.orElseSucceed(() => Option.none())),
+            );
+      const cancelledOnCloud = yield* cloudSvc.value
+        .cancel(runId, project?.workspaceRoot ?? "")
+        .pipe(Effect.option);
+      if (Option.isNone(cancelledOnCloud)) {
+        note = ` The cloud cancel for run ${runId} could not be sent; the run may still finish there.`;
+      }
+    }
+    const cancelled = reason === undefined ? "Cancelled." : `Cancelled: ${reason}`;
+    yield* complete(task.threadId, task.id, "cancelled", `${cancelled}${note}`, "stopped").pipe(
+      Effect.mapError(
+        () =>
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "Unable to record the cancellation.",
+          }),
+      ),
+    );
+    return {
+      taskId: task.id,
+      status: "cancel_requested",
+    } satisfies OrchestratorMcpTaskCancelResult;
+  });
+
   const cancel: RemoteDelegation["Service"]["cancel"] = Effect.fn("RemoteDelegation.cancel")(
     function* (scope, task, input) {
       const remote = task.remoteChild;
@@ -1549,6 +1622,9 @@ const make = Effect.gen(function* () {
         });
       }
       const { reason } = input;
+      if (remote.environmentId === CLOUD_ENVIRONMENT_ID) {
+        return yield* cancelCloud(scope, task, reason);
+      }
       const there = followScope(scope.thread, remote);
       // A later cancel stops what started there since; a retry of this one, nothing new.
       const key = `cancel:${encodeURIComponent(scope.requestNamespace)}:${

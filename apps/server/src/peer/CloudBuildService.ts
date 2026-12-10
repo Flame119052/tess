@@ -66,6 +66,8 @@ export class CloudBuildService extends Context.Service<
       readonly profile: CloudProfile;
       readonly workflowSha256: string;
     }) => Effect.Effect<{ readonly runId: number; readonly url: string }, CloudBuildError>;
+    /** Cancels a dispatched run; the waiter polling it stops with the task. */
+    readonly cancel: (runId: number, repoDir: string) => Effect.Effect<void, CloudBuildError>;
     readonly awaitResult: (
       runId: number,
       options: { readonly timeoutMs: number; readonly repoDir: string },
@@ -249,7 +251,13 @@ const make = Effect.gen(function* () {
     return outcome;
   });
 
-  return CloudBuildService.of({ dispatch, awaitResult });
+  const cancel: CloudBuildService["Service"]["cancel"] = Effect.fn("CloudBuildService.cancel")(
+    function* (runId, repoDir) {
+      yield* gh(["run", "cancel", String(runId)], repoDir).pipe(Effect.asVoid);
+    },
+  );
+
+  return CloudBuildService.of({ dispatch, cancel, awaitResult });
 });
 
 export const layer = Layer.effect(CloudBuildService, make);
