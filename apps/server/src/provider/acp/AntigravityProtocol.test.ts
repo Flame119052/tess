@@ -227,11 +227,11 @@ describe("Antigravity permissions and questions", () => {
       { decision: "accept", label: "Allow once" },
       {
         decision: "acceptForSession",
-        label: "Allow for this thread",
+        label: "Allow for this session",
         warning: "Untrusted files could re-run this action without asking.",
       },
       { decision: "decline", label: "Deny" },
-      { decision: "cancel", label: "Cancel" },
+      { decision: "cancel", label: "Deny and stop" },
     ]);
     expect(antigravityApprovalOptions(permissionRequest)[1]).not.toHaveProperty("warning");
   });
