@@ -24,6 +24,9 @@ export {
   getCloudSpeechModels,
   requireCloudSpeechKey,
   setCloudSpeechKey,
+  startOpenRouterSignIn,
+  finishOpenRouterSignIn,
+  getOpenRouterSignInStatus,
   transcribeCloudPcm,
   getEnvironmentSpeechStatus,
   verifyEnvironmentSpeaker,
@@ -78,3 +81,15 @@ export {
   type VoiceTranscriptionErrorCode,
   type VoiceTranscriptionOptions,
 } from "./transcription.ts";
+
+export {
+  cancelSpeechSynthesisModelDownload,
+  downloadSpeechSynthesisModel,
+  getSpeechSynthesisModels,
+  getSpeechSynthesisTimings,
+  speakSpeechMath,
+  linkSpeechSynthesisModels,
+  prepareSpeechSynthesis,
+  removeSpeechSynthesisModel,
+  startSpeechSynthesis,
+} from "./environment.ts";

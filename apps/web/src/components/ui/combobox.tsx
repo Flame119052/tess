@@ -255,10 +255,17 @@ function ComboboxList({
 }
 
 /** Omits ScrollArea when an external virtualizer owns scrolling. */
-function ComboboxListVirtualized({ className, ...props }: ComboboxPrimitive.List.Props) {
+function ComboboxListVirtualized({
+  className,
+  flush = false,
+  ...props
+}: ComboboxPrimitive.List.Props & {
+  /** Lets the inner virtualizer own list padding and scrollbar gutters directly. */
+  flush?: boolean;
+}) {
   return (
     <ComboboxPrimitive.List
-      className={cn("size-full min-w-0 not-empty:px-1 not-empty:py-1", className)}
+      className={cn("size-full min-w-0", !flush && "not-empty:px-1 not-empty:py-1", className)}
       data-slot="combobox-list"
       {...props}
     />
@@ -282,7 +289,29 @@ function ComboboxStatus({ className, ...props }: ComboboxPrimitive.Status.Props)
   );
 }
 
-const useComboboxFilter = ComboboxPrimitive.useFilter;
+type ComboboxFilter = ReturnType<typeof ComboboxPrimitive.useFilter>;
+
+// Base UI compares query-length slices of the label, so an accent stored as a separate mark (as
+// in folder names from macOS) never lined up with the composed accent a keyboard types.
+function composeAccents(match: ComboboxFilter["contains"]): ComboboxFilter["contains"] {
+  return (item, query, itemToString) =>
+    match(
+      typeof item === "string" ? (item.normalize("NFC") as typeof item) : item,
+      query.normalize("NFC"),
+      itemToString && ((value) => itemToString(value).normalize("NFC")),
+    );
+}
+
+function useComboboxFilter(
+  options?: Parameters<typeof ComboboxPrimitive.useFilter>[0],
+): ComboboxFilter {
+  const filter = ComboboxPrimitive.useFilter(options);
+  return {
+    contains: composeAccents(filter.contains),
+    startsWith: composeAccents(filter.startsWith),
+    endsWith: composeAccents(filter.endsWith),
+  };
+}
 
 export {
   Combobox,

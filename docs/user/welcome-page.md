@@ -7,6 +7,7 @@ On first launch, the Welcome page helps you set up a provider, import projects a
 
 ## Agents
 
+<<<<<<< HEAD
 Detected providers appear first, with ready agents at the top. **Add more agents** shows the others.
 
 - **Turn on** enables a disabled provider and verifies install and sign-in.
@@ -16,6 +17,25 @@ Detected providers appear first, with ready agents at the top. **Add more agents
 - On desktop, choose **Add to PATH** if the shell cannot find `tess`.
 
 Select **Start** once an agent is ready, or **Start without an agent** to open the workspace now. Checked projects import either way.
+=======
+Claude Code, Codex, and Antigravity are always listed first. Other agents on the computer follow, then **Add more agents** for everything else.
+
+**Set up** opens one agent and walks you through numbered steps. Only one agent is open at a time.
+
+1. **Install**: Installs the official CLI with the vendor's own installer. **Show command** shows what runs. Skipped when the CLI is already installed.
+2. **Sign in**: Press **Open** to open the vendor's sign-in page in a new tab. Nothing opens until you press it.
+3. **Paste the code**: When the page shows a code, paste it and press **Finish**. On the same computer the page finishes the sign-in by itself, so there is no third step.
+
+Codex on another device shows a code instead: copy it, then enter it on the page that **Open** shows. **Other ways to sign in** lists other methods, such as an API key, and a terminal. **Cancel** stops the agent's install or sign-in.
+
+- **Set up all**: Installs every agent that is not ready at the same time, then opens them one by one. When one is ready, the next one opens.
+- **Older servers**: When the computer cannot install or sign in for you, the step opens a terminal with the command typed in.
+- **Outdated or other agents**: **Update** or selecting the agent opens its page in **Settings → Providers**. **Browse** opens the ACP Registry.
+- **Desktop CLI**: Click **Add to PATH** if the `t3` command isn't yet on your shell `PATH`.
+- **From a chat**: When an agent is not installed or not signed in, its banner offers **Set up**, which opens this page with that agent's setup started.
+
+Projects and the phone open once one agent is ready. Click **Start** then, or **Start without an agent** to enter the app immediately.
+>>>>>>> 001eb03d611d067bc8bd923d210f9f93ec5bb8e5
 
 ## Phone
 

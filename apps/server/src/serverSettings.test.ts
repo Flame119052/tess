@@ -1452,10 +1452,17 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         const quota = UsageLimitSourceId.make("quota");
         const router = ProviderInstanceId.make("openrouter");
         const withUsage = yield* serverSettings.updateSettings({
+<<<<<<< HEAD
           cloudSpeechCredentials: { openai: usageReference, xai: "literal-fixture" },
           tessRuntime: { apiKey: usageReference },
           tessEnvironmentOverrides: {
             tessRuntime: { ...DEFAULT_SERVER_SETTINGS.tessRuntime, apiKey: usageReference },
+=======
+          cloudSpeechCredentials: {
+            openai: usageReference,
+            xai: "literal-fixture",
+            elevenlabs: usageReference,
+>>>>>>> 001eb03d611d067bc8bd923d210f9f93ec5bb8e5
           },
           textGenerators: {
             [router]: {
@@ -1520,9 +1527,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           openai: SECRET_REDACTED,
           xai: SECRET_REDACTED,
           openrouter: "",
+<<<<<<< HEAD
           eleven: "",
           cartesia: "",
           inworld: "",
+=======
+          elevenlabs: SECRET_REDACTED,
+>>>>>>> 001eb03d611d067bc8bd923d210f9f93ec5bb8e5
         });
         assert.equal(legacy.sourceControlHosts.bitbucket?.accessToken, SECRET_REDACTED);
         assert.equal(legacy.usageLimitSources[hub]?.managementKey, SECRET_REDACTED);
@@ -1573,9 +1584,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           openai: usageReference,
           xai: "literal-fixture",
           openrouter: "",
+<<<<<<< HEAD
           eleven: "",
           cartesia: "",
           inworld: "",
+=======
+          elevenlabs: usageReference,
+>>>>>>> 001eb03d611d067bc8bd923d210f9f93ec5bb8e5
         });
         assert.deepEqual(echoed.easDeviceHosts[0]?.accessToken, easReference);
         assert.deepEqual(echoed.simlockDeviceHosts[0]?.agentToken, simlockReference);
@@ -1812,14 +1827,21 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         "ghe.acme.test": work,
       });
       assert.equal(removed.usageLimitSources[hub]?.managementKey, "");
+<<<<<<< HEAD
       assert.equal(removed.tessRuntime.apiKey, "");
+=======
+>>>>>>> 001eb03d611d067bc8bd923d210f9f93ec5bb8e5
       assert.deepEqual(removed.cloudSpeechCredentials, {
         openai: "",
         xai: work,
         openrouter: "",
+<<<<<<< HEAD
         eleven: "",
         cartesia: "",
         inworld: "",
+=======
+        elevenlabs: "",
+>>>>>>> 001eb03d611d067bc8bd923d210f9f93ec5bb8e5
       });
       assert.equal(removed.easDeviceHosts[0]?.accessToken, "");
       assert.deepEqual(Object.keys(removed.secretProviders), ["work"]);
@@ -1833,6 +1855,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         "cloudSpeechCredentials.openai",
         "cloudSpeechCredentials.xai",
         "cloudSpeechCredentials.openrouter",
+<<<<<<< HEAD
         "cloudSpeechCredentials.eleven",
         "cloudSpeechCredentials.cartesia",
         "cloudSpeechCredentials.inworld",
@@ -1840,6 +1863,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         "tessEnvironmentOverrides.tessRuntime.apiKey",
         "tessConnectors.[].env.*",
         "tessConnectors.[].auth.token",
+=======
+        "cloudSpeechCredentials.elevenlabs",
+>>>>>>> 001eb03d611d067bc8bd923d210f9f93ec5bb8e5
         "easDeviceHosts.[].accessToken",
         "simlockDeviceHosts.[].agentToken",
         "usageLimitSources.*.managementKey",

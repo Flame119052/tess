@@ -75,8 +75,13 @@
         "@effect/platform-node-shared",
         "@t3tools/web",
         "ffi-rs",
+<<<<<<< HEAD
         "onnxruntime-node",
         "phonemizer",
+=======
+        "koffi",
+        "speech-rule-engine",
+>>>>>>> 001eb03d611d067bc8bd923d210f9f93ec5bb8e5
         "transcribe-cpp",
       ],
     },
@@ -111,6 +116,23 @@
       // reports an entire component module when nothing imports it.
       "ignoreIssues": { "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"] },
     },
+<<<<<<< HEAD
+=======
+    "apps/docs": {
+      // The blume CLI loads its config by file name.
+      "entry": ["blume.config.ts!"],
+    },
+    "apps/marketing": {
+      // `astro check` runs from the typecheck task in vite.config.ts, which knip does not read.
+      // The build task in vite.config.ts depends on @t3tools/docs#build and copies its output.
+      "ignoreDependencies": ["@astrojs/check", "@t3tools/docs"],
+    },
+    "apps/mobile-nitro": {
+      // A ui primitive the trial's thread and PR screens adopt next; nothing renders it yet.
+      // Nitro UI loads the bundler plugin by its path in app.json.
+      "ignore": ["src/ui/EnvironmentConnectionNotice.tsx", "bundler/stripImportMetaEnv.ts"],
+    },
+>>>>>>> 001eb03d611d067bc8bd923d210f9f93ec5bb8e5
     "apps/mobile": {
       // Expo loads plugins and the fingerprint config by string; Metro embeds the browser entry in the native WebView.
       "entry": [

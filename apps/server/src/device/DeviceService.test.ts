@@ -182,7 +182,9 @@ it.effect.each([
 
 const fixture = Effect.fn("fixture")(function* (
   onBoot: Effect.Effect<void> = Effect.void,
-  bootError?: string | { error?: string; errors?: Array<{ message: string; error?: string }> },
+  bootError?:
+    | string
+    | { error?: string; serial?: string; errors?: Array<{ message: string; error?: string }> },
   failListAfterShutdown = false,
   runtimeFailure?:
     | NodeRuntimeUnavailableError
@@ -1209,6 +1211,7 @@ it.effect.each([
   }),
 );
 
+<<<<<<< HEAD
 // regression: #22012 report Android emulator boot failures
 it.effect("includes nested hub boot diagnostics and bounds them to 2,000 characters", () =>
   Effect.gen(function* () {
@@ -1216,16 +1219,30 @@ it.effect("includes nested hub boot diagnostics and bounds them to 2,000 charact
     const { service } = yield* fixture(Effect.void, {
       error: "Failed to spawn emulator",
       errors: [{ message: "Failed to launch emulator binary", error: diagnostic }],
+=======
+it.effect("stops the emulator its failed boot left running", () =>
+  Effect.gen(function* () {
+    // The hub reports this when its wait for adb fails while the emulator it spawned keeps running.
+    const { service, requests } = yield* fixture(Effect.void, {
+      error: "Failed while waiting for Pixel_API_35 to come online",
+      serial: "emulator-5554",
+      errors: [{ message: "[android-utils] Failed to run `avdmanager list avd`:" }],
+>>>>>>> 001eb03d611d067bc8bd923d210f9f93ec5bb8e5
     });
     yield* service.configure({ enabled: true });
     const error = yield* service
       .open({
+<<<<<<< HEAD
         threadId: ThreadId.make("nested-boot-failure"),
+=======
+        threadId: ThreadId.make("boot-left-running"),
+>>>>>>> 001eb03d611d067bc8bd923d210f9f93ec5bb8e5
         deviceId: "Pixel_API_35",
         platform: "android",
       })
       .pipe(Effect.flip);
     expect(error._tag).toBe("DeviceBootError");
+<<<<<<< HEAD
     if (error._tag !== "DeviceBootError") return;
     const expected = `Failed to spawn emulator\n\nFailed to launch emulator binary\n\n${diagnostic}`;
     expect(error.diagnostics).toBe(`${expected.slice(0, 1_999)}…`);
@@ -1251,6 +1268,9 @@ it.effect("keeps shutdown successful when subsequent discovery fails", () =>
     const state = yield* service.state;
     expect(state.sessions).toEqual([]);
     expect(state.devices.find((device) => device.id === session.deviceId)?.booted).toBe(false);
+=======
+    expect(requests.some((url) => url.endsWith("/shutdown"))).toBe(true);
+>>>>>>> 001eb03d611d067bc8bd923d210f9f93ec5bb8e5
   }),
 );
 
@@ -2468,6 +2488,7 @@ describe("locating a device id across hosts", () => {
     ),
   );
 
+<<<<<<< HEAD
   it.effect("finds no session for a device this thread has not opened", () =>
     withTwoHosts((service) =>
       Effect.gen(function* () {
@@ -2480,5 +2501,87 @@ describe("locating a device id across hosts", () => {
         ).toEqual(Option.none());
       }),
     ),
+=======
+  it.effect("stops a failed boot's emulator only once adb lists it", () =>
+    Effect.gen(function* () {
+      let registered = false;
+      const shutdowns: string[] = [];
+      const firstListing = yield* Deferred.make<void>();
+      const operations = makeOps(
+        HttpClient.make((request) =>
+          Effect.gen(function* () {
+            if (new URL(request.url).pathname === "/api/devices/shutdown") {
+              if (request.body._tag !== "Uint8Array") throw new Error("Missing shutdown body");
+              shutdowns.push(new TextDecoder().decode(request.body.body));
+              return HttpClientResponse.fromWeb(request, Response.json({ ok: true }));
+            }
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                ok: false,
+                id: "emulator-5554",
+                serial: "emulator-5554",
+                error: `Failed while waiting for ${avd.id} to come online`,
+              }),
+            );
+          }),
+        ),
+        () =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(firstListing, undefined);
+            return {
+              code: 0,
+              stdout: `List of devices attached\n${registered ? "emulator-5554\toffline\n" : ""}`,
+              stderr: "",
+            };
+          }),
+      );
+      const booting = yield* Effect.forkChild(operations.boot(avd));
+      yield* Deferred.await(firstListing);
+      yield* TestClock.adjust(Duration.millis(1_500));
+      expect(shutdowns).toEqual([]);
+
+      registered = true;
+      yield* TestClock.adjust(Duration.millis(1_500));
+      const error = yield* Effect.flip(Fiber.join(booting));
+      expect(error._tag).toBe("DeviceBootError");
+      expect(shutdowns.map((body) => decodeJson(body))).toEqual([
+        { platform: "android", id: "emulator-5554" },
+      ]);
+    }),
+  );
+
+  it.effect("fails with launch_failed after a confirmed emulator exit", () =>
+    Effect.gen(function* () {
+      const firstOmission = yield* Deferred.make<void>();
+      const operations = makeOps(
+        HttpClient.make((request) =>
+          Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({ ok: true, serial: "emulator-5554" }),
+            ),
+          ),
+        ),
+        (command, args) =>
+          Effect.gen(function* () {
+            if (command === "adb" && args.includes("sys.boot_completed")) {
+              return { code: 1, stdout: "", stderr: "adb: device 'emulator-5554' not found" };
+            }
+            yield* Deferred.succeed(firstOmission, undefined);
+            return { code: 0, stdout: "List of devices attached\n", stderr: "" };
+          }),
+      );
+      const booting = yield* Effect.forkChild(operations.boot(avd));
+      yield* Deferred.await(firstOmission);
+      yield* TestClock.adjust(Duration.millis(1_500));
+      const error = yield* Effect.flip(Fiber.join(booting));
+      expect(error).toMatchObject({
+        _tag: "DeviceBootError",
+        deviceId: avd.id,
+        reason: "launch_failed",
+      });
+    }),
+>>>>>>> 001eb03d611d067bc8bd923d210f9f93ec5bb8e5
   );
 });

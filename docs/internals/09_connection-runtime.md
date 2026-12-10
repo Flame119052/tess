@@ -29,7 +29,8 @@ consume the runtime. Keeping retry and session ownership here prevents competing
   reach a host as the app backgrounds is sent from the AppState event, not behind a timer.
 - The [registry](../../packages/client-runtime/src/connection/registry.ts) scopes connections by
   environment. An involuntary disconnect keeps the registration and cached projections; explicit
-  removal closes the scope and clears credentials, caches, and drafts. Legacy relay registrations are deleted while loading older catalogs and never replace directly paired environments.
+  removal closes the scope and clears credentials, caches, and drafts. Legacy relay registrations are
+  deleted while loading older catalogs and never replace directly paired environments.
 
 ## HTTP authorization vs. socket lifetime
 

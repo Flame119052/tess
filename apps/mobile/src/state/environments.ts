@@ -13,6 +13,11 @@ export interface EnvironmentPresentation extends BaseEnvironmentPresentation {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly displayUrl: string | null;
+<<<<<<< HEAD
+=======
+  readonly relayManaged: boolean;
+  readonly pinned: boolean;
+>>>>>>> 001eb03d611d067bc8bd923d210f9f93ec5bb8e5
 }
 
 export function projectEnvironmentPresentation(
@@ -24,6 +29,11 @@ export function projectEnvironmentPresentation(
     environmentId,
     label: presentation.entry.target.label,
     displayUrl: connectionCatalogDisplayUrl(presentation.entry),
+<<<<<<< HEAD
+=======
+    relayManaged: hasRelayRoute(presentation.entry),
+    pinned: presentation.entry.pinned === true,
+>>>>>>> 001eb03d611d067bc8bd923d210f9f93ec5bb8e5
   };
 }
 
