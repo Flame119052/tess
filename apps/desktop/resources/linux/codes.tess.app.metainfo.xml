@@ -5,7 +5,7 @@
   <project_license>MIT</project_license>
   <name>Tess</name>
   <summary>Desktop GUI for coding agents</summary>
-  <developer id="com.t3tools">
+  <developer id="codes.tess">
     <name>Tess (unofficial T3 Code fork)</name>
   </developer>
   <description>
