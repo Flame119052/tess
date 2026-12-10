@@ -168,6 +168,24 @@ function thermalStateLabel(state: HostPowerThermalState, resolve: MessageResolve
   }
 }
 
+function sourceStatusLabel(
+  status: ResourceTelemetrySourceStatus,
+  resolve: MessageResolver = m,
+): string {
+  switch (status) {
+    case "starting":
+      return resolve(msg("Starting"));
+    case "healthy":
+      return resolve(msg("Working"));
+    case "degraded":
+      return resolve(msg("Having trouble"));
+    case "unavailable":
+      return resolve(msg("Unavailable"));
+    case "stopped":
+      return resolve(msg("Stopped"));
+  }
+}
+
 function sourceStatusTone(status: ResourceTelemetrySourceStatus): "default" | "warning" | "danger" {
   if (status === "healthy") return "default";
   if (status === "starting" || status === "degraded") return "warning";
@@ -208,7 +226,7 @@ function SourceStatusBadge({
           tone === "danger" && "bg-destructive",
         )}
       />
-      {label} {presentation?.label ?? status}
+      {label} {presentation?.label ?? sourceStatusLabel(status)}
     </span>
   );
 }
@@ -647,7 +665,7 @@ function ProcessTable({
                 <T>Total written</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>ID</T>
+                <T>Program ID</T>
               </th>
               <th className="px-2 py-2 text-right font-semibold sm:pr-4">
                 <T>Stop</T>
@@ -771,7 +789,7 @@ function HistoryProcessTable({
                 <T>Readings</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold sm:pr-5">
-                <T>ID</T>
+                <T>Program ID</T>
               </th>
             </tr>
           </thead>

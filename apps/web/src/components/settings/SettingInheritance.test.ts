@@ -56,4 +56,44 @@ describe("settingInheritanceLayers", () => {
       expect(isEnvironmentSettingCustomized(settings, "compactIdleThreads")).toBe(expected[0][2]);
     }
   });
+
+  it("labels streaming, permission, and keep-when values in plain words", () => {
+    const layersFor = (
+      patch: Partial<typeof DEFAULT_SERVER_SETTINGS>,
+      key: Parameters<typeof settingInheritanceLayers>[2],
+    ) => {
+      const settings = { ...DEFAULT_SERVER_SETTINGS, ...patch };
+      return settingInheritanceLayers(
+        {
+          environmentId,
+          label: "Laptop",
+          projectId: null,
+          ...resolveProjectSettings(settings, projectId),
+        },
+        settings,
+        key,
+      );
+    };
+    const valueOf = (
+      layers: ReturnType<typeof settingInheritanceLayers>,
+      key: string,
+    ): string | undefined => layers.find((layer) => layer.key === key)?.value;
+
+    // Response streaming (Threads page): built-in is "paragraph".
+    const streaming = layersFor({ responseStreamingMode: "turn" }, "responseStreamingMode");
+    expect(valueOf(streaming, "environment")).toBe("Wait for the full response");
+    expect(valueOf(streaming, "built-in")).toBe("Show finished paragraphs");
+
+    // Default permissions (Threads page): built-in is "full-access".
+    const permissions = layersFor(
+      { defaultRuntimeMode: "approval-required" },
+      "defaultRuntimeMode",
+    );
+    expect(valueOf(permissions, "environment")).toBe("Supervised");
+    expect(valueOf(permissions, "built-in")).toBe("Full access");
+
+    // Worktree keep-when (Storage page).
+    const keepWhen = layersFor({ worktreeKeepWhen: "any-local-files" }, "worktreeKeepWhen");
+    expect(valueOf(keepWhen, "environment")).toBe("Any new or changed file");
+  });
 });
