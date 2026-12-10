@@ -613,6 +613,7 @@ type MessagesTimelineRowContent =
       groupId: string;
       hiddenCount: number;
       stepCount?: number;
+      editedFileCount?: number;
       durationMs?: number;
       expanded: boolean;
       summary: string;
@@ -2366,6 +2367,11 @@ export function deriveMessagesTimelineRows(
           const singleEntry =
             visibleGroupedEntries.length === 1 ? (visibleGroupedEntries[0] ?? null) : null;
           const toggleDurationMs = workEntriesDurationMs(visibleGroupedEntries);
+          const editedFiles = new Set<string>();
+          for (const entry of visibleGroupedEntries) {
+            if (!isWorkStepEntry(entry)) continue;
+            for (const filePath of entry.changedFiles ?? []) editedFiles.add(filePath);
+          }
           nextRows.push({
             kind: "work-toggle",
             id: `work-toggle:${timelineEntry.id}`,
@@ -2375,6 +2381,7 @@ export function deriveMessagesTimelineRows(
             groupId,
             hiddenCount: visibleGroupedEntries.length,
             stepCount: countWorkSteps(visibleGroupedEntries),
+            editedFileCount: editedFiles.size,
             ...(toggleDurationMs !== undefined ? { durationMs: toggleDurationMs } : {}),
             expanded,
             summary:
@@ -3127,6 +3134,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.groupId === bw.groupId &&
         a.hiddenCount === bw.hiddenCount &&
         a.stepCount === bw.stepCount &&
+        a.editedFileCount === bw.editedFileCount &&
         a.durationMs === bw.durationMs &&
         a.expanded === bw.expanded &&
         a.summary === bw.summary &&

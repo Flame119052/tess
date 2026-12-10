@@ -1724,8 +1724,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
     (row.kind === "assistant-meta" ||
       row.kind === "attempt-fold" ||
       row.kind === "context-compaction" ||
-      row.kind === "worktree-setup" ||
-      (row.kind === "work-toggle" && row.expanded))
+      row.kind === "worktree-setup")
   ) {
     return null;
   }

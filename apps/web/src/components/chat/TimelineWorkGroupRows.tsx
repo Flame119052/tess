@@ -755,14 +755,21 @@ export function WorkGroupToggleTimelineRow({
   const serverIcon = useMcpServerIcon(row.toolSourceKey);
   const onToggle = () => ctx.onToggleWorkGroup(row.groupId, row.id);
   if (interfaceMode === "simple") {
-    if (row.expanded) return null;
     const label = buildSimpleWorkSummaryLine(
       {
         stepCount: row.stepCount ?? row.hiddenCount,
+        editedFileCount: row.editedFileCount ?? 0,
         durationMs: row.durationMs,
       },
       m,
     );
+    if (row.expanded) {
+      return (
+        <WorkLogRow
+          label={<span className="block truncate text-muted-foreground">{label}</span>}
+        />
+      );
+    }
     return (
       <WorkLogButton
         aria-label={label}

@@ -34,6 +34,7 @@ import {
   type MessagesTimelineRow,
   workEntryDisplayLabel,
 } from "./MessagesTimeline.logic";
+import { buildSimpleWorkSummaryLine } from "./simpleWorkSummary";
 
 describe("deriveMessagesTimelineRows", () => {
   it.each(["waiting"] as const)(
@@ -146,6 +147,71 @@ describe("deriveMessagesTimelineRows", () => {
       expect(approvalOnlyRows.some((row) => row.kind === "thinking")).toBe(false);
     },
   );
+
+  it("expands a finished group with its summary counts in simple mode, collapsed in dev mode", () => {
+    const runId = RunId.make("finished-run");
+    const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+    const work = (
+      id: string,
+      second: number,
+      changedFiles?: ReadonlyArray<string>,
+    ): TimelineEntry => ({
+      kind: "work",
+      id,
+      createdAt: time(second),
+      entry: {
+        id,
+        createdAt: time(second),
+        runId,
+        label: "Ran command",
+        tone: "tool",
+        ...(changedFiles ? { changedFiles } : {}),
+      },
+    });
+    const entries = [
+      work("work-1", 0, ["a.ts"]),
+      work("work-2", 60, ["a.ts", "b.ts"]),
+      work("work-3", 120),
+    ];
+    const rowsFor = (interfaceMode: "simple" | "dev") =>
+      deriveMessagesTimelineRows({
+        timelineEntries: entries,
+        interfaceMode,
+        expandedRunIds: new Set([runId]),
+        isWorking: false,
+        turnDiffSummaries: [],
+        supportsConversationRollback: false,
+      });
+
+    const simpleRows = rowsFor("simple");
+    const toggleIndex = simpleRows.findIndex((row) => row.kind === "work-toggle");
+    const toggle = simpleRows[toggleIndex];
+    expect(toggle).toMatchObject({
+      kind: "work-toggle",
+      expanded: true,
+      hiddenCount: 3,
+      stepCount: 3,
+      editedFileCount: 2,
+      durationMs: 120_000,
+    });
+    expect(simpleRows[toggleIndex + 1]).toMatchObject({
+      kind: "work",
+      isExpandedToolGroup: true,
+    });
+    if (toggle?.kind === "work-toggle") {
+      expect(
+        buildSimpleWorkSummaryLine({
+          stepCount: toggle.stepCount ?? toggle.hiddenCount,
+          editedFileCount: toggle.editedFileCount ?? 0,
+          durationMs: toggle.durationMs,
+        }),
+      ).toBe("Worked for 2m 0s · 3 steps · edited 2 files");
+    }
+
+    const devRows = rowsFor("dev");
+    expect(devRows.find((row) => row.kind === "work-toggle")).toMatchObject({ expanded: false });
+    expect(devRows.some((row) => row.kind === "work" && row.isExpandedToolGroup)).toBe(false);
+  });
 
   it.each(["running", "completed", "superseded"] as const)(
     "keeps system notices visible as non-failing warnings through %s work",
