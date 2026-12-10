@@ -30,6 +30,7 @@ import {
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
+import { formatBytes } from "../../lib/formatBytes";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
 const DismissedEnvironmentIds = Schema.Array(Schema.String);
@@ -37,8 +38,6 @@ const reclaimPermissionsAtom = environmentAtomList(
   "web-database-reclaim-permissions",
   serverEnvironment.reclaimDatabaseSpace.permissionAtom,
 );
-
-const formatGiB = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
 
 /** Offers to reclaim the space on every machine whose database still holds at least 1 GiB of freed pages. */
 export function DatabaseStorageNotice({
@@ -71,7 +70,7 @@ export function DatabaseStorageNotice({
       label:
         environments.find(
           (environment) => environment.environmentId === recommendation.environmentId,
-        )?.label ?? recommendation.environmentId,
+        )?.label ?? gt`This machine`,
       reclaimable:
         recommendation.status.canReclaim === true &&
         permissions[environmentIds.indexOf(recommendation.environmentId)] === true,
@@ -108,8 +107,8 @@ export function DatabaseStorageNotice({
         ) : (
           <SettingsRow
             key={environmentId}
-            title={gt`${{ amount: formatGiB(status.reclaimableBytes) }} on ${{ environment: label }}`}
-            description={<code className="select-text break-all">{status.compactCommand}</code>}
+            title={gt`${{ amount: formatBytes(status.reclaimableBytes) }} on ${{ environment: label }}`}
+            description={gt`Copy the command and run it on that machine to free the space.`}
             control={
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button
@@ -147,7 +146,7 @@ function ReclaimRow({
   // A failed repair reports back after the restart, which ends the wait.
   const restarting = requested && status.reclaimFailure === undefined;
   const minutes = databaseReclaimMinutes(status);
-  const amount = formatGiB(status.reclaimableBytes);
+  const amount = formatBytes(status.reclaimableBytes);
   const start = async () => {
     setConfirming(false);
     setRequested(true);

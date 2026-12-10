@@ -394,7 +394,7 @@ function ProcessDiagnosticsTable({
                 <T>Command</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>ID</T>
+                <T>Program ID</T>
               </th>
               <th className="px-3 py-2 font-semibold">
                 <T>Type</T>
@@ -629,7 +629,7 @@ function ProcessResourceHistoryTable({
                 <T>Command</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold sm:pr-5">
-                <T>ID</T>
+                <T>Program ID</T>
               </th>
             </tr>
           </thead>
@@ -1650,10 +1650,11 @@ function DiagnosticsSettingsBody() {
                 <EmptyRows label={isInitialLoading ? gt`Loading…` : gt`Nothing recorded yet.`} />
               )}
             </SettingsSection>
+
+            {exportFormEnvironmentId === environmentId && <TelemetryExportSettings />}
           </div>
         </CollapsiblePanel>
       </Collapsible>
-      {exportFormEnvironmentId === environmentId && <TelemetryExportSettings />}
     </SettingsPageContainer>
   );
 }
