@@ -12,6 +12,7 @@ import {
   type OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadTimelineItem,
   type OrchestrationV2RemoteTaskChild,
+  type ComputeLandedResult,
   type OrchestrationV2Subagent,
   type ProjectId,
   type ProviderInstanceId,
@@ -865,6 +866,15 @@ const make = Effect.gen(function* () {
           message: "The delegated task was not recorded.",
         });
       }
+      if (computeFork !== undefined && Option.isSome(computeSvc)) {
+        yield* computeSvc.value
+          .registerDelegation({
+            computeId: computeFork.computeId,
+            environmentId: target.environmentId,
+            resultBranch: computeFork.resultBranch,
+          })
+          .pipe(Effect.ignore);
+      }
       yield* followOne(scope.thread.threadId, taskId).pipe(Effect.forkIn(followers));
       return { taskId };
     },
@@ -1262,18 +1272,25 @@ const make = Effect.gen(function* () {
       computeSvc.value.landed(resultId).pipe(Effect.orElseSucceed(() => null));
     const note = (branch: string) =>
       `${text}\n\nLanded on this machine as ${branch} (from ${remote.label}).`;
-    const first = yield* landedNow();
-    if (first !== null && Option.isSome(first)) return note(first.value.branch);
+    const valid = (record: Option.Option<ComputeLandedResult> | null) =>
+      record !== null &&
+      Option.isSome(record) &&
+      record.value.branch === remote.resultBranch &&
+      record.value.senderEnvironmentId === remote.environmentId
+        ? record.value
+        : null;
+    const first = valid(yield* landedNow());
+    if (first !== null) return note(first.branch);
     const nudged = yield* forwarding
       .call(scope, ProjectToolkit.tools.t3_compute_outbox_retry, remote.environmentId, {
         resultId,
       })
       .pipe(Effect.option);
-    const second = yield* landedNow();
-    if (second !== null && Option.isSome(second)) return note(second.value.branch);
+    const second = valid(yield* landedNow());
+    if (second !== null) return note(second.branch);
     if (Option.isSome(nudged)) {
-      if (nudged.value.delivered)
-        return note(nudged.value.branch ?? remote.resultBranch ?? "its branch");
+      if (nudged.value.delivered && nudged.value.branch === remote.resultBranch)
+        return note(nudged.value.branch);
       if (nudged.value.error?.startsWith("No pending result")) {
         return `${text}\n\nThe result in ${remote.label} was discarded before it could land here.`;
       }

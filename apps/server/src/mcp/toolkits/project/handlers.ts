@@ -748,6 +748,59 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             code: "capability_denied",
             message: "Only a linked environment landing its compute result here can call this.",
           });
+        if (scope.client.access !== "full-access")
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message:
+              "Landing a compute result needs the delegating peer at full access; this link is below it.",
+          });
+        const peerEnvironmentId = scope.client.peerEnvironmentId;
+        if (peerEnvironmentId === undefined)
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message:
+              "A land call must come from its peer link session, which names no environment.",
+          });
+        if (input.sourceEnvironmentId !== peerEnvironmentId)
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "The result was not sent by the peer its session belongs to.",
+          });
+        if (!input.resultBranch.startsWith("remote/"))
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Compute results land only on their recorded remote/… branch.",
+          });
+        const compute = yield* Effect.serviceOption(ComputeService.ComputeService).pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () =>
+                Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: "Landing compute results is not available on this machine.",
+                  }),
+                ),
+              onSome: Effect.succeed,
+            }),
+          ),
+        );
+        const delegation = yield* compute.delegationById(input.resultId);
+        if (Option.isNone(delegation))
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `This machine did not delegate compute result ${input.resultId}, so it cannot land here.`,
+          });
+        if (delegation.value.environmentId !== peerEnvironmentId)
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "This result was delegated to another machine, not to the calling peer.",
+          });
+        if (delegation.value.resultBranch !== input.resultBranch)
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `This result lands on ${delegation.value.resultBranch}, recorded when it was delegated.`,
+          });
         if (parseThreadSegmentFromAttachmentId(input.attachmentId) !== "pending") {
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
@@ -815,20 +868,6 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           });
         }
         const project = matches[0]!;
-        const compute = yield* Effect.serviceOption(ComputeService.ComputeService).pipe(
-          Effect.flatMap(
-            Option.match({
-              onNone: () =>
-                Effect.fail(
-                  new OrchestratorMcpFailure({
-                    code: "orchestration_error",
-                    message: "Landing compute results is not available on this machine.",
-                  }),
-                ),
-              onSome: Effect.succeed,
-            }),
-          ),
-        );
         const cleanupUpload = deletePendingAttachment(input.attachmentId).pipe(
           Effect.provideService(ServerConfig.ServerConfig, config),
           Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -847,6 +886,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             snapshot: input.snapshot,
             status: input.status,
             summary: input.summary,
+            senderEnvironmentId: peerEnvironmentId,
           })
           .pipe(
             Effect.mapError(

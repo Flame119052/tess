@@ -61,6 +61,7 @@ const encodeRecordJson = Schema.encodeEffect(Schema.fromJsonString(ComputeForkRe
 const landedRecordSchema = Schema.Struct({
   resultId: Schema.String,
   branch: Schema.String,
+  senderEnvironmentId: Schema.optional(Schema.String),
   tip: Schema.String,
   snapshot: Schema.String,
   status: Schema.Literals(["completed", "failed", "cancelled", "interrupted"]),
@@ -70,6 +71,19 @@ const landedRecordSchema = Schema.Struct({
 const decodeLandedJson = Schema.decodeUnknownEffect(Schema.fromJsonString(landedRecordSchema));
 const encodeLandedJson = Schema.encodeEffect(Schema.fromJsonString(landedRecordSchema));
 
+/** What this machine delegated to a peer: the only result, peer, and branch a land may match. */
+export const DelegatedComputeRecord = Schema.Struct({
+  computeId: Schema.String,
+  environmentId: Schema.String,
+  resultBranch: Schema.String,
+});
+export type DelegatedComputeRecord = typeof DelegatedComputeRecord.Type;
+
+const decodeDelegationJson = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(DelegatedComputeRecord),
+);
+const encodeDelegationJson = Schema.encodeEffect(Schema.fromJsonString(DelegatedComputeRecord));
+
 /** Files name themselves after the id; anything odd in one is flattened away. */
 const fileStem = (id: string) => id.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 128);
 
@@ -78,6 +92,11 @@ export class ComputeService extends Context.Service<
   {
     /** Records a forked task's worktree. Idempotent on `computeId`. */
     readonly registerFork: (record: ComputeForkRecord) => Effect.Effect<void>;
+    /** Records a task this machine delegated, so a land can be matched to it. */
+    readonly registerDelegation: (record: DelegatedComputeRecord) => Effect.Effect<void>;
+    readonly delegationById: (
+      computeId: string,
+    ) => Effect.Effect<Option.Option<DelegatedComputeRecord>>;
     readonly forkByThread: (threadId: ThreadId) => Effect.Effect<Option.Option<ComputeForkRecord>>;
     readonly forkById: (computeId: string) => Effect.Effect<Option.Option<ComputeForkRecord>>;
     /** Forgets a fork after its result landed (or was discarded by its user). */
@@ -99,6 +118,7 @@ export class ComputeService extends Context.Service<
       readonly snapshot: string;
       readonly status: ComputeLandedResult["status"];
       readonly summary: string;
+      readonly senderEnvironmentId?: string | undefined;
     }) => Effect.Effect<
       { readonly branch: string; readonly alreadyLanded: boolean },
       HandoffGit.HandoffGitError
@@ -138,8 +158,11 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const forksDir = path.join(config.stateDir, "compute", "forks");
   const landedDir = path.join(config.stateDir, "compute", "landed");
+  const delegationsDir = path.join(config.stateDir, "compute", "delegations");
   const forkPath = (computeId: string) => path.join(forksDir, `${fileStem(computeId)}.json`);
   const landedPath = (resultId: string) => path.join(landedDir, `${fileStem(resultId)}.json`);
+  const delegationPath = (computeId: string) =>
+    path.join(delegationsDir, `${fileStem(computeId)}.json`);
 
   const readJson = (target: string) =>
     fileSystem.readFileString(target).pipe(Effect.orElseSucceed(() => null));
@@ -211,6 +234,28 @@ const make = Effect.gen(function* () {
       .pipe(Effect.ignore);
   });
 
+  const registerDelegation: ComputeService["Service"]["registerDelegation"] = Effect.fn(
+    "ComputeService.registerDelegation",
+  )(function* (record) {
+    yield* fileSystem
+      .makeDirectory(delegationsDir, { recursive: true })
+      .pipe(Effect.orElseSucceed(() => undefined));
+    yield* fileSystem
+      .writeFileString(
+        delegationPath(record.computeId),
+        `${yield* encodeDelegationJson(record).pipe(Effect.orElseSucceed(() => "{}"))}\n`,
+      )
+      .pipe(Effect.ignore);
+  });
+
+  const delegationById: ComputeService["Service"]["delegationById"] = Effect.fn(
+    "ComputeService.delegationById",
+  )(function* (computeId) {
+    const text = yield* readJson(delegationPath(computeId));
+    if (text === null) return Option.none<DelegatedComputeRecord>();
+    return yield* decodeDelegationJson(text).pipe(Effect.option);
+  });
+
   const handoffGit = yield* Effect.serviceOption(HandoffGit.HandoffGit);
 
   const landOnHost: ComputeService["Service"]["landOnHost"] = Effect.fn(
@@ -232,6 +277,9 @@ const make = Effect.gen(function* () {
     yield* recordLanded({
       resultId: input.resultId,
       branch: input.branch,
+      ...(input.senderEnvironmentId === undefined
+        ? {}
+        : { senderEnvironmentId: input.senderEnvironmentId }),
       tip: input.tip,
       snapshot: input.snapshot,
       status: input.status,
@@ -586,6 +634,8 @@ const make = Effect.gen(function* () {
 
   return ComputeService.of({
     registerFork,
+    registerDelegation,
+    delegationById,
     forkByThread,
     forkById,
     removeFork,

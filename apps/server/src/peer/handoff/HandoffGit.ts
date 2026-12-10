@@ -1946,6 +1946,12 @@ const make = Effect.gen(function* () {
 
   const landBundle: HandoffGit["Service"]["landBundle"] = Effect.fn("HandoffGit.landBundle")(
     function* (input) {
+      if (!input.branch.startsWith("remote/")) {
+        return yield* new HandoffGitStepError({
+          step: "land",
+          detail: "Compute results land only on remote/… branches.",
+        });
+      }
       const fetched = `refs/t3code/compute-land/${input.snapshot}`;
       const repoRoot = yield* outPath(input.repoRoot, ["rev-parse", "--show-toplevel"]);
       const resolvedCommonDir = yield* outPath(repoRoot, [

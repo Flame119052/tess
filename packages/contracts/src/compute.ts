@@ -125,6 +125,8 @@ export type ComputeOutboxDiscardResult = typeof ComputeOutboxDiscardResult.Type;
 export const ComputeLandedResult = Schema.Struct({
   resultId: TrimmedNonEmptyString,
   branch: TrimmedNonEmptyString,
+  /** The peer that landed it, when this machine recorded it. */
+  senderEnvironmentId: Schema.optional(EnvironmentId),
   tip: Schema.String,
   snapshot: Schema.String,
   status: ComputeResultStatus,
