@@ -38,7 +38,7 @@ function usePhaseLabel(tess: TessVoice): string {
     case "standby":
       return gt`Listening for “Hey Tess”`;
     default:
-      return tess.settings.tessWakeWordEnabled ? gt`Listening for “Hey Tess”` : gt`Voice is off`;
+      return tess.settings.tessWakeWordEnabled ? gt`Listening for “Hey Tess”` : gt`Not listening for “Hey Tess”`;
   }
 }
 

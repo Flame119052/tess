@@ -213,10 +213,10 @@ export function TessPrivacySettingsSection({
   };
 
   return (
-    <SettingsSection title={gt`Tess privacy and queues`}>
+    <SettingsSection title={gt`Voice storage and updates`}>
       <SettingsRow
-        title={gt`Voice memory and disk caps`}
-        description={gt`How much RAM the local voice models may hold at once, and how much disk the voice tiers may keep between them. Tess unloads idle models past the RAM cap rather than going over it.`}
+        title={gt`Voice space limits`}
+        description={gt`How much memory the private voice may use at once, and how much disk space its files may take. Tess frees voice parts she isn't using rather than go over the limit.`}
         control={
           <div className="flex flex-wrap items-center gap-2">
             <Input
@@ -226,12 +226,12 @@ export function TessPrivacySettingsSection({
               min={256}
               max={8_192}
               step={64}
-              aria-label={gt`Voice RAM cap in megabytes`}
+              aria-label={gt`Voice memory limit in megabytes`}
               value={ramCapDraft}
               onChange={(event) => setRamCapDraft(event.target.value)}
               onBlur={() => commitCap(ramCapDraft, { min: 256, max: 8_192 }, "voiceRamCapMb")}
             />
-            <span className="text-xs text-muted-foreground">{gt`MB of RAM`}</span>
+            <span className="text-xs text-muted-foreground">{gt`MB of memory`}</span>
             <Input
               className="w-24"
               type="number"
@@ -239,7 +239,7 @@ export function TessPrivacySettingsSection({
               min={256}
               max={65_536}
               step={64}
-              aria-label={gt`Voice disk cap in megabytes`}
+              aria-label={gt`Voice disk limit in megabytes`}
               value={storageCapDraft}
               onChange={(event) => setStorageCapDraft(event.target.value)}
               onBlur={() =>
@@ -394,7 +394,7 @@ export function TessPrivacySettingsSection({
       </SettingsRow>
 
       <SettingsRow
-        title={gt`Delegated-work notifications`}
+        title={gt`Updates from background work`}
         description={gt`Finished, failed, and blocked background work waits here until Tess can tell you without interrupting.`}
         control={
           notifications ? (
@@ -455,18 +455,18 @@ export function TessPrivacySettingsSection({
       </SettingsRow>
 
       <SettingsRow
-        title={gt`Session retention`}
-        description={gt`Raw voice sessions compact after twenty-four hours. Pin a session to keep its exact transcript.`}
+        title={gt`Voice conversation history`}
+        description={gt`Tess condenses voice conversations after a day. Pin one to keep its exact words.`}
         control={
           <Button
             type="button"
             size="sm"
             variant="outline"
             onClick={() =>
-              run(gt`Could not compact sessions`, () => compactTessRuntimeSessionArchives(prepared))
+              run(gt`Could not condense conversations`, () => compactTessRuntimeSessionArchives(prepared))
             }
           >
-            <T>Compact now</T>
+            <T>Condense now</T>
           </Button>
         }
       >

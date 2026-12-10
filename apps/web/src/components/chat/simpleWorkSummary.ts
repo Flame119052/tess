@@ -73,20 +73,25 @@ export function buildSimpleWorkSummaryLine(
   const steps =
     stepCount === 0
       ? null
-      : resolve(
-          msg`${plural(
-            { count: stepCount },
-            input.active
-              ? {
-                  one: part`${{ count: stepCount }} step so far`,
-                  other: part`${{ count: stepCount }} steps so far`,
-                }
-              : {
-                  one: part`${{ count: stepCount }} step`,
-                  other: part`${{ count: stepCount }} steps`,
-                },
-          )}`,
-        );
+      : input.active
+        ? resolve(
+            msg`${plural(
+              { count: stepCount },
+              {
+                one: part`${{ count: stepCount }} step so far`,
+                other: part`${{ count: stepCount }} steps so far`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count: stepCount },
+              {
+                one: part`${{ count: stepCount }} step`,
+                other: part`${{ count: stepCount }} steps`,
+              },
+            )}`,
+          );
   const files =
     editedFileCount === 0
       ? null
