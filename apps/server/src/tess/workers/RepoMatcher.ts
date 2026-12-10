@@ -68,7 +68,7 @@ export type MatchOptions = { minConfidence?: number; ambiguityMargin?: number };
 
 const KRISHAY_REPO_PROFILES: Record<string, RepoProfile> = {
   t3code: {
-    spokenName: "T3 Code",
+    spokenName: "Tess",
     aliases: ["t3 code", "t3code", "t3"],
     keywords: [
       "t3.codes",

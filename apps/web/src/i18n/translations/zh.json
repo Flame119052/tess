@@ -6421,21 +6421,21 @@
   "26bf77d2b13d0822": "An agent is asking to continue with:",
   "4579da7510708540": "Use the camera or Touch ID prompt on this machine, or cancel the sensitive action.",
   "0e79b7a6508a6286": "然后",
-  "363b9991fa23d36b": [
-    "如果已安装 ",
+  "05e6c27e153db33a": [
+    "Skip the install if you already have ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "tess"
     },
-    "，可跳过安装。如果安装后找不到",
+    ". If",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "tess"
     },
-    "，请将安装程序提示的文件夹添加到 PATH。"
+    " is not found after installing, add the folder the installer names to your PATH."
   ],
   "ba27e7c4e7a7e907": "无法打开快捷键文件",
   "36c667ef3056f8c7": "打开文件时发生未知错误。",
@@ -8276,15 +8276,15 @@
   ],
   "c54cc9c75db9dc58": "请只批准你刚刚发起的登录。",
   "e9f4b93c4ec30453": "登录码",
-  "544f92ca22b720e3": [
-    "可从“在其他应用中使用 Tess（MCP）”、“设置 → 共享与访问”获取，或在本机运行",
+  "b4ade0df96e11fda": [
+    "Get one from Use Tess in another app (MCP), Settings → Sharing & access, or",
     " ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3 auth pairing create"
+      "c": "tess auth pairing create"
     },
-    "。"
+    " on this machine."
   ],
   "49e3cf16b3ac3e5f": "访问权限",
   "9699d255b374e215": "允许它做什么",
@@ -8928,7 +8928,7 @@
   "6427453a7f3afea6": "This machine is swapping memory to disk. It starts when the load drops.",
   "fdac169160b6bbef": "The processor is busy. It starts when the load drops.",
   "2737a0ca3e5805bf": "The disk is busy. It starts when the load drops.",
-  "4346b13b879dddc4": "T3 Code is slow to respond. It starts when the load drops.",
+  "be258efc83b0ebfe": "Tess is slow to respond. It starts when the load drops.",
   "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up.",
   "977cfc4547402d7d": "Queued: this machine is busy",
   "2eeb2777b4b59949": "Start now anyway",
@@ -11660,35 +11660,35 @@
     "。"
   ],
   "9d9b9624c7bd95df": "其他文件夹",
-  "cf0f6af764c149e2": [
-    "已添加到 ",
+  "e77cb19a8d3ac2d6": [
+    "Added to ",
     {
       "i": 1,
       "v": "v"
     },
-    "。打开新终端即可使用",
+    ". Open a new terminal to use",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "tess"
     },
-    "。"
+    "."
   ],
-  "aa11fcec9c893353": [
-    "在任意终端中使用 ",
+  "86aba9809882b952": [
+    "Use ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "tess"
     },
-    "。会向",
+    " from any terminal. Adds one line to",
     " ",
     {
       "i": 2,
       "v": "v"
     },
-    " 添加一行。"
+    "."
   ],
   "f5d986fad54b4670": "添加到 PATH",
   "7f5a37821edc1814": "已允许",
@@ -13864,10 +13864,10 @@
   "5cfe84c84ebab779": ["连接到 ", ["environment"]],
   "92d06a062c5b5236": "添加环境",
   "57523972fdd8efe5": "使用其他地址（例如 Tailscale 名称）再次配对此机器。该地址将加入现有线路，不会重复添加机器。",
-  "063bcb497a48e505": [
-    "在 ",
+  "c4b041dd08648d87": [
+    "Create a pairing code on ",
     ["environment"],
-    " 的设置 → 共享与访问中或使用 `t3 auth pairing create` 创建配对码，然后在此输入。"
+    ", in its Settings → Sharing & access or with `tess auth pairing create`, and enter it here."
   ],
   "b8202934a70c3f04": "将其他环境与此客户端配对。",
   "6376c778fad07067": "输入后端主机和配对码。",
@@ -15730,7 +15730,7 @@
     ["target"],
     "，因此由它获取配对码。无需粘贴配对码。"
   ],
-  "d7417ba9f3a49bf5": "从远端“共享与访问”页面或 t3 pair 获取",
+  "34e92c4d75084b46": "From Sharing & access there, or tess pair",
   "6cb06b0b48367329": ["同时将 ", ["target"], " 反向关联到 ", ["source"]],
   "0af6c0790a164197": ["之后 ", ["target"], " 上的智能体也能在 ", ["source"], " 上工作。"],
   "0c2beb684fd0c722": [["label"], " 没有响应"],
@@ -17191,6 +17191,7 @@
   "515276a96c03e6f4": ["此环境由 ", ["organization"], " 管理，部分设置和功能遵循其策略。"],
   "f21837892a7c1322": "查看你的智能体、导入项目并设置手机。",
   "4caaafb5bd6e5556": "法律信息",
+  "b5815f2164c1516e": "What this build sends, keeps on this machine, and never sends.",
   "acd5b7de79b56202": "Tess 使用的依赖项、素材和可选工具的声明。",
   "e39a57514be028e9": "查看",
   "7c0512387c3a42ea": "稳定版",
@@ -17218,6 +17219,7 @@
   "126a28a1ad4b2d57": "请连接一个环境以选择其文本生成模型。",
   "5fe5a45199fa9c07": "没有可用的文本生成提供方。",
   "99ceba64591c9257": "查看诊断",
+  "0b76f7a0ef53a5e0": "Read the note",
   "6d59e1e516e53d17": "查看许可证",
   "717fd012104018c8": "已归档",
   "d797fbfe831c7e34": "打开所有环境",
@@ -18440,10 +18442,10 @@
   "53b662fae4c6403b": "Left out",
   "72488841109fe435": "Context policy",
   "38f9c07ac73857a8": "Current policy",
-  "337821c2fa674ccc": {
+  "9d0789d9787107f3": {
     "t": "p",
     "i": 1,
-    "c": "Connect to your T3 Code server to see what Tess knows."
+    "c": "Connect to your Tess server to see what Tess knows."
   },
   "86f0bc0e88b26d33": {
     "t": "p",
@@ -18531,7 +18533,7 @@
   "819ce0b24280f78e": "Tombstones",
   "4259865b64c3fbef": "Tess Runtime",
   "0254eb907fd67f3a": "Runtime controls",
-  "c6ddd9a1c5a4edb5": "Connect to your T3 Code server to choose Tess's brain and connectors.",
+  "e48a3ce83f6bac30": "Connect to your Tess server to choose Tess's brain and connectors.",
   "0d58df25e4342786": "Tess could not save the brain.",
   "7208e667f6f39666": "Tess could not save the brain model.",
   "f1cc0313f1d2fe21": "Tess could not reset that role.",
@@ -19635,6 +19637,10 @@
   "52cc0414cbdbfbcf": "引导 设置 首次运行 入门 智能体 导入 项目",
   "4a235d1b7925d25e": "OTel OTLP 遥测 导出 端点 日志 追踪 指标 Grafana",
   "ed563ada609c0b4a": "日志 追踪 进程 资源历史 失败 span cpu 内存",
+  "013ab3168fd052cc": "Data and privacy",
+  "1f77516cd74270df": "what this build sends",
+  "b306494eb721f76c": "privacy note",
+  "7e6ec6841fe9860b": "telemetry",
   "5201b8c26ff58c79": "键盘 快捷键 热键 命令 绑定 json",
   "fd99201d73f2bd1d": "窗口 捕获 截图",
   "e3a45cb8f4591ace": "包含应用文本",

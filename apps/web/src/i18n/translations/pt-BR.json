@@ -7008,21 +7008,21 @@
   "26bf77d2b13d0822": "An agent is asking to continue with:",
   "4579da7510708540": "Use the camera or Touch ID prompt on this machine, or cancel the sensitive action.",
   "0e79b7a6508a6286": "Depois",
-  "363b9991fa23d36b": [
-    "Pule a instalação se você já tem o ",
+  "05e6c27e153db33a": [
+    "Skip the install if you already have ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "tess"
     },
-    ". Se o",
+    ". If",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "tess"
     },
-    " não for encontrado após a instalação, adicione ao seu PATH a pasta indicada pelo instalador."
+    " is not found after installing, add the folder the installer names to your PATH."
   ],
   "ba27e7c4e7a7e907": "Não foi possível abrir o arquivo de atalhos de teclado",
   "36c667ef3056f8c7": "Erro desconhecido ao abrir o arquivo.",
@@ -9057,15 +9057,15 @@
   ],
   "c54cc9c75db9dc58": "Aprove apenas um login que você acabou de iniciar.",
   "e9f4b93c4ec30453": "Código de login",
-  "544f92ca22b720e3": [
-    "Obtenha um em Usar o Tess em outro app (MCP), Configurações → Compartilhamento ou com",
+  "b4ade0df96e11fda": [
+    "Get one from Use Tess in another app (MCP), Settings → Sharing & access, or",
     " ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3 auth pairing create"
+      "c": "tess auth pairing create"
     },
-    " nesta máquina."
+    " on this machine."
   ],
   "49e3cf16b3ac3e5f": "Acesso",
   "9699d255b374e215": "O que ele pode fazer",
@@ -9734,7 +9734,7 @@
   "6427453a7f3afea6": "This machine is swapping memory to disk. It starts when the load drops.",
   "fdac169160b6bbef": "The processor is busy. It starts when the load drops.",
   "2737a0ca3e5805bf": "The disk is busy. It starts when the load drops.",
-  "4346b13b879dddc4": "T3 Code is slow to respond. It starts when the load drops.",
+  "be258efc83b0ebfe": "Tess is slow to respond. It starts when the load drops.",
   "58b0fc94f12291c9": "Disk space is running low. It starts when space frees up.",
   "977cfc4547402d7d": "Queued: this machine is busy",
   "2eeb2777b4b59949": "Start now anyway",
@@ -12602,29 +12602,29 @@
     "neste terminal."
   ],
   "9d9b9624c7bd95df": "Outras pastas",
-  "cf0f6af764c149e2": [
-    "Adicionado a ",
+  "e77cb19a8d3ac2d6": [
+    "Added to ",
     {
       "i": 1,
       "v": "v"
     },
-    ". Abra um novo terminal para usar",
+    ". Open a new terminal to use",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "tess"
     },
     "."
   ],
-  "aa11fcec9c893353": [
+  "86aba9809882b952": [
     "Use ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "tess"
     },
-    " em qualquer terminal. Adiciona uma linha a",
+    " from any terminal. Adds one line to",
     " ",
     {
       "i": 2,
@@ -14968,10 +14968,10 @@
   "5cfe84c84ebab779": ["Conectar a ", ["environment"]],
   "92d06a062c5b5236": "Adicionar ambiente",
   "57523972fdd8efe5": "Pareie esta máquina novamente por outro endereço, como o nome dela no Tailscale. Ele se junta às rotas existentes em vez de adicionar uma segunda máquina.",
-  "063bcb497a48e505": [
-    "Crie um código de pareamento em ",
+  "c4b041dd08648d87": [
+    "Create a pairing code on ",
     ["environment"],
-    ", em Configurações → Compartilhamento e acesso ou com `t3 auth pairing create`, e insira-o aqui."
+    ", in its Settings → Sharing & access or with `tess auth pairing create`, and enter it here."
   ],
   "b8202934a70c3f04": "Parear outro ambiente com este cliente.",
   "6376c778fad07067": "Informe o host do backend e um código de pareamento.",
@@ -16909,7 +16909,7 @@
     ["target"],
     " com acesso total, então obtém o código de pareamento. Nenhum código para colar."
   ],
-  "d7417ba9f3a49bf5": "Em Compartilhamento e acesso de lá, ou t3 pair",
+  "34e92c4d75084b46": "From Sharing & access there, or tess pair",
   "6cb06b0b48367329": ["Vincular também ", ["target"], " de volta a ", ["source"]],
   "0af6c0790a164197": [
     "Os agentes de ",
@@ -18426,6 +18426,7 @@
   ],
   "f21837892a7c1322": "Veja seus agentes, importe projetos e configure seu celular.",
   "4caaafb5bd6e5556": "Jurídico",
+  "b5815f2164c1516e": "What this build sends, keeps on this machine, and never sends.",
   "acd5b7de79b56202": "Avisos de dependências, recursos e ferramentas opcionais usados pelo Tess.",
   "e39a57514be028e9": "Revisar",
   "7c0512387c3a42ea": "Estável",
@@ -18453,6 +18454,7 @@
   "126a28a1ad4b2d57": "Conecte um ambiente para escolher o modelo de geração de texto dele.",
   "5fe5a45199fa9c07": "Nenhum provedor de geração de texto disponível.",
   "99ceba64591c9257": "Ver diagnóstico",
+  "0b76f7a0ef53a5e0": "Read the note",
   "6d59e1e516e53d17": "Ver licenças",
   "717fd012104018c8": "Arquivado",
   "d797fbfe831c7e34": "Abrir todos os ambientes",
@@ -19691,10 +19693,10 @@
   "53b662fae4c6403b": "Left out",
   "72488841109fe435": "Context policy",
   "38f9c07ac73857a8": "Current policy",
-  "337821c2fa674ccc": {
+  "9d0789d9787107f3": {
     "t": "p",
     "i": 1,
-    "c": "Connect to your T3 Code server to see what Tess knows."
+    "c": "Connect to your Tess server to see what Tess knows."
   },
   "86f0bc0e88b26d33": {
     "t": "p",
@@ -19782,7 +19784,7 @@
   "819ce0b24280f78e": "Tombstones",
   "4259865b64c3fbef": "Tess Runtime",
   "0254eb907fd67f3a": "Runtime controls",
-  "c6ddd9a1c5a4edb5": "Connect to your T3 Code server to choose Tess's brain and connectors.",
+  "e48a3ce83f6bac30": "Connect to your Tess server to choose Tess's brain and connectors.",
   "0d58df25e4342786": "Tess could not save the brain.",
   "7208e667f6f39666": "Tess could not save the brain model.",
   "f1cc0313f1d2fe21": "Tess could not reset that role.",
@@ -20934,6 +20936,10 @@
   "52cc0414cbdbfbcf": "integração configuração primeira execução primeiros passos agentes importar projetos",
   "4a235d1b7925d25e": "OTel OTLP telemetria exportar endpoints logs traces métricas Grafana",
   "ed563ada609c0b4a": "logs traces processos histórico de recursos falhas spans cpu memória",
+  "013ab3168fd052cc": "Data and privacy",
+  "1f77516cd74270df": "what this build sends",
+  "b306494eb721f76c": "privacy note",
+  "7e6ec6841fe9860b": "telemetry",
   "5201b8c26ff58c79": "atalhos de teclado teclas de atalho comandos bindings json",
   "fd99201d73f2bd1d": "janela captura captura de tela",
   "e3a45cb8f4591ace": "Incluir texto do app",

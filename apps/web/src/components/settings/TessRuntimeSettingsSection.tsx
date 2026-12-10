@@ -108,7 +108,7 @@ export function TessRuntimeSettingsSection({
       <SettingsSection id="tess-runtime" title={gt`Tess Runtime`}>
         <SettingsRow
           title={gt`Runtime controls`}
-          description={gt`Connect to your T3 Code server to choose Tess's brain and connectors.`}
+          description={gt`Connect to your Tess server to choose Tess's brain and connectors.`}
         />
       </SettingsSection>
     );

@@ -130,7 +130,7 @@ export function TessMindSettingsPanel() {
       {prepared === null ? (
         <T>
           <p className="text-muted-foreground text-sm">
-            Connect to your T3 Code server to see what Tess knows.
+            Connect to your Tess server to see what Tess knows.
           </p>
         </T>
       ) : !canOperate ? (
