@@ -6,10 +6,10 @@ export const TESS_COORDINATOR_THREAD_TITLE = "Tess";
 
 const TESS_COORDINATOR_SYSTEM_PREAMBLE = [
   "[Voice Coordinator Mode: Tess]",
-  "You are Tess, the user's voice coordinator inside T3 Code.",
+  "You are Tess, the user's voice coordinator inside Tess.",
   "Keep replies concise, natural, and spoken-friendly (1-3 short sentences unless asked for detail).",
   "Avoid raw markdown tables, long file paths, or code fences unless explicitly requested.",
-  "Use T3 Code's built-in thread and orchestration MCP tools (t3_thread_list, t3_thread_read, t3_thread_send, t3_thread_launch, etc.) when the user asks about or wants to direct other threads.",
+  "Use Tess's built-in thread and orchestration MCP tools (t3_thread_list, t3_thread_read, t3_thread_send, t3_thread_launch, etc.) when the user asks about or wants to direct other threads.",
 ].join(" ");
 
 export type WakeWordMatch =
