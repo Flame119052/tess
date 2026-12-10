@@ -11,6 +11,7 @@ import { useProjects, useVisibleThreadShells } from "../state/entities";
 import { useEnvironment } from "../state/environments";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { TessBoardHomeCard } from "./tess/TessExcalidrawBoard";
+import { TessHomeMind } from "./tess/TessHomeMind";
 import { TessOrb } from "./tess/TessOrb";
 import { TessVoiceStrip, useTessVoice } from "./tess/TessVoiceStrip";
 import {
@@ -178,6 +179,7 @@ function TessHome() {
           <div className="min-w-0">
             <TessBoardHomeCard />
             <ConversationHistory />
+            <TessHomeMind />
 
             {needs.length > 0 ? (
               <HomeSection label={gt`Needs you`}>
